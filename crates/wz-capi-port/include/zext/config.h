@@ -26,10 +26,12 @@ extern "C" {
 /* The config key (zp_config_insert) whose value states the limits of the
  * session the pico ABI's z_open opens from the config, in a build with the
  * config-limits capability. The zenoh-pico preset leaves it out: such a
- * library holds the key as zenoh-pico holds a key it does not know, the
- * insert recording it and the open reading none of it, and opens each table
- * of every session at the bound below, what a statement could have raised it
- * to. With the capability, a session opens its tables at a few, the
+ * library opens each table of every session at the bound below, what a
+ * statement could have raised it to, and refuses the open of a config that
+ * states the key with ZEXT_ERR_UNSUPPORTED, naming the key in its log, where
+ * the insert records the value; a program that runs with either asks
+ * ZEXT_FEATURE_CONFIG_LIMITS or that code. With the capability, a session
+ * opens its tables at a few, the
  * counts zenoh-pico's parity examples declare, and takes no memory after its
  * open; a program that holds more names them here before it opens, e.g.
  * "MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2": NAME=count items separated by
@@ -121,7 +123,18 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * locator of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of
  * those the key held, dialled in the order the list names them;
  * listen/endpoints names one (several with listen-set, below). A member zenoh
- * has and a zenoh-pico session has no counterpart of is stepped over. A name zenoh's config does not have, a
+ * has and a zenoh-pico session has no counterpart of is stepped over. The waits
+ * of transport/link/tx/queue/congestion_control, whole microseconds as zenoh
+ * reads them (a negative one is no end), are the session's: a message that may
+ * not be dropped is given up once a peer took nothing for
+ * block/wait_before_close, in place of a window the build states under
+ * tx-no-progress-deadline and beside one the session states, the shorter
+ * ending it; a link that states send_ms (zext/links.h) waits that instead.
+ * drop/wait_before_drop and drop/max_wait_before_drop_fragments are how long
+ * one that may be dropped waits, and how much longer its fragments may have
+ * it wait; at a wait_before_drop of 0 it waits for nothing, not for another
+ * thread's put that is writing to the same peer either, and is dropped behind
+ * it though the peer has room, as zenoh-pico's is. A name zenoh's config does not have, a
  * value of a form it does not take (null for an object such as connect or
  * scouting among them), a member stated twice, mode "router", more than one
  * locator of listen/endpoints, an id or a namespace other than null and a

@@ -1563,7 +1563,7 @@ impl KeyexprSpaces {
     /// Say that the reader stands at the end of the row `produced` of list `list`,
     /// whose first byte the packet `packet` carried: what a record of it reads is
     /// asked at the record (`at_record`,
-    /// [`crate::payload_decode::KeyexprAt`]). `packet` must be a CAPTURE-GLOBAL
+    /// `crate::payload_decode::KeyexprAt`). `packet` must be a CAPTURE-GLOBAL
     /// index, which `crate::Dissection::message_frames_in_capture_order` computes (a
     /// stream frame's own `stream_offset` is a byte offset inside one direction of
     /// one list and would order nothing across lists), and `list` the list's place

@@ -1335,7 +1335,7 @@ config WZ_CAP_CONFIG_LIMITS
 	bool "config-limits"
 	default n
 	help
-	  ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, the key is held unread as zenoh-pico's config holds a key it does not know, and every session opens each table at the build's value, which a statement could only have lowered.
+	  ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, every session opens each table at the build's value, which a statement could only have lowered, and the open of a config that states the key is refused as unsupported.
 	  Exported by: pico.
 
 config WZ_CAP_INTEREST_FUTURE
@@ -1446,7 +1446,7 @@ config WZ_CAP_GROUP_ANSWER_RESUME
 	bool "group-answer-resume"
 	default n
 	help
-	  A member's answer to an Interest that stopped at the reply the group's socket refused, its Final not sent, is kept in the group's row and gone on with from that reply by the row's walks until it is written whole (wz-own). Off, the answer stops at the refused reply, as zenoh-pico's answer on its multicast transport stops at the send that failed: what was written stays written, no Final follows and nothing of the answer is kept.
+	  A member's answer to an Interest that stopped at the reply the group's socket refused, its Final not sent, is kept in the group's row and gone on with from that reply by the row's walks until it is written whole (wz-own). Off, the answer stops at the refused reply: what was written stays written, no Final follows, and what the answer left out is declared to the group again, answering no Interest, once the socket has room. A group whose send waits on its full socket, as zenoh-pico's does, has no reply refused for room, and is answered whole either way.
 	  Exported by: pico, c.
 
 config WZ_CAP_MULTICAST_LOOPBACK
@@ -1542,7 +1542,7 @@ config WZ_CAP_READER_NEVER_WAITS
 	bool "reader-never-waits"
 	default n
 	help
-	  The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them. A link that took none of the message in that time lets go of it, which the session settles as tx-expiry-keeps-session says, and until it takes a byte again each message behind is offered to it once and waits for nothing; a link that took a part of it and no more is closed, as its peer would read what follows as the rest. The library then links none of the held answers', the kept Requests' or the owed declarations' bodies.
+	  The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them. A link that took none of the message in that time lets go of it, which the session settles as tx-expiry-keeps-session says, and until it takes a byte again each message behind is offered to it once and waits for nothing; a link that took a part of it and no more is left the rest, which its next send or its KeepAlive writes on first. The library then links none of the held answers', the kept Requests' or the owed declarations' bodies.
 	  Exported by: pico.
 
 config WZ_CAP_PREPARED_GROUP_PUTS

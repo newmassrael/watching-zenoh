@@ -36,10 +36,9 @@
 //! The word is advanced by one compare-and-swap, for what pico holds its mutex for is one
 //! comparison and one store. A library entered by one thread (`single-thread`) loads and stores it.
 //!
-//! A session holds its time once. Where an entity stamps from it apart from the session's handle
-//! (the advanced publisher, a publisher that timestamps its writes) it lies in the value the
-//! session's engine keeps (`crate::session_value`), which the handle and each such entity reach;
-//! any other build keeps it in the session's own state. Neither takes memory of the heap.
+//! A session holds its time once, in the value its engine keeps (`crate::session_value`), which the
+//! handle and each entity that stamps from it apart from the handle reach (the advanced publisher,
+//! a publisher that timestamps its writes). It takes no memory of the heap.
 
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
 use wz_node_time::node_clock::NodeHlcRef;

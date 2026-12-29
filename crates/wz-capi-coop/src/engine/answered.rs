@@ -17,9 +17,12 @@
 //! (`owed::OwesMark`) to be looked at with what it is owed. The node keeps its turn, and the walk
 //! that looked at them runs it again, whose first put goes to those links alone, from the fragment
 //! a link stopped at. A link that went meanwhile is looked at too, and the put then goes to the links
-//! that stand. A put of the run that nothing takes, a link of the session's or a subscriber of its own,
-//! is answered as one its link lost (`FanoutError::LinkLost`), though one a peer makes by itself with
-//! no link is answered as sent: it was held back, and its program was told it would go.
+//! that stand. A run makes `MOST_PUTS` puts and is then told the same of the next one, to come again
+//! behind a look at one link of the session's: its program may be given more to put meanwhile, and the
+//! thread it is on may be the one that reads that link. A put of the run that nothing takes, a link of
+//! the session's or a subscriber of its own, is answered as one its link lost
+//! (`FanoutError::LinkLost`), though one a peer makes by itself with no link is answered as sent: it
+//! was held back, and its program was told it would go.
 //!
 //! A node may stand for the link its query came by instead (`AfterLink`): while it does, the puts of its
 //! publisher that its program keeps for it (`LeftPut`) pass that link over, and a put of its run
@@ -72,7 +75,7 @@ pub(super) enum PutBegins {
     #[cfg(wz_owes_answers)]
     ToLink,
     /// The run's last put waits for its links, so this one, behind it, is sent nowhere; nor is one past
-    /// the count of a run that stands for a link ([`LinkRun::begins`]).
+    /// the count of a run ([`LinkRun::begins`], `PutStands::pauses`).
     #[cfg(wz_owes_answers)]
     Behind,
 }
@@ -248,10 +251,10 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// Run each node of a query `over` answers for, once for the query, asked with whether the node
     /// waits for its room and not for its end. A run that puts and found links with no room has `ask`
     /// mark their faces, and runs again once `looked` answers that each was looked at; so does one that
-    /// made its count of puts, which `ask` is told, as its link's room brings no such look. One that came
-    /// again and did not make that put has `leave` let go of what the links keep of it. `call` calls the
-    /// program with each. A node that stands for a link runs as `link` says, asked for and left by the
-    /// same calls. The runs of those make as many puts as one may ([`MOST_PUTS`]) and then no more, but for
+    /// made its count of puts, which `ask` is told, as its link's room brings no such look, and which
+    /// whoever looks runs, not this call. One that came again and did not make that put has `leave` let go
+    /// of what the links keep of it. `call` calls the program with each. A node that stands for a link
+    /// runs as `link` says, asked for and left by the same calls. The runs of those make as many puts as one may ([`MOST_PUTS`]) and then no more, but for
     /// the last of a node whose link went: whoever calls this is stepping a link or in a put of the
     /// program's, and other threads make nodes due meanwhile. Those that are due still then have `ask`
     /// bring a look at the link of each, which goes on from there. Called with nothing of the session held.
@@ -265,7 +268,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         #[cfg(wz_owes_answers)] link: &LinkAsk<'_>,
     ) {
         #[cfg(wz_owes_answers)]
-        let mut left = MOST_PUTS;
+        let (mut left, mut rests) = (MOST_PUTS, false);
         while self.waits.load(Ordering::SeqCst) {
             let mut nodes = self.nodes.lock();
             #[cfg(wz_owes_answers)]
@@ -276,7 +279,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                     #[cfg(wz_owes_answers)]
                     {
                         let faces = *self.stands.lock().faces();
-                        looked(&faces)
+                        !rests && looked(&faces)
                     }
                     // No run of it asked to come again.
                     #[cfg(not(wz_owes_answers))]
@@ -302,13 +305,19 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             call(after);
             self.run_on.store(0, Ordering::Relaxed);
             #[cfg(wz_owes_answers)]
+            let mut paused = None;
+            #[cfg(wz_owes_answers)]
             let again = match self.run_ended() {
+                Some((faces, true, true)) => {
+                    paused = Some(faces);
+                    true
+                }
                 // Asked before the node waits: a look that comes first is read at the next turn here.
-                Some((faces, true)) => {
+                Some((faces, true, false)) => {
                     ask(&faces, false);
                     true
                 }
-                Some((faces, false)) => {
+                Some((faces, false, _)) => {
                     leave(&faces, COMES_BACK);
                     false
                 }
@@ -319,6 +328,14 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             let mut nodes = self.nodes.lock();
             nodes.end_run(turn, again);
             self.tell(&nodes);
+            #[cfg(wz_owes_answers)]
+            if let Some(faces) = paused {
+                // Asked once the node waits, as whoever looks runs it and not this call.
+                drop(nodes);
+                ask(&faces, true);
+                // Looked at already, or its link went: no look comes.
+                rests |= !looked(&faces);
+            }
         }
     }
 
@@ -378,10 +395,15 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         true
     }
 
-    /// What the put of the run that ended stands on (`PutStands::end_run`).
+    /// What the put of the run that ended stands on, and whether that comes again (`PutStands::end_run`)
+    /// and for its count alone.
     #[cfg(wz_owes_answers)]
-    fn run_ended(&self) -> Option<(PutFaces, bool)> {
-        self.stands.lock().end_run()
+    fn run_ended(&self) -> Option<(PutFaces, bool, bool)> {
+        let mut stands = self.stands.lock();
+        let paused = stands.paused();
+        stands
+            .end_run()
+            .map(|(faces, again)| (faces, again, paused))
     }
 
     /// Whether a put has anything to ask of the nodes: a run that puts is under way, on this thread or
@@ -398,6 +420,14 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     pub(super) fn stands_at(&self, at: usize, generation: u64) -> bool {
         self.asks()
             && u32::try_from(at).is_ok_and(|at| self.nodes.lock().stands_for(at, generation))
+    }
+
+    /// Whether no run that puts is under way, on any thread, a callback made in one of its puts among it.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn is_idle(&self) -> bool {
+        self.run_on.load(Ordering::Relaxed) == 0
+            && !self.in_put.load(Ordering::Relaxed)
+            && self.link.load(Ordering::Relaxed).is_null()
     }
 
     /// Whether the calling thread is in a run that puts.
@@ -453,18 +483,31 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         self.runs_here() && self.in_put.load(Ordering::Relaxed)
     }
 
-    /// Begin a put of the calling thread, through the write filter `filter` reads.
+    /// Begin a put of the calling thread, through the write filter `filter` reads. `a_link` answers the face
+    /// of a link that is up, by a look at which a run past its count comes again, or none.
     #[inline(always)]
-    pub(super) fn begin_put(&self, filter: impl FnOnce() -> Option<u32>) -> PutBegins {
+    pub(super) fn begin_put(
+        &self,
+        filter: impl FnOnce() -> Option<u32>,
+        #[cfg(wz_owes_answers)] a_link: &dyn Fn() -> PutFaces,
+    ) -> PutBegins {
         if !self.asks() {
             return PutBegins::Ordinary;
         }
-        self.begin_put_asked(filter())
+        self.begin_put_asked(
+            filter(),
+            #[cfg(wz_owes_answers)]
+            a_link,
+        )
     }
 
     #[cold]
     #[inline(never)]
-    fn begin_put_asked(&self, filter: Option<u32>) -> PutBegins {
+    fn begin_put_asked(
+        &self,
+        filter: Option<u32>,
+        #[cfg(wz_owes_answers)] a_link: &dyn Fn() -> PutFaces,
+    ) -> PutBegins {
         if !self.runs_here() || self.in_put.load(Ordering::Relaxed) {
             return PutBegins::Ordinary;
         }
@@ -482,8 +525,17 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         #[cfg(not(wz_owes_answers))]
         let _ = filter;
         #[cfg(wz_owes_answers)]
-        if self.stands.lock().lacked() {
-            return PutBegins::Behind;
+        {
+            let counted_out = self.stands.lock().counted_out();
+            // Read with nothing taken.
+            let up = counted_out.then(a_link).filter(|up| !up.is_empty());
+            let mut stands = self.stands.lock();
+            if let Some(up) = up {
+                stands.pauses(&up);
+            }
+            if !stands.begins() {
+                return PutBegins::Behind;
+            }
         }
         self.in_put.store(true, Ordering::Relaxed);
         PutBegins::OfRun

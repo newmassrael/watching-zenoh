@@ -3536,14 +3536,14 @@ kconfig = "WZ_CAP_CONFIG_LIMITS"
 default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's config is a map of
 # numbered keys that holds a key it does not know and whose open reads none, and its tables grow on
-# the heap, so no program of it states its counts. A library without it holds the key unread and
-# opens each table of every session at the build's value. Read by the pico ABI's own crate on either
+# the heap, so no program of it states its counts. A library without it opens each table of every
+# session at the build's value and refuses the open of a config that states the key. Read by the pico ABI's own crate on either
 # engine, not a door: the key's number is in zext.h whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, the key is held unread as zenoh-pico's config holds a key it does not know, and every session opens each table at the build's value, which a statement could only have lowered."
+help = "ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, every session opens each table at the build's value, which a statement could only have lowered, and the open of a config that states the key is refused as unsupported."
 
 [[capability]]
 id = "interest-future"
@@ -3758,10 +3758,12 @@ help = "A group's join the stack has not answered by the open's timeout is given
 
 # A member's answer the group's socket refused part of, kept in the group's row and gone on with
 # from the refused reply (wz-capi-coop's feature of the same name). Off in a build that names
-# nothing, as in the zenoh-pico preset: zenoh-pico's answer on its multicast transport stops at the
-# send that failed (`vendor/zenoh-pico/src/session/interest.c` @
-# `if (ret == _Z_RES_OK && _Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_SUBSCRIBERS)) {`), with no Final. A
-# behaviour of a group's answers, not a door.
+# nothing, as in the zenoh-pico preset, whose group send waits on a full socket
+# (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+# `return (size_t)sendto(sock._fd, ptr, len, 0, rep._iptcp->ai_addr, rep._iptcp->ai_addrlen);`), so a
+# full socket cuts no answer of its own: one is cut where a group keeps what its socket refuses
+# (multicast-send-hold) or the program's transport refuses it. What a cut answer left out is then
+# declared to the group again, with no Final. A behaviour of a group's answers, not a door.
 [[capability]]
 id = "group-answer-resume"
 kconfig = "WZ_CAP_GROUP_ANSWER_RESUME"
@@ -3770,7 +3772,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = []
-help = "A member's answer to an Interest that stopped at the reply the group's socket refused, its Final not sent, is kept in the group's row and gone on with from that reply by the row's walks until it is written whole (wz-own). Off, the answer stops at the refused reply, as zenoh-pico's answer on its multicast transport stops at the send that failed: what was written stays written, no Final follows and nothing of the answer is kept."
+help = "A member's answer to an Interest that stopped at the reply the group's socket refused, its Final not sent, is kept in the group's row and gone on with from that reply by the row's walks until it is written whole (wz-own). Off, the answer stops at the refused reply: what was written stays written, no Final follows, and what the answer left out is declared to the group again, answering no Interest, once the socket has room. A group whose send waits on its full socket, as zenoh-pico's does, has no reply refused for room, and is answered whole either way."
 
 # The multicast-loopback policy's on and off, set on a group's sockets (wz-runtime-posix's and
 # wz-capi-coop's feature of the same name). Off in a build that names nothing, as in the zenoh-pico
@@ -3793,7 +3795,8 @@ default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's session holds one
 # transport, a unicast one or a group (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h`
 # @ `} _z_transport_t;`). A behaviour of the cooperative engine (wz-capi-coop's feature of the same
-# name), not a door; the pico door never asks for a group beside unicast links. The tokio engine
+# name), not a door; the pico door asks for a group beside the links its config dials where the
+# build holds the two, and refuses that config where it does not. The tokio engine
 # holds its groups beside its links whatever is named, which is core with the capability on
 # (docs/design/multicast-one-transport.md).
 os_needs = []
@@ -3984,7 +3987,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them. A link that took none of the message in that time lets go of it, which the session settles as tx-expiry-keeps-session says, and until it takes a byte again each message behind is offered to it once and waits for nothing; a link that took a part of it and no more is closed, as its peer would read what follows as the rest. The library then links none of the held answers', the kept Requests' or the owed declarations' bodies."
+help = "The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them. A link that took none of the message in that time lets go of it, which the session settles as tx-expiry-keeps-session says, and until it takes a byte again each message behind is offered to it once and waits for nothing; a link that took a part of it and no more is left the rest, which its next send or its KeepAlive writes on first. The library then links none of the held answers', the kept Requests' or the owed declarations' bodies."
 
 [[capability]]
 id = "prepared-group-puts"
@@ -6435,7 +6438,7 @@ open_count = true
 driven = "remote"
 on_heap = "advisory"
 # As many as the gets a host's session waits for at once (`MAX_PENDING_QUERIES`), so a node that is
-# asked by one keeps them all. A row is 16 bytes: 16 KiB a host's session reserves
+# asked by one keeps them all. A row is 24 bytes: 24 KiB a host's session reserves
 # and writes only as queries are kept. A reply finds its query by a walk of the rows kept, so more
 # would cost every answer of a program that keeps them.
 default = 1024
@@ -6835,15 +6838,32 @@ binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
-The bytes the caches of a session's advanced publishers keep their samples in
-together, reserved when the session opens: one arena, each cache a queue in a
-block of its own and each sample a block as long as what it has: its header,
-encoding schema, payload and attachment. A cache keeps at most its own
-max_samples samples; a sample that finds no block free lets that cache's own
-oldest samples go, never another cache's. A put its cache cannot hold even with
-all of its own let go is sent all the same and not kept, as zenoh-pico's is. A
-sample a cache loses either way below its max_samples is told to the log, at the
-first and at each doubling of their count. A cache a program lent bytes of its
+The bytes the caches of a session's advanced publishers always have to keep their
+samples in together, reserved when the session opens: one arena, each cache a
+queue in a block of its own and each sample a block as long as what it has: its
+header, encoding schema, payload and attachment. Once they are full the caches
+borrow the bytes of each place the session has for an advanced subscriber while
+none is declared in it, so with no subscriber they keep up to
+ADVANCED_CACHE_BYTES + MAX_ADVANCED_SUBSCRIBERS * ADVANCED_SUBSCRIBER_PENDING_BYTES
+together, as their max_samples ask for. A subscriber's declaration takes its
+place's bytes back, and the samples in them move to the bytes left; the pages
+samples have reached stay the session's until it closes. No sample longer than
+ADVANCED_SUBSCRIBER_PENDING_BYTES is kept in a place, and a value below that many
+bytes borrows no more of each place than itself. A cache keeps at most its own
+max_samples samples, and the caches share the bytes there are evenly: a cache may
+keep more than its share, the bytes over as many caches as are declared, while a
+block is free, and where none is, for a put or for a sample moved out of a place,
+the cache furthest past its share lets its oldest samples go. A cache within its
+share loses no sample to another's put or to a declaration; one that has let
+its own go to keep to its share, and holds more than seven eighths of it, may let
+one more of its own go for its own put where the free bytes lie in pieces, and
+the cache that keeps the most, where it holds as much of its share, for a
+declaration. A put
+its cache cannot hold even so, longer than its share while the others are within
+theirs, is sent all the same and not kept, as zenoh-pico's is. A sample a cache
+loses below its max_samples, and one never kept, are told to the log, each at the
+first and at each doubling of its count. The bytes of a put still under way are
+counted in no share until it ends. A cache a program lent bytes of its
 own with the choice to refuse what it has no room for refuses the put instead,
 before it is sent. An open reserves the arena's addresses and writes none of
 it: a page is taken as samples first reach it. On Windows, which charges memory
@@ -6857,7 +6877,7 @@ reason = "zenoh-pico keeps each sample its caches keep on its heap, bounded by n
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in one arena of the session's memory, each cache a queue of its own, so a put allocates nothing and a cache lets go of its own oldest samples alone, as upstream's does past a cache's max_samples. The bytes a depth of samples takes are known only as they are put, so the arena is a budget, as zenoh-pico's heap is: the default, KEY_ARENA_BYTES's, holds about 2,000 samples of 2 KB, and an open writes none of it."
+reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in one arena of the session's memory, each cache a queue of its own, so a put allocates nothing, and a cache lets go of its own oldest past its max_samples, as upstream's does. Where the arena is full the caches hold an even share of it each, for no cache of upstream's is in another's way. The bytes a depth of samples takes are known only as they are put, so the arena is a budget, as zenoh-pico's heap is: the default, KEY_ARENA_BYTES's, holds about 2,000 samples of 2 KB, and an open writes none of it."
 
 [limit.no_os]
 value = 1632
@@ -6870,7 +6890,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 8
+default = 100
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6881,7 +6901,9 @@ help = '''
 The advanced publishers a session holds at once, each the C object over
 the publisher, its cache and its detection token, which are counted in
 their own tables. Declaring one more is refused with
-_Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held.
+_Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held. An open reserves the
+addresses of their places and writes none of them: a place is taken as its
+publisher is declared.
 '''
 
 [limit.pico]
@@ -6890,7 +6912,15 @@ reason = "zenoh-pico keeps what its advanced publishers hold on its heap, bounde
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the advanced publishers a session declares, and zenoh-pico keeps each on the heap with no constant of its own; the default holds eight, more than any of zenoh-pico's own tests holds on one session at once."
+reason = "No key of upstream's configuration bounds the advanced publishers a session declares, and zenoh-pico keeps each on the heap with no constant of its own. Each is a publisher of the session's too, so the default is MAX_PUBLISHERS's: a program that declares every publisher it may as an advanced one is refused by no lower count."
+
+[limit.no_os]
+value = 8
+reason = "A microcontroller's image reserves every place at its open, whether a publisher is declared there or not. The value is more than any of zenoh-pico's own tests holds on one session at once."
+
+[limit.narrow]
+value = 32
+reason = "A session reserves the addresses of every place at its open, and a process of 32-bit addresses has at most 4 GiB of them for all it holds. The value is the advanced subscribers' there, so a program that pairs the two is refused by neither first."
 
 [[limit]]
 id = "MAX_ADVANCED_SUBSCRIBERS"
@@ -6899,7 +6929,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 8
+default = 100
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6910,7 +6940,10 @@ help = '''
 The advanced subscribers a session holds at once, owned or background,
 each the C object over the subscriber, its history and recovery and its
 detection token, which are counted in their own tables. Declaring one more
-is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held.
+is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held. An open
+reserves the addresses of their places and of the bytes each holds samples
+back in (ADVANCED_SUBSCRIBER_PENDING_BYTES), and writes none of them: they are
+taken as a subscriber is declared and as samples reach it.
 '''
 
 [limit.pico]
@@ -6919,7 +6952,15 @@ reason = "zenoh-pico keeps what its advanced subscribers hold on its heap, bound
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the advanced subscribers a session declares, and zenoh-pico keeps each on the heap with no constant of its own; the default holds eight, more than any of zenoh-pico's own tests holds on one session at once."
+reason = "No key of upstream's configuration bounds the advanced subscribers a session declares, and zenoh-pico keeps each on the heap with no constant of its own. Each is a subscriber of the session's too, so the default is MAX_SUBSCRIPTIONS's: a program that declares every subscriber it may as an advanced one is refused by no lower count."
+
+[limit.no_os]
+value = 8
+reason = "A microcontroller's image reserves every place, and the bytes each subscriber holds samples back in, at its open, whether a subscriber is declared there or not. The value is more than any of zenoh-pico's own tests holds on one session at once."
+
+[limit.narrow]
+value = 32
+reason = "A session reserves the addresses of every place at its open, each with ADVANCED_SUBSCRIBER_PENDING_BYTES to hold samples back in, 1 MiB: 100 of them are 100 MiB of a process that has at most 4 GiB of addresses for all it holds, and 32 are 32 MiB."
 
 [[limit]]
 id = "MAX_SAMPLE_MISS_LISTENERS"
@@ -7003,12 +7044,16 @@ The bytes one advanced subscriber holds samples back in while what comes
 before them is on its way (a recovery or history get): the end of the place
 its session keeps the subscriber in, an arena in which each held sample is a
 block as long as its header, key, encoding schema, payload and attachment. The rows of the publishers past the sixteenth
-(MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room is not held:
-what its publisher holds goes on first, in order, with a miss reported for each
-hole given up, and then it. An open reserves the addresses of as many as the
+(MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room has the
+oldest wait given up for it: the hole that the publisher holding the most waits on
+is reported as a miss and what follows it goes on, in order, until there is room.
+An open reserves the addresses of as many as the
 session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
 and a declaration writes the first page alone: the others are taken as samples
-reach them, and stay the place's for its next subscriber. On Windows, which
+reach them, and stay the place's for its next subscriber. While no subscriber is
+declared in a place, the caches of the session's advanced publishers may keep
+samples in its bytes once theirs are full (ADVANCED_CACHE_BYTES); a declaration
+moves them out. On Windows, which
 charges memory as it is committed, they are committed so too. A subscriber the
 program lends bytes of its own (zext_declare_advanced_subscriber) holds its
 samples there instead, sized for it.
@@ -7978,6 +8023,38 @@ zenoh = "none"
 reason = "No key of upstream's configuration states it: the count serves the tx-expiry-keeps-session policy, which is wz's own."
 
 [[limit]]
+id = "LINK_TX_NO_PROGRESS_MS"
+kconfig = "WZ_LIMIT_LINK_TX_NO_PROGRESS_MS"
+kind = "parameter"
+range = [0, 4294967295]
+default = 0
+storage = "quota"
+scope = "session"
+binding_heap = "live"
+binding_fixed = "open"
+read = "snapshot"
+# Only a link that keeps what its stream did not take owes it anything between two sends.
+capability = "reader-never-waits"
+basis = "use: A deployment that would rather lose a peer that speaks and never reads than keep what it is owed states how long that peer may take nothing."
+wire = "timing"
+help = '''
+How long, in milliseconds, a stream link may owe its peer bytes of which the
+peer takes none before the link is ended, as one whose peer fell silent for a
+whole lease is. A byte taken starts the time again. The link ends no sooner
+than this and at most as long again after it. 0, the default, never ends a link
+for it: a peer that goes on speaking and reads nothing, whose program holds its
+reader for a while, keeps its link, and its lease alone ends one that is gone.
+'''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico counts no time its peer takes nothing: a send waits on its socket."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: a link of zenoh's ends for its own writes only by the wait_before_close of a message that may not be dropped."
+
+[[limit]]
 id = "DATAGRAM_FRAGMENT_BURST"
 kconfig = "WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"
 kind = "parameter"
@@ -8873,7 +8950,9 @@ help = '''
 How long, in milliseconds, a node waits for the peer's answer to an interest it
 sent before it counts the interest as unanswered and goes on. It bounds the
 wait of declarations_synced: a peer that never
-answers an interest does not hold a node unsynced for ever. Under the lose-link
+answers an interest does not hold a node unsynced for ever. It is also how long
+the peer's initial declarations may go with none before they are taken to be
+over, where the reliable-gap-reconnect policy waits for them. Under the lose-link
 value of declaration-sync-timeout it is also how long a peer's first sync may
 go with no declaration before its link is taken as lost. It is read whether or
 not the declaration-sync-pacing policy is on, and must be at least 1. A build
@@ -9378,7 +9457,10 @@ wire = "timing"
 help = '''
 How many keepalives a session of the zenoh-pico interface sends in one lease,
 as zenoh-pico's Z_TRANSPORT_LEASE_EXPIRE_FACTOR: whenever the line has been
-idle for the adopted lease divided by this, the session sends one. At least 1.
+idle for the adopted lease divided by this, the session sends one. At least 1,
+and at least 3 where keep-alive-pace is tick: a line sends none in an interval
+it spoke in, so 1 or 2 may leave it silent for its whole lease, and the open
+refuses them.
 The lease is the smaller of the two the peers advertised.
 '''
 
@@ -9525,9 +9607,10 @@ zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, whose stream window is quinn's own receive window, held on the heap."
 
 # A policy is behaviour one upstream original has and another has not; it is declared with what
-# upstream does and defaults to zenoh-pico's own value, the core's default (owner, 2026-12-15), so
-# a build that states nothing behaves as zenoh-pico, and an original whose own value differs
-# states it in `[policy.original_default]`. `kind` is `bool` or `choice` (`choices`, one of
+# upstream does and defaults to zenoh-pico's own value, the core's default (owner, 2026-12-15),
+# unless a judged defect (`defect`) or a ruling of the owner's (`owner_default`: its date and one
+# line of why) gives it another, so a build that states nothing behaves as zenoh-pico in every other
+# policy, and an original whose own value differs states it in `[policy.original_default]`. `kind` is `bool` or `choice` (`choices`, one of
 # them the default). Each is a field of `SessionPolicy` (crates/wz-session-core/src/policy_generated.rs,
 # generated) and a Kconfig symbol; a build states it as `WZ_POLICY_<NAME>`. A policy enters in its
 # own change, with a pair of tests that name each of its values.
@@ -9976,27 +10059,34 @@ What a node does when a frame on the reliable channel of a unicast link, one it
 dialled to a peer or one a listener accepted, arrives with a sequence number
 that jumped forward, which means frames were lost on the way. `off`
 accepts the jump, which is upstream's behaviour. `until-declarations-synced`
-treats the jump as a lost link only while the peer has not yet sent the end of
-its initial declarations, so a session whose declaration sync was cut short is
-reopened and the sync is redone, and a jump after that is accepted. `always`
-treats every forward jump on the reliable channel as a lost link. The frame
-that showed the jump is dropped, and the supervisor of a reconnecting session
-opens the session again and redoes the declaration sync. One number left out
+treats the jump as a lost link only while the peer's initial declarations are
+not over, so a session whose declaration sync was cut short is
+reopened and the sync is redone, and a jump after that is accepted. They are
+over once the peer sent their end, or went DECLARATION_SYNC_FINAL_TIMEOUT_MS
+with no declaration, counted from the establishment and again from each of
+them: a peer need not send that end, as zenoh-pico sends its first transport
+none. A router and a client send none ever, so the declarations of either are
+over from the start of its link, whichever side dialled. On a link that may
+lose what it carries, a datagram or a serial one, every jump is accepted: a
+new link would lose as this one does. What was lost may be a declaration, so
+from then on, while that link stands, the peer is read as one that may have
+declared any key: it is sent every put, delete and query, and a matching
+listener is told that something may match. `always` treats every forward jump
+on the reliable channel as a lost link. The frame that showed the jump is
+dropped, and the supervisor of a reconnecting session opens the session again
+and redoes the declaration sync. One number left out
 before a fragment that carries nothing is no loss under any value: a sender
 that dropped the rest of a message for want of room tells its peer so. A frame
 that does not advance the number is dropped as before, and the best-effort channels are not
-affected. Only the tokio engine
-reconnects, so another engine ends the link and leaves it to the application.
-The tokio and cooperative engines report the end of the peer's declarations;
-for any other engine `until-declarations-synced` is `always`. The end is awaited
-on a link this node accepted and on one it dialled to a peer; a link it dialled
-to a router or a client is settled from its start, and no jump on it ends it.
+affected. A jump that
+ends no link is told in the log, at the first one and at each doubling of the
+numbers jumped over.
 `until-declarations-synced-when-begun` is `until-declarations-synced`
 on a link this node dialled; on a link it accepted, a peer that lets
 DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its
-initial interest is taken to have none to send, which settles the sync, while a
-peer that began them is held to their end as under `until-declarations-synced`.
-With that limit at 0 nothing settles an accepted link early.
+initial interest is taken to have none to send, which ends its sync then, while
+a peer that began them is waited for as under `until-declarations-synced`.
+With that limit at 0 there is no such shorter wait.
 A multicast group has no link to reopen: under every value a member whose
 reliable channel jumps is kept, the gap is skipped to the new number and the
 member's later samples are delivered.
@@ -11108,9 +11198,8 @@ reason is generic. The time is one with no progress: it is counted from the
 link's establishment, and each declaration of the peer's, its end among them,
 restarts it, so a peer that goes on declaring keeps its link however long its
 sync takes. The sync is awaited where the reliable-gap-reconnect policy awaits
-it: on a link this node accepted and on one it dialled to a peer; a link it
-dialled to a router or a client is settled from its start and never lost this
-way. A build without the declaration-sync-lose-link capability has only
+it: on a link to a peer, whichever side dialled; a link to a router or a client
+is settled from its start and never lost this way. A build without the declaration-sync-lose-link capability has only
 `give-up-interest`.
 '''
 
@@ -11167,7 +11256,8 @@ id = "held-publish-drop"
 kind = "choice"
 kconfig = "WZ_POLICY_HELD_PUBLISH_DROP"
 choices = ["held-faces", "every-face"]
-default = "every-face"
+default = "held-faces"
+owner_default = "2026-12-29: The owner approved the structure and its defaults on 2026-12-29. A peer that takes nothing then costs a droppable put its own share alone, and every other peer is sent it."
 upstream = "zenoh gives each transport a transmission queue of its own, so a droppable message that one transport's full queue drops is still queued on the session's other transports: `held-faces`. zenoh-pico's peers of one unicast transport share one transmit lock, and a droppable message that finds it held is dropped for all of them (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`): `every-face`."
 scope = "session"
 binding = "open"
@@ -11188,14 +11278,15 @@ once and reserves no room, as zenoh-pico, whose peers share one transmit lock,
 does.
 '''
 
+[policy.basis]
+held-faces = "upstream: zenoh's transports, and so zenoh-c's, each queue what they are sent on a pipeline of their own and drop a droppable message on that one alone (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`)"
+
 [policy.original_default]
 # zenoh-pico's send takes its transport's one transmit lock, and a droppable message waits for
 # none (`vendor/zenoh-pico/src/transport/common/tx.c` @
 # `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`), so a
 # message that finds it held is dropped for every peer of that transport.
 zenoh-pico = "every-face"
-zenoh-c = "held-faces"
-zenoh = "held-faces"
 
 [[policy]]
 id = "write-filter-scope"
@@ -11675,7 +11766,8 @@ zenoh-pico = "off"
 id = "tx-held-wait"
 kind = "bool"
 kconfig = "WZ_POLICY_TX_HELD_WAIT"
-default = "off"
+default = "on"
+owner_default = "2026-12-29: The owner approved the structure and its defaults on 2026-12-29."
 capability = "tx-held-wait"
 upstream = "zenoh-pico's dropping send tries its transmit lock and drops the message when another send holds it."
 scope = "session"
@@ -11693,6 +11785,9 @@ that only writes, it waits for its turn within wait_before_drop either way,
 where faces send from places of their own and a send that waits holds none.
 A build without the tx-held-wait capability has only off.
 '''
+
+[policy.basis]
+on = "upstream: zenoh's queue, and so zenoh-c's, holds a droppable message for its `wait_before_drop` whatever else waits there (`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`)"
 
 [policy.original_default]
 zenoh-pico = "off"
@@ -13679,7 +13774,8 @@ id = "keep-alive-pace"
 kind = "choice"
 kconfig = "WZ_POLICY_KEEP_ALIVE_PACE"
 choices = ["tick", "after-last-send"]
-default = "tick"
+default = "after-last-send"
+owner_default = "2026-12-29: The owner approved the structure and its defaults on 2026-12-29. A link is then silent for one interval at most, so its peer's lease of it holds whatever number of intervals it has."
 capability = "keep-alive-after-send"
 upstream = "zenoh's link writer restarts its keep-alive at each batch it writes and sends a KeepAlive when it runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`), so the line is never silent for longer than an interval. zenoh-pico's keep-alive task wakes every interval and sends one only where nothing was sent since its last wake (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`)."
 scope = "session"
@@ -13693,7 +13789,8 @@ help = '''
 When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end
 of each keep-alive interval the link sent nothing in, as zenoh-pico does, so a
 link that sent just after an interval began is silent for up to two intervals;
-that stays within the peer's lease where the lease holds more than two.
+that stays within the peer's lease where the lease holds more than two, and an
+open refuses a count of keepalives that divides it by two or less.
 after-last-send: one interval after the link last sent anything, as zenoh does,
 so the link is never silent for longer than an interval, whatever the lease's
 division.
@@ -13703,11 +13800,12 @@ wait of nothing would keep no lease and only fail the send.
 A build without the keep-alive-after-send capability has only tick.
 '''
 
+[policy.basis]
+after-last-send = "upstream: zenoh's link writer, and so zenoh-c's, sends a KeepAlive an interval after the last batch it wrote (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`)"
+
 [policy.original_default]
-# zenoh's link writer and zenoh-c's, which is zenoh's, send a KeepAlive an interval after the last
-# batch (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`).
-zenoh = "after-last-send"
-zenoh-c = "after-last-send"
+# zenoh-pico's keep-alive task marks what was sent since its last turn and stamps no send
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`).
 zenoh-pico = "tick"
 
 # zenoh writes a link's KeepAlive from the link's transmit task, apart from the receive task that
@@ -13762,17 +13860,18 @@ on = "upstream: zenoh sends a link's keep-alives from a task apart from the one 
 # Every profile states every policy a document may state, so a document that names one opens the
 # same session even where the build states other defaults (`WZ_POLICY_<NAME>`), and a policy
 # declared later is stated in each profile in the change that declares it. `standard` states each
-# at its `default`, zenoh-pico's own value, so a document that names it behaves as the core's
+# at its `default`, so a document that names it behaves as the core's
 # default build; `wz_config.py --check` holds every profile to every policy and `standard` to
 # every default; every other profile states `standard`'s value of each policy it does not set
 # apart, so it moves with the core's defaults.
 [[profile]]
 id = "standard"
 help = '''
-Every policy at its default, zenoh-pico's own value, stated explicitly, so a
-document that names it behaves as the core's default build whatever the build
-states as its defaults. Where zenoh-pico has no such behaviour, the value is the
-one wz had before the policy existed.
+Every policy at its default, stated explicitly, so a document that names it
+behaves as the core's default build whatever the build states as its defaults.
+A default is zenoh-pico's own value, or what the policy says of itself where it
+has another; where zenoh-pico has no such behaviour, it is the one wz had before
+the policy existed.
 '''
 
 [profile.policies]
@@ -13823,7 +13922,7 @@ handshake-cookie = "drawn"
 key-wire-form = "declared"
 key-declaration-demand = "every-link"
 declaration-sync-timeout = "give-up-interest"
-held-publish-drop = "every-face"
+held-publish-drop = "held-faces"
 write-filter-scope = "session"
 querier-matching-includes = "off"
 aggregate-filter-match = "equals"
@@ -13839,7 +13938,7 @@ scout-multicast-interfaces = "off"
 scout-rx-verdicts = "off"
 scouting-ext-read-past = "off"
 tx-fragment-credit = "off"
-tx-held-wait = "off"
+tx-held-wait = "on"
 dial-address-reader = "off"
 handshake-sieve = "off"
 interest-future = "off"
@@ -13851,7 +13950,7 @@ reconnect = "as-mode"
 client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
-keep-alive-pace = "tick"
+keep-alive-pace = "after-last-send"
 lease-beside-read = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
@@ -13949,7 +14048,7 @@ handshake-cookie = "drawn"
 key-wire-form = "declared"
 key-declaration-demand = "every-link"
 declaration-sync-timeout = "give-up-interest"
-held-publish-drop = "every-face"
+held-publish-drop = "held-faces"
 write-filter-scope = "session"
 querier-matching-includes = "off"
 aggregate-filter-match = "equals"
@@ -13977,7 +14076,7 @@ reconnect = "as-mode"
 client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
-keep-alive-pace = "tick"
+keep-alive-pace = "after-last-send"
 lease-beside-read = "off"
 accept-pending-close = "on"
 concurrent-reads = "on"

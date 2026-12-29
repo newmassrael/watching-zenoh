@@ -695,6 +695,14 @@ fn a_publisher_put_nothing_opened_is_refused_once_the_link_is_lost() {
         put, Z_ERR_TRANSPORT_TX_FAILED,
         "CONTROL: a put of the session with no transport"
     );
+    #[cfg(feature = "config-policy")]
+    {
+        let (kept, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, false, true);
+        assert_eq!(
+            kept, Z_OK,
+            "CONTROL: a client that accepts one with no link"
+        );
+    }
     let (unopened, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, false, false);
     assert_eq!(
         unopened, Z_ERR_TRANSPORT_TX_FAILED,
@@ -805,6 +813,9 @@ enum Linked {
     Lost,
     /// Driven by the application, whose steps have not brought its link up yet.
     NeverUp,
+    /// Its link failed the undeclaration of a subscriber so, and no step of the session read the
+    /// link's end yet.
+    Refused(Failure),
     /// Its link up, and failing the declaration's first send so.
     Fails(Failure),
     /// Its link up, and failing the first send of the undeclaration of what was declared so.
@@ -812,7 +823,8 @@ enum Linked {
 }
 
 /// What zenoh-pico's client answers `declaration` once its link is lost and its transport
-/// cleared, or wz's rule where pico has no such session: every declaration that sends fails
+/// cleared, or wz's rule where pico has no such session, a link that refused a change being lost
+/// from then on: every declaration that sends fails
 /// its first send (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), a key not declared whole being declared first
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _z_send_declare(zn, &n_msg);`), so each
@@ -830,7 +842,7 @@ enum Linked {
 /// only with a link up, has no such session of: wz keeps the declaration and tells it to the link
 /// that comes up.
 fn ruled_declaration(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
-    if accept || linked != Linked::Lost {
+    if accept || !matches!(linked, Linked::Lost | Linked::Refused(_)) {
         return Z_OK;
     }
     match ruled_unsent(declaration) {
@@ -1015,13 +1027,23 @@ fn declared_on(linked: Linked, declaration: Declaration, accept: bool, text: &st
         assert!(!accept, "a build without config-policy states no policy");
         let client = match linked {
             Linked::NeverUp => world.driven(),
-            Linked::Up | Linked::Lost | Linked::Fails(_) | Linked::FailsAfter(_) => {
-                world.dialling()
-            }
+            _ => world.dialling(),
         };
         let zs = z_session_loan(client.place());
         let mut whole: z_owned_keyexpr_t = core::mem::zeroed();
         assert_eq!(z_declare_keyexpr(zs, &mut whole, &key()), Z_OK);
+        let mut gone: z_owned_subscriber_t = core::mem::zeroed();
+        if let Linked::Refused(_) = linked {
+            let mut closure = sample_closure();
+            let made = z_declare_subscriber(
+                zs,
+                &mut gone,
+                &z_loaned_keyexpr_t::borrowed("demo/gone".as_ptr(), 9),
+                z_closure_sample_move(&mut closure),
+                core::ptr::null(),
+            );
+            assert_eq!(made, Z_OK, "CONTROL: a link that is up takes it");
+        }
         if linked != Linked::NeverUp {
             world.turns_to_rest();
         }
@@ -1029,6 +1051,16 @@ fn declared_on(linked: Linked, declaration: Declaration, accept: bool, text: &st
             world.refuse_dials();
             world.fault(&client, Fault::Closed);
             world.turns_until("the loss", || faces_up(&client) == 0);
+        }
+        if let Linked::Refused(failure) = linked {
+            world.refuse_dials();
+            world.fail_next_write(&client, failure);
+            let undeclared = z_undeclare_subscriber(z_subscriber_move(&mut gone));
+            let failed = [Z_ERR_TRANSPORT_TX_FAILED, Z_OK][usize::from(accept)];
+            assert_eq!(
+                undeclared, failed,
+                "CONTROL: the link fails the undeclaration by {failure:?}"
+            );
         }
         let view = z_loaned_keyexpr_t::borrowed(text.as_ptr(), text.len());
         let on: *const z_loaned_keyexpr_t = if declaration.on_declared() {
@@ -1055,21 +1087,28 @@ fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
     let [code, _] = declared_on(linked, declaration, accept, KEY);
     code
 }
+
 /// Every declaration of the table on a client whose link was lost, its dial again refused,
 /// answers what zenoh-pico's client answers it once its transport is cleared, the table of
-/// `ruled_declaration`; the CONTROL is each declaration with the link up, `Z_OK`, and each on a
+/// `ruled_declaration`, and answers the same once its link failed an earlier undeclaration, before
+/// the session read the link's end; the CONTROL is each declaration with the link up, `Z_OK`, and each on a
 /// session the application drives before its link first comes up, `Z_OK` as wz keeps it. Turned
 /// red by a declaration the session keeps whatever its link (`Session::declaration_unlinked` not
 /// read by `declaration_prologue`, or `KeyStated::needs_link` not stated by an entity's door), one refused before any link came up (`links_so_far` not
-/// read), or a refusal answered by one code for every kind (`Told::unsent`).
+/// read), one kept as told between a link's refusal and its end (`faces_reached` counting a face
+/// that hears no change), or a refusal answered by one code for every kind (`Told::unsent`).
 #[test]
 fn a_declaration_after_the_link_is_lost_answers_as_pico_rules() {
-    let differ: Vec<String> = [Linked::Up, Linked::Lost, Linked::NeverUp]
+    let stands: Vec<Linked> = [Linked::Up, Linked::Lost, Linked::NeverUp]
         .into_iter()
+        .chain(FAILURES.map(Linked::Refused))
+        .collect();
+    let differ: Vec<String> = stands
+        .iter()
         .flat_map(|linked| {
             declarations()
                 .into_iter()
-                .map(move |declaration| (linked, declaration))
+                .map(move |declaration| (*linked, declaration))
         })
         .filter_map(|(linked, declaration)| {
             let code = declared(linked, declaration, false);
@@ -1081,7 +1120,7 @@ fn a_declaration_after_the_link_is_lost_answers_as_pico_rules() {
         differ.is_empty(),
         "{} of {} declarations did not answer as ruled:\n{}",
         differ.len(),
-        3 * declarations().len(),
+        stands.len() * declarations().len(),
         differ.join("\n")
     );
 }
@@ -1149,23 +1188,28 @@ fn a_declaration_or_undeclaration_whose_link_fails_its_send_answers_the_failed_s
 }
 
 /// Under `send-without-link = accept` every declaration of the table on a client whose link was
-/// lost is `Z_OK`, kept for the link that comes up. Turned red by a declaration refused for want
+/// lost, or failed an earlier undeclaration and has yet to be read as lost, is `Z_OK`, kept for the
+/// link that comes up. Turned red by a declaration refused for want
 /// of a transport whatever the session's policy states.
 #[cfg(feature = "config-policy")]
 #[test]
 fn under_accept_a_declaration_after_the_link_is_lost_is_kept() {
-    let differ: Vec<String> = declarations()
-        .into_iter()
-        .filter_map(|declaration| {
-            let code = declared(Linked::Lost, declaration, true);
-            (code != Z_OK).then(|| format!("{declaration:?}: {code}"))
+    let stands: Vec<Linked> = core::iter::once(Linked::Lost)
+        .chain(FAILURES.map(Linked::Refused))
+        .collect();
+    let differ: Vec<String> = stands
+        .iter()
+        .flat_map(|linked| declarations().into_iter().map(move |made| (*linked, made)))
+        .filter_map(|(linked, declaration)| {
+            let code = declared(linked, declaration, true);
+            (code != Z_OK).then(|| format!("{declaration:?} {linked:?}: {code}"))
         })
         .collect();
     assert!(
         differ.is_empty(),
         "{} of {} declarations under accept were refused:\n{}",
         differ.len(),
-        declarations().len(),
+        stands.len() * declarations().len(),
         differ.join("\n")
     );
 }
@@ -1397,5 +1441,84 @@ fn a_querier_get_before_the_link_first_comes_up_asks_nobody() {
         assert_eq!(engine_held(handle).take_writes_not_sent(), 1);
         writers.let_go();
         world.end([driven, listening]);
+    }
+}
+
+/// A put that may not be dropped is given up once its peer took nothing of the session's for the
+/// `wait_before_close` the config's document states, and no more than an eighth of it later: at two
+/// waits, so the bound is the document's. The CONTROLS are the puts the link took before it was full,
+/// each answered at once. Turned red by an open that reads no wait of the document, which waits
+/// zenoh's five seconds, or one that reads it in another unit.
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "segment-sender",
+    feature = "transfer-sender",
+    feature = "replay-cache",
+    feature = "link-facts",
+    feature = "config-policy",
+    feature = "config-limits",
+    feature = "config-document"
+))]
+#[test]
+fn a_put_on_a_stopped_peer_ends_at_the_documents_wait() {
+    use crate::config_policy::zext_config_apply_document;
+    /// More puts than a link of the build holds unsent.
+    const FILL_AT_MOST: usize = 256;
+    /// How far the world's time moves at each look, and the looks a put makes beside its wait.
+    const STEP_MS: u64 = 1;
+    const LOOKS_MS: u64 = 20;
+    for wait_ms in [500, 200] {
+        let world = World::moving(STEP_MS);
+        let text = std::format!(
+            "{{ transport: {{ link: {{ tx: {{ queue: {{ congestion_control: {{ \
+             block: {{ wait_before_close: {} }} }} }} }} }} }} }}",
+            wait_ms * 1_000
+        );
+        let text = std::ffi::CString::new(text).expect("no NUL in the document");
+        world.configure_next_open(move |config| {
+            // SAFETY: the config the open is about to consume, loaned, and a C string.
+            let taken = unsafe { zext_config_apply_document(config, text.as_ptr()) };
+            assert_eq!(taken, Z_OK, "the document is read");
+        });
+        let sending = world.listening();
+        let stopped = world.dialling();
+        world.turns_to_rest();
+        world.stop_reading(&stopped, 0);
+        // SAFETY: the options and each payload are live values of this frame, and the session is the
+        // world's.
+        let blocking = || unsafe {
+            let mut options: crate::pubsub::z_put_options_t = core::mem::zeroed();
+            crate::pubsub::z_put_options_default(&mut options);
+            options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
+            let mut bytes = payload();
+            let from_ms = world.now_ms();
+            let code = z_put(
+                z_session_loan(sending.place()),
+                &key(),
+                z_bytes_move(&mut bytes),
+                &options,
+            );
+            (code, world.now_ms() - from_ms)
+        };
+        let mut taken = Vec::new();
+        let (code, took_ms) = (0..FILL_AT_MOST)
+            .find_map(|_| match blocking() {
+                (Z_OK, took_ms) => {
+                    taken.push(took_ms);
+                    None
+                }
+                refused => Some(refused),
+            })
+            .expect("a full link refuses a put");
+        assert!(
+            taken.iter().all(|took_ms| *took_ms < wait_ms / 8),
+            "CONTROL: {taken:?}"
+        );
+        assert!(
+            (wait_ms..=wait_ms + wait_ms / 8 + LOOKS_MS).contains(&took_ms),
+            "stated {wait_ms} ms: refused with {code} after {took_ms} ms"
+        );
+        world.read_again();
+        world.end([stopped, sending]);
     }
 }

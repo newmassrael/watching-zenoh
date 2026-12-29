@@ -346,6 +346,7 @@ fn refusal_code(refused: LinkSettingsRefused) -> ZResult {
         LinkSettingsRefused::Zero(_)
         | LinkSettingsRefused::NotOfItsKind(_)
         | LinkSettingsRefused::PastOuter { .. }
+        | LinkSettingsRefused::LeaseSpentSilent { .. }
         | LinkSettingsRefused::NoNode => Z_EINVAL,
     }
 }
@@ -666,10 +667,10 @@ pub(crate) enum SessionStacks {
 }
 
 /// The stacks a session opened from `cfg` opens over: those its links ride, or, when
-/// it names no link, the program's transport if the config is handed one. Its links are the group
-/// its keys join alone (`group`), which is their one transport (`crate::session::read_open`), and
-/// otherwise every connect locator and the listen locator; and beside them the groups the config's
-/// rows join, which ride a stack as the keys' links do.
+/// it names no link, the program's transport if the config is handed one. Its links are every
+/// connect locator and the listen locator, or the group a client joins off its connect locators
+/// alone (`group`), the rest being alternatives it opens none of (`crate::session::read_open`); and
+/// beside them the groups the config's rows join, which ride a stack as the keys' links do.
 #[cfg(feature = "app-transport")]
 pub(crate) fn session_stacks(
     cfg: &ConfigState,
@@ -689,7 +690,7 @@ pub(crate) fn session_stacks(
             _ => Some(on),
         };
     };
-    if let Some(group) = group {
+    if let Some(group) = group.filter(|_| open.dial_whatami == wz_session_core::WhatAmI::Client) {
         read(group);
     } else {
         #[cfg(not(feature = "listen-set"))]
@@ -2053,12 +2054,13 @@ mod tests {
             }
         }
 
-        // The stacks of an open under `policy`, whose choice of a group is the policy's. No config
-        // of this test listens on a group.
+        // The stacks of an open under `policy`, whose choice of a group it connects to is the
+        // policy's.
         let stacks = |cfg: &ConfigState,
                       open: &OpenConfig<'_>,
                       policy: &wz_session_core::policy::SessionPolicy| {
-            let group = crate::session::group_opened(open.listen, false, open.connect, policy);
+            let listened = open.listen.is_some_and(crate::session::is_group_endpoint);
+            let group = crate::session::group_opened(open.listen, listened, open.connect, policy);
             session_stacks(cfg, open, group)
         };
 
@@ -2165,10 +2167,24 @@ mod tests {
             SessionStacks::System
         );
 
-        // A group a session joins off its connect locators is its one transport, so the stack of the
-        // locator after it is none of the session's.
-        let mut cfg = ConfigState::default();
+        // A group listened on is joined beside what the session dials, so the stack of each is the
+        // session's.
         let group = c"udp/224.0.0.224:7447#iface=lo";
+        let mut cfg = ConfigState::default();
+        for (key, locator) in [(Z_CONFIG_LISTEN_KEY, group), (Z_CONFIG_CONNECT_KEY, DIAL)] {
+            assert_eq!(cfg.insert(key, locator.to_str().unwrap()), Z_OK);
+        }
+        handed(&mut cfg);
+        assert_eq!(state(&mut cfg, group, &system), Z_OK);
+        let open = open_config(&cfg).unwrap();
+        assert_eq!(
+            stacks(&cfg, &open, &crate::session::opening_policy()),
+            SessionStacks::Both
+        );
+
+        // A group a client joins off its connect locators is the first of its alternatives, so the
+        // stack of the locator after it is none of the session's.
+        let mut cfg = ConfigState::default();
         for locator in [DIAL.to_str().unwrap(), group.to_str().unwrap()] {
             assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, locator), Z_OK);
         }

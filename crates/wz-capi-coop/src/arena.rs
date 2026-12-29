@@ -517,6 +517,9 @@ pub enum ArenaPart {
     PeerInterestPool,
     PeerRowDirectory,
     KeptRequests,
+    /// The store of the replies each place of the faces has for its link while the link takes none.
+    #[cfg(wz_replies_by_link)]
+    UnsentReplies,
     /// What a plan leaves past the links' buffers, to say where in a page they start
     /// (`ArenaPlan::place_link_buffers`).
     #[cfg(wz_links_lent)]
@@ -628,6 +631,8 @@ impl ArenaPart {
             Self::LinkBufferRoom => ArenaRun::Kept,
             #[cfg(wz_rows_apart)]
             Self::EngineRows => ArenaRun::Kept,
+            #[cfg(wz_replies_by_link)]
+            Self::UnsentReplies => ArenaRun::Kept,
             #[cfg(feature = "lookup-walk")]
             Self::Lookup => ArenaRun::Kept,
             #[cfg(feature = "app-transport")]
@@ -704,6 +709,8 @@ impl ArenaPart {
             Self::PeerInterestPool => (c"peer interest pool", INTEREST_LIMITS.session.c_name()),
             Self::PeerRowDirectory => (c"peer row directory", c""),
             Self::KeptRequests => (c"kept requests", c""),
+            #[cfg(wz_replies_by_link)]
+            Self::UnsentReplies => (c"unsent replies", c"MAX_FACES + 1, MAX_REPLY_PAYLOAD_BYTES"),
             #[cfg(wz_links_lent)]
             Self::LinkBufferRoom => (c"places beside link buffers", c""),
             Self::GossipNodes => (c"gossip nodes", c"MAX_GOSSIP_NODES + 1"),
@@ -870,6 +877,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ADMISSION_ROWS
     + CLAIM_ROWS
     + ENGINE_TABLE_ROWS
+    + REPLY_STORE_ROWS
     + ENTROPY_ROWS
     + PROGRAM_QUEUE_ROWS
     + LINKS_WAKE_ROWS;
@@ -950,6 +958,9 @@ const LOOKUP_ROWS: usize = cfg!(feature = "lookup-walk") as usize;
 /// (`SessionRows::kept_bytes`): none where each send waits in place and owes none
 /// (`wz_owes_answers`).
 const KEPT_REQUEST_ROWS: usize = cfg!(wz_owes_answers) as usize;
+/// The stores of the replies the links have no room for, one for each place of the faces: none where
+/// the links share the engine's one (`wz_replies_by_link`).
+const REPLY_STORE_ROWS: usize = cfg!(wz_replies_by_link) as usize;
 /// The rows of a session's gossip where it is held in rows (`wz_gossip_rows`): its nodes, its
 /// faces and the span it owes in.
 const GOSSIP_ROWS: usize = 3 * cfg!(wz_gossip_rows) as usize;
@@ -2454,6 +2465,9 @@ pub struct PlaceRows {
     /// Where it laid the rows of the engine's own tables out.
     #[cfg(wz_rows_apart)]
     engine_rows_at: At,
+    /// Where it laid the stores of the unsent replies out, one for each set of the faces' tables.
+    #[cfg(wz_replies_by_link)]
+    reply_stores_at: At,
     /// Where it laid the entropy source's cell out.
     entropy_at: At,
     /// Where it laid the links' wake out, and its bytes: none for links that make no wake.
@@ -2589,6 +2603,8 @@ impl PlaceRows {
         claims_at: At::START,
         #[cfg(wz_rows_apart)]
         engine_rows_at: At::BODY,
+        #[cfg(wz_replies_by_link)]
+        reply_stores_at: At::BODY,
         entropy_at: At::START,
         #[cfg(feature = "app-transport")]
         links_wake: (At::START, Count::NONE),
@@ -2647,6 +2663,13 @@ impl PlaceRows {
     #[cfg(wz_rows_apart)]
     pub(crate) const fn engine_rows_at(&self) -> At {
         self.engine_rows_at
+    }
+
+    /// Where the plan laid the stores of the unsent replies out, one for each of its sets
+    /// ([`LaidPlan::face_sets`]).
+    #[cfg(wz_replies_by_link)]
+    pub(crate) const fn reply_stores_at(&self) -> At {
+        self.reply_stores_at
     }
 
     /// Where the plan laid the cell of the session's entropy source out, of the bytes the engine
@@ -3462,6 +3485,16 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 ArenaPart::KeptRequests,
                 1,
                 crate::engine::KEPT_REQUEST_BYTES,
+            );
+        }
+        // The replies a link has no room for, a store for each place of the faces: only their
+        // addresses, until a link takes nothing.
+        #[cfg(wz_replies_by_link)]
+        {
+            self.laid.places.reply_stores_at = self.put(
+                ArenaPart::UnsentReplies,
+                self.laid.session.face_sets.get(),
+                crate::engine::REPLY_STORE_BYTES,
             );
         }
         // The rows of the gossip of a session that may gossip, where it is held in rows: its
@@ -4845,9 +4878,9 @@ impl EntityRows {
 
     /// What counts the ABI's places ([`PlaceRow::count`]): the rows of each kind of the session's
     /// entities, and, in a build with the advanced plane, the bytes of the arena its advanced
-    /// publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES` in whole granules). What an
-    /// advanced subscriber holds back lies in its own place, which no cache and no other subscriber
-    /// takes a byte of.
+    /// publishers' caches always have to keep their samples in (`ADVANCED_CACHE_BYTES` in whole
+    /// granules). What an advanced subscriber holds back lies in its own place, whose bytes the caches
+    /// borrow while no subscriber is there.
     const fn kind_rows(&self) -> KindRows {
         let rows = KindRows::new(self.kinds);
         #[cfg(feature = "advanced")]

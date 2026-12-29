@@ -458,6 +458,60 @@ unsafe fn let_go_of_reply(handle: *mut c_void) -> bool {
     true
 }
 
+/// The one reply that says a reply was lost, the session's own "Reply lost"
+/// ([`wz_session_core::reply_sink::reply_lost_reply`]), in a place of the image: it is handed where
+/// there was no memory for a reply, so it takes none.
+struct LostReply(UnsafeCell<core::mem::MaybeUninit<LostParts>>);
+
+/// The parts of a [`LostReply`]: what its marshal views, and the marshal.
+struct LostParts {
+    sample: SampleRef<'static>,
+    marshal: ReplyMarshal,
+}
+
+// SAFETY: written once, under the lock of `LOST_IS_MADE`, before any reader is handed it, and read
+// as a kept reply shared by several owners is after, whose views are claimed atomically.
+unsafe impl Sync for LostReply {}
+
+static LOST: LostReply = LostReply(UnsafeCell::new(core::mem::MaybeUninit::uninit()));
+static LOST_IS_MADE: wz_platform::sync::Lock<bool> = wz_platform::sync::Lock::new(false);
+
+/// Let go of the reply the owned reply at `owned` holds, if it holds one, and have it hold the
+/// [`LostReply`] in its place. It counts one owner of its own, which never lets go, so no owner is
+/// its last and a take of a part of it leaves the part to the others.
+///
+/// # Safety
+/// `owned` points at an owned reply of the caller's, whole or null.
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn say_lost_in(owned: *mut c_void) {
+    let owned = owned.cast::<z_owned_reply_t>();
+    let parts = LOST.0.get().cast::<LostParts>();
+    // SAFETY: the parts are written once, where they stay, before the first read of them.
+    let marshal = unsafe {
+        let marshal = core::ptr::addr_of_mut!((*parts).marshal);
+        LOST_IS_MADE.with(|made| {
+            if !*made {
+                let view = wz_session_core::reply_sink::reply_lost_reply(0);
+                let sample = core::ptr::addr_of_mut!((*parts).sample);
+                sample.write(ReplyMarshal::sample_of(&view));
+                ReplyMarshal::write_lent(marshal, &view, &*sample, true);
+                core::ptr::addr_of_mut!((*marshal).holders).write(Holders::of(1));
+                *made = true;
+            }
+        });
+        marshal
+    };
+    // SAFETY: the caller's; the marshal is written.
+    unsafe {
+        z_reply_drop(z_reply_move(owned));
+        z_internal_reply_null(owned);
+        if (*marshal).holders.hold_once_more().is_ok() {
+            (*owned).handle = marshal.cast::<c_void>();
+        }
+    }
+}
+
 /// The kept reply of the reply `marshal`: one owner more of a reply kept already, the same
 /// object, and of a reply lent to a callback a copy in a place of its own from the pool of
 /// replies, bound at its final address. Every door that keeps a reply past its callback makes it,
@@ -565,6 +619,7 @@ crate::abi::impl_boxed_element!(
     free_reply_marshal,
     keep_reply,
     reply_holding,
+    crate::handlers::ChannelElement::Reply,
     z_internal_reply_null,
     z_internal_reply_check,
     z_reply_loan,
@@ -1871,6 +1926,22 @@ pub unsafe extern "C" fn z_reply_err(
     guard_val(|| match reply_marshal(reply) {
         Some(marshal) if !marshal.is_ok => marshal.err_cell.get().cast_const().cast(),
         _ => core::ptr::null(),
+    })
+}
+
+/// A reply a program keeps, for the tests of what holds one.
+#[cfg(test)]
+pub(crate) fn kept_for_test() -> z_owned_reply_t {
+    let view = ReplyRef::new(1, "demo/kept", ReplyKind::Put, b"v");
+    lent_marshal(&view, true, |lent| {
+        let cell = crate::abi::Cell::lending(core::ptr::from_ref(lent));
+        // SAFETY: an owned reply of this frame, whose null value is all zero bits, and a cell read
+        // while the reply is lent.
+        unsafe {
+            let mut kept: z_owned_reply_t = core::mem::zeroed();
+            assert_eq!(z_reply_clone(&mut kept, cell.as_loaned()), Z_OK);
+            kept
+        }
     })
 }
 

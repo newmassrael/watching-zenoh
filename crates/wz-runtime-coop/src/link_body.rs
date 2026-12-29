@@ -19,8 +19,8 @@ use wz_session_core::link::RingRecord;
 #[cfg(wz_room_promises)]
 use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
-    BoxedLinkDriver, CloseWait, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
-    TxQueueShape, TxSlot,
+    BoxedLinkDriver, Carried, CloseWait, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer,
+    RoomWait, TxLent, TxQueueShape, TxSlot,
 };
 #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
 use wz_session_core::link::{LinkKind, LinkSubject};
@@ -312,7 +312,34 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         reliability: Reliability,
         priority: Priority,
     ) -> LinkSendOutcome {
-        on_flow!(self, flow => flow.tx_slot_send(slot, start, len, reliability, priority))
+        self.tx_slot_send_carrying(slot, start, len, reliability, priority, Carried::NONE)
+    }
+
+    // As `Self::tx_slot_send`.
+    #[inline(always)]
+    fn tx_slot_send_carrying(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+        carried: Carried,
+    ) -> LinkSendOutcome {
+        match self {
+            LinkBody::Flow(flow) => {
+                flow.tx_slot_send_carrying(slot, start, len, reliability, priority, carried)
+            }
+            LinkBody::Added(link) => {
+                link.tx_slot_send_carrying(slot, start, len, reliability, priority, carried)
+            }
+        }
+    }
+
+    // A flow keeps what its wire did not take in its ring; an added link is asked as it is made.
+    #[cfg(feature = "link-loss-count")]
+    fn take_unwritten(&self) -> wz_session_core::link::LostFrames {
+        on_flow!(self, flow => flow.take_unwritten())
     }
 
     // A stream leaves a batch a window filled in its ring while the ring has room for another, to
@@ -328,9 +355,14 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     ) -> LinkSendOutcome {
         let grant = record.lent().grant;
         match self {
-            LinkBody::Flow(flow) => {
-                flow.tx_slot_park(grant.slot, grant.headroom, len, reliability, priority)
-            }
+            LinkBody::Flow(flow) => flow.tx_slot_park(
+                grant.slot,
+                grant.headroom,
+                len,
+                reliability,
+                priority,
+                record.carried(),
+            ),
             LinkBody::Added(link) => link.ring_park(record, len, reliability, priority),
         }
     }
@@ -344,8 +376,9 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         len: usize,
         reliability: Reliability,
         priority: Priority,
+        carried: Carried,
     ) -> Option<LinkSendOutcome> {
-        on_flow!(self, flow => flow.tx_offer(slot, start, len, reliability, priority))
+        on_flow!(self, flow => flow.tx_offer(slot, start, len, reliability, priority, carried))
     }
 
     // Copied into a slot and offered as a lent frame is, through this body's own entries, so a
@@ -356,11 +389,12 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         bytes: &[u8],
         reliability: Reliability,
         priority: Priority,
+        carried: Carried,
     ) -> Option<LinkSendOutcome> {
         if let LinkBody::Added(link) = self {
-            return link.tx_offer_copied(bytes, reliability, priority);
+            return link.tx_offer_copied(bytes, reliability, priority, carried);
         }
-        crate::link_storage::offer_copied(self, bytes, reliability, priority)
+        crate::link_storage::offer_copied(self, bytes, reliability, priority, carried)
     }
 
     // A stream publishes the Close behind every frame lent before it; a datagram socket takes each
@@ -409,9 +443,14 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
-    #[cfg(not(feature = "keeps-rest"))]
+    #[cfg(wz_waits_in_call)]
     fn ended_a_wait(&self) -> bool {
         on_flow!(self, flow => flow.ended_a_wait())
+    }
+
+    #[cfg(not(feature = "keeps-rest"))]
+    fn leaves_rest(&self) -> bool {
+        on_flow!(self, flow => flow.leaves_rest())
     }
 
     #[cfg(wz_bands_share_ring)]
@@ -423,6 +462,13 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     #[inline(never)]
     fn set_lease(&self, lease_ms: u64) {
         on_flow!(self, flow => flow.set_lease(lease_ms))
+    }
+
+    // Out of line: the session's look at a link it bounds is its one caller.
+    #[cfg(feature = "reader-never-waits")]
+    #[inline(never)]
+    fn takes_nothing_ms(&self, now_ms: u64) -> u32 {
+        on_flow!(self, flow => flow.takes_nothing_ms(now_ms))
     }
 
     // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.
@@ -653,8 +699,22 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[cfg(feature = "keeps-rest")]
+    fn silent_for(&self, silent_us: u64) {
+        on_flow!(self, flow => flow.silent_for(silent_us))
+    }
+
+    #[cfg(feature = "keeps-rest")]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         on_flow!(self, flow => flow.write_owed_now())
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn read_ahead(&self) -> Option<bool> {
+        on_flow!(self, flow => flow.read_ahead())
+    }
+
+    fn loses_untold(&self) -> bool {
+        on_flow!(self, flow => flow.loses_untold())
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

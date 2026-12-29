@@ -26,6 +26,10 @@ use wz_runtime_coop::ClockSource;
 #[cfg(feature = "link-takeover")]
 use wz_session_core::link_admission::{HeldLink, TakesOver};
 use wz_session_core::locality::Locality;
+#[cfg(feature = "push")]
+use wz_session_core::policy::KeepAlivePace;
+#[cfg(feature = "push")]
+use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "push")]
 use wz_session_core::qos::CongestionControl;
@@ -2710,6 +2714,80 @@ fn a_datagram_the_ended_socket_refused_ends_its_link_and_its_peer_dials_again() 
     });
 }
 
+/// A read that waits on a `udp/` link while a put meets the end of its socket is woken by that put
+/// and ends the link with no time passed: nothing comes in by a socket that has ended, so no wait
+/// on it would say so. The dialling peer is read as its read task reads it
+/// (`Sim::read_task_at_each_rest`), the put made inside its first wait at rest. The CONTROL is that
+/// the put met the end. Turned red by a datagram link that keeps its socket's end and tells its
+/// sender nothing of it (`StreamFlow::owes_its_end`), whose reader sleeps to its next KeepAlive. Run
+/// under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "push",
+    feature = "udp-listen",
+    feature = "std",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "reader-never-waits"
+))]
+#[test]
+fn a_put_that_meets_the_end_of_its_datagram_socket_wakes_the_read_that_waits_on_it() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// ENODEV, as Linux numbers it: the interface the socket is held to is gone.
+    const ENDED: i32 = 19;
+    /// What the refused datagram is longer than, which no KeepAlive is.
+    const PAST: usize = 100;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+            config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+        });
+        let mut config = client_config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xc1),
+            ..config
+        });
+        config.redial_ms = core::num::NonZeroU64::new(100);
+        let peer = sim.open_ip_on(host(3), config.dial(vec![endpoint]));
+        sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
+        sim.turns_to_rest();
+        assert_eq!(peer.faces_up(), 1, "CONTROL: the link stands");
+
+        sim.refuse_next_datagram_of(host(3), PAST, ENDED);
+        let found = Rc::new(Cell::new(None));
+        let (putting, clock, out) = (peer.clone(), sim.clock(), found.clone());
+        let mut put_us = 0;
+        sim.read_task_at_each_rest(&peer, move |rest| {
+            if rest == 0 {
+                put_us = clock.now_us();
+                // Answered as the session's policy answers a put to a link gone.
+                let _ = putting.publish_on_wire_all(
+                    "demo/up/x",
+                    &WireKey::literal(),
+                    &[0x5a; 2 * PAST],
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                return true;
+            }
+            // The next rest: of the same wait where the put did not end it.
+            out.set(Some((putting.faces_up(), clock.now_us() - put_us)));
+            false
+        });
+        assert!(
+            !sim.owes_a_refusal(host(3)),
+            "CONTROL: the put met the end of its socket"
+        );
+        assert_eq!(
+            found.get(),
+            Some((0, 0)),
+            "links up at the read's next rest, and how long after the put it came (seed {seed:#x})"
+        );
+    });
+}
+
 /// The puts a client writes in one batch window reach a listener's subscriber over the stream
 /// link where they lie in the link's receive buffer: each put is handed once where it lies, none
 /// copied, and the listener hands them all out in a few reads however many the batch holds (one
@@ -3164,11 +3242,11 @@ fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
 
 /// A put of a listener with two clients takes the session once, to answer it and read the faces
 /// it goes to, and sends each face its leg with that face's send place alone held
-/// (`Session::put_on_faces`): a droppable put whose wait for its turn on one face's place is
-/// spent while another sender holds it is dropped on that face alone, the listener opened under
-/// `held-publish-drop = held-faces`, and the other face is sent it once; its caller is answered as
-/// sent, so a caller that sends again on a failure hands that face no second copy.
-/// With the place free, a blocking put takes the session once too and reaches each face once. The
+/// (`Session::put_on_faces`), and again only to count a leg it dropped on that face's link: a
+/// droppable put whose wait for its turn on one face's place is spent while another sender holds it
+/// is dropped on that face alone, the listener opened under `held-publish-drop = held-faces`, and
+/// the other face is sent it once; its caller is answered as sent, so a caller that sends again on a
+/// failure hands that face no second copy. With the place free, a blocking put takes the session once too and reaches each face once. The
 /// place is held by the test's own thread, as a send holds it, and the put is made inside that hold
 /// barred from a wait on a face (`NoFaceWait`), so a leg that waited for the held place panics
 /// rather than hangs. Turned red by a put that takes the session for each face's leg, by a
@@ -3226,8 +3304,8 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
             .expect("a client's face holds its link at the first place");
         assert_eq!(
             takes() - before,
-            1,
-            "one take for the put, whatever its faces"
+            1 + usize::from(cfg!(feature = "link-facts")),
+            "one take for the put, whatever its faces, and one to count its loss on the held one"
         );
         assert_eq!(
             dropped,
@@ -4822,7 +4900,7 @@ fn a_put_kept_for_the_other_face_leaves_ahead_of_the_close() {
 /// next bare put asks again and keeps the plan, and the put after it is written from the plan.
 /// The place is held by the test's own thread, as a send holds it. The session states
 /// `held-publish-drop = held-faces`, the one under which a droppable put is dropped on the held
-/// face alone: under the build's default, zenoh-pico's `every-face`, no face is sent it. Turned
+/// face alone: under `every-face`, which a build may state, no face is sent it. Turned
 /// red by a try under the deciding take that a debug build fails on (`found_held`), by a plan kept
 /// past a face not asked, or by one not kept once the place is free. Run under each seed of
 /// `SEEDS`, every session handed to the world.
@@ -5614,12 +5692,14 @@ fn batch_heads(stream: &[u8]) -> Vec<u8> {
 /// standing still, the world at rest and the lease a minute, so a keep-alive tick is twenty
 /// seconds: the simulation, the two sessions, and what the stream of `recorded` carried away from
 /// it. With `declares` the listener declared a subscriber before the client came, which its
-/// bring-up replays to it.
+/// bring-up replays to it. The client paces its keep-alives by `pace`, the listener by the
+/// build's default.
 #[cfg(feature = "push")]
 fn link_up_and_still(
     seed: u64,
     recorded: IpAddr,
     declares: bool,
+    pace: KeepAlivePace,
 ) -> (Sim, HandedSession, HandedSession) {
     let sim = Sim::new(seed);
     sim.record_writes_from(recorded);
@@ -5637,16 +5717,18 @@ fn link_up_and_still(
             )
             .expect("the listener declares the subscriber");
     }
-    let client = sim.open_handed(
-        host(3),
-        client_config()
-            .with(|config| CoopConfig {
-                zid: config_zid(0xc1),
-                lease_ms: 60_000,
-                ..config
-            })
-            .dial(vec![endpoint]),
-    );
+    let config = client_config()
+        .with(|config| CoopConfig {
+            zid: config_zid(0xc1),
+            lease_ms: 60_000,
+            ..config
+        })
+        .dial(vec![endpoint]);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_keep_alive_pace(pace)
+        .expect("a pace this build holds");
+    let client = sim.open_handed_under(host(3), config, policy);
     sim.turns_until("the client's face", || {
         listener.faces_up() == 1 && client.faces_up() == 1
     });
@@ -5669,8 +5751,8 @@ fn heads_after_open(seed: u64, sim: &Sim) -> Vec<u8> {
     heads[opened + 1..].to_vec()
 }
 
-/// The side that dialled sends one KeepAlive as the link comes up, for its opening keep-alive
-/// tick, which ends at the establishment, and the side that accepted sends none, its first tick
+/// Under the pace `tick` the side that dialled sends one KeepAlive as the link comes up, for its
+/// opening keep-alive tick, which ends at the establishment, and the side that accepted sends none, its first tick
 /// begun by its answer to the Open: with the clock standing still, the client's stream carries a
 /// KeepAlive right after its Open, the listener's carries the Frame of the declaration its
 /// bring-up replays, and neither sends another within the tick. CONTROL: each side sent its Open,
@@ -5685,7 +5767,8 @@ fn the_dialling_side_alone_sends_a_keep_alive_as_its_link_comes_up() {
     let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
     let count = |heads: &[u8]| heads.iter().filter(|&&id| id == T_MID_KEEP_ALIVE).count();
     each_seed(|seed| {
-        let (sim, listener, client) = link_up_and_still(seed, SESSION_HOST, true);
+        let (sim, listener, client) =
+            link_up_and_still(seed, SESSION_HOST, true, KeepAlivePace::Tick);
         let accepted = heads_after_open(seed, &sim);
         assert_eq!(
             accepted.first(),
@@ -5710,7 +5793,7 @@ fn the_dialling_side_alone_sends_a_keep_alive_as_its_link_comes_up() {
         });
     });
     each_seed(|seed| {
-        let (sim, _listener, _client) = link_up_and_still(seed, host(3), true);
+        let (sim, _listener, _client) = link_up_and_still(seed, host(3), true, KeepAlivePace::Tick);
         let dialled = heads_after_open(seed, &sim);
         assert_eq!(
             dialled.first(),
@@ -5718,6 +5801,38 @@ fn the_dialling_side_alone_sends_a_keep_alive_as_its_link_comes_up() {
             "seed {seed:#x}: the client's opening KeepAlive follows its Open: {dialled:?}"
         );
         assert_eq!(count(&dialled), 1, "seed {seed:#x}: {dialled:?}");
+    });
+}
+
+/// Paced after its last send, the side that dialled sends no KeepAlive as the link comes up, for
+/// its Open is its last send, and its first one interval after that Open: none in the nineteen
+/// seconds after, and one once the twenty of the interval are over. The CONTROL is the opening
+/// KeepAlive the same link sends under `tick`
+/// ([`the_dialling_side_alone_sends_a_keep_alive_as_its_link_comes_up`]). Turned red by an Open
+/// that stamps no send (`TxRoute::clock`), or a first due read from the establishment's tick. Run
+/// under each seed of `SEEDS`, both sessions handed to the world.
+#[test]
+#[cfg(all(feature = "push", feature = "keep-alive-after-send"))]
+fn a_dialled_link_paced_after_its_last_send_sends_its_first_keep_alive_an_interval_after_its_open()
+{
+    use wz_codecs::wire_const::T_MID_KEEP_ALIVE;
+    each_seed(|seed| {
+        let (sim, _listener, _client) =
+            link_up_and_still(seed, host(3), false, KeepAlivePace::AfterLastSend);
+        sim.advance_ms(19_000);
+        sim.turns_to_rest();
+        assert_eq!(
+            heads_after_open(seed, &sim),
+            Vec::<u8>::new(),
+            "seed {seed:#x}: nothing within the interval"
+        );
+        sim.advance_ms(1_100);
+        sim.turns_to_rest();
+        assert_eq!(
+            heads_after_open(seed, &sim),
+            [T_MID_KEEP_ALIVE],
+            "seed {seed:#x}: one as the interval ends"
+        );
     });
 }
 
@@ -5732,7 +5847,8 @@ fn the_dialling_side_alone_sends_a_keep_alive_as_its_link_comes_up() {
 fn an_accepted_link_left_idle_sends_its_first_keep_alive_a_tick_after_its_open() {
     use wz_codecs::wire_const::T_MID_KEEP_ALIVE;
     each_seed(|seed| {
-        let (sim, listener, _client) = link_up_and_still(seed, SESSION_HOST, false);
+        let (sim, listener, _client) =
+            link_up_and_still(seed, SESSION_HOST, false, KeepAlivePace::DEFAULT);
         assert_eq!(
             heads_after_open(seed, &sim),
             Vec::<u8>::new(),

@@ -1,0 +1,15 @@
+summary = '''
+A session of a library that carries `keep-alive-after-send`, whose build and program state no
+`keep-alive-pace`, opens at `after-last-send`: a link's KeepAlive leaves one interval after it last
+sent anything, where it left at the end of each interval the link was silent in (`tick`). A library
+built from the zenoh-pico preset, and a session that names the profile `zenoh-pico`, keep `tick`.
+The profiles `standard` and `extended` state `after-last-send` too, and `standard` is each policy at
+the core's default, no longer said to be zenoh-pico's own value.
+'''
+change = "meaning"
+reason = '''
+Under `tick` a link that sends just after an interval began is silent for up to two, so a lease of two
+intervals or fewer is spent by a link that is alive. The owner approved the structure and its defaults
+on 2026-12-29; the reason is the judgment of the owner's delegate.
+'''
+approved_by = "the owner, 2026-12-29"

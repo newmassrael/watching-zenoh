@@ -424,6 +424,13 @@ pub enum IterationEvent<'a, 'f> {
     /// reassembly-internal abort/refuse reasons) so this variant — and every
     /// consumer's match — stays feature-independent.
     ReassemblyDropped(ReassemblyDropReason),
+    /// Numbers of the peer's reliable channel were jumped over on a link that stays, and a
+    /// declaration of the peer's may have been among them ([`crate::sn::GapEnd`]): fired before the
+    /// frame that showed the jump is read, at every such jump. Whoever keeps what the peer declared
+    /// reads it from here on as missing one, which reaches every entity
+    /// (`crate::slot_observer::SlotObserverOf::miss_declarations_among`), until the link is gone.
+    /// Ungated, as the others. `Copy`.
+    DeclarationsMissed,
     /// R311y784 — a multicast group peer left, by its own Close or by lease
     /// expiry. Fired ONCE per departing peer, BEFORE its pool slot recycles,
     /// which is the only window in which its zid still exists to report.
@@ -2987,6 +2994,14 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
             self.declare.body,
             V::CodecZenohDeclToken(_) | V::CodecZenohUndeclToken(_)
         )
+    }
+
+    /// Whether it says a token is alive, and is no retraction of one.
+    #[cfg(feature = "liveliness-get")]
+    #[inline(always)]
+    pub fn of_alive_token(self) -> bool {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        matches!(self.declare.body, V::CodecZenohDeclToken(_))
     }
 
     /// The record it is, for a reader of every kind.

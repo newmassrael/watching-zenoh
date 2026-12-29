@@ -147,7 +147,27 @@ enum Meet {
     /// As `Dialled(None)`, past another publisher's node, which stands linked: each a peer, or each a
     /// client, which ends no declarations.
     Second { peers: bool },
+    /// As `Dialled(None)`, or as `Dials(0)` with the dial answered late, the node reached once the
+    /// time of the get the subscriber asked as it was declared is over.
+    Reached { dials: bool },
+    /// As `Dials`, its open long done, and nothing said on the link arrives from the subscriber's
+    /// declaration on; the time of its get is over before the link is lost and dialled again.
+    Unheard,
 }
+
+impl Meet {
+    /// How long the subscriber's gets are given, in milliseconds: 0 for the default, which is as
+    /// long as a link that says nothing is given.
+    fn timeout_ms(self) -> u64 {
+        match self {
+            Self::Reached { .. } | Self::Unheard => GET_MS,
+            _ => 0,
+        }
+    }
+}
+
+/// The time of a get that ends before its link does.
+const GET_MS: u64 = 2_000;
 
 /// One order of a publisher's node and a late subscriber's.
 #[derive(Clone, Copy, Debug)]
@@ -192,11 +212,13 @@ unsafe fn publisher(
 /// A subscriber on `key` that recovers what it missed and asks for every value, of the
 /// publishers it `detects` later too. Where `tail`, it hears the publisher's beacon, which tells the
 /// last values the link had no room for beside what else it carried, as nothing is put after them.
+/// Each of its gets is given `timeout_ms` ([`Meet::timeout_ms`]).
 unsafe fn subscriber(
     node: &z_owned_session_t,
     key: &z_view_keyexpr_t,
     detects: bool,
     tail: bool,
+    timeout_ms: u64,
     told: &Told,
 ) -> ze_owned_advanced_subscriber_t {
     let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
@@ -205,6 +227,7 @@ unsafe fn subscriber(
     options.history.is_enabled = true;
     options.history.detect_late_publishers = detects;
     options.recovery.last_sample_miss_detection.is_enabled = tail;
+    options.query_timeout_ms = timeout_ms;
     let mut closure = std::mem::zeroed();
     let context = told as *const Told as *mut c_void;
     let made = z_closure_sample(&mut closure, Some(on_sample), None, context);
@@ -253,7 +276,9 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
     let tail = case.puts != 0 || case.extra != 0;
     let joins = |hears: &z_owned_session_t| {
         let held = others(hears, "h", case.extra);
-        (held, subscriber(hears, &key, case.detects, tail, &told))
+        let timeout_ms = case.meet.timeout_ms();
+        let subscriber = subscriber(hears, &key, case.detects, tail, timeout_ms, &told);
+        (held, subscriber)
     };
     let put_on = |publisher: &_, turns: u32| {
         for _ in 0..turns {
@@ -288,6 +313,48 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
                 world.turn();
             }
             streams.lose();
+            put_on(&publisher, case.puts);
+            nodes = vec![hears, writes];
+        }
+        Meet::Reached { dials: false } => {
+            let hears = streams.open_listening(&world, &mut config(case.hears));
+            let joined = joins(&hears);
+            world.for_ms(2 * GET_MS);
+            let writes = streams.open_dialling(&world, &mut config(case.writes));
+            (held, publisher) = begun(&writes);
+            held.extend(joined.0);
+            subscriber = joined.1;
+            put_on(&publisher, case.puts);
+            nodes = vec![writes, hears];
+        }
+        Meet::Reached { dials: true } => {
+            let writes = streams.open_listening(&world, &mut config(case.writes));
+            (held, publisher) = begun(&writes);
+            let from = streams.next_session();
+            streams.answer_dials(from, Streams::LOCATOR, Answers::Late);
+            let hears = streams.open_dialling(&world, &mut config(case.hears));
+            let joined = joins(&hears);
+            held.extend(joined.0);
+            subscriber = joined.1;
+            world.for_ms(2 * GET_MS);
+            assert_eq!(world.faces_up(&hears), 0, "CONTROL: no link stands");
+            streams.answer_dials(from, Streams::LOCATOR, Answers::AtOnce);
+            put_on(&publisher, case.puts);
+            nodes = vec![hears, writes];
+        }
+        Meet::Unheard => {
+            let writes = streams.open_listening(&world, &mut config(case.writes));
+            (held, publisher) = begun(&writes);
+            let hears = streams.open_dialling(&world, &mut config(case.hears));
+            world.for_ms(1_000);
+            streams.hold();
+            let joined = joins(&hears);
+            held.extend(joined.0);
+            subscriber = joined.1;
+            world.for_ms(GET_MS + 500);
+            assert_eq!(world.faces_up(&hears), 1, "CONTROL: the link stands");
+            streams.lose();
+            streams.let_go();
             put_on(&publisher, case.puts);
             nodes = vec![hears, writes];
         }
@@ -440,7 +507,6 @@ const PACES: [(Option<usize>, Option<usize>); 5] = [
 /// Run every pace, with and without other declarations, of the cases `forms` names, and fail with
 /// each a subscriber was not handed whole.
 fn all_whole(forms: &[(Meet, u32, bool)]) {
-    let _program = crate::programs::admit();
     let mut short = Vec::new();
     for (writes, hears) in PACES {
         for extra in [0, 40] {
@@ -475,6 +541,7 @@ fn all_whole(forms: &[(Meet, u32, bool)]) {
 /// answered (`Session::awaits_node` answering no, `State::await_node` noting nothing).
 #[test]
 fn a_late_subscriber_is_handed_the_cache_at_any_pace() {
+    let _program = crate::programs::admit();
     let mut forms = Vec::new();
     for after_ms in [0, 5, 1_000] {
         for puts in [0, 10] {
@@ -491,6 +558,7 @@ fn a_late_subscriber_is_handed_the_cache_at_any_pace() {
 /// one (`outcome_of`), or by a node's coming that is not counted (`GetRoom::node_came`).
 #[test]
 fn a_history_whose_link_is_lost_is_handed_on_once_it_is_up_again() {
+    let _program = crate::programs::admit();
     let mut forms = Vec::new();
     for turns in 0..8 {
         for puts in [0, 10] {
@@ -502,12 +570,127 @@ fn a_history_whose_link_is_lost_is_handed_on_once_it_is_up_again() {
     all_whole(&forms);
 }
 
+/// The numbers a subscriber that recovers what it missed is handed of a publisher whose link is lost,
+/// three values put meanwhile, and lost again this many `turns` after the next value told of them, to
+/// come `back` or not.
+unsafe fn recovered(turns: u32, back: bool) -> Vec<u32> {
+    let told = Told::default();
+    let world = World::new();
+    let streams = Streams::new();
+    let key = key_of(c"demo/adv/hole");
+    let writes = streams.open_listening(&world, &mut config(None));
+    let publisher = publisher(&writes, &key);
+    let hears = streams.open_dialling(&world, &mut config(None));
+    world.for_ms(1_000);
+    let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+    ze_advanced_subscriber_options_default(&mut options);
+    options.recovery.is_enabled = true;
+    let mut closure = std::mem::zeroed();
+    let context = std::ptr::from_ref(&told).cast_mut().cast::<c_void>();
+    let made = z_closure_sample(&mut closure, Some(on_sample), None, context);
+    assert_eq!(made, Z_OK);
+    let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+    let declared = ze_declare_advanced_subscriber(
+        z_session_loan(&*hears),
+        &mut subscriber,
+        z_view_keyexpr_loan(&key),
+        z_closure_sample_move(&mut closure),
+        &mut options,
+    );
+    assert_eq!(declared, Z_OK);
+    world.for_ms(1_000);
+    put(&publisher);
+    world.for_ms(1_000);
+    assert_eq!(*told.lock().unwrap(), [0], "CONTROL: the link carries");
+    streams.lose();
+    for _ in 0..3 {
+        put(&publisher);
+    }
+    world.for_ms(2_000);
+    put(&publisher);
+    for _ in 0..turns {
+        world.turn();
+    }
+    if back {
+        streams.lose();
+        world.for_ms(2_000);
+        // Says that the one before it is missing where the second loss took that too.
+        put(&publisher);
+        world.for_ms(15_000);
+        let handed = told.lock().unwrap().clone();
+        retract(subscriber, publisher, Vec::new());
+        for node in [hears, writes] {
+            world.close(node);
+        }
+        return handed;
+    }
+    streams.lose();
+    let mut publisher = publisher;
+    let retracted = ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher));
+    assert_eq!(retracted, Z_OK);
+    world.close(writes);
+    world.for_ms(2_000);
+    assert_eq!(*told.lock().unwrap(), [0], "CONTROL: what came is held");
+    world.for_ms(15_000);
+    let handed = told.lock().unwrap().clone();
+    let retracted = ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
+    assert_eq!(retracted, Z_OK);
+    world.close(hears);
+    handed
+}
+
+/// A subscriber whose link goes while what it missed is asked for is handed all of it once the link is
+/// up again. Turned red by a recovery get that ended with its link taken for one that says the hole is
+/// gone (`State::owe_to_node`).
+#[test]
+fn a_recovery_whose_link_is_lost_is_asked_for_once_it_is_up_again() {
+    let _program = crate::programs::admit();
+    for turns in 0..8 {
+        // SAFETY: every value is a live local of the call, let go of once.
+        let handed = unsafe { recovered(turns, true) };
+        assert!(whole(&handed, 6), "lost {turns} turns on: {handed:?}");
+    }
+}
+
+/// What a subscriber holds back for a node that never comes back goes on once the time of the get its
+/// link's end cut is over, with nothing else to walk the subscriber. Turned red by a wait for a node
+/// with no instant the session tells it by (`Session::awaits_node_after`).
+#[test]
+fn what_a_recovery_held_goes_on_when_its_node_never_comes_back() {
+    let _program = crate::programs::admit();
+    // SAFETY: every value is a live local of the call, let go of once.
+    let handed = unsafe { recovered(0, false) };
+    assert_eq!(handed, [0, 4]);
+}
+
+/// A subscriber whose get for the history ran out of time asking no node, or one whose link was lost
+/// with nothing said on it, is handed the whole of it by the node its session reaches next, detecting
+/// late publishers or not. Turned red by a get that ran out of time taken for one that was answered.
+#[test]
+fn a_history_out_of_time_is_asked_of_the_node_that_comes_next() {
+    let _program = crate::programs::admit();
+    let mut forms = Vec::new();
+    for meet in [
+        Meet::Reached { dials: false },
+        Meet::Reached { dials: true },
+        Meet::Unheard,
+    ] {
+        for puts in [0, 10] {
+            for detects in [false, true] {
+                forms.push((meet, puts, detects));
+            }
+        }
+    }
+    all_whole(&forms);
+}
+
 /// A subscriber declared while its session's first dials are out is handed what the node at the end
 /// of each keeps, whichever of the endpoints answers last and detecting late publishers or not: what
 /// an open that waited for its links would have had the declaration ask. Turned red by a history
-/// asked of the links that stand alone (`Session::opening_node_after` answering that none comes).
+/// asked of the links that stand alone (`Session::node_after` answering that none comes).
 #[test]
 fn a_subscriber_declared_while_its_node_dials_is_handed_each_nodes_cache() {
+    let _program = crate::programs::admit();
     let mut forms = Vec::new();
     for (second, other) in [(false, false), (true, false), (true, true)] {
         for turns in [0, 1, 40] {
@@ -560,6 +743,7 @@ fn a_node_reached_by_a_later_dial_is_asked_where_late_publishers_are_detected() 
 /// node came or at any turn of the first of its link. Turned red as the test above is.
 #[test]
 fn a_subscriber_dialled_by_a_late_publisher_is_handed_the_cache_at_any_pace() {
+    let _program = crate::programs::admit();
     let mut forms = Vec::new();
     for detects in [false, true] {
         forms.push((Meet::Dialled(None), 0, detects));
@@ -576,6 +760,7 @@ fn a_subscriber_dialled_by_a_late_publisher_is_handed_the_cache_at_any_pace() {
 /// node still declares (`Session::may_declare` answering no).
 #[test]
 fn a_second_late_publishers_cache_is_handed_on_before_what_it_puts() {
+    let _program = crate::programs::admit();
     let mut forms = Vec::new();
     for peers in [false, true] {
         for puts in [0, 60] {

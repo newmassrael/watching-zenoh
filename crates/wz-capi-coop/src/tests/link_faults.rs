@@ -593,6 +593,61 @@ fn a_put_a_window_holds_when_its_link_drops_is_lost_with_the_link() {
     });
 }
 
+/// Every message the client's link took and its stream did not is counted lost once as the link
+/// ends, whatever its put was answered and wherever the link held it: in the batch a window holds
+/// open, or in a frame handed over that the stream had no room for. The peer hears none of them.
+/// The CONTROL is a put answered as sent that is not counted while the link stands. Turned red by a
+/// link that ends with frames it has not written and counts none of their messages
+/// (`LinkTx::count_unwritten`).
+#[cfg(feature = "session-counts")]
+#[test]
+fn what_a_full_link_held_as_it_ended_is_counted_lost() {
+    use wz_capi_port::BatchStep;
+    /// More puts than the link holds frames of.
+    const PUTS: u64 = 8;
+    let lost = |side: &IpEngine| {
+        wz_capi_port::SessionApi::session_counts(side)
+            .expect("an open session reads its counts")
+            .messages_lost
+    };
+    for window in [false, true] {
+        for bytes in [8, 300] {
+            each_seed(|seed| {
+                let (sim, (listener, heard), (client, _), at) = linked(seed);
+                let before = lost(&client);
+                if window {
+                    assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+                }
+                sim.withhold_room(LISTENER_AT);
+                let sent = (0..PUTS)
+                    .filter(|_| put(&client, &vec![0x5a; bytes]).is_ok())
+                    .count() as u64;
+                let refused = lost(&client) - before;
+                assert!(
+                    sent > 0 && refused < PUTS,
+                    "CONTROL: seed {seed:#x}: {sent} sent, {refused} counted lost"
+                );
+                sim.end_stream_at(at);
+                sim.turns_until("the client to dial its link again", || {
+                    sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2
+                });
+                sim.give_room(LISTENER_AT);
+                sim.turns_until("the link to come up again", || both_up(&listener, &client));
+                if window {
+                    let _ = client.batch_all(BatchStep::Stop);
+                }
+                sim.turns_to_rest();
+                assert!(heard_of(&heard).is_empty(), "CONTROL: seed {seed:#x}");
+                assert_eq!(
+                    lost(&client) - before,
+                    PUTS,
+                    "seed {seed:#x}: window {window}, {bytes} bytes: {sent} sent, {refused} refused"
+                );
+            });
+        }
+    }
+}
+
 /// What `side` says of its one link: the messages it lost in its current life, and over every
 /// life of its face.
 #[cfg(feature = "link-facts")]

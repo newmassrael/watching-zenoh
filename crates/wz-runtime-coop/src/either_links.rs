@@ -851,6 +851,7 @@ fn listen_on_side<N, A, B>(
     on: Result<&A, &B>,
     at: Locator,
     endpoint: &str,
+    row: Option<usize>,
     keep: impl FnOnce(EitherListener<A::Listener, B::Listener>) -> Result<(), LinkOpenError>,
 ) -> Result<(), LinkOpenError>
 where
@@ -859,8 +860,8 @@ where
     B: SessionLinks<N, Body = A::Body>,
 {
     match on {
-        Ok(links) => links.listen_in(at, endpoint, |port| keep(EitherListener::Left(port))),
-        Err(links) => links.listen_in(at, endpoint, |port| keep(EitherListener::Right(port))),
+        Ok(links) => links.listen_in(at, endpoint, row, |port| keep(EitherListener::Left(port))),
+        Err(links) => links.listen_in(at, endpoint, row, |port| keep(EitherListener::Right(port))),
     }
 }
 
@@ -1268,14 +1269,16 @@ where
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<Self::Listener, LinkOpenError> {
-        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, keep))
+        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, row, keep))
     }
 
     fn listen_in(
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
         keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
     ) -> Result<(), LinkOpenError> {
         let on = match self {
@@ -1284,7 +1287,7 @@ where
             #[cfg(feature = "link-settings")]
             Self::Both(both) => Err(&both.program),
         };
-        listen_on_side(on, at, endpoint, keep)
+        listen_on_side(on, at, endpoint, row, keep)
     }
 
     fn open_group(
@@ -1379,6 +1382,7 @@ where
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
         carrier: LinkCarrier,
         keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
     ) -> Result<(), LinkOpenError> {
@@ -1388,7 +1392,7 @@ where
             Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => Err(&both.program),
             Self::Both(both) => Ok(&both.system),
         };
-        listen_on_side(on, at, endpoint, keep)
+        listen_on_side(on, at, endpoint, row, keep)
     }
 
     #[cfg(feature = "link-settings")]
@@ -3252,6 +3256,7 @@ mod tests {
                 crate::session_drive::listener_of(|keep| links.listen_on_in(
                     at,
                     "",
+                    None,
                     LinkCarrier::Program,
                     keep
                 )),
@@ -3261,6 +3266,7 @@ mod tests {
                 crate::session_drive::listener_of(|keep| links.listen_on_in(
                     at,
                     "",
+                    None,
                     LinkCarrier::Config,
                     keep
                 )),
@@ -3270,6 +3276,7 @@ mod tests {
                 crate::session_drive::listener_of(|keep| links.listen_on_in(
                     at,
                     "",
+                    None,
                     LinkCarrier::System,
                     keep
                 )),

@@ -64,10 +64,10 @@ pub enum RegisterError {
     /// the one of its own key) has as many holders as its count holds
     /// ([`crate::session_tables::KeyexprHolds`]).
     KeyexprHoldsFull,
-    /// The entries of the entry's kind, counted with the slots kept past those of its kind that went
-    /// while told to a peer, are as many as it admits, though those standing alone are fewer: room
-    /// held for retractions not yet told, given back as each peer takes them. Produced only by
-    /// tables that keep what each peer was told.
+    /// The entries of the entry's kind are fewer than it admits, and every slot of the table is
+    /// taken, some of them by entries of any kind that went while told to a peer: slots held for
+    /// retractions not yet told, given back as each peer takes them. Produced only by tables that
+    /// keep what each peer was told.
     RetractionsOwed,
 }
 

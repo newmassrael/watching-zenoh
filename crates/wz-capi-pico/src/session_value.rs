@@ -11,9 +11,7 @@
 use core::ptr::NonNull;
 
 use crate::last_timestamp::SessionTime;
-#[cfg(feature = "publisher-settings")]
 use crate::session::EngineHold;
-#[cfg(feature = "publisher-settings")]
 use crate::session_places::PicoPlaces;
 
 /// What a session keeps for this ABI's entities; see the module doc.
@@ -39,7 +37,6 @@ impl SessionValue {
     /// The value `engine`'s session keeps, borrowed while it is held. Inside a call the session's
     /// links make into the program, whose frames may hold the session's lock, a failed send's code,
     /// as every door that cannot wait answers there.
-    #[cfg(feature = "publisher-settings")]
     pub(crate) fn of(engine: &EngineHold) -> Result<&Self, crate::result::ZResult> {
         let at = EngineHold::as_ref(engine)
             .with_places((), PicoPlaces::value)
@@ -66,7 +63,6 @@ impl SessionValue {
     }
 
     /// The times the session gives.
-    #[cfg(feature = "publisher-settings")]
     pub(crate) fn time(&self) -> &SessionTime {
         &self.time
     }

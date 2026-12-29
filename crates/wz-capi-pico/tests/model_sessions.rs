@@ -1866,6 +1866,7 @@ mod models {
     /// As above, the pinging session a client with the receive buffers of a library built for no
     /// operating system: an answer left unread for want of a buffer, or a put that waits for
     /// one its answer's delivery holds, ends the round trips.
+    #[cfg(feature = "config-limits")]
     #[test]
     fn a_round_trip_over_pools_of_two_comes_back_without_the_clock() {
         model::check_with(LONG, || {

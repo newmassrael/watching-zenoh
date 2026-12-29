@@ -498,6 +498,8 @@ fn a_put_that_states_a_retry_is_sent_to_its_group_once_and_pauses_for_nothing() 
 #[derive(Default)]
 struct ProgramSocket {
     full: std::sync::atomic::AtomicBool,
+    /// What the program calls once, from inside the next send it is asked.
+    inside: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The group's link, once it was joined.
     #[cfg(feature = "liveliness")]
     link: std::sync::Mutex<Option<wz_session_core::app_link_table::LinkHandle>>,
@@ -555,6 +557,11 @@ fn open_on_program_socket(
         }
 
         fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+            // Taken before it is made: a send made inside the call finds nothing to call.
+            let inside = self.0.inside.lock().unwrap().take();
+            if let Some(call) = inside {
+                call();
+            }
             if self.0.full.load(Ordering::SeqCst) {
                 return ProgramSend::WouldBlock;
             }
@@ -592,6 +599,58 @@ fn open_on_program_socket(
     )
     .expect("the member joins");
     (socket, transport, member)
+}
+
+/// A put the program makes inside its own stack's send of a datagram of the group is refused at
+/// once, whichever its congestion control: the send it is made inside of holds the group's place,
+/// so a wait for it would be for the calling thread itself. The put it was made inside of is sent.
+/// CONTROL: the same put made once the send returned is sent. Turned red, or hung, by a put that
+/// takes the group's place before it asks whether it is made inside a call of the session's into
+/// the program (`Session::is_in_program_call`).
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+#[test]
+fn a_put_made_inside_the_programs_own_send_of_a_group_is_refused_at_once() {
+    use std::sync::{Arc, Mutex};
+
+    for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (socket, _transport, member) = open_on_program_socket(&sim, false);
+            let options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(congestion);
+            let put = move |engine: &crate::Session<ProgramLinks, super::sim::SetClock>| {
+                engine.publish_on_wire_all(
+                    "demo/group/inside",
+                    &WireKey::literal(),
+                    b"inside",
+                    &options,
+                )
+            };
+            let said = Arc::new(Mutex::new(None));
+            let into = Arc::clone(&said);
+            let session = EngineHold::downgrade(&member);
+            let clock = sim.clock();
+            let inside = put.clone();
+            *socket.inside.lock().unwrap() = Some(Box::new(move || {
+                let engine = session.upgrade().expect("the session that sends");
+                let from = clock.now_us();
+                let sent = inside(&engine);
+                *into.lock().unwrap() = Some((sent, clock.now_us() - from));
+            }));
+            assert_eq!(put(&member), Ok(0), "the put it was made inside of");
+            assert_eq!(
+                said.lock().unwrap().take(),
+                Some((Err(FanoutError::NoRoom), 0)),
+                "a put made inside the send, and how long it took ({congestion:?})"
+            );
+            assert_eq!(put(&member), Ok(0), "CONTROL: once the send returned");
+            SessionDrive::close(&*member);
+        });
+    }
 }
 
 /// The replies written to a group under its row's send place are offered at once, with no wait

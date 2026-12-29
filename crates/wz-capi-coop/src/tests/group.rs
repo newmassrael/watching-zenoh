@@ -969,6 +969,93 @@ fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
     });
 }
 
+/// A read that sleeps beside a group whose send socket has ended.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "std",
+    feature = "threads"
+))]
+mod ended_send_socket {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::super::sim::{Sim, SESSION_HOST};
+    use super::super::world_group::{open_member_under, MemberEngine, GROUP_AT};
+    use super::*;
+    use wz_runtime_coop::ClockSource as _;
+
+    /// A member of the world's group whose next send of its own is a minute away, its first JOIN
+    /// sent.
+    fn quiet_member(sim: &Sim) -> EngineHold<MemberEngine> {
+        let member = open_member_under(
+            sim,
+            SESSION_HOST,
+            1,
+            |config| {
+                config.groups[0].profile.lease_ms = 180_000;
+                config.groups[0].profile.join_interval_ms = 60_000;
+                config.idle_wait_ms = 5_000;
+            },
+            |_| {},
+        );
+        sim.turns_to_rest();
+        assert!(sim.sent_to_group(GROUP_AT) > 0, "CONTROL: the JOIN left");
+        assert_eq!(sim.joins_of_group(GROUP_AT), 1, "CONTROL: joined once");
+        member
+    }
+
+    /// A put that meets the end of its group's send socket wakes the read that waits, which ends
+    /// the group and joins it again with no time passed, the first try after a loss being made at
+    /// once: nothing comes in by a socket that only sends, so no wait would say so. The put is made
+    /// inside the read's first wait at rest (`Sim::read_task_at_each_rest`). The CONTROL is that the put answers the loss. Turned red by
+    /// a send that finds its group's link lost and leaves the row as it was
+    /// (`GroupTx::arm_if_lost`), whose reader sleeps to the group's next JOIN or KeepAlive. Run
+    /// under each seed of `SEEDS`.
+    #[test]
+    fn a_put_that_meets_the_end_of_its_groups_socket_wakes_the_read_that_waits() {
+        each_seed(|seed| {
+            let sim = Rc::new(Sim::new(seed));
+            let member = quiet_member(&sim);
+            sim.lose_writes_to(GROUP_AT);
+            let found = Rc::new(Cell::new(None));
+            let (putting, net, clock, out) =
+                (member.clone(), sim.clone(), sim.clock(), found.clone());
+            let mut put_us = 0;
+            sim.read_task_at_each_rest(&member, move |rest| {
+                if rest == 0 {
+                    put_us = clock.now_us();
+                    assert_eq!(
+                        putting.publish_on_wire_all(
+                            "demo/group/ended",
+                            &WireKey::literal(),
+                            b"v",
+                            &PublishOptions::put().with_locality(Locality::Remote),
+                        ),
+                        Err(wz_capi_port::FanoutError::LinkLost),
+                        "CONTROL: the put met the end of the group's socket"
+                    );
+                    return true;
+                }
+                // The next rest: of the same wait where the put did not end it.
+                out.set(Some((
+                    net.joins_of_group(GROUP_AT),
+                    clock.now_us() - put_us,
+                )));
+                false
+            });
+            assert_eq!(
+                found.get(),
+                Some((2, 0)),
+                "the group's joins by the read's next rest, and how long after the put it came \
+                 (seed {seed:#x})"
+            );
+        });
+    }
+}
+
 /// A group's endpoint is read once, at the open, into the plan its row holds, and every join of it
 /// is opened from that plan: the session's config counts the group and names none, and the row's
 /// plan holds the endpoint as written, a member joined again is joined by the stack with the
@@ -3522,8 +3609,8 @@ mod asked {
     /// A member's reply whose schema is past the protocol's `u8` length is answered as the member's
     /// `unwritable-reply` says, and the get asked of the group ends inside its timeout with the
     /// member's Final. Under `answer-err` the reply is answered `Ok` and the get hears the Err in
-    /// its place; under `refuse` it is refused to its callback and the get hears nothing in its
-    /// place. The CONTROL is the same reply with a schema of that length, which comes whole.
+    /// its place; under `refuse` it is refused to its callback and the get hears that the answer was
+    /// cut. The CONTROL is the same reply with a schema of that length, which comes whole.
     /// Turned red by a reply the group's writer refused that is answered otherwise than the policy
     /// says (`GroupTx::reply`). Run under each seed of `SEEDS`, every member stepped by the test's
     /// turns.
@@ -3615,7 +3702,11 @@ mod asked {
                 Err(ReplyError::Unwritable),
                 "refused to its callback"
             );
-            assert!(heard.is_empty(), "nothing in its place: {heard:?}");
+            assert_eq!(
+                heard,
+                [(ReplyKind::Err, ReplyParts::CUT_PAYLOAD.to_vec())],
+                "the get is told"
+            );
         }
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
@@ -5479,6 +5570,125 @@ mod alive {
             assert_eq!(asked.load(SeqCst), 1, "asked once");
             SessionDrive::close(&*second);
             SessionDrive::close(&*first);
+        });
+    }
+
+    /// The first value heard of a member that came after the subscriber was declared, whose token
+    /// was lost on its way, is held for the member's own history: the older value of its cache is
+    /// handed first, and none is lost. A member that was there as the subscriber was declared was
+    /// asked with the group, so its first value goes on at once and asks nothing, which is the
+    /// CONTROL. Turned red by a member of a group that is said to declare nothing more
+    /// (`Session::may_declare`), or by one asked whenever it came.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_late_members_first_value_waits_for_its_history() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use wz_ext_pubsub::advanced_contract::AdvancedContract;
+        use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+        use wz_ext_pubsub::advanced_subscriber::{
+            AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+        };
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+        use wz_session_core::sample::SourceInfo;
+        let publish = |member: &WorldMember, id: u8, number: u32, payload: &[u8]| {
+            let options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_source_info(SourceInfo::new(&[id; 4], 7, number));
+            member
+                .publish_on_wire_all("demo/data", &WireKey::literal(), payload, &options)
+                .expect("a put the group carries");
+        };
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let joins = |id| {
+                turns
+                    .open(&network, id, member_config(id, GROUP))
+                    .expect("the member joins")
+            };
+            let (first, second) = (joins(1), joins(2));
+            members_know_each_other(&turns, &first, &second);
+            let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+            let into = heard.clone();
+            let options = AdvancedSubscriberOptions::default()
+                .with_history(HistoryConfig::new().detect_late_publishers());
+            let _subscriber =
+                EngineSubscriber::declare(&second, "demo/data", options, move |sample| {
+                    into.lock()
+                        .unwrap()
+                        .push(sample.with_view(|view| view.payload.to_vec()));
+                })
+                .expect("the subscriber declares on the cooperative engine");
+            turns.for_ms(200);
+            let before = frames_of(&network, 2);
+            publish(&first, 1, 5, b"standing");
+            turns.for_ms(200);
+            assert_eq!(*heard.lock().unwrap(), [b"standing".to_vec()], "CONTROL");
+            assert_eq!(frames_of(&network, 2), before, "CONTROL: nothing is asked");
+
+            let third = joins(3);
+            let mut node = String::new();
+            AdvancedContract::default().write_zid(&[3; 4], &mut node);
+            let late = publisher_adv_ke("demo/data", &node, "7", None);
+            turns.until("the late member to be met", || {
+                second.group_member_zids().len() == 2 && third.group_member_zids().len() == 2
+            });
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            network.unheard.lock().unwrap().push((3, 2));
+            third
+                .declare_entity_on_wire(
+                    &late,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&third, move |_query, out| {
+                            count.fetch_add(1, SeqCst);
+                            let source = SourceInfo::new(&[3; 4], 7, 0);
+                            out.send(AnswerParts::keyed_meta(
+                                "demo/data",
+                                b"older",
+                                ReplyMeta::new().with_source_info(Some(&source)),
+                            ))
+                            .expect("a reply the query accepts");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            third
+                .declare_entity_on_wire(
+                    &late,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness");
+            turns.for_ms(200);
+            network.unheard.lock().unwrap().clear();
+            publish(&third, 3, 1, b"newer");
+            turns.until("the late member's value", || {
+                heard.lock().unwrap().len() >= 2
+            });
+            turns.for_ms(200);
+            let heard = heard.lock().unwrap();
+            assert_eq!(
+                (asked.load(SeqCst), heard.as_slice()),
+                (
+                    1,
+                    [b"standing".to_vec(), b"older".to_vec(), b"newer".to_vec()].as_slice()
+                ),
+                "asked once, the older value first; sent since: {}",
+                frames_of(&network, 2) - before
+            );
+            drop(heard);
+            for member in [&first, &second, &third] {
+                SessionDrive::close(&**member);
+            }
         });
     }
 

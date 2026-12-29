@@ -877,7 +877,7 @@ fn a_message_put_to_the_key_reaches_both_receivers() {
 /// A piece put to the key that one of two links had no room for is put again to the node that
 /// missed it: both receivers have the message, whether its pieces say their place or not, and
 /// whether a program of the session may name a node or not. Turned red by a put some links took read
-/// as one all of them did, or, with the policy off, by `put_alone` asking it.
+/// as one all of them did, or, with the policy off, by the policy asked of that put.
 #[test]
 fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
     for kind in [&STREAMED, &ARRIVED] {
@@ -894,7 +894,7 @@ fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
 /// A node whose link has no room for a piece for the stall time is given up: it is handed nothing,
 /// though it reads again after, the other has the message, and the sender is told, whether a program
 /// of the session may name a node or not. Turned red by the pieces that follow put to it, or, with
-/// the policy off, by `put_alone` asking it.
+/// the policy off, by the policy asked of that put.
 #[test]
 fn a_node_that_reads_nothing_is_handed_nothing_and_is_told_of() {
     for kind in [&STREAMED, &ARRIVED] {
@@ -1098,6 +1098,53 @@ fn what_a_bound_endpoint_sends_no_subscriber_of_its_own_session_hears() {
             sender.end(&world);
             receiver.end(&world);
         }
+    }
+}
+
+/// An endpoint bound to the session a sample was put from takes none of it, whether another
+/// endpoint of the session put it or the program did, and takes the same bytes of another node.
+/// Turned red by a binding that receives its session's own samples, or none at all.
+#[test]
+fn a_bound_endpoint_takes_a_node_s_sample_and_none_of_its_own_session_s() {
+    // The piece that is a whole message of one byte.
+    const WHOLE: [u8; 10] = [9, 0, 0, 0, 1, 0, 0, 0, 0, 7];
+    let world = Sim::new();
+    let count = AtomicUsize::new(0);
+    // SAFETY: every endpoint, subscriber and session is let go of before the world ends.
+    unsafe {
+        let from = open_as(&world, true, c"on", 4, true);
+        let to = open_as(&world, false, c"on", 4, true);
+        let own = z_session_loan(from);
+        let mut subscriber = counts(own, STREAM, &count);
+        let receiver = End::of(&STREAMED, &world, from, 1);
+        let mut beside = End::of(&STREAMED, &world, from, 3);
+        let other = End::of(&STREAMED, &world, to, 2);
+        ready(&world, &other, &receiver);
+
+        beside.send_to(&message(50), z_id_t { id: [0; 16] });
+        beside.drive();
+        assert_eq!(receiver_ends(&beside), [ZEXT_TRANSFER_END_SENT]);
+        assert_eq!(put_bytes(own, STREAM, &WHOLE), Z_OK);
+        #[cfg(feature = "local-subscriber")]
+        assert_eq!(count.load(Ordering::SeqCst), 1, "CONTROL: its own put");
+        assert!(receiver.events().is_empty(), "nothing of its own session");
+
+        assert_eq!(put_bytes(z_session_loan(to), STREAM, &WHOLE), Z_OK);
+        let mut received = Vec::new();
+        world.turns_until(c"the other node's message", || {
+            received.extend(receiver.events());
+            !received.is_empty()
+        });
+        let [(event, bytes)] = &received[..] else {
+            panic!("one event, not {}", received.len());
+        };
+        assert_eq!(event.kind, ZEXT_TRANSFER_EVENT_RECEIVED);
+        assert_eq!(bytes[..], [7], "the other node's, whole");
+
+        z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+        zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut beside.this));
+        receiver.end(&world);
+        other.end(&world);
     }
 }
 

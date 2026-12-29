@@ -581,8 +581,10 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
  * In a library built with the tls-mbedtls capability (ZEXT_FEATURE_TLS_MBEDTLS
  * of the build's config: the tls/ link over Mbed TLS), the first tls/ link of
  * the process starts the TLS library on an
- * arena: by default a block of the heap the library sizes (4 MiB on a host),
- * or the memory the program placed before then. Once the library has started
+ * arena: by default addresses the library reserves on a host for a TLS
+ * session on each link its limits admit (4 MiB at the least), whose pages are
+ * the process's memory only as the sessions reach them, or the memory the
+ * program placed before then. Once the library has started
  * on placed memory, the memory is the library's for the process: its
  * allocator is process-wide and what it made from it is lent for the
  * program's life. A build without the capability declares neither function. */
@@ -596,7 +598,7 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_place(void *base, size_t len);
 
 /* Give the placed memory back while the library has not started on it, so
- * that the first start takes the heap's block, or after a start the program
+ * that the first start takes a block of its own, or after a start the program
  * made itself, which left it unused. Z_OK; Z_EINVAL with no memory placed,
  * and once the library has started on the placed memory, which it keeps. */
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
@@ -718,10 +720,10 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * commit-rows capability commits the rows of each table past the ones the open
  * guarantees (OPEN_COMMITTED_ROWS) as they are first used, and committed_bytes
  * counts what is committed now; it rises as the session uses more rows and
- * never falls while the session is open. Every other library commits the whole
- * at the open, and committed_bytes is total_bytes, but on Windows, where
- * committed_bytes leaves out the bytes of the session's keys (KEY_ARENA_BYTES)
- * that no key has reached yet.
+ * never falls while the session is open. A build without this capability
+ * commits the whole at the open, and committed_bytes is total_bytes, but on
+ * Windows, where committed_bytes leaves out the bytes of the session's keys
+ * (KEY_ARENA_BYTES) that no key has reached yet.
  *
  * THE BOUNDS. bounded is false for a row past the address space, and then for
  * the report, whose total_bytes is 0.
@@ -796,9 +798,26 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * An advanced publisher's cache keeps whole samples (key, payload, encoding,
  * attachment, timestamp, source info, kind) and answers zenoh's cache
  * queries with them on the reply QoS of its cache options. By default it
- * keeps them in its session's cache memory (ADVANCED_CACHE_BYTES), fixed
- * chunks every cache of the session takes from, each cache a queue of its
- * own that lets go of its own oldest samples alone, never another cache's.
+ * keeps them in its session's cache memory: ADVANCED_CACHE_BYTES and, once
+ * those are full, the bytes of each place the session has for an advanced
+ * subscriber while none is declared in it. With no subscriber the caches of a
+ * session so keep up to ADVANCED_CACHE_BYTES + MAX_ADVANCED_SUBSCRIBERS *
+ * ADVANCED_SUBSCRIBER_PENDING_BYTES together, as their max_samples ask for; no
+ * sample longer than one place's bytes is kept in a place. The memory is
+ * reserved at the open and taken from the system as samples first reach it,
+ * and what was taken is given back when the session closes, not before. The
+ * caches share what there is evenly: a cache may keep more than its share
+ * (the bytes, over as many caches as are declared) while the memory has room,
+ * and where it has none the cache that is furthest past its share lets its
+ * oldest samples go. A subscriber's declaration takes its place's bytes back:
+ * the samples in them move to where the rest has room, made the same way. A
+ * cache within its share loses no sample to another's put or to a
+ * declaration. One that has let its own go to keep to its share, and holds more than
+ * seven eighths of it, may let one more of its own go for its own put where
+ * the free room lies in pieces, and for a declaration's the cache that keeps the
+ * most may, where it holds as much of its share. A sample longer than its cache's share, while
+ * the others are within theirs, is sent and not kept, and the log is told. The
+ * room of a put still under way is counted in no cache's share until it ends.
  * A program can lend a cache bytes of its own instead, sized for that
  * publisher's depth, and choose what a full cache does with a new sample.
  * It can also set the clock one session's history stamps are read
@@ -812,6 +831,11 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * advanced-lent-storage capability too, off by default as zenoh-pico has no
  * such function. Their types stand in every build, so every program compiles
  * by one layout.
+ *
+ * THE LAST SAMPLE. A subscriber learns that a sample was lost from what comes
+ * after it: turn on the publisher's heartbeat (sample_miss_detection) and the
+ * subscriber's last_sample_miss_detection, or the last sample a publisher
+ * puts may be lost untold.
  *
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.
@@ -998,9 +1022,10 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * its history wait for in the bytes ext's storage lends, when it lends any,
  * and the queue of what it stages to hand on beside them. ext NULL, or one
  * that lends no bytes, is ze_declare_advanced_subscriber. A sample the bytes
- * have no room for, under ZEXT_HISTORY_EVICT_OLDEST, gives up the wait: what
- * its source holds is delivered first, in order, each hole given up told to
- * the miss listeners, and then it. Under ZEXT_HISTORY_REFUSE_NEW it is
+ * have no room for, under ZEXT_HISTORY_EVICT_OLDEST, gives up the oldest
+ * wait: the hole that the source holding the most waits on is told to the miss
+ * listeners and what follows it is delivered, in order, until there is room.
+ * Under ZEXT_HISTORY_REFUSE_NEW it is
  * neither held nor delivered and what is held stays: a sequenced source's
  * sample is then a hole its recovery asks for again, or tells the miss
  * listeners of once given up; a timestamped source's is lost, and counted
