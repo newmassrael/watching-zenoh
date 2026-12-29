@@ -22658,20 +22658,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_reads_on, feature = "group"))]
     fn read_group_on(&self, face: &DirectFace<L, C, Abi>) {
         let of = (face.at(), face.words.gate.link());
-        let mut took = false;
-        let mut read = |slot: &mut RowRead<L, C, Abi>| {
-            let Some(pump) = slot.rx_mut().pump_mut() else {
-                return;
-            };
-            let live = |at, link| self.holds_link(at, link);
-            pump.read_ahead(&mut |least, read| {
-                self.requests_kept
-                    .keep_input(of, least, true, live, &mut |room| {
-                        let got = read(room);
-                        took |= got > 0;
-                        got
-                    })
-            });
+        let live = |at, link| self.holds_link(at, link);
+        let read = |slot: &mut RowRead<L, C, Abi>| {
+            let pump = slot.rx_mut().pump_mut();
+            pump.is_some_and(|pump| pump.read_ahead(&self.requests_kept, of, live))
         };
         #[cfg(wz_leaders)]
         if !self.sole_reader {
@@ -22681,7 +22671,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut slot) = face.try_slot() else {
                 return;
             };
-            read(&mut slot.0);
+            let took = read(&mut slot.0);
             drop(slot);
             if took {
                 self.wake_face(face);
@@ -22692,7 +22682,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.seat.sits_here() {
             return;
         }
-        read(&mut self.seat_slot(face).0);
+        let took = read(&mut self.seat_slot(face).0);
         if took {
             self.wake_face(face);
         }

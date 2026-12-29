@@ -2280,7 +2280,16 @@ pub(super) fn unread_from(peer: SocketAddr) -> usize {
 
 /// How many datagrams wait at the ends of `host` for a read, on this thread's world, where no borrow of
 /// the simulation reaches: inside what a test set beside a wait (`Sim::beside_withheld_room`).
-#[cfg(all(wz_reads_on, feature = "listen", feature = "group"))]
+#[cfg(all(
+    wz_reads_on,
+    wz_group_beside,
+    wz_keeps_between,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "query-replies-with-final",
+    feature = "multicast-beside-unicast"
+))]
 pub(super) fn datagrams_waiting_at(host: IpAddr) -> usize {
     let net = WORLD.with(World::net);
     let net = net.state();
