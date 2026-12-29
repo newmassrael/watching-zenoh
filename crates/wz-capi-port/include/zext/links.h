@@ -784,6 +784,11 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * that dials or listens joins its rows beside those links, and does not
  * forward between its groups.
  *
+ * With the policy group-link-once on (config.h), a value a node says both on a
+ * link and to a group is handed on once. A value that came while a callback of
+ * the node's other way still ran may be heard once more, and the value heard
+ * last is the one put last.
+ *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's
  * loopback, every member MAX_GROUP_MEMBERS admits, and the session's multicast

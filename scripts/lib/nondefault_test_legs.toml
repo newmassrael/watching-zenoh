@@ -3389,11 +3389,14 @@
 # (`tests::group_congested::owed::`), and a reply the socket had no room for dropped and charged
 # to the transport's `tx.n_dropped`, as the tokio engine's group counts it. Over the build of
 # `tests::group::` above, whose filter does not reach the module. With `udp-listen`, where every
-# datagram link holds its socket as a port's peer's link does and is told a refusal through it.
+# datagram link holds its socket as a port's peer's link does and is told a refusal through it, and
+# with `call-cause` and `link-sets`, where a put the host refused is told the group and the number.
 # NOT YET MEASURED.
 "wz-capi-coop:tests::group_congested:::a2b75760" = "wz-capi-coop|hook|tests::group_congested::|"
 "wz-capi-coop:tests::group_congested:::a2b75760 app-transport" = ""
+"wz-capi-coop:tests::group_congested:::a2b75760 call-cause" = ""
 "wz-capi-coop:tests::group_congested:::a2b75760 group" = ""
+"wz-capi-coop:tests::group_congested:::a2b75760 link-sets" = ""
 "wz-capi-coop:tests::group_congested:::a2b75760 query" = ""
 "wz-capi-coop:tests::group_congested:::a2b75760 queryable" = ""
 "wz-capi-coop:tests::group_congested:::a2b75760 transport-stats" = ""
@@ -3905,9 +3908,12 @@
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e queryable" = ""
 
 # A datagram the host refuses, and one that meets the end of its link's socket, counted lost to the
-# link (`link-facts`) at both ends of a `udp/` link, and the ended link dialled again at once.
+# link (`link-facts`) at both ends of a `udp/` link, and the ended link dialled again at once; and the
+# put that met it told that link by its slot (`link-sets`) and the host's number (`call-cause`).
 "wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4" = "wz-capi-coop|hook|tests::listen::a_datagram_the_|"
+"wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 call-cause" = ""
 "wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 link-facts" = ""
+"wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 link-sets" = ""
 "wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 listen" = ""
 "wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 push" = ""
 "wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 query" = ""
@@ -4124,8 +4130,10 @@
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 model" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 publish-targets" = ""
 
-# A put whose link goes in its wait is counted lost once by its session (`session-counts`).
+# A put whose link goes in its wait is counted lost once by its session (`session-counts`), and one a
+# link that ended did not take is told why the link ended (`call-cause`).
 "wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 call-cause" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 listen" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 session-counts" = ""
 
@@ -4169,11 +4177,14 @@
 
 # The calls that wait for room as their link's peer leaves, in a build whose one thread waits in
 # the write: the wait itself learns that the peer left. A put to a set of nodes (`publish-targets`)
-# waits by passes of its own.
+# waits by passes of its own. A put the ended link did not take names it by its slot (`link-sets`) and
+# why it ended (`call-cause`).
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 -default" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 call-cause" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 connectivity" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 link-report" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 link-sets" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 listen" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 publish-targets" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 push" = ""
@@ -5418,11 +5429,14 @@
 
 # What a write is answered that one of its links took and another did not, where each face has a send
 # place of its own (`face-send-places`): the link stands or is gone, found in a wait or in the pause
-# of an admission retry.
+# of an admission retry; and the links it is told did not take it (`call-cause`, `link-sets`), none
+# where it is answered as sent.
 "wz-capi-coop:tests::took_in_part:::5295080a" = "wz-capi-coop|hook|tests::took_in_part::|"
 "wz-capi-coop:tests::took_in_part:::5295080a admission-retry" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a call-cause" = ""
 "wz-capi-coop:tests::took_in_part:::5295080a face-send-places" = ""
 "wz-capi-coop:tests::took_in_part:::5295080a link-report" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a link-sets" = ""
 "wz-capi-coop:tests::took_in_part:::5295080a listen" = ""
 "wz-capi-coop:tests::took_in_part:::5295080a local-subscriber" = ""
 "wz-capi-coop:tests::took_in_part:::5295080a publish-reached-targets" = ""
@@ -9620,6 +9634,11 @@
 "wz-runtime-coop:either_links::tests::a_dial_is_planned_by_the_chosen_stacks_network:b2720d1b unixpipe" = ""
 "wz-runtime-coop:either_links::tests::a_dial_is_planned_by_the_chosen_stacks_network:b2720d1b ws" = ""
 
+# What a write is told of a datagram its stack refused alone (`call-cause`): why, and the number the
+# stack gave.
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:cee55bec" = "wz-runtime-coop|hook|erased_socket::tests::a_datagram_refused_alone_|"
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:cee55bec call-cause" = ""
+
 # The faces of a session where the departures of their links are held for watchers
 # (`connectivity`): the dial role's face whose link was lost reads its departure told before
 # it dials again (`faces::tests`), which only that feature compiles. The heap profile's faces,
@@ -12980,6 +12999,11 @@
 "wz-session-core:way_number:::47e55521 rx-push" = ""
 "wz-session-core:way_number:::47e55521 session-unicast" = ""
 "wz-session-core:way_number:::47e55521 storage-profile" = ""
+
+# Which links did not take a write, and why the first did not, kept for the thread that made it
+# (`call-cause`).
+"wz-session-core:write_failure:::cee55bec" = "wz-session-core|hook|write_failure::|"
+"wz-session-core:write_failure:::cee55bec call-cause" = ""
 
 # Fixed-memory step S4 — the same crate under the LEND-ONLY send profile, a
 # separate row because `tx-lend-only` (forwarded to wz-session-core) turns the
