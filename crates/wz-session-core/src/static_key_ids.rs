@@ -34,7 +34,7 @@
 //! and the empty table
 //! (`static_key_ids/none_generated.rs`) where it names none (`build.rs`).
 
-use crate::text_hash::{fnv_byte, mix, FNV_OFFSET};
+use crate::text_hash::{mix, KeyListDigest};
 use crate::wire_id::ExprId;
 
 /// The place of a key in a table ([`StaticKeyTable`]): `0..LEN` for the build's, every place
@@ -141,37 +141,18 @@ impl StaticKeyTable {
     }
 
     /// What a node announces of the table in its handshake (`crate::extkeytable`), `None` for
-    /// the table of no entry, which a node does not announce. Each entry is hashed apart, its id
-    /// with its key, and the words are summed: a hash of the set of entries and not of the places
-    /// the generator gave them, so two tables of one list agree whatever seed placed them. The
-    /// count is mixed in last. It tells apart tables built from different lists; it is no defence
-    /// against a list made to collide with another, which the deployment's own lists are not.
+    /// the table of no entry, which a node does not announce: a hash of the set of entries
+    /// (`crate::text_hash::KeyListDigest`) and not of the places the generator gave them, so two
+    /// tables of one list agree whatever seed placed them.
     pub const fn digest(&self) -> Option<u64> {
-        if self.entries.is_empty() {
-            return None;
-        }
-        let mut sum: u64 = 0;
+        let mut digest = KeyListDigest::EMPTY;
         let mut rest = self.entries;
         while let [(id, key), tail @ ..] = rest {
-            sum = sum.wrapping_add(entry_word(*id, key));
+            digest = digest.and(*id, key);
             rest = tail;
         }
-        Some(mix(sum ^ self.entries.len() as u64))
+        digest.announced()
     }
-}
-
-/// The word one entry adds to [`StaticKeyTable::digest`]: 64-bit FNV-1a of its id, little-endian,
-/// then of its key's bytes, finished by [`mix`]. The id is two bytes always, so no two entries
-/// hash the same bytes.
-const fn entry_word(id: ExprId, key: &str) -> u64 {
-    let [low, high] = id.to_le_bytes();
-    let mut fnv = fnv_byte(fnv_byte(FNV_OFFSET, low), high);
-    let mut rest = key.as_bytes();
-    while let [byte, tail @ ..] = rest {
-        fnv = fnv_byte(fnv, *byte);
-        rest = tail;
-    }
-    mix(fnv)
 }
 
 /// The place `bytes` hash to in a table of `len` places whose buckets are displaced by

@@ -119,7 +119,8 @@ pub fn encode_init_with_caps<P, M>(
     Ok(wire)
 }
 
-/// The sizes an Init message advertises: the `sn_res` pair and the batch size.
+/// The sizes an Init message advertises: the `sn_res` pair and the batch size, and, in a build with
+/// the key-id dictionary, the digest of the session's.
 ///
 /// Separate from [`SessionInitParams`] because the InitAck advertises the
 /// SMALLER of this node's and the peer's (`InitAck.size <= InitSyn.size`, the
@@ -136,11 +137,17 @@ pub struct InitCaps {
     pub req_id_res: u8,
     /// The batch size on the wire, never the internal `0` = "unset" sentinel.
     pub batch_size: u16,
+    /// The digest of the key-id dictionary the session was opened with
+    /// (`crate::shared_key_ids::KeyIds::digest`), `None` for a session with none, whose message
+    /// says nothing of it.
+    #[cfg(feature = "shared-key-ids")]
+    pub dictionary: Option<u64>,
 }
 
 #[cfg(feature = "codec-init-body")]
 impl InitCaps {
-    /// What `params` advertises as it stands, as an InitSyn does.
+    /// What `params` advertises as it stands, as an InitSyn does. The parameters hold no
+    /// dictionary, so it says nothing of one.
     pub fn of<P, M>(params: &SessionInitParams<P, M>) -> Self {
         Self {
             seq_num_res: params.seq_num_res.wire_code(),
@@ -149,6 +156,8 @@ impl InitCaps {
             // sentinel (a pico peer would adopt it and size a 0-byte TX
             // wbuf); the effective accessor is the advertisement SSOT.
             batch_size: params.effective_batch_size(),
+            #[cfg(feature = "shared-key-ids")]
+            dictionary: None,
         }
     }
 }
@@ -179,7 +188,15 @@ pub fn encode_init_into<P, M>(
     cookie_override: Option<&[u8]>,
 ) -> Result<(), CodecError> {
     let message = init_message(params, caps, is_ack, cookie_override)?;
-    message.lay(out, extensions, &[region_entry(params)]);
+    message.lay(
+        out,
+        extensions,
+        &[
+            region_entry(params),
+            #[cfg(feature = "shared-key-ids")]
+            dictionary_entry(caps),
+        ],
+    );
     Ok(())
 }
 
@@ -229,7 +246,13 @@ pub(crate) fn encode_init_patch_into<P, M>(
     message.lay(
         out,
         ChainRef::Slice(&[]),
-        &[Some(patch), table, region_entry(params)],
+        &[
+            Some(patch),
+            table,
+            region_entry(params),
+            #[cfg(feature = "shared-key-ids")]
+            dictionary_entry(caps),
+        ],
     );
     Ok(())
 }
@@ -244,6 +267,17 @@ fn region_entry<P, M>(params: &SessionInitParams<P, M>) -> Option<Entry<'_>> {
     params.region.as_ref().map(|name| Entry {
         header: crate::extregion::REGION_NAME_EXT_HEADER,
         body: EntryBody::Zbuf(name.as_str().as_bytes()),
+    })
+}
+
+/// The digest `caps` advertises of the session's key-id dictionary (`crate::extkeytable`), none for
+/// a session opened with none. The session's own, as the region name is, so no staged chain holds
+/// it; written last, where upstream's own entries come first.
+#[cfg(all(feature = "codec-init-body", feature = "shared-key-ids"))]
+fn dictionary_entry(caps: InitCaps) -> Option<Entry<'static>> {
+    caps.dictionary.map(|digest| Entry {
+        header: crate::extkeytable::DICTIONARY_EXT_HEADER,
+        body: EntryBody::Zint(digest),
     })
 }
 
@@ -1184,6 +1218,21 @@ mod tests {
         )
     }
 
+    /// What the widest Init of `params` advertises: its sizes, and the widest digest of a dictionary
+    /// in a build that announces one.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-open-body",
+        not(feature = "session-fixed-storage")
+    ))]
+    fn widest_caps(params: &crate::session_init_params::SessionInitParams) -> super::InitCaps {
+        super::InitCaps {
+            #[cfg(feature = "shared-key-ids")]
+            dictionary: Some(u64::MAX),
+            ..super::InitCaps::of(params)
+        }
+    }
+
     /// The widest message of each kind, written by this node's encoders from the inputs
     /// `widest_handshakes` gives, is as long as the bound counts it (`crate::handshake_bound`),
     /// so a link whose buffers hold the bound carries any handshake of that release. Turned red by
@@ -1201,9 +1250,13 @@ mod tests {
             OPEN_ACK_MAX_BYTES, OPEN_SYN_MAX_BYTES,
         };
         let (params, cookie, [init_syn, init_ack, open_syn, open_ack]) = widest_handshakes();
-        let init_syn = super::encode_init(&params, false, &init_syn, None).expect("encodes");
-        let init_ack =
-            super::encode_init(&params, true, &init_ack, Some(&cookie)).expect("encodes");
+        let caps = widest_caps(&params);
+        let init = |is_ack: bool, chain: &[_], cookie: Option<&[u8]>| {
+            super::encode_init_with_caps(&params, caps, is_ack, chain.into(), cookie)
+                .expect("encodes")
+        };
+        let init_syn = init(false, &init_syn, None);
+        let init_ack = init(true, &init_ack, Some(&cookie));
         let open_syn =
             super::encode_open(&params, false, Some(&cookie), &open_syn).expect("encodes");
         let open_ack = super::encode_open(&params, true, None, &open_ack).expect("encodes");
@@ -1242,7 +1295,7 @@ mod tests {
         use sce_forge_runtime::codec::CodecError;
         type Write<'w> = &'w dyn Fn(&mut Layout<'_>) -> Result<(), CodecError>;
         let (params, cookie, [init_syn, init_ack, open_syn, open_ack]) = widest_handshakes();
-        let caps = super::InitCaps::of(&params);
+        let caps = widest_caps(&params);
         let cookie = Some(cookie.as_slice());
         let sn = params.initial_sn;
         let writes: [(&str, Write<'_>, alloc::vec::Vec<u8>); 4] = [
@@ -1431,6 +1484,8 @@ mod tests {
                 seq_num_res,
                 req_id_res,
                 batch_size,
+                #[cfg(feature = "shared-key-ids")]
+                dictionary: None,
             };
             let none: &[crate::transport_profile::ExtEntryOwned] = &[];
             super::encode_init_with_caps(&params, caps, is_ack, none.into(), None).expect("encodes")
@@ -1597,7 +1652,7 @@ mod codec_oracle {
     }
 
     /// The Init the codec's writer writes for `params` with `chain` (the region the parameters
-    /// name closing it), from the fields `init_message` reads.
+    /// name after it, and the dictionary's digest the sizes state closing it), from the fields `init_message` reads.
     fn codec_init(
         params: &SessionInitParams,
         caps: InitCaps,
@@ -1614,6 +1669,13 @@ mod codec_oracle {
                     value: crate::codec_owned::owned_bytes(region.as_str().as_bytes())
                         .expect("a region name"),
                 }),
+            ));
+        }
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(value) = caps.dictionary {
+            chain.push(entry(
+                crate::extkeytable::DICTIONARY_EXT_HEADER,
+                ExtEntryOwnedVariant::CodecZenohExtZint(wz_codecs::ext_zint::ExtZint { value }),
             ));
         }
         let held_zbufs = zbufs(&chain);
@@ -1713,7 +1775,7 @@ mod codec_oracle {
     /// role, cookie, size statement, zid length, region and chain, the held entries' encoding and
     /// continuation bits stated again by where they stand. Turned red by a writer that keeps a held
     /// header's `Z` or encoding, sets S for the implied sizes, or writes the region before the
-    /// chain.
+    /// chain, or the dictionary's digest anywhere but last.
     #[test]
     fn an_init_is_the_codecs_bytes_for_its_fields() {
         let long_cookie = [0x5au8; 300];
@@ -1726,11 +1788,15 @@ mod codec_oracle {
                         seq_num_res: 2,
                         req_id_res: 2,
                         batch_size: u16::MAX,
+                        #[cfg(feature = "shared-key-ids")]
+                        dictionary: None,
                     },
                     InitCaps {
                         seq_num_res: 1,
                         req_id_res: 2,
                         batch_size: 2048,
+                        #[cfg(feature = "shared-key-ids")]
+                        dictionary: Some(0x0123_4567_89ab_cdef),
                     },
                 ] {
                     for is_ack in [false, true] {
