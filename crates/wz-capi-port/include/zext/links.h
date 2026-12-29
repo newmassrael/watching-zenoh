@@ -1186,9 +1186,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_call_get_cause(zext_call_cause_t *out);
  * What came of one endpoint of the session: a row it dials, listens on or
  * joins, named by the slot its links are numbered by (zext_link_set_t):
  * ZEXT_LINK_SLOT_DIAL(r), ZEXT_LINK_SLOT_LISTENER(n) or
- * ZEXT_LINK_SLOT_GROUP(k), by the row's place in the config. A host name of
- * several addresses is one endpoint: its try came to no link where none of
- * them did, for the cause of the address tried last. Sized by the program. */
+ * ZEXT_LINK_SLOT_GROUP(k), by the row's place in the config; of the addresses
+ * inserted one by one with zp_config_insert and Z_CONFIG_CONNECT_KEY the one
+ * inserted last is in row 0. A host name of several addresses is one endpoint:
+ * its try came to no link where none of them did, for the cause of the address
+ * tried last. Sized by the program. */
 typedef struct zext_endpoint_facts_t {
   size_t struct_size; /* set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
