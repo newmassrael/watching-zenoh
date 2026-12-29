@@ -2012,6 +2012,11 @@ mod tests {
             (DtlsError::Closed, LostCause::PeerClosed),
         ] {
             assert_eq!(Sealed::unsealed_cause_of(&error), cause, "{error:?}");
+            assert_eq!(
+                Port::unsealed_cause_of(&error),
+                cause,
+                "at a port: {error:?}"
+            );
         }
     }
 

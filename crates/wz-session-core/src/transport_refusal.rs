@@ -1022,6 +1022,9 @@ mod tests {
                 Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
                 LinkCauseKind::AnswerRefused,
             ),
+            (Refusal::GroupLinkDidNotOpen, LinkCauseKind::NoSocket),
+            (Refusal::FacesFull, LinkCauseKind::EntityLimit),
+            (Refusal::SessionClosed, LinkCauseKind::WrongState),
         ] {
             assert_eq!(why.link_cause().kind, kind, "{why:?}");
         }
