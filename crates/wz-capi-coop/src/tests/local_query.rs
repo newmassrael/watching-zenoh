@@ -191,15 +191,22 @@ fn tells_not_linked() -> bool {
         && wz_session_core::policy::SessionPolicy::defaults().get_tells_cut_short()
 }
 
-/// A get whose session dials a node that never answered is told so where nobody answered it, once and
-/// at its end; one its session's own queryable answered, with a sample or with an error, is told
-/// nothing beside it, whether the callback answers as it runs or a query it kept is answered later,
-/// and whether the get holds its replies back or not. The CONTROL is the queryable that answers
-/// nothing. Turned red by an end that reads the dial and not the answers (`GetRow::answered`), or by
+/// A get whose session dials a node that never answered, its first dial just begun, refused and tried
+/// again, or taken with no answer to it, is told so where nobody answered it, once and at its end; one
+/// its session's own queryable answered, with a sample or with an error, is told nothing beside it,
+/// whether the callback answers as it runs or a query it kept is answered later, and whether the get
+/// holds its replies back or not. The CONTROL is the queryable that answers nothing. Turned red by an end that reads the dial and not the answers (`GetRow::answered`), or by
 /// one that counts them as the get is asked, before a kept query is answered.
 #[test]
 fn a_get_its_own_queryable_answered_is_not_told_that_no_node_is_linked() {
+    use super::sim::STAND_IN_AT;
+    use crate::{OpenPersistence, OpenRetry};
+    use wz_runtime_coop::ClockSource;
     use wz_session_core::query_sink::{ErrParts, QueryAnswer, ReplyFrom};
+
+    /// The dials of a session past its first: refused each time, nobody listening there, and sent to a
+    /// host that takes them and says nothing. None for the dial as the open left it.
+    const DIALS: [Option<&str>; 3] = [None, Some("tcp"), Some("udp")];
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Says {
@@ -220,56 +227,77 @@ fn a_get_its_own_queryable_answered_is_not_told_that_no_node_is_linked() {
             .expect("an answer to the query");
     }
 
-    each_seed(|seed| {
-        for (says, kind) in [
-            (Says::Sample, Some(ReplyKind::Put)),
-            (Says::Error, Some(ReplyKind::Err)),
-            (Says::Nothing, None),
-        ] {
-            for (keeps, opts) in [
-                (false, get_unconsolidated()),
-                (false, QueryOptions::get()),
-                (true, get_unconsolidated()),
-                (true, QueryOptions::get()),
-            ] {
-                let at = format!("seed {seed:#x}, {says:?}, keeps {keeps}, {opts:?}");
-                let sim = Sim::new(seed);
-                let _router = sim.stand_in(CatchAll::None);
-                let engine = sim.open_delivering_begun(sim.config());
-                let kept: Arc<Mutex<Option<QueryRow>>> = Arc::new(Mutex::new(None));
-                let slot = kept.clone();
-                declare(
-                    &engine,
-                    "demo/lq/**",
-                    Locality::Any,
-                    move |engine, _query, row| {
-                        if keeps {
-                            let row = engine.keep_query(row).expect("room to keep the query");
-                            *slot.lock().unwrap() = row;
-                        } else {
-                            say(engine, row, says);
-                        }
+    let answered = |seed: u64, dial: Option<&str>, says: Says, keeps: bool, opts: &QueryOptions| {
+        let at = format!("seed {seed:#x}, {dial:?}, {says:?}, keeps {keeps}, {opts:?}");
+        let sim = Sim::new(seed);
+        let config = sim.config();
+        let config = match dial {
+            None => config,
+            Some(over) => config
+                .with(|config| CoopConfig {
+                    open_timeout_ms: 100,
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    persistence: OpenPersistence {
+                        connect: OpenRetry::For { ms: 60_000 },
+                        ..config.persistence
                     },
-                );
-                let (issued, leg) = ask(&engine, "demo/lq/a", &opts, None);
-                assert_eq!(issued, Ok(1), "{at}");
-                let held = kept.lock().unwrap().take();
-                assert_eq!(held.is_some(), keeps, "{at}");
-                if let Some(held) = held {
-                    let leg = leg.lock().unwrap();
-                    assert!(!leg.ended && leg.replies.is_empty(), "{at}: kept");
-                    drop(leg);
-                    say(&engine, held, says);
-                    engine.release_query(held);
+                    ..config
+                })
+                .dial(vec![format!("{over}/{STAND_IN_AT}")]),
+        };
+        let engine = sim.open_delivering_begun(config);
+        if dial.is_some() {
+            sim.steps_with_time(&engine, 10, "the dial to be made again", || {
+                sim.addressed_to(STAND_IN_AT) > 2 && sim.clock().now_us() > 500_000
+            });
+        }
+        assert_eq!(engine.faces_up(), 0, "CONTROL: {at}");
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::new(Mutex::new(None));
+        let slot = kept.clone();
+        declare(
+            &engine,
+            "demo/lq/**",
+            Locality::Any,
+            move |engine, _query, row| {
+                if keeps {
+                    let row = engine.keep_query(row).expect("room to keep the query");
+                    *slot.lock().unwrap() = row;
+                } else {
+                    say(engine, row, says);
                 }
+            },
+        );
+        let (issued, leg) = ask(&engine, "demo/lq/a", opts, None);
+        assert_eq!(issued, Ok(1), "{at}");
+        let held = kept.lock().unwrap().take();
+        assert_eq!(held.is_some(), keeps, "{at}");
+        if let Some(held) = held {
+            {
                 let leg = leg.lock().unwrap();
-                assert!(leg.ended, "{at}");
-                let told: Vec<_> = leg.replies.iter().map(|r| (r.0, &r.2[..])).collect();
-                let answered = kind.map(|kind| (kind, &b"own"[..]));
-                let unlinked = (answered.is_none() && tells_not_linked())
-                    .then_some((ReplyKind::Err, &b"Not linked yet"[..]));
-                let expected: Vec<_> = answered.into_iter().chain(unlinked).collect();
-                assert_eq!(told, expected, "{at}");
+                assert!(!leg.ended && leg.replies.is_empty(), "{at}: kept");
+            }
+            say(&engine, held, says);
+            engine.release_query(held);
+        }
+        let leg = leg.lock().unwrap();
+        assert!(leg.ended, "{at}");
+        let told: Vec<_> = leg.replies.iter().map(|r| (r.0, &r.2[..])).collect();
+        let unlinked = tells_not_linked().then_some((ReplyKind::Err, &b"Not linked yet"[..]));
+        let expected = match says {
+            Says::Sample => Some((ReplyKind::Put, &b"own"[..])),
+            Says::Error => Some((ReplyKind::Err, &b"own"[..])),
+            Says::Nothing => unlinked,
+        };
+        assert_eq!(told, Vec::from_iter(expected), "{at}");
+    };
+    each_seed(|seed| {
+        for dial in DIALS {
+            for says in [Says::Sample, Says::Error, Says::Nothing] {
+                for keeps in [false, true] {
+                    for opts in [get_unconsolidated(), QueryOptions::get()] {
+                        answered(seed, dial, says, keeps, &opts);
+                    }
+                }
             }
         }
     });
