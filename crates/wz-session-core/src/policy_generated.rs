@@ -2893,20 +2893,21 @@ impl Default for EstablishmentFailure {
 /// or a run of the program's answering what the open would have, and the time the config
 /// gives its connection counts from the first step: in zenoh-pico's API a client or a peer
 /// whose config states neither connect key dials without end, as no open waits for the node
-/// it dials. A session never stepped, as one whose task is withdrawn before it runs, has no
-/// link, and its close has none to end. What the program declared meanwhile goes out in
-/// each link's first replay. A write made meanwhile is answered as on a session with no
-/// link where the session dials, and as on one whose listener waits for a peer where it
-/// only listens. A get made before each of the session's first dials was answered or
-/// refused and its groups were joined is told so by an error reply at its end
-/// (`get-tells-cut-short`), whatever link it was asked on, and after that one that had no
-/// link or group to ask while an endpoint that never answered is still dialled, under
-/// `dials-at-first-run` too. Under `at-open` that last is told of a session its program
-/// drives, whose open begins its dial and returns, and nothing of one whose open waited for
-/// its links. `dials-at-first-run` has the open bind the listeners and join the groups, and
-/// fail where one it requires does not come up, and leaves the dials to the first step, as
-/// `at-first-run` leaves all three: a peer reaches the session and a write is taken from
-/// the open on, and no endpoint is waited for.
+/// it dials, and one that states a connect timeout above 0 does too, that timeout being an
+/// open's to wait; one of 0 dials each endpoint once. A session never stepped, as one whose
+/// task is withdrawn before it runs, has no link, and its close has none to end. What the
+/// program declared meanwhile goes out in each link's first replay. A write made meanwhile
+/// is answered as on a session with no link where the session dials, and as on one whose
+/// listener waits for a peer where it only listens. A get made before each of the session's
+/// first dials was answered or refused and its groups were joined is told so by an error
+/// reply at its end (`get-tells-cut-short`), whatever link it was asked on, and after that
+/// one that had no link or group to ask while an endpoint that never answered is still
+/// dialled, under `dials-at-first-run` too. Under `at-open` that last is told of a session
+/// its program drives, whose open begins its dial and returns, and nothing of one whose
+/// open waited for its links. `dials-at-first-run` has the open bind the listeners and join
+/// the groups, and fail where one it requires does not come up, and leaves the dials to the
+/// first step, as `at-first-run` leaves all three: a peer reaches the session and a write
+/// is taken from the open on, and no endpoint is waited for.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
 /// `runtime.start().await?;`).
