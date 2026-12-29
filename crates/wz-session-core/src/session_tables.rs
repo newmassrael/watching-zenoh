@@ -8746,7 +8746,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .ok_or(RegisterError::TableFull)?;
         let vacant = match narrow {
             None => vacant,
-            Some(_) => vacant.from_generation(crate::wire_id::NarrowRequests::ROWS_FROM),
+            Some(_) => vacant.at_least_generation(crate::wire_id::NarrowRequests::ROWS_FROM),
         };
         let narrow = narrow.unwrap_or(0);
         let gate = match ask.accept {
