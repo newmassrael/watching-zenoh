@@ -213,10 +213,12 @@ fn a_put_behind_a_begun_all_or_none_put_waits_its_own_wait() {
     }
 }
 
-/// A declaration and a get made behind a begun all-or-none put wait for the group's room as a
-/// blocking put does, with the group's place let go of. CONTROL: the put found no room past its
-/// first datagram, so both came behind it. Turned red by a plan's leg or a get's query dropped
-/// there with nothing waited (`Session::told_past_whole_puts`, `Session::asked_past_whole_puts`).
+/// A declaration made behind a begun all-or-none put waits for none of the group's room, as the group
+/// is owed what it had no room for: its leg would keep the turn of every change after it, the
+/// session's reader's among them. A get, whose query is told once, waits there as a blocking put does,
+/// with the group's place let go of. CONTROL: the put found no room past its first datagram, so both
+/// came behind it. Turned red by a plan's leg that waits at its turn (`Session::write_leg`), or by a
+/// get's query dropped with nothing waited (`Session::asked_past_whole_puts`).
 #[cfg(all(
     feature = "multicast-send-hold",
     feature = "query",
@@ -224,7 +226,7 @@ fn a_put_behind_a_begun_all_or_none_put_waits_its_own_wait() {
     wz_behind_waiters
 ))]
 #[test]
-fn a_declaration_and_a_get_behind_a_begun_all_or_none_put_wait_for_the_groups_room() {
+fn a_get_behind_a_begun_all_or_none_put_waits_for_the_groups_room_and_a_declaration_for_none() {
     use std::sync::Arc;
 
     use wz_capi_port::{GetOf, GetOrder, ReplyCallback, WireKey};
@@ -271,10 +273,12 @@ fn a_declaration_and_a_get_behind_a_begun_all_or_none_put_wait_for_the_groups_ro
                 .lock()
                 .take()
                 .expect("CONTROL: the put to every link or none found no room past its first");
-            assert!(
-                (WAIT_US..WAIT_US + DROP_WAIT_US).contains(&took_us),
-                "asks {asks}: waited {took_us} us"
-            );
+            let waits = if asks {
+                WAIT_US..WAIT_US + DROP_WAIT_US
+            } else {
+                0..1
+            };
+            assert!(waits.contains(&took_us), "asks {asks}: waited {took_us} us");
             sim.turns_until("the member to hear the put whole", || {
                 heard.load(Ordering::SeqCst) == 1
             });
@@ -645,12 +649,12 @@ mod searches {
         link: Option<LinkHandle>,
         /// Of each datagram the socket took, in order, whether it is a fragment.
         fragments: Vec<bool>,
-        /// How many of them name [`TOLD`].
-        told: usize,
+        /// How many of them name each of [`TOLD`].
+        told: [usize; 2],
     }
 
-    /// The key of what a session declares beside a put.
-    const TOLD: &str = "lab/told";
+    /// The keys of what a session declares beside a put, and of what it takes back there.
+    const TOLD: [&str; 2] = ["lab/told", "lab/gone"];
 
     impl Room {
         /// Make room each time a datagram was refused, telling the session, until the puts are over.
@@ -675,6 +679,7 @@ mod searches {
             let mut now = self.now.lock();
             now.over = true;
             now.narrow = false;
+            now.full = false;
             drop(now);
             self.changed.notify_all();
         }
@@ -703,8 +708,10 @@ mod searches {
             now.full = now.narrow;
             let fragment = bytes.first().is_some_and(|b| b & 0x1f == T_MID_FRAGMENT);
             now.fragments.push(fragment);
-            let names = bytes.windows(TOLD.len()).any(|at| at == TOLD.as_bytes());
-            now.told += usize::from(names);
+            for (told, key) in now.told.iter_mut().zip(TOLD) {
+                let names = bytes.windows(key.len()).any(|at| at == key.as_bytes());
+                *told += usize::from(names);
+            }
             ProgramSend::Wrote(bytes.len())
         }
 
@@ -820,10 +827,10 @@ mod searches {
         }
     }
 
-    /// A subscriber declared and undeclared beside an all-or-none put reaches the group both times,
-    /// whatever of the group's room that put was promised or keeps a chain in: a group is told a
-    /// change once. Turned red by a plan's leg that does not wait for promised room
-    /// (`Session::told_past_whole_puts`), whose change the group's link drops at once.
+    /// A subscriber declared and another undeclared beside an all-or-none put each reach the group
+    /// once, whatever of the group's room that put was promised or keeps a chain in: neither waits for
+    /// that room, and what found none is told as the session reads. Turned red by a change the group
+    /// had no room for that leaves it owed nothing (`GroupTx::owe_telling`, `GroupFace::owe_ends`).
     #[cfg(all(feature = "multicast-send-hold", wz_plans))]
     #[test]
     fn what_a_session_declares_beside_an_all_or_none_put_reaches_the_group() {
@@ -833,23 +840,28 @@ mod searches {
         drawn_schedules_of_the_host(|| {
             let room = Arc::new(Room::default());
             let (member, transport) = narrow_member(&room, true);
+            let subscribe = |key| {
+                member
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        ),
+                    )
+                    .expect("a session with ids left declares")
+                    .id
+            };
+            let gone = subscribe(TOLD[1]);
+            assert_eq!(room.now.lock().told, [0, 1], "CONTROL: told with room");
             room.now.lock().narrow = true;
             scope(|threads| {
                 let kernel = threads.spawn(|| room.drained(&transport));
                 let beside = threads.spawn(|| {
-                    let subscriber = member
-                        .declare_entity_on_wire(
-                            TOLD,
-                            WireKey::literal(),
-                            None,
-                            ListenerAsk::subscriber(
-                                Locality::Any,
-                                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                            ),
-                        )
-                        .expect("a session with ids left declares")
-                        .id;
-                    member.undeclare_entity(subscriber);
+                    subscribe(TOLD[0]);
+                    member.undeclare_entity(gone);
                 });
                 let long = member.publish_on_wire_all(
                     "lab/long",
@@ -862,14 +874,14 @@ mod searches {
                 room.over();
                 kernel.join();
             });
-            // What the link still keeps leaves with the session's reads.
+            // What the link still keeps, and what the group is owed, leaves with the session's reads.
             for _ in 0..4 {
                 SessionDrive::read(&*member, false).expect("the session reads");
             }
             assert_eq!(
                 room.now.lock().told,
-                2,
-                "the declaration and its retraction"
+                [1, 2],
+                "the declaration, and the other's with its retraction"
             );
             SessionDrive::close(&*member);
         });

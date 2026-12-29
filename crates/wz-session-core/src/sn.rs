@@ -975,6 +975,16 @@ impl<W: WordCell> RxConduitWords<W> {
         }
     }
 
+    /// Whether a number of the DEFAULT conduit's reliable channel before `next`, the one a member's
+    /// JOIN states it sends next, was not heard.
+    pub fn lost_before(&self, next: Sn) -> bool {
+        self.admits(
+            crate::qos::Priority::DEFAULT,
+            true,
+            decrement(self.ring(), next),
+        )
+    }
+
     /// Every channel back to having admitted nothing; the ring stays.
     pub fn clear(&self) {
         self.hold(None);

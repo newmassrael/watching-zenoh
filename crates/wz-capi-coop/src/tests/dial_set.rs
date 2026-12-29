@@ -375,7 +375,7 @@ fn the_dialled_endpoint_is_the_one_that_answered() {
 /// to let go, so the host answers a dial of it with a reset and hands it to no `bind(:0)`. A number
 /// bound and let go would be the next `bind(:0)`'s, the engine's own listener among them, and the
 /// dial meant to be refused would be answered.
-struct RefusedPort {
+pub(super) struct RefusedPort {
     /// The near end, whose number is the port.
     _near: TcpStream,
     /// The far end, held so the connection stays open.
@@ -383,8 +383,16 @@ struct RefusedPort {
     port: u16,
 }
 
+#[cfg(all(unix, feature = "call-cause", feature = "listen-host-names"))]
+impl RefusedPort {
+    /// The number the host refuses a dial of.
+    pub(super) fn port(&self) -> u16 {
+        self.port
+    }
+}
+
 /// A port that refuses a dial for as long as the guard is held ([`RefusedPort`]).
-fn refused_port() -> RefusedPort {
+pub(super) fn refused_port() -> RefusedPort {
     let listener = TcpListener::bind(SocketAddr::from((LOOPBACK, 0))).expect("a loopback listener");
     let near = TcpStream::connect(listener.local_addr().expect("the listener's address"))
         .expect("a connection to hold");
