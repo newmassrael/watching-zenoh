@@ -183,9 +183,6 @@ impl UdpGroup {
 
     /// The words `words` took of `endpoint`'s config ([`read_udp_endpoint`]), for the group
     /// `group` names: `endpoint` kept as written, the interface held as a span of it.
-    // Out of line: the group's text is made in a frame of its own, which the reading of the config,
-    // over by then and the open's deepest reach of the stack, does not lie on.
-    #[inline(never)]
     fn read(
         endpoint: &str,
         group: SocketAddr,
