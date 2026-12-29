@@ -8,16 +8,22 @@
 //!
 //! Names alone are written, never a value, which may be a secret.
 
+#[cfg(feature = "config-document")]
+use wz_session_core::limits::{RUNTIME_LIMIT_IDS, SESSION_LIMITS, SESSION_LIMIT_IDS};
 #[cfg(feature = "config-limits")]
 use wz_session_core::locator_grammar::{split_byte, split_once_byte};
+#[cfg(feature = "config-policy")]
+use wz_session_core::policy::POLICIES;
+#[cfg(feature = "config-policy")]
+use wz_session_core::policy_binding::PolicyEntry;
 
 use crate::config::{
     ConfigState, ADD_TIMESTAMP_KEY, MULTICAST_LOCATOR_KEY, MULTICAST_SCOUTING_KEY,
     SCOUTING_TIMEOUT_KEY, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
     Z_CONFIG_SESSION_ZID_KEY,
 };
-use crate::session::{names_no_link, OpenReading};
-use crate::told_names::tell as tell_names;
+use crate::session::{names_no_link, OpenConfig, OpenReading, ReadEndpoints};
+use crate::told_names::Told;
 
 /// pico `Z_CONFIG_SCOUTING_WHAT_KEY`, which a build without scouting has no name of.
 const SCOUTING_WHAT_KEY: u8 = 0x48;
@@ -69,59 +75,187 @@ const NO_READER_RUNTIME_LIMITS: &[&str] = &[
     "CATALOG_REPLAY_DEPTH_MAX",
 ];
 
+/// The places in `ids` of `names`, a bit each: found as the build is compiled, so no list of names is
+/// in it, and a name no table has is an error of the build.
+#[cfg(feature = "config-document")]
+const fn places_of(ids: &[&str], names: &[&str]) -> u128 {
+    let mut places = 0;
+    let mut names = names;
+    while let Some((name, others)) = names.split_first() {
+        let mut bit = 1u128;
+        let mut ids = ids;
+        while let Some((id, after)) = ids.split_first() {
+            if same(id, name) {
+                break;
+            }
+            bit = bit.rotate_left(1);
+            ids = after;
+        }
+        assert!(!ids.is_empty(), "a name no table has");
+        places |= bit;
+        names = others;
+    }
+    places
+}
+
+/// Whether `one` and `two` are one text.
+#[cfg(feature = "config-policy")]
+const fn same(one: &str, two: &str) -> bool {
+    let (mut one, mut two) = (one.as_bytes(), two.as_bytes());
+    loop {
+        match (one.split_first(), two.split_first()) {
+            (Some((a, one_after)), Some((b, two_after))) if *a == *b => {
+                one = one_after;
+                two = two_after;
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// [`NO_READER_POLICIES`] by their places in `POLICIES`, as [`places_of`].
+#[cfg(feature = "config-policy")]
+const NO_READER_POLICY_PLACES: u128 = {
+    let mut places = 0;
+    let mut names = NO_READER_POLICIES;
+    while let Some((name, others)) = names.split_first() {
+        let mut bit = 1u128;
+        let mut rows: &[PolicyEntry] = &POLICIES;
+        while let Some((entry, after)) = rows.split_first() {
+            if same(entry.id(), name) {
+                break;
+            }
+            bit = bit.rotate_left(1);
+            rows = after;
+        }
+        assert!(!rows.is_empty(), "a name no table has");
+        places |= bit;
+        names = others;
+    }
+    places
+};
+
+/// [`NO_READER_LIMITS`] by their places in `SESSION_LIMITS`.
+#[cfg(feature = "config-document")]
+const NO_READER_LIMIT_PLACES: u128 = places_of(&SESSION_LIMIT_IDS, NO_READER_LIMITS);
+
+/// [`NO_READER_RUNTIME_LIMITS`] by their places in `RUNTIME_LIMITS`.
+#[cfg(feature = "config-document")]
+const NO_READER_RUNTIME_LIMIT_PLACES: u128 =
+    places_of(&RUNTIME_LIMIT_IDS, NO_READER_RUNTIME_LIMITS);
+
+/// The first of the keys zenoh-pico numbers, whose bit is the lowest of a set of them.
+const FIRST_KEY: u8 = Z_CONFIG_MODE_KEY;
+
+/// The bit of `key` in a set of the keys zenoh-pico numbers, no bit for any other number.
+const fn key_bit(key: u8) -> u32 {
+    match key.wrapping_sub(FIRST_KEY) {
+        nth @ 0..=31 => 1 << nth,
+        _ => 0,
+    }
+}
+
+/// The keys every session reads. An open that states a user or a password is refused, and an empty
+/// one states none.
+const READ_BY_ALL: u32 = key_bit(Z_CONFIG_MODE_KEY)
+    | key_bit(Z_CONFIG_CONNECT_KEY)
+    | key_bit(Z_CONFIG_LISTEN_KEY)
+    | key_bit(crate::protections::USER_KEY)
+    | key_bit(crate::protections::PASSWORD_KEY)
+    | key_bit(Z_CONFIG_SESSION_ZID_KEY)
+    | key_bit(ADD_TIMESTAMP_KEY);
+
+/// Those of an open that scouts for its node.
+const READ_BY_A_SCOUT: u32 = key_bit(MULTICAST_LOCATOR_KEY)
+    | key_bit(SCOUTING_TIMEOUT_KEY)
+    | key_bit(SCOUTING_WHAT_KEY)
+    | READ_BY_A_DIAL;
+
+/// Those of an open that dials.
+const READ_BY_A_DIAL: u32 = key_bit(crate::config::Z_CONFIG_CONNECT_TIMEOUT_KEY)
+    | key_bit(crate::config::Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY);
+
+/// Those of an open that listens.
+const READ_BY_A_LISTENER: u32 = key_bit(crate::config::Z_CONFIG_LISTEN_TIMEOUT_KEY)
+    | key_bit(crate::config::Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY);
+
 /// A config as its open read it, for the judgement of its keys.
 struct Read<'r, 'cfg> {
     cfg: &'r ConfigState,
     reading: &'r OpenReading<'r, 'cfg>,
 }
 
-impl<'r, 'cfg> Read<'r, 'cfg> {
-    /// Whether the session reads the value held under `key`, one the open took.
-    fn reads(&self, key: u8) -> bool {
-        match key {
-            Z_CONFIG_MODE_KEY
-            | Z_CONFIG_CONNECT_KEY
-            | Z_CONFIG_LISTEN_KEY
-            | Z_CONFIG_SESSION_ZID_KEY
-            | ADD_TIMESTAMP_KEY => true,
-            // An open that states one of the two is refused, and an empty one states none.
-            crate::protections::USER_KEY | crate::protections::PASSWORD_KEY => true,
-            // A session that names a link scouts for none, which is what `false` asks.
-            MULTICAST_SCOUTING_KEY => {
-                names_no_link(self.cfg, self.reading.open) || self.cfg.get(key) == Some("false")
-            }
-            MULTICAST_LOCATOR_KEY | SCOUTING_TIMEOUT_KEY | SCOUTING_WHAT_KEY => self.reading.scouts,
-            crate::config::Z_CONFIG_CONNECT_TIMEOUT_KEY
-            | crate::config::Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY => {
-                self.reading.scouts || self.reading.open.dials() != 0
-            }
-            crate::config::Z_CONFIG_LISTEN_TIMEOUT_KEY
-            | crate::config::Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY => {
-                self.reading.open.listen.is_some()
-            }
-            #[cfg(any(
-                feature = "tls-mbedtls",
-                feature = "transport-link-tls",
-                feature = "transport-link-quic"
-            ))]
-            crate::config::Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY
-                ..=crate::config::Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY => {
-                crate::tls_config::reads_session_key(
-                    self.cfg,
-                    self.reading.open,
-                    self.reading.endpoints,
-                    key,
-                )
-            }
-            #[cfg(feature = "config-limits")]
-            crate::config_limits::ZEXT_CONFIG_LIMITS_KEY => true,
-            _ => false,
+impl Read<'_, '_> {
+    /// The keys whose values the session reads ([`key_bit`]).
+    fn keys_read(&self) -> u32 {
+        let mut read = READ_BY_ALL;
+        // A session that names a link scouts for none, which is what `false` asks.
+        if names_no_link(self.cfg, self.open)
+            || self.cfg.get(MULTICAST_SCOUTING_KEY) == Some("false")
+        {
+            read |= key_bit(MULTICAST_SCOUTING_KEY);
         }
+        for (reads, keys) in [
+            (self.scouts, READ_BY_A_SCOUT),
+            (self.open.dials() != 0, READ_BY_A_DIAL),
+            (self.open.listen.is_some(), READ_BY_A_LISTENER),
+        ] {
+            if reads {
+                read |= keys;
+            }
+        }
+        #[cfg(any(
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls",
+            feature = "transport-link-quic"
+        ))]
+        {
+            const FIRST_TLS: u32 =
+                key_bit(crate::config::Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY).trailing_zeros();
+            let of_tls = self.tls_keys_read(false);
+            read |= u32::from(of_tls).rotate_left(FIRST_TLS);
+        }
+        read
     }
 
-    /// The keys that hold a value the session does not read, once a value.
-    fn unread_keys<'s>(&'s self) -> impl Iterator<Item = u8> + Clone + use<'s, 'r, 'cfg> {
-        self.cfg.entries.keys().filter(|key| !self.reads(*key))
+    /// `crate::tls_config::session_keys_read` of the config.
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    fn tls_keys_read(&self, tells: bool) -> u16 {
+        crate::tls_config::session_keys_read(self.cfg, self.open, self.endpoints, tells)
+    }
+
+    /// Whether `key` is one of `read`, or the limits' own, which a build that reads it alone admits.
+    fn is_read(read: u32, key: u8) -> bool {
+        #[cfg(feature = "config-limits")]
+        if key == crate::config_limits::ZEXT_CONFIG_LIMITS_KEY {
+            return true;
+        }
+        read & key_bit(key) != 0
+    }
+
+    /// Tell the log the keys that hold a value the session does not read, once a value.
+    // Out of line: the line is let go before the open tells the rest.
+    #[inline(never)]
+    fn tell_unread_keys(&self) {
+        let read = self.keys_read();
+        let mut told = Told::new("z_open: the config holds keys this session does not read: ");
+        for key in self.cfg.entries.keys() {
+            if !Self::is_read(read, key) {
+                told.push("0x");
+                for digit in [key >> 4, key & 0xf] {
+                    let at = usize::from(digit);
+                    let digit = "0123456789ABCDEF".get(at..at.saturating_add(1));
+                    told.push(digit.unwrap_or_default());
+                }
+                told.end_name();
+            }
+        }
+        told.finish();
     }
 
     /// Whether the config states a mode its listen locator overrides, a session that listens being
@@ -139,71 +273,72 @@ pub(crate) fn tell(cfg: &ConfigState, reading: &OpenReading<'_, '_>) {
     #[cfg(feature = "config-document")]
     crate::protections::unread(cfg, reading.open)
         .tell("z_open: the config's document states what this session does not read: ");
-    let read = Read { cfg, reading };
-    let keys = read.unread_keys();
-    tell_names(
-        "z_open: the config holds keys this session does not read: ",
-        keys.clone().count(),
-        &|nth, out| {
-            keys.clone()
-                .nth(nth)
-                .map_or(Ok(()), |key| write!(out, "{key:#04X}"))
-        },
-    );
+    let read = Read {
+        cfg,
+        open: reading.open,
+        #[cfg(any(
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls",
+            feature = "transport-link-quic"
+        ))]
+        endpoints: reading.endpoints,
+        scouts: reading.scouts,
+    };
+    read.tell_unread_keys();
     if read.is_peer_for_its_listener() {
         wz_session_core::diag_warn!(
             "z_open: the config listens, so the session is a peer, whatever Z_CONFIG_MODE_KEY says"
         );
     }
-    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-    crate::tls_config::tell_unread_endpoint_keys(cfg, reading.open, reading.endpoints);
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    read.tls_keys_read(true);
     #[cfg(feature = "config-policy")]
-    tell_each(
+    crate::told_names::tell(
         "z_open: the config states policies this build has not: ",
-        cfg.policies.stated_policies(),
-        NO_READER_POLICIES,
+        cfg.policies.stated_policies() & NO_READER_POLICY_PLACES,
+        |place, told| told.push(POLICIES.get(place).map_or("", PolicyEntry::id)),
     );
     #[cfg(feature = "config-document")]
-    tell_each(
+    crate::told_names::tell(
         "z_open: the config's document states limits this build has not: ",
-        cfg.policies.stated_limits(),
-        NO_READER_LIMITS,
+        cfg.policies.stated_limits() & NO_READER_LIMIT_PLACES,
+        |place, told| told.push(SESSION_LIMITS.get(place).map_or("", |limit| limit.id())),
     );
     #[cfg(feature = "config-limits")]
-    tell_each(
-        "z_open: ZEXT_CONFIG_LIMITS_KEY states limits this build has not: ",
+    {
+        let mut told =
+            Told::new("z_open: ZEXT_CONFIG_LIMITS_KEY states limits this build has not: ");
+        let limits = cfg.get(crate::config_limits::ZEXT_CONFIG_LIMITS_KEY);
         // The key's text was judged as it was inserted, so each item is a name and its count.
-        split_byte(
-            cfg.get(crate::config_limits::ZEXT_CONFIG_LIMITS_KEY)
-                .unwrap_or_default(),
-            b',',
-        )
-        .filter_map(|item| split_once_byte(item, b'=').map(|(name, _)| name.trim_ascii())),
-        NO_READER_LIMITS,
-    );
+        for item in split_byte(limits.unwrap_or_default(), b',') {
+            let name = split_once_byte(item, b'=').map_or("", |(name, _)| name.trim_ascii());
+            if NO_READER_LIMITS.contains(&name) {
+                told.push(name);
+                told.end_name();
+            }
+        }
+        told.finish();
+    }
 }
 
-/// Tell the log the limits `stated` of the process's runtime that no code of this library reads.
+/// Tell the log the limits `stated` of the process's runtime that no code of this library reads, in
+/// the order its document states them.
 #[cfg(feature = "config-document")]
 pub(crate) fn tell_runtime_limits(stated: &[wz_session_core::policy_document::LimitStatement<'_>]) {
-    tell_each(
-        "the runtime's document states limits this build has not: ",
-        stated.iter().map(|statement| statement.limit),
-        NO_READER_RUNTIME_LIMITS,
-    );
-}
-
-/// Tell the log those of `stated` that `unread` names: they are what `before` says.
-#[cfg(any(feature = "config-policy", feature = "config-limits"))]
-fn tell_each<'n>(
-    before: &str,
-    stated: impl Iterator<Item = &'n str> + Clone,
-    unread: &'static [&'static str],
-) {
-    let names = stated.filter(|name| unread.contains(name));
-    tell_names(before, names.clone().count(), &|nth, out| {
-        out.write_str(names.clone().nth(nth).unwrap_or_default())
-    });
+    let mut told = Told::new("the runtime's document states limits this build has not: ");
+    for limit in stated.iter().map(|statement| statement.limit) {
+        let place = wz_session_core::policy_document::runtime_limit(limit);
+        let bit = place.map_or(0, |place| 1u128.rotate_left(place as u32));
+        if NO_READER_RUNTIME_LIMIT_PLACES & bit != 0 {
+            told.push(limit);
+            told.end_name();
+        }
+    }
+    told.finish();
 }
 
 /// Tell the log that `door` was handed the attributes of a thread, which it does not read: the
@@ -241,7 +376,9 @@ mod tests {
             cfg,
             reading: &reading,
         };
-        let mut keys: Vec<u8> = read.unread_keys().collect();
+        let heard = read.keys_read();
+        let held = cfg.entries.keys();
+        let mut keys: Vec<u8> = held.filter(|key| !Read::is_read(heard, *key)).collect();
         keys.sort_unstable();
         (keys, read.is_peer_for_its_listener())
     }
