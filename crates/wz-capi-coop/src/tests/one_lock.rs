@@ -257,7 +257,7 @@ fn the_read_takes_the_session_before_a_faces_place() {
         sim.rest(&engine);
         let session: &SimEngine = &engine;
         // In the read's order: the Final is kept, then sent as what its face is owed.
-        let steps: [&(dyn Fn() + Sync); 2] = [&|| session.keeps_refused(refused), &|| {
+        let steps: [&(dyn Fn() + Sync); 2] = [&|| session.keeps_refused_final(refused), &|| {
             session.sends_owed_at(0)
         }];
         let found = steps.map(|step| {
