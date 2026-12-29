@@ -87,10 +87,19 @@ pub(crate) use core::sync::atomic::AtomicU8;
 #[cfg(all(not(target_has_atomic = "8"), feature = "session-unicast"))]
 pub(crate) use portable_atomic::AtomicU8;
 
-// The Close a stream link keeps until its ring has room for it.
-#[cfg(all(target_has_atomic = "16", feature = "close-tells-peers"))]
+// The Close a stream link keeps until its ring has room for it. Behind its batch's header, on a link
+// that compresses, it is kept in a word of 32 bits.
+#[cfg(all(
+    target_has_atomic = "16",
+    feature = "close-tells-peers",
+    not(feature = "transport-compression")
+))]
 pub(crate) use core::sync::atomic::AtomicU16;
-#[cfg(all(not(target_has_atomic = "16"), feature = "close-tells-peers"))]
+#[cfg(all(
+    not(target_has_atomic = "16"),
+    feature = "close-tells-peers",
+    not(feature = "transport-compression")
+))]
 pub(crate) use portable_atomic::AtomicU16;
 
 // Keyed as `Ordering` is, so its loads and stores take the `Ordering` re-exported below.
