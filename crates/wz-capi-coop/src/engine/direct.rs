@@ -16423,7 +16423,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = core.engine.transport.links.close_turn(
             &core.faces,
             now_us,
-            &mut wz_runtime_coop::faces::OwingWaits::new_static(),
+            Some(&mut wz_runtime_coop::faces::OwingWaits::new_static()),
             &super::LeftStanding,
         );
     }

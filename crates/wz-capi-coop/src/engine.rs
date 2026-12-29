@@ -30829,7 +30829,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.engine.transport.links.close_turn(
                     &core.faces,
                     now,
-                    on,
+                    // The room of a session its program drives comes of the program's own calls
+                    // after this one: its close offers each link what it holds once.
+                    (!self.program_drives()).then_some(on),
                     #[cfg(wz_reads_out_beside)]
                     &LeftToSteps(&self.reading_out),
                     #[cfg(not(wz_reads_out_beside))]
