@@ -5,7 +5,8 @@ Before, the session opened and went without it in silence. Asks of a zenoh docum
 (`zext_config_apply_document`, `zext_config_apply_file`): `access_control` with `enabled` true, a
 `low_pass_filter` that holds a filter, `transport/auth` with a value in it, `transport/link/tls` with a
 value other than `null` and `false` (`so_sndbuf`, `so_rcvbuf` and `verify_name_on_connect` aside), and a
-`transport/link/protocols` that does not list the link of an endpoint the config names. Asks of the keys:
+`transport/link/protocols` that does not list the link of an endpoint the config names, as an empty list,
+or one of names no link has, lists none. Asks of the keys:
 `Z_CONFIG_USER_KEY` and `Z_CONFIG_PASSWORD_KEY` with a value that is not empty. A member stated off, or as
 zenoh's own default, asks for nothing, and zenoh's reference document opens where the program states the
 address to listen on. Every other member of zenoh's config that no session reads is still stepped over,

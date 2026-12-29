@@ -4610,6 +4610,40 @@ fn a_second_get_no_row_is_left_for_leaves_the_history_owed() {
     assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
 }
 
+/// Two gets of one publisher that found no row as they were asked again, a hole's recovery and the
+/// history its token asked for, are asked once as a row comes, and the end of that one get lets go of
+/// what the publisher's samples waited for: the hole told where no cache answers, and what comes
+/// after delivered. CONTROL: both were out, and neither found a row. Turned red by a second debt
+/// counted beside the one that stands (`State::owe_recovery`), whose count no get's end gives back,
+/// so the publisher's samples are held for good.
+#[test]
+fn two_gets_of_a_publisher_refused_a_row_owe_it_one() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_room(&script);
+    script.end_leg(0, 0);
+    script.callback(0)(&sample(0, 10).record());
+    script.callback(0)(&sample(2, 12).record());
+    script.token_callback(0)(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        token_id: 1,
+    });
+    assert_eq!(script.get_count(), 3, "CONTROL: a recovery and a history");
+    with_gets_refused(&script, || {
+        script.leave_unasked(1, 0);
+        script.leave_unasked(2, 0);
+    });
+    assert_eq!(script.get_count(), 3, "CONTROL: both refused");
+    assert_eq!(*delivered.lock().unwrap(), [10], "CONTROL: held for them");
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 4, "one get asks for what both would");
+    script.answer_leg(3, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 12]);
+    assert_eq!(*misses.lock().unwrap(), [1], "the hole no cache filled");
+    script.callback(0)(&sample(3, 13).record());
+    assert_eq!(*delivered.lock().unwrap(), [10, 12, 13], "and goes on");
+}
+
 /// A subscriber of the history that detects no late publisher, declared while its session's
 /// opening stands on `script`, its startup get answered.
 fn declared_in_opening(script: &Arc<Script>, options: AdvancedSubscriberOptions) -> Recorded {
