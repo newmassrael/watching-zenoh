@@ -7,14 +7,19 @@
 //! the configuration states at each write, a put inserts its JSON5 value at the key that follows
 //! `config/`, an array's item by a field filter among them
 //! (`commons/zenoh-config/src/lib.rs` @ `pub fn try_insert_json5_array_item(`), and a delete
-//! removes an array's items by such a filter, or a plugin's member, the only other removal
-//! upstream's configuration takes (@ `pub fn remove<K: AsRef<str>>(&mut self, key: K)`).
+//! removes an array's items by such a filter.
+//!
+//! A session reads its configuration once, as it opens, but for the sections its admin space reads
+//! at each query and each write (`READ_WHILE_OPEN`). A write anywhere else is refused: kept, the
+//! space would answer a configuration the session does not run under. Upstream keeps such a write
+//! and tells its writer nothing. A plugin's member, the one other removal upstream's configuration
+//! takes, is among those refused, as a session of this engine hosts no plugin.
 //!
 //! Upstream's configuration is typed, and refuses an insert at a key it does not have or of a value
-//! of another type. This one is the document the open read: a write is taken when the reader takes
-//! the document it makes ([`AdminSpaceStatement::of_written`]), so a write is refused exactly when
-//! the open would refuse what it wrote. An array the document does not state is the empty one
-//! upstream's array keys default to.
+//! of another type. This one is the document the open read: a write to a section read here is taken
+//! when the reader takes the document it makes ([`AdminSpaceStatement::of_written`]), so it is
+//! refused exactly when the open would refuse what it wrote. An array the document does not state is
+//! the empty one upstream's array keys default to.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -42,7 +47,7 @@ pub enum Written {
     AmbiguousSpaceAddress,
     /// The value is not UTF-8 text.
     NotUtf8,
-    /// The write was read and refused, for the reason given; the configuration is as it was.
+    /// The write was refused, for the reason given; the configuration is as it was.
     Refused(String),
 }
 
@@ -101,6 +106,9 @@ impl AdminConfig {
             }
             Err(_) => return Written::NotOurs,
         };
+        if !read_while_open(key) {
+            return Written::Refused(format!("nothing reads {key} while the session is open"));
+        }
         let document = match body {
             AdminConfigWriteBody::Put(payload) => match core::str::from_utf8(payload) {
                 Ok(text) => inserted(&self.stated.document, key, text),
@@ -131,6 +139,18 @@ impl<'a> AdminStated<'a> {
             plugins: &[],
         }
     }
+}
+
+/// The sections the space reads again while its session is open: the metadata its root reports, at
+/// each query, and what permits a query and a write, at each.
+const READ_WHILE_OPEN: [&str; 2] = ["metadata", "adminspace/permissions"];
+
+/// Whether `key` is a section of [`READ_WHILE_OPEN`] or stands in one.
+fn read_while_open(key: &str) -> bool {
+    READ_WHILE_OPEN.iter().any(|section| {
+        key.strip_prefix(section)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
 }
 
 /// Report `written` in the words upstream's runtime logs it with; a write applied, or one for
@@ -194,41 +214,23 @@ fn inserted(document: &Json5Value, key: &str, text: &str) -> Result<Json5Value, 
     Ok(document)
 }
 
-/// `document` with what `key` names removed, or why it is not.
+/// `document` without the items of an array that `key`, a field filter, names, or why it is not.
 fn removed(document: &Json5Value, key: &str) -> Result<Json5Value, String> {
-    let mut document = document.clone();
-    if let Some((prefix, wanted)) = key.split_once('=') {
-        let (array_key, field) = filtered(prefix)?;
-        match existing(&mut document, array_key) {
-            // An array the document does not state holds nothing to remove.
-            None | Some(Json5Value::Null) => {}
-            Some(Json5Value::Array(items)) => items.retain(|item| !names(item, field, wanted)),
-            Some(_) => return Err(String::from("not an array")),
-        }
-        return Ok(document);
-    }
-    let Some(plugin) = key.strip_prefix(PLUGINS) else {
+    let Some((prefix, wanted)) = key.split_once('=') else {
         return Err(String::from(
-            "Removal of values from Config is only supported for keys starting with `plugins/`",
+            "only an array's items can be deleted, named by a field filter",
         ));
     };
-    // The parent keeps the section's name, so a plugin's own key is under `plugins`.
-    let (parent, member) = match key.rsplit_once('/') {
-        // A `/` past the section's own: the key's text before it, the section's name with it.
-        Some((parent, member)) if parent.len() >= PLUGINS.len() => (parent, member),
-        _ => ("plugins", plugin),
-    };
-    match existing(&mut document, parent) {
-        Some(Json5Value::Object(members)) => members.retain(|(name, _)| name != member),
-        // Removing a plugin the section does not hold leaves it as it was, as upstream's does.
-        None if parent == "plugins" => {}
-        _ => return Err(format!("No {parent} to remove {member} from")),
+    let (array_key, field) = filtered(prefix)?;
+    let mut document = document.clone();
+    match existing(&mut document, array_key) {
+        // An array the document does not state holds nothing to remove.
+        None | Some(Json5Value::Null) => {}
+        Some(Json5Value::Array(items)) => items.retain(|item| !names(item, field, wanted)),
+        Some(_) => return Err(String::from("not an array")),
     }
     Ok(document)
 }
-
-/// The section whose members a delete may remove, as upstream's configuration removes only there.
-const PLUGINS: &str = "plugins/";
 
 /// The array key and the field name of a field filter's `prefix`, `<array-key>/<field-name>`.
 fn filtered(prefix: &str) -> Result<(&str, &str), String> {
@@ -384,17 +386,53 @@ mod tests {
     fn a_put_makes_the_sections_it_writes_under() {
         let mut config = config(&format!("{{ {WRITABLE} }}"));
         assert_eq!(
-            put(&mut config, "scouting/multicast/enabled", "false"),
+            put(&mut config, "metadata/site/rack", "7"),
             Written::Applied
         );
-        let stated = config.statement();
-        assert!(
-            stated
-                .config_json
-                .contains(r#""scouting":{"multicast":{"enabled":false}}"#),
-            "{}",
-            stated.config_json
+        assert_eq!(config.statement().metadata_json, r#"{"site":{"rack":7}}"#);
+    }
+
+    /// A write to a key the session read at its open and reads no more is refused with the key it
+    /// named, put or delete, by its own path or a field filter's, over a value the document states
+    /// or none, and the configuration is as it was; so is one that would replace the section above
+    /// a read one, and one whose name only begins as a read one's. The CONTROLS are the sections
+    /// read while the session is open. Turned red by a write kept wherever the reader takes the
+    /// document it makes.
+    #[test]
+    fn a_write_nothing_reads_while_the_session_is_open_is_refused() {
+        let mut config = config(&format!(
+            "{{ {WRITABLE}, connect: {{ endpoints: [\"tcp/h:1\"] }}, plugins: {{ p: {{ a: 1 }} }} }}"
+        ));
+        let before = config.statement();
+        let refused = |written: Written, sub: &str| match written {
+            Written::Refused(why) => assert!(why.contains(sub), "{sub}: {why}"),
+            other => panic!("{sub}: {other:?}"),
+        };
+        for (sub, text) in [
+            ("connect/endpoints", r#"["tcp/h:2"]"#),
+            ("scouting/multicast/enabled", "false"),
+            (
+                "routing/router/linkstate/transport_weights",
+                r#"[{ dst_zid: "1", weight: 10 }]"#,
+            ),
+            ("plugins/p/a", "2"),
+            ("adminspace", "{ permissions: { write: true } }"),
+            ("adminspace/enabled", "false"),
+            ("metadatas", "1"),
+        ] {
+            refused(put(&mut config, sub, text), sub);
+            assert_eq!(*config.statement(), *before, "{sub}");
+        }
+        for sub in ["plugins/p", "plugins/gone", "access_control/rules/id=r"] {
+            refused(del(&mut config, sub), sub);
+            assert_eq!(*config.statement(), *before, "{sub}");
+        }
+        assert_eq!(put(&mut config, "metadata", "1"), Written::Applied);
+        assert_eq!(
+            put(&mut config, "adminspace/permissions", "{ write: false }"),
+            Written::Applied
         );
+        assert_eq!(put(&mut config, "metadata", "2"), Written::Denied);
     }
 
     /// A put the reader refuses, a key it does not know or a value that is no JSON5, leaves the
@@ -548,27 +586,20 @@ mod tests {
         );
     }
 
-    /// A delete removes a plugin's member, and nothing outside `plugins/`; a plugin the section
-    /// does not hold is left as it was, and a member of one is refused. Turned red by a delete that
-    /// removes any key, or one that refuses an absent plugin.
+    /// A delete takes a field filter alone: a section, or a member of one, named by its path is
+    /// refused and stays. The CONTROL is a filter's delete in an array the document does not state,
+    /// which removes nothing. Turned red by a delete that removes the key its path names.
     #[test]
-    fn a_delete_removes_a_plugins_member_and_nothing_else() {
-        let mut config = config(&format!(
-            "{{ {WRITABLE}, metadata: 1, plugins: {{ p: {{ a: 1 }}, q: {{ b: 2 }} }} }}"
-        ));
-        assert!(matches!(del(&mut config, "metadata"), Written::Refused(_)));
-        assert_eq!(config.statement().metadata_json, "1");
-        assert_eq!(del(&mut config, "plugins/p"), Written::Applied);
-        assert_eq!(del(&mut config, "plugins/gone"), Written::Applied);
-        assert!(matches!(
-            del(&mut config, "plugins/gone/a"),
-            Written::Refused(_)
-        ));
-        let stated = config.statement();
-        assert!(
-            stated.config_json.contains(r#""plugins":{"q":{"b":2}}"#),
-            "{}",
-            stated.config_json
-        );
+    fn a_delete_removes_an_arrays_items_and_nothing_else() {
+        let mut config = config(&format!("{{ {WRITABLE}, metadata: {{ name: \"a\" }} }}"));
+        for sub in ["metadata", "metadata/name", "adminspace/permissions/write"] {
+            assert!(
+                matches!(del(&mut config, sub), Written::Refused(_)),
+                "{sub}"
+            );
+            assert_eq!(config.statement().metadata_json, r#"{"name":"a"}"#, "{sub}");
+        }
+        assert_eq!(del(&mut config, "metadata/rules/id=r"), Written::Applied);
+        assert_eq!(config.statement().metadata_json, r#"{"name":"a"}"#);
     }
 }
