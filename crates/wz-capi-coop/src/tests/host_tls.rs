@@ -27,6 +27,7 @@ use wz_session_core::link_life::LinkPhase;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 
 use super::sim::{Sim, SimTcpDial, SESSION_HOST};
@@ -460,10 +461,7 @@ fn a_channel_made_in_place_is_the_one_made_by_value() {
     use wz_platform::tls_material::{EndpointTls, SessionTls, TlsRole};
 
     type Channel = HostTls<host::TcpDial, host::Clock>;
-    let whole = SessionTls {
-        session: tls_material(),
-        endpoints: Vec::new(),
-    };
+    let whole = SessionTls::from(tls_material());
     let by_value = Channel::from_session(host::TcpDial::DEFAULT, &whole, 10_000, &host::Clock)
         .unwrap_or_else(|_| panic!("CONTROL: the session's material"));
     let mut place = MaybeUninit::uninit();
@@ -496,6 +494,7 @@ fn a_channel_made_in_place_is_the_one_made_by_value() {
             dials: true,
             handshake_timeout_ms: None,
         }],
+        ..SessionTls::default()
     };
     assert!(
         Channel::from_session(host::TcpDial::DEFAULT, &refused, 10_000, &host::Clock).is_err(),
@@ -512,6 +511,46 @@ fn a_channel_made_in_place_is_the_one_made_by_value() {
         .is_err(),
         "and the one made in place"
     );
+}
+
+/// A session's material that only a found node's dial is made of (`SessionTls::dial`) refuses that
+/// dial and not the channel: one that makes no dial, and one the edge could not read, whose dial
+/// is made of nothing else in its place. The CONTROLs are the same material of a stated dial,
+/// which refuses the channel, and material a found dial can be made of. Turned red by
+/// `HostTls::from_session_in` reading the material alone.
+#[test]
+fn a_found_nodes_dial_is_refused_alone() {
+    use wz_platform::tls_material::{SessionDial, SessionTls};
+    use wz_runtime_coop::stream_link::StreamDial;
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let to = port.local_addr().expect("its address");
+    let dialled = |session: &CapiTlsConfig, dial| {
+        let tls = SessionTls {
+            session: session.clone(),
+            dial,
+            ..SessionTls::default()
+        };
+        HostTls::<host::TcpDial, host::Clock>::from_session(
+            host::TcpDial::DEFAULT,
+            &tls,
+            10_000,
+            &host::Clock,
+        )
+        .ok()
+        .map(|made| made.dial_started(to).map(drop))
+    };
+    let refused = Some(Err(LinkOpenError::Unsupported));
+    let broken = CapiTlsConfig {
+        root_ca_pem: Some(b"no certificate".to_vec()),
+        refuse_empty_roots: true,
+        ..CapiTlsConfig::default()
+    };
+    assert_eq!(dialled(&broken, SessionDial::Stated), None, "CONTROL");
+    assert_eq!(dialled(&broken, SessionDial::Found), refused);
+    let reached = dialled(&tls_material(), SessionDial::Found);
+    assert_eq!(reached, Some(Ok(())), "CONTROL");
+    assert_eq!(dialled(&tls_material(), SessionDial::Unread), refused);
 }
 
 /// A secure channel whose library has no memory for a session.

@@ -94,12 +94,22 @@ walk reads on, and the face is waited on for its input or its room.
   there takes the query and answers it outside the callback, where a reply past the store waits as the
   program's puts do. A query a reply of which was refused for want of room, on the reader or
   after its wait, is marked so in its row (`FinalHolds::refuse_reply`), and its Final leaves behind
-  an Err that says the answer was cut, so its requester does not take what came for the whole. The
-  row cannot tell a reply its program made again from another, so the Err leaves then too; a node
-  that waits for the room to make the refused reply again (`Awaited::Room`) takes the mark back. A
-  reply refused for its size (`ReplyError::PayloadTooLarge`) marks the row too, and no wait for room
-  takes that mark back; a get of the session's own and a query a router handed it are answered an Err
-  in the place of each such reply (`ReplyParts::cut_in_place`), as no Final of a link ends them.
+  an Err that says the answer was cut, so its requester does not take what came for the whole. A
+  reply made inside the program's own transport is refused as one with no room, and marks the row
+  alike. The mark is taken back by each reply refused, made again and gone (`FinalHolds::reply_went`):
+  the row knows them by a digest of the key and all else each states (`ReplyParts::digest`), so a
+  program that asks for the room and lets the query go, or makes another reply in the place of one,
+  leaves the Err. A row keeps a few of them (`REFUSED_KEPT`), as each of the queryables that answer one
+  query may be refused one at once; one refused past those leaves the Err though all go, which says too
+  much and loses nothing. Two refused replies of the same bytes are read as one made twice. A cache that
+  stops at the reply it was refused and goes on from it marks nothing (`ReplyOut::goes_on`): it alone
+  knows what is left of its part, and gives the answer up where it does not go on
+  (`Session::give_up_answer`), however many caches answer one query. A reply refused for its size
+  (`ReplyError::PayloadTooLarge`), or whose own bytes cannot be written (`ReplyError::Unwritable`),
+  marks the row too, and nothing takes that mark back. A get of the session's own is told by the same
+  mark, right before it ends (`Session::cut_own_get`); a query a router handed the session, which no
+  row holds, is answered an Err in the place of each reply refused for its size or as unwritable
+  (`ReplyParts::cut_in_place`), and is told nothing of one refused in the program's transport.
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
   D1). Refusals are counted. The Final waits in one place of the face it came by, named by the
@@ -143,18 +153,26 @@ inside a unit counts such a Final with the replies the store had no place for
 
 ### The expiry
 
-A face records when its read stopped (`DirectFace::owed_since_us`), and its walk is due again
-when the wait ends. Past `wait_before_close` the session's
+A face keeps since when its link's peer takes nothing of what it was sent (`DirectWords::progress`),
+and a walk whose read stopped is due again when the wait ends. Past `wait_before_close` the session's
 `tx-expiry-keeps-session` policy settles it as a blocking message's expiry: off, the link is
 closed, as zenoh closes the transport; on, what the face holds is dropped, counted, and the read
 goes on. The lease does not bound this wait, as it bounds a send that waits in its call: nothing is
 held while it runs, so the link's KeepAlive and every other link's work go on.
 
-The wait begins again with each byte the link takes of what it owes. A stack that filled takes none
-until a part of what it holds went, however evenly its peer reads (Linux tells of room once a third
-of the send buffer is free), so a wait that ends asks the stack once more what the peer acknowledged
-(`StreamSocket::acked_by_peer`): where that moved since the wait began, the peer reads, and the wait
-begins again. It is asked as a wait begins and as it ends, never by a send.
+The rest of the peer is one fact of the link, which the read and every send that waits for the link
+(`Session::progress_left_us`) read against a bound of their own: a peer that stopped is waited for
+once, and an answer or a put that comes to it later waits for what is left of that wait, or for
+nothing. The rest counts from when the peer was last found to have taken more. A stack that filled
+takes no byte until a part of what it holds went, however evenly its peer reads (Linux tells of room
+once a third of the send buffer is free), so the read asks the stack what the peer acknowledged
+(`StreamSocket::acked_by_peer`) as its wait begins and as it ends: where that moved, the peer reads,
+and the rest counts anew.
+
+A blocking put that finds the wait over, in a session no other thread reads, has what the link owes
+settled there by the same policy (`Session::settle_owed`), and does not wait for the next read to do
+it. A reader that waited in a callback read nothing of the link meanwhile, and its peer may have
+stopped for that alone: the rest counts anew once the read goes on (`Session::owed_waits_anew`).
 
 | Link | What says that the peer reads |
 |---|---|
@@ -558,10 +576,12 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    (`tx-expiry-keeps-session`): off, the link is closed; on, the message is dropped and counted, as
    zenoh-pico's client leaves its session open past a send its socket failed. A stream that took
    nothing for its wait is asked once by each send behind, with no wait, until it takes a byte, which
-   gives its link the whole wait again. A frame the stream took a part of and no more ends the link
-   under either, as its peer would read what follows as the rest. A link so closed drains as every
-   closed link does, within its keep-alive interval (`docs/upstream-parity.md`, the row on a link's
-   close).
+   gives its link the whole wait again. A frame the stream took a part of was sent: its rest stands
+   first in the link's ring, and the next send of the link, its KeepAlive or its close writes it on
+   before anything of its own, so the peer reads every frame whole. No wait's end ends a link: its
+   lease alone judges its time, and a peer that is slow and speaks keeps it. A session closed by the
+   policy drains its links as every closed link does, within its keep-alive interval
+   (`docs/upstream-parity.md`, the row on a link's close).
 3. Nothing is lost without a word. A close is the link's departure, with its cause, which the
    program's link and connectivity events tell it; a message refused or dropped is answered to its
    sender and counted.
@@ -575,15 +595,15 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    it held, each within the bound: a frame past a change's first, and the rows that stand told to a
    link that comes up, which are read out of the tables that lock guards as they are written.
 6. Two sessions that fill each other's streams, each read waiting for the room only the other's read
-   makes, stop until the bound, when their links close. A session whose program needs otherwise names
-   `reader-never-waits`.
+   makes, stop until the bound, when each wait is spent as clause 2 says. A session whose program
+   needs otherwise names `reader-never-waits`.
 
 ### Against zenoh-pico
 
 | | zenoh-pico (the pinned version) | this build |
 |---|---|---|
 | A client's link with no room | the socket blocks and the write waits in it (`vendor/zenoh-pico/src/link/link.c` @ `size_t wb = link->_write_f(link, bs.start, n, socket);`), no send timeout being set on it; the read task waits so for a reply it makes | the same wait, in the send |
-| Its bound | none: the write waits as long as the other end does not read. Two zenoh-pico sessions do not wait on each other, since the listener's accepted sockets do not block (next row) | `wait_before_close`, never past the lease, as every wait in a call is, then the close of clause 2 |
+| Its bound | none: the write waits as long as the other end does not read. Two zenoh-pico sessions do not wait on each other, since the listener's accepted sockets do not block (next row) | `wait_before_close`, never past the lease, as every wait in a call is, then what clause 2 says |
 | A link to a peer with no room | the socket does not block (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`); the write that took a part or nothing is a failure (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`) the send to the peers does not read, so the message is lost with no word and the next batch follows a torn one on the stream | the wait of a client's link |
 | A sender behind another | a blocking one waits for the transmit lock, a droppable one tries it (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`) | clause 4 and clause 5 |
 
@@ -607,8 +627,8 @@ for 10 seconds over TCP sockets held to 64 KB of buffer, the load of `coop_sends
   the fourth did not hear.
 - Two gets had no answer within their 30 seconds.
 
-So the reference passes where this build's links close after `wait_before_close`, and passes by
-losing what it answered as sent. Under this load clause 6 is what this build does instead.
+So the reference passes where this build refuses what found no room within `wait_before_close`, and
+passes by losing what it answered as sent. Under this load clause 6 is what this build does instead.
 
 ### The locks, form by form
 

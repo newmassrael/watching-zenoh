@@ -211,6 +211,12 @@ impl PolicyStatements {
         false
     }
 
+    /// No wait: a config handed no document states none.
+    #[inline(always)]
+    pub(crate) fn document_waits(&self) -> crate::session::StatedWaits {
+        Default::default()
+    }
+
     /// No address of the node's own: a config handed no document states none, and only
     /// `config-document`, which brings the doors, hands one.
     #[inline(always)]
@@ -447,6 +453,20 @@ impl PolicyStatements {
         self.document.said.owned_address
     }
 
+    /// The waits of a congested queue the document `zext_config_apply_document` was handed states,
+    /// which its door read, or none when the config was handed no document.
+    #[cfg(feature = "config-document")]
+    pub(crate) fn document_waits(&self) -> crate::session::StatedWaits {
+        self.document.said.waits
+    }
+
+    /// See the twin with the document door: a build without it hands no document, so it states
+    /// no wait.
+    #[cfg(not(feature = "config-document"))]
+    pub(crate) fn document_waits(&self) -> crate::session::StatedWaits {
+        Default::default()
+    }
+
     /// What the `zext/e2e` of the document `zext_config_apply_document` was handed states, which
     /// its door read and judged, or none when the config was handed no document or one without it.
     #[cfg(feature = "config-e2e")]
@@ -523,6 +543,7 @@ impl PolicyStatements {
                 profile: _,
                 transport,
                 owned_address: _,
+                waits: _,
                 #[cfg(feature = "gossip")]
                     gossip: _,
             } = said;
@@ -640,6 +661,8 @@ struct DocumentSaid {
     /// document that states it is refused.
     transport: Option<DocumentTransport>,
     owned_address: Option<[u8; 4]>,
+    /// The waits `transport/link/tx/queue/congestion_control` states.
+    waits: crate::session::StatedWaits,
     /// What `scouting/gossip` states, which the open resolves for the session's role.
     #[cfg(feature = "gossip")]
     gossip: crate::gossip::DocumentGossip,
@@ -1166,6 +1189,7 @@ impl DocumentRows {
         let stated = self.said.profile.is_some()
             || !self.limits.is_empty()
             || self.said.owned_address.is_some()
+            || self.said.waits != crate::session::StatedWaits::default()
             || self.said.transport.is_some();
         #[cfg(feature = "key-wire-forms")]
         let stated = stated
@@ -1471,6 +1495,15 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
             }
             (ValueForm::Limits, OneValue::Word(UNBOUNDED)) => {
                 self.take_limit(id, LimitValue::Unbounded)?;
+            }
+            (ValueForm::WaitBeforeDrop, OneValue::Whole(us)) => {
+                self.rows.said.waits.before_drop_us = Some(us);
+            }
+            (ValueForm::MaxWaitBeforeDropFragments, OneValue::Whole(us)) => {
+                self.rows.said.waits.drop_fragments_us = Some(us);
+            }
+            (ValueForm::WaitBeforeClose, OneValue::Whole(us)) => {
+                self.rows.said.waits.before_close_us = Some(us);
             }
             _ => return Err(Refused),
         }
@@ -3335,6 +3368,52 @@ mod tests {
             tree,
             "a refused document keeps the key ids the config held"
         );
+    }
+
+    /// The document's waits of a congested queue are kept for the open and state no policy; a
+    /// refused document leaves those the config held, and one that states none takes them back.
+    /// Turned red by a door that drops what the walk handed it.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn the_document_door_keeps_the_waits_of_a_congested_queue() {
+        use crate::session::StatedWaits;
+        let text = |congestion: &str| {
+            format!(
+                "{{ transport: {{ link: {{ tx: {{ queue: {{ \
+                 congestion_control: {{ {congestion} }} }} }} }} }} }}"
+            )
+        };
+        let mut config = Config::new();
+        let waits = |config: &Config| config.state().policies.document_waits();
+        assert_eq!(waits(&config), StatedWaits::default());
+        let stated = StatedWaits {
+            before_drop_us: Some(500_000),
+            drop_fragments_us: Some(7),
+            before_close_us: Some(0),
+        };
+        let all = "drop: { wait_before_drop: 500000, max_wait_before_drop_fragments: 7 }, \
+                   block: { wait_before_close: 0 }";
+        assert_eq!(config.document(&text(all)), Z_OK);
+        assert_eq!(waits(&config), stated);
+        assert_eq!(config.resolved(), stating_nothing(), "no policy");
+        assert_eq!(
+            config.document(&text("drop: { wait_before_drop: 'long' }")),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(waits(&config), stated, "a refused document moves nothing");
+        assert_eq!(
+            config.document(&text("block: { wait_before_close: 9 }")),
+            Z_OK
+        );
+        assert_eq!(
+            waits(&config),
+            StatedWaits {
+                before_close_us: Some(9),
+                ..StatedWaits::default()
+            }
+        );
+        assert_eq!(config.document("{ mode: \"client\" }"), Z_OK);
+        assert_eq!(waits(&config), StatedWaits::default());
     }
 
     /// The door reads `zext/owned-address` as the tree reader does: the address of a node is kept
@@ -5565,17 +5644,19 @@ mod tests {
 mod build_default_tests {
     use super::PolicyStatements;
     use wz_session_core::policy::{
-        ConcurrentReads, HandshakeCookie, KeepAlivePace, Original, RedeclaredKeyAnnounce,
-        SessionPolicy, TxExpiryKeepsSession, ORIGINAL_DEFAULTS, ORIGINAL_PROFILES, POLICIES,
+        ConcurrentReads, HandshakeCookie, HeldPublishDrop, KeepAlivePace, Original,
+        RedeclaredKeyAnnounce, SessionPolicy, TxExpiryKeepsSession, TxHeldWait, ORIGINAL_DEFAULTS,
+        ORIGINAL_PROFILES, POLICIES,
     };
     use wz_session_core::policy_binding::PolicyValue;
     use wz_session_core::policy_document::{resolve_under, Overrides, Profile};
 
     /// A caller that names the profile of zenoh-pico opens at the policies a config that states
     /// nothing opens at, whatever snapshot it starts from: this ABI's build holds the profile, and
-    /// the profile states zenoh-pico's own value of every policy a document may state. The one
-    /// policy whose default is not zenoh-pico's, `keep-alive-pace`, is at zenoh-pico's under the
-    /// profile and at the default where nothing is stated.
+    /// the profile states zenoh-pico's own value of every policy a document may state. The three
+    /// policies whose default is not zenoh-pico's, `held-publish-drop`, `keep-alive-pace` and
+    /// `tx-held-wait`, are at zenoh-pico's under the profile and at the default where nothing is
+    /// stated.
     #[test]
     fn naming_zenoh_picos_profile_opens_as_a_config_that_states_nothing() {
         let held = ORIGINAL_PROFILES
@@ -5584,10 +5665,16 @@ mod build_default_tests {
             .expect("a profile of each original");
         assert_eq!(held.departure, None);
         let opened = SessionPolicy::of_original(Original::ZenohPico);
+        assert_eq!(opened.held_publish_drop(), HeldPublishDrop::DEFAULT);
         assert_eq!(opened.keep_alive_pace(), KeepAlivePace::DEFAULT);
         let mut own = opened;
+        own.select_held_publish_drop(HeldPublishDrop::EveryFace)
+            .expect("a build that holds zenoh-pico's profile holds its drop");
         own.select_keep_alive_pace(KeepAlivePace::Tick)
             .expect("a build that holds zenoh-pico's profile holds its pace");
+        assert_eq!(opened.tx_held_wait(), TxHeldWait::DEFAULT.is_on());
+        own.select_tx_held_wait(TxHeldWait::Off)
+            .expect("a build that holds zenoh-pico's profile holds its drop at once");
         for base in [SessionPolicy::defaults(), opened] {
             let overrides = Overrides {
                 profile: Some(Profile::find("zenoh-pico").expect("held by this ABI's build")),

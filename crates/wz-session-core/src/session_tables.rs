@@ -1075,7 +1075,8 @@ pub struct EntityKey<Key> {
     /// matched against it does not scan the key again. In the bytes the key's other fields leave, so
     /// the row has room for the faces it was told to.
     facts: KeyFacts,
-    /// What its retraction names beside its id, written as its row goes owing it ([`told`]): the
+    /// What its retraction names beside its id, or for one retracted by its id alone the form it was
+    /// announced in, which a group is told it by, written as its row goes owing it ([`told`]): the
     /// declaration it names may go before the last face takes the retraction.
     went: WentNamed,
 }
@@ -1110,13 +1111,9 @@ impl WentNamed {
 }
 
 impl<Key: KeyBacking> EntityKey<Key> {
-    /// The declaration and the rest of the key the retraction of its row, which went, names beside
-    /// its id; `None` for one retracted by its id alone.
-    fn went_named(&self) -> Option<(ExprId, &str)> {
-        match self.retraction {
-            Retraction::ById => None,
-            Retraction::AsAnnounced | Retraction::Own => Some(self.went.get().names(self.as_str())),
-        }
+    /// The declaration and the rest of the key its row, which went, named it by ([`Self::went`]).
+    fn went_named(&self) -> (ExprId, &str) {
+        self.went.get().names(self.as_str())
     }
 
     /// The key.
@@ -7652,7 +7649,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             row.told.keep_closed(keeps);
             #[cfg(feature = "told-rows")]
             if owes {
-                row.key.went.set(names.unwrap_or(RetractionKey::literal()));
+                row.key.went.set(names.unwrap_or(wire));
                 told::goes_owing(
                     &mut self.told,
                     ToldTable::Entities,
@@ -8746,7 +8743,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .ok_or(RegisterError::TableFull)?;
         let vacant = match narrow {
             None => vacant,
-            Some(_) => vacant.from_generation(crate::wire_id::NarrowRequests::ROWS_FROM),
+            Some(_) => vacant.at_least_generation(crate::wire_id::NarrowRequests::ROWS_FROM),
         };
         let narrow = narrow.unwrap_or(0);
         let gate = match ask.accept {
@@ -9094,7 +9091,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         member: Option<&[u8]>,
     ) {
         use crate::get_legs::LegColumn;
-        if let Some(row) = self.kept_pending_get(handle) {
+        // Found as an answer read whole finds it (`Self::admit_reply_of`).
+        let row = self
+            .kept_pending_get(handle)
+            .or_else(|| self.kept_pending_get(self.narrow_get_of(handle)?));
+        if let Some(row) = row {
             if row.is_of(answers) && row.owed.owes(at) && row.answered_by(member) {
                 row.cut(GetFate::Short);
             }
