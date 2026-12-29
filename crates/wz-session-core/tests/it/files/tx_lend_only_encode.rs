@@ -295,6 +295,8 @@ fn an_ack_advertises_the_sizes_it_is_given_and_never_the_unset_sentinel() {
         seq_num_res: 0,
         req_id_res: 3,
         batch_size: 512,
+        #[cfg(feature = "shared-key-ids")]
+        dictionary: None,
     };
     let expected = oracle_init(&p, capped, true, &[], Some(&[]));
     let written = into_fixed(64, |buf| {

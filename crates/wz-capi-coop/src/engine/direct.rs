@@ -876,10 +876,11 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
                 hand.stamp_shm(face, stamp);
             }
         }
-        // What the link's receive told its readers of the build's key table is the face's tables'
-        // to read the peer's ids by from the next record on (`FaceRow::follow_link`). A group's
-        // receive tells none: it negotiates nothing with its members.
-        #[cfg(feature = "static-key-ids")]
+        // What the link's receive told its readers of an undeclared id is the face's tables' to
+        // read the peer's ids by from the next record on (`FaceRow::follow_link`). A group's
+        // receive tells none, as it negotiates nothing with its members: its face is told as it
+        // is made (`FaceLinks::link_tables`).
+        #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
         if matches!(event, IterationEvent::KeyTable(_)) {
             hand.follow_link(face, event);
         }

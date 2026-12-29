@@ -8320,7 +8320,9 @@ def emit_rust_policies(decl: dict) -> str:
 def original_rust(pols: list[dict]) -> list[str]:
     """`Original`, the originals an ABI stands in for (`BASE_ABI`); `ORIGINAL_DEFAULTS`, each
     policy's value in an original's own build where it is not its declared default
-    (`ORIGINAL_DEFAULT_KEY`); and `original_default`, which reads it; followed by a blank line."""
+    (`ORIGINAL_DEFAULT_KEY`); `original_default`, which reads it; and `RULED_DEFAULTS`, a test's
+    table of zenoh-pico's own value of each policy whose default the owner ruled apart from it
+    (`OWNER_DEFAULT_KEY`); followed by a blank line."""
     out = ["/// An upstream implementation an ABI stands in for: the sessions that ABI opens start from",
            "/// that implementation's own behaviour ([`SessionPolicy::of_original`]).",
            "#[derive(Clone, Copy, Debug, PartialEq, Eq)]", "pub enum Original {"]
@@ -8344,7 +8346,15 @@ def original_rust(pols: list[dict]) -> list[str]:
             "        .iter()",
             "        .find(|(id, of, _)| *id == policy && *of == original)",
             "        .map(|(_, _, value)| *value)",
-            "}", ""]
+            "}", "",
+            "/// Each policy whose default the owner ruled apart from zenoh-pico's own value",
+            f"/// (`{OWNER_DEFAULT_KEY}` in deploy/wz-config.toml), and that value: what a session opened under",
+            "/// the profile `zenoh-pico` holds where its ABI opens at the default. A test reads them here and",
+            "/// lists none, so a policy ruled later is a row of each test's.",
+            "#[cfg(test)]"]
+    ruled = [[rust_word(pol["id"]), rust_word(original_own_value(pol, "zenoh-pico"))]
+             for pol in pols if OWNER_DEFAULT_KEY in pol]
+    out += rust_const_rows("pub(crate) const RULED_DEFAULTS: &[(&str, &str)] =", ruled) + [""]
     return out
 
 
@@ -14313,6 +14323,11 @@ Close early.
                '    ("wire-mode", Original::Zenoh, "off"),\n];\n' in orust
            and "pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[];\n"
                in emit_rust_policies(pdecl))
+    expect("a test reads zenoh-pico's own value of each policy whose default the owner ruled, and of no other",
+           [next(line for line in original_rust(pols) if "RULED_DEFAULTS" in line)
+            for pols in ([ruled_pol, {k: v for k, v in ruled_pol.items() if k != OWNER_DEFAULT_KEY}], [])]
+           == ['pub(crate) const RULED_DEFAULTS: &[(&str, &str)] = &[("held-publish-drop", "every-face")];',
+               "pub(crate) const RULED_DEFAULTS: &[(&str, &str)] = &[];"])
     expect("a policy with an original's own value opens at it where the build states none and its "
            "domain holds it; every other original takes the build default",
            "impl WireMode {\n" in orust
