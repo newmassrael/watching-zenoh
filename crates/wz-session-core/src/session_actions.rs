@@ -1090,6 +1090,15 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// with `peer_declarations_final`.
     #[cfg(feature = "alloc")]
     peer_sync_bits: AtomicU8,
+    /// When the peer last declared something while its sync was not over
+    /// ([`crate::declaration_sync::went_quiet`]): the milliseconds since the establishment, held
+    /// at the most the word holds, and 0 for never. Reset with `peer_declarations_final`.
+    #[cfg(feature = "alloc")]
+    peer_declared_ms: core::sync::atomic::AtomicU32,
+    /// How many numbers of the peer's reliable channels were jumped over on this link, for the
+    /// line that tells it (`Self::tell_missing`). Reset with `peer_declarations_final`.
+    #[cfg(feature = "log")]
+    rx_numbers_missing: core::sync::atomic::AtomicU32,
     /// Whether the session's transport was closed whole rather than lost with its link
     /// ([`SessionLinkActions::note_closed_whole`]): which of upstream's two ends a face's
     /// departure is. Cleared by [`SessionLinkActions::reset_for_reopen`]. Only a build whose
@@ -2479,15 +2488,18 @@ impl<R: SessionRuntime> LinkState<R> {
 
     /// Whether the link brings each message its peer sends once, and its peer its end
     /// ([`LinkKind::brings_each_once`](crate::link::LinkKind::brings_each_once)), as its facts say.
-    #[cfg(all(
-        wz_frame_admission,
-        any(
-            feature = "codec-init-body",
-            all(
-                feature = "codec-open-body",
-                any(
-                    feature = "session-unicast-accept",
-                    all(feature = "link-admission", target_has_atomic = "ptr")
+    #[cfg(any(
+        feature = "codec-frame",
+        all(
+            wz_frame_admission,
+            any(
+                feature = "codec-init-body",
+                all(
+                    feature = "codec-open-body",
+                    any(
+                        feature = "session-unicast-accept",
+                        all(feature = "link-admission", target_has_atomic = "ptr")
+                    )
                 )
             )
         )
@@ -5318,6 +5330,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 closed_whole => crate::bounded::left_empty,
                 #[cfg(feature = "alloc")]
                 peer_sync_bits => crate::bounded::left_empty,
+                #[cfg(feature = "alloc")]
+                peer_declared_ms => crate::bounded::left_empty,
+                #[cfg(feature = "log")]
+                rx_numbers_missing => crate::bounded::left_empty,
                 #[cfg(all(
                     feature = "reply-egress-gate",
                     any(
@@ -7562,7 +7578,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Count `messages` lost on the link that were refused for want of its room, each a message of its
     /// own its sender was told to send again and will not
     /// ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
-    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[cfg(feature = "alloc")]
     pub fn count_refused_lost(&self, messages: u32) {
         #[cfg(all(feature = "link-loss-count", wz_data_send))]
         self.count_lost(
@@ -21123,6 +21139,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "alloc")]
             self.peer_sync_bits
                 .store(0, core::sync::atomic::Ordering::Release);
+            #[cfg(feature = "alloc")]
+            self.peer_declared_ms
+                .store(0, core::sync::atomic::Ordering::Release);
+            #[cfg(feature = "log")]
+            self.rx_numbers_missing
+                .store(0, core::sync::atomic::Ordering::Release);
             // ARCHITECTURE section 9.1 -- a frame open in a lent slot is given
             // back to its lender before the reset forgets it.
             #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
@@ -21208,6 +21230,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = self.stamp_declaration_progress();
         }
         #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+        if crate::declaration_sync::declaration_progress_in(event).declared {
+            self.note_peer_declared();
+        }
+        #[cfg(all(feature = "alloc", feature = "codec-declare"))]
         crate::declaration_sync::finals_in_event(event, |interest_id| {
             #[cfg(feature = "session-reconnect")]
             let answered_own_interest = self.note_declare_final(interest_id);
@@ -21229,6 +21255,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// so a final under it is the peer's.
     #[cfg(feature = "codec-declare")]
     pub fn note_peer_final_in(&self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+        #[cfg(feature = "alloc")]
+        self.note_peer_declared();
         // Every Declare is progress of the sync the `lose-link` time waits on, its final too. The
         // first one noted begins the watch where the build keeps one, as an event noted does.
         #[cfg(feature = "declaration-sync-lose-link")]
@@ -21434,24 +21462,89 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `declaration-sync-watch`), or the link is none whose sync is watched. What the
     /// `reliable-gap-reconnect` policy and the no-progress watch wait for.
     ///
-    /// A sync is watched on a link this node accepted, and on one it dialled to a node that said
-    /// it is a peer, whose initial declarations are a peer's to sync. A link this node dialled to a
-    /// router or a client is settled from its start: a jump of its reliable channel never ends it.
-    /// A dialled link whose peer said nothing of its role yet is watched.
+    /// A sync is watched where the other end is a peer, or said nothing of its role yet, whichever
+    /// of the two dialled: only a peer sends an end of its initial declarations, so a link to a
+    /// router or a client is settled from its start and a jump of its reliable channel never ends
+    /// it.
     pub fn peer_declarations_settled(&self) -> bool {
         #[cfg(feature = "alloc")]
         {
             let bits = self
                 .peer_sync_bits
                 .load(core::sync::atomic::Ordering::Acquire);
-            if bits & SYNC_QUIET != 0 {
-                return true;
-            }
-            if bits & SYNC_ACCEPTED == 0 && bits & SYNC_NOT_PEER != 0 {
+            if bits & (SYNC_QUIET | SYNC_NOT_PEER) != 0 {
                 return true;
             }
         }
+        #[cfg(not(feature = "alloc"))]
+        if self
+            .peer_whatami_wire()
+            .is_some_and(|said| said != crate::WhatAmI::Peer.to_wire())
+        {
+            return true;
+        }
         self.peer_declarations_final_seen()
+    }
+
+    /// Whether the peer's initial declarations are over now, settled or gone quiet
+    /// ([`crate::declaration_sync::went_quiet`]): what the `reliable-gap-reconnect` policy judges
+    /// a jump of the peer's reliable channel by. The wait for the next of them is
+    /// `DECLARATION_SYNC_FINAL_TIMEOUT_MS`, as the session's snapshot holds it.
+    #[cfg(feature = "codec-frame")]
+    pub(crate) fn peer_synced(&self) -> bool {
+        #[cfg(feature = "alloc")]
+        let declared_ms = self
+            .peer_declared_ms
+            .load(core::sync::atomic::Ordering::Acquire);
+        // The slot profile keeps no such word: its peer is taken to declare as the link comes up.
+        #[cfg(not(feature = "alloc"))]
+        let declared_ms = 0;
+        self.peer_declarations_settled()
+            || crate::declaration_sync::went_quiet(
+                self.ms_since_established(),
+                declared_ms,
+                self.params.limits.declaration_sync_final_timeout_ms() as u64,
+            )
+    }
+
+    /// The milliseconds since the link was established, `None` before.
+    #[cfg(feature = "codec-frame")]
+    fn ms_since_established(&self) -> Option<u64> {
+        let established = self.link.stamps().established_at?;
+        Some(self.clock.now_monotonic_ms().saturating_sub(established))
+    }
+
+    /// Note that the peer declared something, while its sync is not over: one that comes later is
+    /// a change and begins none.
+    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    fn note_peer_declared(&self) {
+        if !crate::sn::GAPS_ARE_REACTED_TO || self.peer_synced() {
+            return;
+        }
+        if let Some(since) = self.ms_since_established() {
+            let declared_ms = u32::try_from(since).unwrap_or(u32::MAX);
+            self.peer_declared_ms
+                .store(declared_ms, core::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// Tell that the peer's reliable channel jumped over `missing` numbers on a link that stays:
+    /// what they carried is lost. Written at the first loss and at each doubling of the count, so
+    /// a link that goes on losing is seen and not written for every frame.
+    #[cfg(all(feature = "log", feature = "codec-frame"))]
+    pub(crate) fn tell_missing(&self, missing: u32) {
+        let before = self
+            .rx_numbers_missing
+            .fetch_add(missing, core::sync::atomic::Ordering::Relaxed);
+        let so_far = before.wrapping_add(missing);
+        if before.checked_ilog2() != so_far.checked_ilog2() {
+            crate::diag_warn!(
+                "the peer's reliable channel jumped over {} numbers, {} on this link so far: \
+                 the messages they carried are lost and the link stays",
+                missing,
+                so_far
+            );
+        }
     }
 
     /// The peer's `Declare(DeclFinal)` for `interest_id` arrived: the node stops waiting for it.

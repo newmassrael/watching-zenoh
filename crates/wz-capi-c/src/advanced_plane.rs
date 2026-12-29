@@ -35,7 +35,7 @@ use wz_ext_pubsub::advanced_publisher::{
 use wz_node_time::node_clock::NodeHlcRef;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
-use wz_session_core::sample::TimestampHint;
+use wz_session_core::sample::{EncodingHint, TimestampHint};
 use wz_session_core::session_zid::SessionZid;
 
 use crate::session::EngineHold;
@@ -185,6 +185,11 @@ pub(crate) struct SessionPublisher {
     /// The token, the beacon's job and the cache's queryable; `Some` until the drop.
     entities: Option<PublisherEntities<EngineHold>>,
     block: PublisherBlock,
+    /// Where the publisher sends, which its matching counts.
+    #[cfg(feature = "os-host")]
+    destination: wz_session_core::locality::Locality,
+    /// The encoding the declaration stated, which a put that states none carries.
+    encoding: Option<EncodingHint>,
     plane: CPlane,
 }
 
@@ -199,8 +204,8 @@ impl SessionPublisher {
         zid: SessionZid,
     ) -> Result<Self, AdvancedPublisherError> {
         let plan = PublisherPlan::check(keyexpr, options, zid, plane.clock().is_stamping())?;
-        let (publisher, eid) =
-            plane.declare_publisher(plan.keyexpr(), &plan.publisher_options())?;
+        let stated = plan.publisher_options();
+        let (publisher, eid) = plane.declare_publisher(plan.keyexpr(), &stated)?;
         // A refusal retracts what the host declared, then the plain publisher, as upstream's
         // declaration lets go of what it made.
         let (block, entities) =
@@ -209,8 +214,28 @@ impl SessionPublisher {
             publisher: Some(publisher),
             entities: Some(entities),
             block,
+            #[cfg(feature = "os-host")]
+            destination: stated.allowed_destination,
+            encoding: None,
             plane,
         })
+    }
+
+    /// This, its declaration having stated `encoding`.
+    pub(crate) fn carrying(mut self, encoding: Option<EncodingHint>) -> Self {
+        self.encoding = encoding;
+        self
+    }
+
+    /// What one put is made with: what it `stated`, and the publisher's encoding where it stated
+    /// none.
+    fn put_options<'a>(&'a self, stated: AdvancedPutOptions<'a>) -> AdvancedPutOptions<'a> {
+        match &self.encoding {
+            Some(encoding) if stated.encoding.is_none() => {
+                stated.with_encoding_ref(encoding.view())
+            }
+            _ => stated,
+        }
     }
 
     /// The publisher's entity id.
@@ -230,6 +255,7 @@ impl SessionPublisher {
         crate::advanced::AdvMatchHost {
             engine: self.plane.engine.clone(),
             keyexpr: self.block.keyexpr().to_owned(),
+            destination: self.destination,
             filter: self.publisher.as_ref().and_then(|publisher| publisher.id),
         }
     }
@@ -250,6 +276,7 @@ impl SessionPublisher {
         payload: &[u8],
         options: AdvancedPutOptions<'_>,
     ) -> Result<usize, PublishError> {
+        let options = self.put_options(options);
         self.block
             .put_with(self.plane.clock(), payload, options, |payload, options| {
                 self.plane
@@ -264,6 +291,7 @@ impl SessionPublisher {
         chunk: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
         options: AdvancedPutOptions<'_>,
     ) -> Result<usize, PublishError> {
+        let options = self.put_options(options);
         self.block
             .put_shm_with(self.plane.clock(), chunk, options, |publish| {
                 self.plane
