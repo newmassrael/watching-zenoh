@@ -388,7 +388,7 @@ pub(super) fn this_thread() -> usize {
 
 /// `run` as a thread that drives no session runs it: the program's transport is called by none of
 /// it. The two threads of the program are one here, so a test says which goes first.
-#[cfg(feature = "link-facts")]
+#[cfg(any(feature = "link-facts", all(feature = "group", wz_face_places)))]
 pub(super) fn elsewhere<T>(run: impl FnOnce() -> T) -> T {
     ELSEWHERE.with(|poses| poses.set(true));
     let ran = run();
