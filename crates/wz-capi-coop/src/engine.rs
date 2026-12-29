@@ -10063,23 +10063,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
         wz_runtime_coop::faces::established(face).filter(|_| face.facts.get().is_some())
     }
 
-    /// What the face's link said of its peer, for a list of the nodes the session is linked to: that
-    /// of a face that stands, or of one whose link is about to answer its peer's open and has not
-    /// come up yet (`FaceLinks::say_ahead`). Nothing is sent to such a face and no watcher is told
-    /// of it before it stands.
-    #[inline(always)]
-    fn listed(face: &FaceLocked<C, L, Abi>) -> Option<&UpFacts> {
-        #[cfg(feature = "listen")]
-        if !matches!(face.life.phase(), wz_session_core::link_life::LinkPhase::Up) {
-            return face.facts.get().filter(|_| face.link.placed().is_some());
-        }
-        Self::facts(face)
-    }
-
-    /// The peer of the face, for a list of the nodes the session is linked to ([`Self::listed`]):
-    /// none for a face whose link has said nothing of its peer.
+    /// The peer of the face, for a list of the nodes the session is linked to: none for a face that
+    /// does not stand ([`Self::facts`]).
     fn identity(face: &FaceLocked<C, L, Abi>) -> Option<PeerIdentity> {
-        let facts = Self::listed(face)?;
+        let facts = Self::facts(face)?;
         Some(PeerIdentity {
             zid: facts.peer?,
             whatami: facts.whatami?,
@@ -10087,7 +10074,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     }
 
     /// The node at the other end of the link of the face at place `at` of `faces`, while its link is
-    /// up: not that of a link that has yet to come up (`FaceLinks::say_ahead`), and still that of one
+    /// up: not that of a link that has yet to come up, and still that of one
     /// whose session ended, whose tokens stand until its loss is told.
     #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn peer_at(faces: &FaceTable<Self>, at: usize) -> Option<SessionZid> {
@@ -16569,25 +16556,6 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         #[cfg(feature = "queryable")] generation: u64,
     );
 
-    /// [`Self::say_facts`] of a link taken off a port, before the OpenAck its peer's open returns
-    /// by is written: the session lists the peer from then on (`FaceRec::listed`), as zenoh holds
-    /// its table of transports from before it sends the OpenAck until the transport is in it
-    /// (`io/zenoh-transport/src/unicast/manager.rs` @ `guard.insert(config.zid, t.clone());`). Not
-    /// for a node the session lists already: whether a second link to it is a face of its own is
-    /// judged as the link comes up.
-    #[cfg(feature = "listen")]
-    fn say_ahead(
-        &mut self,
-        at: usize,
-        actions: &LinkActions<C, SinkOf<L>>,
-        #[cfg(feature = "queryable")] generation: u64,
-    );
-
-    /// Let go of what the link of the face at `at` said ahead (`Self::say_ahead`): the link ended in
-    /// its handshake, or joined the face of another place.
-    #[cfg(feature = "listen")]
-    fn unsay(&mut self, at: usize);
-
     /// Take the face at `at` out of the session, with its tables. The dial role's face is never
     /// taken out, and is the only face of a session that takes none besides it.
     #[cfg(feature = "listen")]
@@ -16948,9 +16916,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    // Out of line: a link that comes up and one about to answer its peer's open say their facts by
-    // this one body.
-    #[inline(never)]
+    #[inline(always)]
     fn say_facts(
         &mut self,
         at: usize,
@@ -16992,36 +16958,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             place.row.write_filter = of_node
                 .write_filter()
                 .or_else(|| actions.stated_write_filter());
-        }
-    }
-
-    #[cfg(feature = "listen")]
-    fn say_ahead(
-        &mut self,
-        at: usize,
-        actions: &LinkActions<C, SinkOf<L>>,
-        #[cfg(feature = "queryable")] generation: u64,
-    ) {
-        let peer = actions.peer_session_zid();
-        if self
-            .faces
-            .placed()
-            .any(|(_, place)| FaceRec::listed(place).is_some_and(|facts| facts.peer == peer))
-        {
-            return;
-        }
-        self.say_facts(
-            at,
-            actions,
-            #[cfg(feature = "queryable")]
-            generation,
-        );
-    }
-
-    #[cfg(feature = "listen")]
-    fn unsay(&mut self, at: usize) {
-        if let Some(place) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-            place.facts.lose(&mut self.engine.standing);
         }
     }
 
@@ -20308,7 +20244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.live().map_or_else(Vec::new, |core| {
             let mode = core.0.engine.config.whatami;
             core.0
-                .standing_faces_with(&self.direct, true, move |facts| {
+                .standing_faces_with(&self.direct, move |facts| {
                     wz_session_core::extbound::admin_region(
                         mode,
                         facts.whatami.and_then(wz_session_core::WhatAmI::from_wire),
@@ -31665,7 +31601,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "connectivity")]
     pub(crate) fn face_snapshots(&self) -> Vec<FaceSnapshot> {
         self.live()
-            .map_or_else(Vec::new, |core| core.0.standing_faces(&self.direct, true))
+            .map_or_else(Vec::new, |core| core.0.standing_faces(&self.direct))
     }
 
     /// The axes the handshake of each face of a link that stands settled with its peer, beside
@@ -31677,7 +31613,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Vec<([u8; 16], wz_session_core::handshake_axes::NegotiatedAxes)> {
         self.live().map_or_else(Vec::new, |core| {
             core.0
-                .standing_faces_with(&self.direct, false, |facts| facts.axes)
+                .standing_faces_with(&self.direct, |facts| facts.axes)
                 .filter_map(|(face, axes)| axes.map(|axes| (face.zid, axes)))
                 .collect()
         })
@@ -31692,7 +31628,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Vec<([u8; 16], Option<wz_session_core::extbound::Bound>)> {
         self.live().map_or_else(Vec::new, |core| {
             core.0
-                .standing_faces_with(&self.direct, false, |facts| facts.remote_bound)
+                .standing_faces_with(&self.direct, |facts| facts.remote_bound)
                 .filter_map(|(face, bound)| bound.map(|bound| (face.zid, bound)))
                 .collect()
         })
@@ -31931,7 +31867,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let watched = self.faces.watch(rows);
             let standing = told_first.filter(|_| watched.is_ok()).map(|sink| {
                 self.faces.begin_history();
-                (sink, core.0.standing_faces(&self.direct, false))
+                (sink, core.0.standing_faces(&self.direct))
             });
             (watched, standing)
         };
@@ -34162,6 +34098,27 @@ mod up_facts_tests {
         assert!(held.stand(&mut standing).is_some());
         assert!(held.standing().is_some());
         assert_eq!(standing.count(), 1, "a link that came up is counted once");
+    }
+
+    /// A link that came up ahead of the look it is owed says so to that look once, and one lost
+    /// before it, or that came up by the look itself, to none. Turned red by a mark the look leaves
+    /// (`HeldFacts::take_ahead`), which would begin a link's replay twice, or one the next link of the
+    /// face reads (`HeldFacts::lose`).
+    #[cfg(all(feature = "listen", feature = "threads"))]
+    #[test]
+    fn a_link_up_ahead_of_its_look_is_told_to_one_look() {
+        use super::{FacesStanding, HeldFacts};
+        let mut standing = FacesStanding::NONE;
+        let mut held = HeldFacts::default();
+        held.bring_up(&mut standing, || facts(1, 1));
+        assert!(!held.take_ahead(), "CONTROL: brought up by the look");
+        held.came_ahead();
+        assert!(held.take_ahead());
+        assert!(!held.take_ahead(), "said once");
+        held.came_ahead();
+        held.lose(&mut standing);
+        held.bring_up(&mut standing, || facts(1, 1));
+        assert!(!held.take_ahead(), "the next link's look");
     }
 
     /// Every peer holds the dictionary while some face stands and none that does names keys

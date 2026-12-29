@@ -3453,6 +3453,17 @@ mod models {
                     Z_OK
                 );
                 let listed = peers(&listener);
+                #[cfg(feature = "link-facts")]
+                {
+                    use wz_capi_pico::link_facts::{zext_session_get_links, zext_session_links_t};
+                    let mut links: zext_session_links_t = std::mem::zeroed();
+                    links.struct_size = size_of::<zext_session_links_t>();
+                    assert_eq!(
+                        zext_session_get_links(z_session_loan(&listener), &mut links),
+                        Z_OK
+                    );
+                    assert_eq!(links.counts.accepted, listed, "CONTROL: the links counted");
+                }
                 for _ in 0..VALUES {
                     assert_eq!(put_with(&listener, c"demo/a", c"value", None), Z_OK);
                 }

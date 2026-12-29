@@ -2194,6 +2194,19 @@ impl UnicastLink {
         }
     }
 
+    /// Whether the link comes up once its handshake completes ([`LinkInput::Established`]): it is in
+    /// that handshake, and is not one the session holds no more, which a look lets go of.
+    pub fn awaits_handshake(&self) -> bool {
+        #[cfg(feature = "session-close-ingress")]
+        if self.data.withdrawn {
+            return false;
+        }
+        matches!(
+            self.engine.get_current_state(),
+            UnicastLinkState::Handshaking
+        )
+    }
+
     /// What a look at the link its owner holds reads for the life at `now_us`, given the link's
     /// two facts of its I/O: `established`, asked of a link in its handshake alone and before
     /// its end, so a handshake that completed reads established even when its link ended after;
@@ -6440,6 +6453,38 @@ mod tests {
             let refused = link.input(LinkInput::DialRefused, 8);
             assert_eq!(refused.backs_off(), redial_ms.is_some());
             assert_eq!(refused.ends_session(), redial_ms.is_none());
+        }
+    }
+
+    /// A link comes up by its handshake while that handshake runs and at no other phase, and one
+    /// withdrawn in it does not, as the next look lets go of it. Turned red by a link asked by
+    /// its phase alone (`UnicastLink::awaits_handshake`), which would bring a withdrawn one up.
+    #[test]
+    fn a_link_awaits_its_handshake_while_it_runs_and_the_session_holds_it() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 1);
+        assert!(!link.awaits_handshake(), "at rest");
+        link.input(LinkInput::Open, 0);
+        assert!(!link.awaits_handshake(), "dialling");
+        link.input(LinkInput::DialMade, 0);
+        link.input(LinkInput::HandshakeBegun, 0);
+        assert!(link.awaits_handshake());
+        link.input(LinkInput::Established, 1);
+        assert_eq!(link.phase(), LinkPhase::Up);
+        assert!(!link.awaits_handshake(), "up");
+        #[cfg(feature = "session-close-ingress")]
+        {
+            let mut slot = MaybeUninit::uninit();
+            let link = made(&mut slot, TIMES, 1);
+            for input in [
+                LinkInput::Open,
+                LinkInput::DialMade,
+                LinkInput::HandshakeBegun,
+            ] {
+                link.input(input, 0);
+            }
+            link.withdraw();
+            assert!(!link.awaits_handshake(), "withdrawn");
         }
     }
 
