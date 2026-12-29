@@ -1138,6 +1138,9 @@ pub enum PeerSaid {
     Init {
         /// The hash of the message's bytes.
         hash: u64,
+        /// The link answered it again, and its handshake's deadline was not read since
+        /// ([`SessionLinkActions::answer_init_again`]).
+        again: bool,
     },
     /// Its Open, by the `initial_sn` it announced, which seeded the receive gates; read by the gap
     /// that may be the peer's first frame since (`SessionLinkActions::first_frame_since_open`).
@@ -11010,7 +11013,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "codec-frame")]
     pub(crate) fn note_init(&self, init: &[u8]) {
         let hash = crate::text_hash::hash(0, init);
-        self.with_facts(|f| f.handshake.peer_said = PeerSaid::Init { hash });
+        self.with_facts(|f| f.handshake.peer_said = PeerSaid::Init { hash, again: false });
     }
 
     /// Whether `init` is the network's repeat of the Init the link's step took: the same bytes, over
@@ -11019,7 +11022,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub(crate) fn is_init_repeated(&self, init: &[u8]) -> bool {
         let hash = crate::text_hash::hash(0, init);
         !self.link.brings_each_once()
-            && self.with_facts(|f| f.handshake.peer_said == PeerSaid::Init { hash })
+            && self.with_facts(|f| matches!(f.handshake.peer_said, PeerSaid::Init { hash: took, .. } if took == hash))
     }
 
     /// Hold `bytes`, the establishment answer this session just sent, for a replay
@@ -22972,273 +22975,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             a.note_action(|t| {
                 t.send_init_ack_with_cookie = t.send_init_ack_with_cookie.saturating_add(1)
             });
-            // This node accepted the link.
-            #[cfg(feature = "alloc")]
-            a.note_link_role(true);
-            // R3b — responder usrpwd challenge (Z64 nonce) staged into the
-            // InitAck chain.
-            // R2779 — each method's challenge is drawn HERE, one per method,
-            // immediately before the stage that issues it (open-debt item 803;
-            // it used to be one value set by the AP seam at bring-up).
-            #[cfg(feature = "session-extauth")]
-            a.draw_auth_challenges(&mut self.entropy);
-            #[cfg(feature = "session-extauth")]
-            a.stage_auth_send(ExtChainRole::InitAck, |d| d.accept_init_ack());
-            // R311y205 (transport-multilink IMPL-2b-ii) — the responder's 0x4
-            // InitAck (its ephemeral pubkey + the encrypted challenge), staged iff
-            // multilink is negotiated. R2783 — its challenge is drawn HERE, as
-            // the auth methods' are, not once by the AP seam.
-            #[cfg(feature = "transport-multilink")]
-            a.draw_multilink_challenge(&mut self.entropy);
-            #[cfg(feature = "transport-multilink")]
-            a.stage_multilink_send(ExtChainRole::InitAck, |d| d.accept_init_ack());
-            // transport-lowlatency / -compression / -shm — the acceptor REFLECTS
-            // each capability in InitAck iff it is STILL offering after the
-            // InitSyn `&=` merge (which ran at InitSyn arrival, before this send):
-            // `stage_capability` reads the merged `is_X()`, so it pushes the ext
-            // only when BOTH sides agreed (zenoh `recv_init_syn` ANDs, then
-            // `send_init_ack` emits the ext only if the capability still holds).
-            #[cfg(feature = "transport-lowlatency")]
-            a.stage_capability(
-                ExtChainRole::InitAck,
-                crate::ext_chain::StagedExt::LowLatency,
-                a.is_lowlatency(),
-                crate::extlowlatency::encode_lowlatency_ext,
-            );
-            // transport-qos — reflect the QoS ext in InitAck iff STILL offering
-            // after the InitSyn `&=` merge (both sides agreed). Under
-            // `session-extqos` the reflected metadata is the MERGED band (the
-            // InitSyn containment ran before this send), so the initiator reads
-            // back the band actually negotiated — zenoh `send_init_ack` calls
-            // `to_exts` on the post-`recv_init_syn` state.
-            #[cfg(all(feature = "transport-qos", not(feature = "session-extqos")))]
-            a.stage_capability(
-                ExtChainRole::InitAck,
-                crate::ext_chain::StagedExt::Qos,
-                a.is_qos(),
-                crate::extqos::encode_qos_ext,
-            );
-            #[cfg(feature = "session-extqos")]
-            a.stage_capability(
-                ExtChainRole::InitAck,
-                crate::ext_chain::StagedExt::Qos,
-                a.is_qos(),
-                || crate::extqos::encode_qos_ext_for(&a.qos_link_metadata()),
-            );
-            #[cfg(feature = "session-extcompression")]
-            a.stage_capability(
-                ExtChainRole::InitAck,
-                crate::ext_chain::StagedExt::Compression,
-                a.is_compression(),
-                crate::extcompression::encode_compression_ext,
-            );
-            // session-extshm — the ACCEPTOR's answer: the initiator's own
-            // challenge echoed back beside our segment id (the InitSyn demux ran
-            // before this send, so the echo is already known), else the UNIT
-            // reflect when no authenticator is installed.
-            #[cfg(feature = "session-extshm")]
-            if a.shm_auth_installed() {
-                a.stage_shm_challenge(ExtChainRole::InitAck, |a| a.shm_send_init_ack());
-            } else {
-                a.stage_capability(
-                    ExtChainRole::InitAck,
-                    crate::ext_chain::StagedExt::Shm,
-                    a.is_shm(),
-                    crate::extshm::encode_shm_establishment_ext,
-                );
-            }
-            // R311y838 — the `0x7` PATCH answer, lowered to the NEGOTIATED
-            // level. Staged here with the capability reflections above and for
-            // the same reason: everything the acceptor answers is derived from
-            // the post-InitSyn merge at send time, never from the value the
-            // slot was constructed with. The patch was the one that still was
-            // — `min()` had run and only the wire did not know.
-            a.stage_negotiated_patch(ExtChainRole::InitAck);
-            // R86 — Accepting-side cookie binding per RFC §5.M
-            // anti-amplification. If the inbound InitSyn already arrived
-            // (`remote_peer_zid` slot populated by `handle_inbound`),
-            // mint a fresh cookie via HMAC-SHA256(cookie_signing_key,
-            // nonce || peer_zid)[..16] and pass it as the encode override; the
-            // cookie is now bound to the specific peer's claimed
-            // identity, not a deploy-static value. Falls back to
-            // `params.cookie` verbatim if no peer_zid has been observed.
-            // Cookie minted out of the slot first — `encode_init_with_role`
-            // re-acquires `inbound_peer_init_caps` + the ext-chain mutex, so
-            // the `remote_peer_zid` guard must drop before the encode call
-            // (non-reentrant per-profile mutex; 2b-① reentrancy discipline).
-            //
-            // R311y813 — the nonce is the second REQUIRED input, read from its
-            // own slot in its own scope (sequential, never nested: the mutex is
-            // non-reentrant on the MCU profile). Absent nonce mints NO HMAC
-            // cookie: an acceptor with no per-handshake binding available must
-            // not silently emit the replayable derivation, and `cookie_valid`
-            // denies for the same reason, so the two halves fail together
-            // rather than one of them degrading.
-            //
-            // R2763 — the nonce is DRAWN HERE, not read out of whatever the
-            // bundle was constructed with. This is the line that makes the
-            // binding per-HANDSHAKE: zenoh draws inside its own InitAck path
-            // (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `let nonce: u64 = prng.gen();`),
-            // and a bundle that drew once at construction handed its second
-            // handshake the first one's sixteen cookie bytes. The return value
-            // is deliberately ignored: `draw_cookie_nonce` has already put the
-            // slot into the state the read below must see -- refreshed, or
-            // cleared (the source failed) -- and the `None` arm of that read is
-            // the single fail-closed exit.
-            //
-            // R2769 — the cookie now CARRIES the acceptor's state instead of
-            // being a bare tag over (nonce, zid). This is the seam the atom's
-            // surviving clause names: zenoh's acceptor holds nothing between
-            // InitAck and OpenSyn because its cookie carries what it
-            // negotiated, and it rebuilds from that at OpenSyn
-            // (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
-            // `// Rebuild the state from the cookie`). Every input is already
-            // final HERE, which is what makes this the right site and not an
-            // earlier one: each capability above is staged from the
-            // post-InitSyn merge, and the comments on those lines say so.
-            // A held `handshake-cookie` (`drawn`, `fixed` or `unchecked`): no cookie is minted.
-            // The InitAck carries the bytes drawn for the link, or the session's configured
-            // cookie (the `None` below falls back to it), nothing carried is released after the
-            // send, and the nonce slot marks the accept as pending until an OpenSyn is admitted,
-            // so no second OpenSyn is admitted after it (`SessionLinkActions::hold_accept`).
-            //
-            // The minting half is the stateless acceptor's (`accept-cookie`); a build without it
-            // holds every accept, below, as `fixed` does.
-            #[cfg(feature = "accept-cookie")]
-            let fixed_cookie = a.fixed_cookie();
-            #[cfg(feature = "accept-cookie")]
-            let held_cookie = if fixed_cookie {
-                a.hold_accept(&mut self.entropy)
-            } else {
-                a.draw_cookie_nonce(&mut self.entropy);
-                None
-            };
-            #[cfg(feature = "accept-cookie")]
-            let nonce: Option<u64> = if fixed_cookie {
-                None
-            } else {
-                a.fact_cookie_nonce(|slot| *slot)
-            };
-            #[cfg(all(feature = "accept-cookie", not(feature = "tx-lend-only")))]
-            let cookie_carried = {
-                let peer_zid: Option<SessionZid> = a.fact_remote_peer_zid(|slot| *slot);
-                let cookie_bytes: Option<Vec<u8>> = match (peer_zid, nonce) {
-                    (Some(zid), Some(n)) => encode_accept_cookie(
-                        a.params.cookie_signing_key.signing_key(),
-                        &a.accept_cookie_state(zid, n),
-                    ),
-                    _ => None,
-                };
-                // An InitAck the encoder refuses is not sent and is counted, and carried no
-                // cookie, as the lend-only arm below answers it.
-                let encoded = a.encode_init_with_role(
-                    /*is_ack=*/ true,
-                    cookie_bytes
-                        .as_deref()
-                        .or(held_cookie.as_ref().map(<[u8; 8]>::as_slice)),
-                    ExtChainRole::InitAck,
-                );
-                #[cfg(feature = "transport-stats")]
-                if encoded.is_err() {
-                    a.tx.stats
-                        .inc_tx_drop(crate::stats::StatDrop::Transport, 1, 0);
-                }
-                if let Ok(bytes) = &encoded {
-                    a.route().send_wire(
-                        bytes,
-                        crate::reliability::Reliability::Reliable,
-                        HANDSHAKE_LANE,
-                        crate::transport_tx::Handover::Queued,
-                    );
-                    a.hold_handshake_answer(bytes);
-                }
-                encoded.is_ok() && cookie_bytes.is_some()
-            };
-            // Fixed-memory step S4 — the same InitAck with no heap in it: the
-            // peer's zid is copied out of its slot (sixteen bytes and a length),
-            // the cookie is minted into a stack array of the widest cookie the
-            // build mints, its multilink member included where it offers one
-            // (`LENT_MINT_COOKIE_BYTES`), and the message is written into a lent slot or refused
-            // and counted. A cookie that cannot be minted (no zid, no nonce)
-            // leaves as an InitAck with the parameters' own, as the heap form
-            // does, and the state below is then not released.
-            #[cfg(all(feature = "accept-cookie", feature = "tx-lend-only"))]
-            let cookie_carried = {
-                let zid: Option<SessionZid> = a.fact_remote_peer_zid(|slot| *slot);
-                let peer_zid: Option<&[u8]> = zid.as_deref();
-                let mut cookie_buf = [0u8; crate::accept_cookie::LENT_MINT_COOKIE_BYTES];
-                let cookie: Option<&[u8]> = match (peer_zid, nonce) {
-                    (Some(zid), Some(n)) => a.mint_accept_cookie_into(zid, n, &mut cookie_buf),
-                    _ => None,
-                };
-                // "Only when a carrying cookie WENT OUT", below: a refused send
-                // carried nothing, so the state it would have released stays.
-                let sent = cookie.or(held_cookie.as_ref().map(<[u8; 8]>::as_slice));
-                a.send_init_lent(/*is_ack=*/ true, sent, ExtChainRole::InitAck)
-                    .is_ok()
-                    && cookie.is_some()
-            };
-            // R2774 — LET GO of what the cookie now carries. Upstream's
-            // acceptor keeps nothing negotiated between InitAck and OpenSyn:
-            // `send_init_ack` takes its `State` by value and `recv_open_syn`
-            // builds a new one from the cookie. The slots return to this
-            // node's offer, and the OpenSyn rebuild is what puts the outcome
-            // back.
-            //
-            // ONLY WHEN A CARRYING COOKIE WENT OUT. Releasing on the other
-            // arm would drop state nothing can return; that arm is also the
-            // one `cookie_valid` refuses, so the handshake ends there anyway,
-            // but the release is justified by the carriage and by nothing
-            // else. Last, after the send: every read of these slots for this
-            // InitAck — the reflections staged above and the mint — is done.
-            #[cfg(feature = "accept-cookie")]
-            if cookie_carried {
-                a.install_negotiated(a.offered_extensions());
-                // R2782 — and the HEAD: the peer's zid, role and sizing caps
-                // ride the cookie's head, so they go too.
-                a.install_accept_head(None);
-                // R2783 — and the multilink state: the dispatch's challenge and
-                // captured key, and the key already latched for the join.
-                #[cfg(feature = "transport-multilink")]
-                a.release_multilink_accept_state();
-            }
-            // Without the stateless acceptor (`accept-cookie`, off in the zenoh-pico preset)
-            // every accept is held, `handshake-cookie = stateless` as `fixed`
-            // (`SessionLinkActions::fixed_cookie`): nothing is minted, and the InitAck carries the
-            // bytes drawn for the link under `drawn`, else the session's configured cookie, empty
-            // unless the configuration states one, as zenoh-pico's acceptor answers with an empty one
-            // (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-            // `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`), the negotiated state stays in
-            // this session until its OpenSyn, and the nonce slot marks the accept as pending.
-            #[cfg(not(feature = "accept-cookie"))]
-            {
-                let held_cookie = a.hold_accept(&mut self.entropy);
-                let cookie = held_cookie.as_ref().map(<[u8; 8]>::as_slice);
-                #[cfg(not(feature = "tx-lend-only"))]
-                {
-                    let encoded = a.encode_init_with_role(
-                        /*is_ack=*/ true,
-                        cookie,
-                        ExtChainRole::InitAck,
-                    );
-                    #[cfg(feature = "transport-stats")]
-                    if encoded.is_err() {
-                        a.tx.stats
-                            .inc_tx_drop(crate::stats::StatDrop::Transport, 1, 0);
-                    }
-                    if let Ok(bytes) = &encoded {
-                        a.route().send_wire(
-                            bytes,
-                            crate::reliability::Reliability::Reliable,
-                            HANDSHAKE_LANE,
-                            crate::transport_tx::Handover::Queued,
-                        );
-                        a.hold_handshake_answer(bytes);
-                    }
-                }
-                #[cfg(feature = "tx-lend-only")]
-                let _ = a.send_init_lent(/*is_ack=*/ true, cookie, ExtChainRole::InitAck);
-            }
+            a.send_init_ack(Some(&mut self.entropy));
         }
     }
 
@@ -23503,21 +23240,344 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             )
     }
 
+    /// Send this acceptor's InitAck, its cookie and its challenges drawn from `entropy`, or, with
+    /// none, the one it sent already, written again from the accept it holds: nothing is drawn, so
+    /// it is byte for byte the first ([`Self::answer_init_again`]).
+    #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+    #[inline(never)]
+    #[cfg_attr(
+        not(any(feature = "session-extauth", feature = "transport-multilink")),
+        allow(unused_mut)
+    )]
+    fn send_init_ack(&self, mut entropy: Option<&mut R::EntropyDraw>) {
+        let a = self;
+        // This node accepted the link.
+        #[cfg(feature = "alloc")]
+        a.note_link_role(true);
+        // R3b — responder usrpwd challenge (Z64 nonce) staged into the
+        // InitAck chain.
+        // R2779 — each method's challenge is drawn HERE, one per method,
+        // immediately before the stage that issues it (open-debt item 803;
+        // it used to be one value set by the AP seam at bring-up).
+        #[cfg(feature = "session-extauth")]
+        if let Some(entropy) = &mut entropy {
+            a.draw_auth_challenges(*entropy);
+        }
+        #[cfg(feature = "session-extauth")]
+        a.stage_auth_send(ExtChainRole::InitAck, |d| d.accept_init_ack());
+        // R311y205 (transport-multilink IMPL-2b-ii) — the responder's 0x4
+        // InitAck (its ephemeral pubkey + the encrypted challenge), staged iff
+        // multilink is negotiated. R2783 — its challenge is drawn HERE, as
+        // the auth methods' are, not once by the AP seam.
+        #[cfg(feature = "transport-multilink")]
+        if let Some(entropy) = &mut entropy {
+            a.draw_multilink_challenge(*entropy);
+        }
+        #[cfg(feature = "transport-multilink")]
+        a.stage_multilink_send(ExtChainRole::InitAck, |d| d.accept_init_ack());
+        // transport-lowlatency / -compression / -shm — the acceptor REFLECTS
+        // each capability in InitAck iff it is STILL offering after the
+        // InitSyn `&=` merge (which ran at InitSyn arrival, before this send):
+        // `stage_capability` reads the merged `is_X()`, so it pushes the ext
+        // only when BOTH sides agreed (zenoh `recv_init_syn` ANDs, then
+        // `send_init_ack` emits the ext only if the capability still holds).
+        #[cfg(feature = "transport-lowlatency")]
+        a.stage_capability(
+            ExtChainRole::InitAck,
+            crate::ext_chain::StagedExt::LowLatency,
+            a.is_lowlatency(),
+            crate::extlowlatency::encode_lowlatency_ext,
+        );
+        // transport-qos — reflect the QoS ext in InitAck iff STILL offering
+        // after the InitSyn `&=` merge (both sides agreed). Under
+        // `session-extqos` the reflected metadata is the MERGED band (the
+        // InitSyn containment ran before this send), so the initiator reads
+        // back the band actually negotiated — zenoh `send_init_ack` calls
+        // `to_exts` on the post-`recv_init_syn` state.
+        #[cfg(all(feature = "transport-qos", not(feature = "session-extqos")))]
+        a.stage_capability(
+            ExtChainRole::InitAck,
+            crate::ext_chain::StagedExt::Qos,
+            a.is_qos(),
+            crate::extqos::encode_qos_ext,
+        );
+        #[cfg(feature = "session-extqos")]
+        a.stage_capability(
+            ExtChainRole::InitAck,
+            crate::ext_chain::StagedExt::Qos,
+            a.is_qos(),
+            || crate::extqos::encode_qos_ext_for(&a.qos_link_metadata()),
+        );
+        #[cfg(feature = "session-extcompression")]
+        a.stage_capability(
+            ExtChainRole::InitAck,
+            crate::ext_chain::StagedExt::Compression,
+            a.is_compression(),
+            crate::extcompression::encode_compression_ext,
+        );
+        // session-extshm — the ACCEPTOR's answer: the initiator's own
+        // challenge echoed back beside our segment id (the InitSyn demux ran
+        // before this send, so the echo is already known), else the UNIT
+        // reflect when no authenticator is installed.
+        #[cfg(feature = "session-extshm")]
+        if a.shm_auth_installed() {
+            a.stage_shm_challenge(ExtChainRole::InitAck, |a| a.shm_send_init_ack());
+        } else {
+            a.stage_capability(
+                ExtChainRole::InitAck,
+                crate::ext_chain::StagedExt::Shm,
+                a.is_shm(),
+                crate::extshm::encode_shm_establishment_ext,
+            );
+        }
+        // R311y838 — the `0x7` PATCH answer, lowered to the NEGOTIATED
+        // level. Staged here with the capability reflections above and for
+        // the same reason: everything the acceptor answers is derived from
+        // the post-InitSyn merge at send time, never from the value the
+        // slot was constructed with. The patch was the one that still was
+        // — `min()` had run and only the wire did not know.
+        a.stage_negotiated_patch(ExtChainRole::InitAck);
+        // R86 — Accepting-side cookie binding per RFC §5.M
+        // anti-amplification. If the inbound InitSyn already arrived
+        // (`remote_peer_zid` slot populated by `handle_inbound`),
+        // mint a fresh cookie via HMAC-SHA256(cookie_signing_key,
+        // nonce || peer_zid)[..16] and pass it as the encode override; the
+        // cookie is now bound to the specific peer's claimed
+        // identity, not a deploy-static value. Falls back to
+        // `params.cookie` verbatim if no peer_zid has been observed.
+        // Cookie minted out of the slot first — `encode_init_with_role`
+        // re-acquires `inbound_peer_init_caps` + the ext-chain mutex, so
+        // the `remote_peer_zid` guard must drop before the encode call
+        // (non-reentrant per-profile mutex; 2b-① reentrancy discipline).
+        //
+        // R311y813 — the nonce is the second REQUIRED input, read from its
+        // own slot in its own scope (sequential, never nested: the mutex is
+        // non-reentrant on the MCU profile). Absent nonce mints NO HMAC
+        // cookie: an acceptor with no per-handshake binding available must
+        // not silently emit the replayable derivation, and `cookie_valid`
+        // denies for the same reason, so the two halves fail together
+        // rather than one of them degrading.
+        //
+        // R2763 — the nonce is DRAWN HERE, not read out of whatever the
+        // bundle was constructed with. This is the line that makes the
+        // binding per-HANDSHAKE: zenoh draws inside its own InitAck path
+        // (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `let nonce: u64 = prng.gen();`),
+        // and a bundle that drew once at construction handed its second
+        // handshake the first one's sixteen cookie bytes. The return value
+        // is deliberately ignored: `draw_cookie_nonce` has already put the
+        // slot into the state the read below must see -- refreshed, or
+        // cleared (the source failed) -- and the `None` arm of that read is
+        // the single fail-closed exit.
+        //
+        // R2769 — the cookie now CARRIES the acceptor's state instead of
+        // being a bare tag over (nonce, zid). This is the seam the atom's
+        // surviving clause names: zenoh's acceptor holds nothing between
+        // InitAck and OpenSyn because its cookie carries what it
+        // negotiated, and it rebuilds from that at OpenSyn
+        // (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+        // `// Rebuild the state from the cookie`). Every input is already
+        // final HERE, which is what makes this the right site and not an
+        // earlier one: each capability above is staged from the
+        // post-InitSyn merge, and the comments on those lines say so.
+        // A held `handshake-cookie` (`drawn`, `fixed` or `unchecked`): no cookie is minted.
+        // The InitAck carries the bytes drawn for the link, or the session's configured
+        // cookie (the `None` below falls back to it), nothing carried is released after the
+        // send, and the nonce slot marks the accept as pending until an OpenSyn is admitted,
+        // so no second OpenSyn is admitted after it (`SessionLinkActions::hold_accept`).
+        //
+        // The minting half is the stateless acceptor's (`accept-cookie`); a build without it
+        // holds every accept, below, as `fixed` does.
+        #[cfg(feature = "accept-cookie")]
+        let fixed_cookie = a.fixed_cookie();
+        #[cfg(feature = "accept-cookie")]
+        let held_cookie = if fixed_cookie {
+            a.hold_accept(entropy)
+        } else {
+            if let Some(entropy) = entropy {
+                a.draw_cookie_nonce(entropy);
+            }
+            None
+        };
+        #[cfg(feature = "accept-cookie")]
+        let nonce: Option<u64> = if fixed_cookie {
+            None
+        } else {
+            a.fact_cookie_nonce(|slot| *slot)
+        };
+        #[cfg(all(feature = "accept-cookie", not(feature = "tx-lend-only")))]
+        let cookie_carried = {
+            let peer_zid: Option<SessionZid> = a.fact_remote_peer_zid(|slot| *slot);
+            let cookie_bytes: Option<Vec<u8>> = match (peer_zid, nonce) {
+                (Some(zid), Some(n)) => encode_accept_cookie(
+                    a.params.cookie_signing_key.signing_key(),
+                    &a.accept_cookie_state(zid, n),
+                ),
+                _ => None,
+            };
+            // An InitAck the encoder refuses is not sent and is counted, and carried no
+            // cookie, as the lend-only arm below answers it.
+            let encoded = a.encode_init_with_role(
+                /*is_ack=*/ true,
+                cookie_bytes
+                    .as_deref()
+                    .or(held_cookie.as_ref().map(<[u8; 8]>::as_slice)),
+                ExtChainRole::InitAck,
+            );
+            #[cfg(feature = "transport-stats")]
+            if encoded.is_err() {
+                a.tx.stats
+                    .inc_tx_drop(crate::stats::StatDrop::Transport, 1, 0);
+            }
+            if let Ok(bytes) = &encoded {
+                a.route().send_wire(
+                    bytes,
+                    crate::reliability::Reliability::Reliable,
+                    HANDSHAKE_LANE,
+                    crate::transport_tx::Handover::Queued,
+                );
+                a.hold_handshake_answer(bytes);
+            }
+            encoded.is_ok() && cookie_bytes.is_some()
+        };
+        // Fixed-memory step S4 — the same InitAck with no heap in it: the
+        // peer's zid is copied out of its slot (sixteen bytes and a length),
+        // the cookie is minted into a stack array of the widest cookie the
+        // build mints, its multilink member included where it offers one
+        // (`LENT_MINT_COOKIE_BYTES`), and the message is written into a lent slot or refused
+        // and counted. A cookie that cannot be minted (no zid, no nonce)
+        // leaves as an InitAck with the parameters' own, as the heap form
+        // does, and the state below is then not released.
+        #[cfg(all(feature = "accept-cookie", feature = "tx-lend-only"))]
+        let cookie_carried = {
+            let zid: Option<SessionZid> = a.fact_remote_peer_zid(|slot| *slot);
+            let peer_zid: Option<&[u8]> = zid.as_deref();
+            let mut cookie_buf = [0u8; crate::accept_cookie::LENT_MINT_COOKIE_BYTES];
+            let cookie: Option<&[u8]> = match (peer_zid, nonce) {
+                (Some(zid), Some(n)) => a.mint_accept_cookie_into(zid, n, &mut cookie_buf),
+                _ => None,
+            };
+            // "Only when a carrying cookie WENT OUT", below: a refused send
+            // carried nothing, so the state it would have released stays.
+            let sent = cookie.or(held_cookie.as_ref().map(<[u8; 8]>::as_slice));
+            a.send_init_lent(/*is_ack=*/ true, sent, ExtChainRole::InitAck)
+                .is_ok()
+                && cookie.is_some()
+        };
+        // R2774 — LET GO of what the cookie now carries. Upstream's
+        // acceptor keeps nothing negotiated between InitAck and OpenSyn:
+        // `send_init_ack` takes its `State` by value and `recv_open_syn`
+        // builds a new one from the cookie. The slots return to this
+        // node's offer, and the OpenSyn rebuild is what puts the outcome
+        // back.
+        //
+        // ONLY WHEN A CARRYING COOKIE WENT OUT. Releasing on the other
+        // arm would drop state nothing can return; that arm is also the
+        // one `cookie_valid` refuses, so the handshake ends there anyway,
+        // but the release is justified by the carriage and by nothing
+        // else. Last, after the send: every read of these slots for this
+        // InitAck — the reflections staged above and the mint — is done.
+        #[cfg(feature = "accept-cookie")]
+        if cookie_carried {
+            a.install_negotiated(a.offered_extensions());
+            // R2782 — and the HEAD: the peer's zid, role and sizing caps
+            // ride the cookie's head, so they go too.
+            a.install_accept_head(None);
+            // R2783 — and the multilink state: the dispatch's challenge and
+            // captured key, and the key already latched for the join.
+            #[cfg(feature = "transport-multilink")]
+            a.release_multilink_accept_state();
+        }
+        // Without the stateless acceptor (`accept-cookie`, off in the zenoh-pico preset)
+        // every accept is held, `handshake-cookie = stateless` as `fixed`
+        // (`SessionLinkActions::fixed_cookie`): nothing is minted, and the InitAck carries the
+        // bytes drawn for the link under `drawn`, else the session's configured cookie, empty
+        // unless the configuration states one, as zenoh-pico's acceptor answers with an empty one
+        // (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+        // `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`), the negotiated state stays in
+        // this session until its OpenSyn, and the nonce slot marks the accept as pending.
+        #[cfg(not(feature = "accept-cookie"))]
+        {
+            let held_cookie = a.hold_accept(entropy);
+            let cookie = held_cookie.as_ref().map(<[u8; 8]>::as_slice);
+            #[cfg(not(feature = "tx-lend-only"))]
+            {
+                let encoded =
+                    a.encode_init_with_role(/*is_ack=*/ true, cookie, ExtChainRole::InitAck);
+                #[cfg(feature = "transport-stats")]
+                if encoded.is_err() {
+                    a.tx.stats
+                        .inc_tx_drop(crate::stats::StatDrop::Transport, 1, 0);
+                }
+                if let Ok(bytes) = &encoded {
+                    a.route().send_wire(
+                        bytes,
+                        crate::reliability::Reliability::Reliable,
+                        HANDSHAKE_LANE,
+                        crate::transport_tx::Handover::Queued,
+                    );
+                    a.hold_handshake_answer(bytes);
+                }
+            }
+            #[cfg(feature = "tx-lend-only")]
+            let _ = a.send_init_lent(/*is_ack=*/ true, cookie, ExtChainRole::InitAck);
+        }
+    }
+
+    /// Answer the InitSyn this acceptor answered already, which came again, with the same InitAck,
+    /// and give its peer the time for its OpenSyn anew ([`Self::take_init_repeated`]): the network
+    /// brought the InitSyn twice, or lost the answer on its way to a peer that asks again. Whether
+    /// it did: not where nothing of the accept is held to write it from, its cookie carrying it
+    /// (`handshake-cookie = stateless`), nor where no accept is pending.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-init-body",
+        feature = "session-unicast-accept"
+    ))]
+    pub(crate) fn answer_init_again(&self) -> bool {
+        if !self.fixed_cookie() || self.cookie_nonce().is_none() {
+            return false;
+        }
+        self.send_init_ack(None);
+        self.with_facts(|f| {
+            if let PeerSaid::Init { again, .. } = &mut f.handshake.peer_said {
+                *again = true;
+            }
+        });
+        true
+    }
+
+    /// Whether the link answered its peer's InitSyn again since this was last asked: the wait for its
+    /// OpenSyn is counted from that answer (`HandshakeDeadlineTracker::poll_link`).
+    #[cfg(feature = "session-unicast-accept")]
+    pub(crate) fn take_init_repeated(&self) -> bool {
+        self.with_facts(|f| match &mut f.handshake.peer_said {
+            PeerSaid::Init { again, .. } => core::mem::take(again),
+            _ => false,
+        })
+    }
+
     /// Mark this link's accept held and pending, and what its InitAck carries as its cookie: under
     /// `handshake-cookie = drawn` eight bytes drawn from `entropy` for the link, which the slot
     /// keeps, and under every other held value `None`, the session's configured cookie. A source
-    /// that gives none leaves no accept pending, so no OpenSyn is admitted.
+    /// that gives none leaves no accept pending, so no OpenSyn is admitted. With no `entropy` the
+    /// accept is pending already, and the answer is what its InitAck carried.
     #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
-    fn hold_accept<E: EntropySource + ?Sized>(&self, entropy: &mut E) -> Option<[u8; 8]> {
-        if matches!(
+    fn hold_accept<E: EntropySource + ?Sized>(&self, entropy: Option<&mut E>) -> Option<[u8; 8]> {
+        let drawn = matches!(
             self.params.policy.handshake_cookie(),
             crate::policy::HandshakeCookie::Drawn
-        ) {
-            self.draw_cookie_nonce(entropy);
-            return self.cookie_nonce().map(u64::to_le_bytes);
+        );
+        if let Some(entropy) = entropy {
+            if drawn {
+                self.draw_cookie_nonce(entropy);
+            } else {
+                self.fact_cookie_nonce(|slot| *slot = Some(FIXED_COOKIE_PENDING));
+            }
         }
-        self.fact_cookie_nonce(|slot| *slot = Some(FIXED_COOKIE_PENDING));
-        None
+        if !drawn {
+            return None;
+        }
+        self.cookie_nonce().map(u64::to_le_bytes)
     }
 
     /// `cookie_valid` of a held accept: an accept is pending (its InitAck went out and no

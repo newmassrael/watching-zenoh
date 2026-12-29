@@ -264,6 +264,12 @@ impl HandshakeDeadlineTracker {
         now_ms: u64,
         actions: &crate::session_actions::SessionLinkActions<R, T>,
     ) -> Option<(u64, SessionFsmUnicastEvent)> {
+        // An InitSyn that came again and was answered again is a peer that asks anew: it has the
+        // window for its OpenSyn from that answer, as from the first.
+        #[cfg(feature = "session-unicast-accept")]
+        if state == SessionFsmUnicastState::SentInitAck && actions.take_init_repeated() {
+            self.armed = None;
+        }
         let (deadline_ms, event) = self.poll(state, now_ms)?;
         let unheld =
             state == SessionFsmUnicastState::Closing && actions.ends_establishment_silently();
