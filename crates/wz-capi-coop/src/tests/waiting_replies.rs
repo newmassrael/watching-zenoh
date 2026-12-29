@@ -1112,3 +1112,69 @@ fn a_callbacks_reply_waits_behind_the_one_already_in_the_line() {
         engine.release_query(row);
     });
 }
+
+/// The program's blocking puts behind an answer its link refused: once the link has room they go, each to
+/// every peer, and the answer's end with them, the session owing nothing with no time passed. Turned red by
+/// a read left to wait for a send that is over.
+#[cfg(all(feature = "listen", feature = "threads", wz_runtime_link_owes))]
+#[test]
+fn an_answers_end_leaves_as_the_puts_beside_it_do() {
+    use std::time::{Duration, Instant};
+    use wz_capi_port::WireKey;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::WhatAmI;
+    /// More of them than a link with no room takes.
+    const PUTS: u8 = 64;
+    let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    each_seed(|seed| {
+        for round in 0..8 {
+            let sim = Sim::new(seed);
+            let peer =
+                |at, zid| sim.tcp_stand_in_announcing(at, zid, WhatAmI::Peer, CatchAll::Held);
+            let (asker, other) = (peer(STAND_IN_AT, ROUTER_ZID), peer(beside, 0xc9));
+            let (engine, told) = answering(&sim, &[STAND_IN_AT, beside]);
+            asked(&sim, &engine, &asker, &told);
+            let puts = engine.clone();
+            let program = std::thread::spawn(move || {
+                let opts = PublishOptions::put().with_congestion_control(CongestionControl::Block);
+                (0..PUTS)
+                    .map(|number| {
+                        let value = [number; LONG];
+                        puts.publish_on_wire_all("demo/down", &WireKey::literal(), &value, &opts)
+                    })
+                    .all(|made| made.is_ok())
+            });
+            let step = || {
+                wz_capi_port::SessionDrive::step_once(&*engine, 0).expect("the session steps");
+                sim.turn();
+            };
+            // The read turns while the program's thread waits for the link, then while it has room.
+            let steps_while = |on: &dyn Fn() -> bool| {
+                let bound = Instant::now() + Duration::from_secs(5);
+                while on() && Instant::now() < bound {
+                    step();
+                    std::thread::yield_now();
+                }
+                assert!(!on(), "round {round}, seed {seed:#x}");
+            };
+            steps_while(&|| other.seen(|s| s.samples.is_empty()));
+            for _ in 0..20 {
+                step();
+            }
+            sim.give_room(STAND_IN_AT);
+            steps_while(&|| !program.is_finished());
+            assert!(
+                program.join().expect("the program's thread ends"),
+                "seed {seed:#x}"
+            );
+            sim.rest(&engine);
+            assert_eq!(heard_of(&asker, RID).2, 1, "round {round}, seed {seed:#x}");
+            for peer in [&asker, &other] {
+                let heard = peer.seen(|s| s.samples.clone());
+                let heard = heard.iter().map(|(_, value)| value[0]);
+                assert!(heard.eq(0..PUTS), "round {round}, seed {seed:#x}");
+            }
+        }
+    });
+}

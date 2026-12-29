@@ -35,6 +35,7 @@
 
 use crate::atomic::{AtomicUsize, Ordering};
 use core::mem::{ManuallyDrop, MaybeUninit};
+use core::num::NonZeroU32;
 use core::ptr::addr_of_mut;
 
 use crate::arena::KeptPlace;
@@ -213,17 +214,27 @@ impl Drop for LentRequest<'_> {
 /// the Request is kept in, and given back as this is dropped.
 pub(super) struct Room<'s> {
     store: &'s KeptRequests,
-    bytes: usize,
+    bytes: NonZeroU32,
 }
+
+/// A [`Room`] put by in its bytes alone, for a value that names its store another way: taken still
+/// until it is a room again (`KeptRequests::room_of`), which whoever holds this makes of it.
+#[must_use = "the room is given back by the `Room` made of this"]
+pub(super) struct RoomLeft(NonZeroU32);
 
 impl Drop for Room<'_> {
     fn drop(&mut self) {
         let mut kept = self.store.kept.lock();
-        kept.taken = kept.taken.saturating_sub(self.bytes);
+        kept.taken = kept.taken.saturating_sub(self.bytes.get() as usize);
     }
 }
 
 impl Room<'_> {
+    /// The room put by, taken still.
+    pub(super) fn left(self) -> RoomLeft {
+        RoomLeft(ManuallyDrop::new(self).bytes)
+    }
+
     /// Keep the Request `wire` that came from `from`, its key resolved as `key`, in this room behind
     /// those kept before it: whether it is kept, which only one longer than the room was taken for
     /// is not.
@@ -254,7 +265,7 @@ impl Room<'_> {
             .as_ref()
             .map_or(key.as_bytes(), <[u8; WHERE]>::as_slice);
         let len = head.len();
-        if len > self.bytes {
+        if len > self.bytes.get() as usize {
             return false;
         }
         let room = ManuallyDrop::new(self);
@@ -272,7 +283,7 @@ impl Room<'_> {
             core::ptr::copy_nonoverlapping(wire.as_ptr(), body.add(key.len()), wire.len());
         }
         kept.used = start.saturating_add(len);
-        kept.taken = kept.taken.saturating_sub(room.bytes);
+        kept.taken = kept.taken.saturating_sub(room.bytes.get() as usize);
         store.count.fetch_add(1, Ordering::AcqRel);
         true
     }
@@ -414,6 +425,7 @@ impl KeptRequests {
         // One whose length its head has no bits for fits nowhere.
         u16::try_from(wire).ok()?;
         let bytes = HEAD_AND_KEY.saturating_add(wire);
+        let taken = u32::try_from(bytes).ok().and_then(NonZeroU32::new)?;
         let mut kept = self.kept.lock();
         let free = |kept: &Kept| {
             self.room()
@@ -426,7 +438,25 @@ impl KeptRequests {
             return None;
         }
         kept.taken = kept.taken.saturating_add(bytes);
-        Some(Room { store: self, bytes })
+        Some(Room {
+            store: self,
+            bytes: taken,
+        })
+    }
+
+    /// The room `left` was of this store (`Room::left`).
+    pub(super) fn room_of(&self, left: RoomLeft) -> Room<'_> {
+        Room {
+            store: self,
+            bytes: left.0,
+        }
+    }
+
+    /// Give back the room put by as `left`, in which nothing was kept.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn give_back(&self, left: RoomLeft) {
+        drop(self.room_of(left));
     }
 
     /// Lend the first Request kept for place `at` while it holds the link `link` names, letting go
@@ -765,6 +795,25 @@ mod tests {
             whole <= usize::from(u16::MAX),
             "nothing is left taken"
         );
+    }
+
+    /// A room put by stays taken until it is a room again, which keeps a Request as one never put by,
+    /// or until it is given back. Turned red by a room given back as it is put by (`Room::left`), or
+    /// by one put by that is never given back (`KeptRequests::give_back`).
+    #[test]
+    fn a_room_put_by_is_taken_until_it_is_given_back() {
+        let kept = store();
+        let taken = || kept.kept.lock().taken;
+        let left = kept.room_for(5, live).expect("room").left();
+        assert_eq!(taken(), HEAD_AND_KEY + 5, "taken still");
+        assert!(kept
+            .room_of(left)
+            .keep(from(1, 1, true, Priority::Data), "k", b"whole"));
+        assert_eq!(taken(), 0);
+        assert_eq!(kept.lend_first(1, 1).expect("kept").wire, b"whole");
+        let left = kept.room_for(5, live).expect("room").left();
+        kept.give_back(left);
+        assert_eq!(taken(), 0, "given back");
     }
 
     /// A Request longer than the room taken for it is not kept, and its room is given back. The
