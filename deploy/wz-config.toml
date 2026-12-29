@@ -3437,7 +3437,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "A droppable message that finds its conduit or its session held by another send waits for room out of its own wait_before_drop, under zenoh's queue profile (wz-own). Off, it is dropped at once and its sender told under every profile, as zenoh-pico's dropping send is."
+help = "A droppable message that finds another send waiting for room on its conduit waits for room out of its own wait_before_drop, under zenoh's queue profile (wz-own). Off, it is dropped at once and its sender told under every profile, as zenoh-pico's dropping send is behind one that holds its transmit lock."
 
 [[capability]]
 id = "dial-address-reader"
@@ -9057,8 +9057,10 @@ session share the slots, and a port reads each datagram into one. A port whose
 slots are all held reads no further: the next datagram waits in its socket's
 receive buffer until a link reads one of those held, so a burst past the slots
 is late and not lost while the socket's own buffer holds it. A datagram past the
-most one peer may have waiting is dropped and counted. At least 1; a session
-may lower it and never raise it.
+most one peer may have waiting is dropped and counted. A session that listens on
+as many udp ports as this or more holds one slot more than its ports, as each
+port reads into one and a datagram waits in another. At least 1; a session may
+lower it and never raise it.
 '''
 
 [limit.upstream]
@@ -11663,11 +11665,13 @@ wire = "timing"
 on_node = "session"
 since = 2
 help = '''
-What a droppable message does when its conduit or its session is held by
-another send. Off, as zenoh-pico's dropping send, it is dropped at once and its
-sender told, under every queue profile. On, it waits for room out of its own
-wait_before_drop, as zenoh's queue does. A build without the tx-held-wait
-capability has only off.
+What a droppable message does when another send waits for room on its conduit.
+Off, as zenoh-pico's dropping send behind one that holds its transmit lock, it
+is dropped at once and its sender told, under every queue profile. On, it waits
+for room out of its own wait_before_drop, as zenoh's queue does. Behind a send
+that only writes, it waits for its turn within wait_before_drop either way,
+where faces send from places of their own and a send that waits holds none.
+A build without the tx-held-wait capability has only off.
 '''
 
 [policy.original_default]

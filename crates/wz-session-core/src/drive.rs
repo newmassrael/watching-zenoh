@@ -2774,9 +2774,9 @@ fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
     }
 }
 
-/// [`leaves_last_fragment`] of an answer to a get the host has no place for
+/// [`leaves_last_fragment`] of an answer to a get, or a Declare, the host has no place for
 /// ([`EventSink::leaves_answer`](crate::driver_loop::EventSink::leaves_answer)): what its chain holds
-/// says what it answers, so it is asked of no other message.
+/// says what it is, so it is asked of no other message.
 #[cfg(feature = "reassembly")]
 fn leaves_answer<F: crate::driver_loop::EventSink + ?Sized>(
     may_stop: bool,
@@ -2789,7 +2789,7 @@ fn leaves_answer<F: crate::driver_loop::EventSink + ?Sized>(
         && !more
         && staged
             .first()
-            .is_some_and(|header| crate::network_message::answers(*header))
+            .is_some_and(|header| crate::network_message::may_be_left(*header))
         && on_event.leaves_answer(staged, staged.len().saturating_add(last))
 }
 
@@ -3843,8 +3843,7 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     // Under `after-last-send` the due counts from the line's last send, and is taken by that word.
     #[cfg(feature = "carries-keep-alive-after-send")]
     let (tick, line) = if after_send {
-        let sent = actions.link.tx.sent_word();
-        (sent, later_word(established, sent))
+        last_speech(actions, established)
     } else {
         (tick, line)
     };
@@ -4005,6 +4004,62 @@ fn paces_after_last_send<R: SessionRuntime, T: TimeSource>(
         actions.params.policy.keep_alive_pace(),
         crate::policy::KeepAlivePace::AfterLastSend
     )
+}
+
+/// The words of when `actions`' line last spoke, for a keep-alive paced after its last send: the
+/// one a judge takes the due by (`LinkTx::take_sent_due`), and the later of it and
+/// `established`, the word of the establishment, which the due counts from.
+#[cfg(feature = "carries-keep-alive-after-send")]
+#[inline]
+fn last_speech<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    established: u64,
+) -> (u64, u64) {
+    let sent = actions.link.tx.sent_word();
+    (sent, crate::session_actions::later_word(established, sent))
+}
+
+/// End the keep-alive tick of the group `actions` sends on, due by `now_ms`, by the rule a link's
+/// keep-alive goes by (`take_keepalive_due`), its holder holding what the group's sends are made
+/// under: when the group's keep-alive is due next. Under `tick` a KeepAlive leaves where the group
+/// was silent in the tick, and the next ends at `next_ms`, which the group's step counted; under
+/// `after-last-send` one leaves where the group was silent for `interval_ms`, and the next is due
+/// that long after its last send. One the socket has no room for is not owed: the next tick finds
+/// the group as quiet.
+#[cfg(all(feature = "transport-keepalive", feature = "session-multicast"))]
+pub fn end_group_tick<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    now_ms: u64,
+    interval_ms: u64,
+    next_ms: u64,
+) -> u64 {
+    let keep_alive = || {
+        let _ = actions.send_keep_alive(&mut crate::driver_loop::Unread);
+    };
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    if paces_after_last_send(actions) {
+        let read = || {
+            let (tick, line) = last_speech(actions, actions.link.established_word());
+            let due_ms = crate::session_actions::word_stamp(line)
+                .map_or(now_ms, |spoke_ms| spoke_ms.saturating_add(interval_ms));
+            let read = KeepaliveDeadlines {
+                link: Some(due_ms),
+                #[cfg(feature = "link-wire-reports")]
+                companion: None,
+                tick,
+                interval_ms,
+            };
+            (read, due_ms)
+        };
+        let (deadlines, due_ms) = read();
+        if take_keepalive_due(actions, &deadlines, due_ms, now_ms) {
+            keep_alive();
+        }
+        return read().1;
+    }
+    let _ = (now_ms, interval_ms);
+    let _ = actions.link.tx.transmitted.end_tick(keep_alive);
+    next_ms
 }
 
 /// Take the keep-alive of `actions`' link due at `due_ms`, by the deadlines `read` it was
@@ -4891,7 +4946,7 @@ mod left_answer_tests {
     }
 
     /// The host is asked of the last fragment of an answer in a unit its link keeps, with what the
-    /// chain holds and the whole length: of a Response, and of a Declare made for an Interest. Of no
+    /// chain holds and the whole length: of a Response, and of a Declare, made for an Interest or not. Of no
     /// other message, no fragment before the last, no chain that begins with it, and no unit the link
     /// does not keep. Turned red by a Push asked of, or a length that leaves out the last fragment.
     #[test]
@@ -4901,12 +4956,18 @@ mod left_answer_tests {
         let mut host = NoPlace::default();
         assert!(leaves_answer(true, false, &response, 5, &mut host));
         assert!(leaves_answer(true, false, &token, 1, &mut host));
-        let asked = [(response.to_vec(), 8), (token.to_vec(), 3)];
+        let declared = [N_MID_DECLARE, 1];
+        assert!(leaves_answer(true, false, &declared, 4, &mut host));
+        let asked = [
+            (response.to_vec(), 8),
+            (token.to_vec(), 3),
+            (declared.to_vec(), 6),
+        ];
         assert_eq!(host.0, asked);
         for (kept, more, staged) in [
             (true, false, &[N_MID_PUSH, 1, 2][..]),
-            (true, false, &[N_MID_DECLARE, 1]),
             (true, true, &response),
+            (true, true, &declared),
             (true, false, &[]),
             (false, false, &response),
         ] {

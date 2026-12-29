@@ -13355,6 +13355,47 @@ mod keep_alive_pace {
         );
     }
 
+    /// A group's tick ends by its session's pace: under `after-last-send` no KeepAlive leaves until
+    /// an interval after the line last spoke, one does then, and the next is due an interval after
+    /// it; under `tick` the mark alone judges, and the next due is the one the group's step counted.
+    /// Turned red by an end that reads the mark whatever the pace, or that answers the step's next
+    /// tick under `after-last-send` (`drive::end_group_tick`).
+    #[cfg(all(
+        feature = "carries-keep-alive-after-send",
+        feature = "session-multicast"
+    ))]
+    #[test]
+    fn a_groups_tick_ends_by_the_pace_its_session_states() {
+        use crate::policy::KeepAlivePace::{AfterLastSend, Tick};
+        const NEXT_MS: u64 = 1_000_000;
+        for pace in [AfterLastSend, Tick] {
+            let (actions, link, interval) = keeping_alive_by(pace);
+            let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+            let end = |now_ms| crate::drive::end_group_tick(&*actions, now_ms, interval, NEXT_MS);
+            let spoke = interval + interval / 2;
+            send_at(&actions, spoke);
+            let before = written();
+            let due = spoke + interval;
+            let after_send = pace == AfterLastSend;
+            let next = |after_send_ms| if after_send { after_send_ms } else { NEXT_MS };
+            assert_eq!(end(due - 1), next(due), "{pace:?}: the line spoke");
+            assert_eq!(written(), before, "{pace:?}: no keepalive for it");
+            assert_eq!(end(due), next(due + interval), "{pace:?}: the next due");
+            assert_eq!(written(), before + 1, "{pace:?}: one for the silence");
+            let quiet = usize::from(!after_send);
+            assert_eq!(
+                end(due + 1),
+                next(due + interval),
+                "{pace:?}: at once after"
+            );
+            assert_eq!(
+                written(),
+                before + 1 + quiet,
+                "{pace:?}: a tick is judged by its mark, a send by its time"
+            );
+        }
+    }
+
     /// The lease leaves a blocking send of a link paced after its last send one interval more than
     /// one paced by the tick, whose line may be silent for two. Turned red by a bound that reads
     /// the interval alone (`SessionLinkActions::lease_left_us`).
