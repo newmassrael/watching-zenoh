@@ -55,7 +55,7 @@ use wz_session_core::extregion::RegionName;
 use wz_session_core::face::{EndNames, FaceLinkRow, FaceSnapshot};
 use wz_session_core::link::LinkSubject;
 use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::qos::Priority;
+use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
 use wz_session_core::session_zid::SessionZid;
@@ -639,10 +639,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         express: bool,
         priority: Priority,
     ) -> Result<(), UnsentShared> {
-        self.read(|actions| actions.try_send_encoded_push_qos(push, reliable, express, priority))
-            .unwrap_or(Err(UnsentShared::Failed(
-                SendWireError::TransportUnavailable,
-            )))
+        // One the router may drop it does not come back with.
+        let lane = match push.encoded().qos().congestion() {
+            CongestionControl::Drop => 0,
+            _ => ROUTED_DATA,
+        };
+        self.send_as(lane, |actions| {
+            actions.try_send_encoded_push_qos(push, reliable, express, priority)
+        })
+        .unwrap_or(Err(UnsentShared::Failed(
+            SendWireError::TransportUnavailable,
+        )))
     }
 
     fn hold_replies(&self) -> bool {

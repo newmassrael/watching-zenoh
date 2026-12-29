@@ -1593,15 +1593,16 @@ fn a_face_with_no_room_holds_back_no_leg_to_another_face() {
 }
 
 /// How many puts longer than a batch B sends while the hub's face to C has no room, and the bytes
-/// of each, which a client of the world rejoins.
-const LONG_PUTS: usize = 3;
-const LONG_PUT_BYTES: usize = 20_000;
+/// of each: together more than the face's link takes, so one of them finds no room partway.
+const LONG_PUTS: usize = 24;
+const LONG_PUT_BYTES: usize = 3_500;
 
 /// Puts longer than a batch that B sends while the hub's face to C has no room reach C once it has
 /// some, whole and in the order B sent them: the read that routes each begins its chain on C's link,
-/// which keeps it where a fragment finds no room, and what follows is held behind it. The CONTROLs are
-/// that D, whose face has room, hears each of them, and that C heard none before it had room. Turned red by a chain begun with no name its link keeps it
-/// under (`CoopFace::try_send_network_message_qos`), which its link's first want of room loses.
+/// which keeps it where a fragment finds no room, and what follows is held behind it. The CONTROLs
+/// are that D, whose face has room, hears each of them, and that C heard none before it had room.
+/// Turned red by a chain sent on with the wait of a send its link has none of
+/// (`CoopFace::send_network_message_qos`), which its link's first want of room loses.
 #[test]
 fn a_chain_to_a_face_with_no_room_goes_on_once_it_has_some() {
     let long = |n: usize| {
