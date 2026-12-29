@@ -651,7 +651,7 @@ struct Return {
     state: AtomicU8,
     /// How many JOINs were heard of the member since it is owed.
     joins: AtomicU8,
-    /// How many of the asks for tokens made with the last ask it has yet to end its answer to
+    /// How many of the asks for tokens made with the last ask that had some it has yet to answer
     /// ([`MulticastDispatcher::note_asked`]).
     tokens: AtomicU8,
 }
@@ -732,12 +732,16 @@ impl Return {
     }
 
     /// Whether what is owed may be tokens no ask is out for: something it sent was lost, or it said
-    /// some before this node read it, or its loss told them gone. A member that stood before this
-    /// session joined is asked for them as the session's subscribers and gets ask theirs, and
-    /// again only where it answered nothing by its third JOIN, having said something before.
+    /// some before this node read it, or its loss told them gone. They are asked for once for each:
+    /// again only of a member that then ends its answer to a later ask, which has not heard the one
+    /// for them ([`Self::answered`]), and never of one that answers none, as each ask is answered by
+    /// the whole group. A member that stood before this session joined is asked for them as the
+    /// session's subscribers and gets ask theirs, and here only where it answered nothing by its
+    /// third JOIN, having said something before.
     fn owes_tokens(&self) -> bool {
         match self.at() {
             Self::HOLED => true,
+            Self::OWED if self.tokens.load(Ordering::Relaxed) != 0 => false,
             Self::OWED if self.why() & Self::WHY_JOINED != 0 => {
                 self.why() & Self::WHY_MISSED != 0 && self.joins() > 2
             }
@@ -790,9 +794,12 @@ impl Return {
         }
     }
 
-    /// The group was asked, and with it for tokens by `tokens` asks of their own.
+    /// The group was asked, and with it for tokens by `tokens` asks of their own. An ask with none
+    /// leaves those the member has not answered unanswered.
     fn asked(&self, tokens: u8) {
-        self.tokens.store(tokens, Ordering::Relaxed);
+        if tokens != 0 || self.owes_tokens() {
+            self.tokens.store(tokens, Ordering::Relaxed);
+        }
         match self.at() {
             Self::HOLED => self.step(Self::HOLED, Self::OWED),
             // Asked for at another member's JOIN: this member's next is the one ahead of its answer.
@@ -2666,7 +2673,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let returned = has_room && self.takes_back(&zid);
                 let stood = self.stood_before(now_ms);
                 let asks = self.asked.load(Ordering::Relaxed) != 0;
-                let missed = baseline.next_sn_reliable != 0;
+                // zenoh-pico counts from 0 (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
+                // `initial_sn_tx & !_z_sn_modulo_mask(Z_SN_RESOLUTION)`, whose `!` leaves no bit), as
+                // this crate does; zenoh from any number
+                // (`io/zenoh-transport/src/multicast/establishment.rs` @
+                // `reliable: prng.gen_range(0..=max),`), each priority's stated apart.
+                let missed = baseline.next_sn_reliable != 0
+                    || (cfg!(feature = "transport-qos")
+                        && qos_next_sns.is_some_and(|sns| {
+                            sns.iter().any(|next| sn::to_wire(next.reliable) != 0)
+                        }));
                 let owes = match (returned, asks) {
                     (true, _) => Owes::Returned,
                     (false, true) if stood => Owes::Stood { missed },
@@ -6406,10 +6422,37 @@ mod tests {
         assert!(!d.asks_returned() && !d.owes_tokens(), "CONTROL");
     }
 
+    /// A JOIN that states its next numbers by priority, as a node of zenoh's rules with QoS does over a
+    /// next number of 0, says so of what was sent before it by any of them. The CONTROL is one whose
+    /// numbers are all the first. Turned red by the JOIN's own number read alone
+    /// (`meet_join_seated`).
+    #[cfg(feature = "transport-qos")]
+    #[test]
+    fn a_join_that_numbers_by_priority_says_what_was_sent_before_it() {
+        for sent in [0, 9] {
+            let mut d = running_dispatcher::<2>(5_000);
+            d.note_asked(0, 0);
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            let mut sns = [crate::sn::MulticastRxPair::default(); crate::qos::Priority::NUM];
+            sns[3].reliable = sn::from_wire(sent);
+            let join = HeardJoin {
+                terms: JoinTerms::Agreed {
+                    baseline: sn0(),
+                    qos_next_sns: Some(sns),
+                },
+                ..heard(ZID_B, SRC_B, sn0(), false, 6_000)
+            };
+            let met = d.meet_join(join, |_, _| {});
+            assert_eq!(met.outcome, JoinOutcome::Admitted);
+            assert_eq!(d.owes_tokens(), sent != 0, "sent {sent}");
+        }
+    }
+
     /// An answer is whole once the member ended its answer to each ask for tokens made with the ask
-    /// as well: one that did not hear such an ask is asked again, its tokens owed still. The CONTROL
-    /// is the ask with every end heard. Turned red by an answer read whole at its own end alone
-    /// (`Return::answered`).
+    /// as well: one that did not hear such an ask is asked again, its tokens owed still, and one that
+    /// answers nothing is asked for them once, however often for the rest. The CONTROL is the ask
+    /// with every end heard. Turned red by an answer read whole at its own end alone
+    /// (`Return::answered`), or by tokens asked for with each ask (`Return::owes_tokens`).
     #[test]
     fn an_answer_is_whole_with_the_end_of_each_ask_for_tokens() {
         let mut d = running_dispatcher::<2>(5_000);
@@ -6422,9 +6465,12 @@ mod tests {
         assert!(d.owes_tokens(), "its loss told them gone");
         d.note_asked(3, 2);
         assert!(d.asking() && d.tokens_asked() == 3);
+        assert!(!d.owes_tokens(), "asked for");
         d.note_tokens_answered(0);
+        d.note_asked(0, 0);
+        assert!(!d.owes_tokens(), "and not with the next ask");
         assert!(!d.note_answered(0), "one of the two was not heard");
-        assert!(d.owes_tokens());
+        assert!(d.owes_tokens(), "by a member that answers");
         d.note_asked(3, 2);
         d.note_tokens_answered(0);
         d.note_tokens_answered(0);
