@@ -1592,6 +1592,56 @@ fn a_face_with_no_room_holds_back_no_leg_to_another_face() {
     });
 }
 
+/// How many puts longer than a batch B sends while the hub's face to C has no room, and the bytes
+/// of each.
+const LONG_PUTS: usize = 3;
+const LONG_PUT_BYTES: usize = 150_000;
+
+/// Puts longer than a batch that B sends while the hub's face to C has no room reach C once it has
+/// some, whole and in the order B sent them: the read that routes each begins its chain on C's link,
+/// which keeps it where a fragment finds no room, and what follows is held behind it. The CONTROL is
+/// that C heard none before it had room. Turned red by a chain begun with no name its link keeps it
+/// under (`CoopFace::try_send_network_message_qos`), which its link's first want of room loses.
+#[test]
+fn a_chain_to_a_face_with_no_room_goes_on_once_it_has_some() {
+    let long = |n: usize| {
+        let mut long = vec![0xa5; LONG_PUT_BYTES];
+        long[0] = u8::try_from(n).expect("a test's count");
+        long
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let at_c = hearing(&c, KEY);
+        sim.turns_to_rest();
+        let hub_addr: SocketAddr = hub_at
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("the hub's endpoint names its address");
+        let to_c = sim
+            .dialled_from(host(4), hub_addr)
+            .expect("CONTROL: C dialled the hub");
+        sim.withhold_room(to_c);
+        for n in 0..LONG_PUTS {
+            put_blocking(&b, KEY, &long(n));
+        }
+        sim.turns_to_rest();
+        assert!(heard(&at_c).is_empty(), "CONTROL: C's link had no room");
+        sim.give_room(to_c);
+        sim.turns_until("C to hear every long put once its face has room", || {
+            at_c.lock().unwrap().len() == LONG_PUTS
+        });
+        assert!(
+            (0..LONG_PUTS).all(|n| at_c.lock().unwrap()[n] == long(n)),
+            "C hears each put whole, in order"
+        );
+    });
+}
+
 /// The key C puts on for B to hear, over the face the hub's router holds to B.
 #[cfg(all(wz_face_joins, feature = "connectivity"))]
 const KEY_BACK: &str = "demo/back";
