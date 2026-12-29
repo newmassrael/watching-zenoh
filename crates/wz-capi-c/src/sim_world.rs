@@ -62,9 +62,10 @@ use crate::session::{
 use crate::session_step::{wz_capi_c_session_step, wz_capi_c_session_step_report_t};
 #[cfg(feature = "time-base")]
 use crate::time_base::{
-    wz_capi_c_config_time_base, wz_capi_c_owned_time_base_t, wz_capi_c_time_base_advanced,
-    wz_capi_c_time_base_drop, wz_capi_c_time_base_loan, wz_capi_c_time_base_move,
-    wz_capi_c_time_base_new, wz_capi_c_time_base_storage_t, wz_capi_c_time_base_t,
+    wz_capi_c_config_time_base, wz_capi_c_loaned_time_base_t, wz_capi_c_owned_time_base_t,
+    wz_capi_c_time_base_advanced, wz_capi_c_time_base_drop, wz_capi_c_time_base_loan,
+    wz_capi_c_time_base_move, wz_capi_c_time_base_new, wz_capi_c_time_base_storage_t,
+    wz_capi_c_time_base_t,
 };
 
 /// The most passes a turn makes: a script that never brings its outcome about fails rather than
@@ -132,15 +133,16 @@ impl WorldTime {
     /// # Safety
     /// `config` is an owned config.
     unsafe fn give(&self, config: &mut z_owned_config_t) {
-        let time_base = self.time_base.load(core::sync::atomic::Ordering::SeqCst);
         // SAFETY: the caller's config, and the program's reference to the world's time base.
-        let given = unsafe {
-            wz_capi_c_config_time_base(
-                z_config_loan_mut(config),
-                wz_capi_c_time_base_loan(time_base),
-            )
-        };
+        let given = unsafe { wz_capi_c_config_time_base(z_config_loan_mut(config), self.loan()) };
         assert_eq!(given, Z_OK, "the world has not ended");
+    }
+
+    /// The time base, on loan until the world ends.
+    fn loan(&self) -> *const wz_capi_c_loaned_time_base_t {
+        let time_base = self.time_base.load(core::sync::atomic::Ordering::SeqCst);
+        // SAFETY: the program's reference to the world's time base, or null once the world ended.
+        unsafe { wz_capi_c_time_base_loan(time_base) }
     }
 
     /// Let go of the program's reference: the time base goes with the last session that holds it.
@@ -687,6 +689,27 @@ impl World {
         self.state().unread = Some(node.transport);
     }
 
+    /// Have that program read what is sent to it again: those that write to it may.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn read_again(&self) {
+        let ends: Vec<End> = {
+            let mut state = self.state();
+            let unread = state.unread.take();
+            let sent_to = |end: &&End| Some(end.transport) == unread;
+            state
+                .streams
+                .iter()
+                .flatten()
+                .filter(sent_to)
+                .copied()
+                .collect()
+        };
+        for end in ends {
+            self.drain(end);
+        }
+    }
+
     /// Read on its way what `node` writes to its links from here on ([`Self::tapped`]).
     // As `Self::refuse_listens`.
     #[allow(dead_code)]
@@ -911,6 +934,22 @@ impl World {
             self.time.clock.advance_ms(CYCLE_MS);
         }
         self.turns_to_rest();
+    }
+
+    /// The time base that tells the world's time, on loan until the world ends.
+    // As `Self::refuse_listens`.
+    #[cfg(feature = "time-base")]
+    #[allow(dead_code)]
+    pub(crate) fn time_base(&self) -> *const wz_capi_c_loaned_time_base_t {
+        self.time.loan()
+    }
+
+    /// Move the world's time on by `ms`, with no turn made.
+    // As `Self::refuse_listens`.
+    #[cfg(feature = "time-base")]
+    #[allow(dead_code)]
+    pub(crate) fn advance_ms(&self, ms: u64) {
+        self.time.clock.advance_ms(ms);
     }
 
     /// The world's time, in whole milliseconds.

@@ -393,6 +393,66 @@ fn a_peer_that_stops_reading_holds_up_its_own_answers_alone() {
     }
 }
 
+/// Every query is answered whole, with no error, where more come at once than the cache answers at
+/// once: one that finds no place begins once another's is free. So where the two peers that ask read
+/// all along, and where they stopped reading, so the queries behind the first of each came in one go
+/// and none of those answers is over before the last of its peer began. Each has the frames of the
+/// rings as they stood when it began: the first of each peer none of those recorded meanwhile, every
+/// other them all. The CONTROL is that the peers that stopped were told no end. Turned red by a query
+/// answered with an error alone for want of a place, or by one that waits for a place nobody gives it.
+#[test]
+fn more_queries_at_once_than_a_cache_answers_at_once_are_each_answered_whole() {
+    /// As many as a session of the build has under way.
+    const EACH: usize = 20;
+    const { assert!(2 * EACH > wz_session_core::replay_publisher::MOST_ANSWERS) };
+    let _program = crate::programs::admit();
+    // SAFETY: as the test above.
+    unsafe {
+        for stopped in [false, true] {
+            let pair = Pair::new();
+            let stop = |stopped| {
+                for to in [pair.asks, pair.asks + 1] {
+                    pair.streams.stop_reading(pair.answers, to, stopped);
+                }
+            };
+            stop(stopped);
+            let asked: Vec<_> = (0..EACH)
+                .flat_map(|_| [ask(&pair.asker), ask(&pair.other)])
+                .collect();
+            let ended = |asked: &Arc<Mutex<Asked>>| asked.lock().unwrap().done;
+            let mut later = 0..FRAMES;
+            if stopped {
+                pair.world.for_ms(100);
+                assert!(!asked.iter().any(ended), "CONTROL: none is over");
+                for at in FRAMES..FRAMES + FRAMES / 2 {
+                    pair.record(at);
+                }
+                later = FRAMES / 2..FRAMES + FRAMES / 2;
+                stop(false);
+            }
+            pair.world.until("every answer", || asked.iter().all(ended));
+            let errors: Vec<_> = asked
+                .iter()
+                .map(|asked| asked.lock().unwrap().errors)
+                .collect();
+            assert_eq!(errors, [0; 2 * EACH], "stopped: {stopped}");
+            for (at, asked) in asked.iter().enumerate() {
+                let asked = asked.lock().unwrap();
+                let whole = if at < 2 { 0..FRAMES } else { later.clone() };
+                assert!(
+                    asked.bytes == joined(whole),
+                    "query {at}, stopped: {stopped}: {:?}",
+                    frames_in(&asked.bytes)
+                );
+            }
+            pair.until_over();
+            let counts = pair.counts();
+            assert_eq!((counts.answers, counts.answers_short), (2 * EACH as u64, 0));
+            pair.finish();
+        }
+    }
+}
+
 /// A cache dropped while the answers to two askers go on tells both an
 /// error before their finals and reads nothing more of the program's storage, which the test writes
 /// over. The CONTROL is what came before the error: whole frames of the answer and not all of them.

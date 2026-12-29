@@ -47,6 +47,24 @@ use crate::{
 use wz_session_core::decl_watch::{DeclPlane, DeclWatchKey};
 use wz_session_core::held_key::SessionKeys;
 
+/// What a session answers of the nodes the links of its opening come to
+/// ([`SessionApi::opening_node_after`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpeningNode {
+    /// The first of them that came after the count asked by, and is reached still.
+    Came {
+        /// How many nodes the session had come to reach with it ([`SessionApi::nodes_came`]).
+        count: u32,
+        /// The node, for an engine that asks a get of one node by name; `None` where it does not.
+        node: Option<SessionZid>,
+    },
+    /// None did, and one may come still: the machines the engine holds as columns are told once a
+    /// node is reached ([`crate::column::Entry::GetRoom`]).
+    Awaited,
+    /// None did and none will: the opening is over.
+    Over,
+}
+
 /// Why [`SessionApi::redeclare`] told no peer anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedeclareRefusal {
@@ -1089,6 +1107,32 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// without columns or that tells nothing.
     fn awaits_node(&self) -> bool {
         false
+    }
+
+    /// How many nodes the session came to reach so far, one that came again counted again: what
+    /// [`Self::awaits_node_after`] is asked by. It wraps.
+    fn nodes_came(&self) -> u32 {
+        0
+    }
+
+    /// Whether the session came to reach no node since [`Self::nodes_came`] answered `since`, and
+    /// tells the machines it holds as columns once it does, as [`Self::awaits_node`] does of a
+    /// session that reaches none: what a machine may wait for that asked a node which went before it
+    /// answered. The provided answer is that none came, for an engine without columns or that tells
+    /// nothing.
+    fn awaits_node_after(&self, since: u32) -> bool {
+        self.nodes_came() == since
+    }
+
+    /// The first node the links of the session's opening came to since [`Self::nodes_came`] answered
+    /// `since`. The opening is what an open that waits for its links waits for, so for a session
+    /// whose open returned before them these are the nodes a declaration made at its return would
+    /// have found: a machine that asked the nodes reached as it was declared asks each of these
+    /// too, once, and none that comes later. Read and noted at one instant. The provided answer is
+    /// that none comes, for an engine whose open waits or that holds no machine.
+    fn opening_node_after(&self, since: u32) -> OpeningNode {
+        let _ = since;
+        OpeningNode::Over
     }
 
     /// A number that moves as a link of the session comes up or goes, by which

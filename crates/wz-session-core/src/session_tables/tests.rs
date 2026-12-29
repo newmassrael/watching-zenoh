@@ -801,7 +801,7 @@ fn spent_entity_ids_refuse_a_declaration_rather_than_wrap() {
 
 #[test]
 fn a_key_longer_than_a_fixed_row_holds_is_refused_before_an_id_is_spent() {
-    let mut tables = SessionTables::<Calls, Static>::new();
+    let mut tables = fixed_tables();
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
     let refused = tables
         .declare_subscriber(&long, Locality::Any, KeyForm::default(), 5)
@@ -3552,7 +3552,7 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
 /// (`SessionTables::write_row`).
 #[test]
 fn a_refused_subscriber_declares_nothing_and_gives_its_slot_back() {
-    let mut tables = SessionTables::<Calls, Static>::new();
+    let mut tables = fixed_tables();
     tables.limit_to(&TableRows {
         subscribers: 1,
         ..rows()
@@ -6403,7 +6403,7 @@ fn a_reply_is_admitted_through_the_tables_one_key_gate() {
 /// callback is handed back.
 #[test]
 fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
-    let mut tables = SessionTables::<Calls, Static>::new();
+    let mut tables = fixed_tables();
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
     let refused = tables
         .begin_get(
@@ -6485,6 +6485,11 @@ pub(crate) fn placed<F: RowCallbacks>(
     tables.keep_keys_in(crate::key_arena::LentKeys::from(space));
     tables.limit_to(rows);
     (tables, space)
+}
+
+/// Tables that keep every row in themselves.
+fn fixed_tables() -> std::boxed::Box<SessionTables<Calls, Static>> {
+    crate::bounded::boxed_empty()
 }
 
 fn small_rows() -> TableRows {
@@ -10048,7 +10053,7 @@ fn lent_interest(
 fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
     let keys = crate::bounded::InlineKeys;
     use crate::interest_build::InterestKinds;
-    use crate::pubsub::{LinkKey, SubscriberPeer};
+    use crate::pubsub::{AggregateBy, LinkKey, SubscriberPeer};
     use sce_forge_runtime::codec::SceCursor;
     let read = |peer: &mut SubscriberPeer,
                 tables: &mut SessionTables<Sinks, Built>,
@@ -10070,11 +10075,13 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
                     interest.subscribers,
                     interest.queryables,
                     interest.aggregate,
-                    interest.kept,
+                    interest.by,
                 ));
                 crate::pubsub::KeptTold {
-                    subscribers: interest.aggregate && interest.kept.is_some(),
+                    subscribers: interest.aggregate && interest.by.is_kept(),
                     queryables: None,
+                    whole: true,
+                    keeps_key: false,
                 }
             }),
             (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
@@ -10096,18 +10103,22 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
             1,
             "keeps {keeps}: the CURRENT Interest is answered"
         );
-        let (id, subscribers, queryables, aggregate, kept) = answered[0];
+        let (id, subscribers, queryables, aggregate, by) = answered[0];
         assert_eq!(
             (id, subscribers, queryables, aggregate),
             (7, true, false, true),
             "keeps {keeps}: its id and what it asks"
         );
         if !keeps {
-            assert_eq!(kept, None, "CONTROL: no row is kept");
+            assert_eq!(by, AggregateBy::Current, "CONTROL: no row is kept");
             assert_eq!(peer.interest_count(&keys,), 0, "CONTROL: none is held");
             continue;
         }
-        assert_eq!(kept, next, "the row took the tables' next id");
+        assert_eq!(
+            Some(by),
+            next.map(AggregateBy::Kept),
+            "the row took the tables' next id"
+        );
         assert_eq!(peer.interest_count(&keys,), 1, "the FUTURE half is kept");
         let mut told = Vec::new();
         assert!(
@@ -10330,7 +10341,7 @@ fn subscriber_moved(
         &|_, _| None,
         &mut |_, id, at, now| tell(id, at, now.is_some()),
     );
-    peer.tells_itself(&keys, key)
+    peer.tells_itself(&keys, EntityId::MAX, key)
 }
 
 /// The FUTURE Interests a peer's side keeps ask for a subscriber as zenoh's peer tells a
@@ -10383,8 +10394,9 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
         });
         held
     };
-    assert!(!peer.tells_itself(&keys, "b/x"), "CONTROL: asked by none");
-    assert!(peer.tells_itself(&keys, "a/b/c"), "the plain one asks");
+    let itself = |key: &str| peer.tells_itself(&keys, EntityId::MAX, key);
+    assert!(!itself("b/x"), "CONTROL: asked by none");
+    assert!(itself("a/b/c"), "the plain one asks");
     let mut told = Vec::new();
     let none = of_build::<Sinks>();
     let mut declare = |peer: &mut SubscriberPeer, key: &str, room: bool| {
@@ -10450,6 +10462,72 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     assert!(end(&mut peer, true), "and once told is told no more");
     assert_eq!(gone, [aggregate_id], "retracted after the last that met it");
     assert_eq!(aggregates(&peer), Vec::new(), "and held no more");
+}
+
+/// What a peer that asked plain Interests is told of a subscriber itself: by one in what comes later
+/// alone, one numbered after it and none held as it came; by one that asks for the ones held too,
+/// each, and until its answer was written whole in part, as is one that found no row's. One asked
+/// again with the other half asks both. The CONTROL is a key none asks for. Turned red by a
+/// subscriber told by its key alone (`InboundSubInterest::itself`), or by an answer not held
+/// (`InboundSubInterest::hold`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_plain_interest_in_what_comes_later_is_told_none_of_what_was_held() {
+    use crate::interest_build::InterestKinds;
+    use crate::pubsub::{Itself, KeptTold, SubscriberPeer};
+    use sce_forge_runtime::codec::SceCursor;
+    let keys = crate::bounded::InlineKeys;
+    // One a change made the peers' since may be numbered before the Interest too.
+    let untold = if cfg!(feature = "entity-change") {
+        Itself::InPart
+    } else {
+        Itself::No
+    };
+    let mut tables = of_build::<Sinks>();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    let ask = |peer: &mut SubscriberPeer, tables: &mut _, current: bool, whole: bool| {
+        let asks = (current, true, false);
+        let wire = lent_interest(7, InterestKinds::SUBSCRIBERS, asks, "a/**");
+        let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        peer.take_link_interest(
+            &keys,
+            tables,
+            &view,
+            0,
+            true,
+            crate::pubsub::OnLinkInterest::new(&mut |_, _| KeptTold {
+                whole,
+                ..KeptTold::default()
+            }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+        );
+    };
+    let declare = |tables: &mut SessionTables<Sinks, Built>, key| {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), Counted::default())
+            .unwrap()
+            .id
+    };
+    let held = declare(&mut tables, "a/b");
+    ask(&mut peer, &mut *tables, false, true);
+    let later = declare(&mut tables, "a/c");
+    let of = |peer: &SubscriberPeer, id| peer.itself(&keys, id, "a/b");
+    assert_eq!(of(&peer, later), Itself::Asked, "CONTROL: one after");
+    assert_eq!(peer.itself(&keys, later, "b/x"), Itself::No, "CONTROL");
+    assert_eq!(of(&peer, held), untold, "none held as it came");
+    ask(&mut peer, &mut *tables, true, false);
+    assert_eq!(peer.interest_count(&keys), 1, "the one row, asked again");
+    assert_eq!(of(&peer, held), Itself::InPart, "an answer not whole yet");
+    assert!(!peer.tells_itself(&keys, held, "a/b"));
+    ask(&mut peer, &mut *tables, true, true);
+    assert_eq!(of(&peer, held), Itself::Asked, "told as it stood");
+    assert!(peer.tells_itself(&keys, held, "a/b"));
 }
 
 /// The declaration that answers a peer's Interest in the queryables on a key is told again only where
@@ -10526,13 +10604,157 @@ fn a_queryable_that_changes_no_answer_is_looked_for_in_no_table() {
     }
 }
 
-/// A peer whose FUTURE Interest found no row is told every subscriber that comes or goes from then
-/// on, and that Interest is answered aggregated all the same, by an id of its own, each such one by
-/// another: its asker reads the answer by its own key alone. So until its link is lost, whose next
-/// peer is told what it asks for. The CONTROLs are the Interests a row holds, and a CURRENT one alone
-/// past them, which nothing is to follow. Turned red by a side that counts the Interest it kept
-/// nothing of and tells no more of it, by an answer by subscriber or under an id told before, and by
-/// one that tells the next peer of its place every subscriber.
+/// A CURRENT Interest read while the answer to another is under way, whose key finds no room where the
+/// peer's rows keep their keys, is kept owed without it and handed as one past the bound, which meets no
+/// declaration: its answer ends. The CONTROLs are one whose key is kept, handed under it, and one that
+/// names no key, handed as every key. Turned red by an Interest whose key found no room that is kept
+/// nowhere (`InterestSide::owe_keyless`), whose asker waits for an end that never comes, or by one
+/// handed as every key.
+#[cfg(wz_owes_interest)]
+#[test]
+fn an_interest_whose_key_finds_no_room_is_still_owed_its_end() {
+    use crate::interest_build::InterestKinds;
+    use crate::pubsub::{KeptTold, LinkKey, OnOwedInterest, SubscriberPeer};
+    use sce_forge_runtime::codec::SceCursor;
+    let keys = crate::bounded::InlineKeys;
+    let mut tables = of_build::<Sinks>();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    peer.limit_keys_to(
+        crate::limits::MaxKeyexprBytesHeld::select(crate::limit_binding::Quota::at_most(3))
+            .expect("the build admits a shorter key"),
+    );
+    let mut peer = crate::table_view::TableViewMut::new(&mut peer, &keys);
+    for (id, key) in [(1, Some("a/b")), (2, Some("a/long")), (3, None)] {
+        let wire = crate::interest_build::build_interest_exact(
+            id,
+            InterestKinds::SUBSCRIBERS,
+            true,
+            false,
+            key.map(|key| (0, Some(key))),
+        )
+        .expect("a literal key builds")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec();
+        let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        peer.owe_link_interest(
+            &mut *tables,
+            &view,
+            0,
+            true,
+            None,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+        );
+    }
+    let mut handed = Vec::new();
+    while peer.answer_owed_link_interest(OnOwedInterest::new(&mut |asked, _, _| {
+        handed.push((asked.id, asked.subscribers, std::format!("{:?}", asked.key)));
+        KeptTold::default()
+    })) {}
+    let named = |key: LinkKey<&str>| std::format!("{key:?}");
+    assert_eq!(
+        handed,
+        [
+            (1, true, named(LinkKey::Key("a/b"))),
+            (2, true, named(LinkKey::PastBound)),
+            (3, true, named(LinkKey::Every)),
+        ]
+    );
+}
+
+/// An Interest whose answer stopped where who goes on with it has no place for its key has a row keep
+/// it until that answer ends, whether it was answered as it was read or was owed first: it is owed no
+/// more, one of its id read again that asks the same leaves its answer going on, and one that asks
+/// otherwise takes its place. CONTROL: one whose answer keeps no key leaves no row. Turned red by a
+/// side that lets go of the row with the answer's first step (`KeptTold::keeps_key` passed over), by
+/// one that hands it out as owed again, and by an end that leaves the row.
+#[cfg(wz_owes_interest)]
+#[test]
+fn a_row_keeps_the_key_of_an_answer_under_way_until_it_ends() {
+    use crate::interest_build::InterestKinds;
+    use crate::pubsub::{KeptTold, OnLinkInterest, OnOwedInterest, OnceRead, SubscriberPeer};
+    use sce_forge_runtime::codec::SceCursor;
+    let keys = crate::bounded::InlineKeys;
+    let mut tables = of_build::<Sinks>();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    let mut peer = crate::table_view::TableViewMut::new(&mut peer, &keys);
+    let wire = |id, key| {
+        crate::interest_build::build_interest_exact(
+            id,
+            InterestKinds::SUBSCRIBERS,
+            true,
+            false,
+            Some((0, Some(key))),
+        )
+        .expect("a literal key builds")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec()
+    };
+    let stopped = |keeps_key| KeptTold {
+        keeps_key,
+        ..KeptTold::default()
+    };
+    let mut room = crate::wireexpr_resolve::KeyexprBuf::new();
+    let (first, other) = (wire(1, "a/long"), wire(1, "a/other"));
+    let read = |wire| {
+        wz_codecs::interest::InterestView::decode(&mut SceCursor::new(wire)).expect("it decodes")
+    };
+    for keeps_key in [false, true] {
+        peer.take_link_interest(
+            &mut *tables,
+            &read(&first),
+            0,
+            true,
+            OnLinkInterest::new(&mut |_, _| stopped(keeps_key)),
+            (&mut room).into(),
+        );
+        assert_eq!(peer.under_way_key(1), keeps_key.then_some("a/long"));
+        peer.end_under_way(1);
+        assert_eq!(peer.under_way_key(1), None, "it ended");
+    }
+    peer.owe_link_interest(
+        &mut *tables,
+        &read(&first),
+        0,
+        true,
+        None,
+        (&mut room).into(),
+    );
+    assert_eq!(peer.under_way_key(1), None, "owed and not under way");
+    let mut handed = 0;
+    while peer.answer_owed_link_interest(OnOwedInterest::new(&mut |_, _, _| {
+        handed += 1;
+        stopped(true)
+    })) {}
+    assert_eq!((handed, peer.under_way_key(1)), (1, Some("a/long")));
+    for (wire, comes_to, kept) in [
+        (&first, OnceRead::AsUnderWay, Some("a/long")),
+        (&other, OnceRead::Taken, None),
+    ] {
+        let came = peer.owe_link_interest_once(
+            &mut *tables,
+            &read(wire),
+            0,
+            true,
+            None,
+            None,
+            (&mut room).into(),
+        );
+        assert_eq!((came, peer.under_way_key(1)), (comes_to, kept));
+    }
+}
+
+/// A peer whose aggregated FUTURE Interest found no row is answered under its key whatever stands, by
+/// an id of its own, each such one by another, and told no subscriber beside: its asker reads the
+/// answer by its own key alone. One whose plain Interest found none is told every subscriber that
+/// comes or goes from then on, until its link is lost, whose next peer is told what it asks for.
+/// Either is said to have asked past the rows until then. The CONTROLs are the Interests a row holds,
+/// and a CURRENT one alone past them, which nothing is to follow. Turned red by a side that counts the
+/// Interest it kept nothing of and tells no more of it, by an answer by subscriber or under an id told
+/// before, by one that tells every subscriber for an Interest answered under its key, and by one that
+/// tells the next peer of its place every subscriber.
 #[cfg(all(
     feature = "alloc",
     feature = "declare-subscriber",
@@ -10543,17 +10765,17 @@ fn a_queryable_that_changes_no_answer_is_looked_for_in_no_table() {
 fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
     let keys = crate::bounded::InlineKeys;
     use crate::interest_build::InterestKinds;
-    use crate::pubsub::SubscriberPeer;
+    use crate::pubsub::{AggregateBy, SubscriberPeer};
     use sce_forge_runtime::codec::SceCursor;
     let mut tables = of_build::<Sinks>();
     let mut peer: SubscriberPeer = SubscriberPeer::default();
-    // Whether the Interest was answered aggregated, and whether by an id no answer before it had.
+    // What the Interest's declarations are told by, and whether it is an id no answer before it had.
     let mut ids = Vec::new();
-    let mut ask = |peer: &mut SubscriberPeer, id: u64, future: bool| {
+    let mut ask = |peer: &mut SubscriberPeer, id: u64, future: bool, aggregate: bool| {
         let wire = lent_interest(
             id,
             InterestKinds::SUBSCRIBERS,
-            (true, future, true),
+            (true, future, aggregate),
             &std::format!("a/{id}"),
         );
         let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
@@ -10566,11 +10788,15 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
             0,
             true,
             crate::pubsub::OnLinkInterest::new(&mut |_, read| {
-                answered = Some((
-                    read.aggregate,
-                    read.kept.is_some_and(|own| !ids.contains(&own)),
-                ));
-                ids.extend(read.kept);
+                assert_eq!(read.aggregate, aggregate);
+                let own = read.by.id();
+                answered = Some(match read.by {
+                    AggregateBy::Current => "current",
+                    _ if ids.contains(&own) => "an id told before",
+                    AggregateBy::Kept(_) => "kept",
+                    AggregateBy::Open(_) => "open",
+                });
+                ids.push(own);
                 crate::pubsub::KeptTold::default()
             }),
             (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
@@ -10578,7 +10804,7 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
         answered.expect("a CURRENT Interest is answered")
     };
     let told = |peer: &mut SubscriberPeer| {
-        let itself = peer.tells_itself(&keys, "b/x");
+        let itself = peer.tells_itself(&keys, EntityId::MAX, "b/x");
         let none = of_build::<Sinks>();
         let declared = subscriber_moved(peer, &none, ("b/x", true), &mut |_, _, _| true);
         assert_eq!(
@@ -10597,16 +10823,22 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
     );
     let bound = u64::try_from(bound).unwrap();
     for id in 0..bound {
-        assert_eq!(ask(&mut peer, id, true), (true, true), "CONTROL: {id}");
+        assert_eq!(ask(&mut peer, id, true, true), "kept", "CONTROL: {id}");
     }
-    assert_eq!(ask(&mut peer, bound, false), (true, false), "CONTROL");
+    assert_eq!(ask(&mut peer, bound, false, true), "current", "CONTROL");
     assert!(!told(&mut peer), "CONTROL: asked by none, every one kept");
+    let past_rows = |peer: &SubscriberPeer| peer.interests_past_rows();
+    assert!(!past_rows(&peer), "CONTROL");
     for past in 1..=2 {
-        assert_eq!(ask(&mut peer, bound + past, true), (true, true), "{past}");
+        assert_eq!(ask(&mut peer, bound + past, true, true), "open", "{past}");
     }
+    assert!(past_rows(&peer), "asked past the rows");
+    assert!(!told(&mut peer), "each is answered under its own key");
+    assert_eq!(ask(&mut peer, bound + 3, true, false), "current");
     assert!(told(&mut peer), "told every subscriber");
     peer.forget_interests(&keys);
     assert!(!told(&mut peer), "the next peer of the place asked nothing");
+    assert!(!past_rows(&peer), "nor past its rows");
 }
 
 /// A declaration that comes or goes is held against the key of each aggregated Interest its peer is
@@ -14362,7 +14594,7 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     for d in &declared {
         assert_eq!(tables.entity_of(d.row).map(|(id, _)| id), Some(d.id));
     }
-    let mut fixed = SessionTables::<Calls, Static>::new();
+    let mut fixed = fixed_tables();
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
     let refused = fixed
         .declare_entity(
@@ -14432,7 +14664,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         .unwrap();
     assert_eq!(token.id, 3);
 
-    let mut fixed = SessionTables::<Calls, Static>::new();
+    let mut fixed = fixed_tables();
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
     let refused = fixed
         .declare_entity(&long, KeyForm::default(), filter(None))

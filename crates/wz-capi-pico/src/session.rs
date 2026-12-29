@@ -435,9 +435,7 @@ const fn pico_batch(bytes: usize) -> u16 {
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._zbuf = _z_zbuf_make(zbuf_size);`).
 ///
 /// A link over TCP is as wide as pico's, the widest batch whatever the connection
-/// ([`TcpLinkMtu::Widest`](wz_session_core::session_init_params::TcpLinkMtu::Widest)), and an
-/// opening session refuses an InitAck that names a larger batch than it offered, as pico does
-/// ([`WiderInitAckBatch::Refuse`](wz_session_core::session_init_params::WiderInitAckBatch::Refuse)).
+/// ([`TcpLinkMtu::Widest`](wz_session_core::session_init_params::TcpLinkMtu::Widest)).
 ///
 /// The handshake's region extensions, which zenoh-pico's transport does not have, are read only
 /// under the `handshake-regions` policy of `policy`, the open's snapshot: off, the default, the
@@ -449,7 +447,6 @@ fn pico_link_rx(policy: &SessionPolicy, limits: &SessionLimits) -> LinkRxConf {
         buffer_size: wz_session_core::session_init_params::RX_BUFFER_SIZE,
         max_message_size: limits.pico_frag_max_bytes().most().unwrap_or(usize::MAX),
         tcp_mtu: wz_session_core::session_init_params::TcpLinkMtu::Widest,
-        wider_init_ack_batch: wz_session_core::session_init_params::WiderInitAckBatch::Refuse,
         handshake_regions: policy.handshake_regions(),
         chain_rules: wz_session_core::ext_admit::ChainRules::under(policy),
     }
@@ -2636,7 +2633,7 @@ fn open_persistence(
     whatami: WhatAmI,
     policy: &SessionPolicy,
 ) -> Result<OpenPersistence, ZResult> {
-    let unstated = UnstatedKeys::of(whatami, policy);
+    let unstated = UnstatedKeys::of(whatami, policy, waits_for_links(cfg, policy));
     #[cfg(feature = "unstable-api")]
     {
         use crate::config::{
@@ -2685,6 +2682,19 @@ fn open_persistence(
     })
 }
 
+/// Whether the open of `cfg` under `policy` returns only once its links are up or refused. One that
+/// leaves its dials to the first step (`link-activation`) does not, nor one of a session the
+/// application drives, whose steps complete the handshake.
+fn waits_for_links(cfg: &ConfigState, policy: &SessionPolicy) -> bool {
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    if cfg.drive == crate::drive_mode::Drive::Application {
+        return false;
+    }
+    #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
+    let _ = cfg;
+    policy.link_activation() == wz_session_core::policy::LinkActivation::AtOpen
+}
+
 /// What a session's open keys mean where its config does not state them: the one reading of the
 /// listen keys and the connect keys.
 ///
@@ -2692,8 +2702,8 @@ fn open_persistence(
 /// client's, on a node it did not reach (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
 /// `#define Z_CONFIG_CONNECT_TIMEOUT_DEFAULT "0"`, `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT "true"`).
 /// A peer or a router under `listen-in-background` starts with what it could open and goes on with the
-/// rest behind its open, so it requires neither. An open that leaves its dials to the session's first
-/// step (`link-activation`) has returned before one could fail it: no session requires them there, a
+/// rest behind its open, so it requires neither. An open that does not wait for its links
+/// ([`waits_for_links`]) has returned before a dial could fail it: no session requires them there, a
 /// client no more than a peer, and one started before the node it dials reaches it once it is there.
 struct UnstatedKeys {
     /// Whether the open goes on without a listener it could not open.
@@ -2705,11 +2715,10 @@ struct UnstatedKeys {
 }
 
 impl UnstatedKeys {
-    fn of(whatami: WhatAmI, policy: &SessionPolicy) -> Self {
+    fn of(whatami: WhatAmI, policy: &SessionPolicy, waits: bool) -> Self {
         let client = whatami == WhatAmI::Client;
         let listen_behind = !client && policy.listen_in_background();
-        let connect_behind = listen_behind
-            || policy.link_activation() != wz_session_core::policy::LinkActivation::AtOpen;
+        let connect_behind = listen_behind || !waits;
         Self {
             listen_behind,
             connect_behind,
@@ -3256,6 +3265,31 @@ mod open_persistence_tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A session the application drives dials without end where it states no connect key, a client as
+    /// a peer: its open returns with the dial under way, whatever `link-activation` says. The CONTROL
+    /// is the same config of a session the library drives. Turned red by the meaning of the keys read
+    /// off `link-activation` alone (`waits_for_links`).
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    #[test]
+    fn a_session_the_application_drives_dials_without_end_where_nothing_is_stated() {
+        let driven = ConfigState {
+            drive: crate::drive_mode::Drive::Application,
+            ..ConfigState::default()
+        };
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            let read = |cfg: &ConfigState| {
+                open_persistence(cfg, whatami, &opening_policy())
+                    .map(|read| (read.connect_timeout_ms, read.connect_exit_on_failure))
+            };
+            assert_eq!(
+                read(&ConfigState::default()),
+                Ok((0, whatami == WhatAmI::Client)),
+                "CONTROL: {whatami:?}"
+            );
+            assert_eq!(read(&driven), Ok((-1, false)), "{whatami:?}");
         }
     }
 
@@ -8800,7 +8834,7 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
 /// by the open's deadline is pico's read that runs out of its time
 /// (`vendor/zenoh-pico/src/transport/common/rx.c` @
 /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`). A message this end's step does not wait for is
-/// pico's unexpected one too, and an answer past the sizes offered is pico's own code for it
+/// pico's unexpected one too, one of a standing session where the OpenAck was due among them, and an answer past the sizes offered is pico's own code for it
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), as one of a newer patch than was offered is its
 /// generic one (there, `ret = _Z_ERR_GENERIC;`).
@@ -8808,9 +8842,9 @@ const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) 
     use wz_session_core::transport_refusal::HandshakeLoss;
     match how {
         HandshakeLoss::LinkLost => crate::result::Z_ERR_TRANSPORT_RX_FAILED,
-        HandshakeLoss::ClosedByPeer | HandshakeLoss::MessageRefused => {
-            crate::result::Z_ERR_MESSAGE_UNEXPECTED
-        }
+        HandshakeLoss::ClosedByPeer
+        | HandshakeLoss::MessageRefused
+        | HandshakeLoss::OpenAckLost => crate::result::Z_ERR_MESSAGE_UNEXPECTED,
         HandshakeLoss::Unanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
         HandshakeLoss::SizesRefused => crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION,
         HandshakeLoss::PatchRefused => Z_ERR_GENERIC,
@@ -8848,9 +8882,16 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
         // opens no link, as one its reading refuses.
         Refusal::KeyUnread => crate::result::Z_ERR_CONFIG_LOCATOR_INVALID,
         // A lookup that found no node in its window, as pico's open that scouted nobody
-        // (`vendor/zenoh-pico/src/net/session.c` @ `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
+        // (`vendor/zenoh-pico/src/net/session.c` @ `ret = _Z_ERR_SCOUT_NO_RESULTS;`), and one whose
+        // Scout did not leave, or whose sockets failed after it did, which pico's scout answers
+        // with no Hello as well (`vendor/zenoh-pico/src/session/scout.c` @
+        // `if (_z_scout_send(&scout, what, &zid) != _Z_RES_OK) {` and
+        // `_Z_ERROR("Failed to receive scouting message from link %zu: %d", i, ret);`). The log
+        // names which.
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-        Refusal::NoNodeFound => crate::result::Z_ERR_SCOUT_NO_RESULTS,
+        Refusal::NoNodeFound | Refusal::ScoutNotSent | Refusal::ScoutSocketsLost => {
+            crate::result::Z_ERR_SCOUT_NO_RESULTS
+        }
         // A node the lookup found whose locators name no link this build carries: the endpoints a
         // config states are judged before the open (`crate::endpoint::checked`), so only
         // a found one reaches the walk so, and pico's open answers it as it answers a stated one
@@ -9240,10 +9281,17 @@ mod coop_open_refusal_tests {
             Z_ERR_TRANSPORT_OPEN_FAILED,
             "CONTROL"
         );
-        assert_eq!(
-            first(Refusal::NoNodeFound),
-            crate::result::Z_ERR_SCOUT_NO_RESULTS
-        );
+        for none in [
+            Refusal::NoNodeFound,
+            Refusal::ScoutNotSent,
+            Refusal::ScoutSocketsLost,
+        ] {
+            assert_eq!(
+                first(none),
+                crate::result::Z_ERR_SCOUT_NO_RESULTS,
+                "{none:?}"
+            );
+        }
         assert_eq!(
             first(Refusal::Locator(DialRefused::Unsupported)),
             crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
@@ -9402,7 +9450,9 @@ mod coop_open_refusal_tests {
 /// dropped one, or one never opened) has nothing to close and answers `Z_OK`, as zenoh-pico's
 /// does (`vendor/zenoh-pico/src/api/api.c` @
 /// `z_result_t z_close(z_loaned_session_t *zs, const z_close_options_t *options) {`); a null pointer, which
-/// zenoh-pico reads through, answers `Z_ERR_NULL`.
+/// zenoh-pico reads through, answers `Z_ERR_NULL`. Returns once every drop of a closure of the
+/// session is over, one that runs on another thread too, except when called from inside such a drop:
+/// the caller must hold no lock that a drop waits for.
 #[no_mangle]
 pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c_void) -> ZResult {
     // SAFETY: the caller's: `zs` is null or a live loan, whose word is read here alone.
@@ -9607,7 +9657,7 @@ pub unsafe extern "C" fn z_session_take(dst: *mut z_owned_session_t, src: *mut z
 }
 
 /// Drop an owned session (pico `z_session_drop`): closes (if not already) and
-/// frees the `SessionState`.
+/// frees the `SessionState`. Waits for the drops of the session's closures as [`z_close`] does.
 #[no_mangle]
 pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
     crate::abi::owned_row!(drop z_owned_session_t, z_session_drop);
@@ -11543,6 +11593,14 @@ mod endpoint_refusal_order_tests {
     /// What `z_open` answers a config that states `entries`, in their order; a session it opens is
     /// dropped.
     fn answered(entries: &[(u8, &str)]) -> ZResult {
+        answered_by(entries, |_| {})
+    }
+
+    /// [`answered`], the config told more by `tell`.
+    fn answered_by(
+        entries: &[(u8, &str)],
+        tell: impl FnOnce(*mut crate::abi::z_loaned_config_t),
+    ) -> ZResult {
         let mut session = z_owned_session_t::null_value();
         // SAFETY: every pointer is to a live owned value of this frame, the open consumes the
         // config, and the session is dropped once, a null one being no session.
@@ -11556,6 +11614,7 @@ mod endpoint_refusal_order_tests {
                     Z_OK
                 );
             }
+            tell(z_config_loan_mut(&mut config));
             let code = z_open(&mut session, z_config_move(&mut config), core::ptr::null());
             z_session_drop(z_session_move(&mut session));
             code
@@ -11605,9 +11664,48 @@ mod endpoint_refusal_order_tests {
             (&[unnamed.as_str(), UNKNOWN], Z_ERR_CONFIG_LOCATOR_INVALID),
             (&[TAKEN, UNKNOWN], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             (&[UNKNOWN, TAKEN], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            (&["tcp/[::1:7447"], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            (
+                &["tcp/127.0.0.256:7447"],
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
         ] {
             let heads: Vec<&str> = dials.iter().map(|dial| &dial[..7]).collect();
             assert_eq!(dialling(dials), code, "{heads:?}");
+        }
+    }
+
+    /// A session whose dials begin at its first run is refused, as its open is asked, a host no try
+    /// of its links would find. The CONTROL is a name that may be one, which opens there. Turned
+    /// red by a host left to the dials, which are tried for as long as the session stands.
+    #[cfg(feature = "config-policy")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
+    )]
+    fn a_host_no_dial_finds_is_refused_where_the_dials_begin_at_the_first_run() {
+        for (dial, code) in [
+            ("tcp/[::1:7447", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/127.0.0.256:7447", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/localhost:7447", Z_OK),
+        ] {
+            let dials = [(Z_CONFIG_CONNECT_KEY, dial)];
+            assert_eq!(
+                answered_by(&dials, |config| {
+                    // SAFETY: the config the open is about to consume, loaned, and C strings.
+                    let told = unsafe {
+                        crate::config_policy::zext_config_set_policy(
+                            config,
+                            c"link-activation".as_ptr(),
+                            c"dials-at-first-run".as_ptr(),
+                        )
+                    };
+                    assert_eq!(told, Z_OK, "a test build's domain holds it");
+                }),
+                code,
+                "{dial}"
+            );
         }
     }
 
@@ -11625,8 +11723,10 @@ mod endpoint_refusal_order_tests {
         );
     }
 
-    /// The listen locator is judged before the connect locators, by the same order. Turned red by
-    /// the connect locators judged first, or a listen text of no scheme left to the engine.
+    /// The listen locator is judged before the connect locators, by the same order, and one that is
+    /// no address refuses the open beside a locator it takes. Turned red by the connect locators
+    /// judged first, a listen text of no scheme left to the engine, or an open that goes on without
+    /// its listener.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg_attr(
@@ -11640,6 +11740,18 @@ mod endpoint_refusal_order_tests {
             (stream.as_str(), UNKNOWN, Z_ERR_SYSTEM_OUT_OF_MEMORY),
             (UNKNOWN, &stream, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             (&unnamed, UNKNOWN, Z_ERR_CONFIG_LOCATOR_INVALID),
+            ("127.0.0.1:7447", TAKEN, Z_ERR_CONFIG_LOCATOR_INVALID),
+            ("tcp/127.0.0.1", TAKEN, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            (
+                "tcp/[::zz]:7447",
+                TAKEN,
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
+            (
+                "udp/127.0.0.1:70000",
+                TAKEN,
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
         ] {
             assert_eq!(
                 answered(&[(Z_CONFIG_CONNECT_KEY, dial), (Z_CONFIG_LISTEN_KEY, listen)]),

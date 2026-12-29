@@ -1365,6 +1365,20 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
+    /// The key of the Push this record lends, or of the publication of the Request it does, as the
+    /// parts it was sent with. `None` when the record is of another kind.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-push",
+        any(feature = "pubsub-put", feature = "pubsub-delete")
+    ))]
+    pub fn push_key(&self) -> Option<crate::wireexpr_resolve::ViewedParts<'f>> {
+        let push = self.push_read()?;
+        Some(crate::wireexpr_resolve::ViewedParts::of(
+            &push.keyexpr().body,
+        ))
+    }
+
     /// The Request, as its view: its keyexpr and body ranges of the frame, and its extension chains as
     /// the bytes they occupy, walked where they lie (a chain is not held, so a Request is a few words
     /// however many extensions it may carry). `None` when the record is of another kind, and for a
@@ -1795,8 +1809,11 @@ pub trait EventSink {
     /// made under: a link has one writer at a time, as zenoh-pico's read and lease tasks send under
     /// the transmit lock its puts take
     /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_zp_unicast_send_keep_alive`).
-    /// Whether the step was run: with `waits` it always is, behind a send that holds the link;
-    /// without, not while one does, and the read goes on. A step that can be made later is asked
+    /// With `waits` the step is always run, behind a send that holds the link; without, not while
+    /// one does, and the read goes on. Whether the step is done with for this turn: run, or kept out
+    /// by a send whose let go has the host make the session's next step due
+    /// (`SessionLinkActions::due_as_let_in`); `false` for one the next turn is to ask for at once,
+    /// this one having waited for the link in its turn. A step that can be made later is asked
     /// for without: a read that waits for a send which waits for its peer to read, whose own read
     /// waits the same way, reads nothing until one of the sends gives up. A sink around another
     /// asks that one. Defaults to running it, for a host whose read makes every send.
@@ -1805,6 +1822,14 @@ pub trait EventSink {
         step.call();
         true
     }
+
+    /// The step made next answers the peer's OpenSyn with the OpenAck its open returns by: a host
+    /// that lists the nodes it is linked to lists this one from here on, so no program at the peer
+    /// that asks it after that open finds itself missing. Called with nothing held that the step's
+    /// sends are made under ([`Self::sends`]), and again by no other step of the link. A sink around
+    /// another tells that one. Defaults to nothing, for a host that lists none.
+    #[cfg(feature = "session-unicast-accept")]
+    fn opens(&mut self) {}
 
     /// Whether the host has room for what it keeps beside one more row of a group's member table,
     /// asked as the table grows a row past the most it grew to, before the row is made: a host
@@ -1925,20 +1950,12 @@ pub trait EventSink {
     }
 
     /// Whether the host leaves a Request unread now, to be handed it on a later step. Asked only of
-    /// a datagram the link keeps ([`crate::drive::LentDatagram::kept`]): of each Request the walk
-    /// comes to, before it is read, counted or admitted; and before the last fragment
-    /// of a message is taken, whatever the message is, its kind being known only once it is
-    /// rejoined. The walk of one left stops before it, so a host that leaves one says so of
-    /// [`Self::reads_on`] too, or the same Request is read again at once. Defaults to `false`.
-    fn leaves_request(&mut self) -> bool {
-        false
-    }
-
-    /// Whether the host leaves the last fragment of a Request of `wire` bytes unread now, having no
-    /// place to keep one so long: asked as [`Self::leaves_request`] is, of a chain that rejoins a
-    /// Request alone and only in a build that may rejoin one past a store
-    /// ([`crate::caps::REJOINS_PAST_A_STORE`]). Defaults to `false`.
-    fn leaves_long_request(&mut self, wire: usize) -> bool {
+    /// a datagram the link keeps ([`crate::drive::LentDatagram::kept`]), with the most bytes the
+    /// Request takes: of each Request the walk comes to, before it is read, counted or admitted;
+    /// and of one in fragments, known by the first byte of its chain, before the last is taken. The
+    /// walk of one left stops before it, so a host that leaves one says so of [`Self::reads_on`]
+    /// too, or the same Request is read again at once. Defaults to `false`.
+    fn leaves_request(&mut self, wire: usize) -> bool {
         let _ = wire;
         false
     }
@@ -3156,10 +3173,11 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     // Asked with nothing of the record read, so one left is neither counted nor handed, and is read
     // whole by a later walk. A host with no room for another ends the walk before it, as one that
     // leaves a Request does before that, and a frame's last record asks it nothing.
-    fn takes(&mut self, follows: bool, request: bool) -> bool {
+    fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
         if self.lends
             && self.may_stop
-            && (!self.on_event.takes_another() || (request && self.on_event.leaves_request()))
+            && (!self.on_event.takes_another()
+                || request.is_some_and(|most| self.on_event.leaves_request(most)))
         {
             self.dispatched = true;
             return false;
@@ -5608,7 +5626,7 @@ mod lending_walk_tests {
             takes
         }
 
-        fn leaves_request(&mut self) -> bool {
+        fn leaves_request(&mut self, _wire: usize) -> bool {
             self.leaves
         }
 
