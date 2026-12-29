@@ -632,7 +632,7 @@ struct NetState {
     closes_as_tcp: bool,
     /// Whether a stream reset takes from its peer what that peer had not read, though its stack had
     /// it (`Sim::reset_takes_unread`).
-    #[cfg(all(feature = "listen", feature = "push"))]
+    #[cfg(feature = "push")]
     reset_takes_unread: bool,
     /// How often a stream was read, whether or not anything waited on it (`Sim::stream_reads`).
     stream_reads: usize,
@@ -1358,7 +1358,7 @@ impl NetState {
             .map(|end| (end.ended, end.other))
             .ok_or(StreamReset)?;
         // The stack takes the bytes, and the reset that answers them takes what this end had unread.
-        #[cfg(all(feature = "listen", feature = "push"))]
+        #[cfg(feature = "push")]
         if self.reset_takes_unread && !self.streams.contains_key(&other) {
             self.reset_stream(id);
             return Ok(bytes.len());
@@ -1486,7 +1486,7 @@ impl NetState {
         if let Some(end) = self.streams.get_mut(&id) {
             end.shut = true;
         }
-        #[cfg(all(feature = "listen", feature = "push"))]
+        #[cfg(feature = "push")]
         if self.reset_takes_unread {
             let other = self.streams.get(&id).map(|end| end.other);
             if let Some(other) = other.and_then(|other| self.streams.get_mut(&other)) {
@@ -1508,7 +1508,7 @@ impl NetState {
     }
 
     /// Reset the stream end `id`: what waited there is gone, and a read of it fails.
-    #[cfg(all(feature = "listen", feature = "push"))]
+    #[cfg(feature = "push")]
     fn reset_stream(&mut self, id: usize) {
         if let Some(end) = self.streams.get_mut(&id) {
             end.inbox.clear();
@@ -1550,7 +1550,7 @@ impl NetState {
 
     /// Let go of the stream end `id`: its stream is ended, and the address it held is free.
     fn release_stream(&mut self, id: usize) {
-        #[cfg(all(feature = "listen", feature = "push"))]
+        #[cfg(feature = "push")]
         if self.reset_takes_unread {
             let unread = self
                 .streams
@@ -3890,7 +3890,7 @@ impl StreamSocket for SimStream {
 
     // The peer's stack has every byte as it is written, where the test asks what a reset takes; and
     // nothing tells elsewhere.
-    #[cfg(all(feature = "listen", feature = "push"))]
+    #[cfg(feature = "push")]
     fn holds_sent(&self) -> bool {
         !self.net.state().reset_takes_unread
     }
@@ -6266,7 +6266,7 @@ impl Sim {
     /// what it holds for its program, as Windows's does: a shutdown ends what its end sends alone,
     /// each byte written is acknowledged at once, and what a peer sends to an end let go of resets
     /// the peer's, whose unread bytes are gone.
-    #[cfg(all(feature = "listen", feature = "push"))]
+    #[cfg(feature = "push")]
     pub(super) fn reset_takes_unread(&self) {
         self.net.state().reset_takes_unread = true;
     }
