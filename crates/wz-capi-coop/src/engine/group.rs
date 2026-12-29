@@ -313,7 +313,6 @@ impl<
 
     /// The UDP group the row's endpoint names, as the open read it; `None` for an endpoint of
     /// another kind or one that names no group.
-    #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
     fn udp(&self) -> Option<&wz_session_core::group_locator::UdpGroup> {
         self.join.endpoint.as_ref().ok()?.locator().udp()
     }
@@ -5696,6 +5695,26 @@ impl<
             .step
             .as_ref()
             .is_some_and(|step| self.row.slot.row().cells().stop.get() || step.owes_sends(now_ms))
+    }
+
+    /// At the reading `now_us` of the session's clock, where the session's beacon is due, have the
+    /// half that receives ask whether the interface the group's endpoint names is still what it was
+    /// joined by (`GroupReceive::look_at_interface`): one that says it is not has its carrier down,
+    /// which ends the session at the step made next, and the group's life joins by the name again.
+    /// An endpoint that names no interface asks nothing.
+    pub(super) fn look_at_interface(&mut self, now_us: u64) {
+        let now_ms = self.row.clock.ms_at(now_us);
+        let row = self.row.slot;
+        let Some(iface) = row.slot().udp().and_then(|group| group.iface()) else {
+            return;
+        };
+        let place = self.place_mut();
+        if !(place.step.as_ref()).is_some_and(|step| step.owes_beacon(now_ms)) {
+            return;
+        }
+        if let Some(receive) = place.receive_mut() {
+            receive.look_at_interface(iface);
+        }
     }
 
     /// Ask the session the slot holds to stop at its next step, which tells the group it leaves

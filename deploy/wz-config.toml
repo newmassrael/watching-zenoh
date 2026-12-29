@@ -11337,14 +11337,18 @@ dictionary holds that exact pattern, a peer that announced itself a router is
 sent the declared form, and a reply on the key of a query that came by an id
 of the dictionary names it by that id and rest, its mapping bit turned. A node
 tells its peer in the handshake which dictionary it holds: to a peer that told
-of another, which the link's log says, a link of `shared` is of `declared`. A
+of another, which the link's log says, a link of `shared` that loses no message is
+of `declared`. A
 peer that told of none is taken at the word of `shared` to hold the same one,
 until it declares another key under an id of the dictionary, which the link's log
 says. Such a peer is declared each entry of the dictionary once, before the first
 message that names a key by it, and no other key: a key outside the dictionary,
 and one whose entry the link has no room to declare, goes whole. Over a link that
-may lose a message, as a datagram's may, it is declared none and named every key
-whole. An id its peer
+may lose a message, as a datagram's may, a link of `shared` declares no key to any
+peer, a router or one of another dictionary included, and names every key whole but
+to a peer that told of the same dictionary; one of `declared` declares there as
+upstream does, and a declaration lost leaves its id unknown to the peer until the
+link ends. An id its peer
 declared no key by is read in the dictionary where the peer told of the same one,
 whatever the node's own value, or is taken to hold it; any other peer numbers
 keys of its own, and such an id names nothing.

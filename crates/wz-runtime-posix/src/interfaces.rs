@@ -32,6 +32,11 @@
 //! scouting window takes is answered as could not be read, which leaves the socket on the interface
 //! the system's routing picks, as the host crate answers it there.
 
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "interface-list-no-heap", feature = "host-multicast")
+))]
+mod asked;
 #[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
 mod netlink;
 
@@ -819,6 +824,41 @@ pub fn interface_named(
     first_interface_in(&each_interface, Asked::Named(name.as_bytes()), v6)
 }
 
+/// Whether the interface `name`, that of index `index` as a group was joined by the name, is
+/// another by now: the name is another device's, or `from`, the address of it the group is sent
+/// from, is no longer its. Yes only where the name answers now with what a join by it would stand
+/// on ([`interface_named`]) and that is not this, so a name no device has and a device that is
+/// down or holds no address yet leave the group where it is. While nothing moved it is asked in
+/// three calls that take no memory and wait for nothing.
+#[cfg(all(target_os = "linux", feature = "host-multicast"))]
+pub(crate) fn name_moved(name: &str, index: u32, from: Option<IpAddr>, v6: bool) -> bool {
+    moved(
+        (index, from),
+        index_of_name_bytes(name.as_bytes()),
+        |from| asked::holds(name, index, from),
+        || interface_named(name, v6),
+    )
+}
+
+/// [`name_moved`] of a group that stands on `stood`, an index and the address it is sent from,
+/// whose name is of the index `now` (0 for none), `holds` answering whether that device holds the
+/// address and `named` what a join by the name would stand on. Apart from the host, so that each
+/// case is told without devices of its own.
+#[cfg(all(target_os = "linux", feature = "host-multicast"))]
+fn moved(
+    stood: (u32, Option<IpAddr>),
+    now: u32,
+    holds: impl FnOnce(IpAddr) -> bool,
+    named: impl FnOnce() -> Result<Option<MulticastInterface>, IfaceResolveError>,
+) -> bool {
+    let (index, from) = stood;
+    if now == 0 || (now == index && from.is_none_or(holds)) {
+        return false;
+    }
+    matches!(named(), Ok(Some(there))
+        if there.index != index || from.is_some_and(|from| from != there.address))
+}
+
 /// The index of every interface that holds `address`, read from the host's list now where the
 /// system holds it, each asked of the system by its name, and folded into `out`. See
 /// `InterfaceTable::indices_of_address`.
@@ -1357,6 +1397,56 @@ fn windows_sockaddr_ip(
 #[cfg(all(test, feature = "host-multicast"))]
 mod tests {
     use super::*;
+
+    /// A group's interface name is another by now where a join by it would stand on another device
+    /// or be sent from another address, and only there. CONTROLS: the same device still holding
+    /// the address asks for nothing more, whatever else it holds; a name no device has, a device
+    /// that is down or holds no address yet, and one whose name answers as the group stands leave
+    /// it. Turned red by an answer of the index or of the address alone, by one that ends a group
+    /// whose name answers nothing, and by one that ends a group the next join would lay as it is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_moved_where_a_join_by_it_would_stand_elsewhere() {
+        let at = |index, address| {
+            Ok(Some(MulticastInterface {
+                index,
+                address: ip(address),
+            }))
+        };
+        let own = Some(ip("10.0.0.1"));
+        let unasked =
+            || -> Result<_, _> { panic!("a device that holds the address is not listed") };
+        assert!(!moved((3, own), 3, |_| true, unasked), "nothing moved");
+        assert!(
+            !moved((3, None), 3, |_| false, unasked),
+            "sent from another"
+        );
+        assert!(!moved((3, own), 0, |_| false, unasked), "no device's name");
+        for (now, holds, named, moves, case) in [
+            (3, false, at(3, "10.0.0.2"), true, "another address"),
+            (
+                4,
+                true,
+                at(4, "10.0.0.1"),
+                true,
+                "the address on another device",
+            ),
+            (4, false, at(4, "10.0.0.2"), true, "another device"),
+            (3, false, Ok(None), false, "no address yet"),
+            (
+                4,
+                false,
+                Err(IfaceResolveError::NotUp),
+                false,
+                "a device down",
+            ),
+            (3, false, at(3, "10.0.0.1"), false, "the address again"),
+        ] {
+            assert_eq!(moved((3, own), now, |_| holds, || named), moves, "{case}");
+        }
+        let elsewhere = || at(4, "10.0.0.2");
+        assert!(moved((3, None), 4, |_| true, elsewhere), "its name alone");
+    }
 
     fn ip(text: &str) -> IpAddr {
         text.parse().expect("an address")

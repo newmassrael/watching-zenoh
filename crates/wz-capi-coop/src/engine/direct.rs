@@ -2161,12 +2161,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// Send the group a JOIN as a member is met, ahead of the hand of its arrival: the member may
     /// have joined after the last one left, and drops what a node it does not know sends, so what
-    /// the program sends from here on reaches it. Where the last that
-    /// answered one left too lately for it (`MulticastDispatcher::join_due_ms`) none goes yet: the
-    /// group's step sends one at its time, for
-    /// every member met by then, or the program's next message takes it ahead
-    /// (`GroupTx::join_if_awaited`). Under the group row's send place, waited for while another thread holds it, with the session's lock
-    /// let go of (`Self::answer_member`). Whether none is owed any more: not where the socket had
+    /// the program sends from here on reaches it. Where the member was met again and the last answer
+    /// left too lately for it (`MulticastDispatcher::join_due_ms`) none goes yet: the group's step
+    /// sends one at its time, for every member met by then, or the program's next message takes it
+    /// ahead (`GroupTx::join_if_awaited`). Under the group row's send place, waited for while
+    /// another thread holds it, with the session's lock let go of (`Self::answer_member`). Whether none is owed any more: not where the socket had
     /// no room for it.
     // Out of line: an arrival is never a record's path.
     #[cfg(feature = "group")]
@@ -4799,12 +4798,13 @@ pub(super) struct FaceGate(RowGate<LinkWord>);
 // thread (no `threads`), whose every reader and writer of it is that thread.
 unsafe impl Sync for FaceGate {}
 
-#[cfg(any(wz_plans, wz_owes_answers))]
+#[cfg(any(wz_plans, wz_owes_answers, wz_owners))]
 impl FaceGate {
-    /// The generation of the face's link, the low bits a plan's leg keeps (`plan::Leg::is_on`)
-    /// and a Request kept while its link owed answers is held by: the face's one count of its
-    /// links, which moves as the read retires a link and as the next is placed.
-    fn link(&self) -> u16 {
+    /// The generation of the face's link, the low bits a plan's leg keeps (`plan::Leg::is_on`),
+    /// a Request kept while its link owed answers is held by and an owner's set holds the link
+    /// under (`owners::Owned::link`): the face's one count of its links, which moves as the read
+    /// retires a link and as the next is placed.
+    pub(super) fn link(&self) -> u16 {
         self.0.generation() as u16
     }
 }
@@ -9755,7 +9755,7 @@ pub(super) struct DirectWords<
     /// which stays where it lies for the engine's life. Declared last, so it is dropped after
     /// every part of the face whose drop may resolve a handle on it (the slot's, the send
     /// place's).
-    gate: FaceGate,
+    pub(super) gate: FaceGate,
     /// The generation of the link the row holds, which the queries it carries are answered under:
     /// written by the link's placing (`PlacedActions::of`), made zero by its loss
     /// (`DirectIo::lose`), as the face's facts go, and zero while the row holds none. Read with no
@@ -13879,6 +13879,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(super::owners::Owned {
                     at,
                     on: Some(on),
+                    link: row.words.gate.link(),
                     room: false,
                     owed: true,
                 })
@@ -14118,7 +14119,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     continue;
                 }
                 // Held by the owner's set from its first turn, under the slot it holds.
-                let Some(on) = owned.held_by(|| self.group_entry(face, &held.0), base, set) else {
+                let link = || face.words.gate.link();
+                let entry = || self.group_entry(face, &held.0);
+                let Some(on) = owned.held_by(link(), entry, base, set) else {
                     gone.lend(owned.at);
                     continue;
                 };
@@ -14130,7 +14133,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 stepped = true;
                 let turned = self.group_turn(face, &mut held.0, &mut RowWalk::new(None), now_us);
                 if self.owns_now(owned.at, member, run) {
-                    if self.group_entry(face, &held.0) != Some(on) {
+                    // A turn that joined the group again may have been given the number of the
+                    // socket it closed.
+                    if !owned.is_of(link()) || self.group_entry(face, &held.0) != Some(on) {
                         gone.lend(owned.at);
                     } else {
                         // A group whose step read to its bound may hold more, and its receive half
@@ -14195,7 +14200,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             // Held by the owner's set from its first turn, under the slot it holds.
-            let Some(on) = owned.held_by(|| face.site.facts().wait(), base, set) else {
+            let link = || face.words.gate.link();
+            let Some(on) = owned.held_by(link(), || face.site.facts().wait(), base, set) else {
                 gone.lend(owned.at);
                 continue;
             };
@@ -14227,7 +14233,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.owner_steps[1].fetch_add(1, Ordering::Release);
             // Let go of by a stop the turn made on this thread: the set holds it no more.
             if self.owns_now(owned.at, member, run) {
-                if claims.iter().any(|claim| self.keeps_owned(claim, on)) {
+                if owned.is_of(link()) && claims.iter().any(|claim| self.keeps_owned(claim, on)) {
                     pending |= Self::owner_waits_on(face, owned, on, base, set);
                 } else {
                     gone.lend(owned.at);
@@ -16423,7 +16429,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = core.engine.transport.links.close_turn(
             &core.faces,
             now_us,
-            &mut wz_runtime_coop::faces::OwingWaits::new_static(),
+            Some(&mut wz_runtime_coop::faces::OwingWaits::new_static()),
             &super::LeftStanding,
         );
     }
@@ -16546,7 +16552,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A turn of a session that stands closed, on the clock of its close.
     #[cfg(wz_reads_out_beside)]
     pub(super) fn read_out_standing(&self, waits: bool) -> bool {
-        let now_us = self.reading_out.now_us(self.due.now_us());
+        // What a wait would be for comes of the program's own calls, which this one keeps it from.
+        let now_us = if waits && self.program_drives() {
+            u64::MAX
+        } else {
+            self.reading_out.now_us(self.due.now_us())
+        };
         self.read_out_round(now_us, waits, &mut HoldersWait::none())
             .1
     }
@@ -17551,6 +17562,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::group_leg`), and a try that meets a sender's hold leaves the frame owed, the
         // group due again within its tick (`group::GroupPump::due_us`).
         let owes = pump.owes_sends(now_us);
+        // Ahead of the place and the lock, so no sender waits for what the system is asked.
+        if owes {
+            pump.look_at_interface(now_us);
+        }
         #[cfg(test)]
         if owes {
             self.takes.group_step_waits.fetch_add(1, Ordering::Relaxed);
@@ -20897,7 +20912,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// owed say it as well as the frames the link took, which are read under the link's send place, where
     /// each send numbers them, and not while another thread holds it. A link a node stands for, and one for
     /// whose room the maker of an answer waits to go on with it, waits for as long as it lives
-    /// (`answered::Answered::stands_at`, `answered::Answered::awaits_room`).
+    /// (`answered::Answered::stands_at`, `answered::Answered::awaits_room`), one that waits past the
+    /// session's table among them, which the ask for the room tells of alone.
     /// Where not `begins` and no wait stands, none begins and the link is due at once.
     #[cfg(wz_owes_answers)]
     fn owed_until(
@@ -20910,6 +20926,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "replay-cache")]
         if self.answered.stands_at(face.words.row, face.generation())
             || self.answered.awaits_room(face.generation(), None)
+            || face.words.owes.asks_room()
         {
             face.end_owed_wait();
             return u64::MAX;
@@ -21172,7 +21189,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the link keeps the chain of the reply its program comes back with: nothing else leaves
         // before that one.
         #[cfg(feature = "replay-cache")]
-        let room = self.answers_owed.take_room(&face.words.owes) && ask != RoomAsk::Spent;
+        let asked = self.answers_owed.take_room(&face.words.owes);
+        #[cfg(feature = "replay-cache")]
+        let room = asked && ask != RoomAsk::Spent;
         #[cfg(feature = "replay-cache")]
         let goes_on = core::cell::Cell::new(false);
         let left = |all: bool| {
@@ -21198,6 +21217,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "replay-cache")]
             if !all && room {
                 self.answers_owed.ask_room(&face.words.owes);
+            } else if asked {
+                self.answered.room_looked();
             }
         };
         let Some(RowSend { part }) = send.as_mut().and_then(|send| send.tx()) else {

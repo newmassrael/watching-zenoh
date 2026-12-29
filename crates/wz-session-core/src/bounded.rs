@@ -5251,7 +5251,9 @@ impl At {
     pub const fn past(self, bytes: usize) -> Self {
         let span = bytes.saturating_add(ARENA_ROUND_UP) & !ARENA_ROUND_UP;
         let next = self.offset().saturating_add(span);
-        let offset = if next > u32::MAX as usize {
+        // A sum of spans is on the alignment, so one equal to the greatest was held to it by the
+        // width of an address of 32 bits.
+        let offset = if next >= u32::MAX as usize {
             !(ARENA_ROUND_UP as u32)
         } else {
             next as u32
@@ -6525,6 +6527,8 @@ mod tests {
             let at = At::after(sum, body);
             assert_eq!((at.offset(), at.is_body()), (sum as usize, body));
         }
+        // An address of 32 bits names no offset past them.
+        #[cfg(target_pointer_width = "64")]
         assert_eq!(At::laid(u32::MAX as usize + 1), None, "past 32 bits");
         assert_eq!(At::START.past(1).offset(), ARENA_ALIGN);
         assert_eq!(At::START.past(0).offset(), 0);

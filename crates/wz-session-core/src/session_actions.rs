@@ -18513,7 +18513,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if told_apart {
             crate::diag_warn!(
                 target: crate::diag::LINK_TARGET,
-                "{} holds another dictionary of key ids: the link names its keys as declared",
+                "{} holds another dictionary of key ids: the link names no key by an id of this one",
                 crate::diag::PeerId(self.peer_session_zid().as_deref())
             );
         }

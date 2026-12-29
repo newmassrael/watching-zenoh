@@ -108,6 +108,19 @@ impl SplitGroup for Sender {
     type Receive = Receiver;
 }
 
+/// What a test holds of the interface a member's endpoint names: the names the member asked it
+/// by, whether the name moved since, which the next ask finds once, and how often the member
+/// joined by it.
+#[derive(Debug, Default)]
+struct Lan {
+    asked: std::sync::Mutex<Vec<String>>,
+    moved: std::sync::atomic::AtomicBool,
+    joins: std::sync::atomic::AtomicUsize,
+    /// The one number each join's socket is waited on by, as a host gives a socket the number of
+    /// one closed before it; 0 for the number the world gives.
+    number: usize,
+}
+
 /// The half that receives, its socket let go of at its close. It keeps the datagram it lent last
 /// where it is told to, as a host's half does: in `buf`, whose bytes and source `lent` says.
 pub(super) struct Receiver {
@@ -115,9 +128,22 @@ pub(super) struct Receiver {
     buf: Vec<u8>,
     lent: Option<(usize, SocketAddr)>,
     kept: bool,
+    lan: Option<&'static Lan>,
+    gone: bool,
 }
 
 impl GroupReceive for Receiver {
+    fn failed(&self) -> bool {
+        self.gone
+    }
+
+    fn look_at_interface(&mut self, iface: &str) {
+        if let Some(lan) = self.lan {
+            lan.asked.lock().unwrap().push(iface.to_owned());
+            self.gone |= lan.moved.swap(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         if !core::mem::take(&mut self.kept) {
             let buf = &mut self.buf;
@@ -144,7 +170,9 @@ impl GroupReceive for Receiver {
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
-        self.socket.as_ref().and_then(DatagramSocket::input_wait)
+        let own = self.socket.as_ref().and_then(DatagramSocket::input_wait);
+        let number = self.lan.map(|lan| lan.number).filter(|&number| number != 0);
+        own.map(|on| number.map_or(on, WaitOn::Socket))
     }
 
     fn close(&mut self) {
@@ -157,6 +185,7 @@ impl GroupReceive for Receiver {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WorldGroups {
     host: IpAddr,
+    lan: Option<&'static Lan>,
 }
 
 impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
@@ -185,6 +214,9 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
         };
         let receiver = bound(group.port())?;
         receiver.receive_group(group);
+        if let Some(lan) = self.lan {
+            lan.joins.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(GroupHalves {
             transport: Sender {
                 socket: bound(0)?,
@@ -195,6 +227,8 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
                 buf: vec![0; usize::from(u16::MAX)],
                 lent: None,
                 kept: false,
+                lan: self.lan,
+                gone: false,
             },
         })
     }
@@ -239,6 +273,18 @@ pub(super) fn open_member_under(
     tune: impl FnOnce(&mut crate::tests::Stated),
     select: impl FnOnce(&mut SessionPolicy),
 ) -> EngineHold<MemberEngine> {
+    open_member_on(sim, WorldGroups { host, lan: None }, id, tune, select)
+}
+
+/// [`open_member_under`], its group joined by `groups`.
+fn open_member_on(
+    sim: &Sim,
+    groups: WorldGroups,
+    id: u8,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut SessionPolicy),
+) -> EngineHold<MemberEngine> {
+    let host = groups.host;
     let mut config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
@@ -268,7 +314,7 @@ pub(super) fn open_member_under(
     let links: MemberLinks = IpLinks::new(host, SimTcpDial::on(host))
         .counted_by::<crate::LinkCount>()
         .waited_by_owner()
-        .with_groups(WorldGroups { host })
+        .with_groups(groups)
         .closed()
         .drawing();
     sim.open_over(links, host, config, policy, crate::OpenKeyIds::none())
@@ -334,6 +380,172 @@ fn a_members_link_is_told_from_the_address_the_group_is_sent_to_from() {
         );
         SessionDrive::close(&*first);
         SessionDrive::close(&*second);
+    });
+}
+
+/// A member asks for the interface its endpoint names once at each beacon, by that name, and joins
+/// again once the name moved. CONTROL: a step with no beacon due asks nothing, a member whose name
+/// stands is not joined again, and one whose endpoint names no interface asks nothing. Turned red
+/// by a pump that asks at each step or at none (`GroupPump::look_at_interface`), and by a session
+/// that runs on past a half that says its link ended.
+#[test]
+fn a_member_asks_for_its_interfaces_name_at_each_beacon() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use wz_capi_port::SessionDrive;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let open = |endpoint: &str, id| {
+            let lan: &'static Lan = Box::leak(Box::default());
+            let groups = WorldGroups {
+                host: SESSION_HOST,
+                lan: Some(lan),
+            };
+            let named = |config: &mut crate::tests::Stated| {
+                config.groups[0].endpoint = endpoint.to_owned();
+            };
+            (open_member_on(&sim, groups, id, named, |_| {}), lan)
+        };
+        let (member, lan) = open(GROUP, 0xb2);
+        let step = || assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+        let asked = || lan.asked.lock().unwrap().len();
+        step();
+        let first = asked();
+        for _ in 0..4 {
+            step();
+        }
+        assert_eq!(asked(), first, "CONTROL: no beacon is due (seed {seed:#x})");
+        for beacon in 1..=3 {
+            sim.advance_ms(1_000);
+            step();
+            step();
+            assert_eq!(asked(), first + beacon, "once a beacon (seed {seed:#x})");
+        }
+        let names = lan.asked.lock().unwrap().clone();
+        assert!(names.iter().all(|name| name == "lan7"), "{names:?}");
+        assert_eq!(lan.joins.load(Relaxed), 1, "CONTROL: the name stands");
+        lan.moved.store(true, Relaxed);
+        // No wait of the pace is longer, so a try is due after each.
+        for _ in 0..4 {
+            sim.advance_ms(1_000);
+            step();
+            step();
+        }
+        assert_eq!(lan.joins.load(Relaxed), 2, "joined again (seed {seed:#x})");
+        assert!(
+            member.has_transport(),
+            "in the group again (seed {seed:#x})"
+        );
+        SessionDrive::close(&*member);
+        drop(member);
+
+        let (unnamed, lan) = open("udp/239.7.7.7:7447", 0xb3);
+        for _ in 0..3 {
+            sim.advance_ms(1_000);
+            assert_eq!(SessionDrive::step_once(&*unnamed, 0), Ok(()), "{seed:#x}");
+        }
+        assert_eq!(lan.asked.lock().unwrap().len(), 0, "no name to ask for");
+        SessionDrive::close(&*unnamed);
+    });
+}
+
+/// A group an owner's turn joined again is no longer the owner's to wait on, whatever the number of
+/// its socket: the set forgot the socket the turn closed, so the new one goes back to the seat,
+/// which gives it to a set anew, and the number is let go of by nobody. CONTROL: a turn that joins
+/// nothing keeps the row, and a row whose hold is of the link it has now is not held again. Turned
+/// red by an owner that tells its row's socket by its number alone (`Owned::is_of`): it would wait
+/// on a set that never finds the group ready, and read it at the group's own dues.
+#[cfg(all(
+    wz_owners,
+    feature = "std",
+    feature = "group-host",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+#[test]
+fn a_group_joined_again_on_a_socket_of_the_same_number_is_held_anew() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    use wz_capi_port::SessionDrive;
+    use wz_runtime_coop::session_drive::{AnySet, ReadySet};
+    use wz_session_core::policy::ConcurrentReads;
+
+    use super::sim::{each_seed, SESSION_HOST};
+    use crate::engine::owners::{OwnedRun, PooledSession, RowOwner};
+
+    const NUMBER: usize = 77;
+    const MEMBER: usize = 0;
+    // No read task was started, so the session's run of them is its first.
+    const RUN: usize = 0;
+
+    /// How often a set was made to hold a socket, and how often to let go of one.
+    struct Counting(&'static [AtomicUsize; 2]);
+    impl ReadySet for Counting {
+        fn hold(&self, on: WaitOn, _key: usize, _room: bool) -> bool {
+            assert_eq!(on, WaitOn::Socket(NUMBER), "each join's socket has it");
+            self.0[0].fetch_add(1, Relaxed);
+            true
+        }
+        fn let_go(&self, _on: WaitOn) {
+            self.0[1].fetch_add(1, Relaxed);
+        }
+        fn wake(&self) {}
+        fn wait(&self, _keys: &mut [usize], _timeout_ms: u32) -> usize {
+            0
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let lan: &'static Lan = Box::leak(Box::new(Lan {
+            number: NUMBER,
+            ..Lan::default()
+        }));
+        let groups = WorldGroups {
+            host: SESSION_HOST,
+            lan: Some(lan),
+        };
+        let member = open_member_on(
+            &sim,
+            groups,
+            0xb2,
+            |_| {},
+            |policy| {
+                (policy.select_concurrent_reads(ConcurrentReads::On))
+                    .expect("a build carrying concurrent-reads admits it on");
+            },
+        );
+        let faces = member.groups_to_own();
+        assert_eq!(faces.len(), 1, "the one group's row may go to an owner");
+        let at = faces[0].at;
+        PooledSession::owners(&*member).give(at, RowOwner::new(MEMBER, RUN));
+        let counts: &'static [AtomicUsize; 2] = Box::leak(Box::default());
+        let set = AnySet::new(Counting(counts));
+        let mut mine = OwnedRun {
+            faces,
+            ..OwnedRun::default()
+        };
+        let mut turn = || {
+            sim.advance_ms(1_000);
+            let pass = PooledSession::own_pass(&*member, MEMBER, RUN, 0, &mut mine, &[at], &set);
+            assert!(pass.wait_ms.is_some(), "the run goes on (seed {seed:#x})");
+            (pass.gone.holds(at), mine.faces[0].on)
+        };
+        let held = Some(WaitOn::Socket(NUMBER));
+        for _ in 0..2 {
+            assert_eq!(turn(), (false, held), "CONTROL: nothing joined ({seed:#x})");
+        }
+        assert_eq!(counts[0].load(Relaxed), 0, "CONTROL: held already");
+        lan.moved.store(true, Relaxed);
+        assert_eq!(turn(), (true, None), "the socket is another ({seed:#x})");
+        assert_eq!(lan.joins.load(Relaxed), 2, "CONTROL: joined in that turn");
+        assert_eq!(turn(), (false, held), "held as given again ({seed:#x})");
+        assert_eq!(counts[0].load(Relaxed), 1, "the new socket ({seed:#x})");
+        assert_eq!(counts[1].load(Relaxed), 0, "a number that may be another's");
+        SessionDrive::close(&*member);
     });
 }
 

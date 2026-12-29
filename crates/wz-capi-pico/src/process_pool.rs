@@ -2870,14 +2870,21 @@ fn first_plan() -> Option<&'static Plan> {
         .as_ref()
 }
 
+/// The most queries a test of this crate keeps at once: as many as a session waits for, beside what a
+/// program may keep.
+#[cfg(test)]
+const QUERIES_OF_A_TEST: usize = 32 + FULL_CHANNEL;
+
 /// The counts of this crate's unit-test binary: those of [`Held::LEAST`] once for each test the runner runs
 /// at once. Each test is a program of its own, which may hold what the build's counts admit, but
 /// the runner runs them on its threads in one process, which has one reservation: held to one
 /// program's counts, the tests that each hold a config while their open reads it would, started
 /// together, find the pool of configs empty, though none of them holds more than a program may.
+/// One keeps more queries than that: as many as a session waits for ([`QUERIES_OF_A_TEST`]).
 #[cfg(test)]
 fn test_counts() -> Option<Counts> {
-    let objects = counts_of(&session_limits(), &Held::LEAST).ok()?;
+    let mut objects = counts_of(&session_limits(), &Held::LEAST).ok()?;
+    objects.queries = objects.queries.max(QUERIES_OF_A_TEST);
     let programs = crate::test_heap::uncounted(test_runner::threads);
     Some(objects.times(programs))
 }
