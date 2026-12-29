@@ -5767,6 +5767,7 @@ mod tests {
                 mapping: 3,
                 suffix: "/x",
             },
+            complete: true,
         };
         let retracted = told_of(
             plan,
@@ -5818,16 +5819,7 @@ mod tests {
                     Some((3, "/x")),
                     "the key the links' retraction names"
                 );
-                assert_eq!(
-                    (
-                        group.origin,
-                        group.key,
-                        group.wire.mapping,
-                        group.wire.suffix
-                    ),
-                    (gone.origin, gone.key, gone.wire.mapping, gone.wire.suffix),
-                    "what the group is told the entity by"
-                );
+                assert_eq!(group, gone, "what the group is told the entity by");
             }
             _ => panic!("a retraction reads back with what the groups are told"),
         }
