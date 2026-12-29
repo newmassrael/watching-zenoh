@@ -2891,9 +2891,9 @@ pub struct FilterJudging {
     /// Whether the peers' declarations judge a write at all: not where a router speaks for the
     /// session, nor where its `write-filter-scope` is `off`.
     pub judged: bool,
-    /// Whether a filter of the session was left unasked, so one addressed to no node holds no
-    /// write back.
-    pub unasked: bool,
+    /// Whether the session holds a multicast group, none of whose members speaks for all, so a
+    /// filter addressed to no node holds no write back.
+    pub grouped: bool,
     /// Whether the session delivers to its own subscribers and to its own queryables.
     pub own_subscribers: bool,
     pub own_queryables: bool,
@@ -4945,6 +4945,17 @@ pub enum ReplyAdmitted<C> {
     Dropped,
 }
 
+impl<C> ReplyAdmitted<C> {
+    /// The call begun for the reply, where one was.
+    #[inline(always)]
+    pub fn call(self) -> Option<C> {
+        match self {
+            Self::Passed(call) => call,
+            Self::Held | Self::Dropped => None,
+        }
+    }
+}
+
 /// What the tables have for an answer that is not read yet (`SessionTables::place_answer`).
 #[cfg(feature = "storage-profile")]
 #[derive(Debug)]
@@ -5187,7 +5198,7 @@ impl KindCounts {
             self.token_hearers = self.token_hearers.wrapping_add_signed(by);
         }
         #[cfg(not(any(test, feature = "liveliness-token", feature = "liveliness-subscriber")))]
-        let _ = (kind, by);
+        let _ = (kind, by, core::marker::PhantomData::<F>);
     }
 }
 
@@ -8393,7 +8404,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// `peers`: whether it holds a write back, by the reach its row keeps and by each half of a
     /// reach ([`Self::write_filter_row_answer`]), and whether one of the session's own subscribers
     /// wants what its key carries, which none is asked of a filter addressed to one node. A filter no peer's declarations judge holds nothing back, nor
-    /// does one addressed to no node while a filter of the session was left unasked.
+    /// does one addressed to no node while the session holds a multicast group.
     ///
     /// `stood` is the verdict last written of the row where nothing but the peers' declarations moved
     /// since it was judged so: what the session's own entities answered then they answer now, and none
@@ -8419,7 +8430,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         };
         let answer =
-            (judging.judged && row.holds_writes() && (row.node().is_some() || !judging.unasked))
+            (judging.judged && row.holds_writes() && (row.node().is_some() || !judging.grouped))
                 .then(|| self.write_filter_row_answer(row, peers, own));
         crate::filter_verdicts::RowVerdict {
             holds_back: answer.is_some_and(|answer| !answer.by_row),
@@ -9091,6 +9102,45 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             crate::reply_hold::Consolidated::Held => ReplyAdmitted::Held,
             crate::reply_hold::Consolidated::Stale => ReplyAdmitted::Dropped,
+        }
+    }
+
+    /// Whether the snapshot `handle` names was handed the token `told` names, on `key`, over another
+    /// face than its own ([`Self::keep_told`]).
+    #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+    pub fn was_told(
+        &mut self,
+        handle: PendingGetHandle,
+        key: &str,
+        told: &crate::reply_hold::TokenTold<'_>,
+    ) -> bool {
+        let Some(row) = self.kept_pending_get(handle) else {
+            return false;
+        };
+        let chain = row.held.get();
+        let lend = self.held_lend();
+        self.held.lend(lend, &self.keys).told(&chain, key, told)
+    }
+
+    /// Keep that the snapshot `handle` names was handed `reply`, the token `told` names, for the
+    /// answers of the node's other links: until the get goes, or its row is wanted.
+    #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+    pub fn keep_told(
+        &mut self,
+        handle: PendingGetHandle,
+        reply: &crate::reply_sink::ReplyRef<'_>,
+        told: &crate::reply_hold::TokenTold<'_>,
+    ) {
+        let Some(row) = self.kept_pending_get(handle) else {
+            return;
+        };
+        let mut chain = row.held.get();
+        let lend = self.held_lend();
+        self.held
+            .lend(lend, &self.keys)
+            .keep_told(&mut chain, reply, told);
+        if let Some(row) = self.kept_pending_get(handle) {
+            row.held.set(chain);
         }
     }
 

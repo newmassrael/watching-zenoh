@@ -211,7 +211,8 @@ pub unsafe extern "C" fn z_info_routers_zid(
 
 /// Invoke `callback` once per peer the session is connected to (pico `z_info_peers_zid`): each
 /// node it holds a link to that announced itself a peer, and every member of the
-/// groups it joined, whatever role the session's own is, as pico's header promises
+/// groups it joined, a node that is both once, whatever role the session's own is, as pico's header
+/// promises
 /// (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
 /// `* Fetches Zenoh IDs of all connected peers.`). A client that dialled the session is no peer of
 /// it, and neither list names it, as zenoh lists none

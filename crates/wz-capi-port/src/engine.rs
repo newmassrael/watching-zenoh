@@ -492,7 +492,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
 
     /// Whether filter `id` holds a write back on this session: it says nothing matches, no peer is
     /// still to say it told all it holds, as one on a link that may lose a declaration unseen (udp)
-    /// always is, and the session has no group a write must reach regardless.
+    /// always is, and the session has no group a write must reach regardless. A querier's holds no
+    /// get back that a get of the session would be told of, its links being still to be opened.
     fn write_filter_holds_back(&self, id: FilterId) -> bool;
 
     /// Drop write filter `id`.
@@ -1298,15 +1299,25 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// position, a peer that goes during the walk may hide the one after it from that walk.
     fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)>;
 
-    /// The member with the least key at or past `from` of the multicast groups the session
-    /// joined, and its key: its zid, as its group's member table holds it, whatever role it
-    /// announced. zenoh-pico lists each of them as a peer of its multicast transport
+    /// Whether an established link of the session reaches the node `node` names, or, for a write
+    /// that falls back to its groups (`falls_back`), a member of a group the session joined is that
+    /// node: the test a write addressed to one node is answered sent to none by, which each C ABI
+    /// makes as its write is. Asked at every such write, so it is one read of the session, not a
+    /// walk of its peers.
+    fn reaches_node(&self, node: &[u8], falls_back: bool) -> bool;
+
+    /// The member with the least zid past `after`, or with the least of all for none, of the
+    /// multicast groups the session joined, as its group's member table holds it, whatever role it
+    /// announced: a node that several of the groups hold is one member, and stands while any of
+    /// them holds it. zenoh-pico lists each of them as a peer of its multicast transport
     /// (`vendor/zenoh-pico/src/transport/multicast.c` @ `void _zp_multicast_fetch_zid(`). A
     /// group's members are not [`Self::next_peer`]'s, whose split by role is a link's. Read one at
-    /// a time as [`Self::next_peer`] is ([`crate::each_group_member`]). An engine that joins no
+    /// a time as [`Self::next_peer`] is ([`crate::each_group_member`]), past each zid answered, so
+    /// a walk reads each node that stands throughout it once, whatever group it comes into or goes
+    /// of meanwhile. An engine that joins no
     /// group has none, the provided answer.
-    fn next_group_member(&self, from: u64) -> Option<(u64, SessionZid)> {
-        let _ = from;
+    fn next_group_member(&self, after: Option<SessionZid>) -> Option<SessionZid> {
+        let _ = after;
         None
     }
 

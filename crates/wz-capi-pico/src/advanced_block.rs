@@ -396,9 +396,9 @@ pub(crate) struct AdvPubKept {
     /// ([`cache_room_came`]), one for all of them, written before the queryable stands.
     #[cfg(feature = "replay-cache")]
     room: Option<wz_capi_port::AfterAnswer>,
-    /// The runs of [`cache_room_came`] made since the one under way began, with it; none while none is.
+    /// Whose turn it is to go on with those answers ([`cache_room_came`]).
     #[cfg(feature = "replay-cache")]
-    runs: AtomicU32,
+    turn: wz_session_core::after_answer::RoomTurn,
     /// The publisher was let go of: its cache owes nothing from here ([`Block::end_answers`]).
     #[cfg(feature = "replay-cache")]
     ended: AtomicBool,
@@ -730,7 +730,8 @@ unsafe fn wait_for_room(
 
 /// A run the session makes once a link has room for the rest of an answer of the cache's: every answer it
 /// owes goes on, as the session does not say whose link it is. One made while another is under way, from
-/// inside it or on another thread, has that one go through them once more.
+/// inside it or on another thread, is left to that one, and what came past its rounds is handed on by an
+/// ask for the room of each answer left ([`RoomTurn`](wz_session_core::after_answer::RoomTurn)).
 ///
 /// # Safety
 /// `context` is the object of an advanced publisher's place, a keep of which was parted for this run
@@ -748,24 +749,16 @@ unsafe extern "C" fn cache_room_came(context: *mut c_void) {
             crate::object_slot::entity_engine(place.cast_const()),
         )
     };
-    if kept.runs.fetch_add(1, Ordering::AcqRel) != 0 {
-        return;
-    }
-    loop {
-        let seen = kept.runs.load(Ordering::Acquire);
-        // SAFETY: as above.
-        unsafe { answers_go_on(place, kept, engine) };
-        let over = kept
-            .runs
-            .compare_exchange(seen, 0, Ordering::AcqRel, Ordering::Relaxed);
-        if over.is_ok() {
-            return;
-        }
+    // SAFETY: as above, for both.
+    let go_on = |hands| unsafe { answers_go_on(place, kept, engine, hands) };
+    if kept.turn.rounds(|| go_on(false)) {
+        go_on(true);
     }
 }
 
 /// Go on with every answer the cache of `kept` owes, as far as the link of each has room
-/// ([`cache_room_came`]).
+/// ([`cache_room_came`]); with `hands`, those alone whose link's room the session does not tell of, the
+/// others left to the runs it makes for them.
 ///
 /// # Safety
 /// `place` is an advanced publisher's, held by the caller, `kept` its kept part and `engine` its session's.
@@ -774,6 +767,7 @@ unsafe fn answers_go_on(
     place: *mut AdvPubState,
     kept: &AdvPubKept,
     engine: &crate::session::Engine,
+    hands: bool,
 ) {
     use wz_capi_port::SessionApi;
     let Some(cache) = kept.cache else {
@@ -783,6 +777,10 @@ unsafe fn answers_go_on(
     let mut came = true;
     while let Some(row) = cache.next_ready(&stands, came) {
         came = false;
+        // SAFETY: the caller's.
+        if hands && unsafe { wait_for_room(place, engine, row) } {
+            continue;
+        }
         // The replies are made with the cache's memory held, which a run of the program's may put into.
         let mut went = None;
         // SAFETY: the caller's.

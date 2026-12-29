@@ -339,11 +339,18 @@ fn payloads(replies: &[(ReplyKind, String, Vec<u8>)]) -> Vec<Vec<u8>> {
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_filter_and_a_listener_count_the_peers_of_every_face() {
+    use super::sim::STAND_IN_AT;
+    use super::ROUTER_ZID;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let first = sim.stand_in(CatchAll::None);
-        let second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
-        let engine = on_two_faces(&sim);
+        // Each link brings what its router says once: what one did not declare it does not hold.
+        let [first, second] = [(STAND_IN_AT, ROUTER_ZID), (SECOND_AT, SECOND_ROUTER_ZID)]
+            .map(|(at, zid)| sim.tcp_stand_in(at, zid, CatchAll::None));
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        engine
+            .attach_face(&format!("tcp/{SECOND_AT}"))
+            .expect("the second stand-in is dialled");
+        sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
         let plane = FilterPlane::Queryables {
             complete_required: false,
         };

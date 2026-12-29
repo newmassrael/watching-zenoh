@@ -302,7 +302,6 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         4096,
     ),
     ("HELD_SESSIONS", "WZ_LIMIT_HELD_SESSIONS", 4),
-    ("CALLBACK_THREADS", "WZ_LIMIT_CALLBACK_THREADS", 8),
     ("ENGINE_ROWS", "WZ_LIMIT_ENGINE_ROWS", 256),
     (
         "HELD_COMMITTED_SLOTS",
@@ -475,6 +474,12 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "QUERIER_MAX_PENDING_QUERIES",
         "WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES",
         0,
+    ),
+    ("WAIT_BEFORE_DROP_US", "WZ_LIMIT_WAIT_BEFORE_DROP_US", 1000),
+    (
+        "WAIT_BEFORE_CLOSE_US",
+        "WZ_LIMIT_WAIT_BEFORE_CLOSE_US",
+        5000000,
     ),
     (
         "TX_NO_PROGRESS_WINDOW_US",
@@ -680,6 +685,7 @@ pub const PICO_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_MAX_TASKS", 11),
     ("WZ_LIMIT_MAX_FACES", 10),
     ("WZ_LIMIT_MAX_ACCEPT_PENDING", 1),
+    ("WZ_LIMIT_WAIT_BEFORE_DROP_US", 100000),
     ("WZ_LIMIT_APP_LINK_QUEUE_BYTES", 2050),
     ("WZ_LIMIT_UDP_PORT_SLOTS", 10),
 ];

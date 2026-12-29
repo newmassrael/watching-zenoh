@@ -345,7 +345,10 @@ impl SparePlaces {
     /// The place `index` of the table.
     fn place_at(&self, index: u32) -> NonNull<u8> {
         // SAFETY: an index under the count, or the table's end.
-        unsafe { self.first.add(index as usize * self.place.layout.size()) }
+        unsafe {
+            self.first
+                .add((index as usize).wrapping_mul(self.place.layout.size()))
+        }
     }
 
     /// Which place of the table lies at `at`.
@@ -378,7 +381,7 @@ impl SparePlaces {
     fn leave_idle(&mut self, index: u32) {
         // SAFETY: the word lies in what an opened place has committed, which nobody else reaches.
         unsafe { self.next_of(index).write(self.idle) };
-        self.idle = index + 1;
+        self.idle = index.wrapping_add(1);
     }
 
     /// The table lent the place at `at`: its subscriber's from here on, committed as far as one that
@@ -407,7 +410,7 @@ impl SparePlaces {
             if !self.open(opened) {
                 return false;
             }
-            self.lent += 1;
+            self.lent = opened.wrapping_add(1);
             if opened != index {
                 self.leave_idle(opened);
             }

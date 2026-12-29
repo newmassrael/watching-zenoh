@@ -1,0 +1,10 @@
+summary = '''
+A library no longer states CALLBACK_THREADS: a rendered zenoh-pico config.h defines no
+ZEXT_LIMIT_CALLBACK_THREADS, and a build whose limits state it is refused by name. Any number of threads may be inside the program's callbacks at once, as before.
+'''
+change = "meaning"
+reason = '''
+Each thread marks its own callbacks, so no table's rows bounded them and the number said a bound that
+nothing kept.
+'''
+approved_by = "the owner's delegate, 2026-12-29"
