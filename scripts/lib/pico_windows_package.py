@@ -515,6 +515,7 @@ import contextlib
 import ctypes
 import dataclasses
 import functools
+import gc
 import hashlib
 import io
 import itertools
@@ -9209,8 +9210,8 @@ def source_selftest(expect) -> None:
         expect(f"a word that does not state the whole source is refused ({part!r})",
                SOURCE_ENV in says(lambda part=part: stated_source(part)))
     # Red when a place that needs a tree's commit asks git itself, so a run with no .git stops there.
-    tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
-    asking = sorted(f.name for f in tree.body if isinstance(f, ast.FunctionDef) and f.name != "selftest"
+    asking = sorted(f.name for _, tree in parsed_parts(pathlib.Path(__file__).read_text(encoding="utf-8"))
+                    for f in tree.body if isinstance(f, ast.FunctionDef) and f.name != "selftest"
                     and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                             and n.func.id in ("git", "git_command") for n in ast.walk(f)))
     expect(f"git is asked by the readers of a tree's source alone, not by {asking}", asking == sorted(GIT_READERS))
@@ -9683,11 +9684,30 @@ def selftest_notes(directory: pathlib.Path) -> pathlib.Path:
     return directory
 
 
+def parsed_parts(source: str) -> Iterator[tuple[int, ast.Module]]:
+    """The Python text `source` as trees of a function or a class at a time, with what stands between it and
+    the next, each after the line it starts at: the one tree of this script takes 80 MB, and a reader of
+    it needs none past the next. A part ends before a line that opens a function or a class at the
+    margin, where what was read so far is whole: a string that holds such a line is not, nor a decorator."""
+    lines = source.split("\n")
+    first = 0
+    for at, line in enumerate(lines):
+        if at > first and line.startswith(("def ", "class ", "@")):
+            try:
+                tree = ast.parse("\n".join(lines[first:at]))
+            except SyntaxError:
+                continue
+            yield first + 1, tree
+            del tree
+            first = at
+    yield first + 1, ast.parse("\n".join(lines[first:]))
+
+
 def undecoded_pipes(source: str) -> list[int]:
     """The lines of the Python text `source` that read a pipe as text and state no encoding: such a
     pipe is decoded with the host's code page, which on a Windows runner is not the UTF-8 the tools
     write."""
-    return [node.lineno for node in ast.walk(ast.parse(source))
+    return [first + node.lineno - 1 for first, tree in parsed_parts(source) for node in ast.walk(tree)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
             and node.func.attr in ("run", "check_output", "Popen")
             and any(k.arg in ("text", "universal_newlines") for k in node.keywords)
@@ -9696,6 +9716,11 @@ def undecoded_pipes(source: str) -> list[int]:
 
 def selftest() -> int:
     failures: list[str] = []
+    # An arm below resolves the build of its own fragments once, so the builds a tool keeps for the next
+    # ask of the same are ones no arm asks for again. One let go refers to itself, so the collector alone
+    # frees it, which it does once a quarter of what it watches is new: not of the modules' own as well.
+    wz_config.RESOLVED_KEPT = 1
+    gc.freeze()
 
     def expect(label: str, condition: bool) -> None:
         if not condition:
@@ -9704,7 +9729,12 @@ def selftest() -> int:
     expect("a pipe read as text with no encoding is found by its line, and one with an encoding, or of bytes, is not",
            undecoded_pipes("import subprocess as s\ns.run(['a'], text=True)\ns.run(['a'])\n"
                            "s.run(['a'], text=True, encoding='utf-8')\n") == [2])
-    # First, while the selftest holds nothing else: the tree of this file is the most it holds at once.
+    # Red where a line at the margin of a string, or a decorator, is taken for the start of a part.
+    in_parts = ("import subprocess as s\nA = '''\ndef a(\n'''\n@s.x\ndef b():\n    s.run(['a'], text=True)\n\n\n"
+                "async def c():\n    pass\nclass D:\n    s.run(['a'], text=True)\ns.run(['a'], text=True)\n")
+    expect("a source is read part by part at its own lines, whatever a string of it holds",
+           [first for first, _ in parsed_parts(in_parts)] == [1, 5, 12]
+           and sorted(undecoded_pipes(in_parts)) == [7, 13, 14])
     undecoded = undecoded_pipes(pathlib.Path(__file__).read_text(encoding="utf-8"))
     expect(f"every pipe this script reads as text states its encoding (lines {undecoded})", not undecoded)
     expect("a limit and a policy in the environment are named, nothing else is",
