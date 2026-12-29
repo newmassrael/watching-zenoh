@@ -797,6 +797,14 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
             }
         }
     }
+    // The reason of a Close that ends the handshake, which the machine's event does not carry, is
+    // kept for the program that asks why the endpoint is no link.
+    #[cfg(all(feature = "call-cause", feature = "codec-close"))]
+    if let crate::inbound::ControlFacts::Close { reason, .. } = facts {
+        if !read_for.actions.is_established() {
+            read_for.actions.note_peer_close(*reason);
+        }
+    }
     // The peer refused the link in its handshake with `MaxLinks`: it holds, or prefers,
     // another link to this node, which upstream logs at debug and goes on from, as it
     // is not a fault of either end

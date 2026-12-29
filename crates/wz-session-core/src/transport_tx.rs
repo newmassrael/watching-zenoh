@@ -2697,20 +2697,24 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         Lend::Refused
     }
 
-    /// Commit `record`, `len` bytes of a frame written in it, to the binding's link `driver` is, or
-    /// leave it in its ring for the batches behind it where `parks`. What the place makes of what
-    /// the link made of it ([`TransportTx::told`]).
+    /// Commit the record `claim` holds, taken from it, `len` bytes of a frame written in it, to the
+    /// binding's link `driver` is, or leave it in its ring for the batches behind it where `parks`.
+    /// What the place makes of what the link made of it ([`TransportTx::told`]); a claim that holds
+    /// none commits nothing, and its frame is lost.
     #[cfg(wz_ring_place)]
     #[inline(never)]
     fn commit_record(
         &self,
         driver: &R::Driver,
-        record: crate::link::RingRecord,
+        claim: &mut Option<crate::link::RingRecord>,
         len: usize,
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         parks: bool,
     ) -> Took {
+        let Some(record) = claim.take() else {
+            return Took::Lost;
+        };
         let link = self.own;
         // The compressed copy of a frame has no heap to be built on here: the frame is refused.
         #[cfg(feature = "transport-compression")]
@@ -4720,7 +4724,6 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// Have the chain any conduit's place keeps under a name `of` answers for be kept under `to`
     /// (`SendPlace::give_chain`), a conduit another holds now waited for.
     #[cfg(all(
-        feature = "replay-cache",
         feature = "tx-kept-chain",
         feature = "storage-profile",
         feature = "session-unicast"

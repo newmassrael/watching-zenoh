@@ -2539,6 +2539,13 @@ impl<R: SessionRuntime> LinkState<R> {
 const HANDSHAKE_LOSS_SHIFT: u32 = 40;
 /// The bits of an end cause word the loss is held in.
 const HANDSHAKE_LOSS_MASK: u64 = 0b111 << HANDSHAKE_LOSS_SHIFT;
+/// Where the same word holds the reason the peer's Close of the handshake named, above the loss:
+/// its byte, then a bit that tells a reason of zero from none.
+#[cfg(feature = "call-cause")]
+const PEER_CLOSE_SHIFT: u32 = 48;
+/// The bit that says a reason is held.
+#[cfg(feature = "call-cause")]
+const PEER_CLOSE_HELD: u64 = 1 << (PEER_CLOSE_SHIFT + 8);
 
 /// R311il / R311y205 — the runtime-agnostic session action bundle one logical
 /// FSM instance drives. Consumers hold it as
@@ -7645,7 +7652,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `to` from here on: zero, the name of no sender, gives it up as [`Self::disown_chain`] does, and
     /// one given up is held again for the sender that says it comes back with its message, one of many
     /// messages ([`crate::tx_deadline::MANY_MESSAGES`]).
-    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[cfg(all(
+        feature = "alloc",
+        any(feature = "replay-cache", feature = "tx-kept-chain")
+    ))]
     #[inline(never)]
     pub fn give_chain(&self, of: &dyn Fn(u64) -> bool, to: u64) {
         #[cfg(feature = "tx-kept-chain")]
@@ -7676,7 +7686,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// says of a link whose stack counts nothing of its peer that the peer still reads.
     #[inline(never)]
     pub fn frames_numbered(&self) -> u32 {
-        self.tx.conduits.numbered() as u32
+        // By way of the wire's word, one width in every build, as the count is of the build's.
+        crate::sn::to_wire(self.tx.conduits.numbered()) as u32
     }
 
     /// How many fragments left of the chain a send place of this session keeps for `sender`
@@ -11513,6 +11524,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.close_and_take_down(CloseReason::Generic);
     }
 
+    /// Close this session for another to the same peer in its place, over which the peer says its keys
+    /// again ([`crate::reask::Turn::Reopen`]). The three steps of [`Self::close_for_capacity`], with
+    /// `GENERIC`: a peer that read no Close would hold the link until its lease and refuse the next.
+    pub fn close_to_reopen(&self) {
+        self.close_and_take_down(CloseReason::Generic);
+    }
+
     /// Give this link a place in its node's admission ([`crate::link_admission::LinkAdmission`]),
     /// before the handshake runs: the handshake then asks the node twice, when the remote's zid is
     /// known and (the initiator) when the OpenAck is about to be taken, and a link the node refuses
@@ -12245,10 +12263,42 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         cause: crate::link::LinkCause,
         how: crate::transport_refusal::HandshakeLoss,
     ) {
+        self.note_end_word(cause, u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT);
+    }
+
+    /// The peer closed the handshake for `reason`, as its Close named it: the end the machine is
+    /// told of next, noted here with the reason, which its event does not carry.
+    #[cfg(all(feature = "call-cause", feature = "codec-close", wz_frame_admission))]
+    pub(crate) fn note_peer_close(&self, reason: u8) {
+        use crate::link::{LinkCause, LinkCauseKind};
+        let how = crate::transport_refusal::HandshakeLoss::ClosedByPeer;
+        self.note_end_word(
+            LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+            (u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT)
+                | (u64::from(reason) << PEER_CLOSE_SHIFT)
+                | PEER_CLOSE_HELD,
+        );
+    }
+
+    /// What the session's link was told of the end of its handshake: why it ended, and the reason
+    /// the peer's Close named (`Self::note_peer_close`).
+    #[cfg(feature = "call-cause")]
+    pub fn handshake_told(&self) -> crate::transport_refusal::HandshakeTold {
+        let word = self.end_cause.load(Ordering::Acquire);
+        crate::transport_refusal::HandshakeTold {
+            end: self.end_cause(),
+            peer_close: (word & PEER_CLOSE_HELD != 0).then_some((word >> PEER_CLOSE_SHIFT) as u8),
+        }
+    }
+
+    /// Keep `cause` as why the link ended with `beside`, what the word holds above the cause's own
+    /// bits, unless an end was told already.
+    #[inline(always)]
+    fn note_end_word(&self, cause: crate::link::LinkCause, beside: u64) {
         use crate::link::LinkCauseKind;
         let first = self.end_cause.compare_exchange(
             0,
-            cause.to_bits() | (u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT),
+            cause.to_bits() | beside,
             Ordering::AcqRel,
             Ordering::Acquire,
         );
@@ -12256,6 +12306,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             cause.kind,
             LinkCauseKind::ClosedByPeer | LinkCauseKind::Timeout
         );
+        // An end inside a frame is the peer's end of its stream too.
+        #[cfg(feature = "call-cause")]
+        let left = left || matches!(cause.kind, LinkCauseKind::MidFrame);
         if first.is_ok() && left {
             if let Some(link) = self.link.tx.hold() {
                 link.peer_gone();
@@ -19628,6 +19681,77 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let _ = interest_id;
             Ok(())
+        }
+    }
+
+    /// What paces the asks of the peer of this link for what it declares, where the link may have
+    /// lost some of it ([`Self::ask_declarations`]): `None` where it is not asked. The two are to
+    /// meet as peers, the only pair whose peer answers such an ask whole, and the link to carry both
+    /// the ask and its end.
+    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    #[cold]
+    #[inline(never)]
+    pub fn declarations_pace(&self) -> Option<crate::reask::Pace> {
+        use crate::extbound::InterestSent;
+        let asks = cfg!(all(feature = "declare-interest", feature = "alloc"))
+            && self.meets_remote_as_peer_hat() == Some(true)
+            && self.carries_interest(InterestSent::Final)
+            && self.carries_interest(InterestSent::Ask {
+                current: true,
+                future: true,
+                entities: true,
+                tokens: true,
+            });
+        asks.then(|| {
+            crate::reask::Pace::of_link(
+                self.keepalive_interval_ms(),
+                self.adopted_lease_ms(),
+                self.params.limits.declaration_sync_final_timeout_ms() as u64,
+            )
+        })
+    }
+
+    /// Ask the peer of this link for every subscriber, queryable and token it declares, on every
+    /// key, under `interest_id`, or, with `ends`, end that ask. What it asks it asks once: no
+    /// reconnect replays it, as a new link's peer tells all it declares by itself. CURRENT and
+    /// FUTURE together, as zenoh drops one that asks for the current entities alone
+    /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+    /// `"Current interests may only refer to tokens (illegal)"`). An ask the link's egress gate
+    /// refuses is not sent.
+    #[cold]
+    #[inline(never)]
+    pub fn ask_declarations(&self, interest_id: u64, ends: bool) -> Result<(), SendWireError> {
+        #[cfg(all(feature = "declare-interest", feature = "alloc"))]
+        {
+            #[cfg(wz_egress_gate)]
+            if !ends && self.interest_refused(true, true, true, 0, None) {
+                return Err(SendWireError::EgressRefused);
+            }
+            let kinds =
+                InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS;
+            #[cfg(feature = "tx-lend-only")]
+            {
+                use crate::lent_control::{interest_exact, interest_final};
+                let interest = match ends {
+                    true => interest_final(interest_id),
+                    false => interest_exact(interest_id, kinds, true, true, None)?,
+                };
+                self.dispatch_interest_lent(&interest, crate::sample::QosLevel::DEFAULT, None)
+            }
+            #[cfg(not(feature = "tx-lend-only"))]
+            {
+                use crate::interest_build::{build_interest_exact, build_interest_final};
+                let interest = match ends {
+                    true => build_interest_final(interest_id),
+                    false => build_interest_exact(interest_id, kinds, true, true, None)?,
+                };
+                self.dispatch_interest(interest, /*reliable=*/ true)
+            }
+        }
+        #[cfg(not(all(feature = "declare-interest", feature = "alloc")))]
+        {
+            let _ = (interest_id, ends);
+            Err(SendWireError::FeatureDisabled)
         }
     }
 

@@ -2384,6 +2384,36 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let _ = (peers, others);
     }
 
+    /// The peer answered an ask for all it declares whole: each subscriber and queryable it did not
+    /// say again is taken as undeclared, what is left is all it declares, and the matching watches
+    /// are re-evaluated so, as [`Self::miss_declarations_among`] re-evaluates them. The tokens it did
+    /// not say again are its caller's to take, one at a time (`TableViewMut::take_unheard`).
+    #[cold]
+    #[inline(never)]
+    pub fn let_go_unheard_among<O: OtherPeers, T: Storage>(
+        &mut self,
+        peers: &mut PeerTables<T>,
+        others: &O,
+    ) {
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let own_tables = &self.tables;
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let own = |criterion: &crate::declare::remote::Criterion| {
+            Self::own_half(own_tables, others, criterion)
+        };
+        #[cfg(feature = "declare-subscriber")]
+        self.remote_subscribers.let_go_unheard_of_kind(
+            peers.remote_subscribers_mut(),
+            crate::declare::remote::LocalMatch::new(&own),
+        );
+        #[cfg(feature = "declare-queryable")]
+        self.remote_queryables.let_go_unheard_of_kind(
+            peers.remote_queryables_mut(),
+            crate::declare::remote::LocalMatch::new(&own),
+        );
+        let _ = (peers, others);
+    }
+
     /// The liveliness gets that terminated, through `prune_liveliness_get_interest`.
     #[inline(never)]
     pub(crate) fn drain_get_prunes<S: LivelinessGetPrune, Q: RequesterTables>(

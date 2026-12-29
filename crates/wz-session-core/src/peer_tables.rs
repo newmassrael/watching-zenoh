@@ -144,6 +144,24 @@ impl<P: Storage> PeerTables<P> {
         self.remote.least_declared(&self.keys, kind, ids)
     }
 
+    /// The least of `ids` a declaration of `kind` marked unheard still is held under.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn least_unheard(
+        &self,
+        kind: crate::declare::remote::DeclKind,
+        ids: core::ops::RangeInclusive<u64>,
+    ) -> Option<u64> {
+        self.remote.least_unheard(&self.keys, kind, ids)
+    }
+
     /// The least of `ids` that is the key of a keyexpr the tables hold.
     #[cfg(all(
         feature = "session-multicast",

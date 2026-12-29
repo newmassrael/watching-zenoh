@@ -942,19 +942,7 @@ where
         // transport's buffers (`vendor/zenoh-pico/src/transport/manager.c` @
         // `ret = _z_open_link(zl, locator, session_cfg);`), so a refused dial has none to give back.
         let dialling = match ip.proto {
-            LinkProto::Udp => {
-                // Port 0 has the stack choose a free one, one per initiator session.
-                let socket = dial_socket::<U>(
-                    &self.net,
-                    self.local,
-                    ip.at,
-                    peer.endpoint(),
-                    self.shape.interface_bind,
-                )?;
-                let over = over_own::<U, N, P>(socket, Some(ip.at))?;
-                let ask = self.shape.datagram_rx_ask::<U>();
-                return self.shape.link::<P, X>(over, ask, place);
-            }
+            LinkProto::Udp => return self.link_datagram(ip.at, peer.endpoint(), place),
             LinkProto::Tcp => Dialing::Tcp(PendingStream(Some(self.dial.dial_for(ip.at, peer)?))),
             LinkProto::Tls => Dialing::Tls(PendingStream(Some(self.tls.dial_for(ip.at, peer)?))),
         };
@@ -963,6 +951,24 @@ where
             shape: self.shape,
         });
         Ok(())
+    }
+
+    /// The datagram link of a dial to `at`, made in `place` over a socket of its own as `endpoint`
+    /// states it. Out of line: what the endpoint states of a socket is read into this frame, which a
+    /// stream's dial, the deepest call of an open, does not then stand on.
+    #[inline(never)]
+    fn link_datagram(
+        &self,
+        at: SocketAddr,
+        endpoint: &str,
+        place: &mut dyn BodyPlace<IpLink<N, P, X>>,
+    ) -> Result<(), LinkOpenError> {
+        // Port 0 has the stack choose a free one, one per initiator session.
+        let bind = self.shape.interface_bind;
+        let socket = dial_socket::<U>(&self.net, self.local, at, endpoint, bind)?;
+        let over = over_own::<U, N, P>(socket, Some(at))?;
+        let ask = self.shape.datagram_rx_ask::<U>();
+        self.shape.link::<P, X>(over, ask, place)
     }
 }
 
@@ -4916,7 +4922,7 @@ mod tests {
             assert!(
                 matches!(
                     crate::dial::begin_held::<OneTask, _>(DialPeer::of(endpoint), &links),
-                    Err(Refusal::Link(LinkOpenError::Refused))
+                    Err(Refusal::Link(why)) if why.as_str() == LinkOpenError::Refused.as_str()
                 ),
                 "{endpoint}"
             );

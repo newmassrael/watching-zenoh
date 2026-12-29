@@ -677,6 +677,10 @@ pub mod locality;
 // no_std + no_alloc clean (one machine word); unconditional. The module documents itself from
 // inside, so its links resolve against its own items.
 pub mod link_restriction;
+// What came of each endpoint of a session (`call-cause`): how often it was tried and why the last
+// try came to no link, a row for each of the slots its links are named by.
+#[cfg(feature = "call-cause")]
+pub mod endpoint_tries;
 
 // Addressing a query to one node by its identity (policy `targeted-query`): the value's rules
 // and the refusal a build without the policy gives. no_std + no_alloc clean; unconditional.
@@ -1079,6 +1083,11 @@ pub mod get_legs;
 // tables ([`peer_tables`]) and the life ([`link_life`]) are.
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod face_row;
+
+// When a face asks its peer again for what it declares, after its link may have lost a declaration.
+// Gated as the row that keeps it ([`face_row`]) is.
+#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+pub mod reask;
 // The session's table of faces: a place for each face it may hold, its row and what its watchers
 // are still to be told, and the kind of face each place holds, the places laid out by a store of
 // the session's form (arena spans, a region's array).

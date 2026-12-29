@@ -53,9 +53,9 @@ use crate::driver_loop::InPlaceRecord;
 use crate::driver_loop::OwedToProjection;
 use crate::network_message::RequestRead;
 use crate::reply_stage::{Arrival, RequestFinals, StagesReplies};
-use crate::wireexpr_resolve::{
-    KeyexprBuf, KeyexprOut, KeyexprPastBound, MappingSpaces, ViewedParts,
-};
+#[cfg(feature = "request-query")]
+use crate::wireexpr_resolve::KeyexprOut;
+use crate::wireexpr_resolve::{KeyexprBuf, KeyexprPastBound, MappingSpaces, ViewedParts};
 
 /// The target and the QoS a Request's extension chain carries, each by the rule the owned path
 /// reads it by (`read_target_of`, `read_qos_of`), off the entries its view kept as its read

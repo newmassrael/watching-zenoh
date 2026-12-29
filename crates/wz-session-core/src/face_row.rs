@@ -23,6 +23,7 @@ use crate::bounded::{Storage, ZeroEmpty};
 use crate::dropped::DroppedLog;
 use crate::limits::SessionLimits;
 use crate::peer_tables::PeerTables;
+use crate::reask::Reask;
 
 /// The session half of one face's row, its peer's tables of the storage policy `P`, its read of
 /// its peer's Responses `R` (`()` in a session that
@@ -43,6 +44,9 @@ pub struct FaceRow<P: Storage = crate::bounded::Profile, R = ()> {
     /// What the session dropped of what the face's peer sent since its link came up, as its log is
     /// told of it: nothing in a build that writes no log.
     pub dropped: DroppedLog,
+    /// Where the face stands in asking its peer again for what a link that loses frames may have lost
+    /// of its declarations: nothing in a build that reacts to no loss.
+    pub reask: [Reask; crate::sn::GAPS_ARE_REACTED_TO as usize],
 }
 
 impl<P: Storage, R: Default> FaceRow<P, R> {
@@ -62,6 +66,7 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
                 retracting: _,
                 loses_unseen: _,
                 dropped: _,
+                reask: _,
             } = row;
         };
         // SAFETY: the caller's contract; each column is written once through a pointer to it.
@@ -70,6 +75,7 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
             addr_of_mut!((*at).retracting).write(false);
             addr_of_mut!((*at).loses_unseen).write(false);
             addr_of_mut!((*at).dropped).write(DroppedLog::default());
+            addr_of_mut!((*at).reask).write(Default::default());
         }
     }
 
@@ -106,6 +112,7 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
         self.retracting = false;
         self.loses_unseen = false;
         self.dropped = DroppedLog::default();
+        self.reask = Default::default();
     }
 }
 

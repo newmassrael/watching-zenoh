@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use wz_capi_port::{
-    EntityRow, FanoutError, PeerLists, Refusal, Retraction, SessionDrive, SubscriberSink, WireKey,
+    EntityRow, FanoutError, PeerLists, Refusal, Retraction, SubscriberSink, WireKey,
 };
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
@@ -434,7 +434,7 @@ fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_it
                 sim.give_room(STAND_IN_AT);
             }
             super::sim::speak_beside(STAND_IN_AT);
-            let stepped = SessionDrive::step_once(&*client, 100);
+            let stepped = wz_capi_port::SessionDrive::step_once(&*client, 100);
             let at_us = sim.clock().now_us() - since;
             assert!(
                 stepped.is_ok(),

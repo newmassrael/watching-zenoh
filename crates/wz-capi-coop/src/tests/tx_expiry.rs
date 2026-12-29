@@ -490,7 +490,15 @@ fn a_peer_that_speaks_and_takes_nothing_past_the_stated_bound_loses_its_link() {
                 assert!(step(), "round {round} (seed {seed:#x})");
             }
             sim.give_room(STAND_IN_AT);
-            assert!(step(), "round {round} (seed {seed:#x})");
+            // A step that finds input reads it before it writes, and its peer speaks beside each: the rest
+            // of the cut frame leaves in a later one. The next put is made on a link that owes nothing, as
+            // one made while the link still owes that rest has no room and its own wait is spent.
+            let mut steps = 0;
+            while steps == 0 || publisher.owes_write() {
+                assert!(step(), "round {round} (seed {seed:#x})");
+                steps += 1;
+                assert!(steps < 10, "the rest left with the room (seed {seed:#x})");
+            }
         }
         assert_eq!(sim.cut_writes().len(), 4, "CONTROL: a part went each time");
         sim.cut_the_next_write(STAND_IN_AT, 5);
@@ -1464,7 +1472,7 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
         } else {
             1_000_000..CLOSE_WAIT_US
         };
-        for (first, second, reads_at_us, ends_us) in [
+        let stated = [
             (Some(leased(SHORT_LEASE_MS)), None, 1_000_000, by_lease),
             #[cfg(feature = "link-times")]
             (
@@ -1480,7 +1488,8 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
                 2_500_000,
                 2_500_000..LONG_WAIT_MS * 1_000,
             ),
-        ] {
+        ];
+        for (first, second, reads_at_us, ends_us) in stated {
             let sim = Sim::new(seed);
             let gone = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
             let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
