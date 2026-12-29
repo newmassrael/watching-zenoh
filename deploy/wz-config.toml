@@ -3932,7 +3932,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["peer"]
-help = "A unicast udp/ endpoint a peer listens on: one socket whose peers are told apart by the address each datagram came from, each a face of its own (wz-own). Off, a udp/ endpoint to listen on is refused by name as a scheme the links do not carry, as zenoh-pico's POSIX link has no such listener, and a peer accepts over tcp/ alone."
+help = "A unicast udp/ endpoint a peer listens on: one socket whose peers are told apart by the address each datagram came from, each a face of its own (wz-own). Off, a udp/ endpoint to listen on is refused by name as a scheme the links do not carry, as zenoh-pico's POSIX link has no such listener, and a peer accepts over tcp/ alone. A listener on every address (0.0.0.0, ::) answers each peer from the address that peer reached, on Linux, Android, macOS and Windows; on another system the system's routes pick the address it answers from, so a peer there dials the one they pick or the listener names one address."
 
 [[capability]]
 id = "link-admission"
@@ -11324,11 +11324,14 @@ the rest of the key, or the whole key, whichever takes the fewest bytes, with
 no declaration first; a key with a wildcard goes by an id only when the
 dictionary holds that exact pattern, a peer that announced itself a router is
 sent the declared form, and a reply on the key of a query that came by an id
-of the dictionary names it by that id and rest, its mapping bit turned. A peer
-that does not hold the same dictionary cannot read what `shared` sends, so both
-ends of the link must hold it. Every node that holds the dictionary reads an id
-only the dictionary names, whatever its own value. The value is the session's,
-and an endpoint the configuration dials or listens on may be stated a value of
+of the dictionary names it by that id and rest, its mapping bit turned. A node
+tells its peer in the handshake which dictionary it holds, and only where the
+peer told of the same one does `shared` name a key by it: to a peer that told of
+another, which the link's log says, or of none, the link is of `declared`. An id
+its peer declared no key by is read in the dictionary on the same links, whatever
+the node's own value; on any other the peer numbers keys of its own, and such an
+id names nothing.
+The value is the session's, and an endpoint the configuration dials or listens on may be stated a value of
 its own (zext/key-ids/links, zext_config_set_key_wire_form), which every link
 to or from that endpoint takes. A session opened with `shared`, for itself or an
 endpoint, and no dictionary is refused, and so is one whose value is not

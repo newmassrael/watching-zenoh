@@ -570,21 +570,14 @@ impl<'a> JoinsToRead<'a> {
         #[cfg(not(feature = "link-settings"))]
         let _ = row;
         join.with_endpoint(|endpoint| {
-            let read = GroupPlan::read(
+            GroupPlan::read(
                 endpoint,
                 wz_runtime_coop::group_transport::GroupOptions {
                     loopback: join.loopback,
                 },
                 #[cfg(feature = "link-settings")]
                 self.statements.of(Some(super::EndpointAt::Group(row))),
-            );
-            // Told here, as no row keeps the text of an endpoint that names no group.
-            if wz_session_core::diag::Doublings::TELLS {
-                if let Err(why) = &read {
-                    tell_not_joined(endpoint, *why);
-                }
-            }
-            read
+            )
         })
     }
 
@@ -596,8 +589,19 @@ impl<'a> JoinsToRead<'a> {
     /// `place` is valid for a write of one join, which nothing reads before it.
     #[inline(never)]
     unsafe fn read_into(self, join: (usize, &GroupJoin<&str>), place: *mut ReadJoin) {
-        // SAFETY: the caller's contract.
-        unsafe { place.write(self.read(join)) }
+        let (_, stated) = join;
+        // SAFETY: the caller's contract, which has the place hold the join written into it here.
+        let read = unsafe {
+            place.write(self.read(join));
+            &(*place).endpoint
+        };
+        // Told here, as no row keeps the text of an endpoint that names no group, and of the row's
+        // own plan: one kept to be asked is a second of them on this frame.
+        if wz_session_core::diag::Doublings::TELLS {
+            if let Err(why) = read {
+                tell_not_joined(stated.endpoint, *why);
+            }
+        }
     }
 }
 
@@ -2882,10 +2886,53 @@ impl<
         over
     }
 
+    /// Whether a member of the group owes this session tokens (`MulticastDispatcher::owes_tokens`).
+    /// Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn owes_tokens(&self) -> bool {
+        self.table().is_some_and(|table| table.owes_tokens())
+    }
+
+    /// Ask the group by `interest_id` for the tokens its members hold on `keyexpr`, a liveliness
+    /// subscriber's key, as one of them owes some (`Self::owes_tokens`). Whether it was asked: not
+    /// where the session's egress rules refuse it. Under the row's send place and the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn ask_tokens_again(
+        &self,
+        push: &GroupTx<K, C>,
+        interest_id: wz_session_core::wire_id::InterestId,
+        keyexpr: &str,
+    ) -> bool {
+        #[cfg(feature = "access-acl-multicast")]
+        if told_refused(
+            push,
+            JudgedKind::Interest {
+                current: true,
+                future: false,
+                tokens: true,
+            },
+            Some(keyexpr),
+        ) {
+            return false;
+        }
+        // Named whole: a member may have lost the declaration of the key. Those a token is named by
+        // are asked for with it, as this session may have lost one.
+        let key = self.declarations().names(keyexpr, (0, Some(keyexpr)));
+        let send = |message: &OutboundMessage<'_>| push.push(message);
+        let kinds = if self.declarations().declares_keyexprs() {
+            InterestKinds::TOKENS | InterestKinds::KEYEXPRS
+        } else {
+            InterestKinds::TOKENS
+        };
+        let _ = ask(send, u64::from(interest_id), kinds, true, false, key);
+        true
+    }
+
     /// Ask the group by `interest_id` for all its members declared and hold, as what one of them
     /// declared is owed (`MulticastDispatcher::asks_returned`) and as this session joins: every
     /// kind a loss takes back, the keyexprs where the members declare them, which they answer ahead
-    /// of what is named by them. One Interest, so one datagram. The declarations to come are asked
+    /// of what is named by them, and no token: the asks for those are `tokens`, made ahead of it
+    /// (`Self::ask_tokens_again`). One Interest, so one datagram. The declarations to come are asked
     /// for with those held: a node of zenoh's rules takes no ask of the subscribers and queryables
     /// held alone (`zenoh/src/net/routing/dispatcher/interests.rs` @
     /// `Current interests may only refer to tokens (illegal)`), and a member says them anyway;
@@ -2895,6 +2942,7 @@ impl<
         &self,
         push: &GroupTx<K, C>,
         interest_id: wz_session_core::wire_id::InterestId,
+        tokens: TokenAsks,
     ) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         if told_refused(
@@ -2902,14 +2950,13 @@ impl<
             JudgedKind::Interest {
                 current: true,
                 future: true,
-                tokens: true,
+                tokens: false,
             },
             None,
         ) {
             return false;
         }
-        let entities =
-            InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS;
+        let entities = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
         let kinds = if self.declarations().declares_keyexprs() {
             entities | InterestKinds::KEYEXPRS
         } else {
@@ -2918,7 +2965,7 @@ impl<
         self.ask_held(push, u64::from(interest_id), kinds, true);
         self.cells().asked_returned.set(interest_id);
         if let Some(table) = self.table() {
-            table.note_asked();
+            table.note_asked(tokens.taken, tokens.made);
         }
         true
     }
@@ -3250,15 +3297,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         let mut droppable = false;
         #[cfg(wz_two_ways)]
-        let mut bare = None;
-        #[cfg(wz_two_ways)]
         let meta = self.actions.numbered_meta(
             (key.mapping_id, suffix),
             put.kind,
             &wz_session_core::byte_run::RunRef::of(put.payload),
             put.meta,
             put.reliable,
-            &mut bare,
         );
         #[cfg(not(wz_two_ways))]
         let meta = put.meta;
@@ -4830,10 +4874,18 @@ impl<
     /// it so said again all it declares (`MulticastDispatcher::note_answered`). Under the session's
     /// lock.
     pub(super) fn note_answered(&self, sender: u64, id: u64) -> bool {
-        id == u64::from(self.cells().asked_returned.get())
-            && member_row(sender)
-                .zip(self.member_table())
-                .is_some_and(|(row, table)| table.note_answered(row))
+        let Some((row, table)) = member_row(sender).zip(self.member_table()) else {
+            return false;
+        };
+        let last = u64::from(self.cells().asked_returned.get());
+        match last.checked_sub(id) {
+            Some(0) => table.note_answered(row),
+            Some(ahead) if ahead <= u64::from(table.tokens_asked()) => {
+                table.note_tokens_answered(row);
+                false
+            }
+            _ => false,
+        }
     }
 
     /// The member whose records are handed under the tag `sender` declared something by the number of
@@ -5817,6 +5869,19 @@ wz_session_core::thin_fn_mut! {
     /// not a second copy behind a vtable's `call_once`.
     pub(super) struct LendTx<K, C>: FnMut(tx: &GroupTx<K, C>)
     where [K: ?Sized + DynSink, C: ClockSource];
+}
+
+#[cfg(feature = "liveliness")]
+pub(super) use wz_session_core::multicast_dispatch::TOKEN_ASKS;
+
+/// The asks for tokens made ahead of one ask of what a group's members declared
+/// (`GroupFace::ask_tokens_again`), under the ids right before its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TokenAsks {
+    /// How many ids they took.
+    pub(super) taken: u8,
+    /// How many were made, the rest refused by the session's egress rules.
+    pub(super) made: u8,
 }
 
 /// What came of a get asked of a group ([`GroupFace::ask`], [`GroupFace::ask_tokens`]). One it was

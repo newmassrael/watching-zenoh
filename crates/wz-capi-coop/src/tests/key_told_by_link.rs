@@ -428,17 +428,20 @@ enum Before {
 #[cfg(feature = "shared-key-ids")]
 const DICTIONARY_ID: u16 = 40;
 
-/// The dictionary `before` states, `policy` naming the keys by it.
-fn key_ids(before: Before, policy: &mut SessionPolicy) -> crate::OpenKeyIds {
+/// The dictionary `before` states, `policy` naming the keys by it and each node of `sim` that is no
+/// router holding it too.
+fn key_ids(sim: &Sim, before: Before, policy: &mut SessionPolicy) -> crate::OpenKeyIds {
     #[cfg(feature = "shared-key-ids")]
     if before == Before::InDictionary {
         policy
             .select_key_wire_form(wz_session_core::policy::KeyWireForm::Shared)
             .expect(EVERY);
-        let ids = wz_session_core::shared_key_ids::KeyIds::new([(DICTIONARY_ID, "lab/x")]);
-        return crate::OpenKeyIds::shared(ids.expect("a valid dictionary"));
+        let ids = wz_session_core::shared_key_ids::KeyIds::new([(DICTIONARY_ID, "lab/x")])
+            .expect("a valid dictionary");
+        sim.stand_ins_hold(ids.clone());
+        return crate::OpenKeyIds::shared(ids);
     }
-    let _ = (before, policy);
+    let _ = (sim, before, policy);
     crate::OpenKeyIds::none()
 }
 
@@ -462,7 +465,7 @@ fn a_key_with_a_match_is_told_inside_each_declaration_as_at_declare_tells_it() {
         policy.select_write_filter_scope(scope).expect(EVERY);
         policy.select_declared_key_retire(retire).expect(EVERY);
         policy.select_redeclared_key_announce(again).expect(EVERY);
-        let ids = key_ids(before, &mut policy);
+        let ids = key_ids(&sim, before, &mut policy);
         let (listener, to) = listening_with(&sim, policy, ids);
         let peer = dials(&sim, &listener, to, 3, 1);
         declares(&sim, &listener, &peer, 1, subscribes);
@@ -553,7 +556,7 @@ fn a_key_of_the_dictionary_is_declared_with_no_look_for_a_match() {
         let sim = Sim::new(seed);
         let mut policy = policy_of(announce);
         policy.select_write_filter_scope(scope).expect(EVERY);
-        let ids = key_ids(Before::InDictionary, &mut policy);
+        let ids = key_ids(&sim, Before::InDictionary, &mut policy);
         let (listener, to) = listening_with(&sim, policy, ids);
         let peer = dials(&sim, &listener, to, 3, 1);
         // The final it answers this filter's Interest with makes the peer one that answers them.
@@ -593,7 +596,7 @@ fn a_key_of_the_dictionary_waits_where_a_peer_does_not_hold_it() {
         let sim = Sim::new(seed);
         let mut policy = policy_of(announce);
         policy.select_write_filter_scope(scope).expect(EVERY);
-        let ids = key_ids(Before::InDictionary, &mut policy);
+        let ids = key_ids(&sim, Before::InDictionary, &mut policy);
         let (listener, to) = listening_with(&sim, policy, ids);
         let peer = dials(&sim, &listener, to, 3, 1);
         let router = dials_as(&sim, &listener, to, 4, 2, WhatAmI::Router);
@@ -661,7 +664,7 @@ fn a_dictionarys_key_is_asked_for_by_its_id_where_its_peer_holds_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let mut policy = policy_of(DeclaredKeyAnnounce::AtFirstMatch);
-        let ids = key_ids(Before::InDictionary, &mut policy);
+        let ids = key_ids(&sim, Before::InDictionary, &mut policy);
         let (listener, to) = listening_with(&sim, policy, ids);
         let peer = dials(&sim, &listener, to, 3, 1);
         let router = dials_as(&sim, &listener, to, 4, 2, WhatAmI::Router);
@@ -690,7 +693,7 @@ fn a_dictionarys_key_is_told_a_router_that_comes_up_later() {
         let sim = Sim::new(seed);
         let mut policy = policy_of(announce);
         policy.select_write_filter_scope(scope).expect(EVERY);
-        let ids = key_ids(Before::InDictionary, &mut policy);
+        let ids = key_ids(&sim, Before::InDictionary, &mut policy);
         let (listener, to) = listening_with(&sim, policy, ids);
         let peer = dials(&sim, &listener, to, 3, 1);
         publishes(&listener, "lab/x");
