@@ -232,9 +232,14 @@ fn a_reply_waits_beside_another_link_and_reads_it() {
     });
 }
 
-/// The values the other peer puts while a reply waits, each of its own number.
+/// The bytes of input the session keeps beside the links' own buffers.
 #[cfg(all(feature = "listen", wz_reads_on))]
-const VALUE: usize = 1_024;
+const KEPT: usize = wz_session_core::caps::PICO_UNICAST_BATCH_BYTES;
+
+/// The values the other peer puts while a reply waits, each of its own number: four dozen of them are more
+/// than a link's buffer holds, and no more than it and what is kept beside it do.
+#[cfg(all(feature = "listen", wz_reads_on))]
+const VALUE: usize = KEPT / 64;
 
 /// The `number`th of the values [`VALUE`] bytes long.
 #[cfg(all(feature = "listen", wz_reads_on))]
@@ -391,13 +396,14 @@ fn an_end_beside_a_waiting_reply_hands_over_nothing_kept() {
                 }
                 beside_the_next_withheld_room(move || {
                     assert_eq!(super::sim::unread_from(beside), 0, "CONTROL: all read");
-                    at_us.set(Some(clock.now_us()));
                     if closes {
                         SessionDrive::close(&*ends);
                     } else {
                         let _ = ends.undeclare_entity(row);
                         room_again(STAND_IN_AT);
                     }
+                    // The close's own drain waits for the peer first.
+                    at_us.set(Some(clock.now_us()));
                 });
             });
             sim.steps_until(&engine, 0, "the router to see the queryable", || {
@@ -446,13 +452,26 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
     use super::get::{ask, remote_get};
     use std::cell::Cell;
     use std::rc::Rc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    /// Of the two answers, a part no larger than a link's batch lies between the sessions at once.
-    const WINDOW: usize = 4_096;
-    fn read_on_beside(engine: EngineHold<IpEngine>, waits: Rc<Cell<usize>>) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    /// The replies of each answer: no more than a session takes off its link beside its own.
+    const EACH: u8 = if KEPT < 16_384 { 1 } else { REPLIES };
+    /// Of the two answers, a part shorter than one reply lies between the sessions at once.
+    const WINDOW: usize = 1_024;
+    /// A session and whether its callback is under way.
+    type End = (EngineHold<IpEngine>, Arc<AtomicBool>);
+    /// What the threads of both sessions do beside a wait of one of them: one inside its callback waits
+    /// too, reading on, and one outside steps, which is where its own callback begins.
+    fn both_go_on(ends: [End; 2], waits: Rc<Cell<usize>>) {
         waits.set(waits.get() + 1);
-        engine.reads_on_beside();
-        beside_the_next_withheld_room(move || read_on_beside(engine, waits));
+        let (next, count) = (ends.clone(), waits.clone());
+        beside_the_next_withheld_room(move || both_go_on(next, count));
+        for (engine, inside) in &ends {
+            if inside.load(Ordering::SeqCst) {
+                engine.reads_on_beside();
+            } else {
+                super::sim::step_beside(engine);
+            }
+        }
     }
     let far = std::net::IpAddr::from([10, 0, 0, 3]);
     each_seed(|seed| {
@@ -480,20 +499,24 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
             let config = of(0xc1, wz_session_core::WhatAmI::Client);
             sim.open_ip_on(far, config.dial(vec![format!("tcp/{at}")]))
         };
-        let (inside, most) = (Arc::<AtomicUsize>::default(), Arc::<AtomicUsize>::default());
+        let [near_inside, far_inside] = [(); 2].map(|()| Arc::<AtomicBool>::default());
+        let both = Arc::<AtomicBool>::default();
         let refused = Arc::<AtomicUsize>::default();
-        for (engine, key) in [(&near, "demo/near"), (&far, "demo/far")] {
-            let (inside, most) = (inside.clone(), most.clone());
+        for (engine, key, own, other) in [
+            (&near, "demo/near", &near_inside, &far_inside),
+            (&far, "demo/far", &far_inside, &near_inside),
+        ] {
+            let (own, other, both) = (own.clone(), other.clone(), both.clone());
             let refused = refused.clone();
             declare(engine, key, move |engine, query, row| {
-                let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
-                most.fetch_max(now, Ordering::SeqCst);
-                for number in 0..REPLIES {
+                own.store(true, Ordering::SeqCst);
+                both.fetch_or(other.load(Ordering::SeqCst), Ordering::SeqCst);
+                for number in 0..EACH {
                     if reply_own(engine, query, row, &[number; LONG]).is_err() {
                         refused.fetch_add(1, Ordering::SeqCst);
                     }
                 }
-                inside.fetch_sub(1, Ordering::SeqCst);
+                own.store(false, Ordering::SeqCst);
             });
         }
         let _far_turned = sim.beside(&far);
@@ -501,8 +524,11 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
         sim.rest(&near);
         sim.bound_streams(WINDOW);
         let waits = Rc::<Cell<usize>>::default();
-        let (reads, counts) = (near.clone(), waits.clone());
-        sim.beside_withheld_room(move || read_on_beside(reads, counts));
+        let (ends, counts) = (
+            [(near.clone(), near_inside), (far.clone(), far_inside)],
+            waits.clone(),
+        );
+        sim.beside_withheld_room(move || both_go_on(ends, counts));
         let began = sim.clock().now_us();
         let opts =
             remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
@@ -516,12 +542,12 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
         });
         beside_the_next_withheld_room(|| ());
         assert!(waits.get() > 0, "CONTROL: a wait was made");
-        assert_eq!(most.load(Ordering::SeqCst), 2, "CONTROL, seed {seed:#x}");
+        assert!(both.load(Ordering::SeqCst), "CONTROL, seed {seed:#x}");
         assert_eq!(refused.load(Ordering::SeqCst), 0, "seed {seed:#x}");
         let waited_us = sim.clock().now_us() - began;
         assert!(waited_us < WAIT_US, "{waited_us} us, seed {seed:#x}");
         for leg in &legs {
-            assert_eq!(leg.lock().unwrap().replies.len(), usize::from(REPLIES));
+            assert_eq!(leg.lock().unwrap().replies.len(), usize::from(EACH));
         }
     });
 }

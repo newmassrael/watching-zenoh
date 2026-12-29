@@ -2136,6 +2136,21 @@ pub(crate) fn passes_in_the_world(us: u64) -> bool {
     live
 }
 
+/// Step `engine` once, bounded at nothing, inside a wait of another session's
+/// (`Sim::beside_withheld_room`), as a thread of its own would: with none of the marks of the locks the
+/// waiting call holds (`step_turned`), of which none is `engine`'s. A session in a step already is left
+/// to it.
+#[cfg(all(wz_reads_on, feature = "listen", feature = "push", feature = "query"))]
+pub(super) fn step_beside(engine: &IpEngine) {
+    let step = || {
+        let _ = SessionDrive::step_once(engine, 0);
+    };
+    #[cfg(debug_assertions)]
+    wz_runtime_coop::sync::RankHeld::on_another_thread(step);
+    #[cfg(not(debug_assertions))]
+    step();
+}
+
 /// Turn this thread's world once, as `Sim::turn` does, where no borrow of the simulation reaches:
 /// inside what a test set beside a wait (`Sim::beside_withheld_room`), which outlives the test's.
 pub(super) fn turn_beside() {
@@ -2261,6 +2276,16 @@ pub(super) fn unread_from(peer: SocketAddr) -> usize {
         + datagrams
             .map(|datagram| datagram.bytes.len())
             .sum::<usize>()
+}
+
+/// How many datagrams wait at the ends of `host` for a read, on this thread's world, where no borrow of
+/// the simulation reaches: inside what a test set beside a wait (`Sim::beside_withheld_room`).
+#[cfg(all(wz_reads_on, feature = "listen", feature = "group"))]
+pub(super) fn datagrams_waiting_at(host: IpAddr) -> usize {
+    let net = WORLD.with(World::net);
+    let net = net.state();
+    let ends = net.queues.iter().filter(|(at, _)| at.ip() == host);
+    ends.map(|(_, queue)| queue.len()).sum()
 }
 
 /// What each stream of the host [`Sim::record_writes_from`] names carried away from it, as
