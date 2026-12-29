@@ -25470,7 +25470,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// short of a peer it goes on without (`cut`), which the delivery after the hold
     /// hands out, and is refused in this same hold when the call answers
     /// an error (`refused`), before any delivery can retire it. Whether the get stood.
+    // Out of line: the issue settles a get at four places, and inlined each kept its own in the
+    // frame every leg is sent under.
     #[cfg(feature = "query")]
+    #[inline(never)]
     fn settle_issue(
         &self,
         core: &mut EngineState<L, C, Abi>,
@@ -29671,13 +29674,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.end_links();
         // The rows of the session's own declarations, its tokens among them, and the callbacks
         // they hold, go after the lock is let go of, one row at a time (`Self::let_go_of_rows`).
-        // The watches end with the session; their sinks, and the C contexts they hold, are let go
-        // of with no lock held.
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        let watches = self.decl_watches.close(joins);
         // A closed session runs no periodic job: each ends with it, a waiting one let go of by the
         // walk of the rows, as what it holds (a place of the session's) goes back under this lock
         // (`Self::let_go_of_rows`), a running one by its runner.
@@ -29697,6 +29693,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // more would hold its end past the time it was asked with.
         #[cfg(feature = "query")]
         self.retire_gets_by(GetsPicked::Each, joins, self.lock_called());
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        self.let_go_of_watches(joins);
         #[cfg(any(feature = "listen", feature = "group"))]
         let read_us = self.drain_links();
         // Its one link's own end drains its close, with the session held: no row beside it keeps a
@@ -29750,17 +29751,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // turn by turn (`driven`).
         #[cfg(feature = "driven-reader")]
         self.tell_driver_of_the_close();
-        // A sink out for a call on another thread is let go of here after the call returns.
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        for gone in watches {
-            gone.let_go(
-                |held| self.join(held),
-                |sink| self.drop_by(LetGoBy::Close, sink),
-            );
-        }
         // What publishes handed to the session and it never sent goes with it, let go of with no
         // lock held, as a sent leg is.
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -29788,6 +29778,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A close beside this one returns from here on, and its program may let go of the session.
         #[cfg(feature = "threads")]
         self.raise(self.standing.stage().saturating_add(Standing::ENDED));
+    }
+
+    /// The watches of the peers' declarations end with the session, which its close released: each
+    /// sink, and the C context it holds, is let go of here with no lock held, one out for a call on
+    /// another thread after the call returns.
+    // Out of line, ahead of the waits for the links: what every watch left lies in this frame, which
+    // has returned before the close writes what its links owe.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    #[inline(never)]
+    fn let_go_of_watches(&self, joins: bool) {
+        let watches = {
+            let _held = self.lock_called();
+            self.decl_watches.close(joins)
+        };
+        for gone in watches {
+            gone.let_go(
+                |held| self.join(held),
+                |sink| self.drop_by(LetGoBy::Close, sink),
+            );
+        }
     }
 
     /// Drain the closes of the session's links, told their end ([`Ending::end_links`]): each turn
