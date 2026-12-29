@@ -5988,9 +5988,9 @@ mod tests {
         }
     }
 
-    /// A port of a session the program drives that the program refuses at once is refused by its listen, as
-    /// a port of any transport is. Turned red by a port kept under way whatever the program
-    /// answered.
+    /// A port of a session the program drives that the program refuses at once is refused by its
+    /// listen, as a port of any transport is. Turned red by a port kept under way whatever the
+    /// program answered.
     #[test]
     fn a_port_of_a_bound_transport_the_program_refuses_at_once_is_refused() {
         let (script, transport) = bindable();
