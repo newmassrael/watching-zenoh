@@ -628,15 +628,22 @@ The end of a call says whether something waits for it. A link's step that is tol
 of the link and only then hands what waited (`Session::hand_waited`), one reply in each call, its room
 given back after each and given to one link left behind, in rotation over the links. An owner of the
 pool is marked blocked for that time, so its links are read by another, and the seat gives the calls to
-an owner as it gives the ends of gets. A step that made such a call reads no other
+an owner as it gives the ends of gets. The other owner may stand in a call of its own, which no mark
+tells: ten milliseconds after it began, the owner leaves the rest owed to the pool (`OwnerPool::owe`),
+and an owner makes the calls owed for a session once between two turns of its links. A step that made such a call reads no other
 record, of any kind, before it lets go of the link: a slow subscriber's Push behind the answer would hold
 up what waited. Nor does a step go on past a call that returns ten milliseconds or more after it began.
 So where a thread reads several links, each waits for one call of every link that answers, one round of
-them, and not for those of a batch, however the answers lie in their frames.
+them, and not for those of a batch, however the answers lie in their frames. The pass behind a look at
+the session's own entries, which a read whose links always hold input makes once in `UNLOOKED_UNITS`,
+reads every link as well: the look asked for none of them.
 
 A link left behind keeps its receive buffer. So a host's session has a buffer for each link
-(`RX_POOL_BUFFERS`); an image for no operating system has two by default, and there a link that finds
-none free is read late, not lost.
+(`RX_POOL_BUFFERS`); an image for no operating system has two by default. Wherever the links that answer
+hold every buffer, another link is read only as one of them is read through: late by the calls of the
+answers left, not lost. Where the memory of a session is committed in parts, its open commits two of
+them and each other one as a link first holds it. A link whose buffer finds no memory then waits as one
+that finds none free does, and asks again.
 
 ### Its ends, and its lease
 

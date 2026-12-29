@@ -789,13 +789,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// came meanwhile, one in each call and its room given back after each, till none waits, then the
     /// ends left to follow them. A walk and no call within a call, so replies that keep coming take no
     /// more stack. An owner of the pool is marked blocked meanwhile, so the links it holds are read by
-    /// another however long the calls stand.
+    /// another however long the calls stand; and past `CALLS_US` it leaves the rest owed to the pool
+    /// and reads its links between, for every other owner may stand in a call of its own.
     #[cfg(feature = "query")]
     #[cold]
     #[inline(never)]
     pub(super) fn hand_what_waited(&self) {
         #[cfg(all(wz_leaves_answers, wz_owners))]
-        let mut blocked = None;
+        let (mut blocked, began_us) = (None, self.owners_now_us());
         while let Some(waited) = self
             .unreleased()
             .and_then(|mut core| tables_mut(&mut core.0.app).take_waiting())
@@ -822,6 +823,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !matches!(end, CallEnd::Again) {
                     self.get_call_ended(end);
                 }
+            }
+            #[cfg(all(wz_leaves_answers, wz_owners))]
+            if self.owe_waiting(began_us) {
+                return;
             }
         }
         // Nothing waits: whatever a link left behind has the call or the room now.
