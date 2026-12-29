@@ -527,6 +527,17 @@ fn answered_as_its_wait_ends(
             if matches!(ends, Ends::Spent { .. }) {
                 sim.give_room(full);
             }
+            #[cfg(feature = "call-cause")]
+            if answer.is_err() {
+                use wz_session_core::link::LinkCauseKind;
+                let told = world.noted.get().map(|noted| noted.cause.kind);
+                match ends {
+                    Ends::Leaves(Leaves::Reset) => assert_eq!(told, Some(LinkCauseKind::Reset)),
+                    #[cfg(not(wz_in_place))]
+                    Ends::Closed => assert_eq!(told, Some(LinkCauseKind::ClosedHere)),
+                    _ => {}
+                }
+            }
             sim.turns_to_rest();
             let heard = world.heard[1].lock().unwrap();
             return (
@@ -542,7 +553,8 @@ fn answered_as_its_wait_ends(
 /// A write whose wait for its full link ends with that link gone, by its client's leaving in any way
 /// or by the close of its own session, is answered as taken in part where the other link took it,
 /// whether or not it may be dropped and whichever way it is made: its value is on one link and will
-/// be on the other never. In a session that accepts what no link sent it is answered as sent.
+/// be on the other never. In a session that accepts what no link sent it is answered as sent. One
+/// that failed notes what ended its link, the session's own close too.
 /// The second client heard it either way, and one that asks for nothing hides the loss no more than
 /// one that does: a put is sent on every link. Turned red by a leg the end of a wait leaves unsaid
 /// (`Session::legs_left`), or by a loss another link's taking hides (`SendWait::answer`).

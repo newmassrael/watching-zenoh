@@ -1580,11 +1580,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         if wait.left_by(no_room) && !(last && wait.ends_in_a_drop()) {
-            // The one link it waited on is the one that went.
-            let alone = asked
-                .next_from(0)
-                .filter(|at| asked.next_from(at.saturating_add(1)).is_none());
-            self.lost_in_wait(wait, alone);
+            self.lost_in_wait(wait, Some((asked, no_room)));
         }
     }
 
@@ -1625,26 +1621,55 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A link the message of `wait` waited on is gone, or the session with it: the message is one
     /// that link failed, where the session answers such a write (`Session::answers_unsent`),
-    /// whether or not another link took it (`SendWait::answer`). `went` is the place of that link
-    /// where the message waited on it alone, `None` where which of several went is not known.
+    /// whether or not another link took it (`SendWait::answer`). `legs` are the places it was
+    /// waited for on and those of them found with no room again, `None` where the session ended.
     #[cfg(wz_waits_find_lost)]
     #[cold]
-    pub(super) fn lost_in_wait(&self, wait: &SendWait, went: Option<usize>) {
+    pub(super) fn lost_in_wait(&self, wait: &SendWait, legs: Option<(&DroppedOn, &DroppedOn)>) {
         let fails = self.answers_unsent();
         #[cfg(all(feature = "push", feature = "call-cause"))]
         if fails {
-            use wz_session_core::link::{LinkCause, LinkCauseKind};
-            match went {
-                Some(at) => self.note_unsent_at(at, FanoutError::LinkLost),
-                None => wz_session_core::write_failure::on_link(
-                    None,
-                    LinkCause::new(LinkCauseKind::Other, 0),
-                ),
+            match legs {
+                Some((asked, no_room)) => self.note_went(asked, no_room),
+                None => self.note_last_end(),
             }
         }
         #[cfg(not(all(feature = "push", feature = "call-cause")))]
-        let _ = went;
+        let _ = legs;
         wait.lost.set(Some(fails));
+    }
+
+    /// Note the links that went of those at the places `asked` a message of the calling thread's
+    /// waited on, one at least: the one place not of `no_room`, or each such place whose link is
+    /// gone, where others of them took the message or refused it.
+    #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
+    #[cold]
+    #[inline(never)]
+    fn note_went(&self, asked: &DroppedOn, no_room: &DroppedOn) {
+        let next = |mut from: usize| loop {
+            let at = asked.next_from(from)?;
+            from = at.saturating_add(1);
+            if !no_room.contains(at) {
+                return Some((at, from));
+            }
+        };
+        let Some((mut at, mut from)) = next(0) else {
+            return;
+        };
+        let alone = next(from).is_none();
+        loop {
+            #[cfg(not(wz_dial_alone))]
+            let went = alone || self.link_went(at, asked);
+            #[cfg(wz_dial_alone)]
+            let went = alone;
+            if went {
+                self.note_unsent_at(at, FanoutError::LinkLost);
+            }
+            match next(from) {
+                Some(then) => (at, from) = then,
+                None => return,
+            }
+        }
     }
 
     /// The links of `no_room` have no room for a message of the calling thread's, which waits for

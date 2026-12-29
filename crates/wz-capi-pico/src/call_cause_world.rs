@@ -534,8 +534,9 @@ fn a_get_past_those_that_wait_tells_their_limit() {
 
 /// The second undeclaration of a subscriber, whose place another holds, tells a stale handle, and the
 /// other hears on; a put through the words a program kept of a publisher let go of is sent for
-/// neither it nor the one in its place. Turned red by a handle read without the generation of its
-/// row.
+/// neither it nor the one in its place, and tells the stale handle, where one nobody subscribed to
+/// tells nothing. Turned red by a handle read without the generation of its row, or by a put that
+/// went nowhere answered as one its filter held back.
 #[test]
 fn a_handle_let_go_of_is_stale_and_leaves_the_one_in_its_place() {
     let world = World::new();
@@ -587,9 +588,20 @@ fn a_handle_let_go_of_is_stale_and_leaves_the_one_in_its_place() {
             world.turns_to_rest();
             (code, heard.get())
         };
-        assert_eq!(put(&kept), (Z_OK, 0), "nothing is sent for the old handle");
+        let before = fail_for_a_key();
+        let (code, heard) = put(&kept);
+        assert_eq!((code, heard), (Z_ERR_ENTITY_UNKNOWN, 0), "the old handle");
+        assert_eq!(last(), next(before, code, LinkCauseKind::StaleHandle));
+        let before = last();
         assert_eq!(put(&publisher), (Z_OK, 1), "the ones in their places stand");
         z_subscriber_drop(z_subscriber_move(&mut other));
+        world.turns_to_rest();
+        assert_eq!(
+            put(&publisher),
+            (Z_OK, 1),
+            "CONTROL: nobody subscribes to it"
+        );
+        assert_eq!(last(), before);
         z_publisher_drop(z_publisher_move(&mut publisher));
     }
     world.end([answering, sending]);
