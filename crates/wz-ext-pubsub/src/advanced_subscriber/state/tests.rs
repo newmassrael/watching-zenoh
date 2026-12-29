@@ -845,7 +845,7 @@ fn a_step_that_stops_at_a_first_sample_leaves_it_whole() {
         let record = first.record();
         let run = state.admit(Delivery(&record), true, NOW);
         assert!(run.stopped_at_first());
-        assert!(state.lent_goes(&run).is_none());
+        assert!(!state.lent_goes(&run).1);
         assert_eq!(jobs.lock().unwrap().len(), 1);
         if asked {
             let source = SourceKey::Sequenced(src(&[0x02], 7));
@@ -853,7 +853,7 @@ fn a_step_that_stops_at_a_first_sample_leaves_it_whole() {
         }
         let run = state.admit_first(Delivery(&record), NOW);
         assert!(!run.stopped_at_first());
-        assert_eq!(state.lent_goes(&run).is_some(), !asked);
+        assert_eq!(state.lent_goes(&run).1, !asked);
         assert_eq!(jobs.lock().unwrap().len(), 1, "one job");
         let next = sequenced(5, 0xA5);
         let next = next.record();
