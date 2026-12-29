@@ -1076,6 +1076,21 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         false
     }
 
+    /// How many nodes the session came to reach so far, one that came again counted again: what
+    /// [`Self::awaits_node_after`] is asked by. It wraps.
+    fn nodes_came(&self) -> u32 {
+        0
+    }
+
+    /// Whether the session came to reach no node since [`Self::nodes_came`] answered `since`, and
+    /// tells the machines it holds as columns once it does, as [`Self::awaits_node`] does of a
+    /// session that reaches none: what a machine may wait for that asked a node which went before it
+    /// answered. The provided answer is that none came, for an engine without columns or that tells
+    /// nothing.
+    fn awaits_node_after(&self, since: u32) -> bool {
+        self.nodes_came() == since
+    }
+
     /// A number that moves as a link of the session comes up or goes, by which
     /// [`Self::may_declare`] is asked.
     fn links_moved(&self) -> u64 {
