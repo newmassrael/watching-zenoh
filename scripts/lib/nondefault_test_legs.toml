@@ -5107,8 +5107,10 @@
 "wz-capi-coop:tests::send_lock:::e71b3f34 push" = ""
 "wz-capi-coop:tests::send_lock:::e71b3f34 query" = ""
 "wz-capi-coop:tests::send_lock:::e71b3f34 queryable" = ""
+"wz-capi-coop:tests::send_lock:::e71b3f34 session-close-ingress" = ""
 "wz-capi-coop:tests::send_lock:::e71b3f34 std" = ""
 "wz-capi-coop:tests::send_lock:::e71b3f34 threads" = ""
+"wz-capi-coop:tests::send_lock:::e71b3f34 transport-stats" = ""
 
 # A peer's Pushes of one publisher read as runs in the send-lock form (`tests::send_lock::runs::`,
 # the cfg `wz_push_runs`): the leg above's build with `push-runs`, which it leaves off so that its
