@@ -799,11 +799,13 @@ fn a_call_that_meets_its_links_reset_tells_the_reset() {
 fn a_flush_a_full_link_refuses_tells_the_room() {
     /// More flushes than a link of any test build holds unsent.
     const FILL_AT_MOST: usize = 5_000;
-    let world = World::moving(1);
+    /// How far the world's time moves at each look.
+    const STEP_MS: u64 = 100;
+    let world = World::moving(STEP_MS);
     let listening = world.listening();
     let client = world.dialling();
     world.turns_to_rest();
-    world.stop_reading(&listening, 0);
+    world.stop_reading(&listening, 1);
     let before = fail_for_a_key();
     // SAFETY: a session of the world's; each payload is the put's.
     let (code, taken) = unsafe {
