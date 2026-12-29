@@ -959,12 +959,18 @@ impl Keeping {
 
 /// Whether a group link of this build judges what its socket `S` reads by each datagram's
 /// arrival: every link with `group-destinations`, and without it an IPv6 one on a host that hands
-/// a socket its group whichever interface brought it ([`MulticastSocket::OWN_GROUPS_BY_ARRIVAL`]),
-/// which hands an IPv4 one its own alone. So where it holds, a link of either family is told the
-/// datagrams of its group on its interface from those of any other group on its port.
+/// a socket its group whichever interface brought it ([`MulticastSocket::OWN_GROUPS_BY_ARRIVAL`]).
 #[cfg(feature = "host-multicast")]
-pub const fn links_read_arrivals<S: MulticastSocket>() -> bool {
+const fn links_read_arrivals<S: MulticastSocket>() -> bool {
     (cfg!(feature = "group-destinations") && S::GIVES_DESTINATION) || S::OWN_GROUPS_BY_ARRIVAL
+}
+
+/// Whether a group link of this build over sockets `S`, an IPv6 one (`v6`) or an IPv4 one, reads the
+/// datagrams of its group on its interface alone, whatever other group is joined on its port: by
+/// each datagram's arrival, or because the host hands it no other.
+#[cfg(feature = "host-multicast")]
+pub const fn links_read_their_own<S: MulticastSocket>(v6: bool) -> bool {
+    links_read_arrivals::<S>() || (!v6 && S::HANDS_OWN_IPV4_GROUPS)
 }
 
 /// The destinations a link of `plan` keeps: its group, its `#join=` groups and, for a link whose

@@ -938,15 +938,15 @@ impl<
     }
 
     /// The first of the config's groups that is on the port of a group before it which links that
-    /// give `apart` cannot tell it from: what refuses the config before any of them is joined, by
+    /// give `apart` of a group of each family cannot tell it from: what refuses the config before any of them is joined, by
     /// the verdict a join reads of the groups joined before it ([`JoinedGroup::port_of`]).
     #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
-    pub(super) fn shares_a_port(self, apart: GroupsApart) -> Option<usize> {
+    pub(super) fn shares_a_port(self, apart: impl Fn(bool) -> GroupsApart) -> Option<usize> {
         let udp = move |at| self.at(at).and_then(GroupSlot::udp);
         (0..self.rows()).find(|row| {
             udp(*row).is_some_and(|group| {
                 (0..*row).filter_map(udp).any(|before| {
-                    on_one_port(group, before) && !apart.parts(GroupsApart::of_pair(group, before))
+                    on_one_port(group, before) && !GroupsApart::tell(group, before, &apart)
                 })
             })
         })

@@ -1285,7 +1285,7 @@ unixpipe-host = [
 # same. It changes nothing in a build that joins no group. Two of a session's groups on one port
 # are refused by the later group's row before any is joined (`LinkOpenError::GroupPortShared`)
 # where the links do not tell the pair apart (`GroupsApart`): the host's sockets do on Linux and
-# Android, and elsewhere with `group-shared-port`. A group given its port by the host is judged
+# Android, on Windows of IPv4 groups, and elsewhere with `group-shared-port`. A group given its port by the host is judged
 # as it is joined, by the table of the groups' ports (`group-port-kept`).
 # A row keeps a place for each group's face in what it keeps of its telling
 # (`wz-session-core/told-group-faces`).
@@ -1294,8 +1294,8 @@ multicast-beside-unicast = ["group-port-kept", "wz-session-core/told-group-faces
 # sockets keeping the datagrams sent to its own group by the address each was sent to, which the
 # host tells with each one (`wz-runtime-posix`'s `group-destinations`) (wz-own). Off, as no
 # upstream build has it, nothing of that reading is linked, and a later group on an earlier one's
-# port is refused on a host that does not itself hand each socket its own group alone (Linux and
-# Android do). Over the program's transport its datagram facts decide.
+# port is refused on a host that does not itself hand each socket its own group alone
+# (`wz-runtime-posix`'s `links_read_their_own`). Over the program's transport its datagram facts decide.
 group-shared-port = ["multicast-beside-unicast", "wz-runtime-posix?/group-destinations"]
 # The `reth/` groups of `group` joined on the host's raw packet sockets: the runtime's joiner of
 # them (`raweth_group`), re-exported for the ABI that wraps the host's groups in it beside

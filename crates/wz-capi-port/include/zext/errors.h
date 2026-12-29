@@ -194,12 +194,13 @@
  * its links cannot tell apart. Nothing is bound, dialled or joined, whatever
  * the session is told to go on without: each group would hear the other.
  *
- * Told apart on Linux and Android, and in a library with the
- * group-shared-port capability on macOS and Windows as well: two groups of
- * different addresses, and one address joined on two interfaces. Over the
- * program's transport it is what the transport's table states (transport.h):
- * ZEXT_DATAGRAM_FACT_DESTINATION for different addresses, and
- * ZEXT_DATAGRAM_FACT_INTERFACE with it for one address on two interfaces.
+ * Told apart are two groups of different addresses, and one address joined on
+ * two interfaces: on Linux and Android, on Windows of IPv4 groups, and in a
+ * library with the group-shared-port capability on macOS and of IPv6 groups on
+ * Windows as well. Over the program's transport it is what the transport's
+ * table states (transport.h): ZEXT_DATAGRAM_FACT_DESTINATION for different
+ * addresses, and ZEXT_DATAGRAM_FACT_INTERFACE with it for one address on two
+ * interfaces.
  * Never told apart: one address, a group's own or in its #join= list, where a
  * locator names no #iface=, both name one, or one names it by a name and the
  * other by an address. */

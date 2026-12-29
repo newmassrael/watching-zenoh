@@ -4241,7 +4241,8 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// ([`GroupJoiner::groups_apart`](crate::group_transport::GroupJoiner::groups_apart)): what lets
     /// a session join them. The provided form tells nothing.
     #[cfg(feature = "alloc")]
-    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+    fn groups_apart(&self, v6: bool) -> crate::group_transport::GroupsApart {
+        let _ = v6;
         crate::group_transport::GroupsApart::ByNothing
     }
 }
