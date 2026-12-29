@@ -3187,15 +3187,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         let mut droppable = false;
         #[cfg(wz_two_ways)]
-        let mut bare = None;
-        #[cfg(wz_two_ways)]
         let meta = self.actions.numbered_meta(
             (key.mapping_id, suffix),
             put.kind,
             &wz_session_core::byte_run::RunRef::of(put.payload),
             put.meta,
             put.reliable,
-            &mut bare,
         );
         #[cfg(not(wz_two_ways))]
         let meta = put.meta;

@@ -2888,7 +2888,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first leg alone plans the put's way: a leg after it that found no plan was sent as
         // the first was named, and asks the links nothing again.
         let first = asked.first();
-        let goes = fresh.decide(|state| {
+        #[cfg_attr(not(wz_two_ways), allow(unused_mut))]
+        let mut goes = fresh.decide(|state| {
             // A leg after the first is of a put answered already, which no door makes again.
             #[cfg(any(test, feature = "filter-room"))]
             if first && self.rides_anew(put, droppable) {
@@ -2903,8 +2904,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
-        #[cfg(wz_two_ways)]
-        let mut goes = goes;
         #[cfg(wz_two_ways)]
         if first {
             self.number_both_ways(&core.0, put, &mut goes);
@@ -3635,8 +3634,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        // Its record alone lies under the legs, not what it was worked out in.
-        let goes = crate::engine::in_its_own_frame(|| {
+        // Its record alone lies under the legs, not what it was worked out in, and once: moved to be
+        // written on, it would lie there twice.
+        #[cfg_attr(not(wz_two_ways), allow(unused_mut))]
+        let mut goes = crate::engine::in_its_own_frame(|| {
             fresh.decide(|state| {
                 #[cfg(any(test, feature = "filter-room"))]
                 if self.rides_anew(put, droppable) {
@@ -3660,8 +3661,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
         });
         let core = fresh.taken();
-        #[cfg(wz_two_ways)]
-        let mut goes = goes;
         #[cfg(wz_two_ways)]
         if joins_groups && faces_awake {
             self.number_both_ways(&core.0, put, &mut goes);
@@ -3940,7 +3939,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(fresh) = Fresh::live(self) else {
             return (None, self.taken_by_no_session());
         };
-        let goes = fresh.decide(|state| {
+        #[cfg_attr(not(wz_two_ways), allow(unused_mut))]
+        let mut goes = fresh.decide(|state| {
             #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
@@ -3954,8 +3954,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
-        #[cfg(wz_two_ways)]
-        let mut goes = goes;
         #[cfg(wz_two_ways)]
         if remote {
             self.number_both_ways(&core.0, put, &mut goes);
