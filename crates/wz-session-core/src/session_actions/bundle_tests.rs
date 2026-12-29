@@ -14792,7 +14792,8 @@ mod unicast_transport {
 
     /// What this end refuses while the handshake runs is told as an answer it refused, whether the
     /// message does not read, is no message of the protocol or is out of its step, and what it cannot
-    /// read of an open session is not. Turned red by an end told by its event alone, whichever step
+    /// read of an open session, or of one that closes, as a link ended over what the peer sent.
+    /// Turned red by an end told by its event alone, whichever step
     /// the session stood in (`drive::step_session`), or by a refusal told ahead of the event as
     /// another failure (`drive::note_refused`, `drive::step_verdict`).
     #[cfg(all(
@@ -14812,7 +14813,7 @@ mod unicast_transport {
         /// A dialled session's handshake as far as the OpenAck it awaits.
         const ANSWERED: &[E] = &[E::OutboundStart, E::LinkOpened, E::InitAckReceived];
         let refused = LinkCause::new(LinkCauseKind::AnswerRefused, 0);
-        let unread = LinkCause::new(LinkCauseKind::Other, 0);
+        let unread = LinkCause::new(LinkCauseKind::Protocol, 0);
         for (steps, unit, cause, of) in [
             (
                 DIALLED,
@@ -14828,7 +14829,7 @@ mod unicast_transport {
                 refused,
                 "an open session's, where the OpenAck was due",
             ),
-            (OPEN, &[0x1F], unread, "CONTROL: the session stands open"),
+            (OPEN, &[0x1F], unread, "the session stands open"),
         ] {
             let mut params = super::params();
             params
@@ -14852,6 +14853,17 @@ mod unicast_transport {
                 &mut |_: IterationEvent<'_, '_>| {},
             );
             assert_eq!(actions.end_cause(), cause, "{of}");
+        }
+        // The same of a unit the link itself could not read, by the state it was lost in.
+        for (steps, cause) in [(DIALLED, refused), (ANSWERED, refused), (OPEN, unread)] {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions, steps);
+            let _ = crate::drive::dispatch_link_lost(
+                &mut engine,
+                crate::link::LostCause::Unreadable,
+                &mut crate::driver_loop::Unread,
+            );
+            assert_eq!(actions.end_cause(), cause, "a unit of no frame: {steps:?}");
         }
     }
 
@@ -14900,7 +14912,7 @@ mod unicast_transport {
             );
             assert_eq!(
                 actions.end_cause(),
-                LinkCause::new(LinkCauseKind::Other, 0),
+                LinkCause::new(LinkCauseKind::Protocol, 0),
                 "{of}"
             );
         }
@@ -15209,7 +15221,14 @@ mod unicast_transport {
             ),
             "each KeepAlive is one control message, and it ends nothing"
         );
-        let framing = LinkCause::new(LinkCauseKind::Other, 0);
+        let framing = LinkCause::new(
+            if cfg!(feature = "call-cause") {
+                LinkCauseKind::Protocol
+            } else {
+                LinkCauseKind::Other
+            },
+            0,
+        );
         assert_eq!(
             read(&[T_MID_FRAME]),
             (
