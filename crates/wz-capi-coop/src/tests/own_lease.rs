@@ -117,7 +117,8 @@ fn start_unread(engine: &SimEngine) -> Result<(), ReadTaskStartRefused> {
 }
 
 /// Run the read task of `engine` on the calling thread, the world's, until `over` is told: a
-/// thread beside it then stops the task as a program does.
+/// thread beside it then stops the task as a program does. A team's other threads run their part of
+/// the task on their own.
 pub(super) fn read_until<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, over: &Parker)
 where
     Session<L, SetClock>: Sync,
@@ -126,7 +127,11 @@ where
     let ended = Arc::<Parker>::default();
     engine
         .start_reader(false, |body| {
-            *made.lock() = Some(body);
+            let mut first = made.lock();
+            if first.is_some() {
+                return os::spawn(move || body.run()).map_err(|_| ReadTaskStartRefused::NoThread);
+            }
+            *first = Some(body);
             let ended = ended.clone();
             os::spawn(move || ended.park()).map_err(|_| ReadTaskStartRefused::NoThread)
         })
