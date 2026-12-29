@@ -23811,7 +23811,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn faces_reached(
         &self,
         core: &EngineState<L, C, Abi>,
-        reach: Reach<'_>,
+        // Where its caller keeps it: by value it is a copy on the caller's frame, under every send.
+        reach: &Reach<'_>,
     ) -> DroppedOn {
         let take = self.next_put();
         let generation = core.engine.transport.links.generation();
@@ -23843,7 +23844,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if core
                 .faces
                 .face(at)
-                .is_some_and(|face| core.reaches_face(&reach, at, face))
+                .is_some_and(|face| core.reaches_face(reach, at, face))
             {
                 reached.insert(at);
             }
@@ -24923,7 +24924,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.routes_groups() {
             return;
         }
-        let reached = core.groups_reached(reach);
+        let reached = core.groups_reached(&reach);
         #[cfg(feature = "multicast-beside-unicast")]
         let rows = self.direct.group_rows();
         #[cfg(not(feature = "multicast-beside-unicast"))]
@@ -25016,7 +25017,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return GroupsSent::NONE;
         }
         let mut sent = GroupsSent::NONE;
-        let reached = core.groups_reached(reach);
+        let reached = core.groups_reached(&reach);
         for (at, row) in self.direct.group_rows() {
             sent.and_row(self.group_row_held(core, row, at, put, reached, skip));
         }
@@ -25049,7 +25050,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(row) = self.direct.get(at) else {
             return GroupsSent::NONE;
         };
-        self.group_row_held(core, row, at, put, core.groups_reached(reach), skip)
+        self.group_row_held(core, row, at, put, core.groups_reached(&reach), skip)
     }
 
     /// `put` on the group whose row `row` lies at place `at`, with the session's lock held
@@ -26509,7 +26510,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> DroppedOn {
         let links = wz_session_core::link_restriction::RowLinks::keeping(links);
         self.live().map_or(DroppedOn::none(0), |core| {
-            self.faces_reached(&core.0, Reach::new(links, None))
+            self.faces_reached(&core.0, &Reach::new(links, None))
         })
     }
 

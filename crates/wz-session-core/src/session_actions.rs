@@ -16479,21 +16479,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             None => (parts, send),
         };
         #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
-        let sent = self.numbered_meta(
-            (key.wire().id(), key.wire().suffix()),
-            parts.kind,
-            &parts.value,
-            parts.meta,
-            send.reliable,
-        );
-        #[cfg(not(all(feature = "group-link-once", feature = "storage-profile")))]
-        let sent = parts.meta.into();
-        self.put_sent(key, parts, (send, ask), sent)
+        let numbered = self
+            .numbered_meta(
+                (key.wire().id(), key.wire().suffix()),
+                parts.kind,
+                &parts.value,
+                parts.meta,
+                send.reliable,
+            )
+            .is_numbered();
+        self.put_sent(
+            key,
+            &parts,
+            (send, ask),
+            #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
+            numbered,
+        )
     }
 
-    /// [`Self::put_by`] of a Push the gate judged, its metadata as this way is sent it.
+    /// [`Self::put_by`] of a Push the gate judged, its number left in where `numbered`.
     // Out of line where the number of a Push sent both ways is judged first: that is over with before
-    // the send, whose frames would lie on what it worked with.
+    // the send, whose frames would lie on what it worked with. Its arguments lie in registers, so the
+    // judge's frame is gone as this is called.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     #[cfg_attr(
         all(feature = "group-link-once", feature = "storage-profile"),
@@ -16506,11 +16513,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn put_sent(
         &self,
         key: crate::named_key::NamedKey<'_>,
-        parts: PushParts<'_>,
-        // One argument, so that all of them lie in registers and the judge's frame is gone.
+        parts: &PushParts<'_>,
         (send, ask): (SendAs, PutAsk),
-        sent: crate::metadata::SentMeta<'_>,
+        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))] numbered: bool,
     ) -> Option<Result<Probed, SendWireError>> {
+        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
+        let sent = crate::metadata::SentMeta::of(parts.meta, numbered);
+        #[cfg(not(all(feature = "group-link-once", feature = "storage-profile")))]
+        let sent = parts.meta.into();
         let form = PushForm::of(parts.kind, sent)?;
         if self.rewrites_originated_keys() {
             return None;

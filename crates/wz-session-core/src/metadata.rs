@@ -145,6 +145,18 @@ impl<'m> SentMeta<'m> {
         }
     }
 
+    /// `meta`, with its number where `numbered`.
+    #[cfg(feature = "group-link-once")]
+    pub const fn of(meta: &'m PushMetadata<'m>, numbered: bool) -> Self {
+        Self { meta, numbered }
+    }
+
+    /// Whether the number is left in, one there or none.
+    #[cfg(feature = "group-link-once")]
+    pub const fn is_numbered(self) -> bool {
+        self.numbered
+    }
+
     /// What the publisher gave, whose number is this way's only as [`Self::way_number`] says.
     pub const fn whole(self) -> &'m PushMetadata<'m> {
         self.meta
