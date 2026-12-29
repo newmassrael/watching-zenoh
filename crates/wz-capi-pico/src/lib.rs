@@ -768,8 +768,13 @@ pub(crate) use wz_capi_port::lent;
 pub mod link_cause;
 // Why the last call that failed on a thread failed: a record each thread has of its own, which a
 // kernel gives an image no place for.
+// A wz door (`zext.h`) of the unstable surface reads it.
 #[cfg(feature = "call-cause")]
-pub(crate) mod call_cause;
+pub mod call_cause;
+// What came of one endpoint of a session, tried and not up among them: a wz door (`zext.h`) of the
+// unstable surface, of the same table of causes.
+#[cfg(feature = "call-cause")]
+pub mod session_endpoint;
 #[cfg(all(
     feature = "call-cause",
     feature = "multi-thread",

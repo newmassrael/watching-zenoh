@@ -18,11 +18,13 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use wz_platform::os::ThreadWords;
 use wz_session_core::link::LinkCauseKind;
 
+use crate::link_cause::zext_cause_kind_t;
 use crate::result::{
     ZResult, ZEXT_ERR_CLOSE_PENDING, ZEXT_ERR_SESSION_CLOSING, ZEXT_ERR_SESSION_NOT_STARTED,
     Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
-    Z_ERR_TRANSPORT_TX_FAILED,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
+use crate::sized::{Out, SizedOut};
 
 /// The parts of a record: its number, the links lost, the system's number, and the code, the kind
 /// and the slot in one.
@@ -131,6 +133,89 @@ impl Failure {
                 slot: (slot != u8::MAX).then_some(slot),
             },
         }
+    }
+}
+
+/// Why the last call that failed on a thread failed (`zext_call_get_cause`). Sized by the program:
+/// a later build appends its fields at the end, and the door writes no further than `struct_size`.
+/// 24 bytes on every target.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct zext_call_cause_t {
+    /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
+    /// wrote.
+    pub struct_size: usize,
+    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_size: [u8; 8 - size_of::<usize>()],
+    /// How many calls failed on the thread, wrapping.
+    pub serial: u32,
+    /// The system's own number for it, 0 for none.
+    pub native: i32,
+    /// The links and groups that did not take the write.
+    pub links_lost: u32,
+    /// The code the call answered, 0 where none failed.
+    pub result: ZResult,
+    /// `ZEXT_LINK_CAUSE_*` or `ZEXT_CAUSE_*`.
+    pub kind: zext_cause_kind_t,
+    /// The first link that failed, `ZEXT_LINK_SLOT_NONE` for none.
+    pub slot: u8,
+    /// Zero.
+    pub reserved: u8,
+}
+
+// The layout `zext.h` declares, the same on every target.
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(zext_call_cause_t, serial) == 8);
+    assert!(offset_of!(zext_call_cause_t, native) == 12);
+    assert!(offset_of!(zext_call_cause_t, links_lost) == 16);
+    assert!(offset_of!(zext_call_cause_t, result) == 20);
+    assert!(offset_of!(zext_call_cause_t, kind) == 21);
+    assert!(offset_of!(zext_call_cause_t, slot) == 22);
+    assert!(size_of::<zext_call_cause_t>() == 24);
+};
+
+// SAFETY: `#[repr(C)]`, `struct_size` first. The base is the whole struct: no program was sized
+// before any of its fields.
+unsafe impl SizedOut for zext_call_cause_t {
+    const BASE: usize = size_of::<Self>();
+}
+
+impl zext_call_cause_t {
+    /// `failure` in a struct of this build's size.
+    fn of(failure: Failure) -> Self {
+        Self {
+            struct_size: size_of::<Self>(),
+            reserved_size: [0; 8 - size_of::<usize>()],
+            serial: failure.serial,
+            native: failure.why.native,
+            links_lost: failure.why.links_lost,
+            result: failure.result,
+            kind: failure.why.kind.code(),
+            // `ZEXT_LINK_SLOT_NONE`.
+            slot: failure.why.slot.unwrap_or(u8::MAX),
+            reserved: 0,
+        }
+    }
+}
+
+/// Write why the last call that failed on the calling thread failed into `out`.
+///
+/// `Z_OK`, `out` written no further than its `struct_size`, also where no call failed, which reads
+/// `result` 0; `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a `struct_size` short of the struct.
+/// None of its answers is written to the record.
+///
+/// # Safety
+/// `out` is null or a struct of `struct_size` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_call_get_cause(out: *mut zext_call_cause_t) -> ZResult {
+    // Not `crate::ffi::guarded`, which would write a refusal of this call over what it reads.
+    match Out::of(out) {
+        Ok(out) => {
+            out.put(&zext_call_cause_t::of(last()));
+            Z_OK
+        }
+        Err(code) => code,
     }
 }
 
@@ -257,7 +342,58 @@ pub(crate) unsafe fn let_go_at_unload() {
 mod tests {
     use super::*;
     use crate::ffi::{guarded, InCallback};
-    use crate::result::{Z_EINVAL, Z_OK};
+    use crate::result::{Z_EINVAL, Z_ERR_NULL};
+    use crate::sized::a_short_struct_is_refused_untouched;
+
+    /// What the door writes for the calling thread.
+    fn told() -> zext_call_cause_t {
+        let mut out = zext_call_cause_t::of(Failure::of_words([usize::MAX; WORDS]));
+        // SAFETY: `out` is this function's and of the size it states.
+        assert_eq!(unsafe { zext_call_get_cause(&mut out) }, Z_OK);
+        out
+    }
+
+    /// The door tells every part of the thread's last failure, none as a result 0 with no link, and
+    /// neither a NULL nor a struct a byte short, which it refuses untouched, is a failure of the
+    /// thread's. Turned red by a part told from another, or by a refusal of the door's that writes
+    /// the record it reads.
+    #[test]
+    fn the_door_tells_the_threads_last_failure_and_records_none_of_its_own() {
+        std::thread::spawn(|| {
+            let none = told();
+            assert_eq!((none.serial, none.result), (0, 0));
+            assert_eq!((none.kind, none.native), (0, 0));
+            assert_eq!((none.links_lost, none.slot), (0, u8::MAX));
+            let why = Why {
+                kind: LinkCauseKind::SendRoom,
+                native: -11,
+                links_lost: 2,
+                slot: Some(0),
+            };
+            guarded(|| because(Z_ERR_TRANSPORT_TX_FAILED, why));
+            let failed = told();
+            assert_eq!(
+                (failed.serial, failed.result),
+                (1, Z_ERR_TRANSPORT_TX_FAILED)
+            );
+            assert_eq!((failed.kind, failed.native), (65, -11));
+            assert_eq!((failed.links_lost, failed.slot), (2, 0));
+            assert_eq!((failed.struct_size, failed.reserved), (24, 0));
+            a_short_struct_is_refused_untouched(
+                // SAFETY: the helper's struct.
+                |out| unsafe { zext_call_get_cause(out) },
+                Z_EINVAL,
+            );
+            // SAFETY: a null is refused.
+            assert_eq!(
+                unsafe { zext_call_get_cause(core::ptr::null_mut()) },
+                Z_ERR_NULL
+            );
+            assert_eq!(told(), failed);
+        })
+        .join()
+        .unwrap();
+    }
 
     /// A record keeps every part of a failure in a thread's words, the parts at their ends among
     /// them, and words no thread wrote read as no failure. Turned red by two parts in one place, a
