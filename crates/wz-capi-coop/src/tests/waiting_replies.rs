@@ -806,6 +806,9 @@ fn a_reply_that_waits_takes_its_turn_beside_the_callbacks_answers() {
         drop(answers);
         assert_eq!(came, Ok(()), "after {taken} writes, seed {seed:#x}");
         assert!(taken <= TURN, "after {taken} writes, seed {seed:#x}");
-        assert!(answered > 0, "CONTROL: the callbacks went on");
+        assert!(
+            answered > 0,
+            "CONTROL: {taken} writes, {before} answers before"
+        );
     });
 }
