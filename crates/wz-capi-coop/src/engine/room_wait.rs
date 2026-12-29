@@ -16,10 +16,13 @@ use wz_session_core::tx_deadline::PushDeadline;
 
 /// The bit every name `Session::chain_sender` gives is marked by, which no plan's leg's name
 /// carries.
-#[cfg(all(
-    any(wz_send_legs, all(wz_plans, feature = "queryable")),
-    wz_send_waits,
-    not(wz_one_link)
+#[cfg(any(
+    wz_owes_answers,
+    all(
+        any(wz_send_legs, all(wz_plans, feature = "queryable")),
+        wz_send_waits,
+        not(wz_one_link)
+    )
 ))]
 const NAMED_SENDER: u64 = 1 << 63;
 
