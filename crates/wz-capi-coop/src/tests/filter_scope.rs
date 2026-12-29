@@ -896,7 +896,8 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
 
 /// Beside a link whose peer declared nothing, a group no filter asks is sent a filtered put under
 /// `link`, and the link is not: the group's place says nothing of a face. Under `session`, the
-/// CONTROL, the filter's one answer sends it to both. Turned red by a face let in by the group no
+/// CONTROL, the filter's one answer sends it to both. The link brings each message once, so its
+/// peer's silence is an answer. Turned red by a face let in by the group no
 /// filter asks, or a group held back by what the link's peer did not declare
 /// (`FilterMatch::group`, `FilterMatch::takes`).
 #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
@@ -908,12 +909,12 @@ fn under_link_a_group_the_filters_do_not_ask_opens_no_face_beside_it() {
     each_seed(|seed| {
         for (scope, on_the_link) in [(WriteFilterScope::Link, 0), (WriteFilterScope::Session, 1)] {
             let sim = Sim::new(seed);
-            let router = sim.stand_in(CatchAll::None);
+            let router = sim.stream_stand_in();
             let engine = open_member_under(
                 &sim,
                 SESSION_HOST,
                 0xa1,
-                |config| config.set_dial([format!("udp/{STAND_IN_AT}")]),
+                |config| config.set_dial([format!("tcp/{STAND_IN_AT}")]),
                 |policy| {
                     policy
                         .select_write_filter_scope(scope)
