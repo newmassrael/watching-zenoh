@@ -326,6 +326,43 @@ pub(crate) mod transport {
                 "the receiver's drop returns the reference"
             );
         }
+
+        /// Bytes another holds as well keep their buffer, and so do the session's own, whose holder is
+        /// the application's; bytes that are the storage's one holder let go of it, and the message read
+        /// from them holds it alone. Turned red by a let-go that asks nothing of the storage, or does
+        /// nothing.
+        #[test]
+        fn only_a_received_buffers_sole_bytes_let_go_of_it() {
+            let (_provider, payload) = a_shared_payload();
+            let handle = send_handle_of(&payload).expect("a handle of the buffer");
+            let own = handle
+                .receiver_view()
+                .expect("the session is handed the buffer");
+            // SAFETY: nothing is let go of, which the reading below shows.
+            unsafe { let_go(&own) };
+            assert!(payload_of(&own).is_some(), "the application's own stands");
+
+            let reservation = handle.reserve_for_receiver();
+            let descriptor = reservation.descriptor();
+            reservation.commit();
+            let received = ShmReaderResolver::global()
+                .read(&descriptor)
+                .expect("the receiver reads the descriptor");
+            let received = ReceivedBuffer::new(received);
+            let bytes = RxBytes::shared(std::sync::Arc::new(received), 0..64).expect("the whole");
+            let mut message = payload_of(&bytes).expect("the buffer itself");
+
+            let other = bytes.clone();
+            // SAFETY: as above: another holds the storage.
+            unsafe { let_go(&bytes) };
+            assert!(message.as_shm_mut().is_none(), "another holds the bytes");
+            drop(other);
+            // SAFETY: neither `bytes` nor its storage is read below.
+            unsafe { let_go(&bytes) };
+            assert!(message.as_shm_mut().is_some(), "the message alone");
+            drop(bytes);
+            assert_eq!(message.to_bytes().as_ref(), [7u8; 64]);
+        }
     }
 
     /// What the implicit optimisation copies: a message the list names, from the threshold up,

@@ -5136,6 +5136,21 @@ mod tests {
         (payload, first, second)
     }
 
+    /// Bytes are their storage's one holder until another range of it is made, and again once that
+    /// one is gone; bytes of no shared storage never are. Turned red by an answer that reads neither.
+    #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+    #[test]
+    fn bytes_are_sole_while_no_other_shares_their_storage() {
+        let page: alloc::sync::Arc<dyn RxStorage> = alloc::sync::Arc::new(Page(alloc::vec![1, 2]));
+        let bytes = RxBytes::shared(page, 0..2).expect("the whole page");
+        assert!(bytes.is_sole());
+        let other = bytes.clone();
+        assert!(!bytes.is_sole());
+        drop(other);
+        assert!(bytes.is_sole());
+        assert!(!RxBytes::from(alloc::vec![1, 2]).is_sole());
+    }
+
     /// R3124 -- THE POINT. A payload of two slices is the two slices: each is read where it
     /// lies, at the address of the page it is a range of, and nothing was copied to make the
     /// payload. Upstream's `ZBytes::slices` walks a `ZBuf` the same way.
