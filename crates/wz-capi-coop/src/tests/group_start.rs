@@ -19,10 +19,12 @@ use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
 use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
 use wz_session_core::join_decode::read_join;
 use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::wire_id::{EntityId, RequestNames};
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
 use super::group_wire::{beacon, hand_in, walk_datagram};
-use super::sim::each_seed;
+use super::sim::{each_seed, Sim};
+use super::CatchAll;
 use crate::EngineHold;
 
 /// The key of `member`'s token.
@@ -308,5 +310,35 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
                 SessionDrive::close(&**session);
             }
         }
+    });
+}
+
+/// A session that joins a group numbers what it declares from the place its zid gives it, and one of
+/// a link alone from 1, as zenoh-pico numbers its own. Turned red by a group's session that counts
+/// from 1, whose ids another member's meet, or by a link's that counts from its zid, whose ids take
+/// more bytes on a wire where nothing meets them. Run under each seed of `SEEDS`.
+#[test]
+fn a_session_counts_its_entities_from_its_zid_where_it_joins_a_group_alone() {
+    /// More ids than an open and the first Interests of a session take.
+    const EARLY: EntityId = 16;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        for session in open_members(&turns, &network, 2, 0, 50) {
+            let from = RequestNames::entities_from(session.session_zid().as_slice());
+            let (row, _) = watch(&session);
+            let id = session.entity_id_of(row).expect("the row stands");
+            assert!((from..from + EARLY).contains(&id), "{id} from {from}");
+            SessionDrive::close(&*session);
+        }
+
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let session = sim.open_ip(sim.config());
+        let token = session
+            .declare_entity_on_wire(&key_of(1), WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("the engine has liveliness");
+        let id = session.entity_id_of(token.id).expect("the row stands");
+        assert!((1..EARLY).contains(&id), "{id}: a link's session");
     });
 }

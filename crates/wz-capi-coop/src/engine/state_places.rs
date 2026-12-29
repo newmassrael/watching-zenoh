@@ -35,7 +35,7 @@ use super::FinalHold;
 #[cfg(feature = "queryable")]
 use super::QueryPlane;
 #[cfg(feature = "connectivity")]
-use super::{FacePlane, SeatedFaces};
+use super::{told::FACE_SEATS, FacePlane};
 use super::{RoomPlace, RoomPlaces};
 #[cfg(feature = "queryable")]
 use crate::StatePolicy;
@@ -45,7 +45,7 @@ use crate::StatePolicy;
 ))]
 use wz_session_core::limit_binding::Quota;
 #[cfg(feature = "connectivity")]
-use wz_session_core::limits::SessionLimits;
+use wz_session_core::{face_plane::SeatRoom, limits::SessionLimits};
 
 /// The plain tables of the session's state, what an arena lends a session whose shape the open
 /// plans: over the rows of its region (`StatePlaces::tables`), or those the engine's own tables lie
@@ -57,14 +57,21 @@ pub(super) struct PlacedTables {
 }
 
 /// The places of a session's region its state's own values are written in: see the module
-/// documentation. `Rec` is the engine's record of each face.
+/// documentation. `Rec` is the engine's record of each face. Laid out as declared (`repr(C)`), what
+/// the open writes whole first and the seats of the faces' changes last: they are as many as the
+/// build's limits make them and the open leaves them unwritten, so a field after them would lie on a
+/// page of its own.
+#[repr(C)]
 pub(crate) struct StatePlaces<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
     /// A form that lends no link the registry keeps nothing of the record.
     record: PhantomData<fn() -> (Rec, Abi)>,
     #[cfg(feature = "queryable")]
     queries: MaybeUninit<QueryPlane<Abi>>,
+    /// What the face holding each set names for a wait for its room, a place for each set the
+    /// region holds (`crate::engine::RoomPlaces`).
+    room_places: [MaybeUninit<Option<RoomPlace>>; FACE_SETS],
     #[cfg(feature = "connectivity")]
-    faces: SeatedFaces<Abi>,
+    faces: MaybeUninit<FacePlane<Abi>>,
     /// The program's watches of what the peers declare: of the build's size, so a field here,
     /// which the open writes, and nothing taken of a heap.
     #[cfg(any(
@@ -72,18 +79,19 @@ pub(crate) struct StatePlaces<Rec: wz_session_core::peer_row::PeerParts, Abi: En
         feature = "declarations-synced-event"
     ))]
     decl_watches: MaybeUninit<DeclWatches<Abi::DeclWatch>>,
-    /// What the face holding each set names for a wait for its room, a place for each set the
-    /// region holds (`crate::engine::RoomPlaces`).
-    room_places: [MaybeUninit<Option<RoomPlace>>; FACE_SETS],
     /// The rows of the session's plain tables, each table's at the build's bound: the queries the
     /// queryables' plane answers. Where the engine's own tables' rows lie apart these lie with them
     /// (`table_rows::HELD_SPAN`), which the open leaves unwritten.
     #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
     held_finals: [MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
+    /// The seats of the queue of the faces' changes held untold, two for each cell of the faces the
+    /// build fixes, lent to the plane as it is made.
+    #[cfg(feature = "connectivity")]
+    face_seats: SeatRoom<FACE_SEATS>,
 }
 
-// SAFETY: every field is a `MaybeUninit`, an array of them or a plane's place made of them
-// (`SeatedPlace`), which holds no value at any bytes.
+// SAFETY: every field is a `MaybeUninit`, an array of them or a room made of them (`SeatRoom`),
+// which holds no value at any bytes.
 unsafe impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> ZeroEmpty
     for StatePlaces<Rec, Abi>
 {
@@ -97,6 +105,7 @@ unsafe impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> Zer
     wz_state_planes,
     any(
         feature = "queryable",
+        feature = "connectivity",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     )
@@ -108,6 +117,13 @@ unsafe fn value_at<T>(field: *mut MaybeUninit<T>) -> NonNull<T> {
 }
 
 impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlaces<Rec, Abi> {
+    /// How far into the places the faces' plane ends, and where their seats start.
+    #[cfg(all(test, feature = "std", wz_rows_apart, feature = "connectivity"))]
+    pub(super) const FACES_AND_SEATS: (usize, usize) = (
+        core::mem::offset_of!(Self, faces) + core::mem::size_of::<FacePlane<Abi>>(),
+        core::mem::offset_of!(Self, face_seats),
+    );
+
     /// The session's plain tables over the rows of their fields of the places at `at`, the queries
     /// held of `held_queries` rows, at most the region's.
     ///
@@ -173,25 +189,27 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlace
 
     /// The plane of the watchers of the faces, made in its field of the places at `at` with its
     /// locks, its program's listeners bounded as `limits` say, its queue of the changes held
-    /// untold lent the seats beside it.
+    /// untold lent its field of the same places.
     ///
     /// # Safety
-    /// `at` points at the places of a region that nothing else reaches the faces' field of,
-    /// called once for it; the region neither moves nor is given back while the plane placed there
+    /// `at` points at the places of a region that nothing else reaches the faces' two fields of,
+    /// called once for them; the region neither moves nor is given back while the plane placed there
     /// lives.
     #[cfg(feature = "connectivity")]
     pub(super) unsafe fn faces(
         at: NonNull<Self>,
         limits: &SessionLimits,
     ) -> Placed<FacePlane<Abi>> {
-        // SAFETY: the caller's contract; the field is aligned for the place, the owner's alone,
-        // and stays where it is, and the plane `init_at` wrote whole there is dropped by its owner.
+        // SAFETY: the caller's contract; the fields are aligned for the plane and the seats, the
+        // owner's alone, and stay where they are, and the plane `init_at` wrote whole there, which
+        // alone reaches the seats, is dropped by its owner.
         unsafe {
-            let plane = SeatedFaces::<Abi>::init_at(
-                NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).faces)),
-                limits,
-            );
-            Placed::written_at(plane, |_| {})
+            let seats = SeatRoom::cells(NonNull::new_unchecked(addr_of_mut!(
+                (*at.as_ptr()).face_seats
+            )));
+            Placed::written_at(value_at(addr_of_mut!((*at.as_ptr()).faces)), |place| {
+                FacePlane::<Abi>::init_at(NonNull::new_unchecked(place), limits, seats)
+            })
         }
     }
 

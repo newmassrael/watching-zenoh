@@ -2120,9 +2120,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return;
         };
         let at = self.records.face.at();
-        // Named as the session names what it asks of a group, so a Final for another member's
-        // Interest of the same id ends none of this session's.
-        let names = wz_session_core::wire_id::RequestNames::on_group(self.engine.zid.as_slice());
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
         group.notes.lend_row(
@@ -2130,7 +2127,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
-                    held.0.ask_returned(at, names, tx);
+                    held.0.ask_returned(at, tx);
                 }
             }),
         );
@@ -11370,7 +11367,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let retries = matches!(&why, TransportRefusal::Group(refused)
             if refused.why.retries() && refused.why.listened_again());
-        if Doublings::TELLS && !retries {
+        if wz_session_core::diag::Doublings::TELLS && !retries {
             if let (TransportRefusal::Group(refused), Some(plan)) =
                 (&why, groups_of(&state.faces).plan(row))
             {
@@ -16925,14 +16922,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let mut turn = self.place_turn();
         let (key, mut session) = turn.split();
-        let names = wz_session_core::wire_id::RequestNames::on_group(self.zid.as_slice());
         lend_group(
             face,
             super::group::PlaceTake::Hold,
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
-                    held.0.ask_group(face.at(), names, tx);
+                    held.0.ask_group(face.at(), tx);
                 }
             }),
         );
@@ -18542,6 +18538,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         not(wz_told_at_once),
         wz_face_joins,
         all(wz_owes_answers, feature = "replay-cache"),
+        wz_asks_again,
         feature = "session-close-ingress",
         feature = "listen",
         wz_reads_on,
@@ -19531,9 +19528,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.arm_pump_earlier(face, 0);
             }
         }
-        #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
-        if self.answered.asks_for_looks() {
-            self.puts_come_again(face, debts);
+        #[cfg(all(wz_owes_answers, any(feature = "replay-cache", wz_asks_again)))]
+        {
+            #[cfg(feature = "replay-cache")]
+            let asks = self.answered.asks_for_looks();
+            #[cfg(not(feature = "replay-cache"))]
+            let asks = false;
+            #[cfg(wz_asks_again)]
+            let asks = asks || self.leaves_unasked();
+            if asks {
+                self.puts_come_again(face, debts);
+            }
         }
         #[cfg(wz_leaves_answers)]
         if left_answer {
@@ -20578,12 +20583,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_owed_places(&self) {
         let mut from = 0;
         while let Some(at) = self.next_owed_place(from) {
-            #[cfg(feature = "replay-cache")]
+            #[cfg(any(feature = "replay-cache", wz_asks_again))]
             let owes = self.direct.get(at).is_some_and(|face| {
                 self.answers_owed.take_puts(&face.words.owes);
                 face.words.owes.word().answers_left()
             });
-            #[cfg(not(feature = "replay-cache"))]
+            #[cfg(not(any(feature = "replay-cache", wz_asks_again)))]
             let owes = true;
             if owes {
                 self.send_owed_at(at);
@@ -20592,6 +20597,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "replay-cache")]
         self.run_answered(None);
+        #[cfg(wz_asks_again)]
+        if self.leaves_unasked() {
+            self.look_unasked();
+        }
     }
 
     /// Send what place `at` is owed (`Self::write_owed`) under its face's send place, what is
@@ -21410,29 +21419,82 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the links have.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     pub(super) fn ask_puts(&self, faces: &super::answered::PutFaces, at_once: bool) {
-        self.on_put_faces(faces, |face| {
-            self.answers_owed.ask_puts(&face.words.owes, at_once);
-            // Before the face is made due: a step that read its mark before this and arms its pump
-            // finds the mark there (`Self::puts_come_again`).
-            crate::atomic::fence(Ordering::SeqCst);
-            // Woken as the end of its link's declarations leaves, which the put waits for
-            // (`Self::note_owing`).
-            #[cfg(wz_holds_chains)]
-            if face.words.owes.word().amid() {
-                return;
+        self.on_put_faces(faces, |face| self.look_again(face, at_once));
+    }
+
+    /// Have `face` looked at for the room its link lacked, by the read's next step where `at_once`.
+    #[cfg(all(wz_owes_answers, any(feature = "replay-cache", wz_asks_again)))]
+    pub(super) fn look_again(&self, face: &DirectFace<L, C, Abi>, at_once: bool) {
+        self.answers_owed.ask_puts(&face.words.owes, at_once);
+        // Before the face is made due: a step that read its mark before this and arms its pump
+        // finds the mark there (`Self::puts_come_again`).
+        crate::atomic::fence(Ordering::SeqCst);
+        // Woken as the end of its link's declarations leaves, which the put waits for
+        // (`Self::note_owing`).
+        #[cfg(wz_holds_chains)]
+        if face.words.owes.word().amid() {
+            return;
+        }
+        // A read that waits for this link's room already comes by itself, once there is some: a
+        // link that had it all along may tell of none.
+        if at_once || !face.site.facts().read().waits_for_room {
+            self.wake_face(face);
+        }
+    }
+
+    /// Whether the link of the face at place `at` takes a request now, asked with nothing of the
+    /// session held. None of one that keeps a chain, behind which nothing leaves, nor of a face
+    /// another send holds, whose holder wakes the reader as it lets go.
+    #[cfg(wz_asks_again)]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn has_room(&self, at: usize) -> bool {
+        let Some(face) = self.direct.get(at) else {
+            return false;
+        };
+        #[cfg(wz_place_waits)]
+        let Some(turn) = self.try_place_turn() else {
+            return false;
+        };
+        #[cfg(not(wz_place_waits))]
+        let turn = self.place_turn();
+        let key = turn.key();
+        #[cfg(wz_place_waits)]
+        let mut send = match face.site.try_hold_send_under(key) {
+            Lend::Lent(send) => Some(send),
+            Lend::Empty => None,
+            Lend::Held => {
+                face.site.tell_reader_or_next();
+                return false;
             }
-            // A read that waits for this link's room already comes by itself, once there is some: a
-            // link that had it all along may tell of none.
-            if at_once || !face.site.facts().read().waits_for_room {
-                self.wake_face(face);
-            }
-        });
+        };
+        #[cfg(not(wz_place_waits))]
+        let mut send = face.site.hold_send_under(key);
+        let Some(RowSend {
+            part: RowTx::Link(session),
+        }) = send.as_mut().and_then(|send| send.tx())
+        else {
+            return false;
+        };
+        if session.actions.keeps_chain_of(&|_| true) {
+            #[cfg(wz_place_waits)]
+            self.note_chain_ahead(face, &session.actions);
+            return false;
+        }
+        matches!(
+            session.actions.try_reserve_wire_frames(
+                true,
+                wz_session_core::qos::Priority::DEFAULT,
+                1
+            ),
+            Ok(Some(_))
+        )
     }
 
     /// Have `face`, whose step just armed its pump, stepped again at once where a put waits for its
     /// look alone, or where one came to wait since the step read what the face owes, `debts`: its
     /// asker made the pump due (`Self::ask_puts`), which the step may have written over.
-    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    #[cfg(all(wz_owes_answers, any(feature = "replay-cache", wz_asks_again)))]
     #[cold]
     #[inline(never)]
     fn puts_come_again(&self, face: &DirectFace<L, C, Abi>, debts: owed::Debts) {
@@ -21900,7 +21962,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return true;
                 }
                 Turn::Unmark => {
-                    row.peer.remote_mut().mark_unheard(false);
+                    row.peer.remote_mut().mark_unheard(&mut |_, _| false);
                     false
                 }
                 Turn::Ask => {
@@ -21909,7 +21971,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         break;
                     };
                     if ask(id, false) == Wrote::Took {
-                        row.peer.remote_mut().mark_unheard(true);
+                        row.peer.remote_mut().mark_unheard(&mut |_, _| true);
                         reask.asked(id, now_us, &pace);
                         false
                     } else {
@@ -21996,8 +22058,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 declare,
                 #[cfg(feature = "liveliness")]
                 token,
-                #[cfg(all(feature = "group", feature = "liveliness-get"))]
-                &self.zid,
             )
         });
         self.arm_reask(core, records.face.at());
@@ -24389,6 +24449,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wz_plans,
         wz_request_places,
         all(wz_owes_answers, any(feature = "replay-cache", wz_holds_chains)),
+        wz_asks_again,
         feature = "session-close-ingress",
         feature = "listen",
         wz_reads_on,

@@ -162,10 +162,20 @@ fn listening_everywhere(time: &ProgramTime, endpoint: &dyn Fn(&str) -> String) -
     })
 }
 
+/// The addresses of the loopback a dial of this host reaches: one its routes answer from, and, where
+/// the host's loopback is the whole of `127.0.0.0/8`, one they do not.
+#[cfg(feature = "connectivity")]
+const REACHED: &[&str] = if cfg!(target_os = "macos") {
+    &["127.0.0.1"]
+} else {
+    &["127.0.0.1", "127.77.0.5"]
+};
+
 /// A `udp/` and a `dtls/` link accepted by a listener on every address name their own end by the
 /// address their dial reached, the end the dial names the listener by, and go on naming it so once
-/// messages went each way. Turned red by a listener's link that names the end its socket is bound
-/// to, `0.0.0.0`.
+/// messages went each way; and they answer from there, so a dial of an address the host's routes
+/// would not answer from opens and carries. Turned red by a listener's link that names the end its
+/// socket is bound to, `0.0.0.0`, or one that leaves the source of what it sends to the routes.
 #[cfg(feature = "connectivity")]
 #[test]
 fn a_link_accepted_on_every_address_names_the_one_its_dial_reached() {
@@ -174,13 +184,19 @@ fn a_link_accepted_on_every_address_names_the_one_its_dial_reached() {
     let plain = |at: &str| format!("udp/{at}");
     let sealed = |at: &str| keyed(at, KEY);
     let kinds: [(&str, &dyn Fn(&str) -> String); 2] = [("udp", &plain), ("dtls", &sealed)];
-    for (scheme, endpoint) in kinds {
+    let cases = kinds
+        .into_iter()
+        .flat_map(|(scheme, endpoint)| REACHED.iter().map(move |host| (scheme, endpoint, host)));
+    for (scheme, endpoint, host) in cases {
         let (listener, port) = listening_everywhere(&time, endpoint);
         let listener_hears = Subscriber::of(&listener, c"demo/from/client");
-        let reached = format!("127.0.0.1:{port}");
+        let reached = format!("{host}:{port}");
+        // A dial nothing answers ends when its budget does.
         let client = opened(
-            open(&time, &[(Z_CONFIG_CONNECT_KEY, &endpoint(&reached))]),
-            "the dial",
+            while_time_passes(&time, || {
+                open(&time, &[(Z_CONFIG_CONNECT_KEY, &endpoint(&reached))])
+            }),
+            &format!("the dial of {scheme}/{reached}"),
         );
         let client_hears = Subscriber::of(&client, c"demo/from/listener");
         let named = format!("{scheme}/{reached}");
@@ -197,16 +213,20 @@ fn a_link_accepted_on_every_address_names_the_one_its_dial_reached() {
     }
 }
 
-/// A record sealed by another key says nothing to its reader, so the dial ends when its budget
-/// does. Turned red by a listener that takes a dial whatever key it proves.
+/// A dial of another key, and one of the listener's key by another name, end when their budget
+/// does: a record sealed by a key the listener does not hold says nothing to it. Turned red by a
+/// listener that takes a dial whatever key it proves, or a key whatever it is named.
 #[test]
-fn a_dial_of_another_key_does_not_open() {
+fn a_dial_of_another_key_or_another_name_does_not_open() {
     let _program = crate::programs::admit();
     let time = ProgramTime::new();
     let (_listener, at) = listening(&time);
     let dial = |key| open(&time, &[(Z_CONFIG_CONNECT_KEY, &keyed(&at, key))]);
     let refused = while_time_passes(&time, || dial(OTHER_KEY));
     assert!(refused.is_err(), "a dial of another key opened");
+    let named = format!("dtls/{at}#psk={KEY};psk_identity=wz-other");
+    let refused = while_time_passes(&time, || open(&time, &[(Z_CONFIG_CONNECT_KEY, &named)]));
+    assert!(refused.is_err(), "a dial of another name opened");
     opened(dial(KEY), "CONTROL: the dial of the listener's key");
 }
 

@@ -1066,6 +1066,54 @@ impl LinkKey {
         }
     }
 
+    /// Whether a log line, an error or a `Debug` form shows the value an endpoint gives the key
+    /// (`crate::endpoint::ShownEndpoint`). No secret is shown: a private key's text and a
+    /// pre-shared key. The keys that name a private key's file hold a path, which is not one. A
+    /// new key is judged here or the build fails.
+    const fn shows_its_value(self) -> bool {
+        match self {
+            Self::ListenPrivateKeyBase64 | Self::ConnectPrivateKeyBase64 | Self::Psk => false,
+            Self::Tout
+            | Self::Iface
+            | Self::SoSndbuf
+            | Self::SoRcvbuf
+            | Self::BatchSize
+            | Self::Batching
+            | Self::Join
+            | Self::Ttl
+            | Self::Bind
+            | Self::Dscp
+            | Self::RetryPeriodInitMs
+            | Self::RetryPeriodMaxMs
+            | Self::RetryPeriodIncreaseFactor
+            | Self::ReconnectAttemptTimeoutMs
+            | Self::WaitBeforeCloseMs
+            | Self::TxNoProgressWindowUs
+            | Self::RootCaCertificate
+            | Self::RootCaCertificateBase64
+            | Self::ListenPrivateKey
+            | Self::ListenCertificate
+            | Self::ListenCertificateBase64
+            | Self::EnableMtls
+            | Self::ConnectPrivateKey
+            | Self::ConnectCertificate
+            | Self::ConnectCertificateBase64
+            | Self::VerifyNameOnConnect
+            | Self::PskIdentity
+            | Self::Transport
+            | Self::MinTlsVersion
+            | Self::Baudrate
+            | Self::Exclusive
+            | Self::ReleaseOnClose
+            | Self::Ethtype
+            | Self::Mapping
+            | Self::Whitelist
+            | Self::InitialMtu
+            | Self::MtuDiscoveryIntervalSecs
+            | Self::SegmentationOffload => true,
+        }
+    }
+
     /// The key as written in a span.
     pub const fn name(self) -> &'static str {
         match self {
@@ -1308,6 +1356,37 @@ const KEY_NAME_ENDS: [u16; LinkKey::BUILT] = joined_names::ends_of(&LinkKey::TAB
 /// The name of the key at `at` of the build's table.
 fn key_name_at(at: usize) -> &'static str {
     joined_names::name_at(KEY_NAMES, &KEY_NAME_ENDS, at)
+}
+
+/// Whether the value an endpoint gives `name` is shown where its text is
+/// (`crate::endpoint::ShownEndpoint`): the name is one the build knows, and holds no secret. The
+/// value of any other name is never shown, since a name no reader knows may be a secret's own
+/// mistyped. The names beside those of [`LinkKey`] are the two of zenoh's metadata and, in a build
+/// that reads an endpoint by zenoh's rule, the ones its links and its runtime read by readers of
+/// their own; compared in place, for a table of them would hold addresses a shared library's
+/// loader relocates.
+pub(crate) fn shows_the_value_of(name: &str) -> bool {
+    LinkKey::TABLE
+        .iter()
+        .enumerate()
+        .any(|(at, key)| key.shows_its_value() && key_name_at(at) == name)
+        || matches!(name, "rel" | "prio")
+        || (const { !PairRule::OF_THE_BUILD.is_pico() }
+            && matches!(
+                name,
+                "exit_on_failure"
+                    | "root_ca_certificate_file"
+                    | "root_ca_certificate_raw"
+                    | "listen_private_key_file"
+                    | "listen_certificate_file"
+                    | "listen_certificate_raw"
+                    | "connect_private_key_file"
+                    | "connect_certificate_file"
+                    | "connect_certificate_raw"
+                    | "tls_handshake_timeout_ms"
+                    | "close_link_on_expiration"
+                    | "file_mask"
+            ))
 }
 
 /// Whether a group's `ttl`, `bind` and `dscp` are read: by the build's group sockets
@@ -2373,6 +2452,33 @@ mod tests {
                 "{}",
                 key.name()
             );
+        }
+    }
+
+    /// Of every key there is, an endpoint's text shows the value of those the build reads that hold
+    /// no secret, and of no other. Turned red by a secret judged to be none
+    /// (`LinkKey::shows_its_value`), or by a key shown in a build that does not read it.
+    #[test]
+    #[cfg(feature = "alloc")]
+    fn the_text_of_an_endpoint_shows_the_value_of_each_key_known_to_hold_no_secret() {
+        use super::LinkKey;
+        const SECRETS: [&str; 3] = [
+            "listen_private_key_base64",
+            "connect_private_key_base64",
+            "psk",
+        ];
+        for (key, built) in LinkKey::DECLARED {
+            let name = key.name();
+            let shown = alloc::format!(
+                "{}",
+                crate::endpoint::ShownEndpoint(&alloc::format!("tls/h:1#{name}=VALUE;tout=5"))
+            );
+            let value = if built && !SECRETS.contains(&name) {
+                "VALUE"
+            } else {
+                "<5 bytes>"
+            };
+            assert_eq!(shown, alloc::format!("tls/h:1#{name}={value};tout=5"));
         }
     }
 
