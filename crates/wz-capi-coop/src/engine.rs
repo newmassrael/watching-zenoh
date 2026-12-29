@@ -12161,7 +12161,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for RequestNow<
 #[cfg(wz_request_planned)]
 struct PlannedRequest<'r, 'a> {
     send: &'r GetSend<'a>,
-    on_wait: &'r dyn Fn(),
+    on_wait: &'r dyn Fn(&DroppedOn),
 }
 
 #[cfg(wz_request_planned)]
@@ -12182,8 +12182,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for PlannedRequ
         <GetSend<'_> as SendTo<C, D>>::told_no_link(self.send, at);
     }
 
-    fn on_wait(&self) {
-        (self.on_wait)();
+    fn on_wait(&self, no_room: &DroppedOn) {
+        (self.on_wait)(no_room);
     }
 }
 
@@ -25464,7 +25464,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_request_passes)]
             let message = OwnMsg::Through(&now);
             #[cfg(wz_request_planned)]
-            let on_wait = || self.hold_for_the_wait(&send);
+            let on_wait = |_no_room: &DroppedOn| {
+                self.hold_for_the_wait(&send);
+                // Said once: a write that comes back to the link tells the leg what it came to
+                // itself, and one that gives up its room at once waits for none.
+                #[cfg(feature = "link-report")]
+                send.left_waiting(_no_room, false);
+            };
             #[cfg(wz_request_planned)]
             let planned_request = PlannedRequest {
                 send: &send,
