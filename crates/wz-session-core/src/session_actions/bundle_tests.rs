@@ -892,6 +892,34 @@ fn bundle_in_namespace() -> Bundle {
     (actions, link)
 }
 
+/// A session made in a namespace answers no Interest by an id of the dictionary, which would name
+/// the key outside the namespace. The CONTROL is the same link of a session made in none. Turned
+/// red by an answer that asks its link's key form alone.
+#[cfg(all(
+    feature = "shared-key-ids",
+    feature = "routing-namespace",
+    feature = "codec-frame",
+    feature = "codec-push",
+    feature = "declare-subscriber"
+))]
+#[test]
+fn an_answer_in_a_namespace_names_no_key_by_the_dictionary() {
+    use crate::session_actions::DeclaredKind;
+    use crate::shared_key_ids::{KeyIds, LinkKeys};
+    let answered = |(actions, _link): Bundle| {
+        actions.enter_established();
+        let ids = KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary");
+        actions.install_link_keys(LinkKeys::new(
+            Some(ids),
+            crate::policy::KeyWireForm::Shared,
+            1,
+        ));
+        actions.answer_by_shared_id(DeclaredKind::Subscriber, 7, "lab/rig", false, 42)
+    };
+    assert_eq!(answered(bundle_in_namespace()), None, "left to go whole");
+    assert_eq!(answered(bundle()), Some(Ok(())), "CONTROL: sent by its id");
+}
+
 /// [`bundle`] whose session states `entities` and `ends` for what it asks the peers beside it
 /// (`peer-asks-peers-entities`, `peer-ends-asks-on-peers`).
 fn bundle_asking_peers(
@@ -19349,6 +19377,81 @@ mod room_ask {
             ))
         );
         assert_eq!(link.sent().len(), 4, "CONTROL: the zero id sends nothing");
+    }
+
+    /// An answer to a peer's Interest names a key of the dictionary by its id, alone or with the
+    /// rest of the key, on a link of the `shared` form, each kind of entity alike, and any other
+    /// key whole. The whole key goes where the id would name nothing to the peer: on a link of the
+    /// `declared` or the `literal` form, whose peer is taken to hold no dictionary, and to a
+    /// router. Turned red by an answer that names every key whole under `shared`, or one that
+    /// names a key by the dictionary on a link of another form (`answer_by_shared_id`).
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "liveliness-token"
+    ))]
+    #[test]
+    fn an_answer_names_a_key_of_the_dictionary_as_its_links_form_says() {
+        use crate::policy::KeyWireForm;
+        use crate::response_sink::DeclareReplySink;
+        use crate::shared_key_ids::{KeyIds, LinkKeys};
+        use crate::transport_profile::owned::DeclareOwned;
+
+        const INTEREST: u64 = 42;
+        let answered =
+            |form: KeyWireForm, router: bool, id: u16, suffix: Option<&str>, key: &str| {
+                let link = RoomLink::new(true);
+                let actions = session(&link);
+                let ids = KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")])
+                    .expect("a valid dictionary");
+                actions.install_link_keys(LinkKeys::new(Some(ids), form, 1));
+                if router {
+                    actions
+                        .fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Router.to_wire()));
+                }
+                let sink: &dyn DeclareReplySink = &*actions;
+                for sent in [
+                    sink.send_declare_subscriber_reply(7, key, INTEREST),
+                    sink.send_declare_queryable_reply(8, key, true, INTEREST),
+                    sink.send_declare_token_reply(9, key, INTEREST),
+                ] {
+                    assert_eq!(sent, Ok(()));
+                }
+                let bytes = |declare: DeclareOwned| {
+                    fx::stamped_if(
+                        actions.declare_form() == crate::policy::DeclareQosExt::Stamped,
+                        fx::answering(declare, INTEREST),
+                    )
+                    .try_as_borrowed()
+                    .expect("an answer carries its few extensions")
+                    .encode_to_vec()
+                };
+                let expected = [
+                    bytes(fx::declare(fx::decl_subscriber(7, id, suffix))),
+                    bytes(fx::declare(fx::decl_queryable_with_info(
+                        8, id, suffix, true, 0,
+                    ))),
+                    bytes(fx::declare(fx::decl_token(9, id, suffix))),
+                ];
+                let sent = link.sent();
+                assert_eq!(sent.len(), expected.len(), "one frame an answer");
+                for (sent, expected) in sent.iter().zip(&expected) {
+                    assert!(
+                        sent.windows(expected.len()).any(|at| at == expected),
+                        "{key} under {form:?}, to a router: {router}"
+                    );
+                }
+            };
+        let shared = KeyWireForm::Shared;
+        answered(shared, false, 41, None, "lab/rig/alpha");
+        answered(shared, false, 41, Some("/x"), "lab/rig/alpha/x");
+        answered(shared, false, 0, Some("lab/mark"), "lab/mark");
+        answered(shared, true, 0, Some("lab/rig/alpha"), "lab/rig/alpha");
+        for form in [KeyWireForm::Declared, KeyWireForm::Literal] {
+            answered(form, false, 0, Some("lab/rig/alpha"), "lab/rig/alpha");
+        }
     }
 
     /// An answer to an interest is asked of the gate of replies by the facts of its parts, its arm

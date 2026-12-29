@@ -2305,8 +2305,8 @@ impl RingRecord {
 
     /// The frame written in the record carries `carried`.
     #[cfg(feature = "link-loss-count")]
-    pub const fn carrying(self, carried: Carried) -> Self {
-        Self { carried, ..self }
+    pub const fn carry(&mut self, carried: Carried) {
+        self.carried = carried;
     }
 
     /// What the frame written in the record carries.

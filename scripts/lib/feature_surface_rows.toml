@@ -634,6 +634,11 @@
 # declared in `zext/transport.h`; off by default, as upstream has no such doors.
 "off_axis wz-capi-pico app-transport-lend" = ""
 
+# `call-cause` gates, beside `app-transport` and `link-event-cause`, `pub mod link_cause`, and
+# inside it the kinds of a call's cause (`ZEXT_CAUSE_*`), declared in `zext.h`; off by
+# default, as upstream has no such kinds.
+"off_axis wz-capi-pico call-cause" = ""
+
 # `callbacks-refused` gates wz's own door `zext_callbacks_get_refused`, declared in `zext.h`; off by
 # default, as upstream has no such door.
 "off_axis wz-capi-pico callbacks-refused" = ""
