@@ -15,8 +15,6 @@ use crate::advanced::{
 use crate::sample_miss::{ze_miss_t, ze_moved_closure_miss_t, ze_owned_closure_miss_t};
 use crate::sim_world::Fault;
 
-/// The bytes a link takes in one pass of the world, so a history takes many.
-const TAKES: usize = 500;
 /// The keys of the publishers of a run, all of one session.
 const KEYS: [&CStr; 4] = [
     c"demo/late/0",
@@ -39,11 +37,16 @@ struct Late {
     /// How many samples each keeps, and the bytes of one.
     kept: usize,
     bytes: usize,
+    /// The bytes a link takes in one pass of the world, so a history takes many.
+    takes: usize,
     /// The subscriber's `query_timeout_ms`.
     timeout_ms: u64,
     /// The link ends each time the world was turned so many times more.
     cuts: &'static [usize],
-    /// How many more samples each puts while the history comes, one for each so many turns.
+    /// The subscriber's program takes nothing more after so many turns, until it gave the history up,
+    /// and each publisher puts a sample more then.
+    stops: Option<usize>,
+    /// How many more samples each puts while the history comes, one for each few turns.
     live: usize,
 }
 
@@ -55,8 +58,10 @@ impl Late {
         detects: false,
         kept: 12,
         bytes: 4_000,
+        takes: 500,
         timeout_ms: 300,
         cuts: &[],
+        stops: None,
         live: 0,
     };
 }
@@ -89,7 +94,7 @@ unsafe fn publisher(of: &Late, serving: &Node, key: &CStr) -> ze_owned_advanced_
     let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
     ze_advanced_publisher_options_default(&mut options);
     options.cache.is_enabled = true;
-    options.cache.max_samples = of.kept + of.live;
+    options.cache.max_samples = of.kept + of.live + usize::from(of.stops.is_some());
     options.cache.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
     options.publisher_detection = true;
     if of.numbered {
@@ -119,11 +124,11 @@ unsafe fn heard_of(of: Late) -> Came {
         .iter()
         .map(|key| publisher(&of, &serving, key))
         .collect();
-    let put = |nth: usize| put_on(&publishers[nth % of.publishers], nth, of.bytes);
-    (0..of.kept * of.publishers).for_each(put);
+    let put = |nth: usize| put_on(&publishers[nth % of.publishers], nth, of.bytes) == Z_OK;
+    assert!((0..of.kept * of.publishers).all(put), "kept, no one there");
     let asking = world.dialling();
     world.turns_to_rest();
-    world.cap_sends(TAKES);
+    world.cap_sends(of.takes);
 
     let heard = Heard::default();
     let told: Arc<Mutex<u32>> = Arc::default();
@@ -171,19 +176,33 @@ unsafe fn heard_of(of: Late) -> Came {
         (0..turns).for_each(|_| world.turn());
         world.fault(&asking, Fault::Reset);
     }
-    let mut next = of.kept * of.publishers;
-    let every = (of.kept + of.live) * of.publishers;
+    if let Some(turns) = of.stops {
+        (0..turns).for_each(|_| world.turn());
+        world.cap_sends(0);
+        let over = world.now_ms() + 4 * of.timeout_ms;
+        let _ = world.turn_until(|| world.now_ms() > over);
+        world.take_sends_whole();
+        world.turns_to_rest();
+    }
+    let (mut next, mut refused) = (of.kept * of.publishers, Vec::new());
+    let live = of.live + usize::from(of.stops.is_some());
+    let every = (of.kept + live) * of.publishers;
     // The world rests until something is due, so a silence so long is the end of all that waits.
     let mut quiet_from = (count(), world.now_ms());
-    while world.now_ms() - quiet_from.1 < 5 * of.timeout_ms.max(1_000) {
+    let quiet_ms = 2 * of.timeout_ms.max(1_000);
+    while world.now_ms() - quiet_from.1 <= quiet_ms {
         if next < every {
-            put(next);
+            // One its link had no room for went to nobody.
+            if !put(next) {
+                refused.push(next);
+            }
             next += 1;
             (0..4).for_each(|_| world.turn());
             quiet_from = (count(), world.now_ms());
             continue;
         }
-        let _ = world.turn_until(|| count() != quiet_from.0);
+        let _ = world
+            .turn_until(|| count() != quiet_from.0 || world.now_ms() - quiet_from.1 > quiet_ms);
         if count() != quiet_from.0 {
             quiet_from = (count(), world.now_ms());
         }
@@ -213,7 +232,9 @@ unsafe fn heard_of(of: Late) -> Came {
         })
         .sum();
     let came = Came {
-        missing: (0..every).filter(|&nth| times(nth) == 0).count(),
+        missing: (0..every)
+            .filter(|nth| times(*nth) == 0 && !refused.contains(nth))
+            .count(),
         twice: (0..every).map(|nth| times(nth).saturating_sub(1)).sum(),
         back,
         told: *told.lock().expect("no test failed in it"),
@@ -283,9 +304,9 @@ fn a_history_behind_another_on_its_link_is_waited_for() {
 /// ends, the older samples of the others left behind it.
 #[test]
 fn a_history_its_link_cut_goes_on_by_the_next() {
-    for cuts in [&[30][..], &[60], &[110], &[170], &[20, 30], &[70, 60]] {
+    for cuts in [&[60][..], &[120], &[220], &[340], &[40, 60], &[140, 120]] {
         // Past the end of the history a cut is of nothing.
-        let within = |of: &Late| cuts.iter().sum::<usize>() < 4 * of.kept * of.publishers;
+        let within = |of: &Late| cuts.iter().sum::<usize>() < 8 * of.kept * of.publishers;
         each_is_whole(
             forms(Late {
                 timeout_ms: 10_000,
@@ -297,17 +318,20 @@ fn a_history_its_link_cut_goes_on_by_the_next() {
     }
 }
 
-/// Both, of samples of which the subscriber has room to hold back but a few.
+/// Both, of more samples than the subscriber has room to hold back.
 #[test]
 fn a_history_longer_than_the_hold_back_is_heard_whole() {
-    for (cuts, timeout_ms) in [(&[150][..], 10_000), (&[], 100)] {
-        each_is_whole(forms(Late {
-            kept: 24,
-            bytes: 17_000,
+    /// Of two publishers, over a mebibyte.
+    const KEPT: usize = 140;
+    for (cuts, timeout_ms) in [(&[180][..], 10_000), (&[], 300)] {
+        each_is_whole([Late {
+            publishers: 2,
+            kept: KEPT,
+            takes: 4_000,
             timeout_ms,
             cuts,
             ..Late::PLAIN
-        }));
+        }]);
     }
 }
 
@@ -315,7 +339,37 @@ fn a_history_longer_than_the_hold_back_is_heard_whole() {
 #[test]
 fn a_history_ends_while_its_publishers_put() {
     each_is_whole(forms(Late {
-        live: 20,
+        live: 6,
+        timeout_ms: 600,
         ..Late::PLAIN
     }));
+}
+
+/// A history that stops half way is given up once nothing more came for the subscriber's timeout: what
+/// came of it is heard, and it is counted once, however many gets asked for it. The numbers of a
+/// publisher that has them tell what it left out instead, once, by its next sample. Turned red by a
+/// history given up with no word, or by one counted for each get, or beside its misses.
+#[test]
+fn a_history_that_stops_is_told_once() {
+    for (numbered, detects) in [(false, false), (false, true), (true, false), (true, true)] {
+        let of = Late {
+            numbered,
+            detects,
+            stops: Some(60),
+            ..Late::PLAIN
+        };
+        // SAFETY: the handles are of that frame, over sessions of its world's.
+        let came = unsafe { heard_of(of) };
+        assert!(
+            (1..of.kept).contains(&came.missing),
+            "CONTROL: {of:?}: {came:?}"
+        );
+        let (told, lost) = if numbered {
+            (came.missing as u32, 0)
+        } else {
+            (0, 1)
+        };
+        assert_eq!((came.told, came.lost), (told, lost), "{of:?}: {came:?}");
+        assert_eq!((came.twice, came.back), (0, 0), "{of:?}");
+    }
 }
