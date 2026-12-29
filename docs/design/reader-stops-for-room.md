@@ -641,7 +641,9 @@ reads every link as well: the look asked for none of them.
 A link left behind keeps its receive buffer. So a host's session has a buffer for each link
 (`RX_POOL_BUFFERS`); an image for no operating system has two by default. Wherever the links that answer
 hold every buffer, another link is read only as one of them is read through: late by the calls of the
-answers left, not lost.
+answers left, not lost. Where the memory of a session is committed in parts, its open commits two of
+them and each other one as a link first holds it. A link whose buffer finds no memory then waits as one
+that finds none free does, and asks again.
 
 ### Its ends, and its lease
 
@@ -666,8 +668,3 @@ one link, the rule of the room holds.
 - A reply that no link's read can stop before is still let go of where the hold is full, and its get told
   `Reply lost`: one of the session's own queryables or tokens, of a group's member, or passed on by the
   engine's router.
-
-### Left to do
-
-A shared receive buffer is committed as a link first holds it (branch `rx-pool-late-1230`), for the
-bytes a Windows host commits at an open.
