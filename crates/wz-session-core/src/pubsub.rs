@@ -809,8 +809,9 @@ pub struct SubInterestRefusals {
     /// interest (`interest-future` off) remembers none and counts none here.
     pub future_interests: u32,
     /// CURRENT interests read while the answer to another of the same peer was under way, of
-    /// which no row could keep what is owed: answered by nothing. The read of a face that owes an
-    /// answer stops before an Interest no row could keep, so it counts only a key with no room. A
+    /// which no row could keep what is owed with its key: answered by their `Final` alone. The read of
+    /// a face that owes an answer stops before an Interest whose row or key may find no room, so it
+    /// counts only one whose room another holder of the session's keys took in between. A
     /// build that keeps no Interest owed (`carries-interest-answer` off) counts none here.
     pub owed_answers: u32,
 }
@@ -1336,7 +1337,7 @@ impl<P: Storage, L: ?Sized> CurrentAnswer<P, L> for LinkAnswer<'_, L> {
             #[cfg(wz_owes_interest)]
             LinkAnswer::Owed(made_from) => {
                 if !interests.owe(keys, read, made_from) {
-                    interests.count_unkept_owed();
+                    interests.owe_keyless(keys, read, made_from);
                 }
             }
         }
@@ -4032,8 +4033,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         table.interests.answer_owed(keys, answer)
     }
 
-    /// Whether the peer's side holds as many Interests as its quota admits, so that one read now
-    /// could keep nothing of what it is owed: where the read of a face that owes an answer stops.
+    /// Whether the peer's side holds as many Interests as its quota admits, or the key of one more may
+    /// find no room, so that one read now could keep nothing of what it is owed: where the read of a
+    /// face that owes an answer stops.
     #[cfg(wz_owes_interest)]
     pub fn link_interests_full(&mut self) -> bool {
         let (table, keys) = self.parts();
@@ -5524,9 +5526,10 @@ impl<P: Storage> InterestSide<P> {
             return true;
         }
         let held = self.rows_ref(keys).len();
+        // No walk reads the text of a row that names no key, and an empty one takes no room.
         let (text, keyed) = match read.key {
             LinkKey::Key(key) => (key, true),
-            LinkKey::Every | LinkKey::PastBound => ("**", false),
+            LinkKey::Every | LinkKey::PastBound => ("", false),
         };
         let keyexpr = if self.quota.admits_in::<P>(held.saturating_add(1))
             && self.key_quota.admits_in::<P>(text.len())
@@ -5553,9 +5556,22 @@ impl<P: Storage> InterestSide<P> {
         stored
     }
 
-    /// Count a CURRENT half no row could keep owed ([`Self::owe`]), answered by nothing.
-    fn count_unkept_owed(&mut self) {
+    /// Keep `read` owed as one whose key is past the bound, and count it, where no row keeps it with its
+    /// key ([`Self::owe`]): what it asks after is lost with the key, so its answer meets no
+    /// declaration, but it ends, which its asker waits for.
+    #[cold]
+    fn owe_keyless(
+        &mut self,
+        keys: &P::Keys,
+        read: &LinkInterest<'_>,
+        made_from: Option<crate::wire_id::EntityId>,
+    ) {
         self.refusals.owed_answers = self.refusals.owed_answers.saturating_add(1);
+        let keyless = LinkInterest {
+            key: LinkKey::PastBound,
+            ..*read
+        };
+        self.owe(keys, &keyless, made_from);
     }
 
     /// Forget what an earlier Interest `id` of the peer left owed, as one asked again under that
@@ -5579,10 +5595,13 @@ impl<P: Storage> InterestSide<P> {
     }
 
     /// Whether the side holds as many rows as its quota admits, or finds none more where its peers'
-    /// rows lie: an Interest read now could keep nothing of what it is owed.
+    /// rows lie, or its key may find no room: an Interest read now could keep nothing of what it is
+    /// owed.
     fn full(&self, keys: &P::Keys) -> bool {
         let rows = self.rows_ref(keys);
-        !self.quota.admits_in::<P>(rows.len().saturating_add(1)) || !rows.has_room()
+        !self.quota.admits_in::<P>(rows.len().saturating_add(1))
+            || !rows.has_room()
+            || !keys.holds_any()
     }
 
     /// Hand `answer` the first Interest a row keeps owed (`Self::owe`), with the entity id from

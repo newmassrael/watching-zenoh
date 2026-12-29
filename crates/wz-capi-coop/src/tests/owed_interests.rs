@@ -240,6 +240,60 @@ fn a_peers_interests_ended_while_owed_are_answered_with_nothing() {
     });
 }
 
+/// A peer's Interest whose key finds no room while the answer to another is owed is answered once that
+/// one left: the read stops before it, so the Push after it is handed with it, and the peer hears the
+/// subscriber its key meets and its end. The session's key arena holds the two subscribers' keys and
+/// not one more of the length the Interest names. CONTROL: the first Interest is answered whole. Turned
+/// red by a read that goes on past an Interest whatever room the keys have (`InterestSide::full` of
+/// the rows alone), whose key is kept nowhere and which is answered by nothing. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_peers_interest_whose_key_finds_no_room_is_answered_once_the_answer_before_it_left() {
+    const FIRST: u64 = 53;
+    const SECOND: u64 = 54;
+    let long: &'static str = std::format!("demo/{}", "k".repeat(100)).leak();
+    let under_it: &'static str = std::format!("{long}/**").leak();
+    let room = ["demo/data", long]
+        .map(|key| wz_session_core::key_arena::block_bytes(key.len()).expect("a short key"))
+        .iter()
+        .sum::<usize>()
+        + under_it.len() / 2;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, engine, received) = answering_session_of(&sim, |config| {
+            config
+                .limits
+                .select_key_arena_bytes(room)
+                .expect("a session may state an arena under its build's");
+        });
+        let _long = counted_subscriber(&engine, long);
+        sent(&sim, &peer, current_only(FIRST, "demo/**"));
+        sent(&sim, &peer, current_only(SECOND, under_it));
+        sent(&sim, &peer, Command::Push("demo/data", b"after"));
+        read_while_its_place_is_held(&engine, 3, || {
+            assert_eq!(
+                received.load(Ordering::SeqCst),
+                0,
+                "seed {seed:#x}: the read stops before what it could keep nothing of"
+            );
+        });
+        sim.reads_until(&engine, "the Push once the place is let go of", || {
+            received.load(Ordering::SeqCst) == 1
+        });
+        fenced(&sim, &engine, &peer);
+        assert_eq!(
+            answers_to(&peer, FIRST),
+            (2, 1),
+            "CONTROL: seed {seed:#x}: the first answered whole"
+        );
+        assert_eq!(
+            answers_to(&peer, SECOND),
+            (1, 1),
+            "seed {seed:#x}: the second answered as its key asks"
+        );
+    });
+}
+
 /// A face's read stops at a peer's Interest only where none could be kept owed: once the rows of
 /// the peer's side hold the quota its session states for a face, which a session that states none
 /// has only where its build holds one, the Push after them is not handed while the

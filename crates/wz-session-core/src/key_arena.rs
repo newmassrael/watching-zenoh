@@ -602,6 +602,25 @@ impl KeySpace {
         self.store().longest.admits_peer_key(len)
     }
 
+    /// Whether the arena holds one more key of the longest it keeps, in the bytes no block of it has
+    /// reached: the room its keys left between them is not looked through. An arena with no bound on a
+    /// key holds not every one.
+    #[cfg(wz_owes_interest)]
+    #[inline(never)]
+    pub(crate) fn holds_any(&self) -> bool {
+        let store = self.store();
+        store.assert_owner_lock();
+        let Some(longest) = store.longest.get().most() else {
+            return false;
+        };
+        let Some(need) = block_bytes(longest) else {
+            return false;
+        };
+        // `top` is never past `bytes`, so the difference is exact.
+        store.bytes.wrapping_sub(store.top.get()) as usize >= need
+            || FAR && store.far_holds(longest)
+    }
+
     /// `len` bytes of the arena for bytes that are no key's, unwritten and the caller's until it gives
     /// them back ([`Self::give_apart`]); `None` where the arena has none to spare. They lie in the far
     /// blocks alone, so no walk of the near ones passes them, and a quarter of the arena is left to
@@ -1175,6 +1194,11 @@ impl KeyMaker<KeyRef> for LentKeys {
             // SAFETY: the caller's contract.
             unsafe { keys.give_apart(at) };
         }
+    }
+
+    #[cfg(wz_owes_interest)]
+    fn holds_any(&self) -> bool {
+        self.0.as_ref().is_some_and(KeySpace::holds_any)
     }
 
     /// The arena's one block for `text` ([`KeySpace::key`]), under the bound the arena was lent
@@ -1785,6 +1809,40 @@ mod tests {
         let none = keys_of(0);
         assert!(none.key("k").is_err(), "an arena of no bytes holds no key");
         assert_eq!(none.key("").map(|k| k.block_bytes()), Ok(0));
+    }
+
+    /// An arena that says it holds any key refuses none of the longest it keeps, near or far, takes
+    /// nothing by the asking and counts no refusal; full, it says it holds none, and again once its last
+    /// key went. An arena with no bound on a key never says it. Turned red by an arena that says so by
+    /// the bytes it was lent, or by one that leaves out its far blocks.
+    #[cfg(wz_owes_interest)]
+    #[test]
+    fn an_arena_that_holds_any_key_refuses_none() {
+        const LONGEST: usize = 64;
+        let longest = crate::limits::MaxKeyexprBytesHeld::select(Quota::at_most(LONGEST))
+            .expect("the build admits a shorter key");
+        let block = block_bytes(LONGEST).expect("short");
+        for (bytes, near) in [(3 * block, 3), (super::far::NEAR_KEY_BYTES + 8 * block, 0)] {
+            let keys = keys_held_to(bytes, longest);
+            let mut held = std::vec::Vec::new();
+            while keys.holds_any() {
+                let before = keys.counts();
+                assert!(keys.holds_any());
+                assert_eq!(keys.counts(), before, "the asking takes nothing");
+                let text = std::format!("{:0>LONGEST$}", held.len());
+                held.push(keys.key(&text).expect("it said it holds any"));
+            }
+            assert_eq!(keys.counts().refused, 0);
+            if near != 0 {
+                assert_eq!(held.len(), near, "every near block was taken");
+            } else {
+                let used = keys.counts().used;
+                assert!(used > super::far::NEAR_KEY_BYTES, "far blocks too: {used}");
+            }
+            held.pop();
+            assert!(keys.holds_any(), "the room its last key gave back");
+        }
+        assert!(!keys_of(0).holds_any(), "an arena of no bytes");
     }
 
     /// A key made of what a find of its text found is the block found, with the one holder the

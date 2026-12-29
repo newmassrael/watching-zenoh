@@ -10558,6 +10558,65 @@ fn a_queryable_that_changes_no_answer_is_looked_for_in_no_table() {
     }
 }
 
+/// A CURRENT Interest read while the answer to another is under way, whose key finds no room where the
+/// peer's rows keep their keys, is kept owed without it and handed as one past the bound, which meets no
+/// declaration: its answer ends. The CONTROLs are one whose key is kept, handed under it, and one that
+/// names no key, handed as every key. Turned red by an Interest whose key found no room that is kept
+/// nowhere (`InterestSide::owe_keyless`), whose asker waits for an end that never comes, or by one
+/// handed as every key.
+#[cfg(wz_owes_interest)]
+#[test]
+fn an_interest_whose_key_finds_no_room_is_still_owed_its_end() {
+    use crate::interest_build::InterestKinds;
+    use crate::pubsub::{KeptTold, LinkKey, OnOwedInterest, SubscriberPeer};
+    use sce_forge_runtime::codec::SceCursor;
+    let keys = crate::bounded::InlineKeys;
+    let mut tables = of_build::<Sinks>();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    peer.limit_keys_to(
+        crate::limits::MaxKeyexprBytesHeld::select(crate::limit_binding::Quota::at_most(3))
+            .expect("the build admits a shorter key"),
+    );
+    let mut peer = crate::table_view::TableViewMut::new(&mut peer, &keys);
+    for (id, key) in [(1, Some("a/b")), (2, Some("a/long")), (3, None)] {
+        let wire = crate::interest_build::build_interest_exact(
+            id,
+            InterestKinds::SUBSCRIBERS,
+            true,
+            false,
+            key.map(|key| (0, Some(key))),
+        )
+        .expect("a literal key builds")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec();
+        let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        peer.owe_link_interest(
+            &mut *tables,
+            &view,
+            0,
+            true,
+            None,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+        );
+    }
+    let mut handed = Vec::new();
+    while peer.answer_owed_link_interest(OnOwedInterest::new(&mut |asked, _, _| {
+        handed.push((asked.id, asked.subscribers, std::format!("{:?}", asked.key)));
+        KeptTold::default()
+    })) {}
+    let named = |key: LinkKey<&str>| std::format!("{key:?}");
+    assert_eq!(
+        handed,
+        [
+            (1, true, named(LinkKey::Key("a/b"))),
+            (2, true, named(LinkKey::PastBound)),
+            (3, true, named(LinkKey::Every)),
+        ]
+    );
+}
+
 /// A peer whose aggregated FUTURE Interest found no row is answered under its key whatever stands, by
 /// an id of its own, each such one by another, and told no subscriber beside: its asker reads the
 /// answer by its own key alone. One whose plain Interest found none is told every subscriber that
