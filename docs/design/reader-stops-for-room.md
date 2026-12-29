@@ -196,6 +196,12 @@ have that end or the spent wait above, whichever comes first.
 | TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO` |
 | any other | what the session reads alone: a read that stands still for a lease ends the link |
 
+A link has no such expiry while the maker of an answer waits for its room to go on with it
+(`Session::owed_until`, the node `ZEXT_AFTER_ANSWER_ROOM` names), nor while a node stands for it: the
+answer of a history cache is whole once the peer reads again, however long it stopped, and the link's
+lease alone ends it before. A reply such a maker goes on from is refused at once and never waited with
+in the query's callback, so it holds up no step of the session.
+
 That expiry is of a message the read owes. What a link owes for frames answered as sent has no expiry:
 the link keeps them while its peer lives, which its lease alone judges, so a peer that speaks while its
 program holds its reader keeps its link and hears every frame. A deployment that would rather lose such

@@ -1493,8 +1493,7 @@ impl Shared {
     }
 
     /// Leave `answer`, a reply of which the session refused at `cut`, until its link has room, or
-    /// give it up where the session tells of no room: its link took nothing for as long as a send
-    /// waits, or is gone.
+    /// give it up where the session tells of no room: its link is gone.
     ///
     /// # Safety
     /// The caller sends the answers.
