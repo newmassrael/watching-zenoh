@@ -1,0 +1,43 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A group is kept alive while a callback of the program holds its step
+
+A session in a multicast group was let go of by the other members while a
+callback of its program ran: under a lease of 1,000 ms its KeepAlives and JOINs
+left only from the step that reads the group's members, and that step waits
+behind the callbacks. One callback of 1.5 s, or five of 400 ms in a row, left the
+group silent for as long as they ran. The links of the same session were heard
+all the while: the lease task beside the read, and the read itself between two
+callbacks, send a link's KeepAlives, and both passed the groups over.
+
+Both now send a group's own sends too. The JOIN and the end of the keep-alive
+tick are due at one place, kept with the group's send part and read under the
+row's send place, so the step and a sender beside it make each send once, and a
+JOIN carries the numbers the next frame leaves with. Where no lease task runs
+beside the read, a single callback longer than the lease still loses the group,
+as it does a link. The first JOIN is still the step's, and nothing leaves behind
+the group's Close.
+'''
+changes = '''
+- crates/wz-session-core/src/group_step.rs: a step asks its holder when its own sends are due (dues_beside) and tells it what they left (dues_stand).
+- crates/wz-capi-coop/src/engine/group.rs: GroupTx::keep_beside sends a group's due JOIN and tick end under the row's send place; RowSteps holds the dues beside the wake.
+- crates/wz-capi-coop/src/engine/direct.rs: Session::keep_groups, called where the read sends the links' KeepAlives between two callbacks; a group that came up rings the lease task.
+- crates/wz-capi-coop/src/engine/path_tasks.rs and lease_turn.rs: the session's lease task serves its groups and waits no longer than their next due.
+- crates/wz-capi-coop/build.rs: the cfg wz_group_beside names the builds that send beside a group's step; no other build holds any of it.
+- Tests: tests/group_beside.rs, one in group_step.rs, two legs in nondefault_test_legs.toml, one census row.
+'''
+verification = '''
+- Replay on hosts, at 8e7a36d65425 (the fix alone), the release MT form with its profile, three runs a cell: callbacks of 1.5 s, five of 400 ms and a query callback of 1.5 s kept the group, its longest silence 500 to 501 ms, no value lost, the get answered at 1,500 ms; the other cells were reported green. Before the fix five of 400 ms left it silent for 2,004 ms.
+- Red with both senders passing the groups over: all three tests of tests::group_beside; five callbacks of 400 ms leave the member held through 2 of 5, a blocked one through 3 of 5 ticks. Made before the wake and the dues became one struct.
+- Red with a step that does not ask its holder what left beside it: the same stretch sends 19 datagrams where a quiet group sends 10.
+- Green at b00dbcc18c4: wz-capi-coop tests::group_beside:: 3 passed in the leg with the lease task and model, 2 passed in the leg of one thread.
+- Green at feeb697fbf0, before that struct: wz-capi-coop own_lease, keeps_between, group_pace, quiet_read 35 passed with the engine features of the MT release form; group_beside, group_pace, keeps_between 8 passed with those of the one-thread form; wz-session-core group_step 26 passed.
+- cargo check --release -p wz-capi-pico at b00dbcc18c4 in the capabilities of host-peer-ext-admin and of host-peer-ext-admin-st: rc 0 each.
+- cargo clippy --all-targets -D warnings: wz-capi-coop in its default form at b00dbcc18c4, wz-session-core with the group features: rc 0 each. land_preflight --tip on ddda210c8a37: rc 0.
+- Sizes are measured apart from this round.
+'''
+carry = '''
+- A group's send place that another holds is looked at again after 1 ms, so a send that waits long for room makes the lease task wake each millisecond; the next item has the holder ring the task as it lets go.
+- With lease-beside-read off and in a build of one thread, one callback longer than the lease still loses the group, as it does a link.
+- After a callback that returns before the KeepAlive is due the next one may run past it, for a group as for a link: under a lease of 1,000 ms and callbacks of 400 ms a silence of 1,200 to 1,298 ms was measured on a link. The next item.
+'''

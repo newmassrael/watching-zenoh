@@ -239,6 +239,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_keeps_between)");
+    println!("cargo:rustc-check-cfg=cfg(wz_group_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_turns)");
@@ -572,6 +573,17 @@ fn main() {
     // (`Session::keep_links`).
     if takes_faces && (!threads || plans) {
         println!("cargo:rustc-cfg=wz_keeps_between");
+    }
+    // Where a group's JOIN and KeepAlive leave beside the step that reads its members too: between
+    // two of the records a read hands, or by a thread that sends the session's KeepAlives beside it
+    // (`Session::keep_groups`).
+    if set("CARGO_FEATURE_GROUP")
+        && (!threads
+            || plans
+            || set("CARGO_FEATURE_LEASE_BESIDE_READ")
+            || set("CARGO_FEATURE_PACED_WINDOW"))
+    {
+        println!("cargo:rustc-cfg=wz_group_beside");
     }
     // The dial role's one face, whose sends hold its own place (on one thread too): a blocking
     // send holds that place and lets go of it, and not of the session's lock, for its wait for the
