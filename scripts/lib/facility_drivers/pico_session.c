@@ -19,7 +19,13 @@
 #include <time.h>
 
 #include "wz_capi_pico.h"
-#include "zext.h"
+// The one part of zext.h the program calls. The others name types of zenoh-pico.h that the header
+// above, which needs no configured zenoh-pico, does not hold.
+#ifdef WZ_DRIVER_STATES_REQUIREMENT
+// What the config.h of a build with the door states.
+#define ZEXT_FEATURE_DEVICE_REQUIRES 1
+#endif
+#include "zext/config.h"
 
 static int failed(const char *call, int rc) {
     fprintf(stderr, "pico_session: %s returned %d\n", call, rc);
