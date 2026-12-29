@@ -9,7 +9,8 @@ use core::sync::atomic::AtomicUsize;
 use super::*;
 use crate::closures::zext_closure_replay_sample;
 use crate::e2e_receiver::{
-    zext_e2e_receiver_move, zext_e2e_receiver_new, zext_owned_e2e_receiver_t,
+    zext_e2e_receiver_move, zext_e2e_receiver_new, zext_e2e_receiver_options_default,
+    zext_e2e_receiver_options_t, zext_owned_e2e_receiver_t,
 };
 use crate::query::{
     z_closure_query, z_closure_query_move, z_declare_queryable, z_loaned_query_t,
@@ -23,9 +24,10 @@ const REPLAY_KEY: &core::ffi::CStr = c"demo/replay/watched/ask";
 
 /// A judge's profile and a segment profile, synthetic; no frame crosses here.
 const PROFILE: &core::ffi::CStr = cr#"{"name":"watched",
-  "fields":[{"name":"crc","bytes":4},{"name":"counter","bytes":2}],
+  "fields":[{"name":"crc","bytes":4},{"name":"counter","bytes":2},{"name":"length","bytes":2}],
   "crc":{"field":"crc","width":32,"poly":"0x1EDC6F41","init":"0xFFFFFFFF","refin":true,
-         "refout":true,"xorout":"0xFFFFFFFF","cover":["counter","@payload"]},
+         "refout":true,"xorout":"0xFFFFFFFF","cover":["counter","length","@payload"]},
+  "length":{"field":"length","counts":"frame"},
   "counter":{"field":"counter","max_gap":3,"timeout_ms":60000}}"#;
 const SEGMENTS: &core::ffi::CStr = cr#"{"name":"watched-pieces","segments":{"fields":[
   {"name":"mark","bytes":1,"equals":"0x7E"},{"name":"source","bytes":2},{"name":"seq","bytes":2},
@@ -112,13 +114,17 @@ impl Watched {
         // SAFETY: zeroed blocks are the null ones, which the doors write; the storage goes after
         // the subscriber (`Self::end`).
         unsafe {
+            let mut judge: zext_e2e_receiver_options_t = core::mem::zeroed();
+            judge.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
+            zext_e2e_receiver_options_default(&mut judge);
+            judge.streams = 1;
             let mut receiver: zext_owned_e2e_receiver_t = core::mem::zeroed();
             assert_eq!(
                 zext_e2e_receiver_new(
                     &mut receiver,
                     PROFILE.as_ptr(),
                     core::ptr::null(),
-                    core::ptr::null(),
+                    &judge,
                     core::ptr::null_mut(),
                 ),
                 Z_OK
