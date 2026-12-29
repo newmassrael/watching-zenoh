@@ -526,7 +526,8 @@ impl Finish {
     fn count_again(self, state: &mut State) {
         match self {
             Self::Source(tag) => state.count_asking(tag),
-            _ => state.count_node_again(),
+            Self::Again(tag) => state.count_node_again(tag),
+            _ => {}
         }
     }
 

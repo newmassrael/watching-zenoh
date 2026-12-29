@@ -5712,10 +5712,27 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let _ = (core, lock);
     }
 
-    /// Let the lock go, wait on `changed` until told, and hold the lock again: the hold made
-    /// again as a take makes it, its thread's marks kept across the wait.
+    /// Let the lock go, wait on `changed` until told, and hold the lock again.
     #[cfg(feature = "threads")]
     fn wait(self, changed: &os::monitor::Condvar) -> Self {
+        self.waited(|guard| (changed.wait(guard), ())).0
+    }
+
+    /// [`Self::wait`] for at most `ms` milliseconds of the host's time, and whether they ran out:
+    /// it may end early with neither.
+    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    fn wait_ms(self, changed: &os::monitor::Condvar, ms: u64) -> (Self, bool) {
+        self.waited(|guard| changed.wait_timeout_ms(guard, ms))
+    }
+
+    /// The lock let go for the length of `wait`, which is handed its guard and hands it back: the
+    /// hold made again as a take makes it, its thread's marks kept across the wait.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn waited<T>(
+        self,
+        wait: impl FnOnce(SessionGuard<'a, ()>) -> (SessionGuard<'a, ()>, T),
+    ) -> (Self, T) {
         let this = core::mem::ManuallyDrop::new(self);
         this.0.publish_verdicts(this.lock.published());
         // Written whether or not what it is read off moved: a wait blocks, so a comparison would
@@ -5732,7 +5749,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 core::ptr::read(&this._rank),
             )
         };
-        Self::taken(changed.wait(guard), lock, held, rank)
+        let (guard, ended) = wait(guard);
+        (Self::taken(guard, lock, held, rank), ended)
     }
 
     /// The proof that this hold holds the lock that guards the session's key arena, for as long as
@@ -9306,6 +9324,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// close reads to close the row's life (`Session::close_row`), so a read that closes a row
     /// before the close does finds it set, and a loss it reads is no loss of the peer's.
     released: bool,
+    /// Whether a walk that lets a closed session's rows go sleeps on the session's wake, or was
+    /// woken off it and has not told the others yet: they wait on `Session::changed` meanwhile
+    /// (`Session::wait_for_a_holder`).
+    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    walk_led: bool,
     /// What the session's links came to so far, read for whether it holds a transport
     /// ([`transport_under`]).
     links_so_far: LinksSoFar,
@@ -18264,6 +18287,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "open-plan")]
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             left_empty(addr_of_mut!((*at).engine.released));
+            #[cfg(all(wz_leaders, wz_close_waits_place))]
+            left_empty(addr_of_mut!((*at).engine.walk_led));
             left_empty(addr_of_mut!((*at).engine.lives));
             left_empty(addr_of_mut!((*at).engine.standing));
             left_empty(addr_of_mut!((*at).engine.links_so_far));
@@ -18433,6 +18458,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "open-plan")]
                             aggregation: _,
                         released: _,
+                        #[cfg(all(wz_leaders, wz_close_waits_place))]
+                            walk_led: _,
                         links_so_far: _,
                         #[cfg(feature = "listen")]
                             links_unplaced: _,
@@ -25336,14 +25363,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of ([`Self::answer`]).
     #[cfg(feature = "queryable")]
     fn send_reply(&self, answer: &query::Answer, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
+        #[cfg(feature = "app-transport")]
+        if answer.in_transport {
+            return self.reply_told(answer, parts, Err(ReplyError::NoRoom));
+        }
         let generation = answer.generation;
         #[cfg(feature = "local-queryable")]
         if generation == query::LOCAL_QUERY {
-            let told = self.answer_own_get(parts, true);
-            if told == Err(ReplyError::PayloadTooLarge) {
-                self.own_get_cut(parts);
-            }
-            return told;
+            return self.reply_told(answer, parts, self.answer_own_get(parts));
         }
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
@@ -25399,22 +25426,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if stale == Some(true) {
             self.plane.note_stale();
         }
-        let told = reply.told();
-        if let Err(refused @ (ReplyError::NoRoom | ReplyError::PayloadTooLarge)) = told {
-            self.reply_refused(answer, refused == ReplyError::NoRoom);
+        self.reply_told(answer, parts, reply.told())
+    }
+
+    /// What the maker of the reply `parts` of `answer` is told of it, `told`, once its query's row says
+    /// it: the one place an answer is judged short of a reply (`Self::judge_reply`), which no reply asks
+    /// that went where none was refused before it.
+    #[cfg(feature = "queryable")]
+    #[inline(always)]
+    fn reply_told(
+        &self,
+        answer: &query::Answer,
+        parts: &ReplyParts<'_>,
+        told: Result<(), ReplyError>,
+    ) -> Result<(), ReplyError> {
+        if told.is_err() || answer.refused {
+            self.judge_reply(answer, parts, told);
         }
         told
     }
 
-    /// Mark the query of `answer` as short of the reply its maker was refused, for want of room where
-    /// `for_room` and for its size elsewhere, in its callback or out of it, so its Final leaves behind
-    /// an Err (`wz_session_core::query_rows::FinalHolds::refuse_reply`).
+    /// Mark the query of `answer` as short of the reply `parts`, refused to its maker in its callback or
+    /// out of it, so its Final leaves behind an Err
+    /// (`wz_session_core::query_rows::FinalHolds::refuse_reply`), or as whole again where the one
+    /// refused is the one that went (`FinalHolds::reply_went`). One refused for want of room may be made
+    /// again; one refused for its size, or whose own bytes cannot be written, goes with no room. A maker
+    /// that goes on from the one it was refused for want of room says itself where it gives the answer up
+    /// (`Self::give_up_answer`), so nothing is marked for it.
     #[cfg(feature = "queryable")]
     #[cold]
     #[inline(never)]
-    fn reply_refused(&self, answer: &query::Answer, for_room: bool) {
-        self.plane
-            .with_holds(|holds| holds.refuse_reply(answer.generation, answer.rid, for_room));
+    fn judge_reply(
+        &self,
+        answer: &query::Answer,
+        parts: &ReplyParts<'_>,
+        told: Result<(), ReplyError>,
+    ) {
+        #[cfg(feature = "replay-cache")]
+        if answer.goes_on && told == Err(ReplyError::NoRoom) {
+            return;
+        }
+        let (generation, rid) = (answer.generation, answer.rid);
+        let print = match told {
+            Ok(()) | Err(ReplyError::NoRoom) => Some(parts.digest()),
+            Err(ReplyError::PayloadTooLarge | ReplyError::Unwritable) => None,
+            Err(_) => return,
+        };
+        self.plane.with_holds(|holds| match (told, print) {
+            (Ok(()), Some(print)) => holds.reply_went(generation, rid, print),
+            _ => holds.refuse_reply(generation, rid, print),
+        });
     }
 
     /// Whether the payload and the attachment of the reply `parts` describe are within the session's
@@ -25432,19 +25493,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One reply to the session's own get, answered to its pending entry, which is the registry's:
     /// what the entry's consolidation forwards at once is handed to the leg's callback by this
     /// thread, once it lets go of the session, and what it holds is handed out when the answer
-    /// ends (`Self::answer`). Refused as [`Self::send_reply`] says, for its size only where
-    /// `bounded`.
+    /// ends (`Self::answer`). Refused as [`Self::send_reply`] says.
     // Out of line: the reply as the get is handed it lies in this frame, and a reply that goes onto
     // a link holds none of it.
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     #[inline(never)]
-    fn answer_own_get(&self, parts: &ReplyParts<'_>, bounded: bool) -> Result<(), ReplyError> {
+    fn answer_own_get(&self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         let Some(mut core) = self.live() else {
             return Err(ReplyError::NoRoom);
         };
-        if bounded {
-            Self::reply_fits(&core.0, parts)?;
-        }
+        Self::reply_fits(&core.0, parts)?;
         // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
         // a buffer of shared memory as its page, as it keeps the owned projection's.
         let reply = wz_session_core::reply::LocalReplyView::new(*parts);
@@ -25467,14 +25525,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
-    /// Hand the session's own get an Err in the place of the reply `parts`, refused for its size: no
-    /// link's Final ends such a get, so a mark in the query's row would be told to no one.
+    /// Hand the session's own get `rid`, whose answer fell short of a reply, the Err that says so, of
+    /// `qos`, before its leg on the session's own queryables ends: no link's Final leaves behind it, as
+    /// it does a peer's.
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     #[cold]
     #[inline(never)]
-    fn own_get_cut(&self, parts: &ReplyParts<'_>) {
-        if let Some(cut) = parts.cut_in_place() {
-            let _ = self.answer_own_get(&cut, false);
+    fn cut_own_get(
+        &self,
+        rid: wz_session_core::wire_id::RequestId,
+        qos: wz_session_core::sample::QosLevel,
+    ) {
+        let Some(cut) = ReplyParts::cut(rid, qos) else {
+            return;
+        };
+        let cut = wz_session_core::reply::LocalReplyView::new(cut);
+        let cut = cut.record();
+        let call = self.live_or_unreleased(|core| core.hand().admit_local_reply(&cut));
+        if let Some(call) = call.flatten() {
+            self.call_get(pinned::GetHand::Reply(&cut, call));
         }
     }
 
@@ -25727,24 +25796,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if generation == router_role::ROUTED_QUERY {
             self.release_routed(rid, release);
             #[cfg(feature = "replay-cache")]
-            self.run_answered(Some(wz_capi_port::QueryRow { generation, rid }));
+            self.run_own_answered(wz_capi_port::QueryRow { generation, rid }, true);
             return;
         }
         // The session's own get is answered to its pending entry, which is the registry's.
         #[cfg(feature = "local-queryable")]
         if generation == query::LOCAL_QUERY {
-            // The Final may have ended its get, which this release hands out once the lock is
-            // let go of.
-            let Some(ended) = self.live_or_unreleased(|core| {
-                self.end_hold(generation, rid, release, false).due?;
+            let (mut cut, mut whole) = (None, false);
+            let end = |core: &mut EngineState<L, C, Abi>| {
                 core.hand().end_local_leg(rid);
                 self.ended_gets(core)
+            };
+            // The Final may have ended its get, which this release hands out once the lock is
+            // let go of.
+            let Some(mut ended) = self.live_or_unreleased(|core| {
+                let turn = self.end_hold(generation, rid, release, false);
+                let qos = turn.due?;
+                whole = !turn.short;
+                if turn.short {
+                    cut = Some(qos);
+                    return None;
+                }
+                end(core)
             }) else {
                 return;
             };
+            if let Some(qos) = cut {
+                self.cut_own_get(rid, qos);
+                ended = self.live_or_unreleased(end).flatten();
+            }
             self.end_gets(ended);
             #[cfg(feature = "replay-cache")]
-            self.run_answered(Some(wz_capi_port::QueryRow { generation, rid }));
+            self.run_own_answered(wz_capi_port::QueryRow { generation, rid }, whole);
+            #[cfg(not(feature = "replay-cache"))]
+            let _ = whole;
             return;
         }
         #[cfg(wz_owes_answers)]
@@ -25908,7 +25993,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::give_up_answer`].
     #[cfg(feature = "replay-cache")]
     pub fn give_up_answer(&self, row: wz_capi_port::QueryRow) {
-        self.tell_own_cut(row);
+        self.tell_routed_cut(row);
         self.plane
             .with_holds(|holds| holds.give_up(row.generation, row.rid));
     }
@@ -25934,21 +26019,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Tell the requester of the query `row` names that its answer is given up, where no link of the
-    /// session's brought it: the session's own get and the router's are ended by no writer of a row's
-    /// Final, which sends the Err before it (`Self::write_owed`), so it is a reply made here.
+    /// Tell the requester of the query `row` names that its answer is given up, where the router handed
+    /// it: no row holds such a query, whose end would leave behind the Err (`Self::write_owed`,
+    /// `Self::cut_own_get`), so it is a reply made here.
     #[cfg(feature = "replay-cache")]
     #[cold]
     #[inline(never)]
-    fn tell_own_cut(&self, row: wz_capi_port::QueryRow) {
-        #[cfg(any(feature = "router", feature = "local-queryable"))]
-        if is_of_no_link(row) {
+    fn tell_routed_cut(&self, row: wz_capi_port::QueryRow) {
+        #[cfg(feature = "router")]
+        if row.generation == router_role::ROUTED_QUERY {
             use wz_session_core::query_sink::{ErrParts, QueryAnswer, ReplyFrom};
             let cut = ErrParts::new(None, None, ReplyParts::CUT_PAYLOAD);
             // Refused, the query is answered no more, or its router's link has no room.
             let _ = self.reply_query(row, "", &QueryAnswer::Err(&cut), ReplyFrom::default());
         }
         let _ = row;
+    }
+
+    /// [`Self::run_answered`] for the query `own`, which no link brought: no link's Final told what waits
+    /// for its answer whether that went `whole`, unless the program gave it up.
+    #[cfg(all(
+        feature = "replay-cache",
+        any(feature = "router", feature = "local-queryable")
+    ))]
+    fn run_own_answered(&self, own: wz_capi_port::QueryRow, whole: bool) {
+        if whole {
+            self.answered.went_whole(&|row| row == own);
+        }
+        self.run_answered(Some(own));
     }
 
     /// Run what waits for the answer to `query`, where that is over: the answer whose end is told
@@ -25960,10 +26058,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "replay-cache")]
     #[inline(never)]
     fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
-        // Ended by no link's Final, which would have told so: it is whole unless given up.
-        if let Some(own) = query.filter(|row| is_of_no_link(*row)) {
-            self.answered.went_whole(&|row| row == own);
-        }
         let names = |row: wz_capi_port::QueryRow| match query {
             Some(query) => row == query,
             None => !is_of_no_link(row),
@@ -29501,6 +29595,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// links left owing and those whose peers are still to be read out are given for it.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn drain_links(&self) -> u64 {
+        #[cfg(all(wz_peer_progress, wz_runtime_link_owes))]
+        self.tell_silences();
         let mut sleep = sleep_us;
         let drain = CloseDrain {
             waits: self.rooms.waits(),

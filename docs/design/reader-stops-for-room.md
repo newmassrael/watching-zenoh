@@ -94,12 +94,22 @@ walk reads on, and the face is waited on for its input or its room.
   there takes the query and answers it outside the callback, where a reply past the store waits as the
   program's puts do. A query a reply of which was refused for want of room, on the reader or
   after its wait, is marked so in its row (`FinalHolds::refuse_reply`), and its Final leaves behind
-  an Err that says the answer was cut, so its requester does not take what came for the whole. The
-  row cannot tell a reply its program made again from another, so the Err leaves then too; a node
-  that waits for the room to make the refused reply again (`Awaited::Room`) takes the mark back. A
-  reply refused for its size (`ReplyError::PayloadTooLarge`) marks the row too, and no wait for room
-  takes that mark back; a get of the session's own and a query a router handed it are answered an Err
-  in the place of each such reply (`ReplyParts::cut_in_place`), as no Final of a link ends them.
+  an Err that says the answer was cut, so its requester does not take what came for the whole. A
+  reply made inside the program's own transport is refused as one with no room, and marks the row
+  alike. The mark is taken back by each reply refused, made again and gone (`FinalHolds::reply_went`):
+  the row knows them by a digest of the key and all else each states (`ReplyParts::digest`), so a
+  program that asks for the room and lets the query go, or makes another reply in the place of one,
+  leaves the Err. A row keeps a few of them (`REFUSED_KEPT`), as each of the queryables that answer one
+  query may be refused one at once; one refused past those leaves the Err though all go, which says too
+  much and loses nothing. Two refused replies of the same bytes are read as one made twice. A cache that
+  stops at the reply it was refused and goes on from it marks nothing (`ReplyOut::goes_on`): it alone
+  knows what is left of its part, and gives the answer up where it does not go on
+  (`Session::give_up_answer`), however many caches answer one query. A reply refused for its size
+  (`ReplyError::PayloadTooLarge`), or whose own bytes cannot be written (`ReplyError::Unwritable`),
+  marks the row too, and nothing takes that mark back. A get of the session's own is told by the same
+  mark, right before it ends (`Session::cut_own_get`); a query a router handed the session, which no
+  row holds, is answered an Err in the place of each reply refused for its size or as unwritable
+  (`ReplyParts::cut_in_place`), and is told nothing of one refused in the program's transport.
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
   D1). Refusals are counted. The Final waits in one place of the face it came by, named by the
