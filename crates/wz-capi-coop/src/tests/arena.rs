@@ -1809,7 +1809,7 @@ fn a_listener_lays_out_the_tables_of_each_face_it_admits() {
             .expect("the build's own")
             .pending_gets,
         if cfg!(feature = "query") {
-            caps::MAX_PENDING_QUERIES_UNRAISED
+            caps::MAX_PENDING_QUERIES
         } else {
             0
         },
@@ -2766,7 +2766,7 @@ fn the_tables_hold_a_row_for_each_get_and_each_held_reply() {
     let tables = table_rows(&SessionLimits::defaults()).expect("the build's own");
     assert_eq!(
         tables.pending_gets,
-        caps::MAX_PENDING_QUERIES_UNRAISED,
+        caps::MAX_PENDING_QUERIES,
         "a row of the tables for each get pending at once, a query or a snapshot"
     );
     assert_eq!(tables.held_replies, caps::MAX_PENDING_REPLIES);

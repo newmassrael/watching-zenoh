@@ -213,9 +213,11 @@ fn publish_rows<'r, Key: KeyBacking + 'r>(
     );
 }
 
-/// [`publish_rows`] over any rows, each at the place `place` reads of it: the rows' places written,
-/// and the places `written` names that no row stands at now cleared, `written` left naming the
-/// places written now. A row past the table is written nowhere.
+/// [`publish_rows`] over any rows, each at the place `place` reads of it, a later one than the row
+/// before it: the rows' places written, and the places `written` names that no row stands at now
+/// cleared, `written` left naming the places written now. A row past the table is written nowhere.
+// The rows' order lets each word of `written` be settled as the walk leaves it, so the walk's frame
+// holds one word of the places and not one for each 32 rows of the build's bound.
 fn lay_words<R>(
     words: &[AtomicU32; FILTER_ROWS],
     written: &Places,
@@ -223,37 +225,52 @@ fn lay_words<R>(
     place: impl Fn(&R) -> usize,
     mut write: impl FnMut(R) -> u32,
 ) {
-    let mut now = [0u32; PLACE_WORDS];
+    let (mut on, mut now) = (0usize, 0u32);
     for row in rows {
         let at = place(&row);
-        let (bits, bit) = place_bit(at);
-        let (Some(word), Some(bits)) = (words.get(at), now.get_mut(bits)) else {
+        let (of, bit) = place_bit(at);
+        let Some(word) = words.get(at) else {
             continue;
         };
+        debug_assert!(on <= of, "the rows come in the order of their places");
+        while on < of {
+            keep_word(words, written, on, now);
+            (on, now) = (on.wrapping_add(1), 0);
+        }
         let value = write(row);
         word.store(value, Ordering::Release);
         if value != 0 {
-            *bits |= bit;
+            now |= bit;
         }
     }
-    keep_words(words, written, now);
+    keep_words(words, written, on, now);
 }
 
-/// Leave of the words `written` names those at the places `now` names, the rest cleared, and
-/// `written` naming `now`.
-fn keep_words(words: &[AtomicU32; FILTER_ROWS], written: &Places, now: [u32; PLACE_WORDS]) {
-    let mut base = 0usize;
-    for (was, now) in written.0.iter().zip(now) {
-        let mut gone = set_mark_word(was, now) & !now;
-        while gone != 0 {
-            let at = base.wrapping_add(gone.trailing_zeros() as usize);
-            // The lowest bit set, cleared.
-            gone &= gone.wrapping_sub(1);
-            if let Some(word) = words.get(at) {
-                word.store(0, Ordering::Release);
-            }
+/// Leave of the words `written` names in its word `on` those at the places `now` names, the rest
+/// cleared, and that word naming `now`.
+fn keep_word(words: &[AtomicU32; FILTER_ROWS], written: &Places, on: usize, now: u32) {
+    let Some(was) = written.0.get(on) else {
+        return;
+    };
+    let mut gone = set_mark_word(was, now) & !now;
+    while gone != 0 {
+        let at = on
+            .wrapping_mul(32)
+            .wrapping_add(gone.trailing_zeros() as usize);
+        // The lowest bit set, cleared.
+        gone &= gone.wrapping_sub(1);
+        if let Some(word) = words.get(at) {
+            word.store(0, Ordering::Release);
         }
-        base = base.wrapping_add(32);
+    }
+}
+
+/// [`keep_word`] of the word `on` and of every one after it, which name no place now: of `0` and
+/// `0`, every word cleared.
+fn keep_words(words: &[AtomicU32; FILTER_ROWS], written: &Places, on: usize, mut now: u32) {
+    for on in on..PLACE_WORDS {
+        keep_word(words, written, on, now);
+        now = 0;
     }
 }
 
@@ -327,7 +344,7 @@ impl FilterVerdicts {
     /// the session read: what a session that keeps no write filter leaves. Nothing is stored where
     /// none was written.
     pub fn clear(&self) {
-        keep_words(&self.words, &self.written, [0; PLACE_WORDS]);
+        keep_words(&self.words, &self.written, 0, 0);
     }
 
     /// Whether no row's word is written: nothing [`Self::clear`] would clear. Read under the
@@ -511,7 +528,7 @@ mod ways {
 
         /// Clear every way written, as [`FilterVerdicts::clear`] clears the verdicts.
         pub fn clear(&self) {
-            super::keep_words(&self.words, &self.written, [0; super::PLACE_WORDS]);
+            super::keep_words(&self.words, &self.written, 0, 0);
         }
 
         /// The plain way the write filter `filter` keeps, as last written: `None` where it keeps
@@ -603,6 +620,42 @@ mod tests {
             lay(&[(0, 5)]);
             assert_eq!(mark_stores::of(|| written.clear()), 1);
             assert_eq!(written.0[0].load(Ordering::Relaxed), 0);
+        }
+    }
+
+    /// The walk settles each word of the places as it leaves it: a row left out of a word between two
+    /// that rows stand in has its word cleared and its place unnamed, and so has one of a word past the
+    /// last row's. The CONTROL is the rows that stand, whose words and places are as written. Turned
+    /// red by a walk that skips a word no row stands in, or stops at the last row's.
+    #[test]
+    fn a_place_left_in_a_word_no_row_stands_in_is_cleared() {
+        const STEP: usize = 32;
+        // A build of fewer filters has no word between two others.
+        if FILTER_ROWS <= 3 * STEP {
+            return;
+        }
+        let words: [AtomicU32; FILTER_ROWS] = [const { AtomicU32::new(0) }; FILTER_ROWS];
+        let written = Places::new();
+        let lay = |rows: &[usize]| {
+            lay_words(
+                &words,
+                &written,
+                rows.iter().copied(),
+                |&at| at,
+                |at| at as u32 + 1,
+            );
+        };
+        lay(&[0, STEP, 2 * STEP, 3 * STEP]);
+        lay(&[0, 2 * STEP]);
+        for at in [0, STEP, 2 * STEP, 3 * STEP] {
+            let stands = at == 0 || at == 2 * STEP;
+            let want = if stands { at as u32 + 1 } else { 0 };
+            assert_eq!(words[at].load(Ordering::Relaxed), want, "place {at}");
+            assert_eq!(
+                written.0[at / STEP].load(Ordering::Relaxed),
+                u32::from(stands),
+                "the word that names place {at}"
+            );
         }
     }
 
