@@ -510,6 +510,58 @@ fn a_query_is_called_for_while_its_datagram_is_held() {
     });
 }
 
+/// A frame of many queries is one unit of the read's run, as a frame of one is, however often its walk
+/// stops to have a query's callback called: a run ends at a count of units, so a frame counted once a
+/// query would leave what its link holds behind it to a later step. CONTROL: a frame of one query.
+/// Turned red by a walk that counts the unit it reads on in again (`StoppedAt::within_its_unit`).
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_frame_of_many_queries_is_one_unit_of_its_run() {
+    const QUERIES: u8 = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_entity_on_wire(
+                "demo/a",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&engine, |query, out| {
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr,
+                            b"q",
+                        ))
+                        .expect("a reply on the query's own key");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see the queryable", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        sim.rest(&engine);
+        let units = |asked: Command, queries: usize| {
+            let answers = router.seen(|s| s.answers.len()) + 2 * queries;
+            let before = engine.takes.pump_reads.load(Ordering::SeqCst);
+            router.send(asked);
+            sim.reads_until(&engine, "the answers", || {
+                router.seen(|s| s.answers.len()) == answers
+            });
+            sim.rest(&engine);
+            engine.takes.pump_reads.load(Ordering::SeqCst) - before
+        };
+        assert_eq!(units(Command::Query(1, "demo/a"), 1), 1, "CONTROL");
+        let batch = Command::QueryBatch(2, QUERIES, "demo/a");
+        assert_eq!(units(batch, usize::from(QUERIES)), 1, "one frame");
+    });
+}
+
 /// A link whose peer asks no query writes nothing of the room its row keeps for one, through its
 /// handshake, a declaration and a sample, so an open touches no memory for it; and a query after
 /// them is handed out of it whole. Turned red by a room written at the open or by each walk (a
