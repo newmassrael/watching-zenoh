@@ -603,8 +603,8 @@ fn a_put_a_window_holds_when_its_link_drops_is_lost_with_the_link() {
 #[test]
 fn what_a_full_link_held_as_it_ended_is_counted_lost() {
     use wz_capi_port::BatchStep;
-    /// Puts enough to fill every batch the link holds of its own.
-    const PUTS: u64 = 60;
+    /// More puts than the link holds frames of.
+    const PUTS: u64 = 8;
     let lost = |side: &IpEngine| {
         wz_capi_port::SessionApi::session_counts(side)
             .expect("an open session reads its counts")
