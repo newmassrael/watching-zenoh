@@ -1082,6 +1082,7 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
             | IterationEvent::Poll(DriverLoopOutcome::SideEffectOnly)
             | IterationEvent::MulticastSource(_)
             | IterationEvent::MulticastPeerReturned
+            | IterationEvent::MulticastPeerBeganAnew(_)
             | IterationEvent::AnswerOverlong(_)
     )
 }
@@ -2258,6 +2259,25 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let place = held.0.faces.get_mut(at);
         if let Some((place, (to, from))) = place.zip(group.notes.beside(addr)) {
             place.row.peer.share_aliases(from, to);
+        }
+    }
+
+    /// Mark what the member at `addr`, which began again there, said before as not said again: by an id
+    /// of it the member may name another from here on.
+    // Out of line: a JOIN is never a record's path.
+    #[cfg(feature = "group")]
+    #[cold]
+    #[inline(never)]
+    fn hear_anew(&mut self, addr: core::net::SocketAddr) {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let at = self.records.face.at();
+        let (Some(group), Some(mut held)) = (&self.group, self.engine.live()) else {
+            return;
+        };
+        let place = held.0.faces.get_mut(at);
+        if let Some((place, member)) = place.zip(group.notes.tag_at(addr)) {
+            place.row.peer.remote_mut().mark_member_unheard(member);
         }
     }
 
@@ -3701,6 +3721,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _ => None,
         };
         #[cfg(feature = "group")]
+        let anew = match &event {
+            IterationEvent::MulticastPeerBeganAnew(addr) => Some(*addr),
+            _ => None,
+        };
+        #[cfg(feature = "group")]
         let returned = matches!(event, IterationEvent::MulticastPeerReturned);
         // Dispatched under the step's hold, which the dispatch lets go of before it calls out. One
         // no plane reads (`passed_over`) takes no session and calls nothing: the lock stays held
@@ -3721,6 +3746,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if let Some(addr) = arrived {
             self.name_as_beside(addr);
+        }
+        #[cfg(feature = "group")]
+        if let Some(addr) = anew {
+            self.hear_anew(addr);
         }
         #[cfg(feature = "group")]
         if returned {

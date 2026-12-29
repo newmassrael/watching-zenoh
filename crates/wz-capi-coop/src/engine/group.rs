@@ -4981,6 +4981,11 @@ impl<
         Some((member_tag(row)?, member_tag(table.row_beside(row)?)?))
     }
 
+    /// The tag of the member that sends from `addr`. Under the session's lock.
+    pub(super) fn tag_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
+        member_tag(self.member_table()?.row_of(addr)?)
+    }
+
     /// The tag of the member what the node `zid` declared at an address that ended goes on as
     /// (`MulticastDispatcher::heir_of`). Under the session's lock.
     pub(super) fn heir_of(&self, zid: &wz_session_core::session_zid::SessionZid) -> Option<u64> {
