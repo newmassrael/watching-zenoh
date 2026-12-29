@@ -436,9 +436,10 @@ const IN: &str = "demo/in";
 /// How many samples the peer sends while a call waits.
 const SAMPLES: usize = 12;
 
-/// The samples the peer sends: small ones, and ones no receive buffer holds together.
+/// The samples the peer sends: small ones, and ones each in a batch of its own, which no receive
+/// buffer holds together.
 static SMALL: [[u8; 1]; SAMPLES] = numbered();
-static LARGE: [[u8; 8_000]; SAMPLES] = numbered();
+static LARGE: [[u8; 900]; SAMPLES] = numbered();
 
 /// `SAMPLES` payloads, each led by its number.
 const fn numbered<const N: usize>() -> [[u8; N]; SAMPLES] {
@@ -473,8 +474,8 @@ fn send_beside(router: Rc<StandIn>, left: &'static [&'static [u8]], each: usize)
 fn what_a_peer_sends_in_a_calls_wait_is_handed_over_after_it_whole_and_in_order() {
     let small: Vec<&'static [u8]> = SMALL.iter().map(|one| one.as_slice()).collect();
     let large: Vec<&'static [u8]> = LARGE.iter().map(|one| one.as_slice()).collect();
-    // The first of the large ones fills what the link holds, after which the call waits for room
-    // alone and none of the peer's further messages ends a wait: it sends them all in one.
+    // The large ones fill what the link holds, after which the call waits for room alone and none
+    // of the peer's further messages ends a wait: it sends them all in one.
     let bursts: [(&'static [&'static [u8]], usize); 2] =
         [(small.leak(), 1), (large.leak(), SAMPLES)];
     for (sent, each) in bursts {
