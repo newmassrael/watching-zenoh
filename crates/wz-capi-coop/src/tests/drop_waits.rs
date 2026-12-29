@@ -177,11 +177,12 @@ fn a_peer_that_stopped_holds_the_caller_once_and_loses_its_own_share() {
     });
 }
 
-/// A peer that reads slower than it is put to, 100 kB in each second, is waited for once in the time
-/// it takes to read what it was behind with as a put gave it up, and no put is held longer than its
-/// wait: what comes meanwhile is sent where its link has room and lost there at once where it has
-/// none, the other peer hearing all. Turned red by a wait at each want of room, by a wait made whole
-/// again as the peer goes on taking, or by a peer waited for once and never again.
+/// A peer that reads slower than it is put to, 100 kB in each second, and whose host tells of room as
+/// it read a lump, is waited for once in the time it takes to read what it was behind with as a put
+/// gave it up, and no put is held longer than its wait: what comes meanwhile is sent where its link
+/// has room and lost there at once where it has none, the other peer hearing all. Turned red by a
+/// wait at each want of room, by a wait made whole again as the peer goes on taking, or by a peer
+/// waited for once and never again.
 #[test]
 fn a_slow_peer_is_waited_for_once_in_what_it_is_behind_with() {
     each_seed(|seed| {
@@ -190,7 +191,9 @@ fn a_slow_peer_is_waited_for_once_in_what_it_is_behind_with() {
         /// what a write past it may take (`FullStack::HOLDS`).
         const BEHIND_US: u64 = 250_000 * US_A_BYTE;
         let world = World::new(seed, WAIT_US);
-        world.sim.fill_stack_of(world.slow_at, Some(US_A_BYTE));
+        world
+            .sim
+            .fill_stack_in_lumps_of(world.slow_at, Some(US_A_BYTE));
         let from_us = world.now_us();
         let (mut puts, mut waits) = (0, Vec::new());
         while world.now_us() - from_us < 3 * BEHIND_US {
@@ -217,7 +220,7 @@ fn a_slow_peer_is_waited_for_once_in_what_it_is_behind_with() {
             .filter(|(_, held_us)| *held_us >= WAIT_US)
             .map(|(at_us, _)| *at_us)
             .collect();
-        assert!(vain.len() >= 2, "seed {seed:#x}: waited {waits:?}");
+        assert!(vain.len() >= 2, "seed {seed:#x}: waited in vain {vain:?}");
         for pair in vain.windows(2) {
             assert!(
                 pair[1] - pair[0] >= BEHIND_US,
