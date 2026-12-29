@@ -379,20 +379,34 @@ pub fn link_text<'a>(endpoint: &'a str, view: &EndpointView<'a>) -> Option<&'a s
     (!read.malformed && !metadata_malformed(view)).then_some(endpoint)
 }
 
-/// Whether an open takes `endpoint` for the keys of its config: a key no reader of the build reads
-/// of its scheme refuses a sealed link's and is told of any other's
-/// (`wz_session_core::endpoint::EndpointView::admits_keys`). The keys are those its link reads
-/// ([`config_keys_of`]) and, of a `tls/` or a `dtls/` endpoint, those of the material the host
-/// makes the link of. A build that honours no key of the metadata (no `endpoint-metadata`) and
-/// passes the span over, as zenoh-pico's rule has it, tells of each key of it
-/// (`EndpointView::tell_unread_metadata`). The open asks it once of each endpoint to dial and to
-/// listen on, in one place for both.
+/// Whether an open takes `endpoint` for the keys of its config ([`keys_admitted`]). A build that
+/// honours no key of the metadata (no `endpoint-metadata`) and passes the span over, as zenoh-pico's
+/// rule has it, tells of each key of it (`EndpointView::tell_unread_metadata`). The open asks it
+/// once of each endpoint to dial and to listen on, in one place for both.
 pub fn admits_keys(endpoint: &str) -> bool {
     let view = read_endpoint(endpoint);
     #[cfg(not(feature = "endpoint-metadata"))]
     if PairRule::OF_THE_BUILD.is_pico() {
         view.tell_unread_metadata();
     }
+    #[cfg(all(feature = "dtls", feature = "stream-socket-buffers"))]
+    if dtls_leaves_buffers(&view) {
+        wz_session_core::diag_warn!(
+            "the endpoint {}: `so_sndbuf` and `so_rcvbuf` size no socket of the dtls transport",
+            view.locator
+        );
+    }
+    keys_admitted(&view)
+}
+
+/// Whether the endpoint read as `view` states no key that refuses it: a key no reader of the build
+/// reads of its scheme refuses a sealed link's and is told of any other's
+/// (`wz_session_core::endpoint::EndpointView::admits_keys`). The keys are those its link reads
+/// ([`config_keys_of`]) and, of a `tls/` or a `dtls/` endpoint, those of the material the host
+/// makes the link of. Whoever makes that material of a sealed link's endpoint asks this before it,
+/// so a key misspelled is told as one and not as the material it left out; it says nothing of such
+/// an endpoint it takes, which the open asks [`admits_keys`] of after.
+pub fn keys_admitted(view: &EndpointView<'_>) -> bool {
     let read = match view.scheme {
         Scheme::Tls => tls_text_keys(),
         #[cfg(feature = "dtls")]
@@ -414,13 +428,6 @@ pub fn admits_keys(endpoint: &str) -> bool {
             None => return true,
         },
     };
-    #[cfg(all(feature = "dtls", feature = "stream-socket-buffers"))]
-    if dtls_leaves_buffers(&view) {
-        wz_session_core::diag_warn!(
-            "the endpoint {}: `so_sndbuf` and `so_rcvbuf` size no socket of the dtls transport",
-            view.locator
-        );
-    }
     view.admits_keys(&|pair: &str| read.reads(pair))
 }
 
