@@ -395,6 +395,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/declaration_pace.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/declare_on_interest.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/declared_put.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/drop_waits.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/dtls_keys.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/final_first.rs` | excluded: test | Test-only file by its name. |
