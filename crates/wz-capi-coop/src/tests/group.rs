@@ -1767,6 +1767,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     // A filter a member's declaration elsewhere opens.
     let elsewhere = write_filter("other/group/x");
     let wanted = std::cell::Cell::new(Some(subscriber(&second, "demo/group/**")));
+    let wanted_elsewhere = std::cell::Cell::new(None);
     until("the announcement to open the first's filter", || {
         !first.write_filter_active(filter)
     });
@@ -1816,7 +1817,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         (
             "a member's declaration moved another filter's verdict",
             &|| {
-                let _ = subscriber(&second, "other/group/**");
+                wanted_elsewhere.set(Some(subscriber(&second, "other/group/**")));
                 until(
                     "the declaration elsewhere to open the first's filter",
                     || !first.write_filter_active(elsewhere),
@@ -1860,7 +1861,13 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         );
     }
 
-    // A member that joins writes the groups' member table alone.
+    // A member that joins writes the groups' member table alone. It asks the others what they
+    // declare, and what they say again of a filter's key is a write as any: none is left to say.
+    second.undeclare_entity(wanted_elsewhere.take().expect("declared above"));
+    until(
+        "the retraction elsewhere to shut the first's filter",
+        || first.write_filter_active(elsewhere),
+    );
     kept_now("a third member joined");
     let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
     SessionDrive::start_read_task(&*third).expect("the third's read task starts");
@@ -7482,17 +7489,17 @@ mod mapped {
         });
     }
 
-    /// A member sends a JOIN for each member it meets at the most, and none for one it knows, so
-    /// the answers of members that open together end. The CONTROL is each member's list of the
-    /// others. Turned red by a JOIN of a known member answered
-    /// (`MulticastDispatcher::take_owed_join`). Run under each seed of `SEEDS`.
+    /// A member sends a JOIN for each member it meets and one ahead of its answer to the ask of each
+    /// that joins behind it, at the most, and none for one it knows, so the answers of members that
+    /// open together end. The CONTROL is each member's list of the others. Turned red by a JOIN of
+    /// a known member answered (`MulticastDispatcher::take_owed_join`), or by one that calls for
+    /// the next ask (`MulticastDispatcher::asks_returned`). Run under each seed of `SEEDS`.
     #[test]
     fn the_joins_of_members_that_open_together_end() {
         each_seed(|seed| {
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             let members = [1, 2, 3, 4].map(|member| {
-                // Told no keyexprs, so none is asked for, which a member answers behind a JOIN.
                 let mut config = slow_config(member);
                 config.groups[0].declarations = GroupDeclarations::Entities;
                 turns
@@ -7507,7 +7514,12 @@ mod mapped {
             turns.for_ms(200);
             let sent = || [1, 2, 3, 4].map(|member| network.beacons_of(member));
             let at_rest = sent();
-            assert!(at_rest.iter().all(|sent| *sent <= 4), "{at_rest:?}");
+            // Its own, one for each of the three it meets, and one for each that joins behind it.
+            let most = [7, 6, 5, 4];
+            assert!(
+                at_rest.iter().zip(most).all(|(sent, most)| *sent <= most),
+                "{at_rest:?}"
+            );
             turns.for_ms(2_000);
             assert_eq!(sent(), at_rest, "none is due within a minute");
             for member in &members {
