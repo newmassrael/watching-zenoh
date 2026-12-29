@@ -48,7 +48,7 @@ use crate::result::{
 };
 use crate::sim_world::{Fault, World};
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
-use crate::z_bytes_drop;
+use crate::{z_bytes_copy_from_buf, z_bytes_drop};
 use crate::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
     z_declare_subscriber, z_loaned_session_t, z_owned_bytes_t, z_owned_closure_sample_t,
@@ -344,7 +344,8 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
                 world.turns_to_rest();
                 let write = || {
                     let mut payload: z_owned_bytes_t = zeroed();
-                    let copied = z_bytes_copy_from_str(&mut payload, c"x".as_ptr());
+                    let bytes = [b'x'; 1000];
+                    let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
                     assert_eq!(copied, Z_OK);
                     match door {
                         Door::Put => {
