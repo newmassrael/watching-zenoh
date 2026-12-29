@@ -1298,6 +1298,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// position, a peer that goes during the walk may hide the one after it from that walk.
     fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)>;
 
+    /// Whether an established link of the session reaches the node `node` names, or, for a write
+    /// that falls back to its groups (`falls_back`), a member of a group the session joined is that
+    /// node: the test a write addressed to one node is answered sent to none by, which each C ABI
+    /// makes as its write is. Asked at every such write, so it is one read of the session, not a
+    /// walk of its peers.
+    fn reaches_node(&self, node: &[u8], falls_back: bool) -> bool;
+
     /// The member with the least zid past `after`, or with the least of all for none, of the
     /// multicast groups the session joined, as its group's member table holds it, whatever role it
     /// announced: a node that several of the groups hold is one member, and stands while any of
