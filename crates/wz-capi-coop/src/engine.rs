@@ -25109,9 +25109,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the caller's.
         let awaited = unsafe { node.as_ref() }.awaited();
         if awaited == Awaited::OverShort {
-            self.tell_own_cut(row);
-            self.plane
-                .with_holds(|holds| holds.give_up(row.generation, row.rid));
+            self.give_up_answer(row);
         }
         #[cfg(wz_owes_answers)]
         let waits = |row| self.answers(row) && (awaited != Awaited::Room || self.ask_room(row));
@@ -25209,6 +25207,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.puts_lost(place, generation, lost);
         }
         Ok(())
+    }
+
+    /// The session's [`SessionApi::give_up_answer`].
+    #[cfg(feature = "replay-cache")]
+    pub fn give_up_answer(&self, row: wz_capi_port::QueryRow) {
+        self.tell_own_cut(row);
+        self.plane
+            .with_holds(|holds| holds.give_up(row.generation, row.rid));
     }
 
     /// Tell the requester of the query `row` names that its answer is given up, where no link of the
@@ -30428,6 +30434,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), wz_capi_port::AfterRefused> {
         // SAFETY: the caller's.
         unsafe { Session::after_answer(self, row, node) }
+    }
+
+    #[cfg(feature = "replay-cache")]
+    fn give_up_answer(&self, row: wz_capi_port::QueryRow) {
+        Session::give_up_answer(self, row)
     }
 
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]

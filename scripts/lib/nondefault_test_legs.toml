@@ -8198,6 +8198,11 @@
 "wz-ext-pubsub:*:a910869d pubsub-qos" = ""
 "wz-ext-pubsub:*:a910869d transport-shm" = ""
 
+# An answer of an advanced cache its query's link takes a part of at a time (`owed-answers`): what is
+# left of it kept in the cache's arena, gone on with and let go of.
+"wz-ext-pubsub:advanced_cache::tests::owed:::6f840305" = "wz-ext-pubsub|hook|advanced_cache::tests::owed::|"
+"wz-ext-pubsub:advanced_cache::tests::owed:::6f840305 owed-answers" = ""
+
 # The advanced publisher hosted on an engine (`publisher-host`, `engine-host`): the order its parts
 # go up and down in, its beacon and its cache's replies.
 "wz-ext-pubsub:advanced_publisher::host::tests:::1a15bf12" = "wz-ext-pubsub|hook|advanced_publisher::host::tests::|"
