@@ -15076,7 +15076,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::try_reserve_wire_room`] for `frames` frames at once, on the same link
     /// ([`BoxedLinkDriver::try_reserve_rooms_for`]): the room of a whole chain, or `Ok(None)` and
     /// nothing held when the lane cannot take all of it.
-    #[cfg(feature = "codec-push")]
+    #[cfg(wz_data_send)]
     #[cfg(feature = "alloc")]
     pub fn try_reserve_wire_frames(
         &self,

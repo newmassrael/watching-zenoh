@@ -408,6 +408,10 @@ use wz_session_core::app_link_table::LeftInCall;
 #[cfg(all(feature = "advanced", feature = "query"))]
 mod get_room;
 
+// A subscriber's machine whose get a link had no room for, told once it has some.
+#[cfg(wz_asks_again)]
+mod unasked;
+
 // The registry of the session's transports its admin space's metrics leg is written from.
 #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
 mod face_stats;
@@ -3807,6 +3811,10 @@ pub struct Session<
     /// the step let go of its link (`Self::link_call_ended`). Meanwhile no answer is read.
     #[cfg(wz_leaves_answers)]
     waits_owed: AtomicBool,
+    /// Whether a link had no room for a column's get (`unasked`), so a look that finds none reads one
+    /// word. Set and cleared under the session's lock.
+    #[cfg(wz_asks_again)]
+    unasked: AtomicBool,
     /// Whether a row of the faces' table owes the parts of a link it lost to the send place of
     /// another row's face (`direct::Session::pay_joined`), so the session reads one word to know
     /// whether any does. Written under the session's lock.
@@ -8368,7 +8376,8 @@ fn outcome_of(fate: GetFate) -> wz_capi_port::GetOutcome {
         GetFate::TimedOut => wz_capi_port::GetOutcome::TimedOut,
         GetFate::Closed => wz_capi_port::GetOutcome::Closed,
         GetFate::Cancelled => wz_capi_port::GetOutcome::Cancelled,
-        GetFate::Lost | GetFate::Unasked | GetFate::Short => wz_capi_port::GetOutcome::Cut,
+        GetFate::Lost | GetFate::Short => wz_capi_port::GetOutcome::Cut,
+        GetFate::Unasked => wz_capi_port::GetOutcome::Unasked,
         GetFate::Standing | GetFate::Answered | GetFate::Unlinked | GetFate::Refused => {
             wz_capi_port::GetOutcome::Answered
         }
@@ -16755,6 +16764,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // seen to end before the loss.
         #[cfg(feature = "connectivity")]
         let watched = self.faces_watched();
+        #[cfg(wz_asks_again)]
+        let mut unasked = false;
         let mut peer = None;
         if let Some(place) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             #[cfg(feature = "connectivity")]
@@ -16796,6 +16807,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.engine.history_gates.link_down(facts.generation);
             }
             face.replay.discard();
+            #[cfg(wz_asks_again)]
+            {
+                unasked = face.facts.is_unasked();
+            }
             face.facts.lose(&mut self.engine.standing);
             #[cfg(feature = "access-downsampling")]
             {
@@ -16815,6 +16830,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "gossip")]
         self.engine.gossip_face_down(id);
         self.lose_link(id);
+        // Its node is asked by no get from here on: those that stood on for its room go on with what
+        // is left.
+        #[cfg(wz_asks_again)]
+        if unasked {
+            unasked::unasked_come(self);
+        }
     }
 
     // Out of line: a link that comes up and one about to answer its peer's open say their facts by
@@ -19534,6 +19555,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).answers_meet).write(AtomicBool::new(false));
             #[cfg(wz_leaves_answers)]
             addr_of_mut!((*at).waits_owed).write(AtomicBool::new(false));
+            #[cfg(wz_asks_again)]
+            addr_of_mut!((*at).unasked).write(AtomicBool::new(false));
             #[cfg(wz_joins_apart)]
             addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
             #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -19761,6 +19784,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     answers_meet: _,
                 #[cfg(wz_leaves_answers)]
                     waits_owed: _,
+                #[cfg(wz_asks_again)]
+                    unasked: _,
                 #[cfg(wz_joins_apart)]
                     owes_parts: _,
                 #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -25798,6 +25823,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !back.less(&notes.passed()).is_empty() {
                     unsent = Some(unsent_refusal(send.refused.get()));
                 }
+                // A column's get stands on for the links that had no room, which its column asks
+                // again once one has some.
+                #[cfg(wz_asks_again)]
+                let mut waited = registry::LinkLegs::NONE;
+                #[cfg(wz_asks_again)]
+                if wz_session_core::session_tables::MAY_TELL_CUT
+                    && !back.is_empty()
+                    && query.is_some_and(|query| {
+                        query.owner.is_some_and(wz_capi_port::GetsOwner::asks_again)
+                    })
+                    && unasked::wanted_room(send.refused.get())
+                {
+                    let left = back.less(&notes.passed());
+                    if unasked::leave_unasked(core, get, &left) {
+                        self.unasked.store(true, Ordering::Release);
+                        issued = issued.saturating_add(1);
+                        waited = left;
+                    }
+                }
                 // A link that refused the request written after the take leaves the view at the
                 // refusal, as one that refused it under the take would
                 // (`Replays::exclude_refused_now`); a stream that ended under it is left to its
@@ -25965,6 +26009,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let cut = cut.filter(|_| issued == 0 || reach.fallback_node().is_none());
                 let stands = self.settle_issue(core, get, &back, cut, ended, refused);
                 drop(guard);
+                #[cfg(wz_asks_again)]
+                if !waited.is_empty() {
+                    self.wait_for_unasked(&waited);
+                }
                 // Cancelled, past its deadline or short of its links since its first hold: handed out
                 // by the hold that ended it, its callback told how, so the call answers no refusal of
                 // its own, and no group is asked.
