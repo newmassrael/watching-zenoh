@@ -401,6 +401,46 @@ pub(crate) unsafe fn spawn_sized(arg: *mut c_void, stack_bytes: usize) -> Option
     made.then_some((thread, thread as usize))
 }
 
+/// A thread-local place of the process, zero in every thread: its number, or `None` where the host
+/// gives none.
+#[cfg(not(feature = "one-thread"))]
+pub(crate) fn make_thread_place() -> Option<usize> {
+    let mut key: libc::pthread_key_t = 0;
+    // SAFETY: `key` is valid for the write; no destructor is named.
+    let made = unsafe { libc::pthread_key_create(&mut key, None) } == 0;
+    made.then_some(key as usize)
+}
+
+/// Give a thread-local place back.
+///
+/// # Safety
+/// `place` is a number [`make_thread_place`] answered, given back once and named by no thread after.
+#[cfg(not(feature = "one-thread"))]
+pub(crate) unsafe fn free_thread_place(place: usize) {
+    // SAFETY: the caller's.
+    unsafe { libc::pthread_key_delete(place as libc::pthread_key_t) };
+}
+
+/// The calling thread's word in `place`.
+///
+/// # Safety
+/// `place` is a number [`make_thread_place`] answered, not given back.
+#[cfg(not(feature = "one-thread"))]
+pub(crate) unsafe fn thread_word(place: usize) -> usize {
+    // SAFETY: the caller's.
+    unsafe { libc::pthread_getspecific(place as libc::pthread_key_t) as usize }
+}
+
+/// Write the calling thread's word in `place`: `false` where the host has no memory for it.
+///
+/// # Safety
+/// As [`thread_word`].
+#[cfg(not(feature = "one-thread"))]
+pub(crate) unsafe fn set_thread_word(place: usize, word: usize) -> bool {
+    // SAFETY: the caller's. The host keeps the word as it is and reaches nothing through it.
+    unsafe { libc::pthread_setspecific(place as libc::pthread_key_t, word as *const c_void) == 0 }
+}
+
 pub(crate) fn current_thread() -> usize {
     // SAFETY: no argument; any thread.
     unsafe { libc::pthread_self() as usize }

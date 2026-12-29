@@ -32,6 +32,7 @@ use core::ffi::c_int;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_runtime_coop::session_drive::LinkProto;
+use wz_session_core::link::LinkCause;
 use wz_session_core::transport_refusal::LinkOpenError;
 // Compiled where the runtime declares the heap profile's seams (`with_heap_link_seams!`), as every
 // implementation of them below is.
@@ -201,6 +202,18 @@ fn open_refused(error: PosixNetError) -> LinkOpenError {
         PosixNetError::MulticastOption(_) => LinkOpenError::Unsupported,
         _ => LinkOpenError::Refused,
     }
+}
+
+/// [`open_refused`] of a dial, told with the number the kernel refused it by.
+fn dial_refused(error: PosixNetError) -> LinkOpenError {
+    open_refused(error).told_by(|| cause_of(error))
+}
+
+/// Why a call that failed so came to no link, as a program is told it.
+fn cause_of(error: PosixNetError) -> LinkCause {
+    error
+        .errno()
+        .map_or(LinkCause::UNSTATED, LinkCause::of_os_error)
 }
 
 wz_runtime_coop::with_heap_link_seams! {
@@ -409,11 +422,11 @@ impl StreamDial for PosixTcpDial {
     type Stream = PosixTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
-        PosixTcpSocket::connect_with(to, self.layer(), self.keepalive).map_err(open_refused)
+        PosixTcpSocket::connect_with(to, self.layer(), self.keepalive).map_err(dial_refused)
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
-        PosixTcpSocket::connect_started_with(to, self.layer(), self.keepalive).map_err(open_refused)
+        PosixTcpSocket::connect_started_with(to, self.layer(), self.keepalive).map_err(dial_refused)
     }
 
     // The socket is sized as the endpoint states, over the kind's layer, and placed as it states.
@@ -425,7 +438,7 @@ impl StreamDial for PosixTcpDial {
         let buffers = self.buffers_for(peer.endpoint())?;
         let place = SocketPlace::dialled(peer.endpoint(), to, crate::net::resolve)?;
         PosixTcpSocket::connect_started_placed(to, buffers, self.keepalive, place)
-            .map_err(open_refused)
+            .map_err(dial_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -672,6 +685,10 @@ impl Drop for PosixTcpListener {
 impl StreamSocket for PosixTcpSocket {
     type Error = PosixNetError;
     type Carried = wz_runtime_coop::erased_socket::Present;
+
+    fn open_refused(why: PosixNetError) -> LinkOpenError {
+        LinkOpenError::Refused.told_by(|| cause_of(why))
+    }
 
     fn lost_cause_of(error: &PosixNetError) -> wz_session_core::link::LostCause {
         wz_session_core::link::LostCause::OsError(error.errno().unwrap_or(0))
@@ -994,6 +1011,31 @@ mod tests {
         assert_eq!(
             open_refused(PosixNetError::Connect(libc::ECONNREFUSED)),
             LinkOpenError::Refused
+        );
+    }
+
+    /// A dial the kernel refuses is told by the kernel's own number, a network with no way to the
+    /// address apart from a node that takes no connection there, as it began and as a later ask of it
+    /// found. A build whose session core keeps no cause (`call-cause`) tells each as refused. Turned
+    /// red by a dial that answers the refusal's word alone.
+    #[test]
+    fn a_refused_dial_is_told_by_the_kernels_number() {
+        use wz_session_core::link::LinkCauseKind;
+        for (errno, kind) in [
+            (libc::ECONNREFUSED, LinkCauseKind::Refused),
+            (libc::ENETUNREACH, LinkCauseKind::Unreachable),
+            (libc::EHOSTUNREACH, LinkCauseKind::Unreachable),
+            (libc::ETIMEDOUT, LinkCauseKind::Timeout),
+        ] {
+            let error = PosixNetError::Connect(errno);
+            let told = LinkOpenError::Refused.told_by(|| LinkCause::new(kind, errno));
+            assert_eq!(dial_refused(error), told);
+            assert_eq!(PosixTcpSocket::open_refused(error), told);
+        }
+        assert_eq!(
+            dial_refused(PosixNetError::Socket(libc::EMFILE)),
+            LinkOpenError::Exhausted
+                .told_by(|| LinkCause::new(LinkCauseKind::NoSocket, libc::EMFILE))
         );
     }
 

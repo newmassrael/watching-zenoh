@@ -22,7 +22,17 @@ use wz_platform::os::Mutex;
 
 // The guard and the thread-crossing pointer are compiled by every library of the ABI for itself.
 mod boundary;
-pub(crate) use boundary::{catch, guard_val, guarded, SendPtr};
+#[cfg(not(feature = "call-cause"))]
+pub(crate) use boundary::guarded;
+pub(crate) use boundary::{catch, guard_val, SendPtr};
+
+/// Run an export body that returns a status code, its failure told to the calling thread's record
+/// of why a call failed.
+#[cfg(feature = "call-cause")]
+#[inline(always)]
+pub(crate) fn guarded(body: impl FnOnce() -> crate::result::ZResult) -> crate::result::ZResult {
+    crate::call_cause::answered(boundary::guarded(body))
+}
 
 /// A pico closure `{ context, call, drop }` adopted from the C side, generic
 /// over the plane's `call` signature.
@@ -366,6 +376,8 @@ impl InCallback {
     // copy behind a vtable's `call_once`.
     #[inline(always)]
     pub(crate) fn run(mut call: impl FnMut()) {
+        #[cfg(feature = "call-cause")]
+        let mut call = || crate::call_cause::in_callback(&mut call);
         #[cfg(feature = "supervision")]
         Self::run_thin(wz_session_core::thin_call::Step::new(&mut call));
         #[cfg(not(feature = "supervision"))]
