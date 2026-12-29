@@ -1839,6 +1839,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/sink.rs` | S3 | |
 | `crates/wz-session-core/src/frame_verdict.rs` | S3 | |
 | `crates/wz-session-core/src/rising_count.rs` | S2 | |
+| `crates/wz-session-core/src/sip_hash.rs` | S2 | |
 | `crates/wz-session-core/src/slot_map.rs` | S2 | |
 | `crates/wz-session-core/src/slot_map/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/slot_observer.rs` | S3 | |

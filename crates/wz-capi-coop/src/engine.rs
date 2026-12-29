@@ -18780,6 +18780,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 admit,
             )
         };
+        // The key the replies refused to their makers are known under, drawn once the open can fail no
+        // more: a source that gives none leaves the session without one of its own (`ReplyKey::draw`).
+        // SAFETY: the prepare wrote the source and the lend the plane, each whole at its place, which
+        // nothing else reaches until the engine is handed out.
+        #[cfg(feature = "queryable")]
+        {
+            let entropy = unsafe { &mut *addr_of_mut!((*at).engine.entropy) };
+            let key = wz_session_core::reply_stage::ReplyKey::draw(entropy);
+            unsafe { &*addr_of_mut!((*at).plane) }.with_holds(|holds| holds.print_under(key));
+        }
         // What goes to the transport and to the judges apart from the config the engine keeps. The
         // authentication goes to the transport, which builds each link's dispatch from it, once
         // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
@@ -26446,9 +26456,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn refused_reply_lost(&self, answer: &query::Answer, parts: &ReplyParts<'_>, unsaid: bool) {
         let unsaid = unsaid && !self.comes_back();
         let (generation, rid) = (answer.generation, answer.rid);
+        let print = self.reply_print(parts);
         let lost = self
             .plane
-            .with_holds(|holds| holds.say_refused(generation, rid, parts.digest(), unsaid));
+            .with_holds(|holds| holds.say_refused(generation, rid, print, unsaid));
         if lost {
             // A place past what a count of places holds is none.
             let place = u32::try_from(answer.at).unwrap_or(u32::MAX);
@@ -26478,7 +26489,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let (generation, rid) = (answer.generation, answer.rid);
         let print = match told {
-            Ok(()) | Err(ReplyError::NoRoom) => Some(parts.digest()),
+            Ok(()) | Err(ReplyError::NoRoom) => Some(self.reply_print(parts)),
             Err(ReplyError::PayloadTooLarge | ReplyError::Unwritable) => None,
             Err(_) => return,
         };
@@ -26486,6 +26497,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (Ok(()), Some(print)) => holds.reply_went(generation, rid, print),
             _ => holds.refuse_reply(generation, rid, print),
         });
+    }
+
+    /// What the row of its query knows the reply `parts` by, taken with nothing held: a reply is as long
+    /// as its program makes it.
+    #[cfg(feature = "queryable")]
+    fn reply_print(&self, parts: &ReplyParts<'_>) -> wz_session_core::reply_stage::ReplyPrint {
+        parts.print(self.plane.with_holds(|holds| holds.reply_key()))
     }
 
     /// Whether the payload and the attachment of the reply `parts` describe are within the session's
