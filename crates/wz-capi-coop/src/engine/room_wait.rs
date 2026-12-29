@@ -198,6 +198,9 @@ pub(super) struct SendWait {
     /// The legs offered to the pass at hand that no link was asked to send yet ([`Self::met`]).
     #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
     unmet: core::cell::Cell<usize>,
+    /// Whether the passes say nothing of their legs ([`Self::says_no_leg`]).
+    #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+    says_none: bool,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(feature = "link-settings", feature = "publish-targets", wz_promises))]
     whole: core::cell::Cell<bool>,
@@ -310,12 +313,30 @@ impl SendWait {
             legs: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             unmet: core::cell::Cell::new(0),
+            #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+            says_none: false,
             #[cfg(all(feature = "link-settings", feature = "publish-targets", wz_promises))]
             whole: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
             reply_at: 0,
             #[cfg(wz_replies_wait)]
             in_callback: false,
+        }
+    }
+
+    /// The wait, its passes saying nothing of what became of their legs, so none of them is counted
+    /// lost (`Session::count_lost_waiting`): a plan's and an answer's, whose links' own sends say it,
+    /// and one that stands behind other sends, which sends nothing.
+    #[cfg(any(
+        wz_plans,
+        wz_replies_wait,
+        all(any(wz_one_lock, wz_send_lock), wz_behind_waiters)
+    ))]
+    pub(super) fn says_no_leg(self) -> Self {
+        Self {
+            #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+            says_none: true,
+            ..self
         }
     }
 
@@ -347,7 +368,7 @@ impl SendWait {
     pub(super) fn of_a_reply(at: usize) -> Self {
         Self {
             reply_at: at.saturating_add(1),
-            ..Self::of(false)
+            ..Self::of(false).says_no_leg()
         }
     }
 
@@ -529,7 +550,7 @@ impl SendWait {
     pub(super) fn offered(&self, legs: usize) {
         self.legs.set(legs);
         #[cfg(feature = "link-facts")]
-        self.unmet.set(legs);
+        self.unmet.set(if self.says_none { 0 } else { legs });
     }
 
     /// One leg of the pass at hand said what became of it.
@@ -1507,7 +1528,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass(false, None, &mut no_room);
         self.until_room(
             waited.as_of(),
-            &SendWait::of(false),
+            &SendWait::of(false).says_no_leg(),
             ((), no_room),
             EachPass::new(&mut pass),
             |out, _| out,
@@ -2451,6 +2472,29 @@ mod tests {
         assert_eq!(answered(false, lost, Err(lost)), told);
         for failed in [held, large] {
             assert_eq!(answered(true, failed, Err(failed)), Ok(0), "CONTROL");
+        }
+    }
+
+    /// No leg of a wait whose passes say nothing of theirs is counted lost: a plan's, an answer's and one
+    /// behind other sends (`SendWait::says_no_leg`). The CONTROL is a wait whose passes do.
+    #[cfg(all(
+        feature = "link-facts",
+        wz_waits_find_lost,
+        not(wz_dial_alone),
+        any(
+            wz_plans,
+            wz_replies_wait,
+            all(any(wz_one_lock, wz_send_lock), wz_behind_waiters)
+        )
+    ))]
+    #[test]
+    fn a_wait_whose_passes_say_nothing_of_a_leg_counts_none_lost() {
+        for (wait, unmet) in [
+            (SendWait::of(false), 2),
+            (SendWait::of(false).says_no_leg(), 0),
+        ] {
+            wait.offered(2);
+            assert_eq!(wait.unmet.get(), unmet);
         }
     }
 

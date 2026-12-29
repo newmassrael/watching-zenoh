@@ -21679,11 +21679,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut no_room = DroppedOn::none(0);
         pass(false, None, &mut no_room);
         #[cfg(not(wz_replies_wait))]
-        let wait = SendWait::of(false);
+        let wait = SendWait::of(false).says_no_leg();
         #[cfg(wz_replies_wait)]
         let wait = match (legs, own) {
             (PlanWrite::Answer { leg, .. }, Some(OwnMsg::Reply(_))) => SendWait::of_a_reply(leg.at),
-            _ => SendWait::of(false),
+            _ => SendWait::of(false).says_no_leg(),
         };
         self.until_room(
             0,
