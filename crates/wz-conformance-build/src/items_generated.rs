@@ -155,6 +155,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-times", &["core", "pico"]),
     ("link-tasks", &["core", "pico"]),
     ("link-dispatch", &["core", "pico"]),
+    ("link-write-filter", &["core", "pico"]),
+    ("link-capacity", &["core", "pico"]),
     ("task-attributes", &["core", "pico"]),
     ("task-deadlines", &["core", "pico"]),
     ("rx-callback-offload", &["core", "c"]),
