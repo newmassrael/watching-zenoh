@@ -12252,7 +12252,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The peer closed the handshake for `reason`, as its Close named it: the end the machine is
     /// told of next, noted here with the reason, which its event does not carry.
-    #[cfg(feature = "call-cause")]
+    #[cfg(all(feature = "call-cause", feature = "codec-close", wz_frame_admission))]
     pub(crate) fn note_peer_close(&self, reason: u8) {
         use crate::link::{LinkCause, LinkCauseKind};
         let how = crate::transport_refusal::HandshakeLoss::ClosedByPeer;
