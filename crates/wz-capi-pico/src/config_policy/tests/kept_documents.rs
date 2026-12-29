@@ -10,6 +10,7 @@ use crate::result::Z_OK;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use wz_host_test_support::{child_test, ran_alone};
 use wz_session_core::policy::PROFILES;
 use wz_session_core::shared_key_ids::KeyIds;
 
@@ -62,28 +63,27 @@ fn ids_of(config: &Config) -> KeyIds {
 }
 
 /// A config that read `text` and whose dictionary is kept with it, and what `before`, stated of a
-/// config by its doors, and what is kept state together. Another test's document may be the
-/// process's for a moment, so it is read until it is found.
+/// config by its doors, and what is kept state together. The process keeps one dictionary with its
+/// document, so a test asks for it alone in its process ([`ran_alone`]).
 fn known_again(text: &str, before: impl Fn(&mut Config)) -> (Config, Config) {
     known_again_as(text, text, before)
 }
 
 /// [`known_again`] of a config handed `other`, the document `text` written another way.
 fn known_again_as(text: &str, other: &str, before: impl Fn(&mut Config)) -> (Config, Config) {
-    for _ in 0..1 << 16 {
-        let mut read = Config::new();
-        assert_eq!(read.document(text), Z_OK);
-        let mut again = Config::new();
-        before(&mut again);
-        if kept::again(&mut again.state_mut().policies, other.as_bytes()).is_ok() {
-            return (read, again);
-        }
-    }
-    panic!("a document read is not known again: {text}")
+    let mut read = Config::new();
+    assert_eq!(read.document(text), Z_OK);
+    let mut again = Config::new();
+    before(&mut again);
+    assert!(
+        kept::again(&mut again.state_mut().policies, other.as_bytes()).is_ok(),
+        "a document read is not known again: {text}"
+    );
+    (read, again)
 }
 
-/// Whether `text` is known while `config`, which was handed it, stands. Nothing but the tests of
-/// this module names it, so an answer of none is the reader's own.
+/// Whether `text` is known while `config`, which was handed it, stands. Asked alone in the
+/// process, so an answer of none is the reader's own.
 fn known_after(text: &str, config: impl Fn(&mut Config)) -> bool {
     let mut read = Config::new();
     config(&mut read);
@@ -96,6 +96,11 @@ fn known_after(text: &str, config: impl Fn(&mut Config)) -> bool {
 /// leaves out or `state` writes elsewhere.
 #[test]
 fn a_document_known_again_states_what_its_reading_did() {
+    if ran_alone(child_test(
+        "config_policy::tests::kept_documents::a_document_known_again_states_what_its_reading_did",
+    )) {
+        return;
+    }
     let text = whole("kept/whole");
     let (read, again) = known_again(&text, |_| {});
     assert!(ids_of(&again).is(&ids_of(&read)));
@@ -116,6 +121,11 @@ fn a_document_known_again_states_what_its_reading_did() {
 /// stands over one read. Turned red by a kept policy, or the kept profile, stated over a door's.
 #[test]
 fn a_document_known_again_leaves_what_the_doors_state() {
+    if ran_alone(child_test(
+        "config_policy::tests::kept_documents::a_document_known_again_leaves_what_the_doors_state",
+    )) {
+        return;
+    }
     let text = whole("kept/doors");
     let movable = movable();
     let [(policy, value, _), ..] = movable.as_slice() else {
@@ -145,6 +155,11 @@ fn a_document_known_again_leaves_what_the_doors_state() {
 /// own. Turned red by a document known by less than its whole text.
 #[test]
 fn a_document_one_letter_apart_is_read() {
+    if ran_alone(child_test(
+        "config_policy::tests::kept_documents::a_document_one_letter_apart_is_read",
+    )) {
+        return;
+    }
     let text = stating("kept/apart", ", limits: { MAX_SUBSCRIPTIONS: 1 }");
     let apart = text.replace("MAX_SUBSCRIPTIONS: 1", "MAX_SUBSCRIPTIONS: 2");
     assert_eq!(apart.len(), text.len());
@@ -166,6 +181,9 @@ fn a_document_one_letter_apart_is_read() {
 /// that of the next config. Turned red by a snapshot kept as the doors left it.
 #[test]
 fn a_document_is_kept_without_what_the_doors_of_its_config_state() {
+    if ran_alone(child_test("config_policy::tests::kept_documents::a_document_is_kept_without_what_the_doors_of_its_config_state")) {
+        return;
+    }
     let movable = movable();
     let [(stated, value, _), (door, other, own), ..] = movable.as_slice() else {
         panic!("CONTROL: the build lets a config state two policies");
@@ -174,30 +192,27 @@ fn a_document_is_kept_without_what_the_doors_of_its_config_state() {
         "kept/alone",
         &format!(", policies: {{ \"{stated}\": \"{value}\" }}"),
     );
-    // One letter more, so it is read and not known. Let go before the loop: the process has one
-    // place, and a dictionary beside it is kept with no document.
+    // One letter more, so it is read and not known. Let go before the next is read: the process has
+    // one place, and a dictionary beside it is kept with no document.
     let read = {
         let mut read = Config::new();
         assert_eq!(read.document(&format!("{text} ")), Z_OK);
         read.resolved().policy
     };
     for told in [own, other] {
-        let known = (0..1 << 16).any(|_| {
-            let mut first = Config::new();
-            assert_eq!(first.policy(door, told), Z_OK);
-            if let Some(profile) = PROFILES.iter().find(|profile| profile.composes()) {
-                assert_eq!(first.profile(profile.id()), Z_OK);
-            }
-            assert_eq!(first.document(&text), Z_OK);
-            let mut again = Config::new();
-            let known = kept::again(&mut again.state_mut().policies, text.as_bytes()).is_ok();
-            if known {
-                assert_eq!(again.resolved().policy, read);
-                assert_eq!(again.state().policies.stated.of_doors().len(), 0);
-            }
-            known
-        });
-        assert!(known, "kept beside {told}");
+        let mut first = Config::new();
+        assert_eq!(first.policy(door, told), Z_OK);
+        if let Some(profile) = PROFILES.iter().find(|profile| profile.composes()) {
+            assert_eq!(first.profile(profile.id()), Z_OK);
+        }
+        assert_eq!(first.document(&text), Z_OK);
+        let mut again = Config::new();
+        assert!(
+            kept::again(&mut again.state_mut().policies, text.as_bytes()).is_ok(),
+            "kept beside {told}"
+        );
+        assert_eq!(again.resolved().policy, read);
+        assert_eq!(again.state().policies.stated.of_doors().len(), 0);
     }
 }
 
@@ -206,6 +221,11 @@ fn a_document_is_kept_without_what_the_doors_of_its_config_state() {
 /// one passed over.
 #[test]
 fn a_document_is_known_past_its_byte_order_mark() {
+    if ran_alone(child_test(
+        "config_policy::tests::kept_documents::a_document_is_known_past_its_byte_order_mark",
+    )) {
+        return;
+    }
     let text = stating("kept/mark", "");
     let marked = format!("\u{feff}{text}");
     let (_held, _again) = known_again(&marked, |_| {});
@@ -219,6 +239,9 @@ fn a_document_is_known_past_its_byte_order_mark() {
 /// red by either kept.
 #[test]
 fn a_document_that_states_what_is_not_kept_is_read_each_time() {
+    if ran_alone(child_test("config_policy::tests::kept_documents::a_document_that_states_what_is_not_kept_is_read_each_time")) {
+        return;
+    }
     let links = r#"{ zext: { "key-ids": { dictionary: [ { id: 3, key: "kept/links" } ],
         links: [ { locator: "tcp/192.0.2.7:7447", form: "declared" } ] } } }"#;
     assert!(!known_after(links, |_| {}));
@@ -247,13 +270,18 @@ fn a_document_that_states_what_is_not_kept_is_read_each_time() {
 /// document known again and not judged.
 #[test]
 fn a_document_known_again_is_refused_as_its_reading_is() {
+    if ran_alone(child_test(
+        "config_policy::tests::kept_documents::a_document_known_again_is_refused_as_its_reading_is",
+    )) {
+        return;
+    }
     let text = stating("kept/judged", ", limits: { MAX_SHARED_KEY_IDS: 2 }");
     let mut read = Config::new();
     if read.document(&text) != Z_OK {
         // A build that keeps the build's own bound takes no other.
         return;
     }
-    // The place it may hold is the one the loop below reads into.
+    // The place it may hold is the one the next reading reads into.
     drop(read);
     let narrow = text.replace("MAX_SHARED_KEY_IDS: 2", "MAX_SHARED_KEY_IDS: 1");
     let (_held, _again) = known_again(&text, |_| {});
