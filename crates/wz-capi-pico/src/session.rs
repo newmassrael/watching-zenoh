@@ -11533,6 +11533,14 @@ mod endpoint_refusal_order_tests {
     /// What `z_open` answers a config that states `entries`, in their order; a session it opens is
     /// dropped.
     fn answered(entries: &[(u8, &str)]) -> ZResult {
+        answered_by(entries, |_| {})
+    }
+
+    /// [`answered`], the config told more by `tell`.
+    fn answered_by(
+        entries: &[(u8, &str)],
+        tell: impl FnOnce(*mut crate::abi::z_loaned_config_t),
+    ) -> ZResult {
         let mut session = z_owned_session_t::null_value();
         // SAFETY: every pointer is to a live owned value of this frame, the open consumes the
         // config, and the session is dropped once, a null one being no session.
@@ -11546,6 +11554,7 @@ mod endpoint_refusal_order_tests {
                     Z_OK
                 );
             }
+            tell(z_config_loan_mut(&mut config));
             let code = z_open(&mut session, z_config_move(&mut config), core::ptr::null());
             z_session_drop(z_session_move(&mut session));
             code
@@ -11595,9 +11604,48 @@ mod endpoint_refusal_order_tests {
             (&[unnamed.as_str(), UNKNOWN], Z_ERR_CONFIG_LOCATOR_INVALID),
             (&[TAKEN, UNKNOWN], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             (&[UNKNOWN, TAKEN], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            (&["tcp/[::1:7447"], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            (
+                &["tcp/127.0.0.256:7447"],
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
         ] {
             let heads: Vec<&str> = dials.iter().map(|dial| &dial[..7]).collect();
             assert_eq!(dialling(dials), code, "{heads:?}");
+        }
+    }
+
+    /// A session whose dials begin at its first run is refused, as its open is asked, a host no try
+    /// of its links would find. The CONTROL is a name that may be one, which opens there. Turned
+    /// red by a host left to the dials, which are tried for as long as the session stands.
+    #[cfg(feature = "config-policy")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
+    )]
+    fn a_host_no_dial_finds_is_refused_where_the_dials_begin_at_the_first_run() {
+        for (dial, code) in [
+            ("tcp/[::1:7447", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/127.0.0.256:7447", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/localhost:7447", Z_OK),
+        ] {
+            let dials = [(Z_CONFIG_CONNECT_KEY, dial)];
+            assert_eq!(
+                answered_by(&dials, |config| {
+                    // SAFETY: the config the open is about to consume, loaned, and C strings.
+                    let told = unsafe {
+                        crate::config_policy::zext_config_set_policy(
+                            config,
+                            c"link-activation".as_ptr(),
+                            c"dials-at-first-run".as_ptr(),
+                        )
+                    };
+                    assert_eq!(told, Z_OK, "a test build's domain holds it");
+                }),
+                code,
+                "{dial}"
+            );
         }
     }
 

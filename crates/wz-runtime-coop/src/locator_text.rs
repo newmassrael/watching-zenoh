@@ -1677,6 +1677,8 @@ mod tests {
             ("tcp/[]:7447", DialRefused::BadAddress),
             ("tcp/[::zz]:7447", DialRefused::BadAddress),
             ("udp/[::zz]:7447", DialRefused::BadAddress),
+            ("tcp/[::1:7447", DialRefused::BadAddress),
+            ("udp/127.0.0.256:7447", DialRefused::BadAddress),
             ("tcp/router\u{0}.example:7447", DialRefused::BadAddress),
             ("tcp/127.0.0.1:7447?;", MALFORMED_METADATA),
             ("quicx/127.0.0.1:7447", DialRefused::Unsupported),

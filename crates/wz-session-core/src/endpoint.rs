@@ -844,9 +844,8 @@ mod tests {
 
     /// A host is cut from its port at the address's last `:`, out of the brackets around it, a port
     /// of 0 told where it is written in digits alone, and an address with no host or no port names
-    /// none, nor does a host in brackets that holds a `:` and is no IPv6 address. Turned red by a cut
-    /// at the first `:`, brackets left on the host, a port past 65535 read as one, or a bracketed
-    /// host taken unread.
+    /// none, nor does a host that is neither an address nor a name. Turned red by a cut at the first
+    /// `:`, brackets left on the host, a port past 65535 read as one, or a host taken unjudged.
     #[test]
     fn a_host_is_cut_from_its_port_at_the_last_colon() {
         let host_port = |text| read_endpoint(text).host_port();
@@ -863,8 +862,11 @@ mod tests {
             ("tcp/[localhost]:7447", "localhost", 7447),
             ("tcp/[127.0.0.1]:7447", "127.0.0.1", 7447),
             ("udp/host.example:65535", "host.example", 65535),
-            ("tcp/a:b:7447", "a:b", 7447),
-            ("tcp/[:7447", "[", 7447),
+            ("tcp/::1:7447", "::1", 7447),
+            ("tcp/fe80::1%eth0:7447", "fe80::1%eth0", 7447),
+            ("tcp/127.1:7447", "127.1", 7447),
+            ("tcp/0x7f.1:7447", "0x7f.1", 7447),
+            ("tcp/20261229001234:7447", "20261229001234", 7447),
             ("tcp/h:007447", "h", 7447),
             ("tcp/127.0.0.1:0", "127.0.0.1", 0),
             ("udp/[::]:00", "::", 0),
@@ -887,6 +889,14 @@ mod tests {
             "tcp/[::zz]:7447",
             "tcp/[1::2::3]:7447",
             "tcp/[router:1]:7447",
+            "tcp/a:b:7447",
+            "tcp/[::1:7447",
+            "tcp/::1]:7447",
+            "tcp/[:7447",
+            "tcp/[[::1]]:7447",
+            "tcp/[router:7447",
+            "tcp/127.0.0.256:7447",
+            "tcp/[127.0.0.256]:7447",
             "tcp/[fe80::1%]:7447",
             "no-scheme",
             "",
