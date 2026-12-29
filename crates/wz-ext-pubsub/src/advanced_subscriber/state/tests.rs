@@ -2155,6 +2155,178 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
     unsafe { place.assume_init_drop() };
 }
 
+/// A lent machine of the tests below, over a span of `records` records of `like`'s size that lets
+/// the oldest wait go when full, handed to `run` with what it delivers and the holes it tells.
+#[cfg(feature = "engine-host")]
+fn full_of(records: usize, like: &Sample, run: impl FnOnce(&mut State, &Told<u32>, &Told<Miss>)) {
+    let bytes = bytes_of_records(records, &like.record());
+    let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+    let span = span_of(&mut words, bytes);
+    let (delivered, misses) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let mut share = None;
+    let mut place = Box::<State>::new_zeroed();
+    // SAFETY: the test's words, reached by nothing but the state, which is dropped before them.
+    let state = unsafe {
+        over_lent(
+            &mut place,
+            &mut share,
+            span,
+            Overflow::EvictOldest,
+            &delivered,
+            &misses,
+        )
+    };
+    run(state, &delivered, &misses);
+    // SAFETY: the state was written in the place above, and is dropped once, here.
+    unsafe { place.assume_init_drop() };
+}
+
+/// A sample a full hold-back has no room for gives up the oldest hole alone: what follows that hole
+/// goes on, and a later one waits on for the get that is out, which fills it. Turned red by every
+/// hole given up at once (sn 3 told missed, and then dropped as late once it comes).
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_full_hold_back_gives_up_its_oldest_hole_alone() {
+    full_of(3, &sequenced(0, 0), |state, delivered, misses| {
+        assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
+        let request = state
+            .ingest(sequenced(2, 2), true, NOW)
+            .expect("the gap is asked for");
+        for sn in [4, 5] {
+            assert!(state.ingest(sequenced(sn, 0), true, NOW).is_none());
+        }
+        assert_eq!(*delivered.lock().unwrap(), [0], "sn 2, 4 and 5 fill it");
+        assert!(state.ingest(sequenced(6, 6), true, NOW).is_none());
+        assert_eq!(*delivered.lock().unwrap(), [0, 2]);
+        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 1)]);
+        let _ = state.ingest(sequenced(3, 3), false, NOW);
+        assert!(state.finish_recovery(request.tag).is_none());
+        assert_eq!(*delivered.lock().unwrap(), [0, 2, 3, 4, 5, 6]);
+        assert_eq!(misses.lock().unwrap().len(), 1, "sn 1 alone was given up");
+    });
+}
+
+/// A hole met while another publisher's samples fill the hold-back is asked for: the publisher that
+/// holds the most gives up its oldest hole for the room. Turned red by the sample past the new hole
+/// handed on at once, its hole told missed with nobody asked.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_hole_met_while_another_publisher_fills_the_hold_back_is_asked_for() {
+    let of = |eid, sn| from_publisher(eid, sn, vec![0]);
+    full_of(3, &of(7, 0), |state, delivered, misses| {
+        assert!(state.ingest(of(8, 10), true, NOW).is_none());
+        assert!(state.ingest(of(7, 0), true, NOW).is_none());
+        for sn in 2..5 {
+            let _ = state.ingest(of(7, sn), true, NOW);
+        }
+        assert_eq!(*delivered.lock().unwrap(), [10, 0]);
+        let request = state
+            .ingest(of(8, 12), true, NOW)
+            .expect("the hole is asked for");
+        assert_eq!(
+            (request.source, request.from_sn),
+            (src(&[0x02], 8), Some(11))
+        );
+        assert_eq!(*delivered.lock().unwrap(), [10, 0, 2, 3, 4]);
+        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 1)]);
+        let _ = state.ingest(of(8, 11), false, NOW);
+        assert!(state.finish_recovery(request.tag).is_none());
+        assert_eq!(*delivered.lock().unwrap(), [10, 0, 2, 3, 4, 11, 12]);
+        assert_eq!(misses.lock().unwrap().len(), 1);
+    });
+}
+
+/// A sample longer than the whole hold-back goes on past its hole, told, and no other publisher
+/// gives up a wait for it. Turned red by the others' waits given up, whose room never holds it.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_sample_longer_than_the_hold_back_gives_up_no_other_publishers_wait() {
+    let of = |eid, sn| from_publisher(eid, sn, vec![0]);
+    let long = bytes_of_records(3, &of(7, 0).record());
+    full_of(3, &of(7, 0), |state, delivered, misses| {
+        for (eid, sn) in [(8, 10), (7, 0), (7, 2)] {
+            let _ = state.ingest(of(eid, sn), true, NOW);
+        }
+        let _ = state.ingest(from_publisher(8, 12, vec![0; long]), true, NOW);
+        assert_eq!(*delivered.lock().unwrap(), [10, 0, 12]);
+        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 8, 1)]);
+        let _ = state.ingest(of(7, 1), false, NOW);
+        assert_eq!(*delivered.lock().unwrap(), [10, 0, 12, 1, 2]);
+    });
+}
+
+/// A history longer than the hold-back is handed on whole, beside a live sample that came before
+/// it: an answer the full hold-back has no room for goes on after what comes before it, and the
+/// live one waits on. Turned red by the live one handed on for the room, which drops the rest of the
+/// answer as late.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_history_longer_than_the_hold_back_goes_on_whole_beside_a_live_sample() {
+    full_of(3, &sequenced(0, 0), |state, delivered, misses| {
+        state.global_pending_queries = 1;
+        let request = state
+            .ingest(sequenced(9, 9), true, NOW)
+            .expect("the held sample's source is asked for");
+        for sn in 1..9 {
+            assert!(state.ingest(sequenced(sn, 0), false, NOW).is_none());
+        }
+        state.finish_history();
+        assert!(state.finish_recovery(request.tag).is_none());
+        assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert!(misses.lock().unwrap().is_empty());
+    });
+}
+
+/// An answer a full hold-back has no room for, which comes before all its publisher has held, goes
+/// on past the hole the answer left, told, and what is held waits on. Turned red by what is held
+/// handed on for the room, which drops the answer as late.
+#[cfg(feature = "engine-host")]
+#[test]
+fn an_answer_before_all_that_a_full_hold_back_holds_goes_on() {
+    full_of(2, &sequenced(0, 0), |state, delivered, misses| {
+        assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
+        let request = state
+            .ingest(sequenced(6, 6), true, NOW)
+            .expect("the gap is asked for");
+        assert!(state.ingest(sequenced(7, 7), true, NOW).is_none());
+        for sn in 3..6 {
+            let _ = state.ingest(sequenced(sn, 0), false, NOW);
+        }
+        assert!(state.finish_recovery(request.tag).is_none());
+        assert_eq!(*delivered.lock().unwrap(), [0, 3, 4, 5, 6, 7]);
+        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 2)]);
+    });
+}
+
+/// A subscriber that recovers no hole, whose history's depth handed its first samples on while the
+/// history is out, hands on what it still holds before a later live sample. Turned red by the live one
+/// handed on at once, which leaves the held one behind it, never handed on.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn what_a_bounded_history_still_holds_goes_on_before_a_later_live_sample() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let misses = Arc::new(Mutex::new(Vec::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        false,
+        1,
+        2,
+    );
+    for sn in [10, 20, 21] {
+        assert!(state
+            .ingest(sequenced(u32::from(sn), sn), true, NOW)
+            .is_none());
+    }
+    state.finish_history();
+    assert_eq!(*delivered.lock().unwrap(), [10, 20, 21]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 9)]);
+}
+
 /// A publisher whose history is on its way has its first samples waited for, and one the span has no
 /// room for that comes before all that waits goes on at once, whatever the span does when full, with
 /// what waits kept and handed on in its turn. Turned red by one refused, or by the later ones handed on
