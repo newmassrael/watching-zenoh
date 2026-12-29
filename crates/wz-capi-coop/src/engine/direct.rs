@@ -1954,7 +1954,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let holders = wz_session_core::link_restriction::KeyHolders::default();
         #[cfg(feature = "group")]
         if self.group.as_ref().is_some_and(|group| group.left) {
-            return super::pinned::still_said(core, news.sample().keyexpr, holders);
+            return super::pinned::still_said(core, news, holders);
         }
         let _ = (core, news);
         holders

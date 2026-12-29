@@ -1246,6 +1246,17 @@ impl ArenaBytes {
         (self.at, self.len)
     }
 
+    /// Whether these bytes are their block's one holder; `false` for no bytes, which hold none.
+    fn held_once(&self) -> bool {
+        if self.at == NIL {
+            return false;
+        }
+        // SAFETY: as `as_bytes`.
+        let store = unsafe { self.store.as_ref() };
+        store.assert_owner_lock();
+        store.word(self.at, LINK) == 1
+    }
+
     /// Whether the bytes are `space`'s: their block, if they have one, lies in that arena.
     pub fn is_of(&self, space: &KeySpace) -> bool {
         self.store == space.store
@@ -1521,6 +1532,12 @@ mod interned {
         /// one arena apart. Reading the key by them needs a holder ([`Self::hold_apart`]).
         pub fn parts(&self) -> (u32, u32) {
             self.0.parts()
+        }
+
+        /// Whether this is the one holder of the key's block: no other row, nor anything outside
+        /// the arena owner's lock, holds a key of its text. Read under that lock, as a clone is made.
+        pub fn held_once(&self) -> bool {
+            self.0.held_once()
         }
 
         /// Whether the key is one of `space`'s: its block, if it has one, lies in that arena.
@@ -1964,10 +1981,13 @@ mod tests {
         let keys = keys_of(128);
         let first = keys.key("shared/key").expect("room");
         let used = keys.counts().used;
+        assert!(first.held_once());
         let second = first.clone();
         assert_eq!(keys.counts().used, used, "a clone takes no block");
         assert_eq!(first.parts().0, second.parts().0);
+        assert!(!first.held_once() && !second.held_once(), "two holders");
         drop(first);
+        assert!(second.held_once(), "the other let go of");
         assert_eq!(second.as_str(), "shared/key");
         assert_eq!(keys.counts().used, used);
         drop(second);

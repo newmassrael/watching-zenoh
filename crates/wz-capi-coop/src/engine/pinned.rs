@@ -194,7 +194,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// so which of the links it hears is asked for each subscriber (`KeyHolders::reach`). Read under
 /// the hold that took the token: a row of another member of the group counts, and one whose own
 /// retraction is owed, so of nodes that all went, on whichever threads, the hold that takes the
-/// last row finds none and tells the key gone.
+/// last row finds none and tells the key gone. A key nothing else of the session holds is said over
+/// none, which its count of holders tells with no row read (`TokenNews::said_alone`): the loss of a
+/// peer of many tokens reads the rows of the others for none of its own keys alone.
 // Out of line: the walk of the faces is made at a loss alone, by a body its caller's frame would
 // otherwise carry through every callback it makes.
 #[cfg(all(feature = "liveliness", wz_counts_others))]
@@ -205,11 +207,18 @@ pub(super) fn still_said<
     Abi: EngineCallbacks,
 >(
     core: &EngineState<L, C, Abi>,
-    key: &str,
+    news: &TokenNews,
     mut holders: KeyHolders,
 ) -> KeyHolders {
+    if news.said_alone() {
+        return holders;
+    }
+    let lost = news.sample();
+    let key = lost.keyexpr;
     for (_, place) in core.faces.held_places() {
-        if place.row.peer.tokens().iter().any(|(_, held)| held == key) {
+        let tokens = place.row.peer.tokens();
+        // A node that starts again declares as it did before, so its token has the lost one's id.
+        if tokens.key_of(lost.token_id) == Some(key) || tokens.iter().any(|(_, held)| held == key) {
             holders.hold(link_sets::face_link(&place.row));
         }
     }
@@ -237,24 +246,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
+        let mut last = None;
         loop {
             let mut held = LiveCore::of(self.lock());
             let core = &mut held.0;
             let Some(at) =
                 core.departed
-                    .take_lost_token(&core.matching, &mut core.faces, &mut news)
+                    .take_lost_token(&core.matching, &mut core.faces, &mut news, last)
             else {
                 // Every token handed: the places departed faces kept for theirs go.
                 #[cfg(feature = "listen")]
                 core.let_go_retracted();
                 return;
             };
+            last = Some(at);
             #[cfg(feature = "liveliness-by-key")]
             let holders = core.news_holders(&news, at);
             #[cfg(not(feature = "liveliness-by-key"))]
-            let (holders, _) = (KeyHolders::default(), at);
+            let holders = KeyHolders::default();
             #[cfg(wz_counts_others)]
-            let holders = still_said(core, news.sample().keyexpr, holders);
+            let holders = still_said(core, &news, holders);
             // Every row hears every link in a build that keeps no set.
             #[cfg(not(feature = "link-sets"))]
             if holders.any() {

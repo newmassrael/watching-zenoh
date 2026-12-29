@@ -404,18 +404,22 @@ impl Departed {
     /// with the session let go of: the place of the face it came over, none once no face owes
     /// one. They go in the order of the sets `faces` walks
     /// (`FaceSets::each_retracting`), each face's in ascending id. A face left owing none retracts
-    /// no more.
+    /// no more. `last` is the place the token `news` tells of was taken from, whose next is looked
+    /// for past its id.
     #[cfg(feature = "liveliness")]
     pub(super) fn take_lost_token(
         &mut self,
         matching: &MatchingRead,
         faces: &mut impl FaceSets,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
+        last: Option<usize>,
     ) -> Option<usize> {
         self.retractions_changed();
+        let after = news.sample().token_id;
         let mut taken = None;
         faces.each_retracting(OnRetracting::new(&mut |at, set| {
-            if set.peer.tokens_mut().take_lost(&mut *news) {
+            let after = (last == Some(at)).then_some(after);
+            if set.peer.tokens_mut().take_lost(&mut *news, after) {
                 taken = Some(at);
                 false
             } else {
@@ -4721,10 +4725,21 @@ mod tests {
         token: u64,
         given: wz_session_core::wire_id::EntityId,
     ) {
+        token_on(state, id, token, &std::format!("demo/{id}/{token}"), given);
+    }
+
+    /// `token_in` on `key`.
+    #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
+    fn token_on(
+        state: &mut super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks>,
+        id: FaceId,
+        token: u64,
+        key: &str,
+        given: wz_session_core::wire_id::EntityId,
+    ) {
         use wz_session_core_test_support as fx;
 
-        let key = std::format!("demo/{id}/{token}");
-        let declare = fx::stamped(fx::declare(fx::decl_token(token, 0, Some(&key))));
+        let declare = fx::stamped(fx::declare(fx::decl_token(token, 0, Some(key))));
         let wz_session_core::peer_tables::PeerTablesMut {
             subscribers: aliases,
             remote,
@@ -4738,6 +4753,44 @@ mod tests {
             false,
             &mut news,
         ));
+    }
+
+    /// The news of a lost link's token says whether anything else the session keeps holds its key:
+    /// the token of another peer on it does, and once that one goes too its own is the last. Turned
+    /// red by a count of the key's holders not read, or read once the row's own is let go of
+    /// (`TokenNews::said_alone`).
+    #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
+    #[test]
+    fn a_lost_tokens_news_says_whether_another_holds_its_key() {
+        let limits = SessionLimits::defaults();
+        let mut held = held(3);
+        put_in(&mut held.state, 0, DIAL_FACE, &limits);
+        for id in [5, 6] {
+            add_in(&mut held.state, id, &limits).expect("a free place");
+            token_on(&mut held.state, id, 1, "demo/both", 0);
+        }
+        token_on(&mut held.state, 5, 2, "demo/five", 0);
+        for id in [5, 6] {
+            held.state.departed.lose_tokens(&mut held.state.faces, id);
+        }
+        let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
+        let mut told = Vec::new();
+        while held
+            .state
+            .departed
+            .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news, None)
+            .is_some()
+        {
+            told.push((news.sample().keyexpr.to_owned(), news.said_alone()));
+        }
+        assert_eq!(
+            told,
+            [
+                ("demo/both".to_owned(), false),
+                ("demo/five".to_owned(), true),
+                ("demo/both".to_owned(), true),
+            ]
+        );
     }
 
     /// A history lets go of the session between two tokens, and meanwhile a face may go and leave its
@@ -4794,7 +4847,7 @@ mod tests {
                 while held
                     .state
                     .departed
-                    .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news)
+                    .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news, None)
                     .is_some()
                 {}
                 assert!(let_go_if_spent_in(&mut held.state, left.at()));
@@ -4832,7 +4885,8 @@ mod tests {
     /// both faces went. Turned red by a set given back as its face goes rather than kept with its
     /// place (`EngineHalf::keep_departed`), by a retraction that skips a departed face's set
     /// (`FaceSets::each_retracting`), by a place let go of while its tokens are owed
-    /// (`place_is_spent`), or by a retraction in another order.
+    /// (`place_is_spent`), or by a retraction in another order, as one that looks past the id a token
+    /// of another face had is.
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
     #[test]
     fn a_face_that_went_keeps_its_place_and_set_until_its_tokens_are_retracted() {
@@ -4923,12 +4977,15 @@ mod tests {
         // read, and the subscriber's sink is told nothing.
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-            while held
-                .state
-                .departed
-                .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news)
-                .is_some()
-            {
+            let mut last = None;
+            while let Some(at) = held.state.departed.take_lost_token(
+                &held.state.matching,
+                &mut held.state.faces,
+                &mut news,
+                last,
+            ) {
+                last = Some(at);
+                assert!(news.said_alone(), "no other token is on its key");
                 let sample = news.sample();
                 assert!(
                     sample.kind == LivelinessSampleKind::Delete,
