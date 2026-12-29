@@ -299,8 +299,10 @@ re-enter a step or a door that holds the session, so it is refused at once with 
 A datagram sent off the drive thread is refused there and kept by its link, which offers it again at
 the drive thread's next step, as it does one the program would block on (`stream_link/paced.rs`). A
 group's link keeps one where its session's policy holds it (`multicast-send-hold`); one it does not
-keep is counted (`AppTransport::count_send_not_made`), and the step report hands the count since the
-last report to the application (`sends_not_made`, 6.2), so a lost datagram is always seen.
+keep is counted beside the wake the links of its session share
+(`LinkWaits::take_sends_not_made`), and that session's step report hands the count since its last
+report to the application (`sends_not_made`, 6.2), so a lost datagram is always seen, and by the
+session that lost it where several share the transport.
 
 ### 5.8 What the application does while the session is opening
 
@@ -383,10 +385,10 @@ z_result_t zext_session_step(const z_loaned_session_t *session, uint32_t timeout
   wait, and the report reads `Core::left_ms` over the same `dues`, the direct form's faces' due
   gathered first as its read's `link_wait` gathers it (`CoopEngine::next_due_ms` in each form).
 - The engine answers through an inherent method, `CoopEngine::step_reported` (a `StepReport` of
-  `next_due_ms`, `faces_up`, `writes_not_sent`), reached on the engine's own type as the pico ABI
+  `next_due_ms`, `faces_up`, `writes_not_sent`, `sends_not_made`), reached on the engine's own type as the pico ABI
   reaches it; the port's `SessionDrive` is not widened, the tokio engine having no step.
-  `sends_not_made` is the transport's count (`AppTransport::take_sends_not_made`), read by the
-  door through the drive thread's hold of the transport.
+  `sends_not_made` is the count beside the session's links' wake
+  (`LinkWaits::take_sends_not_made`), read with no hold of the transport's table.
 - A flag of whether the step ran a callback, in the first version of this note, is not in the
   report: the program's callbacks tell it themselves.
 

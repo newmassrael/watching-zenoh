@@ -1323,6 +1323,13 @@ pub trait LinkWaits: Send + Sync {
         write();
     }
 
+    /// The datagrams the session's links lost since this was last asked, each made on a thread the
+    /// program may not be called on for its link, which does not keep it: counted anew from here.
+    /// The provided form calls no program.
+    fn take_sends_not_made(&self) -> u32 {
+        0
+    }
+
     /// A readiness set of this stack's, made for one thread that owns some of a session's links
     /// and waits on them alone ([`ReadySet`]): each link registered once, for as long as the
     /// thread owns it, rather than gathered into a wait at every pass. `None` for a stack that

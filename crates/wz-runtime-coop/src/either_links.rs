@@ -639,6 +639,16 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    // As the calls: the program's alone loses one.
+    fn take_sends_not_made(&self) -> u32 {
+        match &self.0 {
+            Sides::System(system) => system.take_sends_not_made(),
+            Sides::Program(program) => program.take_sends_not_made(),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(_, program) => program.waits.take_sends_not_made(),
+        }
+    }
+
     type Wake = StackWake;
 
     // One stack's own wake, counted; over both, the one wake the program's links wake as well, so
