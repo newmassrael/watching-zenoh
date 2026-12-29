@@ -168,11 +168,11 @@ fn an_end_that_shares_no_frame_with_its_declaration_goes_in_the_datagram_after_i
 }
 
 /// Under a namespace, which each message is written under alone, the declaration and the end go in
-/// two datagrams, each under the namespace. Turned red by the two handed to the namespace's writer as
-/// one message (`GroupTx::holds_together` asked nothing of the namespace).
+/// two datagrams, the declaration under the namespace. Turned red by the two handed to the
+/// namespace's writer as one message (`GroupTx::holds_together` asked nothing of the namespace).
 #[cfg(feature = "routing-namespace")]
 #[test]
-fn an_end_under_a_namespace_goes_behind_its_declaration_each_under_it() {
+fn an_end_under_a_namespace_goes_in_the_datagram_after_its_declaration() {
     let network = Arc::new(Network::default());
     let config = super::namespace::within(member_config(1, GROUP));
     let member = open_member(&network, 1, config).expect("the member joins");
@@ -186,6 +186,8 @@ fn an_end_under_a_namespace_goes_behind_its_declaration_each_under_it() {
         panic!("a datagram each, the declaration first: {said:?}");
     };
     assert_eq!(id, ended);
-    assert_eq!(times_named(&network, since, "myns/demo/ended/one"), 2);
+    // An end's key is left as the session named it, as zenoh leaves a subscriber's
+    // (`wz_session_core::namespace::apply_egress_declare`).
+    assert_eq!(times_named(&network, since, "myns/demo/ended/one"), 1);
     SessionDrive::close(&*member);
 }
