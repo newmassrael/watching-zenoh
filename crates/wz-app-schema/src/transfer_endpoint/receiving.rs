@@ -717,6 +717,7 @@ impl Endpoint<'_, '_> {
             channel: usize::from(row.channel),
             to: row.to,
             node,
+            alone: false,
             bytes: out.get(..len)?,
         })
     }
