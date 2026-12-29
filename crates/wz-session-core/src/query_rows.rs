@@ -131,7 +131,8 @@ enum Went {
     /// One was refused for want of room, which its maker may make again
     /// (`FinalHolds::makes_again`).
     Refused,
-    /// More than one was: whose the ones made again are is not told apart.
+    /// More than one was, and whose the ones made again are is not told apart, or one was that no
+    /// room lets go.
     Cut,
     /// One told as sent was in a frame its link let go of ([`FinalHolds::end_held`],
     /// [`FinalHolds::fall_short`]), or its program gave its answer up: the query takes no other.
@@ -573,16 +574,18 @@ impl<P: Storage> FinalHolds<P> {
         })
     }
 
-    /// A reply to the query of `rid` on link `generation` was refused to its maker, its link having no
-    /// room for it: the query's Final leaves behind an Err, though it takes others, unless the reply is
-    /// made again (`Self::makes_again`). A query that holds no row is left as it is.
-    pub fn refuse_reply(&mut self, generation: u64, rid: RequestId) {
+    /// A reply to the query of `rid` on link `generation` was refused to its maker, `for_room` where its
+    /// link had no room for it, and for its size elsewhere: the query's Final leaves behind an Err,
+    /// though it takes others, unless one refused for room is made again (`Self::makes_again`). A
+    /// query that holds no row is left as it is.
+    pub fn refuse_reply(&mut self, generation: u64, rid: RequestId, for_room: bool) {
         if let Some(row) = self.row(generation, rid) {
-            match row.marks.went() {
-                Went::Whole => row.marks.set_went(Went::Refused),
-                Went::Refused => row.marks.set_went(Went::Cut),
-                Went::Cut | Went::Short | Went::Told => {}
-            }
+            let went = row.marks.went();
+            row.marks.set_went(if for_room && went == Went::Whole {
+                Went::Refused
+            } else {
+                went.max(Went::Cut)
+            });
         }
     }
 

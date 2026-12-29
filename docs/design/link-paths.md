@@ -89,7 +89,8 @@ machine of a link taken on the endpoint is held to it too (`accepting_inactivity
 The buffers of a link's socket are no member: upstream states them on the endpoint itself
 (`#so_sndbuf=`, `#so_rcvbuf=`, `io/zenoh-link-commons/src/lib.rs` @
 `pub const TCP_SO_SND_BUF: &str = "so_sndbuf";`), which is already one listener's or one link's,
-and the engine sizes a `tcp/` and a `tls/` socket by them (`stream-socket-buffers`). The pico
+and the engine sizes a `tcp/` and a `tls/` socket by them (`stream-socket-buffers`), and a `udp/`
+one, which upstream leaves the system's: a datagram past a full buffer is lost. The pico
 ABI keeps the two keys on such an endpoint under `link-settings`, where pico's own reading of a
 config would leave them out.
 

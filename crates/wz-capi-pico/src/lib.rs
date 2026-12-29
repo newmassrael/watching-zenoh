@@ -1065,10 +1065,11 @@ mod world_time;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
+// The one-thread arm leaves out the tests of a write's plan, and with them what they alone call.
+#[cfg_attr(not(feature = "multi-thread"), allow(dead_code))]
 mod redial_world;
 // What a session told to stamp its writes is heard with, in the simulated world.
 #[cfg(all(
