@@ -9562,14 +9562,16 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
         Refusal::NoNodeFound | Refusal::ScoutNotSent | Refusal::ScoutSocketsLost => {
             crate::result::Z_ERR_SCOUT_NO_RESULTS
         }
-        // A node the lookup found whose locators name no link this build carries: the endpoints a
-        // config states are judged before the open (`crate::endpoint::checked`), so only
-        // a found one reaches the walk so, and pico's open answers it as it answers a stated one
+        // A node the lookup found whose locators name no link this build carries, or no address: the
+        // endpoints a config states are judged before the open (`crate::endpoint::checked`), so only
+        // a found one reaches the walk so, and pico's open answers it as it answers a stated one,
+        // its validators leaving an address with no host or no port to no link
         // (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`).
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-        Refusal::Locator(wz_session_core::transport_refusal::DialRefused::Unsupported) => {
-            crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
-        }
+        Refusal::Locator(
+            wz_session_core::transport_refusal::DialRefused::Unsupported
+            | wz_session_core::transport_refusal::DialRefused::BadAddress,
+        ) => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
         _ => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
     }
 }
@@ -9991,9 +9993,9 @@ mod coop_open_refusal_tests {
     }
 
     /// An open whose lookup found no node answers pico's code for a scout with no result, and one
-    /// whose found node names no link the build carries pico's unknown scheme; another refusal of
-    /// the first dial stays a failed transport (the CONTROL). Turned red by either arm left to the
-    /// arm of every other refusal.
+    /// whose found node names no link the build carries, or no address, pico's unknown scheme;
+    /// another refusal of the first dial stays a failed transport (the CONTROL). Turned red by any
+    /// arm left to the arm of every other refusal.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     #[test]
     fn a_lookups_refusals_are_answered_as_picos_open_answers_them() {
@@ -10024,6 +10026,12 @@ mod coop_open_refusal_tests {
         assert_eq!(
             first(Refusal::Locator(DialRefused::Unsupported)),
             crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+        );
+        assert_eq!(
+            first(Refusal::Locator(DialRefused::BadAddress)),
+            crate::endpoint::checked_endpoint("tcp/127.0.0.1")
+                .expect_err("an address with no port"),
+            "the code of the same endpoint stated"
         );
     }
 
