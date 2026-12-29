@@ -2413,6 +2413,14 @@ fn a_history_a_full_hold_back_did_not_wait_for_is_told_missed() {
     });
 }
 
+/// End the get `asked` with nothing more answered, and each one asked for what it left.
+#[cfg(feature = "engine-host")]
+fn end_each(state: &mut State, mut asked: Option<RecoveryRequest>) {
+    while let Some(request) = asked {
+        asked = state.finish_recovery(request.tag);
+    }
+}
+
 /// A sample held back finds its place without a walk of what its source holds: eight times as many held
 /// cost each no more than twice the records read, whichever order they come in: a history's behind live
 /// ones that came before it, every live one ahead of the last, or all of them mixed. Each goes on once
@@ -2434,13 +2442,15 @@ fn a_held_sample_reads_no_more_records_as_its_source_holds_more() {
             |state, delivered, misses| {
                 state.global_pending_queries = 1;
                 let before = TOUCHED.get();
+                let mut asked = None;
                 for at in 0..count {
                     let (sn, live) = order(at);
-                    let _ = state.ingest(sequenced(sn, 0), live, NOW);
+                    asked = asked.or(state.ingest(sequenced(sn, 0), live, NOW));
                 }
                 read = TOUCHED.get() - before;
                 assert!(delivered.lock().unwrap().is_empty(), "CONTROL: all held");
                 state.finish_history();
+                end_each(state, asked);
                 assert_eq!(*delivered.lock().unwrap(), (0..count).collect::<Vec<_>>());
                 assert!(misses.lock().unwrap().is_empty());
             },
@@ -2449,10 +2459,10 @@ fn a_held_sample_reads_no_more_records_as_its_source_holds_more() {
     };
     let [few, many] = [512, 4_096];
     let beside_puts = |count: u32| {
-        let (live, asked) = (count / LIVE_EVERY, count - count / LIVE_EVERY);
+        let answered = count - count / LIVE_EVERY;
         move |at: u32| match at % LIVE_EVERY {
-            0 => (asked + at / LIVE_EVERY, true),
-            _ => (at - at / LIVE_EVERY - 1, at >= live * LIVE_EVERY),
+            0 => (answered + at / LIVE_EVERY, true),
+            _ => (at - at / LIVE_EVERY - 1, false),
         }
     };
     let backwards = |count: u32| move |at: u32| (count - 1 - at, true);
@@ -2486,11 +2496,12 @@ fn a_held_sample_reads_no_more_records_as_its_source_holds_more() {
 fn what_a_history_cut_short_did_not_bring_is_not_passed_over() {
     full_of(16, &sequenced(0, 0), |state, delivered, misses| {
         state.global_pending_queries = 1;
-        let _ = state.ingest(sequenced(10, 0), true, NOW);
+        let asked = state.ingest(sequenced(10, 0), true, NOW);
         for sn in 0..=5 {
             let _ = state.ingest(sequenced(sn, 0), false, NOW);
         }
         state.finish_history();
+        end_each(state, asked);
         assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 5, 10]);
         assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 4)]);
     });
