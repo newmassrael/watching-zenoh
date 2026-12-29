@@ -37,6 +37,12 @@ struct LeavesReads {
     _mark: Option<super::owners::Blocked>,
 }
 
+/// Whether a reply of `answer` may be dropped for want of room: its congestion control is its query's.
+#[cfg(wz_replies_wait)]
+pub(super) fn may_be_dropped(answer: &Answer) -> bool {
+    answer.qos.congestion() == wz_session_core::qos::CongestionControl::Drop
+}
+
 impl<L, C, Abi> Session<L, C, Abi>
 where
     L: CoopLinks + 'static,
@@ -103,7 +109,7 @@ where
             no_room.insert(at);
             self.until_room(
                 0,
-                &SendWait::past_the_store(alone.then_some(at)),
+                &SendWait::past_the_store(may_be_dropped(answer), alone.then_some(at)),
                 ((), no_room),
                 EachPass::new(&mut pass),
                 |(), _| (),
@@ -134,10 +140,10 @@ where
     /// Whether the maker of a reply of `answer` waits for its link's room: a thread of the program's
     /// outside every callback, as each send of its own waits, and the session's reader in the callback
     /// of the query, unless the session's `callback-reply-waits` policy is off, on a link its peer still
-    /// takes bytes from, where every link is read meanwhile (`Self::leaves_reads`). The reader does not
-    /// where a node of the program stands for the link, whose run comes back with what it was refused; nor
-    /// does any thread for a maker that goes on from the reply itself (`ReplyFrom::goes_on`), which may
-    /// hold a lock its program's puts take.
+    /// takes bytes from, where every link is read meanwhile (`Self::leaves_reads`). The reader does not in
+    /// a step of the program's (`Self::steps_for_program`), nor where a node of the program stands for the
+    /// link, whose run comes back with what it was refused; nor does any thread for a maker that goes on
+    /// from the reply itself (`ReplyFrom::goes_on`), which may hold a lock its program's puts take.
     #[cfg(wz_replies_wait)]
     fn reply_waits(&self, answer: &Answer) -> Option<LeavesReads> {
         if self.program_drives() || self.comes_back() {
@@ -147,9 +153,18 @@ where
         if answer.goes_on {
             return None;
         }
+        // A build with no put keeps no bound of a message that may be dropped.
+        #[cfg(not(feature = "push"))]
+        if may_be_dropped(answer) {
+            return None;
+        }
+        let reads = self.reads_here();
+        if reads && self.steps_for_program() {
+            return None;
+        }
         // Nor on a link that is gone, whose place lends none.
         let rests = self.peer_rests(answer.at)?;
-        if !self.reads_here() {
+        if !reads {
             return Some(LeavesReads {
                 #[cfg(wz_owners)]
                 _mark: None,

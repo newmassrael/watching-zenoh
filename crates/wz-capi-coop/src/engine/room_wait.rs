@@ -423,11 +423,12 @@ impl SendWait {
 
     /// The wait of a reply past what the session holds for its link, which its maker makes having
     /// found that it may (`Session::reply_lacks_room`): in its query's callback the reader waits it
-    /// out where it waits for no other send.
+    /// out where it waits for no other send. One that may be dropped when `droppable` waits as a put
+    /// that may be does.
     /// `reads`: the place of that link, where the calling thread is that reader, or the build's one
     /// thread, and so reads the session's links on while it waits.
     #[cfg(wz_replies_wait)]
-    pub(super) fn past_the_store(reads: Option<usize>) -> Self {
+    pub(super) fn past_the_store(droppable: bool, reads: Option<usize>) -> Self {
         #[cfg(not(wz_reads_on))]
         let _ = reads;
         Self {
@@ -436,7 +437,7 @@ impl SendWait {
             reads,
             #[cfg(all(wz_behind_waiters, wz_replies_wait))]
             answer: true,
-            ..Self::of(false).says_no_leg()
+            ..Self::of(droppable).says_no_leg()
         }
     }
 
@@ -2398,6 +2399,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(not(feature = "app-transport"))]
     pub(super) fn program_drives(&self) -> bool {
         false
+    }
+
+    /// Whether the read whose callback asks is a step the program makes on its own cycle
+    /// (`Session::step_once`), which returns at once whatever a peer does, so a reply there waits for no
+    /// room. Asked on the session's reader alone (`Self::reads_here`). Where threads call the session it
+    /// is one that no read task serves, as a step beside a task is refused; a task being stopped serves
+    /// it until its last callback returned.
+    #[cfg(wz_replies_wait)]
+    pub(super) fn steps_for_program(&self) -> bool {
+        #[cfg(feature = "threads")]
+        {
+            let run = self.reader_run.load(core::sync::atomic::Ordering::Acquire);
+            run & (super::TASK_RUNS | super::STOPS) == 0
+        }
+        #[cfg(not(feature = "threads"))]
+        {
+            self.deliveries.steps()
+        }
     }
 
     /// Whether the calling thread is the session's reader: it sits in the reader's seat, or it
