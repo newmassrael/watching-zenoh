@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A peer that announces no dictionary of key ids, on a link stated `shared`: the deployment vouches
-//! that it holds the session's (`LinkKeys::vouches`), as another library's node of a fixed list of
-//! ids does, which reads no declaration of an id. Every message that names a key, of whatever kind,
-//! names one of the dictionary by its id and any other whole, and never by an id the session
-//! declared; and the peer's own messages are read the same way. What the peer declares may show the
-//! voucher wrong (`LinkKeys::hear_key_declared`), past which every key goes whole. The peer is the
-//! simulated world's stand-in (`tests::sim`), dialled by a session stepped on the test's thread, so
-//! the scenes are the same in a build of one thread. The keys are synthetic.
+//! A peer that announces no dictionary of key ids, on a link stated `shared`: another library's node,
+//! which numbers keys itself and reads an id only as it was declared one, one of a fixed list of ids,
+//! which reads no declaration, or a session of no dictionary. The deployment vouches that it holds
+//! the session's (`LinkKeys::vouches`), and its own messages are read so until what it declares shows
+//! otherwise (`LinkKeys::hear_key_declared`). Every message to it that names a key of the dictionary
+//! names it by its id, behind one declaration of that id on the link (`LinkKeys::owes_entry`), so
+//! each such peer reads it; any other key goes whole, and under no id the session declared. The peer
+//! is the simulated world's stand-in (`tests::sim`), dialled by a session stepped on the test's
+//! thread, so the scenes are the same in a build of one thread. The keys are synthetic.
 
 use std::sync::{Arc, Mutex};
 
@@ -34,7 +35,7 @@ use wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed;
 use wz_session_core::WhatAmI;
 
 use super::get::remote_get;
-use super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT};
+use super::sim::{each_seed, room_again, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT};
 use super::{answering, own_key, warnings, CatchAll, Command, ROUTER_ZID};
 use crate::engine::BuiltCallback;
 use crate::{CoopConfig, EngineHold, OpenKeyIds};
@@ -53,6 +54,13 @@ fn whole(key: &str) -> Named {
     (0, Some(key.to_owned()))
 }
 
+/// The declaration a peer that announced no dictionary is sent before the first message that names
+/// each of [`KEYS`]: the entry of the dictionary it is named by, and none for the key it goes whole by.
+fn entries() -> [Option<(&'static str, Named)>; 3] {
+    let entry = |id, key: &str| Some(("key", (id, Some(key.to_owned()))));
+    [entry(41, "lab/rig/alpha"), entry(40, "lab/rig"), None]
+}
+
 /// Each of [`KEYS`] as the dictionary names it: by its id, by the entry it lies below and the rest,
 /// and whole.
 fn by_dictionary() -> [Named; 3] {
@@ -64,7 +72,8 @@ fn by_dictionary() -> [Named; 3] {
 }
 
 /// What a declaration or a retraction the stand-in was sent named its entity's key by, with the kind
-/// of the entity: none for a key expression's, and for a retraction that names no key.
+/// of the entity, and the id and the text a key expression was declared by: none for a retraction
+/// that names no key.
 pub(super) fn named_by(body: &DeclareViewVariant<'_>) -> Option<(&'static str, Named)> {
     use wz_session_core::declare_ext_keyexpr::ExtKeyexpr;
     use DeclareViewVariant as V;
@@ -78,6 +87,16 @@ pub(super) fn named_by(body: &DeclareViewVariant<'_>) -> Option<(&'static str, N
         (id, rest.map(str::to_owned))
     };
     Some(match body {
+        V::CodecZenohDeclKexpr(key) => {
+            let (_, text, _) = id_suffix_and_space_viewed(&key.keyexpr.body);
+            (
+                "key",
+                (
+                    ExprId::try_from(key.id).ok()?,
+                    Some(text.unwrap_or("").to_owned()),
+                ),
+            )
+        }
         V::CodecZenohDeclSubscriber(one) => ("subscriber", of(&one.keyexpr.body)),
         V::CodecZenohDeclQueryable(one) => ("queryable", of(&one.keyexpr.body)),
         V::CodecZenohDeclToken(one) => ("token", of(&one.keyexpr.body)),
@@ -103,10 +122,42 @@ fn retractions_name() -> bool {
     <RetractionNaming as PolicyValue>::DOMAIN.contains(RetractionNaming::Declared)
 }
 
+/// The dictionary the deployment shares.
+fn dictionary() -> KeyIds {
+    KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha"), (43, "lab/q")])
+        .expect("a valid dictionary")
+}
+
 /// A session of the role `own` under `shared` holding the dictionary, and the peer of the role `role`
-/// it dialled, which announces none.
+/// it dialled, which announces none but where the world's stand-ins hold one.
 fn beside(sim: &Sim, own: WhatAmI, role: WhatAmI) -> (StandIn, EngineHold<IpEngine>) {
-    let ids = [(40, "lab/rig"), (41, "lab/rig/alpha"), (43, "lab/q")];
+    let peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, role, CatchAll::None);
+    (peer, dials(sim, own, sim.config()))
+}
+
+/// [`beside`] of a session of the peer role, over a stream.
+fn beside_over_tcp(sim: &Sim, role: WhatAmI) -> (StandIn, EngineHold<IpEngine>) {
+    let peer = sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, role, CatchAll::None);
+    let config = sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]);
+    (peer, dials(sim, WhatAmI::Peer, config))
+}
+
+/// The session of the role `own` that `config` opens under [`shared_policy`], its link up.
+fn dials(sim: &Sim, own: WhatAmI, config: super::Stated) -> EngineHold<IpEngine> {
+    let ids = OpenKeyIds::shared(dictionary());
+    let config = config.with(|config| CoopConfig {
+        whatami: own,
+        ..config
+    });
+    let engine = sim
+        .open_ip_keyed(SESSION_HOST, config, shared_policy(), ids)
+        .expect("the session opens");
+    sim.rest(&engine);
+    engine
+}
+
+/// The defaults under `shared`, each retraction naming its key where the build has it.
+fn shared_policy() -> SessionPolicy {
     let mut policy = SessionPolicy::defaults();
     policy
         .select_key_wire_form(KeyWireForm::Shared)
@@ -116,17 +167,7 @@ fn beside(sim: &Sim, own: WhatAmI, role: WhatAmI) -> (StandIn, EngineHold<IpEngi
             .select_retraction_naming(RetractionNaming::Declared)
             .expect("a value of the build's domain");
     }
-    let peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, role, CatchAll::None);
-    let ids = OpenKeyIds::shared(KeyIds::new(ids).expect("a valid dictionary"));
-    let config = sim.config().with(|config| CoopConfig {
-        whatami: own,
-        ..config
-    });
-    let engine = sim
-        .open_ip_keyed(SESSION_HOST, config, policy, ids)
-        .expect("the session opens");
-    sim.rest(&engine);
-    (peer, engine)
+    policy
 }
 
 /// `peer` declares another key under an id of the dictionary.
@@ -195,7 +236,7 @@ fn entities_naming(sim: &Sim, role: WhatAmI, key: &str, apart: bool) -> Vec<(&'s
         sim.rest(&engine);
     }
     held.release(&*engine);
-    peer.seen(|seen| seen.entity_wire.clone())
+    peer.seen(|seen| seen.names.clone())
 }
 
 /// How the Interests of a publisher, a liveliness subscriber and a liveliness get on `key`, a query
@@ -249,51 +290,207 @@ fn asks_naming(
         .expect("a put the link carries");
     sim.rest(&engine);
     held.release(&*engine);
-    let of = |kind: &'static str, keys: &[Named]| {
-        let named = keys.iter().map(|key| (kind, key.clone()));
-        named.collect::<Vec<_>>()
-    };
-    peer.seen(|seen| {
-        [
-            of("interest", &seen.interest_keys),
-            of("query", &seen.request_wire),
-            of("put", &seen.push_keys),
-        ]
-        .concat()
-    })
+    peer.seen(|seen| seen.names.clone())
 }
 
-/// Every message to a vouched peer that names a key names one of the dictionary by its id, one below
-/// an entry by the entry and the rest, and any other whole, though the session declared each and the
-/// program names it by that declaration, which such a peer may not read. Once the peer declares
-/// another key under an id of the dictionary each names its key whole, the retractions too. Turned
-/// red by a link that names keys as `declared` to a silent peer (`LinkKeys::form`), or by a message
-/// that names its key as the session does whatever its link's form.
+/// What a peer reads in `names`, the keys the messages it was sent named: `by_list` of a node of the
+/// fixed list, which reads no declaration, and by the ids it was declared otherwise. `None` for an
+/// id it reads no key by, which zenoh drops the message for and zenoh-pico the link.
+fn read_by(by_list: bool, names: &[(&'static str, Named)]) -> Vec<(&'static str, Option<String>)> {
+    let list = dictionary();
+    let mut declared = std::collections::BTreeMap::new();
+    let mut read = Vec::new();
+    for (kind, (id, rest)) in names {
+        if *kind == "key" {
+            declared.insert(*id, rest.clone().unwrap_or_default());
+            continue;
+        }
+        let entry = match (id, by_list) {
+            (0, _) => Some(String::new()),
+            (id, true) => list.key_of(*id).map(str::to_owned),
+            (id, false) => declared.get(id).cloned(),
+        };
+        read.push((
+            *kind,
+            entry.map(|entry| entry + rest.as_deref().unwrap_or("")),
+        ));
+    }
+    read
+}
+
+/// Whether the scene's peer declares a key of its own under an id of the dictionary first, as a node
+/// that numbers keys itself does, or never, as one that declares none.
+const APART: [bool; 2] = [false, true];
+
+/// Every message to a peer that announced no dictionary names a key of it by its id, one below an
+/// entry by the entry and the rest, and any other whole, though the session declared each and the
+/// program names it by that declaration; the entry is declared once, before the first message that
+/// names a key by it, whatever its kind, and whether or not the peer numbers keys of its own. So a
+/// peer that reads by what it was declared and one that reads by its list read each on its own key.
+/// Turned red by an entry not declared first (`LinkKeys::owes_entry`), by one declared again
+/// (`LinkKeys::told_entry`), or by a message that names its key as the session does whatever its
+/// link's form.
 #[test]
-fn every_message_to_a_vouched_peer_names_its_key_by_the_dictionary_or_whole() {
+fn every_message_to_a_vouched_peer_names_its_key_by_an_entry_it_was_declared_or_whole() {
     let mut entities = vec!["subscriber", "queryable", "token"];
     if retractions_name() {
         entities.extend(["no subscriber", "no queryable", "no token"]);
     }
     let asks = ["interest", "interest", "interest", "query", "put"];
     each_seed(|seed| {
-        let cases = ROLES.map(|role| [(role, false), (role, true)]);
+        let cases = ROLES.map(|role| APART.map(|apart| (role, apart)));
         for (role, apart) in cases.concat() {
-            let keys = match apart {
-                false => by_dictionary(),
-                true => KEYS.map(whole),
-            };
-            for (key, named) in KEYS.into_iter().zip(keys) {
+            for ((key, named), entry) in KEYS.into_iter().zip(by_dictionary()).zip(entries()) {
                 let what = format!("{key} to a {role:?}, apart: {apart} (seed {seed:#x})");
                 let of = |kinds: &[&'static str]| {
                     let named = kinds.iter().map(|kind| (*kind, named.clone()));
-                    named.collect::<Vec<_>>()
+                    entry.clone().into_iter().chain(named).collect::<Vec<_>>()
                 };
-                let sent = entities_naming(&Sim::new(seed), role, key, apart);
-                assert_eq!(sent, of(&entities), "{what}");
-                let sent = asks_naming(&Sim::new(seed), role, key, apart);
-                assert_eq!(sent, of(&asks), "{what}");
+                let told = entities_naming(&Sim::new(seed), role, key, apart);
+                assert_eq!(told, of(&entities), "{what}");
+                let asked = asks_naming(&Sim::new(seed), role, key, apart);
+                assert_eq!(asked, of(&asks), "{what}");
+                for (sent, kinds) in [(told, &entities[..]), (asked, &asks)] {
+                    let of: Vec<_> = kinds.iter().map(|kind| (*kind, Some(key.into()))).collect();
+                    for by_list in [false, true] {
+                        assert_eq!(read_by(by_list, &sent), of, "{what}, by a list: {by_list}");
+                    }
+                }
             }
+        }
+    });
+}
+
+/// A peer that announced the session's dictionary is declared no entry of it, and reads each message
+/// by its list; one that announced another is declared each key as upstream declares it, and reads
+/// each by that. Turned red by an entry declared to a peer that holds it, or by an id of the
+/// dictionary sent undeclared to one that holds another (`LinkKeys::form`).
+#[test]
+fn a_peer_that_announced_a_dictionary_is_told_no_entry_of_the_same_and_every_key_of_another() {
+    let another = || KeyIds::new([(41, "lab/else"), (7, "lab/rig")]).expect("a valid dictionary");
+    each_seed(|seed| {
+        for role in ROLES {
+            for same in [true, false] {
+                for key in KEYS {
+                    let what = format!("{key} to a {role:?}, the same: {same} (seed {seed:#x})");
+                    let sim = || {
+                        let sim = Sim::new(seed);
+                        sim.stand_ins_hold(if same { dictionary() } else { another() });
+                        sim
+                    };
+                    for sent in [
+                        entities_naming(&sim(), role, key, false),
+                        asks_naming(&sim(), role, key, false),
+                    ] {
+                        let read = read_by(same, &sent);
+                        assert!(!read.is_empty(), "{what}");
+                        for (kind, of) in read {
+                            assert_eq!(of.as_deref(), Some(key), "a {kind}, {what}");
+                        }
+                        let entry = sent
+                            .iter()
+                            .find(|(kind, (id, _))| *kind == "key" && dictionary().reserves(*id));
+                        assert_eq!(entry.is_some(), !same && key == KEYS[0], "{what}");
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// A link with no room when a subscriber is declared and a put is made is told, once it has some, the
+/// entry before each message that names a key by it, once each: the subscriber is told late and the
+/// put that may be dropped is dropped or goes whole. Turned red by an entry held as told whose frame
+/// the link did not take (`SessionLinkActions::tell_entry`), or by a message that went ahead of it.
+#[test]
+fn a_link_with_no_room_for_an_entry_is_named_no_key_by_it() {
+    each_seed(|seed| {
+        for role in ROLES {
+            let what = format!("a {role:?} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let (peer, engine) = beside_over_tcp(&sim, role);
+            peer.send(Command::DeclareSubscriber(1, "lab/**"));
+            sim.rest(&engine);
+            let (held, id) = own_declaration(&engine, KEYS[0]);
+            sim.withhold_room(STAND_IN_AT);
+            let before = peer.seen(|seen| seen.names.len());
+            let subscriber = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+            let ask = ListenerAsk::subscriber(Locality::Remote, subscriber);
+            let _ = declared(&engine, KEYS[0], id, ask);
+            let put = |key: &str| {
+                let droppable = PublishOptions::put().with_locality(Locality::Remote);
+                let _ = engine.publish_on_wire_all(key, &WireKey::literal(), b"value", &droppable);
+            };
+            put(KEYS[1]);
+            let sent = peer.seen(|seen| seen.names.len());
+            let control = (sent, engine.faces_up());
+            assert_eq!(control, (before, 1), "CONTROL: {what}");
+            room_again(STAND_IN_AT);
+            sim.rest(&engine);
+            put(KEYS[1]);
+            put(KEYS[0]);
+            sim.rest(&engine);
+            let sent = peer.seen(|seen| seen.names[before..].to_vec());
+            let count = |of: &str| sent.iter().filter(|(kind, _)| *kind == of).count();
+            assert_eq!(
+                (count("key"), count("subscriber")),
+                (2, 1),
+                "{what}: {sent:?}"
+            );
+            let last = by_dictionary();
+            let last = [("put", last[1].clone()), ("put", last[0].clone())];
+            assert_eq!(sent[sent.len() - 2..], last, "{what}");
+            for (kind, key) in read_by(false, &sent) {
+                let key = key.expect("a key the peer was declared");
+                let of = if kind == "subscriber" {
+                    &KEYS[..1]
+                } else {
+                    &KEYS[..2]
+                };
+                assert!(of.contains(&key.as_str()), "a {kind} on {key}, {what}");
+            }
+            held.release(&*engine);
+        }
+    });
+}
+
+/// The peer of each new link is declared an entry anew, before the subscriber the session tells it
+/// again: the peer before it took what it was declared with it. Turned red by a link that keeps what
+/// the peer of another was told (`LinkKeys::told_entry`).
+#[test]
+fn the_peer_of_a_new_link_is_declared_the_entry_again() {
+    each_seed(|seed| {
+        for role in ROLES {
+            let sim = Sim::new(seed);
+            let config = sim.config().dial(Vec::<String>::new());
+            let config = config.with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            });
+            let config = config.listen(vec![format!("tcp/{SESSION_HOST}:0")]);
+            let ids = OpenKeyIds::shared(dictionary());
+            let engine = sim
+                .open_ip_keyed(SESSION_HOST, config, shared_policy(), ids)
+                .expect("the session opens");
+            let endpoint = crate::tests::listened(&engine).pop().expect("a port");
+            let at = endpoint.strip_prefix("tcp/").and_then(|at| at.parse().ok());
+            let at = at.expect("a TCP endpoint the world bound");
+            let (held, id) = own_declaration(&engine, KEYS[0]);
+            let subscriber = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+            let ask = ListenerAsk::subscriber(Locality::Any, subscriber);
+            let _ = declared(&engine, KEYS[0], id, ask);
+            for link in 0..3 {
+                let host = STAND_IN_AT.ip();
+                let peer = sim.tcp_stand_in_dialling(host, at, ROUTER_ZID, role);
+                sim.rest(&engine);
+                let [entry, ..] = entries();
+                let expected = [entry.expect("an entry"), ("subscriber", (41, None))];
+                let told = peer.seen(|seen| seen.names.clone());
+                assert_eq!(told, expected, "link {link} to a {role:?} (seed {seed:#x})");
+                drop(peer);
+                sim.rest(&engine);
+            }
+            held.release(&*engine);
         }
     });
 }
@@ -303,7 +500,7 @@ fn every_message_to_a_vouched_peer_names_its_key_by_the_dictionary_or_whole() {
 /// to so. Once the peer declares another key under an id of the dictionary a query it asks by an id
 /// it did not declare is asked of nobody, and the reply to one by the whole key names it whole.
 /// Turned red by a request of a silent peer read with no dictionary (`LinkKeys::reads_by_ids`), or
-/// by a reply that names its key by an id to a peer known to number its own.
+/// by a reply that mirrors an id of such a peer's own (`LinkKeys::note_request`).
 #[test]
 fn a_vouched_peers_query_is_read_and_answered_by_the_dictionary() {
     each_seed(|seed| {
@@ -425,12 +622,79 @@ fn a_vouched_peer_is_read_by_the_dictionary_until_it_declares_another_key_under_
     });
 }
 
-/// A put through a publisher's filter, which keeps how its last put was written, names its key by
-/// the dictionary to a vouched peer, with no declaration ahead of it, and whole from the peer's
-/// declaration of another key under an id of the dictionary on. Turned red by a put kept past that
-/// declaration (`ControlParts::read_key_declared` marking nothing written).
+/// The key expressions declared to the peer of the role `role`, and those it was told went, of a
+/// session that declared each of [`KEYS`] and put on it by that declaration, and then took each
+/// back. The peer announces the dictionary where `announces`, and with `apart` declared another key
+/// under an id of it between the first two keys.
+fn numbers_told(
+    seed: u64,
+    role: WhatAmI,
+    announces: bool,
+    apart: bool,
+) -> (Vec<u64>, Vec<u64>, Vec<ExprId>) {
+    let sim = Sim::new(seed);
+    if announces {
+        sim.stand_ins_hold(dictionary());
+    }
+    let (peer, engine) = beside(&sim, WhatAmI::Peer, role);
+    peer.send(Command::DeclareSubscriber(1, "lab/**"));
+    sim.rest(&engine);
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    let mut held = Vec::new();
+    for (at, key) in KEYS.into_iter().rev().enumerate() {
+        if apart && at == 1 {
+            numbers_its_own(&sim, &engine, &peer);
+        }
+        let (hold, id) = own_declaration(&engine, key);
+        engine
+            .publish_on_wire_all(key, &WireKey::aliased(id, None), b"value", &remote)
+            .expect("a put the link carries");
+        sim.rest(&engine);
+        held.push((hold, id));
+    }
+    assert_eq!(
+        peer.seen(|seen| seen.push_keys.len()),
+        KEYS.len(),
+        "each put arrived (seed {seed:#x})"
+    );
+    let ids = held.iter().map(|(_, id)| *id).collect();
+    for (hold, _) in held {
+        hold.release(&*engine);
+        sim.rest(&engine);
+    }
+    let (told, gone) = peer.seen(|seen| (seen.keyexprs.clone(), seen.undeclared_keyexprs.clone()));
+    (told, gone, ids)
+}
+
+/// A key a program declares is declared on its handle alone where the peer announced no dictionary:
+/// the peer is declared the two entries the puts name their keys by, and no other number, before or
+/// after it declares a key of its own, and is told none went, as an entry names its key while the
+/// link stands. The CONTROL is the peer that announces the same dictionary, which is told the two
+/// keys outside it and that they went. Turned red by a key outside the dictionary told a silent peer
+/// (`LinkKeys::keys_told`), or by a retraction of one it was not told.
 #[test]
-fn a_put_kept_for_a_vouched_peer_is_named_whole_once_the_peer_numbers_its_own() {
+fn a_vouched_peer_is_told_no_key_expression_but_the_entries_it_is_named_keys_by() {
+    each_seed(|seed| {
+        for role in ROLES {
+            for apart in APART {
+                let (told, gone, _) = numbers_told(seed, role, false, apart);
+                let what = format!("a {role:?}, apart: {apart} (seed {seed:#x})");
+                assert_eq!((told, gone), (vec![40, 41], Vec::new()), "{what}");
+            }
+            let (told, gone, ids) = numbers_told(seed, role, true, false);
+            let outside: Vec<_> = ids[..2].iter().map(|id| u64::from(*id)).collect();
+            assert_eq!((&told, &gone), (&outside, &outside), "CONTROL: a {role:?}");
+        }
+    });
+}
+
+/// A put through a publisher's filter, which keeps how its last put was written, names its key by
+/// the dictionary to a vouched peer, the entry declared once before the first, and goes on so past
+/// the peer's declaration of another key under an id of the dictionary: the entry is the session's
+/// own number to that peer. Turned red by a put kept before its entry was told
+/// (`SessionLinkActions::known_on_link`).
+#[test]
+fn a_put_kept_for_a_vouched_peer_names_an_entry_declared_once_before_it() {
     each_seed(|seed| {
         for role in ROLES {
             let sim = Sim::new(seed);
@@ -475,12 +739,17 @@ fn a_put_kept_for_a_vouched_peer_is_named_whole_once_the_peer_numbers_its_own() 
             };
             let thrice =
                 |keys: [Named; 3]| keys.map(|key| [key.clone(), key.clone(), key]).concat();
-            assert_eq!(puts(), thrice(by_dictionary()), "seed {seed:#x}");
-            let told = || peer.seen(|seen| seen.keyexprs.contains(&u64::from(ids[0])));
-            assert!(!told(), "a key of the dictionary is not declared");
-            numbers_its_own(&sim, &engine, &peer);
-            assert_eq!(puts(), thrice(KEYS.map(whole)), "seed {seed:#x}");
-            assert!(!told(), "nor after");
+            for apart in APART {
+                if apart {
+                    numbers_its_own(&sim, &engine, &peer);
+                }
+                assert_eq!(puts(), thrice(by_dictionary()), "seed {seed:#x}");
+                let sent = peer.seen(|seen| seen.names.clone());
+                let told = sent.iter().filter(|(kind, _)| *kind == "key");
+                assert_eq!(told.count(), 2, "seed {seed:#x}");
+                let read = read_by(false, &sent);
+                assert!(read.iter().all(|(_, key)| key.is_some()), "seed {seed:#x}");
+            }
             for held in held {
                 held.release(&*engine);
             }
