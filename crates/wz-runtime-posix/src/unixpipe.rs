@@ -295,6 +295,11 @@ mod tests {
         std::fs::metadata(path).is_ok()
     }
 
+    /// The word an open was refused in, the same whether or not the build keeps its number.
+    fn told(opened: Result<PosixFifo, LinkOpenError>) -> Option<&'static str> {
+        opened.err().map(LinkOpenError::as_str)
+    }
+
     /// One listener holds a request FIFO: a second is refused, a dial finds it, and once it is let
     /// go its node is gone and a dial is refused. Turned red by a listener that takes no lock, or
     /// a probe that reads a free lock as a listener.
@@ -302,7 +307,7 @@ mod tests {
     fn one_listener_holds_a_request_fifo_and_a_dial_finds_it() {
         let open = PosixFifoOpen;
         let path = unique("uplink");
-        assert!(matches!(open.request(&path), Err(LinkOpenError::Refused)));
+        assert_eq!(told(open.request(&path)), Some("link_refused"));
         let listener = open.listen(&path, 0o600).expect("a request FIFO");
         assert!(matches!(
             open.listen(&path, 0o600),
@@ -315,7 +320,7 @@ mod tests {
         assert_eq!(&got, b"12345678");
         drop(listener);
         assert!(!exists(&path), "the listener's node goes with it");
-        assert!(matches!(open.request(&path), Err(LinkOpenError::Refused)));
+        assert_eq!(told(open.request(&path)), Some("link_refused"));
     }
 
     /// A dedicated read end reads nothing before its peer writes, the peer's bytes once it has, and
