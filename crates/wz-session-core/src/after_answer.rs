@@ -410,11 +410,14 @@ impl<P: SeqsGrow> AnswerWaits<P> {
     /// waits for its room and not for its end, in no order a caller may count on, `None` once no more
     /// is to run. The caller runs it with the table let go of, and asks again; a run that puts it
     /// ends first ([`Self::end_run`]). The node that has the turn runs again where `again` says the
-    /// links its put lacked were looked at, and until it is through no other that puts is taken.
+    /// links its put lacked were looked at, and until it is through no other that puts is taken. So one
+    /// that puts is left, by whoever finds the turn taken, to the caller that has it: that one takes it
+    /// whatever `quiet` says, which is whether a node whose run puts nothing is taken.
     pub fn take_over(
         &mut self,
         over: &dyn Fn(bool, u64, RequestId) -> bool,
         again: &dyn Fn() -> bool,
+        quiet: bool,
     ) -> Option<AfterRun> {
         let comes_again = if self.link_runs() {
             core::ptr::null()
@@ -436,10 +439,12 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             let Some(WaitedQuery { generation, rid }) = self.query(mask) else {
                 continue;
             };
-            if !self.closed && !over(self.rooms & mask != 0, generation, rid) {
+            let room = self.rooms & mask != 0;
+            // One that waits for room puts nothing.
+            if (room && !quiet) || (!self.closed && !over(room, generation, rid)) {
                 continue;
             }
-            if let Some(run) = self.take_of(mask) {
+            if let Some(run) = self.take_of(mask, quiet) {
                 return Some(run);
             }
         }
@@ -489,13 +494,13 @@ impl<P: SeqsGrow> AnswerWaits<P> {
     /// that turn.
     pub fn close(&mut self) -> Option<AfterRun> {
         self.closed = true;
-        self.take_over(&|_, _, _| false, &|| false)
+        self.take_over(&|_, _, _| false, &|| false, true)
     }
 
     /// Take a node's run for the query of the place `mask`: the node leaves the list with the last
     /// query it waits for, and the place is free with the query's last node. One that puts is passed
-    /// over while another has the turn.
-    fn take_of(&mut self, mask: u32) -> Option<AfterRun> {
+    /// over while another has the turn, and one that puts nothing unless `quiet`.
+    fn take_of(&mut self, mask: u32, quiet: bool) -> Option<AfterRun> {
         let turnless = self.putting || self.link_runs();
         let mut before: Option<&AfterAnswer> = None;
         let mut at = self.last;
@@ -503,7 +508,8 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         // (`Self::keep`), and it waits for one while it is there.
         while let Some(node) = unsafe { at.as_ref() } {
             let waits = node.waits.get();
-            if node.puts() && turnless || waits & mask == 0 {
+            let left = if node.puts() { turnless } else { !quiet };
+            if left || waits & mask == 0 {
                 before = Some(node);
                 at = node.next.get();
                 continue;
@@ -830,7 +836,7 @@ mod tests {
 
     fn run_over<P: SeqsGrow>(waits: &mut AnswerWaits<P>, over: &dyn Fn(u64, RequestId) -> bool) {
         while let Some(run) =
-            waits.take_over(&|_, generation, rid| over(generation, rid), &|| false)
+            waits.take_over(&|_, generation, rid| over(generation, rid), &|| false, true)
         {
             run.run();
         }
@@ -860,7 +866,7 @@ mod tests {
         let mut given = [RequestId::from_ne_bytes([OTHER; 4]); MOST_QUERIES];
         assert!(waits.is_empty());
         assert_eq!(rids(), given, "the making wrote one");
-        assert!(waits.take_over(&|_, _, _| true, &|| true).is_none());
+        assert!(waits.take_over(&|_, _, _| true, &|| true, true).is_none());
         for (ran_before, rid) in [(0, 7), (1, 8)] {
             assert_eq!(ran.get(), ran_before);
             assert_eq!(keep(&mut waits, &node, (1, rid)), Ok(()));
@@ -940,7 +946,9 @@ mod tests {
         assert_eq!(keep(&mut waits, &room, (1, 7)), Ok(()));
         assert_eq!(keep(&mut waits, &end, (1, 7)), Ok(()));
         let run = |waits: &mut AnswerWaits, room: bool| {
-            while let Some(run) = waits.take_over(&|for_room, _, _| for_room == room, &|| false) {
+            while let Some(run) =
+                waits.take_over(&|for_room, _, _| for_room == room, &|| false, true)
+            {
                 run.run();
             }
         };
@@ -958,6 +966,41 @@ mod tests {
         assert_eq!(ran.each_ref().map(Cell::get), [2, 2]);
     }
 
+    /// A caller that runs nothing that puts nothing is given the nodes that put alone, whether what the
+    /// others wait for came or not, and is not asked of the room of one, which it would not run for; the
+    /// others stay for the caller that runs them. Turned red by one given to it, or by one that puts
+    /// passed over.
+    #[test]
+    fn a_caller_that_is_not_quiet_is_given_what_puts_alone() {
+        let ran: [Cell<u32>; 3] = Default::default();
+        let context = core::ptr::from_ref(&ran[2]).cast_mut().cast();
+        let nodes = [
+            node(&ran[0]).putting(),
+            node(&ran[1]),
+            AfterAnswer::awaiting(count, context, Awaited::Room),
+        ];
+        let mut waits = table();
+        for of in &nodes {
+            assert_eq!(keep(&mut waits, of, (1, 7)), Ok(()));
+        }
+        let mut take = |quiet| {
+            let over = |room, _, _| {
+                assert!(quiet || !room, "asked of a room it runs nothing for");
+                true
+            };
+            while let Some(run) = waits.take_over(&over, &|| false, quiet) {
+                let puts = run.puts();
+                run.run();
+                if let Some(puts) = puts {
+                    waits.end_run(puts, false);
+                }
+            }
+            (ran.each_ref().map(Cell::get), waits.is_empty())
+        };
+        assert_eq!(take(false), ([1, 0, 0], false));
+        assert_eq!(take(true), ([1, 1, 1], true));
+    }
+
     /// The runs before the nodes are one for each query each waits for, and fewer by one as each is
     /// taken. Turned red by a query two nodes wait for that counts once.
     #[test]
@@ -971,7 +1014,7 @@ mod tests {
         }
         for left in (0..3).rev() {
             let run = waits
-                .take_over(&|_, _, _| true, &|| false)
+                .take_over(&|_, _, _| true, &|| false, true)
                 .expect("one waits");
             run.run();
             assert_eq!(waits.runs_kept(), left);
@@ -1128,7 +1171,7 @@ mod tests {
                 assert_eq!(keep(waits, &gives_up, (1, rid)), Ok(()));
             }
             waits.went_whole(&|generation, at| (generation, at) == (1, whole));
-            while let Some(run) = waits.take_over(&|_, _, _| true, &|| false) {
+            while let Some(run) = waits.take_over(&|_, _, _| true, &|| false, true) {
                 let puts = run.puts();
                 run.run();
                 if let Some(puts) = puts {
@@ -1165,7 +1208,7 @@ mod tests {
         let mut waits = table();
         assert_eq!(keep(&mut waits, &nodes[0], (1, 7)), Ok(()));
         let take = |waits: &mut AnswerWaits, again: bool| {
-            let run = waits.take_over(&|_, _, _| true, &|| again)?;
+            let run = waits.take_over(&|_, _, _| true, &|| again, true)?;
             let puts = run.puts();
             run.run();
             Some(puts)

@@ -1535,11 +1535,14 @@ impl<Q: Waits> AnswerLine<Q> {
     }
 
     /// An answer left its place, or there is no cache any more, outside the turn of the thread that
-    /// sends the answers. Whether the caller sends them, for the queries that wait.
+    /// sends the answers. Whether the caller has that turn, for the queries that wait: one at its end
+    /// ([`Self::next_ready`]), so each that a place comes for begins and is sent by who reads its link. The
+    /// caller may be a put of the program's, whose peers would have it answer for as long as they ask.
     pub fn place_came(&mut self) -> bool {
         let turn = self.waiting.is_some() && !self.sending;
         if turn {
-            self.take_turn();
+            self.sending = true;
+            self.left = 0;
         }
         turn
     }
@@ -2071,10 +2074,11 @@ mod tests {
 
     /// A query that finds no place waits behind those that came before it, though one is free as it
     /// comes, and begins once whoever sends the answers has a place for it, after every answer under
-    /// way that is ready. The turn is given for a place that came only where one waits, and once. A
-    /// query is refused where it cannot be kept, and where there is no cache, whose waiting ones are each
-    /// handed back with no place. Turned red by a query that overtakes one that waits, by a place that
-    /// nobody is told to fill, or by a query left behind as the cache goes.
+    /// way that is ready. The turn is given for a place that came only where one waits, and once, and
+    /// sends nothing: the one that gets the place is left to who reads its link. A query is refused where
+    /// it cannot be kept, and where there is no cache, whose waiting ones are each handed back with no
+    /// place. Turned red by a query that overtakes one that waits, by a place that nobody is told to fill,
+    /// by whoever freed the place sending the answers, or by a query left behind as the cache goes.
     #[test]
     fn a_query_with_no_place_waits_for_its_turn() {
         let [first, second] = [0, 1].map(|at| Answer::at(at).unwrap());
@@ -2093,19 +2097,33 @@ mod tests {
         assert_eq!(line.arrives(asked, || Some((3, 'c'))), Arrives::Waits('c'));
         assert!(line.place_came(), "the turn is the caller's");
         assert!(!line.place_came(), "and is given once");
-        line.stop(second, false, 7, Within::default());
-        assert_eq!(
-            line.next_ready(|| unreachable!("one under way is ready"), UNASKED),
-            Some(NextAnswer::GoesOn(second, 7, Within::default()))
-        );
         assert_eq!(
             line.next_ready(|| AnswerPlace::Free(first), UNASKED),
-            Some(NextAnswer::Begins(first, 1))
+            Some(NextAnswer::LinesUp(first, 1)),
+            "begun and not sent"
+        );
+        line.is_ready(first, 1);
+        let mut told = Vec::new();
+        let asks = |query: &u32| {
+            told.push(*query);
+            true
+        };
+        assert_eq!(line.next_ready(taken, asks), None);
+        assert_eq!(told, [1], "left to who reads its link");
+        assert!(line.room_came(), "the turn was given back");
+        assert_eq!(
+            line.next_ready(|| unreachable!("one under way is ready"), UNASKED),
+            Some(NextAnswer::GoesOn(first, 1, Within::default()))
+        );
+        assert_eq!(
+            line.next_ready(|| AnswerPlace::Free(second), UNASKED),
+            Some(NextAnswer::Begins(second, 2))
         );
         assert_eq!(line.next_ready(taken, UNASKED), None);
+        assert_eq!(line.arrives(asked, || Some((4, 'd'))), Arrives::Waits('d'));
         assert!(line.place_came(), "the turn was given back");
-        assert_eq!(line.next_ready(gone, UNASKED), Some(NextAnswer::Never(2)));
         assert_eq!(line.next_ready(gone, UNASKED), Some(NextAnswer::Never(3)));
+        assert_eq!(line.next_ready(gone, UNASKED), Some(NextAnswer::Never(4)));
         assert_eq!(line.next_ready(asked, UNASKED), None);
         assert!(!line.place_came(), "none waits");
     }
