@@ -375,7 +375,8 @@ fn a_close_waits_for_a_holder_by_its_own_waits_where_the_sessions_clock_stands()
 ))]
 #[test]
 fn the_let_go_of_a_send_place_ends_the_wait_of_a_close_for_it() {
-    const HELD_MS: u64 = 10;
+    // No whole count of a walk's looks (`READER_LOOK_US`), so a look alone finds the place later.
+    const HELD_MS: u64 = 15;
     every_schedule(|sim| {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
@@ -423,6 +424,72 @@ fn a_close_gives_the_holders_of_two_places_the_one_time() {
     every_schedule(move |sim| {
         let waited = closed_under_holds(sim, 2, None);
         assert_eq!(waited, bound, "one time for both rows");
+    });
+}
+
+/// Two walks that let the rows of a closed session go, each asleep for the holder of a place of its
+/// own row on the session's one wake, both go on as the holders let go: the wake of one may end the
+/// sleep of the other. One is the reader's a close left its rows to, as it stands up, the other an
+/// owner's or a second read's, which walks with the seat taken. Turned red, a walk asleep for its
+/// whole `wait_before_close`, by a walk that sleeps for all that is left of its time
+/// (`Session::wait_for_a_holder`).
+#[cfg(all(
+    wz_leaders,
+    wz_face_places,
+    wz_close_waits_place,
+    feature = "connectivity",
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
+#[test]
+fn two_walks_asleep_on_one_wake_both_go_on_as_their_holders_let_go() {
+    const HELD_MS: u64 = 15;
+    let second_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    every_schedule(move |sim| {
+        let _router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let _second = sim.tcp_stand_in(second_at, 0xd9, CatchAll::None);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        engine
+            .attach_face(&format!("tcp/{second_at}"))
+            .expect("a free face is dialled");
+        sim.rest(&engine);
+        assert_eq!(engine.faces_up(), 2, "CONTROL: a link on each row");
+        let held = [const { Parker::new() }; 2];
+        let from_ns = now_ns();
+        scope(|threads| {
+            let engine = &engine;
+            let holders: Vec<_> = held
+                .iter()
+                .enumerate()
+                .map(|(row, held)| {
+                    let holder = threads.spawn(move || {
+                        let ran = engine.holding_the_send_place_of(row, || {
+                            held.unpark();
+                            wz_host_sync::sleep_ms(HELD_MS);
+                        });
+                        assert!(ran.is_some(), "CONTROL: the row has a link to hold");
+                    });
+                    held.park();
+                    holder
+                })
+                .collect();
+            let walk = engine.sit_as_reader(|| {
+                SessionDrive::close(&**engine);
+                assert_eq!(engine.links_held(), 2, "CONTROL: the close left its rows");
+                threads.spawn(|| engine.let_go_links_released())
+            });
+            walk.join();
+            for holder in holders {
+                holder.join();
+            }
+        });
+        let took_us = (now_ns() - from_ns) / 1_000;
+        assert_eq!(engine.links_held(), 0, "each row went with its link");
+        assert!(
+            took_us < WAIT_BEFORE_CLOSE_US / 10,
+            "a walk slept past its holder: {took_us} us"
+        );
     });
 }
 

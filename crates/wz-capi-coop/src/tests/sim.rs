@@ -657,9 +657,10 @@ struct NetState {
     /// step bounded at nothing does not make, so the wait it ends finds it and the world's rest
     /// does not read it.
     wakes: BTreeMap<usize, bool>,
-    /// What the thread asleep on a wake alone is woken by, by the wake's handle.
+    /// What each thread asleep on a wake alone is woken by, with the wake's handle, in the order they
+    /// slept.
     #[cfg(wz_close_waits_place)]
-    bells: BTreeMap<usize, Arc<Bell>>,
+    bells: Vec<(usize, Arc<Bell>)>,
     /// The time the waits for a wake alone ran out, in microseconds, where no wake comes
     /// ([`Sim::no_wake_comes`]).
     #[cfg(wz_close_waits_place)]
@@ -2675,9 +2676,10 @@ impl LinkWaits for SimWaits {
         room
     }
 
-    // The host's wait on one wake alone, which turns no world. No clock ends it: the thread sleeps
-    // until another wakes the session, or, where the test says none does, the time ran out at once,
-    // the world's clock left where it stands.
+    // The host's wait on one wake alone, which turns no world: the thread sleeps until another wakes
+    // the session, or the host's time passed `within_us`, or, where the test says none does, the time
+    // ran out at once, the world's clock left where it stands. A wake two threads sleep on ends the
+    // sleep of one, as a host's does whose first thread up reads the wake before the other looks.
     #[cfg(wz_close_waits_place)]
     fn wait_wake(&self, wake: WaitOn, within_us: u64) -> bool {
         let WaitOn::Wake(id) = wake else {
@@ -2699,21 +2701,24 @@ impl LinkWaits for SimWaits {
                 return None;
             }
             let bell = Arc::new(Bell::default());
-            state.bells.insert(id, Arc::clone(&bell));
+            state.bells.push((id, Arc::clone(&bell)));
             Some(Some(bell))
         });
         let Some(bell) = bell else {
             return false;
         };
-        if let Some(bell) = bell {
-            bell.sleep();
-            uncounted(move || {
-                let mut state = self.net.state();
-                state.bells.remove(&id);
+        let Some(bell) = bell else {
+            return true;
+        };
+        let rung = bell.sleep(within_us);
+        uncounted(move || {
+            let mut state = self.net.state();
+            state.bells.retain(|(_, other)| !Arc::ptr_eq(other, &bell));
+            if rung {
                 state.wakes.insert(id, false);
-            });
-        }
-        true
+            }
+        });
+        rung
     }
 
     // A handle of the network's, found ready by a wait once woken; the world's allocation, as a
@@ -2870,7 +2875,10 @@ impl Wake for SimWake {
             if let Some(woken) = state.wakes.get_mut(&self.id) {
                 *woken = true;
             }
-            state.bells.get(&self.id).cloned()
+            let mut asleep = state.bells.iter().rev();
+            asleep
+                .find(|(id, _)| *id == self.id)
+                .map(|(_, bell)| Arc::clone(bell))
         };
         #[cfg(wz_close_waits_place)]
         if let Some(bell) = bell {
@@ -2908,11 +2916,17 @@ impl Bell {
         self.changed.notify_all();
     }
 
-    fn sleep(&self) {
+    /// Sleep until rung, for `within_us` of the host's time at most, which is read for none of it:
+    /// whether it was rung.
+    fn sleep(&self, within_us: u64) -> bool {
         let mut rung = self.rung.lock();
-        while !*rung {
-            rung = self.changed.wait(rung);
+        let mut ran_out = false;
+        while !*rung && !ran_out {
+            (rung, ran_out) = self
+                .changed
+                .wait_timeout_ms(rung, within_us.div_ceil(1_000));
         }
+        *rung
     }
 }
 
