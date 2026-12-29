@@ -5611,14 +5611,13 @@ mod alive {
             };
             let (first, second) = (joins(1), joins(2));
             members_know_each_other(&turns, &first, &second);
-            let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+            let heard: Arc<wz_host_sync::Mutex<Vec<Vec<u8>>>> = Arc::default();
             let into = heard.clone();
             let options = AdvancedSubscriberOptions::default()
                 .with_history(HistoryConfig::new().detect_late_publishers());
             let _subscriber =
                 EngineSubscriber::declare(&second, "demo/data", options, move |sample| {
                     into.lock()
-                        .unwrap()
                         .push(sample.with_view(|view| view.payload.to_vec()));
                 })
                 .expect("the subscriber declares on the cooperative engine");
@@ -5626,7 +5625,7 @@ mod alive {
             let before = frames_of(&network, 2);
             publish(&first, 1, 5, b"standing");
             turns.for_ms(200);
-            assert_eq!(*heard.lock().unwrap(), [b"standing".to_vec()], "CONTROL");
+            assert_eq!(*heard.lock(), [b"standing".to_vec()], "CONTROL");
             assert_eq!(frames_of(&network, 2), before, "CONTROL: nothing is asked");
 
             let third = joins(3);
@@ -5672,11 +5671,9 @@ mod alive {
             turns.for_ms(200);
             network.unheard.lock().unwrap().clear();
             publish(&third, 3, 1, b"newer");
-            turns.until("the late member's value", || {
-                heard.lock().unwrap().len() >= 2
-            });
+            turns.until("the late member's value", || heard.lock().len() >= 2);
             turns.for_ms(200);
-            let heard = heard.lock().unwrap();
+            let heard = heard.lock();
             assert_eq!(
                 (asked.load(SeqCst), heard.as_slice()),
                 (

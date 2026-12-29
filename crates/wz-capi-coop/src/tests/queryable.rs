@@ -3684,6 +3684,8 @@ fn ends_of_refused_beside(
 ) -> Vec<(usize, usize)> {
     /// More replies than a link's batch and the replies held take together.
     const REPLIES_AT_MOST: usize = 1000;
+    /// Each query kept, with the reply it was refused.
+    type Kept = Arc<Mutex<Vec<(QueryRow, [u8; 512])>>>;
     let sim = Sim::new(seed);
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
     let engine = sim.open_ip(
@@ -3694,7 +3696,7 @@ fn ends_of_refused_beside(
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );
-    let kept: Arc<Mutex<Vec<(QueryRow, [u8; 512])>>> = Arc::default();
+    let kept: Kept = Arc::default();
     let all = rids.len() * usize::from(makers);
     for maker in 0..makers {
         let slots = kept.clone();
