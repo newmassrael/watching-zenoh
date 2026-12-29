@@ -4710,7 +4710,7 @@ mod tests {
                         Some(alloc::format!("{id}:{}", suffix.unwrap_or_default()))
                     }
                     #[cfg(feature = "codec-declare")]
-                    Some(JudgedKey::Retracted { id, suffix }) => {
+                    Some(JudgedKey::Retracted { id, suffix, .. }) => {
                         Some(alloc::format!("{id}:{suffix}"))
                     }
                     None => None,

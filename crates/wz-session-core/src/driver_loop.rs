@@ -581,12 +581,28 @@ pub enum IterationEvent<'a, 'f> {
     AnswerOverlong(crate::network_message::Answered),
 }
 
+/// Which ids of a link's records, that no declaration names, are read in the dictionary the session was
+/// handed (`shared-key-ids`), by the space each is said to be of (`M`).
+#[cfg(feature = "shared-key-ids")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DictionaryRead {
+    /// None.
+    #[default]
+    Unread,
+    /// Those of this node's space (`M=0`): it names the dictionary's keys by those ids and no other key
+    /// by any of them, whatever the peer numbers its own.
+    Ours,
+    /// Those of the peer's space (`M=1`) too, as the peer holds the same dictionary.
+    Every,
+}
+
 /// How the readers of a link's records read an id that no declaration names: in a list of key ids
 /// the peer holds too, and as nothing otherwise, since a peer that numbers keys of its own calls
 /// another key by an id of ours. The build's key table (`static-key-ids`) is read where the link's
 /// handshake agreed it, the two ends having announced the same table (`crate::extkeytable`), and
-/// the dictionary the session was handed (`shared-key-ids`) where the link's peer holds it
-/// (`crate::shared_key_ids::LinkKeys::reads_by_ids`). The session decides both
+/// the dictionary the session was handed (`shared-key-ids`) for an id of this node's space, and for one
+/// of the peer's where the peer holds it (`crate::shared_key_ids::LinkKeys::dictionary_read`). The
+/// session decides both
 /// (`SessionLinkActions::key_table_reading`) and its receive tells them to the readers in
 /// `IterationEvent::KeyTable`; a reader holds one and takes each report by `Self::follow`, so
 /// no reader decides it apart. Holds nothing in a build with neither list, which reads none.
@@ -595,7 +611,7 @@ pub struct KeyTableReading {
     #[cfg(feature = "static-key-ids")]
     agreed: bool,
     #[cfg(feature = "shared-key-ids")]
-    dictionary: bool,
+    dictionary: DictionaryRead,
 }
 
 impl KeyTableReading {
@@ -604,7 +620,7 @@ impl KeyTableReading {
         #[cfg(feature = "static-key-ids")]
         agreed: false,
         #[cfg(feature = "shared-key-ids")]
-        dictionary: false,
+        dictionary: DictionaryRead::Unread,
     };
 
     /// The table read where `agreed`, and no dictionary.
@@ -615,16 +631,16 @@ impl KeyTableReading {
         reading
     }
 
-    /// The same, the session's dictionary read where `read`.
+    /// The same, the session's dictionary read for the ids `read` says.
     #[cfg(feature = "shared-key-ids")]
-    pub const fn with_dictionary(mut self, read: bool) -> Self {
+    pub const fn with_dictionary(mut self, read: DictionaryRead) -> Self {
         self.dictionary = read;
         self
     }
 
-    /// Whether the session's dictionary is read.
+    /// The ids the session's dictionary is read for.
     #[cfg(feature = "shared-key-ids")]
-    pub const fn reads_dictionary(self) -> bool {
+    pub const fn dictionary(self) -> DictionaryRead {
         self.dictionary
     }
 
@@ -2971,6 +2987,17 @@ pub struct LentDeclare<'r, 'a, 'f: 'a> {
     record: &'r InPlaceRecord<'a, 'f>,
 }
 
+/// Whether `named`, the key an undeclaration carries beside its id, is named by an id of the reader's own
+/// space.
+#[cfg(feature = "codec-declare")]
+fn retracts_ours(
+    named: &sce_forge_runtime::codec::Maybe<wz_codecs::wire_expr_ext::WireExprExtView<'_>>,
+) -> bool {
+    named
+        .as_option()
+        .is_some_and(|named| crate::declare_ext_keyexpr::ExtKeyexpr::kept(named).names_ours())
+}
+
 #[cfg(feature = "codec-declare")]
 impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
     /// The Declare, as [`InPlaceRecord::declare`] lends it.
@@ -2985,9 +3012,9 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
         self.record.sender()
     }
 
-    /// Whether its declaration names its key by an id of the reader's own space (`M=0`), so a
-    /// dispatch lends that space to resolve it. An undeclaration and a Final name no key of it,
-    /// what an undeclaration carries beside its id being the sender's space alone.
+    /// Whether it names its key by an id of the reader's own space (`M=0`), so a dispatch lends that
+    /// space to resolve it: a declaration by its key, an undeclaration by the one it carries beside
+    /// its id. A Final names none.
     #[inline(always)]
     pub fn names_own_space(self) -> bool {
         use wz_codecs::declare::DeclareViewVariant as V;
@@ -2997,6 +3024,9 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
             V::CodecZenohDeclSubscriber(decl) => &decl.keyexpr,
             V::CodecZenohDeclQueryable(decl) => &decl.keyexpr,
             V::CodecZenohDeclToken(decl) => &decl.keyexpr,
+            V::CodecZenohUndeclSubscriber(undecl) => return retracts_ours(&undecl.wire_expr),
+            V::CodecZenohUndeclQueryable(undecl) => return retracts_ours(&undecl.wire_expr),
+            V::CodecZenohUndeclToken(undecl) => return retracts_ours(&undecl.wire_expr),
             _ => return false,
         };
         matches!(keyexpr.body, WireexprViewVariant::WireexprNonlocal(_))
@@ -4842,6 +4872,45 @@ mod record_view_tests {
                 );
             }
             other => panic!("a lent Declare is made a Declare, not {other:?}"),
+        }
+    }
+
+    /// An undeclaration names an id of the reader's space where the key it carries does, its mapping
+    /// bit clear and its id not 0, and in no other case. Turned red by a kind left out of
+    /// `names_own_space`, or by a bit or an id not read (`retracts_ours`).
+    #[cfg(feature = "codec-declare")]
+    #[test]
+    fn an_undeclaration_names_our_space_by_the_mapping_bit_of_its_key() {
+        use crate::declare_ext_keyexpr::KEYEXPR_EXT_HEADER as KEY;
+        use wz_codecs::wire_const as mid;
+        for kind in [
+            mid::D_MID_UNDECL_SUBSCRIBER,
+            mid::D_MID_UNDECL_QUERYABLE,
+            mid::D_MID_UNDECL_TOKEN,
+        ] {
+            for (key, ours) in [
+                (&[][..], false),
+                (&[KEY, 2, 0x00, 41], true),
+                (&[KEY, 4, 0x01, 41, b'/', b'a'], true),
+                (&[KEY, 2, 0x02, 41], false),
+                (&[KEY, 3, 0x01, 0, b'a'], false),
+            ] {
+                let chained = if key.is_empty() { 0 } else { 0x80 };
+                let mut wire = alloc::vec![mid::N_MID_DECLARE, kind | chained, 7];
+                wire.extend_from_slice(key);
+                let view = wz_codecs::declare::DeclareView::decode(
+                    &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+                )
+                .expect("the Declare decodes where it lies");
+                let record = InPlaceRecord::of_frame(
+                    crate::driver_loop::RecordView::Declare(&view),
+                    true,
+                    1,
+                    crate::qos::Priority::DEFAULT,
+                );
+                let told = record.lent_declare().expect("a Declare");
+                assert_eq!(told.names_own_space(), ours, "{wire:?}");
+            }
         }
     }
 
