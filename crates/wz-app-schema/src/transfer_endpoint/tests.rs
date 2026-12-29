@@ -1661,7 +1661,7 @@ fn the_rest_of_a_silent_message_is_not_taken_for_one() {
             failed = told_of_messages(&mut receiver, lease_ms).1;
         }
         // Each less than the time the name stays after the one before it.
-        let mut now_ms = 0;
+        let mut now_ms = lease_ms;
         for last in [false, false, true] {
             now_ms += lease_ms * 2 - 1;
             receiver.poll(now_ms);
@@ -1817,9 +1817,9 @@ fn a_failed_name_keeps_no_other_nodes_message_out() {
     }
 }
 
-/// A name whose message failed is let go of once nothing under it was heard for twice its lease:
-/// a message that never says its last piece keeps the next one out no longer. Turned red by a name
-/// kept past that time.
+/// A name whose message failed is let go of once nothing under it was heard for twice its lease
+/// since: a message that never says its last piece keeps the next one out no longer. Turned red by
+/// a name kept past that time, or by one whose time counts from before the failure.
 #[test]
 fn a_failed_name_no_piece_comes_under_is_let_go_of() {
     let plan = arriving_to_a_last();
@@ -1830,10 +1830,13 @@ fn a_failed_name_no_piece_comes_under_is_let_go_of() {
     receiver.poll(lease_ms);
     let told = told_of_messages(&mut receiver, lease_ms);
     assert_eq!(told, (vec![], vec![Failure::Lease]));
-    receiver.poll(lease_ms * 2);
+    // Twice its lease since it failed, which is a lease after it was last heard.
+    receiver.poll(lease_ms * 3 - 1);
+    assert_eq!(receiver.next_due_ms(), Some(lease_ms * 3));
+    receiver.poll(lease_ms * 3);
     let piece = arriving(&plan, 7, b"stop", true);
-    assert_eq!(receiver.receive(0, &piece, None, lease_ms * 2), Ok(()));
-    let told = told_of_messages(&mut receiver, lease_ms * 2);
+    assert_eq!(receiver.receive(0, &piece, None, lease_ms * 3), Ok(()));
+    let told = told_of_messages(&mut receiver, lease_ms * 3);
     assert_eq!(told, (vec![b"stop".to_vec()], vec![]));
 }
 

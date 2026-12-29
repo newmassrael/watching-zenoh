@@ -47,7 +47,7 @@
 //! failed one by its name alone, and by its node where both are known: pieces under the name are
 //! passed over until one says it is the last, which tells the program of the failure once more, as
 //! what was passed over may be the next message, or until nothing under it was heard for as long as
-//! a place lingers. So is a message whose first piece found every place taken, as long as a place
+//! a place lingers, counted from the failure at the earliest. So is a message whose first piece found every place taken, as long as a place
 //! has no failure to remember; past that many at once, the rest of one more is taken for a message
 //! of its own. Where a piece says how long the message is and never that it is the last, nothing
 //! would end the rest, and each piece after a failure is the first of a message.

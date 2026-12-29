@@ -974,6 +974,12 @@ impl Endpoint<'_, '_> {
             return;
         };
         let state = place.state();
+        // What tells the rest of a failed message is its name, so the time the name stays is not
+        // over a lease after the silence that failed it: a rest as late as that is no message.
+        let fails = state == ReceivingState::Failed && before != state;
+        if fails && tells_the_rest(&self.plan) {
+            place.heard_ms = place.heard_ms.max(now_ms);
+        }
         // The time counted is its state's clock's: a move that keeps the clock keeps the time.
         if clock_of(state) != clock_of(before) || asked.has(Receiving::COUNT_TIME) {
             place.due = None;
