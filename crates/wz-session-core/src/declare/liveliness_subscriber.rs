@@ -4090,11 +4090,12 @@ mod tests {
     /// and ids far apart and the highest one are read in their order all the same. Turned red by a
     /// walk that scans the rows for each token it reads (`near_above` left out of
     /// `RemoteTokens::next_known_token` or `RemoteTokens::unbind_lowest`), by one that passes an
-    /// id over, and by one that begins again past the highest id.
+    /// id over, and by one that begins again past the highest id. The tokens are as many as the
+    /// table takes where its rows are laid out in itself.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_walk_of_many_tokens_reads_each_row_a_few_times() {
-        const TOKENS: u64 = 400;
+        const MANY: u64 = 400;
         let keys = crate::bounded::InlineKeys;
         let lent = || crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED);
         let held = |ids: &[u64]| {
@@ -4137,9 +4138,27 @@ mod tests {
             }
             read
         };
+        let tokens = {
+            let mut decls: RemoteDeclPeer = RemoteDeclPeer::default();
+            let peer: &mut RemoteTokens = decls.kind_mut();
+            let taken = (1..=MANY).take_while(|&id| {
+                peer.take_token(
+                    lent(),
+                    &DeclareOwnedVariant::CodecZenohDeclToken(decl_token(id, 0, Some("t/a"))),
+                    &HashMap::new(),
+                    false,
+                    &mut TokenNews::default(),
+                )
+            });
+            taken.count() as u64
+        };
+        assert!(
+            tokens == MANY || tokens == caps::INLINE_REMOTE_DECLS as u64,
+            "the table takes them all, or fills its rows: {tokens}"
+        );
         for apart in [1, 2] {
-            let ids: Vec<u64> = (1..=TOKENS).map(|nth| nth * apart).collect();
-            let few = (TOKENS * 6) as usize;
+            let ids: Vec<u64> = (1..=tokens).map(|nth| nth * apart).collect();
+            let few = (tokens * 6) as usize;
             let (reads, read) = crate::slot_map::finds::of(|| history(&ids));
             assert_eq!(read, ids);
             assert!(reads < few, "{apart} apart, a history: {reads}");
