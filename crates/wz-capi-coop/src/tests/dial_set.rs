@@ -18,13 +18,7 @@ use crate::{
     CoopConfig, DialSet, EndpointAt, EndpointRefusal, OpenError, OpenPersistence, OpenRetry,
     Refusal,
 };
-#[cfg(all(
-    feature = "link-times",
-    feature = "listen",
-    feature = "push",
-    feature = "query",
-    feature = "queryable"
-))]
+#[cfg(all(feature = "link-times", feature = "listen", feature = "push"))]
 use wz_capi_port::SessionDrive;
 use wz_runtime_coop::session_drive::Locator;
 use wz_runtime_coop::ClockSource;
@@ -1063,38 +1057,49 @@ fn opened_over_tcp(
     (opened, (sim.clock().now_us() - began) / 1_000)
 }
 
-/// An open that fails beside a link that came up tells that link's node its Close and returns: it
-/// waits for no end of a node that hangs and keeps its stream, as it left it nothing to read but that.
-/// The CONTROL is the close of a session that opened, which waits for the node. Turned red by a
-/// refused open whose close waits as a session's does (`Session::open_refused`).
-#[cfg(all(
-    feature = "link-times",
-    feature = "listen",
-    feature = "push",
-    feature = "query",
-    feature = "queryable"
-))]
+/// An open that fails beside a link that came up tells that link's node its Close and returns at the
+/// open's own end: it waits for no end of a node that hangs and keeps its stream, as it left it
+/// nothing to read but that. The CONTROL is the close of a session that opened, which gives the node
+/// time. Turned red by a refused open whose close waits as a session's does
+/// (`Session::open_refused`).
+#[cfg(all(feature = "link-times", feature = "listen", feature = "push"))]
 #[test]
 fn an_open_that_fails_beside_a_link_waits_for_no_end_of_its_node() {
+    use std::{cell::Cell, rc::Rc};
+    const OPEN_MS: u64 = 300;
     for fails in [true, false] {
         let sim = Sim::new(0x5eed_d1b6);
         sim.spend_idle_waits();
         // A shutdown ends what its own end sends alone, as a host's does.
         sim.reset_takes_unread();
-        let node = std::rc::Rc::new(sim.tcp_stand_in(STAND_IN_AT, SECOND_ZID, CatchAll::None));
+        let node = Rc::new(sim.tcp_stand_in(STAND_IN_AT, SECOND_ZID, CatchAll::None));
+        // What a wait for the node's stream takes once the node hangs.
+        let (hangs, clock) = (Rc::new(Cell::new(false)), sim.clock());
+        let (hung, beside) = (hangs.clone(), clock.clone());
+        sim.beside_stream_waits(move || {
+            if hung.get() {
+                beside.advance_us(10_000);
+            }
+        });
         let mut to = vec![format!("tcp/{STAND_IN_AT}")];
         if fails {
             // No node answers there, so the open waits at rest once the first link is up.
             to.push(format!("udp/{THIRD_AT}"));
-            let (up, hung) = (node.clone(), node.clone());
-            sim.beside_idle_wait(move || up.established(), move || hung.freeze());
+            let (up, freezes, hung) = (node.clone(), node.clone(), hangs.clone());
+            sim.beside_idle_wait(
+                move || up.established(),
+                move || {
+                    freezes.freeze();
+                    hung.set(true);
+                },
+            );
         }
         let config = sim
             .config()
             .with(|config| CoopConfig {
                 dial_set: DialSet::Every,
                 whatami: WhatAmI::Peer,
-                open_timeout_ms: 300,
+                open_timeout_ms: OPEN_MS as u32,
                 persistence: OpenPersistence {
                     connect: OpenRetry::Once,
                     connect_required: true,
@@ -1103,22 +1108,22 @@ fn an_open_that_fails_beside_a_link_waits_for_no_end_of_its_node() {
                 ..config
             })
             .dial(to);
-        let (opened, _) = opened_over_tcp(&sim, config);
+        let (opened, ms) = opened_over_tcp(&sim, config);
         if fails {
             assert!(matches!(
                 opened.err(),
                 Some(OpenError::PartialConnectivity(_))
             ));
+            assert!(hangs.get(), "the node hung before the open failed");
+            assert_eq!(ms, OPEN_MS, "how long the open that failed took");
         } else {
             node.freeze();
+            hangs.set(true);
+            let from_us = clock.now_us();
             SessionDrive::close(&*opened.expect("CONTROL: the node answers"));
+            assert!(clock.now_us() > from_us, "CONTROL: a close waits");
         }
         assert!(!node.read_a_close(), "the node hangs");
-        assert_eq!(
-            sim.waits_on_one_stream() > 0,
-            !fails,
-            "the waits for the node to end its stream, of a failed open: {fails}"
-        );
         node.thaw();
         sim.turns_to_rest();
         assert!(
