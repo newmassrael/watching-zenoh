@@ -194,11 +194,19 @@ fn a_close_waits_for_nothing_of_the_transport_and_counts_what_it_leaves() {
         assert_ne!(took, 0, "CONTROL: full {full}: the link holds a put");
         let before = lost(&world);
         let engine = &world.subject.engine;
+        let counted = Arc::new(std::sync::OnceLock::new());
+        let into = Arc::clone(&counted);
+        let count = move |session: &dyn std::any::Any| {
+            let session = session.downcast_ref::<Engine>().expect("the session");
+            let _ = into.set(session.link_counts_as_closed().messages_lost_this_life);
+        };
+        engine.takes.close_window.set(Box::new(count));
         wz_capi_port::SessionDrive::close(&**engine);
         let waits = [&engine.takes.drain_waits, &engine.takes.read_out_waits]
             .map(|waits| waits.load(Ordering::Relaxed));
         assert_eq!(waits, [0; 2], "full {full}: waits for room, for the peer");
         let left = if full { took } else { 0 };
-        assert_eq!(lost(&world) - before, left, "full {full}");
+        let after = *counted.get().expect("the close drained the links");
+        assert_eq!(after, (before + left) as u64, "full {full}");
     }
 }
