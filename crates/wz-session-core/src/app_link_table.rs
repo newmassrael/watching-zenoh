@@ -7116,9 +7116,7 @@ mod tests {
     /// of a session driven on one thread are that thread's, those of a link beside it driven on
     /// another are that other's, and those of a link the library drives any thread's; a link
     /// accepted on a driven listener is driven as it is, before its session takes it too. A link
-    /// taken into a row a driven one left is the library's again. Turned red by a rule kept for the
-    /// whole table, by an accepted link that takes none of its listener's, or by a row that keeps
-    /// it.
+    /// taken into a row a driven one left is the library's again.
     #[test]
     fn each_link_is_called_for_on_its_own_sessions_thread() {
         let mut alone = Alone::new();
@@ -7188,8 +7186,7 @@ mod tests {
 
     /// Once a session's drive thread is gone, any thread may make what the program is owed for the
     /// links the session let go of there, and for no other: a link still held stays the drive
-    /// thread's, and so does one let go of on another drive thread. Turned red by a rule that
-    /// outlives the thread, or one lifted from every link.
+    /// thread's, and so does one let go of on another drive thread.
     #[test]
     fn what_a_gone_drive_thread_left_due_is_any_threads() {
         let mut alone = Alone::new();

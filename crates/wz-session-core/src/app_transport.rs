@@ -1985,8 +1985,7 @@ mod tests {
     }
 
     /// The end of a session's drive makes what other threads left due for its links, on its drive
-    /// thread or, that thread gone, on the one that ends it. Turned red by an end that leaves a
-    /// close due with nobody to make it.
+    /// thread or, that thread gone, on the one that ends it.
     #[test]
     fn the_end_of_a_drive_makes_what_was_left_due() {
         for gone in [false, true] {
@@ -2029,7 +2028,7 @@ mod tests {
 
     /// The links of a session the program drives and of one the library drives, over one transport:
     /// the first's waits are looks and its sends its drive thread's alone, and the second's are
-    /// neither, whichever was opened first. Turned red by an answer given for the whole transport.
+    /// neither, whichever was opened first.
     #[test]
     fn a_driven_session_leaves_the_librarys_beside_it_as_it_was() {
         let (_, transport) = bindable();
@@ -2075,10 +2074,11 @@ mod tests {
             .expect("a row of the heap")
     }
 
-    /// A call into the program is counted in its link's session's word for its length and named with
-    /// the thread it is made on, whoever drives the session, nested calls each counted, and an unwind
-    /// ends it as a return does. Another session's word counts none of it. Turned red by a count left after a
-    /// call, a call another thread reads as its own, or one a session reads of another's link.
+    /// A call into the program is counted in its link's session's word for its length and named
+    /// with the thread it is made on, whoever drives the session, nested calls each counted, and an
+    /// unwind ends it as a return does. Another session's word counts none of it. Turned red by a
+    /// count left after a call, a call another thread reads as its own, or one a session reads of
+    /// another's link.
     #[test]
     fn a_call_into_the_program_is_counted_for_its_length() {
         let (calls, transport) = bindable();
