@@ -393,43 +393,52 @@ fn a_peer_that_stops_reading_holds_up_its_own_answers_alone() {
     }
 }
 
-/// Every query of a peer that asks more of them at once than the cache answers at once is answered
-/// whole, with no error, one that finds no place once another's is free: where the peer reads all
-/// along, and where it stopped reading, so the queries behind its first came in one go. The first,
-/// begun before the frames recorded meanwhile, has none of them, and the last has them all: an answer
-/// is of the rings as they stand when it begins. The CONTROL is that the stopped peer was told no end.
-/// Turned red by a query answered with an error alone for want of a place, or by one that waits for a
-/// place that nobody gives it.
+/// Every query is answered whole, with no error, where more come at once than the cache answers at
+/// once: one that finds no place begins once another's is free. So where the two peers that ask read
+/// all along, and where they stopped reading, so the queries behind the first of each came in one go
+/// and none of those answers is over before the last of its peer began. Each has the frames of the
+/// rings as they stood when it began: the first of each peer none of those recorded meanwhile, every
+/// other them all. The CONTROL is that the peers that stopped were told no end. Turned red by a query
+/// answered with an error alone for want of a place, or by one that waits for a place nobody gives it.
 #[test]
 fn more_queries_at_once_than_a_cache_answers_at_once_are_each_answered_whole() {
-    const MORE: usize = wz_session_core::replay_publisher::MOST_ANSWERS + 8;
+    /// As many as a session of the build has under way.
+    const EACH: usize = 20;
+    const { assert!(2 * EACH > wz_session_core::replay_publisher::MOST_ANSWERS) };
     let _program = crate::programs::admit();
     // SAFETY: as the test above.
     unsafe {
         for stopped in [false, true] {
             let pair = Pair::new();
-            pair.streams.stop_reading(pair.answers, pair.asks, stopped);
-            let asked: Vec<_> = (0..MORE).map(|_| ask(&pair.asker)).collect();
+            let stop = |stopped| {
+                for to in [pair.asks, pair.asks + 1] {
+                    pair.streams.stop_reading(pair.answers, to, stopped);
+                }
+            };
+            stop(stopped);
+            let asked: Vec<_> = (0..EACH)
+                .flat_map(|_| [ask(&pair.asker), ask(&pair.other)])
+                .collect();
             let ended = |asked: &Arc<Mutex<Asked>>| asked.lock().unwrap().done;
-            let mut last = 0..FRAMES;
+            let mut later = 0..FRAMES;
             if stopped {
                 pair.world.for_ms(100);
                 assert!(!asked.iter().any(ended), "CONTROL: none is over");
                 for at in FRAMES..FRAMES + FRAMES / 2 {
                     pair.record(at);
                 }
-                last = FRAMES / 2..FRAMES + FRAMES / 2;
-                pair.streams.stop_reading(pair.answers, pair.asks, false);
+                later = FRAMES / 2..FRAMES + FRAMES / 2;
+                stop(false);
             }
             pair.world.until("every answer", || asked.iter().all(ended));
             let errors: Vec<_> = asked
                 .iter()
                 .map(|asked| asked.lock().unwrap().errors)
                 .collect();
-            assert_eq!(errors, [0; MORE], "stopped: {stopped}");
+            assert_eq!(errors, [0; 2 * EACH], "stopped: {stopped}");
             for (at, asked) in asked.iter().enumerate() {
                 let asked = asked.lock().unwrap();
-                let whole = if at == 0 { 0..FRAMES } else { last.clone() };
+                let whole = if at < 2 { 0..FRAMES } else { later.clone() };
                 assert!(
                     asked.bytes == joined(whole),
                     "query {at}, stopped: {stopped}: {:?}",
@@ -438,7 +447,7 @@ fn more_queries_at_once_than_a_cache_answers_at_once_are_each_answered_whole() {
             }
             pair.until_over();
             let counts = pair.counts();
-            assert_eq!((counts.answers, counts.answers_short), (MORE as u64, 0));
+            assert_eq!((counts.answers, counts.answers_short), (2 * EACH as u64, 0));
             pair.finish();
         }
     }
