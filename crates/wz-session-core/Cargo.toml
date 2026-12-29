@@ -224,6 +224,9 @@ carries-multicast-loopback = []
 carries-group-tx-coalesce = []
 # A group joined from a connect locator (`connect-joins-group`), read by the pico door's open.
 carries-connect-joins-group = []
+# A put sent both on a link and to a group told once (`group-link-once`), which the cooperative
+# engine numbers and reads.
+carries-group-link-once = []
 carries-access-acl-multicast = []
 carries-link-admission = []
 carries-link-takeover = []

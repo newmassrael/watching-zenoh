@@ -51,9 +51,9 @@ use crate::source_info_ext::encode_source_info_ext_entry;
 // `alloc::vec::Vec` gate in `pubsub.rs`: an import gate that encodes
 // *which cfg arm happens to name a type* drifts the moment that arm is
 // refactored, and only an unbuilt subset pays.
-#[cfg(feature = "pubsub-qos")]
+#[cfg(any(feature = "pubsub-qos", feature = "group-link-once"))]
 use crate::wire::parts::ExtEntryOwnedVariant;
-#[cfg(feature = "pubsub-qos")]
+#[cfg(any(feature = "pubsub-qos", feature = "group-link-once"))]
 use wz_codecs::ext_zint::ExtZint;
 
 /// A Push's extension chain, or its body's, as the codec's field holds it: the

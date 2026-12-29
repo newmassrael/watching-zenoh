@@ -5822,6 +5822,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         <P::PlanPresence as Presence>::get(&self.plan_epoch).map_or(0, |count| *count)
     }
 
+    /// What the subscribers' rows were last written under: another value once a row was written that a
+    /// message handed before did not reach. The count the plans are read under where the build keeps
+    /// one, else the last entity id handed out.
+    #[cfg(feature = "group-link-once")]
+    pub fn rows_written(&self) -> u32 {
+        match self.plan_count() {
+            0 => self.last_entity_id(),
+            count => count,
+        }
+    }
+
     /// Whether the count of moves the delivery plans are read under stands at its last value, where
     /// no plan is current: the holder of the faces turns it ([`Self::turn_plans`]) before it reads
     /// a plan again. Once in `u32::MAX` moves.
