@@ -94,7 +94,7 @@ use crate::erased_socket::{
     Absent, AnySide, Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, Side,
     SocketFault, StreamSide,
 };
-use crate::link_storage::{RxRegion, TxRegion};
+use crate::link_storage::{RxRegion, TxRegion, Unwritten};
 use crate::read_right::ReadRight;
 use crate::session_drive::{AfterUnit, CloseClock, CloseTurn, HeldUnit, LinkProto, PostedRead};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -2366,12 +2366,17 @@ const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 /// (`StreamFlow::close_turn`).
 const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
-/// Tell the library's log that a close let go of its link before the link's peer ended its stream.
-fn tell_peer_unread() {
+/// Tell the library's log that a close let go of its link before the link's peer ended its stream,
+/// with what the stream never took. How much of the rest the peer's program had not read, this end
+/// cannot tell.
+fn tell_peer_unread(unwritten: Unwritten) {
+    let Unwritten { frames, bytes } = unwritten;
     wz_session_core::diag_warn!(
         target: wz_session_core::diag::LINK_TARGET,
-        "a link's close let go before its peer ended its stream: what the peer had not \
-         read may be lost"
+        "a link's close let go before its peer ended its stream: {} frames of {} bytes \
+         never left, and what the peer had not read may be lost",
+        frames,
+        bytes
     );
 }
 
@@ -5106,13 +5111,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Drop what was published unwritten, the link having ended, once a write the stream left
     /// standing on a record of it has ended ([`StreamSocket::end_posted_write`]): one that did not
-    /// end keeps the records where they lie, for the stream's drop to end it first.
-    fn discard(&self, tx: &TxHold<'_, C>) {
+    /// end keeps the records where they lie, for the stream's drop to end it first. What was
+    /// dropped, which is none of those it keeps.
+    fn discard(&self, tx: &TxHold<'_, C>) -> Unwritten {
         #[cfg(feature = "posted-writes")]
         if !self.stream_socket().end_posted_write() {
-            return;
+            return Unwritten::default();
         }
-        tx.ring_moves().discard();
+        tx.ring_moves().discard()
     }
 
     /// The stream failed a write with `error`: the link writes nothing more and what was published
@@ -5851,14 +5857,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if state.begin_shutdown(&tx) {
             self.stream_socket().shutdown();
         }
-        let cause = if shaped && (waits || !wrote.done) {
-            tell_peer_unread();
+        let gave_up = shaped && (waits || !wrote.done);
+        self.end(if gave_up {
             LostCause::CloseExpired
         } else {
             LostCause::ClosedHere
-        };
-        self.end(cause);
-        self.discard(&tx);
+        });
+        let unwritten = self.discard(&tx);
+        if gave_up {
+            tell_peer_unread(unwritten);
+        }
         state.set_close_due_us(&tx, CLOSE_ENDED);
         CloseTurn::Ended
     }
