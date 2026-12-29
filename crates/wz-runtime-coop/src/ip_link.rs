@@ -598,6 +598,10 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.lost()
     }
 
+    fn part_came(&self) -> bool {
+        self.0.part_came()
+    }
+
     fn holds_input(&self) -> bool {
         self.0.holds_input()
     }

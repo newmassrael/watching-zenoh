@@ -108,7 +108,7 @@ use wz_session_core::named_key::NamedKey;
 use wz_session_core::pubsub::LinkKey;
 #[cfg(feature = "interest-answer")]
 use wz_session_core::pubsub::{
-    Itself, KeptTold, LinkInterest, LocalSubscribers, Moved, SubscriberPeer,
+    AggregateBy, Itself, KeptTold, LinkInterest, LocalSubscribers, Moved, SubscriberPeer,
 };
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
 #[cfg(any(feature = "group", feature = "interest-answer"))]
@@ -2129,9 +2129,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .then(|| place.row.peer.subscribers());
         // Whether the peer was told the subscriber itself on this key, or its end is owed it.
         #[cfg(feature = "interest-answer")]
-        let was_told = |kind: DeclaredKind, key: Option<&str>| {
+        let was_told = |kind: DeclaredKind, id: EntityId, key: Option<&str>| {
             kind != DeclaredKind::Subscriber
-                || as_asked.is_none_or(|peer| key.is_some_and(|key| peer.tells_itself(key)))
+                || as_asked.is_none_or(|peer| key.is_some_and(|key| peer.tells_itself(id, key)))
         };
         #[cfg(feature = "interest-answer")]
         if let Some(peer) = as_asked {
@@ -2158,8 +2158,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(feature = "interest-answer")]
             let told = match &said {
-                Change::Entity { kind, key, .. } => was_told(*kind, Some(key.text())),
-                Change::EntityGone { kind, key, .. } => was_told(*kind, *key),
+                Change::Entity { kind, id, key, .. } => was_told(*kind, *id, Some(key.text())),
+                Change::EntityGone { kind, id, key, .. } => was_told(*kind, *id, *key),
                 _ => true,
             };
             #[cfg(feature = "interest-answer")]
@@ -3653,10 +3653,11 @@ fn entity_reply(
 /// Interest that the Interest asks for, `link` admits and its key meets, declared stamped with the Interest's id, then the Interest's
 /// `DeclareFinal`. An AGGREGATE Interest is answered, for each kind it asks, by one declaration
 /// under its own key where an entity of that kind meets it, a client's write filter matching an
-/// aggregate's answer by its key: its subscribers and its queryables by the id its kept row took
-/// (`LinkInterest::kept`), as the peer holds one declaration of a kind under an id, and `0` where no
-/// row keeps it, as zenoh numbers one nothing is to follow
-/// (`zenoh/src/net/routing/hat/broker/interests.rs` @ `QueryableId::default(),`). A key past the bound
+/// aggregate's answer by its key: its subscribers and its queryables by the id `LinkInterest::by`
+/// names, as the peer holds one declaration of a kind under an id, `0` where nothing is to follow,
+/// as zenoh numbers one (`zenoh/src/net/routing/hat/broker/interests.rs` @
+/// `QueryableId::default(),`), and whatever stands where no row keeps what it asks of those to come
+/// (`AggregateBy::Open`). A key past the bound
 /// meets no entity. A send the link refuses stops the answer there, nothing of it taken as told and
 /// its `DeclareFinal` not sent, as zenoh-pico ends one
 /// (`vendor/zenoh-pico/src/session/interest.c` @
@@ -3705,6 +3706,7 @@ pub(super) fn answer_link<
         .with(DeclaredTable::Tokens, asked.tokens);
     let from = answer_interest(tables, reach, to, read, progress.from, progress.made_from)
         .filter(|_| answer.sent == Err(wz_session_core::send_wire_error::SendWireError::NoRoom));
+    answer.told_kept.whole = answer.sent.is_ok();
     (
         answer.told_kept,
         from.map(|from| AnswerProgress {
@@ -3850,7 +3852,7 @@ pub(super) struct OwedAnswer {
     /// it, in a buffer of the build's longest key (`MAX_KEYEXPR_BYTES`).
     key_text: KeyexprBuf,
     #[cfg(feature = "interest-answer")]
-    kept: Option<u32>,
+    by: AggregateBy,
     progress: AnswerProgress,
     /// The member whose Interest a group's answer answers ([`Self::asked_by`]), kept where the
     /// build's domain holds `answer-once`, for the next Interest of that member's id to be known.
@@ -3946,7 +3948,7 @@ impl OwedAnswer {
             key: LinkKey::Every,
             key_text: KeyexprBuf::new(),
             #[cfg(feature = "interest-answer")]
-            kept: None,
+            by: AggregateBy::Current,
             progress,
             asker: [0; ANSWER_ONCE_ALLOWED as usize],
         });
@@ -4072,7 +4074,7 @@ impl OwedAnswer {
             aggregate: asked.aggregate,
             key: LinkKey::Every,
             key_text: KeyexprBuf::new(),
-            kept: asked.kept,
+            by: asked.by,
             progress,
             #[cfg(feature = "group")]
             asker: [0; ANSWER_ONCE_ALLOWED as usize],
@@ -4104,7 +4106,7 @@ impl OwedAnswer {
                 LinkKey::Key(()) => LinkKey::Key(self.key_text.as_str()),
                 LinkKey::PastBound => LinkKey::PastBound,
             },
-            kept: self.kept,
+            by: self.by,
         }
     }
 }
@@ -4204,20 +4206,22 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
             LinkKey::Key(key) => key,
             LinkKey::Every | LinkKey::PastBound => "**",
         };
-        let kept = asked.kept.map_or(0, u64::from);
+        let (id, open) = (u64::from(asked.by.id()), asked.by.is_open());
         // Those that stand now: the last one met may have gone while the answer waited for room,
         // and the row kept, told nothing yet, had no end of it to tell.
         let asked_key = match asked.key {
             LinkKey::Key(key) => Some(key),
             LinkKey::Every | LinkKey::PastBound => None,
         };
-        if self.met.subscribers && self.met.told & TOLD_SUBSCRIBERS == 0 {
-            if (self.subscribers)(asked_key) {
-                let sent = sink.send_declare_subscriber_reply(kept, own, asked.id);
+        if (self.met.subscribers || open && asked.subscribers)
+            && self.met.told & TOLD_SUBSCRIBERS == 0
+        {
+            if open || (self.subscribers)(asked_key) {
+                let sent = sink.send_declare_subscriber_reply(id, own, asked.id);
                 if !self.took(sent) {
                     return;
                 }
-                self.told_kept.subscribers = asked.kept.is_some();
+                self.told_kept.subscribers = asked.by.is_kept();
             }
             self.met.told |= TOLD_SUBSCRIBERS;
         }
@@ -4228,13 +4232,15 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
             && self.met.told & TOLD_QUERYABLES == 0
         {
             // Those that stand now: one that came or went since the Interest was read moved the kept
-            // row's word of them already, and the end says that word once more.
-            if let Some(complete) = (self.queryables)(own) {
-                let sent = sink.send_declare_queryable_reply(kept, own, complete, asked.id);
+            // row's word of them already, and the end says that word once more. One told with none
+            // that stands is not complete: a querier takes a complete one ahead of the others
+            // (`zenoh/src/net/routing/dispatcher/queries.rs` @ `QueryTarget::BestMatching => {`).
+            if let Some(complete) = (self.queryables)(own).or(open.then_some(false)) {
+                let sent = sink.send_declare_queryable_reply(id, own, complete, asked.id);
                 if !self.took(sent) {
                     return;
                 }
-                self.told_kept.queryables = asked.kept.map(|_| complete);
+                self.told_kept.queryables = asked.by.is_kept().then_some(complete);
             }
             self.met.told |= TOLD_QUERYABLES;
         }
@@ -4421,9 +4427,9 @@ type AskingPeer<'v> =
 /// Tell a face the change `delta` through `tell` as the FUTURE Interests in `peer` ask for it: first
 /// each declaration that answers an AGGREGATE one and says another thing for the change
 /// ([`settle_aggregates`]), then the change itself: a subscriber's where a plain one asks for it, or
-/// the peer is told every one, and every queryable's and token's. A peer that asked more than its face
-/// keeps is told every subscriber since, and its end with
-/// its declaration ahead: one that stood before that was not told to it, and the end of an id it
+/// the peer is told every one, and every queryable's and token's. The end of a subscriber the peer
+/// may not have been told of ([`Itself::InPart`]) goes with
+/// its declaration ahead: the end of an id it
 /// does not know ends zenoh-pico's session (`vendor/zenoh-pico/src/session/interest.c` @
 /// `if (prev_decl == NULL) {`), where a declaration of one it holds replaces it. Nothing is told past
 /// a message the link did not take: the change is told again whole, and a retraction told by then
@@ -4438,26 +4444,27 @@ pub(super) fn tell_asked<Abi: EngineCallbacks>(
     mut peer: AskingPeer<'_>,
     tables: &super::CoopTables<Abi>,
 ) -> Option<bool> {
-    let moved = match *delta {
+    let (id, moved) = match *delta {
         Delta::Entity {
             kind,
+            id,
             key,
             complete,
             ..
-        } => Moved {
-            kind,
-            key: key.text(),
-            stands: Some(complete),
-        },
+        } => {
+            let key = key.text();
+            let stands = Some(complete);
+            (id, Moved { kind, key, stands })
+        }
         Delta::EntityGone {
             kind,
+            id,
             key: Some(key),
             ..
-        } => Moved {
-            kind,
-            key,
-            stands: None,
-        },
+        } => {
+            let stands = None;
+            (id, Moved { kind, key, stands })
+        }
         _ => return tell(delta, true),
     };
     let took = settle_aggregates(tell, Some(moved), &mut peer, tables);
@@ -4466,32 +4473,29 @@ pub(super) fn tell_asked<Abi: EngineCallbacks>(
     }
     let mut asked = true;
     if moved.kind == DeclaredKind::Subscriber {
-        match peer.itself(moved.key) {
+        let itself = peer.itself(id, moved.key);
+        match itself {
             // Told nothing, which counts as taken.
             Itself::No => return Some(true),
-            Itself::Asked => {}
+            Itself::Asked | Itself::InPart => {}
             Itself::Unasked => asked = false,
         }
-        if let (false, true, Some(key)) = (
-            moved.stands.is_some(),
-            peer.tells_every(),
-            NamedKey::literal(moved.key),
-        ) {
-            if let Delta::EntityGone { kind, id, .. } = *delta {
-                let took = tell(
-                    &Delta::Entity {
-                        kind,
-                        id,
-                        key,
-                        complete: false,
-                        #[cfg(feature = "group")]
-                        origin: Locality::Any,
-                    },
-                    asked,
-                );
-                if took != Some(true) {
-                    return took;
-                }
+        if let (None, Itself::InPart, Some(key)) =
+            (moved.stands, itself, NamedKey::literal(moved.key))
+        {
+            let took = tell(
+                &Delta::Entity {
+                    kind: moved.kind,
+                    id,
+                    key,
+                    complete: false,
+                    #[cfg(feature = "group")]
+                    origin: Locality::Any,
+                },
+                asked,
+            );
+            if took != Some(true) {
+                return took;
             }
         }
     }
@@ -5254,7 +5258,7 @@ mod tests {
             tokens: false,
             aggregate: false,
             key,
-            kept: None,
+            by: AggregateBy::Current,
         };
         // Each form written over the one before it, where an owed answer is kept.
         let mut owed = None;
@@ -5755,7 +5759,7 @@ mod tests {
                 tokens: false,
                 aggregate: false,
                 key: LinkKey::Every,
-                kept: None,
+                by: AggregateBy::Current,
             };
             let _ = answer_link(
                 tables,
@@ -5915,7 +5919,7 @@ mod tests {
                 tokens: false,
                 aggregate: false,
                 key: LinkKey::Every,
-                kept: None,
+                by: AggregateBy::Current,
             };
             let member = MemberAsk {
                 id: 5,
@@ -6128,7 +6132,7 @@ mod tests {
                 tokens: false,
                 aggregate: false,
                 key: LinkKey::Every,
-                kept: None,
+                by: AggregateBy::Current,
             };
             let (whole, stops, _) = answered(tables, &plain, usize::MAX);
             assert_eq!(
@@ -6143,7 +6147,7 @@ mod tests {
             let aggregate = LinkInterest {
                 aggregate: true,
                 key: LinkKey::Key("demo/**"),
-                kept: Some(9),
+                by: AggregateBy::Kept(9),
                 ..plain
             };
             let (whole, stops, told_kept) = answered(tables, &aggregate, usize::MAX);
@@ -6278,12 +6282,12 @@ mod tests {
                 tokens: false,
                 aggregate: false,
                 key: LinkKey::Every,
-                kept: None,
+                by: AggregateBy::Current,
             };
             let aggregate = LinkInterest {
                 aggregate: true,
                 key: LinkKey::Key("demo/**"),
-                kept: Some(9),
+                by: AggregateBy::Kept(9),
                 ..plain
             };
             // What an answer refused its message past the first `first` with `why` wrote, whether

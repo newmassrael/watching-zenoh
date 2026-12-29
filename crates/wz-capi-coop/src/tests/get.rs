@@ -1662,7 +1662,7 @@ struct Owner {
 pub(super) unsafe fn owner_reply(_owner: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
 
 /// An owner's get's end: its tag kept on the owner.
-unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
+unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64, _end: wz_capi_port::GetOutcome) {
     // SAFETY: the owner is an `Owner` the test leaked.
     unsafe { &*owner.cast::<Owner>() }
         .ended
@@ -2343,6 +2343,101 @@ fn a_get_whose_calls_are_long_ends_as_its_last_final_is_read() {
             assert_eq!(leg.lock().unwrap().replies.len(), 2, "{case}");
             assert!(ended(&leg), "{case}: every Final arrived");
         }
+    });
+}
+
+/// A third node's value is heard within a round of the links while the calls of a get that two peers
+/// flood each take longer than a step's may: one call of each peer's, the clock moving in the calls
+/// alone. The get lasts past many looks at the session's own entries. Turned red by a step that hands
+/// every answer of a batch however long their calls take (`left::CALLS_US`), and by a pass behind such
+/// a look that passes over a link whose input its socket alone holds (`SessionWaits::ASIDE`).
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[test]
+fn a_third_nodes_value_is_heard_within_a_round_of_a_flooded_gets_calls() {
+    use super::listen::{put, world_client, world_listening};
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::query_mode::ConsolidationMode;
+
+    const LASTS_MS: u64 = 12;
+    const REPLIES: u8 = 200;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.max_faces = 3;
+            config.lease_ms = 60_000;
+        });
+        let late = Arc::new(Mutex::new(Vec::new()));
+        let (into, clock) = (late.clone(), sim.clock());
+        listener
+            .declare_entity_on_wire(
+                "demo/third",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let put_us = sample.payload[..8].try_into().expect("the put's time");
+                        into.lock()
+                            .unwrap()
+                            .push(clock.now_us() - u64::from_le_bytes(put_us));
+                    }),
+                ),
+            )
+            .expect("the listener declares the subscriber");
+        let at: SocketAddr = endpoint
+            .strip_prefix("tcp/")
+            .and_then(|at| at.parse().ok())
+            .expect("the endpoint names its port");
+        let peers = [(3, 0xc1), (5, 0xc2)].map(|(n, zid)| {
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, n));
+            sim.tcp_stand_in_dialling(host, at, zid, WhatAmI::Peer)
+        });
+        for peer in &peers {
+            peer.send(Command::Silence);
+        }
+        let third = world_client(&sim, &endpoint, 7, 0xc3);
+        sim.turns_until("the faces", || listener.faces_up() == 3);
+        sim.turns_to_rest();
+
+        let mut opts = remote_get().with_consolidation(ConsolidationMode::None);
+        opts.timeout_ms = 60_000;
+        let clock = sim.clock();
+        let inside: Inside = Arc::new(move || clock.advance_ms(LASTS_MS));
+        let (issued, leg) = ask_running(&listener, "demo/g/*", &opts, None, Some(inside));
+        assert_eq!(issued, Ok(3), "seed {seed:#x}");
+        sim.turns_to_rest();
+        for (peer, key) in peers.iter().zip(["demo/g/a", "demo/g/b"]) {
+            let rid = peer
+                .seen(|s| s.request_ids.last().copied())
+                .expect("the peer holds the query");
+            peer.send(Command::ReplyBatch(rid, key, REPLIES));
+            peer.send(Command::EndReplies(rid));
+        }
+        let mut puts = 0;
+        while !ended(&leg) {
+            put(&third, "demo/third", &sim.clock().now_us().to_le_bytes());
+            puts += 1;
+            assert!(puts < 10_000, "seed {seed:#x}: the get ends");
+            sim.turn();
+        }
+        sim.turns_to_rest();
+        assert_eq!(
+            leg.lock().unwrap().replies.len(),
+            2 * usize::from(REPLIES),
+            "seed {seed:#x}: nothing lost"
+        );
+        let late = late.lock().unwrap();
+        assert_eq!(late.len(), puts, "seed {seed:#x}: every value is heard");
+        let worst = late.iter().max().copied().unwrap_or_default();
+        assert!(
+            worst <= 2 * LASTS_MS * 1_000,
+            "seed {seed:#x}: a value is {worst} us late"
+        );
     });
 }
 

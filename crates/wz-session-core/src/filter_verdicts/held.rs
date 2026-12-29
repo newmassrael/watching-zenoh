@@ -201,6 +201,34 @@ struct Slot<const WORDS: usize> {
     reached: [Wide; WORDS],
 }
 
+/// What is said of the filters' places beside their slots, `SET` words of a bit a place each: of the
+/// first filters in the puts ([`HeldPuts`]), of the others with the slots ([`PutSlots`]).
+#[repr(C)]
+struct Marks<const SET: usize> {
+    /// The places whose slot keeps a put. A place is marked once its slot was written.
+    kept: [AtomicU32; SET],
+    /// The places whose key the links name by no one id ([`HeldPuts::name_apart`]), read and
+    /// written under the session's lock alone.
+    apart: [AtomicU32; SET],
+}
+
+impl<const SET: usize> Marks<SET> {
+    /// No place marked.
+    const fn new() -> Self {
+        Self {
+            kept: [const { AtomicU32::new(0) }; SET],
+            apart: [const { AtomicU32::new(0) }; SET],
+        }
+    }
+
+    /// Mark no place, a word that marks none stored nowhere.
+    fn clear(&self) {
+        for word in self.kept.iter().chain(&self.apart) {
+            set_mark_word(word, 0);
+        }
+    }
+}
+
 /// The put each write filter's plan prepared, a slot a row, `WORDS` the words of a set of the
 /// session's faces. A take keeps one under the session's lock, and a put reads one under none: the
 /// one word `turn` is odd while a slot is written and moves with every keep, so a read that finds
@@ -212,28 +240,43 @@ struct Slot<const WORDS: usize> {
 /// A slot is written the first time a put is kept in it, and at zero no mark is set and the word is
 /// even, so the block a session's open takes zeroed holds puts of which none is kept and the open
 /// writes none of them (`crate::bounded::left_empty`). The slots lie in the puts, or where `S`
-/// reaches them ([`Self::over`]): apart, they are no hole among the fields an open writes. Laid out
+/// reaches them ([`Self::lie_over`]): apart, they are no hole among the fields an open writes, and
+/// the marks of the filters past the first ones ([`NEAR_ROWS`]) lie with them. Laid out
 /// as declared (`repr(C)`), the marks and the word first, so slots that lie here are not touched
 /// until a put is kept.
 #[repr(C)]
 pub struct HeldPuts<const WORDS: usize, S = PutSlots<WORDS>> {
-    /// The places whose slot keeps a put. A place is marked once its slot was written.
-    kept: Places,
+    marks: Marks<NEAR_SET>,
     /// Odd while a slot is written, and two more after each keep.
     turn: AtomicU32,
-    /// The places whose key the links name by no one id ([`Self::name_apart`]), read and written
-    /// under the session's lock alone.
-    apart: Places,
+    /// Whether a mark of either set was put in past the first filters' since the last forget.
+    past: [AtomicU32; PAST],
     slots: S,
 }
 
 /// The slots of a session's prepared puts, one for each row of the write filters, none read before
-/// its place is marked ([`HeldPuts`]).
-#[repr(transparent)]
-pub struct PutSlots<const WORDS: usize>([MaybeUninit<Slot<WORDS>>; FILTER_ROWS]);
+/// its place is marked ([`HeldPuts`]), after the marks of the filters past the first ones.
+#[repr(C)]
+pub struct PutSlots<const WORDS: usize> {
+    marks: Marks<FAR_SET>,
+    slots: [MaybeUninit<Slot<WORDS>>; FILTER_ROWS],
+}
 
-// SAFETY: a slot's type allows any bytes, and none is read before a keep wrote it.
+// SAFETY: at zero no place is marked; a slot's type allows any bytes, and none is read before a
+// keep wrote it.
 unsafe impl<const WORDS: usize> ZeroEmpty for PutSlots<WORDS> {}
+
+impl<const WORDS: usize> PutSlots<WORDS> {
+    /// No place marked and no slot written.
+    const fn new() -> Self {
+        // Zero and not left as they lie: the model checker reads what a word holds before the
+        // first store of it.
+        Self {
+            marks: Marks::new(),
+            slots: [const { MaybeUninit::zeroed() }; FILTER_ROWS],
+        }
+    }
+}
 
 /// Where the slots of prepared puts lie ([`HeldPuts`]): in the puts, or apart, where a session's
 /// block has them among its late rows.
@@ -264,32 +307,75 @@ impl<const WORDS: usize> Default for HeldPuts<WORDS> {
 impl<const WORDS: usize> HeldPuts<WORDS> {
     /// No put kept, over slots of its own.
     pub const fn new() -> Self {
-        // Zero and not left as they lie: the model checker reads what a word holds before the
-        // first store of it.
-        Self::over(PutSlots([const { MaybeUninit::zeroed() }; FILTER_ROWS]))
-    }
-}
-
-impl<const WORDS: usize, S> HeldPuts<WORDS, S> {
-    /// No put kept, over `slots`, which no other puts are kept in.
-    pub const fn over(slots: S) -> Self {
         Self {
-            kept: Places::new(),
+            marks: Marks::new(),
             turn: AtomicU32::new(0),
-            apart: Places::new(),
-            slots,
+            past: [const { AtomicU32::new(0) }; PAST],
+            slots: PutSlots::new(),
         }
     }
 }
 
+impl<const WORDS: usize, S> HeldPuts<WORDS, S> {
+    /// Lie at `at` with no put kept, over `slots`, which no other puts are kept in.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self`, aligned for it and all zero.
+    pub unsafe fn lie_over(at: NonNull<Self>, slots: S) {
+        // SAFETY: the caller's contract; every other field is words, which say at zero that no put
+        // is kept and none is being kept.
+        unsafe { addr_of_mut!((*at.as_ptr()).slots).write(slots) };
+    }
+}
+
 impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
+    /// The slots, and the marks that lie with them.
+    #[inline(always)]
+    fn apart_from_here(&self) -> &PutSlots<WORDS> {
+        self.slots.borrow()
+    }
+
+    /// Word `on` of the places whose slot keeps a put.
+    #[inline(always)]
+    fn kept_word(&self, on: usize) -> Option<&AtomicU32> {
+        word_in(&self.marks.kept, || &self.apart_from_here().marks.kept, on)
+    }
+
+    /// Whether the slot at place `at` keeps a put, its mark read with `order`.
+    #[inline(always)]
+    fn keeps(&self, at: usize, order: Ordering) -> bool {
+        let (on, bit) = place_bit(at);
+        self.kept_word(on)
+            .is_some_and(|word| word.load(order) & bit != 0)
+    }
+
+    /// Word `on` of the places named apart.
+    fn apart_word(&self, on: usize) -> Option<&AtomicU32> {
+        word_in(
+            &self.marks.apart,
+            || &self.apart_from_here().marks.apart,
+            on,
+        )
+    }
+
+    /// Put place `bit` of `word`, word `on` of its set, in the set, stored with `order`. Under the
+    /// session's lock.
+    fn mark(&self, word: Option<&AtomicU32>, on: usize, bit: u32, order: Ordering) {
+        let Some(word) = word else {
+            return;
+        };
+        if HAS_FAR && on >= NEAR_SET {
+            say_past(&self.past, true);
+        }
+        word.store(word.load(Ordering::Relaxed) | bit, order);
+    }
+
     /// The slot of the row at `at` of the filters, `None` past them.
     #[inline(always)]
     fn slot(&self, at: usize) -> Option<&MaybeUninit<Slot<WORDS>>> {
         const LAST: usize = FILTER_ROWS.saturating_sub(1);
-        let PutSlots(slots) = self.slots.borrow();
         // A place past the rows wraps past the slots.
-        slots.get(if S::FROM_THE_END {
+        self.apart_from_here().slots.get(if S::FROM_THE_END {
             LAST.wrapping_sub(at)
         } else {
             at
@@ -334,7 +420,8 @@ impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
         for (at, word) in slot.reached.iter().enumerate() {
             word.store(held.get(at).copied().unwrap_or(0));
         }
-        self.kept.set(at, true, Ordering::Release);
+        let (on, bit) = place_bit(at);
+        self.mark(self.kept_word(on), on, bit, Ordering::Release);
         self.turn.store(turn.wrapping_add(2), Ordering::Release);
     }
 
@@ -392,8 +479,11 @@ impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
     /// plan stands on, a row's way or its node, or a verdict moved. Under the session's lock, before
     /// it is let go of.
     pub fn forget_all(&self) {
-        self.kept.clear();
-        self.apart.clear();
+        self.marks.clear();
+        if names_past(&self.past) {
+            self.apart_from_here().marks.clear();
+            say_past(&self.past, false);
+        }
     }
 
     /// Say that the links the puts of the row `filter` names go to name its key by no one id, so no
@@ -402,13 +492,16 @@ impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
     /// asked, or owes its peer the key's declaration, which the next put finds otherwise. Under the
     /// session's lock.
     pub fn name_apart(&self, filter: WriteFilterHandle) {
-        self.apart.set(filter.place(), true, Ordering::Relaxed);
+        let (on, bit) = place_bit(filter.place());
+        self.mark(self.apart_word(on), on, bit, Ordering::Relaxed);
     }
 
     /// Whether the key of the row `filter` names is said to be named apart
     /// ([`Self::name_apart`]). Under the session's lock.
     pub fn named_apart(&self, filter: WriteFilterHandle) -> bool {
-        self.apart.contains(filter.place(), Ordering::Relaxed)
+        let (on, bit) = place_bit(filter.place());
+        self.apart_word(on)
+            .is_some_and(|word| word.load(Ordering::Relaxed) & bit != 0)
     }
 
     /// Whether a put may be kept for the row `filter` names: a row whose place is not marked keeps
@@ -416,7 +509,7 @@ impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
     /// mark since. What lets a put no plan stands for take no lock to learn so.
     #[inline(always)]
     pub fn marked(&self, filter: WriteFilterHandle) -> bool {
-        self.kept.contains(filter.place(), Ordering::Relaxed)
+        self.keeps(filter.place(), Ordering::Relaxed)
     }
 
     /// A copy of the put kept for the row `filter` names and of the faces the take that kept it
@@ -434,7 +527,7 @@ impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
     ) -> Option<(Kept, FaceSlots<WORDS>)> {
         let turn = self.turn.load(Ordering::Acquire);
         let at = filter.place();
-        if turn & 1 != 0 || !self.kept.contains(at, Ordering::Acquire) {
+        if turn & 1 != 0 || !self.keeps(at, Ordering::Acquire) {
             return None;
         }
         // SAFETY: the place was marked with release after every word of its slot was stored, and
@@ -662,19 +755,33 @@ mod tests {
         assert_eq!(size_of::<Slot<2>>(), 56 + 8, "a word a word");
     }
 
+    type Apart = HeldPuts<WORDS, crate::placed::PlacedRef<PutSlots<WORDS>>>;
+
+    /// Puts at `at`, which is zero, over `slots`.
+    ///
+    /// # Safety
+    /// `slots` are read through the puts for no longer than they stand, and not borrowed mutably
+    /// meanwhile.
+    unsafe fn over<'a>(at: &'a mut MaybeUninit<Apart>, slots: &'a PutSlots<WORDS>) -> &'a Apart {
+        // SAFETY: the caller's; the place is whole once its handle is written.
+        unsafe {
+            let slots = crate::placed::PlacedRef::of_place(NonNull::from(slots));
+            Apart::lie_over(NonNull::from(&mut *at).cast(), slots);
+            at.assume_init_ref()
+        }
+    }
+
     /// Puts over slots that lie apart are kept there and read back as those over their own are, and
     /// take no byte for them but the handle they are reached by; the first row's slot is the last.
     /// Turned red by a keep or a read of slots other than the ones the puts were made over
-    /// (`HeldPuts::over`), or by slots that lie apart from their start (`PutPlaces`).
+    /// (`HeldPuts::lie_over`), or by slots that lie apart from their start (`PutPlaces`).
     #[test]
     fn puts_over_slots_apart_are_kept_there() {
-        use crate::placed::PlacedRef;
-        type Apart = HeldPuts<WORDS, PlacedRef<PutSlots<WORDS>>>;
-        let slots = PutSlots([const { MaybeUninit::zeroed() }; FILTER_ROWS]);
+        let slots = PutSlots::new();
+        let mut puts = MaybeUninit::zeroed();
         // SAFETY: the slots stand in this frame past every read of them, and nothing borrows them
         // mutably.
-        let at = unsafe { PlacedRef::of_place(NonNull::from(&slots)) };
-        let puts = Apart::over(at);
+        let puts = unsafe { over(&mut puts, &slots) };
         let row = handle(3);
         assert!(!puts.marked(row));
         // SAFETY: one thread keeps, one put at a time, and the key outlives every read.
@@ -682,19 +789,47 @@ mod tests {
         let (kept, _) = puts.read(row, false).expect("the put kept is read");
         // SAFETY: the key is a constant.
         assert_eq!(unsafe { kept.text() }, "demo/apart");
-        let PutSlots(written) = &slots;
         // SAFETY: the keep above wrote the slot of its row whole.
-        let slot = unsafe { written[FILTER_ROWS - 1 - row.place()].assume_init_ref() };
+        let slot = unsafe { slots.slots[FILTER_ROWS - 1 - row.place()].assume_init_ref() };
         assert_eq!(slot.key_len.load(Ordering::Relaxed), "demo/apart".len());
-        assert_eq!(
-            size_of::<Apart>() + size_of::<PutSlots<WORDS>>(),
-            size_of::<HeldPuts<WORDS>>() + size_of::<usize>()
+        assert!(
+            size_of::<Apart>() + size_of::<PutSlots<WORDS>>()
+                <= size_of::<HeldPuts<WORDS>>() + 2 * size_of::<usize>()
         );
+    }
+
+    /// The puts of filters past the first ones are marked with the slots: a keep of the last
+    /// filter's marks no place here, its put is read back and forgotten with every other, and a key
+    /// named apart there is so until then. Turned red by a forget that leaves the far marks
+    /// (`HeldPuts::forget_all`), or by a far place marked among the first ones (`word_in`).
+    #[test]
+    fn a_put_of_a_filter_past_the_first_ones_is_marked_with_the_slots() {
+        let slots = PutSlots::new();
+        let mut puts = MaybeUninit::zeroed();
+        // SAFETY: as in the test above.
+        let puts = unsafe { over(&mut puts, &slots) };
+        let bits = 3 << 16 | u32::try_from(FILTER_ROWS).expect("a place of 16 bits");
+        let last = WriteFilterHandle::from_bits(NonZeroU32::new(bits).expect("a generation"))
+            .expect("a handle's word");
+        assert_eq!(last.place(), FILTER_ROWS - 1);
+        let near = |set: &[AtomicU32]| set.iter().any(|word| word.load(Ordering::Relaxed) != 0);
+        for _ in 0..2 {
+            // SAFETY: one thread keeps, one put at a time, and the key outlives every read.
+            unsafe { puts.keep(last, "demo/last", head(7), SEND, false, &reached(1, &[0])) };
+            puts.name_apart(last);
+            assert!(puts.read(last, false).is_some(), "the put kept is read");
+            assert!(puts.named_apart(last));
+            assert_eq!(near(&puts.marks.kept), FAR_ROWS == 0);
+            assert_eq!(near(&puts.marks.apart), FAR_ROWS == 0);
+            puts.forget_all();
+            assert!(!puts.marked(last) && !puts.named_apart(last), "forgotten");
+            assert!(puts.read(last, false).is_none());
+        }
     }
 
     /// Puts at a place of zero bytes, written by nothing, hold none and keep one as those made do,
     /// and verdicts there hold no row's. Turned red by a mark or a word that reads as kept at zero
-    /// (`Places::contains`, `word_of`).
+    /// (`HeldPuts::keeps`, `RowWords::of`).
     #[test]
     fn puts_and_verdicts_at_zero_bytes_hold_none() {
         let puts = MaybeUninit::<HeldPuts<WORDS>>::zeroed();
@@ -711,8 +846,8 @@ mod tests {
         let verdicts = MaybeUninit::<FilterVerdicts>::zeroed();
         // SAFETY: as above, for the verdicts.
         let verdicts = unsafe { verdicts.assume_init_ref() };
-        assert!(word_of(&verdicts.words, row, PUBLISHED).is_none());
-        assert!(!verdicts.written.contains(row.place(), Ordering::Relaxed));
+        assert!(verdicts.0.of(row, PUBLISHED).is_none());
+        assert!(verdicts.names_none());
     }
 
     /// The marks lie before the slots, and the slots end the puts. Turned red by the compiler's
@@ -721,10 +856,9 @@ mod tests {
     fn the_marks_lie_before_the_slots() {
         type Puts = HeldPuts<WORDS>;
         let slots = core::mem::offset_of!(Puts, slots);
-        assert!(core::mem::offset_of!(Puts, kept) < slots);
+        assert!(core::mem::offset_of!(Puts, marks) < slots);
         assert!(core::mem::offset_of!(Puts, turn) < slots);
-        assert!(core::mem::offset_of!(Puts, apart) < slots);
-        let end = slots + size_of::<[MaybeUninit<Slot<WORDS>>; FILTER_ROWS]>();
+        let end = slots + size_of::<PutSlots<WORDS>>();
         assert!(size_of::<Puts>() - end < core::mem::align_of::<Puts>());
     }
 

@@ -890,7 +890,7 @@ impl<F: CellFlag> RxRegion<F> {
     #[cfg(feature = "session-unicast-accept")]
     pub fn starved(&self) -> bool {
         match &self.bytes {
-            RxBytes::Pool { pool, starved, .. } => *starved && pool.in_use() >= pool.capacity(),
+            RxBytes::Pool { pool, starved, .. } => *starved && pool.is_dry(),
             _ => false,
         }
     }
@@ -1046,6 +1046,18 @@ impl<F: CellFlag> LinkTables<F> {
     /// The pool of receive buffers: what a payload a link lent is found in, to share its buffer.
     pub const fn rx(&self) -> CountedByteCells<F> {
         self.rx
+    }
+
+    /// Have the receive pool commit the memory of a buffer as one is first claimed, where `late` says it
+    /// is not committed yet. Said before a link is lent the tables.
+    ///
+    /// # Safety
+    /// `late` was made for the column the pool's cells are, of the block they lie in, and stands as long
+    /// as any copy of the tables.
+    #[cfg(wz_rows_late)]
+    pub unsafe fn leave_rx(&mut self, late: wz_heap::late_commit::SharedRef) {
+        // SAFETY: the caller's.
+        unsafe { self.rx.leave(late) };
     }
 
     /// How many links hold buffers of these tables now.
