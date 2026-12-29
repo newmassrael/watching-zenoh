@@ -15,6 +15,7 @@
 use core::mem::size_of;
 use core::net::IpAddr;
 
+use super::asked::{InterfaceRequest, Socket};
 use super::Entry;
 
 /// The most bytes a read of a dump takes: a dump's datagram is never longer than the larger of
@@ -64,14 +65,6 @@ fn bytes_at<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
     bytes.get(at..at.checked_add(N)?)?.try_into().ok()
 }
 
-/// `struct ifreq` as the two requests read it: a name, then the index or the flags at the front
-/// of the rest.
-#[repr(C)]
-struct InterfaceRequest {
-    name: [u8; libc::IFNAMSIZ],
-    data: [u8; 24],
-}
-
 /// Rounds `len` up to the four bytes every message and attribute is aligned to.
 const fn aligned(len: usize) -> usize {
     (len + 3) & !3
@@ -94,28 +87,7 @@ fn name_of(bytes: &[u8]) -> &[u8] {
     bytes.split(|byte| *byte == 0).next().unwrap_or_default()
 }
 
-/// A socket the walk opens and closes.
-struct Socket(libc::c_int);
-
 impl Socket {
-    /// A socket of `domain`, `kind` and `protocol`, or `None` when the system gave none.
-    fn open(domain: libc::c_int, kind: libc::c_int, protocol: libc::c_int) -> Option<Self> {
-        // SAFETY: `socket` takes three integers and returns a descriptor or -1.
-        let fd = unsafe { libc::socket(domain, kind | libc::SOCK_CLOEXEC, protocol) };
-        Self::of(fd)
-    }
-
-    /// The socket `fd` names, or none where the call that made it failed (`fd` below zero). A
-    /// socket is made only of a descriptor that was made: one made of a failure and let go of would
-    /// close a descriptor no one owns, and leave `errno` naming that close and not the failure.
-    fn of(fd: libc::c_int) -> Option<Self> {
-        if fd < 0 {
-            None
-        } else {
-            Some(Self(fd))
-        }
-    }
-
     /// The name and the flags of the interface `index` names, read into `name`: the name's
     /// length and the flags, or `None` when it no longer exists.
     fn interface(&self, index: u32, name: &mut [u8; libc::IFNAMSIZ]) -> Option<(usize, i32)> {
@@ -156,21 +128,7 @@ impl Socket {
         let flags = (libc::NLM_F_REQUEST | libc::NLM_F_DUMP) as u16;
         request[6..8].copy_from_slice(&flags.to_ne_bytes());
         request[8..12].copy_from_slice(&seq.to_ne_bytes());
-        // SAFETY: an all-zero `sockaddr_nl` is the kernel's address but for its family.
-        let mut kernel: libc::sockaddr_nl = unsafe { core::mem::zeroed() };
-        kernel.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-        // SAFETY: `request` and `kernel` are whole and live for the call, their sizes given.
-        let sent = unsafe {
-            libc::sendto(
-                self.0,
-                request.as_ptr().cast(),
-                REQUEST_BYTES,
-                0,
-                core::ptr::from_ref(&kernel).cast(),
-                size_of::<libc::sockaddr_nl>() as libc::socklen_t,
-            )
-        };
-        if usize::try_from(sent).ok() != Some(REQUEST_BYTES) {
+        if !self.asks_kernel(&request) {
             return false;
         }
         loop {
@@ -215,13 +173,6 @@ impl Socket {
                 rest = rest.get(aligned(len)..).unwrap_or_default();
             }
         }
-    }
-}
-
-impl Drop for Socket {
-    fn drop(&mut self) {
-        // SAFETY: the descriptor `open` returned, closed once.
-        unsafe { libc::close(self.0) };
     }
 }
 
@@ -330,22 +281,6 @@ fn each_entry_in(buffer: &mut [u8], visit: &mut dyn FnMut(Entry<'_>)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A socket the system refused is none, and closes nothing: `errno` still names what the
-    /// failed call set. Turned red by a socket made of the failure and let go of, whose close of a
-    /// descriptor below zero sets `EBADF`.
-    #[test]
-    fn a_socket_the_system_refused_closes_nothing() {
-        // SAFETY: the calling thread's own `errno`, written once here.
-        unsafe { *libc::__errno_location() = libc::EMFILE };
-        assert!(Socket::of(-1).is_none());
-        // SAFETY: the calling thread's own `errno`, read.
-        let named = unsafe { *libc::__errno_location() };
-        assert_eq!(named, libc::EMFILE, "the failure is what errno names");
-        let made = Socket::open(libc::AF_INET, libc::SOCK_DGRAM, 0)
-            .expect("CONTROL: the host makes a datagram socket");
-        assert!(made.0 >= 0);
-    }
 
     /// The room is the smaller of the host's page, asked of the system another way, and 8 KiB.
     /// Turned red by a room of the most on a host of 4 KiB pages.
