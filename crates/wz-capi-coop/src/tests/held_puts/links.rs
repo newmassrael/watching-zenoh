@@ -739,6 +739,10 @@ fn a_put_left_to_the_nodes_in_a_run_goes_to_the_other_links() {
 fn an_answer_whose_link_a_node_stands_for_waits_with_no_end() {
     let wait_us = crate::tests::client_config().tx_queue.wait_before_close_us;
     each_seed(|seed| {
+        // How many replies fill the link and what the session holds for it, which the first pass finds
+        // by the one refused past them. The second makes no more: where a reply waits in its call, that
+        // one would take the time the answers held are to wait out short of the lease.
+        let mut fills = 1000;
         for stands in [true, false] {
             let two = Two::new(seed, Door::Plain, CongestionControl::Drop);
             let (sim, engine) = (&two.sim, &two.engine);
@@ -755,7 +759,7 @@ fn an_answer_whose_link_a_node_stands_for_waits_with_no_end() {
                 Ok(())
             );
             let mut made = 0;
-            while made < 1000 {
+            while made < fills {
                 let parts = wz_session_core::query_sink::AnswerParts::keyed(HISTORY, &[0x5a; 512]);
                 let from = wz_session_core::query_sink::ReplyFrom::default();
                 let reply = engine.reply_query(two.rows[0], HISTORY, &(&parts).into(), from);
@@ -765,6 +769,7 @@ fn an_answer_whose_link_a_node_stands_for_waits_with_no_end() {
                 made += 1;
             }
             assert!(made < 1000, "CONTROL: the link is full");
+            fills = made;
             if !stands {
                 assert_eq!(engine.let_go_of_link(NonNull::from(&node)), Ok(()));
             }

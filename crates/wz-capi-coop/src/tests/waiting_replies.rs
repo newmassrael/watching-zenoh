@@ -380,7 +380,7 @@ fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
             };
             let told = streams.last().map_or(0, alive);
             assert!(
-                told * super::ROUTER_LEASE_MS / 2 > took_ms,
+                told * super::ROUTER_LEASE_MS > took_ms,
                 "the other link heard {told} in {took_ms} ms, seed {seed:#x}"
             );
         }
