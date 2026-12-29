@@ -249,6 +249,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_request_after_take)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_passes)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_places)");
+    println!("cargo:rustc-check-cfg=cfg(wz_request_planned)");
     println!("cargo:rustc-check-cfg=cfg(wz_issue_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
@@ -284,6 +285,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_puts_let_go)");
     println!("cargo:rustc-check-cfg=cfg(wz_lane_finds_lost)");
     println!("cargo:rustc-check-cfg=cfg(wz_waits_find_lost)");
+    println!("cargo:rustc-check-cfg=cfg(wz_counts_refused)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_unsent)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
@@ -294,6 +296,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_peer_progress)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_end_apart)");
+    println!("cargo:rustc-check-cfg=cfg(wz_drop_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_in_line)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
@@ -701,8 +704,13 @@ fn main() {
     let send_legs = pushes || request_passes || request_after_take;
     // A get's issue that waits for its links' room with nothing of the session held, where a link
     // may be taken apart meanwhile, keeps the get standing by a leg of its own.
-    if (request_passes || request_after_take) && !in_place {
+    // The dial role's one face is told a request by the plan of the take that decides the get.
+    let request_planned = queries && dial_alone && plans && !in_place;
+    if ((request_passes || request_after_take) && !in_place) || request_planned {
         println!("cargo:rustc-cfg=wz_issue_waits");
+    }
+    if request_planned {
+        println!("cargo:rustc-cfg=wz_request_planned");
     }
     // A get's request is written to each face once the take that decided the get is let go of, as
     // a put's leg is, where another thread can stand behind the session's lock and each face's
@@ -737,10 +745,15 @@ fn main() {
         && (set("CARGO_FEATURE_ROUTER")
             || plans
             || (send_lock && (send_legs || set("CARGO_FEATURE_QUERYABLE"))));
-    if sends_lend
-        || set("CARGO_FEATURE_SESSION_CLOSE_INGRESS")
-        || set("CARGO_FEATURE_TRANSPORT_STATS")
-    {
+    // The second kind walks every face, under the session's lock where it keeps each place
+    // (`Session::under_places`).
+    println!("cargo:rustc-check-cfg=cfg(wz_reads_links)");
+    let reads_links =
+        set("CARGO_FEATURE_SESSION_CLOSE_INGRESS") || set("CARGO_FEATURE_TRANSPORT_STATS");
+    if reads_links {
+        println!("cargo:rustc-cfg=wz_reads_links");
+    }
+    if sends_lend || reads_links {
         println!("cargo:rustc-cfg=wz_lends_actions");
     }
     // A pass of such a send asks of a face it finds by its place whether another send's wait stands
@@ -789,6 +802,12 @@ fn main() {
     if peer_progress || set("CARGO_FEATURE_LINK_SETTINGS") {
         println!("cargo:rustc-cfg=wz_links_end_apart");
     }
+    // A link that a message that may be dropped waited for in vain keeps what its peer had still to
+    // take then, until which no such message waits for it again (`PeerProgress::falls_behind`): read
+    // under a send place held apart from what the session's lock and a lock of every send hold.
+    if peer_progress && pushes && links_owe && (plans || !threads) {
+        println!("cargo:rustc-cfg=wz_drop_marks");
+    }
     // A reply waits as such a send does: one its link has no room for and the session no place to
     // hold, made in its query's callback or, where its write is made in the take that decided it, by
     // the program's own thread (`Session::reply_lacks_room`), and each of that thread where the write
@@ -821,6 +840,15 @@ fn main() {
         (send_waits || one_link || in_place || owes_answers) && stated(LINK_OWES) == Some(true);
     if window_waits {
         println!("cargo:rustc-cfg=wz_window_waits");
+    }
+    // A message its last pass left with no room on a link is lost on that link by no send of the
+    // link's own: a sender's that waits for none, and a retried put's or an all-or-none put's, whose
+    // offers and askings count nothing.
+    let gives_up = pushes
+        && set("CARGO_FEATURE_LISTEN")
+        && (set("CARGO_FEATURE_ADMISSION_RETRY") || set("CARGO_FEATURE_ATOMIC_TX"));
+    if set("CARGO_FEATURE_LINK_FACTS") && !one_link && (send_waits || gives_up) {
+        println!("cargo:rustc-cfg=wz_counts_refused");
     }
     // A put that passes a face again, after a wait for its room or a retry's pause, may find the
     // link it waited on gone, and is then the send that link failed.

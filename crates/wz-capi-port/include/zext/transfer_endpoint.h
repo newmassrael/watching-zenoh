@@ -281,9 +281,16 @@ typedef struct zext_transfer_endpoint_options_t {
                             has one say so, and named for that long since
                             it failed too. Its node is the one at the far
                             end of the link a sample came over, where the
-                            program names it. That last one is told ZEXT_TRANSFER_EVENT_FAILED
-                            again, of 0 bytes: what it ended may have been
-                            the next message, sent again under the name */
+                            program names it. That last one is told
+                            ZEXT_TRANSFER_EVENT_FAILED again, of 0 bytes:
+                            what it ended may have been the next message,
+                            sent again under the name. Where more messages
+                            failed, or found every place taken, than the
+                            places keep the names of, no piece under an
+                            unknown name opens a message until those lost
+                            could be named no more: a whole one may be
+                            passed over then, told as failed the same way
+                            where a place can keep its name */
   uint32_t put_bytes;    /* the most bytes of one sample it puts; 0 the
                             default, 1400. Since revision
                             @abi-revision(transfer-endpoint-put-bytes) */
@@ -732,7 +739,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_bind(
  * every sample it owes is put; one that finds no room on a link that is up is
  * put again at the next drive, until the receiver has taken none for stall_ms
  * (ZEXT_TRANSFER_END_STALLED), and a receiver no link reaches ends at once
- * (ZEXT_TRANSFER_END_GONE). A piece the protocol puts to the key that one
+ * (ZEXT_TRANSFER_END_GONE). A receiver that is given up is told so by the
+ * first drive that finds room for it, whose message is over by then, before
+ * it is offered the next one. A piece the protocol puts to the key that one
  * link had no room for is put again to the node there alone, and the pieces
  * after it wait for that; a node that takes none for stall_ms is put no more
  * of the message, the others are, and the receiver whose node it is ends

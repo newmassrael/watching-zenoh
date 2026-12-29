@@ -2829,9 +2829,11 @@ z_result_t wz_capi_c_transfer_endpoint_bind(
  * and every sample it owes is put; one that finds no room on a link that is
  * up is put again at the next drive, until the receiver has taken none for
  * stall_ms, and one to a node no link of the session reaches is
- * unreachable. A piece the protocol puts to the key that one link had no
- * room for is put again to the node there alone, and the pieces after it wait
- * for that; a node that takes none for stall_ms is put no more of the
+ * unreachable. A receiver that is given up is told so by the first drive
+ * that finds room for it, whose message is over by then, before it is
+ * offered the next one. A piece the protocol puts to the key that one link
+ * had no room for is put again to the node there alone, and the pieces after
+ * it wait for that; a node that takes none for stall_ms is put no more of the
  * message, the others are, and the receiver whose node it is ends stalled, as
  * does each receiver no node was named for in a protocol that says nothing
  * back. next_ms (may be NULL) receives how many milliseconds may

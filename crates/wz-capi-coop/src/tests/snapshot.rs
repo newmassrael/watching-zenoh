@@ -114,6 +114,43 @@ pub(super) fn keys(leg: &Arc<Mutex<Leg>>) -> Vec<String> {
     keys
 }
 
+/// A token alive on a key named by an id the session holds no key of is told to its snapshot as a
+/// reply lost, after the token beside it. Turned red by a token let go of as it is read with its
+/// snapshot told nothing (`registry::lend_token`), which takes what is left for all that is alive.
+#[test]
+fn a_token_on_a_key_the_session_cannot_read_is_told_to_its_snapshot() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        router.send(Command::HoldToken(10, "demo/snap/a"));
+        router.send(Command::HoldToken(11, "demo/snap/b"));
+        sim.reads_until(&engine, "the router to hold its tokens", || {
+            router.seen(|s| s.held == 2)
+        });
+        let answers = || {
+            let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+            assert_eq!(issued, Ok(1), "one leg: the link's peer");
+            sim.reads_until(&engine, "the leg to end", || leg.lock().unwrap().ended);
+            let mut replies = core::mem::take(&mut leg.lock().unwrap().replies);
+            // The tokens come in no set order; an Err names no key and comes last.
+            replies.sort_by(|(_, one, _), (_, two, _)| {
+                (one.is_empty(), one).cmp(&(two.is_empty(), two))
+            });
+            replies
+        };
+        let alive = |key: &str| (ReplyKind::Put, key.to_owned(), Vec::new());
+        assert_eq!(
+            answers(),
+            [alive("demo/snap/a"), alive("demo/snap/b")],
+            "CONTROL: both are read"
+        );
+        sim.unname_next("demo/snap/a");
+        let lost = (ReplyKind::Err, String::new(), b"Reply lost".to_vec());
+        assert_eq!(answers(), [alive("demo/snap/b"), lost]);
+    });
+}
+
 /// The router holds three tokens and answers the snapshot with the two on the asked key, each
 /// as a reply carrying the token's key and no payload, then its DeclFinal ends the leg. The
 /// CONTROL is the third token, on a key the snapshot does not name, which must not come back; and

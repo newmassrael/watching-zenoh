@@ -367,6 +367,7 @@ fn host_made(
             CARRIED_SECURE,
         )
         .map_err(|refused| zerror!("{refused}"))?,
+        ..Default::default()
     };
     #[cfg(feature = "transport_tls")]
     let links = {
