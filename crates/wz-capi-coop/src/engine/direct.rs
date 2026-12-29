@@ -17563,9 +17563,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // group due again within its tick (`group::GroupPump::due_us`).
         let owes = pump.owes_sends(now_us);
         // Ahead of the place and the lock, so no sender waits for what the system is asked.
-        if owes {
-            pump.look_at_interface(now_us);
-        }
+        pump.look_at_interface(now_us);
         #[cfg(test)]
         if owes {
             self.takes.group_step_waits.fetch_add(1, Ordering::Relaxed);

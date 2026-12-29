@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What the kernel is asked of one interface, over a socket made for the question: whether it
-//! holds an address. A few hundred bytes of the caller's stack, nothing from any heap, and no
+//! What the kernel is asked of one interface, over a socket made for the question: whether it is
+//! up and holds an address. A few hundred bytes of the caller's stack, nothing from any heap, and no
 //! wait, so a session asks it while it runs; the whole list is `super::each_interface`'s.
 
 use core::mem::size_of;
@@ -11,6 +11,7 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// `struct ifreq` as the requests here read it: a name, then what the request is of at the front
 /// of the rest: the index, the flags or an address.
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub(super) struct InterfaceRequest {
     pub(super) name: [u8; libc::IFNAMSIZ],
@@ -70,34 +71,67 @@ impl Drop for Socket {
     }
 }
 
-/// Whether the interface `name` of index `index` holds `address`; yes where the system could not
-/// be asked, as nothing says it lost it.
+/// Whether the interface of index `index` is up and holds `own`, where one is asked of it; yes where
+/// the system could not be asked, as nothing says it lost either. The interface is asked by `name`,
+/// one of that index, or by the name it has now.
 #[cfg(feature = "host-multicast")]
-pub(super) fn holds(name: &str, index: u32, address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => holds_v4(name, address),
-        IpAddr::V6(address) => holds_v6(index, address),
+pub(super) fn stands(index: u32, name: Option<&[u8]>, own: Option<IpAddr>) -> bool {
+    let mut text = [0u8; libc::IF_NAMESIZE];
+    let name = match name {
+        Some(name) => name,
+        None => {
+            // SAFETY: `text` is writable for the `IF_NAMESIZE` bytes the call writes at most.
+            if unsafe { libc::if_indextoname(index, text.as_mut_ptr().cast()) }.is_null() {
+                return false;
+            }
+            text.split(|&byte| byte == 0).next().unwrap_or_default()
+        }
+    };
+    let Some(request) = InterfaceRequest::of(name) else {
+        return false;
+    };
+    is_up(request)
+        && own.is_none_or(|own| match own {
+            IpAddr::V4(own) => holds_v4(request, own),
+            IpAddr::V6(own) => holds_v6(index, own),
+        })
+}
+
+#[cfg(feature = "host-multicast")]
+impl InterfaceRequest {
+    /// A request of the interface `name`, of nothing yet; `None` for a name with no room for its
+    /// end, which is no interface's.
+    fn of(name: &[u8]) -> Option<Self> {
+        let mut request = Self {
+            name: [0; libc::IFNAMSIZ],
+            data: [0; 24],
+        };
+        (request.name)
+            .get_mut(..name.len())
+            .filter(|into| into.len() < libc::IFNAMSIZ)?
+            .copy_from_slice(name);
+        Some(request)
     }
 }
 
-/// [`holds`] of an IPv4 address: `SIOCGIFADDR` handed an address answers with it where the
-/// interface holds it, and with the first it holds otherwise (`net/ipv4/devinet.c` @
-/// `if (tryaddrmatch) {`).
+/// Whether the interface `request` names is up (`SIOCGIFFLAGS`).
 #[cfg(feature = "host-multicast")]
-fn holds_v4(name: &str, address: Ipv4Addr) -> bool {
-    let mut request = InterfaceRequest {
-        name: [0; libc::IFNAMSIZ],
-        data: [0; 24],
+fn is_up(mut request: InterfaceRequest) -> bool {
+    let Some(asked) = Socket::open(libc::AF_INET, libc::SOCK_DGRAM, 0) else {
+        return true;
     };
-    // A name with no room for its end is no interface's.
-    let Some(into) = request
-        .name
-        .get_mut(..name.len())
-        .filter(|into| into.len() < libc::IFNAMSIZ)
-    else {
-        return false;
-    };
-    into.copy_from_slice(name.as_bytes());
+    // SAFETY: `request` is a whole `struct ifreq` the call reads the name from and writes the flags
+    // into, live for the call.
+    let answered = unsafe { libc::ioctl(asked.0, libc::SIOCGIFFLAGS as _, &mut request) } == 0;
+    let flags = i16::from_ne_bytes([request.data[0], request.data[1]]);
+    answered && libc::c_int::from(flags) & libc::IFF_UP != 0
+}
+
+/// Whether the interface `request` names holds an IPv4 address: `SIOCGIFADDR` handed an address
+/// answers with it where the interface holds it, and with the first it holds otherwise
+/// (`net/ipv4/devinet.c` @ `if (tryaddrmatch) {`).
+#[cfg(feature = "host-multicast")]
+fn holds_v4(mut request: InterfaceRequest, address: Ipv4Addr) -> bool {
     // `struct sockaddr_in`: the family, the port, the address.
     request.data[..2].copy_from_slice(&(libc::AF_INET as libc::sa_family_t).to_ne_bytes());
     request.data[4..8].copy_from_slice(&address.octets());
@@ -110,7 +144,7 @@ fn holds_v4(name: &str, address: Ipv4Addr) -> bool {
     answered && request.data[4..8] == address.octets()
 }
 
-/// [`holds`] of an IPv6 address: the routing socket asked for that one address of the interface,
+/// Whether the interface of index `index` holds an IPv6 address: the routing socket asked for that one address of the interface,
 /// which the kernel answers within the send, with it or with an error (`net/ipv6/addrconf.c` @
 /// `ifa = ipv6_get_ifaddr(tgt_net, addr, dev, 1);`).
 #[cfg(feature = "host-multicast")]
