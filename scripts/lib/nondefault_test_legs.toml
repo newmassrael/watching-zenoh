@@ -5667,6 +5667,7 @@
 "wz-capi-pico:*:24b1f6a5 advanced-source-retention" = ""
 "wz-capi-pico:*:24b1f6a5 advanced-time-grammar" = ""
 "wz-capi-pico:*:24b1f6a5 app-transport" = ""
+"wz-capi-pico:*:24b1f6a5 call-cause" = ""
 "wz-capi-pico:*:24b1f6a5 callbacks-refused" = ""
 "wz-capi-pico:*:24b1f6a5 commit-rows" = ""
 "wz-capi-pico:*:24b1f6a5 concurrent-reads" = ""
@@ -8953,6 +8954,10 @@
 # holds them (`tests::one_thread::`); the tests that start threads are left out of the build.
 "wz-host-sync:tests::one_thread:::064cf814" = "wz-host-sync|hook|tests::one_thread::|"
 "wz-host-sync:tests::one_thread:::064cf814 one-thread" = ""
+
+# A thread's own words in the form of one thread, where they are the words themselves.
+"wz-host-sync:thread_words::tests:::064cf814" = "wz-host-sync|hook|thread_words::tests::|"
+"wz-host-sync:thread_words::tests:::064cf814 one-thread" = ""
 
 # The fixed backing in a build with an allocator (`bounded-heapless`): a key deeper than its chunks
 # is refused by every relation.
