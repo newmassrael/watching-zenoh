@@ -7187,6 +7187,11 @@ trait LegAfterTake<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// by default: no row stands for a put.
     #[cfg(all(wz_send_lock, wz_send_waits))]
     fn on_wait(&self) {}
+
+    /// A pass found no room on the links of the faces `on`, which a further pass offers the leg
+    /// again unless their sender has `given_up` waiting for it (`ReportedLegs::left_waiting`).
+    #[cfg(all(feature = "link-report", wz_send_lock, wz_send_waits))]
+    fn left_waiting(&self, _on: &DroppedOn, _given_up: bool) {}
 }
 
 /// Which of the session's faces a fan-out of a put sends to, and how
@@ -11427,13 +11432,13 @@ struct GetSend<'a> {
     /// descriptor of.
     #[cfg(feature = "transport-shm")]
     shm: InShm<'a>,
-    /// Whether the link of the face sent to last had its sends closed once the send returned,
-    /// whether it took the request or not, or held no link by a plan's write: the link ended
-    /// within the call that sent the request, and its reaching the peer is not known. What that
-    /// face's `Self::told` settles its leg as (`link_report::LinkOutcome::Aborted`), whatever the
-    /// session makes of such a face.
+    /// What the leg of the face sent to last is settled as by that face's `Self::told`, whatever the
+    /// session makes of such a face: where the link had its sends closed once the send returned,
+    /// whether it took the request or not (`link_report::of_closed`), or held no link by a plan's
+    /// write; and dropped where the request's own wait for room was spent, though the link ends for
+    /// it.
     #[cfg(feature = "link-report")]
-    cut_now: core::cell::Cell<bool>,
+    cut_now: core::cell::Cell<Option<link_report::LinkOutcome>>,
     /// The caller's report of the get's sends, where it states one, which `Self::told` settles the
     /// leg of each face in.
     #[cfg(feature = "link-report")]
@@ -11448,6 +11453,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     #[cfg_attr(not(wz_request_after_take), inline(never))]
     #[cfg_attr(wz_request_after_take, inline)]
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
+        #[cfg(feature = "link-report")]
+        self.cut_now.set(None);
         #[cfg(all(wz_one_link, not(wz_in_place)))]
         let before = actions.set_room_ask(if self.waits {
             wz_session_core::session_actions::RoomAsk::Waits
@@ -11472,7 +11479,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
             self.cut_by(GetFate::Lost);
         }
         #[cfg(feature = "link-report")]
-        self.cut_now.set(!actions.sends_open());
+        if self.cut_now.get().is_none() && !actions.sends_open() {
+            self.cut_now.set(Some(link_report::of_closed(
+                actions,
+                took == FaceTook::Sent,
+            )));
+        }
         took == FaceTook::Sent
     }
 
@@ -11499,15 +11511,15 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         // A leg its link's gate refused is counted as taken, and nothing of it was sent. One its
         // link's end cut off may have reached the peer or not, whether the link took it or not.
         #[cfg(feature = "link-report")]
-        let cut = self.cut_now.replace(false);
+        let cut = self.cut_now.replace(None);
         #[cfg(feature = "link-report")]
         if let Some(report) = self.report {
             report.settle(
                 at,
                 if gated {
                     link_report::LinkOutcome::Refused(link_report::LinkRefusal::Gate)
-                } else if cut {
-                    link_report::LinkOutcome::Aborted
+                } else if let Some(cut) = cut {
+                    cut
                 } else if took {
                     link_report::LinkOutcome::Sent
                 } else if ended {
@@ -11534,7 +11546,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         // Its link ended between the decision and the write: no link refused it, whatever the
         // send before this one came to.
         #[cfg(feature = "link-report")]
-        self.cut_now.set(true);
+        self.cut_now.set(Some(link_report::LinkOutcome::Aborted));
         <Self as SendTo<C, D>>::told(self, at, false);
     }
 }
@@ -11688,6 +11700,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Reque
     fn on_wait(&self) {
         (self.on_wait)();
     }
+
+    #[cfg(all(feature = "link-report", wz_send_lock, wz_send_waits))]
+    fn left_waiting(&self, on: &DroppedOn, given_up: bool) {
+        self.send.left_waiting(on, given_up);
+    }
 }
 
 #[cfg(wz_request_places)]
@@ -11760,6 +11777,15 @@ impl GetSend<'_> {
     #[cfg(wz_request_places)]
     fn not_yet(&self, at: usize) {
         self.note_leg(at, false, false, false);
+    }
+
+    /// The links of the faces `on` have no room for the request, whose issue waits for it unless it
+    /// has `given_up` (`ReportedLegs::left_waiting`).
+    #[cfg(all(feature = "link-report", wz_issue_waits))]
+    fn left_waiting(&self, on: &DroppedOn, given_up: bool) {
+        if let Some(report) = self.report {
+            report.left_waiting(on, given_up);
+        }
     }
 
     /// A peer of the get is not asked, its link having ended (`GetFate::Lost`) or not taken the
@@ -11892,6 +11918,10 @@ impl GetSend<'_> {
                 false
             }
             Err(why) => {
+                #[cfg(feature = "link-report")]
+                if why == SendWireError::Expired {
+                    self.cut_now.set(Some(link_report::LinkOutcome::Dropped));
+                }
                 self.refused.set(Some(why));
                 false
             }
@@ -12084,7 +12114,7 @@ impl<'a> GetSend<'a> {
             #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
             #[cfg(feature = "link-report")]
-            cut_now: core::cell::Cell::new(false),
+            cut_now: core::cell::Cell::new(None),
             #[cfg(feature = "link-report")]
             report: None,
         }
@@ -12192,7 +12222,7 @@ fn a_gets_message_settles_its_report_as_each_link_made_of_it() {
     told(2, false);
     send.ended_now.set(true);
     told(3, false);
-    send.cut_now.set(true);
+    send.cut_now.set(Some(LinkOutcome::Aborted));
     told(4, true);
     let outcomes: Vec<_> = caller.entries().iter().map(|entry| entry.2).collect();
     let made = [
@@ -22038,11 +22068,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "push")]
                 droppable: wait.droppable() && again.is_none(),
                 again,
-                no_room: Some(no_room),
+                no_room: Some(&mut *no_room),
                 sender,
                 wait: Some(wait),
             };
             let sent = self.legs_after_take(leg, fan, again.map_or(to, Again::faces));
+            #[cfg(feature = "link-report")]
+            leg.left_waiting(no_room, spent || self.waits_for_no_room());
             if sent.is_err() {
                 outcome = sent;
             }
@@ -22149,6 +22181,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.request_pass(&passes, false, None, &mut no_room);
         if !no_room.is_empty() {
             self.hold_for_the_wait(send);
+            #[cfg(feature = "link-report")]
+            send.left_waiting(&no_room, self.waits_for_no_room());
         }
         self.until_room(
             to.as_of(),
@@ -22156,6 +22190,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ((), no_room),
             room_wait::EachPass::new(&mut |spent, again, no_room| {
                 self.request_pass(&passes, spent, again, no_room);
+                #[cfg(feature = "link-report")]
+                send.left_waiting(no_room, spent || self.waits_for_no_room());
             }),
             |(), _| (),
         );
@@ -22295,6 +22331,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
         };
+        #[cfg(feature = "link-report")]
+        send.send.left_waiting(to, self.waits_for_no_room());
         self.until_room(
             to.as_of(),
             wait,
@@ -22313,11 +22351,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(all(feature = "push", feature = "replay-cache"))]
                     to: None,
                     again,
-                    no_room: Some(no_room),
+                    no_room: Some(&mut *no_room),
                     sender,
                     wait: Some(wait),
                 };
                 self.request_pass(&leg, fan, again.map_or(to, Again::faces));
+                #[cfg(feature = "link-report")]
+                send.send
+                    .left_waiting(no_room, spent || self.waits_for_no_room());
             }),
             |(), _| (),
         );
@@ -23975,7 +24016,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "transport-shm")]
                 shm,
                 #[cfg(feature = "link-report")]
-                cut_now: core::cell::Cell::new(false),
+                cut_now: core::cell::Cell::new(None),
                 #[cfg(feature = "link-report")]
                 report: reported.as_ref(),
             };

@@ -2424,6 +2424,7 @@
 "wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 host-sys" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 lease-expiry-close" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 link-loss-detail" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 link-report" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 listen" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 liveliness" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::4eb0a282 liveliness-get" = ""
@@ -2471,6 +2472,7 @@
 "wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
 "wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb admission-retry" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb atomic-tx" = ""
+"wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb link-report" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb listen" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb model" = ""
 "wz-capi-coop:tests::calls_beside_a_loss:::7a43c9bb publish-targets" = ""
@@ -4019,6 +4021,7 @@
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 host-sys" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 lease-expiry-close" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 link-loss-detail" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 link-report" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 listen" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 liveliness" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 liveliness-get" = ""
@@ -4038,6 +4041,7 @@
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb admission-retry" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb atomic-tx" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb link-report" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb listen" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb model" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb publish-targets" = ""
@@ -4048,6 +4052,7 @@
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 -default" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 connectivity" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 link-report" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 listen" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 publish-targets" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 push" = ""
@@ -5248,6 +5253,17 @@
 "wz-capi-coop:tests::took_in_part:::5295080a publish-target" = ""
 "wz-capi-coop:tests::took_in_part:::5295080a query" = ""
 "wz-capi-coop:tests::took_in_part:::5295080a queryable" = ""
+
+# The same where every face shares the session's send lock.
+"wz-capi-coop:tests::took_in_part:::8cb79542" = "wz-capi-coop|hook|tests::took_in_part::|"
+"wz-capi-coop:tests::took_in_part:::8cb79542 admission-retry" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 link-report" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 listen" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 local-subscriber" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 publish-reached-targets" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 publish-target" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 query" = ""
+"wz-capi-coop:tests::took_in_part:::8cb79542 queryable" = ""
 
 # The rate and size limits and the QoS overwrite of a session's traffic policy
 # (`access-downsampling`, `access-quota`, `access-qos-overwrite`): each face and each link
