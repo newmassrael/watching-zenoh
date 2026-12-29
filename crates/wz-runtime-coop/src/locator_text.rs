@@ -404,7 +404,7 @@ pub fn admits_keys(endpoint: &str) -> bool {
         // Its link reads one key by its own reader, which no set holds.
         Scheme::Unixpipe => {
             use wz_session_core::locator_grammar::{split_once_byte, UNIXPIPE_FILE_MASK_KEY};
-            return view.admits_keys(&|pair: &str| {
+            return view.admits_keys(LinkKeys::BUILT, &|pair: &str| {
                 split_once_byte(pair, b'=').is_some_and(|(key, _)| key == UNIXPIPE_FILE_MASK_KEY)
             });
         }
@@ -421,7 +421,7 @@ pub fn admits_keys(endpoint: &str) -> bool {
             view.locator
         );
     }
-    view.admits_keys(&|pair: &str| read.reads(pair))
+    view.admits_keys(read, &|pair: &str| read.reads(pair))
 }
 
 /// Whether every key the config of a sealed link's endpoint, read as `view`, states is one a link of
@@ -437,7 +437,12 @@ pub fn has_sealed_keys_alone(view: &EndpointView<'_>) -> bool {
         Scheme::QuicDatagram => quic_keys(),
         _ => tls_text_keys(),
     };
-    view.admits_keys(&|pair: &str| read.reads(pair))
+    let known = match view.scheme {
+        #[cfg(feature = "dtls")]
+        Scheme::Dtls => TLS_PSK_KEYS,
+        _ => read,
+    };
+    view.admits_keys(known, &|pair: &str| read.reads(pair))
 }
 
 /// Whether `view` is a `tls/` endpoint of the `dtls` transport that states a buffer of its socket,
@@ -988,8 +993,9 @@ fn tell_passed_over(key: &str) -> bool {
         return false;
     }
     wz_session_core::diag_warn!(
-        "endpoint metadata key `{key}` is read by no link here and is passed over, as upstream's \
-         links pass over a key they do not read; later such keys are passed over untold"
+        "endpoint metadata key `{}` is read by no link here and is passed over, as upstream's \
+         links pass over a key they do not read; later such keys are passed over untold",
+        wz_session_core::endpoint::named_key(key, LinkKey::LONGEST)
     );
     true
 }
