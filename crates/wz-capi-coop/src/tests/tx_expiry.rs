@@ -438,6 +438,86 @@ fn a_peer_that_speaks_and_reads_nothing_for_three_leases_keeps_its_link_and_hear
     });
 }
 
+/// A session that bounds how long its peer may take nothing ends the link of one that goes on
+/// speaking and takes nothing for that long, no sooner and at most as long again after it, though
+/// the peer's lease is shorter and never ran out; a peer that takes some within each bound keeps its
+/// link however long its reader is slow. Turned red by a bound no look of the link's deadlines reads
+/// (`wz_session_core::transport_timers`), or by one whose time a byte taken does not start again
+/// (`StreamFlow::takes_nothing_ms`).
+#[cfg(all(feature = "push", feature = "listen", feature = "reader-never-waits"))]
+#[test]
+fn a_peer_that_speaks_and_takes_nothing_past_the_stated_bound_loses_its_link() {
+    use super::sim::speak_beside;
+    const LEASE_MS: u64 = 2_000;
+    const BOUND_MS: u64 = 3_000;
+    const STEP_MS: u32 = 100;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _peer = sim.tcp_stand_in_leasing(STAND_IN_AT, ROUTER_ZID, LEASE_MS, CatchAll::Held);
+        let publisher = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xbe),
+                    tx_queue: keeping(None),
+                    ..config
+                })
+                .under(super::entity_tables::lowered(|limits| {
+                    limits.select_link_tx_no_progress_ms(BOUND_MS as usize)
+                }))
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        sim.rest(&publisher);
+        let put = |payload: &[u8]| {
+            publisher
+                .publish_on_wire_all(KEY, &WireKey::literal(), payload, &blocking())
+                .expect("a put its stream took a part of is sent")
+        };
+        // One step of the session, its peer heard in it: whether its link stands.
+        let step = || {
+            speak_beside(STAND_IN_AT);
+            let _ = SessionDrive::step_once(&*publisher, STEP_MS);
+            let stands = publisher.faces_up() == 1;
+            sim.advance_ms(u64::from(STEP_MS));
+            stands
+        };
+        let clock = sim.clock();
+        let since_ms = |from: u64| (clock.now_us() - from) / 1_000;
+        for round in 0..4 {
+            sim.cut_the_next_write(STAND_IN_AT, 5);
+            put(b"slow");
+            let from = clock.now_us();
+            while since_ms(from) < BOUND_MS - 1_000 {
+                assert!(step(), "round {round} (seed {seed:#x})");
+            }
+            sim.give_room(STAND_IN_AT);
+            // A step that finds input reads it before it writes, and its peer speaks beside each: the rest
+            // of the cut frame leaves in a later one. The next put is made on a link that owes nothing, as
+            // one made while the link still owes that rest has no room and its own wait is spent.
+            let mut steps = 0;
+            while steps == 0 || publisher.owes_write() {
+                assert!(step(), "round {round} (seed {seed:#x})");
+                steps += 1;
+                assert!(steps < 10, "the rest left with the room (seed {seed:#x})");
+            }
+        }
+        assert_eq!(sim.cut_writes().len(), 4, "CONTROL: a part went each time");
+        sim.cut_the_next_write(STAND_IN_AT, 5);
+        put(b"never");
+        let from = clock.now_us();
+        while step() {
+            assert!(
+                since_ms(from) <= 2 * BOUND_MS + u64::from(STEP_MS),
+                "the link still stands (seed {seed:#x})"
+            );
+        }
+        assert!(
+            since_ms(from) >= BOUND_MS,
+            "ended {} ms after its last byte (seed {seed:#x})",
+            since_ms(from)
+        );
+    });
+}
+
 /// A blocking put lost as its wait for room ends is told once on the link target, with what becomes
 /// of its session: closed, with no Close written to the peer, which reads again before the session
 /// takes the close, as upstream deletes the transport and queues no frame
@@ -1392,7 +1472,7 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
         } else {
             1_000_000..CLOSE_WAIT_US
         };
-        for (first, second, reads_at_us, ends_us) in [
+        let stated = [
             (Some(leased(SHORT_LEASE_MS)), None, 1_000_000, by_lease),
             #[cfg(feature = "link-times")]
             (
@@ -1408,7 +1488,8 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
                 2_500_000,
                 2_500_000..LONG_WAIT_MS * 1_000,
             ),
-        ] {
+        ];
+        for (first, second, reads_at_us, ends_us) in stated {
             let sim = Sim::new(seed);
             let gone = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
             let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);

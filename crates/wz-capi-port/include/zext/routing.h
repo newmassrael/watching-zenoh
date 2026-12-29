@@ -286,23 +286,35 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *                had no room for the request to the end of the send's wait, or
  *                refused it;
  *   "Reply lost" a reply was longer than the longest message the session
- *                rejoins; or it came while the closure ran for another, the
- *                session had no room to keep it till that call returned, and
- *                no link brought it whose read could stop before it: it is of
- *                a queryable or a token of the session itself, of a member
- *                of a group, or passed on by the session as a router. A
+ *                rejoins; or it named its key by an id the session holds no
+ *                key of, so none can say what it answers; or it came while the
+ *                closure ran for another, the session had no room to keep it
+ *                till that call returned, and no link brought it whose read
+ *                could stop before it: it is of a queryable or a token of the
+ *                session itself, of a member of a group, or passed on by the
+ *                session as a router. A
  *                reply a link brings is not lost for want of that room (A
- *                SLOW CLOSURE).
- *   "Not linked yet" the get was made while the session's links were still to
- *                be opened, as an open that returned before them leaves them
- *                (zext/session.h, link-activation): a node one of them
- *                reaches was not asked. A get made after that node is linked
- *                asks it.
+ *                SLOW CLOSURE). A channel of zenoh-pico's says it of its own:
+ *                see A CHANNEL OF REPLIES;
+ *   "Not linked yet" of a session whose open returned before its links: one
+ *                whose steps open them (zext/session.h, link-activation
+ *                at-first-run and dials-at-first-run), or one the application
+ *                drives (zext_config_set_drive). The get had no link and no
+ *                group to ask, and the session still dials an endpoint that
+ *                never answered. Where its steps open them, until its first
+ *                dials were each answered or refused, also: a node one of them
+ *                reaches was not asked, whether or not others were. Told only
+ *                where the get had no reply, a sample or an error, of a node, or
+ *                of a queryable or a token of the session itself. A get made
+ *                after that node is linked asks it.
  * One is told: "Timeout" where the deadline ended the get, else the first of
- * the other four that came. A z_close made after the get ended changes nothing
- * of it. Not told: a get with no node to ask as it was made on a session whose
- * links were opened, or that has none to dial and no group to join, whose
- * closure is dropped alone; a get the call answers an error for, which that
+ * "Link lost", "Link full" and "Reply lost" that came, else "Not linked yet".
+ * A z_close made after the get ended changes nothing
+ * of it. Not told, the closure dropped alone: a get asked of a linked node
+ * once those first dials are over, though another endpoint never answers; a
+ * get with no node to ask on a session whose open waited for its links, or
+ * whose every endpoint was linked once or is given up, or that has none to dial
+ * and no group to join; a get the call answers an error for, which that
  * code tells; and a get the program ended itself, by z_close, its querier's
  * undeclaration or z_cancellation_token_cancel. A call still asking its nodes
  * as another thread calls z_close answers ZEXT_ERR_SESSION_CLOSED, whether or
@@ -330,6 +342,31 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *     z_query_reply there answers the error, and the get ends short of it;
  *   - a datagram link (udp) holds nobody back: what its socket has no room for
  *     while it is not read is lost, as any datagram is.
+ *
+ * A CHANNEL OF REPLIES. zenoh-pico's channels (z_fifo_channel_reply_new,
+ * z_ring_channel_reply_new) keep the replies the program has not received yet,
+ * in the memory the library has for what a program holds at once. A reply that
+ * memory has no room for is not kept.
+ * @arm(multi-threaded)
+ * A fifo first waits for the program to let some go.
+ * @arm-end
+ * @arm(single-threaded)
+ * Nothing waits for room, as nobody could make any meanwhile.
+ * @arm-end
+ * A program that receives is told: after the last reply the channel kept, the
+ * receive hands one error reply, "Reply lost" as above, and
+ * Z_CHANNEL_DISCONNECTED only after it. It is the channel's own word, handed
+ * once however many were lost, and beside the one the session tells of the
+ * get. A channel dropped before is not told. Not told either: a reply a full
+ * ring drops for a newer one, as zenoh-pico does.
+ * @arm(single-threaded)
+ * A reply that finds a fifo full is dropped, as zenoh-pico does, and told as
+ * one that memory had no room for: make a fifo for as many replies as come
+ * between two receives.
+ * @arm-end
+ * Drop each reply before you receive the next, or, in a build
+ * with the object-pool capability, reserve the replies and the payload bytes
+ * you keep (zext_object_pool_reserve, zext/memory.h), and none is lost so.
  *
  * destination (get-to-peer): the one node the get is asked of, by its zenoh
  * id: it is asked on the link that reaches that node and on no other, not of
@@ -414,8 +451,8 @@ typedef struct zext_liveliness_get_options_t {
 
 /* The options of each declaring function beside upstream's: the set of links
  * the entity, or the key's declaration, is declared on. A subscriber's, a
- * queryable's and a querier's say how the set is read too (link_rule,
- * zext/links.h); a struct_size that ends before link_rule, a program's built
+ * queryable's, a querier's and a token's say how the set is read too
+ * (link_rule, zext/links.h); a struct_size that ends before link_rule, a program's built
  * before the member, states no rule. */
 typedef struct zext_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
@@ -459,6 +496,9 @@ typedef struct zext_liveliness_token_options_t {
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   zext_link_set_t links;
+  /* Past the base, since revision @abi-revision(every-link): */
+  uint8_t link_rule;        /* ZEXT_LINK_RULE_* bits; zero: as before */
+  uint8_t reserved_rule[7]; /* zero */
 } zext_liveliness_token_options_t;
 
 /* A liveliness subscriber's: the set of links it is declared on. */
@@ -586,8 +626,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr(
  * as the set admits them: a declaration on a key outside the set answers
  * ZEXT_ERR_KEY_OUTSIDE_SET, one in a role the set does not declare on its key
  * ZEXT_ERR_KEY_ROLE_UNDECLARED. A closed session handed no set takes no key.
- * Sized: the whole struct is its base. Part of the unstable surface; the
- * function is in a build with the key-set-closed capability. */
+ * Sized: the whole struct is its base. An entity's row is 4 bytes and stays so.
+ * Requires: key-set-closed. Stable. */
 typedef struct zext_key_set_entity_t {
   zext_entity_kind_t kind;
   uint8_t link_set; /* the number of the entity's set of links
@@ -639,8 +679,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_set(
  * through. told names the links whose peer holds it, told_unnamed a link no
  * slot names; last_error is ZEXT_ERR_TRANSPORT_TX_FAILED while a link that owes
  * it waits to send again a turn it refused, Z_OK otherwise. The reserved
- * members are written zero. Sized: the whole struct is its base. Part of the
- * unstable surface; the function is in a build with the token-state
+ * members are written zero. Sized: the whole struct is its base. Stable; the
+ * function is in a build with the token-state
  * capability, apart from switch-doors: a program reads a token's state without
  * stating any set. */
 typedef struct zext_liveliness_token_state_t {
@@ -672,7 +712,7 @@ zext_liveliness_token_get_state(const z_loaned_liveliness_token_t *token,
  * as a link that has just come up is told, at the pace the session states.
  * Nothing the session holds changes: each entity keeps its id and its route.
  * For a program that holds that a peer lost declarations the session made.
- * Part of the unstable surface.
+ * Requires: redeclare. Stable.
  *
  * The number of links told (0 when none is up), ZEXT_ERR_SESSION_CLOSED for a
  * closed session, ZEXT_ERR_UNSUPPORTED when the library keeps no record of
@@ -710,8 +750,7 @@ zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
  * A subscriber's allowed origin and a queryable's completeness and allowed
  * origin, which zenoh-pico reads once, as it declares the entity, read back
  * and changed in place, in a build with the entity-settings capability. The
- * entity keeps its id, its callback and its key. Part of the unstable
- * surface; off by default. */
+ * entity keeps its id, its callback and its key. Stable; off by default. */
 
 /* The bits of zext_entity_settings_t::stated. */
 #define ZEXT_ENTITY_SETTINGS_COMPLETE ((uint32_t)1u << 0)
@@ -791,8 +830,7 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * (zext_config_apply_document): a dictionary handed here replaces the
  * document's, a form stated for an endpoint here replaces the document's
  * for that endpoint, and what is not stated here is the document's.
- * Part of the unstable surface, and present only in a build with the
- * shared-key-ids capability.
+ * Requires: shared-key-ids. Stable.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config, a NULL array with entries, or a NULL
  * key; Z_EINVAL for a key that is not UTF-8 or not a canonical key
@@ -817,8 +855,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_ids(
  * written as the config writes it. A link whose endpoint no statement names
  * takes the session's form; a second statement for one endpoint replaces the
  * first. A link is named by its endpoint because the peer's zid is not known
- * before the handshake. Part of the unstable surface, and present only in a
- * build with the key-wire-forms capability, which shared-key-ids brings. A
+ * before the handshake. Requires: key-wire-forms, which shared-key-ids
+ * brings. Stable. A
  * shared form needs the dictionary: z_open refuses it with Z_EINVAL in a
  * config that states none.
  *

@@ -128,7 +128,12 @@
                                       had room for it on any pass. And a
                                       declaration: the session has room for it
                                       once a peer is told that an entity
-                                      undeclared before it went */
+                                      undeclared before it went, which it
+                                      waits for only where more entities were
+                                      undeclared, beside a link that takes
+                                      nothing, than its tables had places
+                                      idle; nothing is lost, and the same
+                                      call is taken later */
 #define ZEXT_ERR_SESSION_CLOSING (-13) /* zext_close with
                                       ZEXT_CLOSE_STAY_CLOSING and a
                                       timeout_ms: the session's threads and
@@ -185,11 +190,19 @@
                                         taken, hand it in again after
                                         drained */
 
-/* What z_open returns for groups over the program's transport that the
- * session's receive could not tell apart: two groups on one port, or one group
- * on two interfaces, where the transport's table does not state the datagram
- * fact (transport.h, ZEXT_DATAGRAM_FACT_*) that tells them apart. Refused at
- * the later group's join, before it is joined. */
+/* What z_open returns for two groups of the session on one port whose datagrams
+ * its links cannot tell apart. Nothing is bound, dialled or joined, whatever
+ * the session is told to go on without: each group would hear the other.
+ *
+ * Told apart are two groups of different addresses, and one address joined on
+ * two interfaces: on Linux, Android and Windows, and in a library with the
+ * group-shared-port capability on macOS. Over the program's transport it is
+ * what the transport's table states (transport.h): ZEXT_DATAGRAM_FACT_DESTINATION for different
+ * addresses, and ZEXT_DATAGRAM_FACT_INTERFACE with it for one address on two
+ * interfaces.
+ * Never told apart: one address, a group's own or in its #join= list, where a
+ * locator names no #iface=, both name one, or one names it by a name and the
+ * other by an address. */
 #define ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31)
 
 /* ---- -33 to -40: a closed key set --------------------------------------- */

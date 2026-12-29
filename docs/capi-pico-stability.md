@@ -33,8 +33,8 @@ build host runs it as long as the question asks, for example
 ## 2. What it runs
 
 The suite is `crates/wz-capi-pico/tests/stability.rs`, an executable of its own because it counts
-the process's allocations with a global allocator. Its three tests are `#[ignore]`d, and the lane
-runs them with `--ignored`.
+the process's allocations with a global allocator. Its three tests, and those of how a storm reads
+a refusal, are `#[ignore]`d, and the lane runs them with `--ignored`.
 
 Two sessions of the pico ABI in one process, a listening one and a dialling one, are joined by a
 transport the program supplies (`app-transport`, the `zext_transport_*` doors) whose other side
@@ -167,11 +167,14 @@ go of or made before is not, and one moved by a reallocation is counted where it
 | a closure the library never drops | each callback context is counted when it is made and when its drop runs; the counts must meet once the sessions are gone, a get still pending when its session closed included |
 | a program transport never released | the transport's `drop` must run once for each of the two, after the sessions and the program let go |
 | memory that grows | the process counts the allocations it holds; a storm may leave fewer than 4,096 behind (a leak per call or per reopened session is many times that), and the sequence may grow by less than one allocation for every two pairs over its second half |
+| a call refused for no reason | every refusal is read by its code and by what the run saw around the call, the dialling session's links by the bytes and the ends that crossed the pipe; a declaration refused for want of a transport is explained only where that session had lost a link and none stood all through the call, and one whose dials were never answered fails the run |
 | a definitely lost block, an invalid read or write | the sequence again under valgrind's memcheck (`--leak-check=full --errors-for-leak-kinds=definite`) |
 
 ## 6. Reading a red
 
-- The seed is the first line of each test's output; set `WZ_STABILITY_SEED` to it to run the same
+- A storm and the sequence each run in a process of their own, so what they count is theirs alone,
+  and what one printed is shown where it fails. The seed is its first line there, and the lane
+  prints it at its start; set `WZ_STABILITY_SEED` to it to run the same
   mix again. The seed fixes the calls and the faults, not how the threads interleave, so a red that
   depends on an interleaving may need a few runs to come back.
 - A watchdog abort ends the run with a signal and a report headed `stability watchdog:`. The thread

@@ -7024,7 +7024,7 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg close-burst -- _runci_guarded_test "C1mc close-burst" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_burst_of_small_puts_before_a_close_is_not_left_in_the_open_frame --test-threads=1
     _runci_leg round-trips -- _runci_guarded_test "C1mc round-trips" \
-        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- round_trip --test-threads=1
+        cargo test -p wz-capi-pico --features "$features,config-limits" --test model_sessions -- round_trip --test-threads=1
     _runci_leg close-refuses-writes -- _runci_guarded_test "C1mc close-refuses-writes" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session --test-threads=1
     _runci_leg teardown -- _runci_guarded_test "C1mc teardown" \
@@ -17179,7 +17179,7 @@ layer_c1bs_live_capture() {
             echo "  C1bs FAIL: could not locate the built test binary" >&2
             return 1
         fi
-        bin="$WZ_ARTIFACTS/crates/$bin"
+        bin="$WZ_ARTIFACTS/$bin"
     }
         # Three ways to hold CAP_NET_RAW, tried in this order: the process already
         # has it, non-interactive sudo (a hosted runner), or the namespace sandbox of
@@ -22014,11 +22014,11 @@ layer_p_throughput_differential() {
 # `WZ_STABILITY_CYCLES` pairs in sequence. With none of them set it is bounded at a few minutes.
 # What it covers and how to read a red: docs/capi-pico-stability.md.
 #
-# Two legs over the stress executable of wz-capi-pico (`tests/stability.rs`, whose four tests are
+# Two legs over the stress executable of wz-capi-pico (`tests/stability.rs`, whose tests are
 # `#[ignore]`d so that no default sweep runs them), the memory legs and the link legs:
 #
-#   1. The four tests in a debug build: the three storms, and the reading of a storm's refusals
-#      by their cause, which is held with the storms it judges. Worker threads put, get and declare while a chaos thread
+#   1. Its tests in a debug build: the three storms, and those of how a storm reads a refusal by
+#      its cause, which are held with the storms they judge. Worker threads put, get and declare while a chaos thread
 #      closes and reopens the sessions under them, over a transport the program supplies that
 #      blocks, splits, loses and cuts what it is handed (seeded). A watchdog aborts the run with
 #      every thread's state when one stops; the runtime's lock-order checker stops a thread that
@@ -22031,6 +22031,8 @@ layer_p_throughput_differential() {
 #      (measured on one build host, at main and at the fourth PoC landing alike: +4 allocations
 #      a pair for seven pairs, then flat, then fewer as idle threads end; six pairs read
 #      [140, 144, 148, 152, 152, 156] and failed the bound of 8 with nothing leaked).
+#      `WZ_TEST_ALONE` says to the test that this process is its own (wz_host_test_support,
+#      `ran_alone`): it would otherwise run in a child, which valgrind does not follow.
 #
 # The seed is printed; `WZ_STABILITY_SEED` set to it runs the same mix again. With none set the lane
 # takes one from the clock, so successive runs explore different mixes.
@@ -22079,7 +22081,8 @@ print(found[0])')" || [[ -z "$bin" ]]; then
             return 1
         fi
         if ! _runci_guarded_test "Layer S (the sequential sessions under valgrind)" \
-            env WZ_STABILITY_CYCLES="${WZ_STABILITY_VALGRIND_CYCLES:-16}" WZ_STABILITY_TIME_SCALE=20 \
+            env WZ_TEST_ALONE=1 \
+            WZ_STABILITY_CYCLES="${WZ_STABILITY_VALGRIND_CYCLES:-16}" WZ_STABILITY_TIME_SCALE=20 \
             valgrind --error-exitcode=97 --leak-check=full --errors-for-leak-kinds=definite \
             --show-leak-kinds=definite "$bin" --ignored --nocapture --test-threads=1 --exact \
             sessions_opened_and_closed_in_sequence_leave_no_allocation_behind; then

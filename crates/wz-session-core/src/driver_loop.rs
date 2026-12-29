@@ -428,7 +428,8 @@ pub enum IterationEvent<'a, 'f> {
     /// declaration of the peer's may have been among them ([`crate::sn::GapEnd`]): fired before the
     /// frame that showed the jump is read, at every such jump. Whoever keeps what the peer declared
     /// reads it from here on as missing one, which reaches every entity
-    /// (`crate::slot_observer::SlotObserverOf::miss_declarations_among`), until the link is gone.
+    /// (`crate::slot_observer::SlotObserverOf::miss_declarations_among`), until the peer said again
+    /// what it declares (`crate::reask`) or the link is gone.
     /// Ungated, as the others. `Copy`.
     DeclarationsMissed,
     /// R311y784 — a multicast group peer left, by its own Close or by lease
@@ -473,10 +474,11 @@ pub enum IterationEvent<'a, 'f> {
     /// consumer's match — stays feature-independent; only the producer (the
     /// shared RX dispatch SSOT) is `session-multicast`-gated. `Copy`.
     MulticastPeerArrived(crate::face_table::PeerFacts),
-    /// A group's member that had been let go of while it stood, and was met again, was heard by a
-    /// JOIN at which what it declared is to be asked for
+    /// A group's member was heard by a JOIN at which what it declared is to be asked for, being owed
     /// (`crate::multicast_dispatch::MulticastDispatcher::asks_returned`): after its arrival is
-    /// told, and at JOINs after it until its answer was heard. Ungated, as the others. `Copy`.
+    /// told, and at JOINs after it until its answer was heard; or one at which the last ask is to be
+    /// ended (`crate::multicast_dispatch::MulticastDispatcher::ends_ask`), no member owing it an
+    /// answer. Ungated, as the others. `Copy`.
     MulticastPeerReturned,
     /// A node's JOIN was turned away for want of a row in the group's member table
     /// (`crate::multicast_dispatch::JoinRefuse::PeerTableFull`): nothing the node sends is heard
@@ -1384,6 +1386,25 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         Some(crate::wireexpr_resolve::ViewedParts::of(
             &push.keyexpr().body,
         ))
+    }
+
+    /// The number its session gave the Push this record lends, one it sends both on a link and to a
+    /// group ([`crate::way_number`]). `None` for a Push of no number, for one past what a number is
+    /// counted in, which no session gives, and when the record is of another kind.
+    #[cfg(all(
+        feature = "group-link-once",
+        feature = "storage-profile",
+        any(feature = "pubsub-put", feature = "pubsub-delete")
+    ))]
+    pub fn way_number(&self) -> Option<u32> {
+        #[cfg(feature = "rx-push")]
+        if let RecordView::Push(push) = self.record {
+            let entries = crate::ext_view::walked(push.view.extensions.as_option());
+            let number =
+                crate::ext_nodeid::read_z64_of(entries, crate::way_number::WAY_NUMBER_EXT_HEADER)?;
+            return u32::try_from(number).ok();
+        }
+        None
     }
 
     /// The Request, as its view: its keyexpr and body ranges of the frame, and its extension chains as
@@ -2977,12 +2998,19 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
         )
     }
 
-    /// Whether it says a token is alive, and is no retraction of one.
+    /// The token it says is alive, by the id a table holds it under
+    /// ([`crate::wire_id::sender_entity_id`]); `None` for a retraction of one and every other
+    /// declaration.
     #[cfg(feature = "liveliness-get")]
     #[inline(always)]
-    pub fn of_alive_token(self) -> bool {
+    pub fn alive_token(self) -> Option<u64> {
         use wz_codecs::declare::DeclareViewVariant as V;
-        matches!(self.declare.body, V::CodecZenohDeclToken(_))
+        match &self.declare.body {
+            V::CodecZenohDeclToken(token) => {
+                Some(crate::wire_id::sender_entity_id(self.sender(), token.id))
+            }
+            _ => None,
+        }
     }
 
     /// The record it is, for a reader of every kind.
@@ -4664,6 +4692,58 @@ mod record_view_tests {
             }
             other => panic!("a lent Push is made a Push, not {other:?}"),
         }
+    }
+
+    /// The number a Push carries is read where its frame lies, whatever else its chain holds, and
+    /// one of no number reads none. Turned red by a read of another extension's value, and by a
+    /// number past `u32` cut to one.
+    #[cfg(all(feature = "rx-push", feature = "group-link-once"))]
+    #[test]
+    fn a_lent_push_tells_the_number_its_session_gave_it() {
+        use crate::metadata::PushMetadata;
+        let read = |sent: &crate::wire::PushOwned| {
+            let wire = sent.encode_to_vec();
+            let push = PushRead {
+                view: wz_codecs::push::PushView::decode(
+                    &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+                )
+                .expect("the Push decodes where it lies"),
+                #[cfg(wz_relay_wire)]
+                tail: &[],
+            };
+            InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Push(&push),
+                true,
+                1,
+                crate::qos::Priority::DEFAULT,
+            )
+            .way_number()
+        };
+        for way_number in [None, Some(0), Some(300), Some(u32::MAX)] {
+            for qos in [None, Some(crate::sample::QosLevel::from_raw(0x1a))] {
+                let meta = PushMetadata {
+                    qos,
+                    way_number,
+                    ..PushMetadata::default()
+                };
+                let sent =
+                    crate::push_build::build_push_literal_with_meta("demo/ways", b"v", &meta)
+                        .expect("a literal put");
+                assert_eq!(read(&sent), way_number, "{qos:?}");
+            }
+        }
+        let mut past = crate::push_build::build_push_literal("demo/ways", b"v").expect("a put");
+        crate::push_routing_context::set_push_hoplimit(&mut past, 7).expect("room");
+        assert_eq!(read(&past), None, "the hop limit is no number");
+        crate::held_list::edit_chain(&mut past.extensions, |chain| {
+            crate::ext_nodeid::set_z64_ext(
+                chain,
+                crate::way_number::WAY_NUMBER_EXT_HEADER,
+                Some(1 << 32),
+            )
+        })
+        .expect("room");
+        assert_eq!(read(&past), None, "no session gives a number past `u32`");
     }
 
     /// A lent Oam is of its own kind, and made into its owned message it is the Oam its frame

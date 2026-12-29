@@ -19,8 +19,8 @@
 //!
 //! The same table holds the members of `zext`, wz's own, `scouting/gossip` and the waits of
 //! `transport/link/tx/queue/congestion_control`, which no key of zenoh-pico's spells: each is read
-//! into the rows of the document by its form ([`ReadsRows`], `crate::config_policy`'s reader of each). One loop ([`Walk::read`]) reads the
-//! members of every object the table holds, the objects of ids the build's own tables name among
+//! into the rows of the document by its form ([`ReadsRows`], `crate::config_policy`'s reader of
+//! each). One loop ([`Walk::read`]) reads the members of every object the table holds, the objects of ids the build's own tables name among
 //! them, and hands a member of one word or number on as it read it, so one walk reads the whole
 //! document, a member stated twice and a name the table does not hold refused alike wherever they
 //! lie. A runtime's document is walked for its `zext` member alone, every other member a session's
@@ -57,9 +57,9 @@ use crate::config::{
 use crate::endpoint::Side;
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
 
-use crate::config::{MULTICAST_LOCATOR_KEY, MULTICAST_SCOUTING_KEY, SCOUTING_TIMEOUT_KEY};
-/// pico `Z_CONFIG_ADD_TIMESTAMP_KEY`: whether a sent sample is stamped.
-const ADD_TIMESTAMP_KEY: u8 = 0x4A;
+use crate::config::{
+    ADD_TIMESTAMP_KEY, MULTICAST_LOCATOR_KEY, MULTICAST_SCOUTING_KEY, SCOUTING_TIMEOUT_KEY,
+};
 /// pico `Z_CONFIG_CONNECT_TIMEOUT_KEY`: how long the open dials, in milliseconds.
 const CONNECT_TIMEOUT_KEY: u8 = 0x57;
 /// pico `Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`.
@@ -147,6 +147,31 @@ pub(crate) enum ValueForm {
     MaxWaitBeforeDropFragments,
     /// `transport/link/tx/queue/congestion_control/block/wait_before_close`, in microseconds.
     WaitBeforeClose,
+}
+
+/// The path of each member of a config's document that states something of the config, each name
+/// parted from the next by a `/`: an object of ids is one. A member read into rows by a reader of
+/// its own is named, and its members are not.
+#[cfg(test)]
+pub(crate) fn stating_members() -> Vec<String> {
+    fn below(path: &str, members: &[Member], all: &mut Vec<String>) {
+        for member in members {
+            let path = if path.is_empty() {
+                String::from(member.name)
+            } else {
+                std::format!("{path}/{}", member.name)
+            };
+            match member.node {
+                Node::Object(Names::Members(members), _) => below(&path, members, all),
+                Node::Object(Names::Ids(_), _) => all.push(path),
+                Node::Unset(_) | Node::Leaf(Leaf::Over) => {}
+                Node::Leaf(_) => all.push(path),
+            }
+        }
+    }
+    let mut all = Vec::new();
+    below("", TOP, &mut all);
+    all
 }
 
 impl ValueForm {

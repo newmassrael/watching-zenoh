@@ -72,7 +72,7 @@ use crate::erased_socket::{
 };
 use crate::group_transport::{
     GroupBuffer, GroupHalves, GroupLent, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
-    GroupTransport, RxBytes, SplitGroup,
+    GroupTransport, GroupsApart, RxBytes, SplitGroup,
 };
 use crate::ip_link::BodyOf;
 use crate::ip_stack::{IpPump, LinkPlace};
@@ -2764,8 +2764,9 @@ where
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<AppListener<N, P>, LinkOpenError> {
-        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, keep))
+        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, row, keep))
     }
 
     // The listener is made and kept once the program's own open returned, in a frame of its own: no
@@ -2774,6 +2775,7 @@ where
         &self,
         at: Locator,
         endpoint: &str,
+        _row: Option<usize>,
         keep: impl FnOnce(AppListener<N, P>) -> Result<(), LinkOpenError>,
     ) -> Result<(), LinkOpenError> {
         crate::stream_link::refuse_stated_options(endpoint)?;
@@ -2849,12 +2851,17 @@ where
     }
 
     // The table hands each group link the datagrams sent to its group alone where the program
-    // hands each group datagram's destination (`HeldTable::received_meta`).
-    fn tells_groups_apart(&self) -> bool {
-        self.transport
-            .transport
-            .datagram_facts()
-            .contains(DatagramFacts::DESTINATION)
+    // hands each group datagram's destination (`HeldTable::received_meta`), and those of its
+    // interface alone where it hands that as well.
+    fn groups_apart(&self) -> GroupsApart {
+        let facts = self.transport.transport.datagram_facts();
+        if !facts.contains(DatagramFacts::DESTINATION) {
+            GroupsApart::ByNothing
+        } else if facts.contains(DatagramFacts::INTERFACE) {
+            GroupsApart::ByInterface
+        } else {
+            GroupsApart::ByAddress
+        }
     }
 
     // A group the program joins names the interface it is joined on, as a listen on a group's
@@ -2874,16 +2881,7 @@ where
         if options.loopback.is_some() {
             return Err(LinkOpenError::Unsupported);
         }
-        // A destination tells apart groups that share a port, but not one group joined on two
-        // interfaces: that takes the interface each datagram arrived on as well.
-        let facts = self.transport.transport.datagram_facts();
-        if facts.contains(DatagramFacts::DESTINATION)
-            && !facts.contains(DatagramFacts::INTERFACE)
-            && joined.on_another_interface()
-        {
-            return Err(LinkOpenError::GroupPortShared);
-        }
-        let first = joined.port_of(self.tells_groups_apart())?.is_none();
+        let first = joined.port_of(self.groups_apart())?.is_none();
         // A session that lent a table of group buffers gives the group one of them, and a group
         // that finds every one held is not joined; one that sized them has the group make its own
         // of that length; given none, the group makes its own of the widest datagram.
@@ -2896,8 +2894,8 @@ where
         Ok(halves)
     }
 
-    // The group's send half as a dial's datagram link is held. It claims no receive buffer: the
-    // group's datagrams are read by its receive half.
+    // The group's send half as a dial's datagram link is held, waiting for the program's room as one
+    // does. It claims no receive buffer: the group's datagrams are read by its receive half.
     fn group_link_in(
         &self,
         sender: Self::Group,
@@ -2907,8 +2905,9 @@ where
         let held = sender.held.ok_or(LinkOpenError::Unsupported)?;
         let tx = self.lent.group_ring(&self.group_rx)?;
         let over = Opening::shared_datagram(AppGroupSocket::new(held, holds), Some(UNNAMED))?;
-        self.place
-            .link(over.of_group(holds), RxRegion::absent(), tx, place)
+        let over = over.of_group(holds);
+        let over = if holds { over.holding() } else { over };
+        self.place.link(over, RxRegion::absent(), tx, place)
     }
 }
 
@@ -3053,7 +3052,7 @@ mod tests {
         };
         let _dial = dial(Locator::tcp(v6), &alloc::format!("{written}#tout=5")).expect("a dial");
         let _port = links
-            .open_listener_for(Locator::tcp(v6), written)
+            .open_listener_for(Locator::tcp(v6), written, None)
             .expect("a port");
         let asked = || {
             let opens = script.opens.lock().unwrap();
@@ -3079,7 +3078,7 @@ mod tests {
                 Err(LinkOpenError::Unsupported)
             ));
             assert!(matches!(
-                links.open_listener_for(Locator::tcp(PEER), &placed),
+                links.open_listener_for(Locator::tcp(PEER), &placed, None),
                 Err(LinkOpenError::Unsupported)
             ));
         }
@@ -3091,7 +3090,7 @@ mod tests {
                 Err(LinkOpenError::Unsupported)
             ));
             assert!(matches!(
-                links.open_listener_for(Locator::tcp(PEER), sized),
+                links.open_listener_for(Locator::tcp(PEER), sized, None),
                 Err(LinkOpenError::Unsupported)
             ));
         }
@@ -3235,7 +3234,7 @@ mod tests {
         }
 
         fn open_listener(&self, at: Locator) -> Result<AppListener<N, P>, LinkOpenError> {
-            self.open_listener_for(at, &alloc::format!("{at}"))
+            self.open_listener_for(at, &alloc::format!("{at}"), None)
         }
     }
 
@@ -3721,7 +3720,11 @@ mod tests {
             link.send_blocking(b"kept", Reliability::BestEffort),
             LinkSendOutcome::Sent
         );
-        assert_eq!(link.paced_due_us(), None, "its room is what it waits for");
+        assert_eq!(
+            link.paced_due_us(),
+            Some(wz_session_core::due_word::NO_DUE),
+            "its room is what it waits for"
+        );
         assert_eq!(owes(), (true, Some(true)));
         assert_eq!(room(), LinkRoom::Congested);
         link.pace_to(5_000);
@@ -4662,7 +4665,7 @@ mod tests {
             let facts = DatagramFacts::from_bits(facts).expect("facts this build reads");
             transport.with(|table| table.state_datagram_facts(facts));
             let links = AppLinks::new(session(&transport, 64)).woken();
-            let apart = links.tells_groups_apart();
+            let apart = links.groups_apart();
             let (first, other) = (group_of(FIRST), group_of(second));
             let first_port = core::cell::Cell::new(None);
             let _first = links
@@ -4694,17 +4697,17 @@ mod tests {
         let other_iface = "udp/239.7.7.1:7447#iface=lan8";
         let own_port = "udp/239.7.7.3:7448#iface=lan7";
         let shared = Err(LinkOpenError::GroupPortShared);
-        assert_eq!(join(0, beside), (false, shared));
-        assert_eq!(join(1, beside), (true, Ok(())));
+        assert_eq!(join(0, beside), (GroupsApart::ByNothing, shared));
+        assert_eq!(join(1, beside), (GroupsApart::ByAddress, Ok(())));
         assert_eq!(
             join(1, other_iface),
-            (true, shared),
+            (GroupsApart::ByAddress, shared),
             "the interface is not told"
         );
-        assert_eq!(join(3, other_iface), (true, Ok(())));
+        assert_eq!(join(3, other_iface), (GroupsApart::ByInterface, Ok(())));
         assert_eq!(
             join(0, own_port),
-            (false, Ok(())),
+            (GroupsApart::ByNothing, Ok(())),
             "CONTROL: a port of its own"
         );
     }
@@ -6001,7 +6004,7 @@ mod tests {
             let (script, transport) = transport();
             let links = AppLinks::new(session(&transport, 64)).woken();
             let mut kept = None;
-            let answer = links.listen_in(at, &endpoint, |listener| {
+            let answer = links.listen_in(at, &endpoint, None, |listener| {
                 kept = Some(listener);
                 Ok(())
             });
@@ -6009,13 +6012,13 @@ mod tests {
             assert!(kept.is_some(), "CONTROL: {at}");
             assert!(script.closes.lock().unwrap().is_empty(), "CONTROL: {at}");
 
-            let refused = links.listen_in(at, &endpoint, |_| Err(LinkOpenError::Exhausted));
+            let refused = links.listen_in(at, &endpoint, None, |_| Err(LinkOpenError::Exhausted));
             assert_eq!(refused, Err(LinkOpenError::Exhausted), "{at}");
             assert_eq!(script.closes.lock().unwrap().len(), 1, "{at}");
 
             *script.open_answer.lock().unwrap() = Some(ProgramOpen::Refused);
             let mut asked = false;
-            let refused = links.listen_in(at, &endpoint, |_| {
+            let refused = links.listen_in(at, &endpoint, None, |_| {
                 asked = true;
                 Ok(())
             });

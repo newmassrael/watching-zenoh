@@ -168,7 +168,7 @@ struct Host {
     dialled: RefCell<Vec<(QuicCarriage, String)>>,
     listened: RefCell<Vec<QuicCarriage>>,
     /// The endpoint each listen was for.
-    listened_for: RefCell<Vec<String>>,
+    listened_for: RefCell<Vec<(String, Option<usize>)>>,
     written: Lanes,
     sent_apart: Apart,
     full: Rc<Cell<bool>>,
@@ -295,12 +295,13 @@ impl QuicOpen for TestOpen {
         at: SocketAddr,
         carriage: QuicCarriage,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<TestListener, LinkOpenError> {
         self.0.listened.borrow_mut().push(carriage);
         self.0
             .listened_for
             .borrow_mut()
-            .push(String::from(endpoint));
+            .push((String::from(endpoint), row));
         let mut listeners = self.0.listeners.borrow_mut();
         if listeners.contains_key(&at) {
             return Err(LinkOpenError::AddressInUse);
@@ -355,6 +356,17 @@ impl SessionLinks for NoLinks {
     ) -> Result<(), LinkOpenError> {
         self.dials.set(self.dials.get() + 1);
         Err(LinkOpenError::Unsupported)
+    }
+
+    fn open_listener_for(
+        &self,
+        _at: Locator,
+        endpoint: &str,
+        row: Option<usize>,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        Err(crate::session_drive::listen_row_tests::answer(
+            endpoint, row,
+        ))
     }
 
     fn wake_on_progress(&mut self, waker: &core::task::Waker) {
@@ -578,15 +590,25 @@ fn a_locator_s_streams_reach_the_host_as_written() {
     );
 }
 
+/// A port of the stack beside is asked for by its endpoint's text and row. Turned red by a stack
+/// that drops either.
+#[test]
+fn the_stack_beside_is_handed_an_endpoint_and_its_row() {
+    crate::session_drive::listen_row_tests::the_stack_beside_is_handed_the_row(&links(
+        &TestOpen::default(),
+    ));
+}
+
 /// A listener hands the host the endpoint it listens on, which states where its socket is placed,
-/// and none for a port no text names. Turned red by a listener that drops its endpoint.
+/// and its row, which names its material, and neither for a port no text names. Turned red by a
+/// listener that drops its endpoint or its row.
 #[test]
 fn a_listener_hands_the_host_its_endpoint() {
     let open = TestOpen::default();
     let links = links(&open);
     let named = "quic/192.0.2.1:7447#dscp=8";
     let listener = links
-        .open_listener_for(quic(QuicStreams::DEFAULT), named)
+        .open_listener_for(quic(QuicStreams::DEFAULT), named, Some(3))
         .expect("a listener");
     assert_eq!(listener.local(), quic(QuicStreams::DEFAULT));
     assert!(matches!(
@@ -595,7 +617,7 @@ fn a_listener_hands_the_host_its_endpoint() {
     ));
     assert_eq!(
         open.0.listened_for.borrow().as_slice(),
-        [String::from(named), String::new()]
+        [(String::from(named), Some(3)), (String::new(), None)]
     );
 }
 

@@ -30,6 +30,7 @@
 
 use core::ffi::c_int;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Networking::WinSock as ws;
 use wz_runtime_coop::session_drive::LinkProto;
@@ -40,6 +41,7 @@ use wz_runtime_coop::stream_link::{
     DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken, WriteWake,
 };
 use wz_runtime_coop::ClockSource;
+use wz_session_core::link::LinkCause;
 use wz_session_core::locator_grammar::StreamBuffers;
 use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
@@ -128,6 +130,8 @@ pub struct WindowsTcpSocket {
     peer: SocketAddr,
     /// The receive the stream keeps standing while a session's waits hold it.
     posted: super::Standing,
+    /// The bytes the stack was handed, those of a send left standing among them: a count that wraps.
+    handed: AtomicU32,
 }
 
 /// A failed open of a stream socket as the stack's refusal of the link: a family the system has
@@ -148,6 +152,16 @@ fn open_refused(error: WindowsNetError) -> LinkOpenError {
         WindowsNetError::MulticastOption(_) => LinkOpenError::Unsupported,
         _ => LinkOpenError::Refused,
     }
+}
+
+/// [`open_refused`] of a dial, told with the number Winsock refused it by.
+fn dial_refused(error: WindowsNetError) -> LinkOpenError {
+    open_refused(error).told_by(|| cause_of(error))
+}
+
+/// Why a call that failed so came to no link, as a program is told it.
+fn cause_of(error: WindowsNetError) -> LinkCause {
+    crate::group::CallFailure::code(&error).map_or(LinkCause::UNSTATED, LinkCause::of_os_error)
 }
 
 wz_runtime_coop::with_heap_link_seams! {
@@ -183,6 +197,7 @@ impl WindowsTcpSocket {
             local: to,
             peer: to,
             posted: super::Standing::stream(socket),
+            handed: AtomicU32::new(0),
         };
         size_buffers(socket, buffers)?;
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
@@ -249,6 +264,7 @@ impl WindowsTcpSocket {
             local: to,
             peer: to,
             posted: super::Standing::stream(socket),
+            handed: AtomicU32::new(0),
         };
         stated_options(socket, &to, buffers, &place)?;
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
@@ -399,12 +415,12 @@ impl StreamDial for WindowsTcpDial {
     type Stream = WindowsTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
-        WindowsTcpSocket::connect_with(to, self.layer(), self.keepalive).map_err(open_refused)
+        WindowsTcpSocket::connect_with(to, self.layer(), self.keepalive).map_err(dial_refused)
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
         WindowsTcpSocket::connect_started_with(to, self.layer(), self.keepalive)
-            .map_err(open_refused)
+            .map_err(dial_refused)
     }
 
     // The socket is sized as the endpoint states, over the kind's layer, and placed as it states.
@@ -416,7 +432,7 @@ impl StreamDial for WindowsTcpDial {
         let buffers = self.buffers_for(peer.endpoint())?;
         let place = SocketPlace::dialled(peer.endpoint(), to, super::resolve)?;
         WindowsTcpSocket::connect_started_placed(to, buffers, self.keepalive, place)
-            .map_err(open_refused)
+            .map_err(dial_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -429,7 +445,12 @@ impl StreamDial for WindowsTcpDial {
         // The port's socket is sized and marked as the endpoint states, and a connection it accepts
         // takes the listening socket's context.
         #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
-        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<WindowsTcpListener, LinkOpenError> {
+        fn listen_for(
+            &self,
+            at: SocketAddr,
+            endpoint: &str,
+            _row: Option<usize>,
+        ) -> Result<WindowsTcpListener, LinkOpenError> {
             let buffers = self.buffers_for(endpoint)?;
             let place = SocketPlace::listened(endpoint, super::resolve)?;
             WindowsTcpListener::bind_placed(at, buffers, self.keepalive, place).map_err(listen_refused)
@@ -585,6 +606,7 @@ impl WindowsTcpListener {
             local: unlearnt,
             peer: unlearnt,
             posted: super::Standing::stream(socket),
+            handed: AtomicU32::new(0),
         });
         // A connection reset between the accept and these calls is one that gave up: nothing to
         // take, and the close is the answer its peer already has. A socket `accept` made inherits
@@ -644,6 +666,10 @@ impl Drop for WindowsTcpListener {
 impl StreamSocket for WindowsTcpSocket {
     type Error = WindowsNetError;
     type Carried = wz_runtime_coop::erased_socket::Present;
+
+    fn open_refused(why: WindowsNetError) -> LinkOpenError {
+        LinkOpenError::Refused.told_by(|| cause_of(why))
+    }
 
     fn lost_cause_of(error: &WindowsNetError) -> wz_session_core::link::LostCause {
         wz_session_core::link::LostCause::OsError(error.code().unwrap_or(0))
@@ -719,6 +745,7 @@ impl StreamSocket for WindowsTcpSocket {
                 _ => break,
             }
         }
+        self.count_handed(taken);
         Ok(taken)
     }
 
@@ -834,7 +861,11 @@ impl StreamSocket for WindowsTcpSocket {
         };
         // SAFETY: no send stands (`take_write` answered none), and the caller keeps the trait's
         // contract for `bytes`, of which `rest` is what the next call is handed.
-        match unsafe { self.posted.post_write(rest) } {
+        let posted = unsafe { self.posted.post_write(rest) };
+        if let Some(Ok(_)) = posted {
+            self.count_handed(rest.len());
+        }
+        match posted {
             Some(Ok(None)) if taken == 0 => Ok(None),
             Some(Ok(sent)) => Ok(Some(taken.saturating_add(sent.unwrap_or(0)))),
             Some(Err(code)) if taken == 0 && code != ws::WSAEWOULDBLOCK => {
@@ -882,11 +913,16 @@ impl StreamSocket for WindowsTcpSocket {
     // What the stack sent less what of it is on its way: a peer whose window is shut is sent
     // nothing more, and what probes that window is never acknowledged.
     fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
-        self.tcp_info()
-            .map(|info| wz_runtime_coop::session_drive::PeerCounts {
-                acked: (info.BytesOut as u32).wrapping_sub(info.BytesInFlight),
+        self.tcp_info().map(|info| {
+            let acked = (info.BytesOut as u32).wrapping_sub(info.BytesInFlight);
+            let held = self.handed.load(Ordering::Relaxed).wrapping_sub(acked);
+            wz_runtime_coop::session_drive::PeerCounts {
+                acked,
                 came: info.BytesIn as u32,
-            })
+                // The stack's count may hold what it sent twice, and be ahead of what it was handed.
+                held: if held > i32::MAX as u32 { 0 } else { held },
+            }
+        })
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -903,6 +939,11 @@ impl StreamSocket for WindowsTcpSocket {
 }
 
 impl WindowsTcpSocket {
+    /// The stack was handed `bytes` more.
+    fn count_handed(&self, bytes: usize) {
+        self.handed.fetch_add(bytes as u32, Ordering::Relaxed);
+    }
+
     /// What the system reports of the connection; `None` from one before Windows 10 1703, which
     /// answers no such request.
     fn tcp_info(&self) -> Option<ws::TCP_INFO_v0> {

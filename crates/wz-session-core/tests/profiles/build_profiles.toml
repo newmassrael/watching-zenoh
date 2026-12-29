@@ -29,3 +29,34 @@ reply-err-key = "empty" # the one policy it changes
 # one that does not.
 [profile.when-built]
 concurrent-reads = "off"
+
+[[profile]]
+id = "brisk-harbour"
+help = "Waits a short time for a peer that takes nothing, and drops a held publish on its faces alone."
+
+[profile.policies]
+held-publish-drop = "held-faces"
+
+[profile.limits]
+WAIT_BEFORE_DROP_US = 10000
+WAIT_BEFORE_CLOSE_US = 500000
+
+[[profile]]
+id = "wide-estuary"
+help = '''
+As brisk-harbour, and lets a write name the node it is for and state a bounded retry, and drops one
+at a conduit another send holds.
+'''
+
+[profile.policies]
+held-publish-drop = "held-faces"
+targeted-publication = "on"
+publisher-admission-retry = "on"
+
+# Only a build with the capability of its name has the policy.
+[profile.when-built]
+tx-held-wait = "off"
+
+[profile.limits]
+WAIT_BEFORE_DROP_US = 10000
+WAIT_BEFORE_CLOSE_US = 500000

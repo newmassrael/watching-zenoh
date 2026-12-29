@@ -875,6 +875,59 @@ fn a_send_held_back_on_one_face_serves_no_sleeper_beside_it_on_another() {
     assert_eq!(counted(&rooms, 1), (0, 0));
 }
 
+/// The answers the session's reader holds for a link and the one that waits in its line take turns:
+/// those held as that one comes to stand go first, as many as are held once the next of them left, then
+/// the line's, and after an answer of it left those held by then. One the link keeps the chain of goes
+/// before the line whoever's turn it was. The CONTROL is a put that waits, which is no answer. Turned red
+/// by a turn the line never gets, or never gives back (`FaceLine::owed_left`, `answer_leaves`).
+#[cfg(wz_replies_in_line)]
+#[cfg(any(feature = "listen", feature = "group"))]
+#[test]
+fn the_answers_held_for_a_link_and_the_one_in_its_line_take_turns() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    let put = waiting_on(&rooms, &only(0));
+    rooms.owed_left(0, || 0);
+    assert!(
+        !rooms.line_goes_first(0) && !rooms.an_answer_waits(0),
+        "CONTROL: a put's wait is no answer's"
+    );
+    let answer = || {
+        let mut waiting = rooms.waiting();
+        waiting.of_an_answer(true);
+        waiting.stand(&only(0));
+        waiting
+    };
+    let first = answer();
+    let turn = || rooms.line_goes_first(0);
+    assert!(rooms.an_answer_waits(0) && !turn(), "those held go first");
+    rooms.owed_left(0, || 2);
+    assert!(!turn(), "two are held still");
+    // Held meanwhile, they wait for the line's turn.
+    rooms.owed_left(0, || 9);
+    assert!(!turn());
+    rooms.owed_left(0, || 9);
+    assert!(turn(), "then the line's");
+    rooms.owed_goes_on(0);
+    assert!(!turn(), "the link keeps the chain of one");
+    rooms.owed_left(0, || 9);
+    assert!(turn());
+    let second = answer();
+    assert!(turn(), "one more in the line");
+    drop(first);
+    assert!(
+        rooms.an_answer_waits(0) && !turn(),
+        "an answer of the line left: those held by then"
+    );
+    rooms.owed_left(0, || 0);
+    assert!(turn());
+    drop(second);
+    assert!(!rooms.an_answer_waits(0) && !turn(), "none waits");
+    drop(put);
+    assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
+}
+
 /// A send asks the lines of the faces with no read of the table of rooms where no send stands in
 /// any line, and reads the table where one does. No send waits: a send in no line is behind none
 /// and no face is waited on, with the table not read; a send waits on the first face (the
@@ -1730,12 +1783,15 @@ mod stalled_link {
         }
     }
 
-    /// pico's queue profile, read as the session is opened.
+    /// pico's queue profile under zenoh-pico's own `tx-held-wait`, read as the session is opened.
     fn picos() -> TxQueueConf {
-        TxQueueConf::pico_of_snapshot(
-            &SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        )
+        TxQueueConf {
+            held_drop: HeldDrop::DropAtOnce,
+            ..TxQueueConf::pico_of_snapshot(
+                &SessionPolicy::defaults(),
+                &wz_session_core::limits::SessionLimits::BUILD,
+            )
+        }
     }
 
     /// A publish that states a bounded retry (policy `publisher-admission-retry`), carried out
@@ -3718,42 +3774,67 @@ mod stalled_link {
         });
     }
 
-    /// A session at its bound of subscribers changes them all at once beside a peer that reads
-    /// nothing: as many as the table has slots idle are retracted and declared again before the peer
-    /// is told any of it, and once its link has room it is told the retractions and then the
-    /// declarations, each once. CONTROL: at the bound one more is refused, before the change and
-    /// after it. Turned red by a retracted row counted under the subscribers' bound until its
-    /// retraction is told (`SessionTables::crowded_room`): the first declared again is refused.
+    /// A kind of entity of which a session at its bound changes the whole set at once
+    /// ([`changed_whole_beside_a_peer_that_reads_nothing`]).
     #[cfg(not(wz_told_at_once))]
-    #[test]
-    fn a_full_set_of_subscribers_is_changed_at_once_beside_a_peer_that_reads_nothing() {
-        use wz_session_core::{caps::MAX_SUBSCRIPTIONS, limits::SessionLimits};
+    struct ChangedKind {
+        /// How many of them a session holds.
+        bound: usize,
+        declare: fn(
+            &EngineHold<IpEngine>,
+            &str,
+        ) -> Result<wz_capi_port::EntityRow, wz_capi_port::Refusal>,
+        /// Each declaration (`true`) and retraction of the kind the peer was told, in the order
+        /// they arrived.
+        told: fn(&super::super::Seen) -> &[(bool, u64)],
+    }
 
-        // The slots of the one table a session at its bound of subscribers leaves idle: those of
-        // each other kind the build keeps rows of.
+    /// A session at its bound of `kind` changes them all at once beside a peer that reads nothing:
+    /// as many as the table has slots idle are retracted and declared again before the peer is
+    /// told any of it, and once its link has room it is told the retractions and then the
+    /// declarations, each once. CONTROL: at the bound one more is refused, before the change and
+    /// after it.
+    #[cfg(not(wz_told_at_once))]
+    fn changed_whole_beside_a_peer_that_reads_nothing(kind: &ChangedKind) {
+        use wz_session_core::limits::SessionLimits;
+
+        // The slots of the one table a session at its bound of the kind leaves idle: those of each
+        // other kind the build keeps rows of.
         let rows = crate::arena::table_rows(&SessionLimits::BUILD).expect("the build's own");
-        let idle = rows.queryable_rows()
+        let idle = (rows.subscribers
+            + rows.queryable_rows()
             + rows.tokens
             + rows.liveliness_subscribers
-            + rows.matching_listeners;
-        let changed = MAX_SUBSCRIPTIONS.min(idle);
+            + rows.matching_listeners)
+            - kind.bound;
+        let changed = kind.bound.min(idle);
         assert_ne!(changed, 0, "CONTROL: the table has idle slots");
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
             let sender = opened_on_a_stalling_link(&sim, 0xc5);
-            let rows = told_subscribers(&sim, &sender, MAX_SUBSCRIPTIONS);
+            let rows: Vec<_> = (0..kind.bound)
+                .map(|n| {
+                    (kind.declare)(&sender, &format!("demo/stall/told/{n:02}"))
+                        .expect("CONTROL: room")
+                })
+                .collect();
+            sim.rest(&sender);
             let full = |when: &str| {
                 assert_eq!(
-                    subscribe(&sender, "demo/stall/past").err(),
+                    (kind.declare)(&sender, "demo/stall/past").err(),
                     Some(wz_capi_port::Refusal::TableFull),
                     "CONTROL: one past the bound {when} (seed {seed:#x})"
                 );
             };
             full("before");
+            let before = peer.seen(|seen| (kind.told)(seen).len());
+            assert_eq!(
+                before, kind.bound,
+                "CONTROL: each was told (seed {seed:#x})"
+            );
             sim.withhold_room(STAND_IN_AT);
             fill_until_a_send_waits(&sim, &sender, seed);
-            let before = peer.seen(|seen| seen.subscriber_changes.len());
             for row in rows.into_iter().take(changed) {
                 assert_eq!(
                     sender.undeclare_entity(row),
@@ -3762,21 +3843,21 @@ mod stalled_link {
                 );
             }
             for n in 0..changed {
-                let again = subscribe(&sender, &format!("demo/stall/again/{n:02}"));
+                let again = (kind.declare)(&sender, &format!("demo/stall/again/{n:02}"));
                 assert!(
                     again.is_ok(),
-                    "subscriber {n} of {changed} is declared again: {again:?} (seed {seed:#x})"
+                    "{n} of {changed} is declared again: {again:?} (seed {seed:#x})"
                 );
             }
             full("after");
             assert_eq!(
-                peer.seen(|seen| seen.subscriber_changes.len()),
+                peer.seen(|seen| (kind.told)(seen).len()),
                 before,
                 "CONTROL: the peer is told none of it yet (seed {seed:#x})"
             );
             assert!(rested_with_room(&sim, &sender), "the session is kept");
             let told: Vec<bool> = peer.seen(|seen| {
-                seen.subscriber_changes[before..]
+                (kind.told)(seen)[before..]
                     .iter()
                     .map(|(declared, _)| *declared)
                     .collect()
@@ -3786,6 +3867,76 @@ mod stalled_link {
                 .flat_map(|declared| std::iter::repeat_n(*declared, changed))
                 .collect();
             assert_eq!(told, expected, "each once, in order (seed {seed:#x})");
+        });
+    }
+
+    /// A session changes a full set of subscribers at once
+    /// ([`changed_whole_beside_a_peer_that_reads_nothing`]). Turned red by a retracted row counted
+    /// under the subscribers' bound until its retraction is told (`SessionTables::crowded_room`): the
+    /// first declared again is refused.
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_full_set_of_subscribers_is_changed_at_once_beside_a_peer_that_reads_nothing() {
+        changed_whole_beside_a_peer_that_reads_nothing(&ChangedKind {
+            bound: wz_session_core::caps::MAX_SUBSCRIPTIONS,
+            declare: subscribe,
+            told: |seen| &seen.subscriber_changes,
+        });
+    }
+
+    /// The same of a full set of queryables, counted under their own bound.
+    #[cfg(all(
+        not(wz_told_at_once),
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "queryable"
+    ))]
+    #[test]
+    fn a_full_set_of_queryables_is_changed_at_once_beside_a_peer_that_reads_nothing() {
+        changed_whole_beside_a_peer_that_reads_nothing(&ChangedKind {
+            bound: wz_session_core::caps::MAX_QUERYABLES,
+            declare: |sender, keyexpr| {
+                sender
+                    .declare_entity_on_wire(
+                        keyexpr,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::queryable(
+                            Locality::Any,
+                            false,
+                            false,
+                            wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                        ),
+                    )
+                    .map(|declared| declared.id)
+            },
+            told: |seen| &seen.queryable_changes,
+        });
+    }
+
+    /// The same of a full set of liveliness tokens, whose retractions the peer is told their keys
+    /// by.
+    #[cfg(all(
+        not(wz_told_at_once),
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    #[test]
+    fn a_full_set_of_tokens_is_changed_at_once_beside_a_peer_that_reads_nothing() {
+        changed_whole_beside_a_peer_that_reads_nothing(&ChangedKind {
+            bound: wz_session_core::caps::MAX_LOCAL_TOKENS,
+            declare: |sender, keyexpr| {
+                sender
+                    .declare_entity_on_wire(
+                        keyexpr,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .map(|declared| declared.id)
+            },
+            told: |seen| &seen.token_changes,
         });
     }
 

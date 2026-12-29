@@ -27,6 +27,15 @@ use super::sim::{each_seed, SetClock, Sim, STAND_IN_AT};
 use super::{config_zid, CatchAll, Command, ROUTER_ZID};
 use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
 
+// The one wait a peer that takes nothing costs the answers it is owed and the puts made to it.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    wz_owes_answers,
+    wz_peer_progress
+))]
+mod stopped_peer;
+
 /// Declare a queryable on `keyexpr` whose callback is `answer`, handed the session, which the
 /// queryable reaches without holding it, the query and its row.
 pub(super) fn declare<L: CoopLinks + 'static>(
@@ -2062,6 +2071,119 @@ fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_a
     });
 }
 
+/// Queries on a key past the longest the session names of its own (`caps::MAX_KEYEXPR_BYTES`), read
+/// while a query before them is kept for what the link owes, stand behind it: none is handed while
+/// it is kept, and once the link has room each is handed in the order sent. CONTROL: a short query
+/// is kept when they come. Turned red by a query handed at once because the store cannot keep it
+/// under its key (`DirectSink::keep_request`), which goes before the one kept.
+#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
+#[test]
+fn queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length() {
+    let key = long_order_key();
+    each_seed(|seed| behind_one_kept(seed, None, |rid| Command::Query(rid, key)));
+}
+
+/// [`queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length`] of queries that
+/// name such a key by the id of one the peer declared and the rest of it, which is composed to be
+/// kept. Turned red as that is, by a room taken for a key of the session's own length alone.
+#[cfg(all(feature = "queryable", feature = "push"))]
+#[cfg(wz_owes_answers)]
+#[test]
+fn queries_behind_one_kept_are_handed_in_their_order_though_their_key_is_composed() {
+    let key = long_order_key();
+    each_seed(|seed| {
+        behind_one_kept(seed, Some(Command::DeclareKeyexpr(7, key)), |rid| {
+            Command::QueryById(rid, 7, Some("/x"))
+        });
+    });
+}
+
+/// A key under `demo/order/` longer than the session names of its own, and no longer than it reads of
+/// a peer where the build reads longer ones.
+#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
+fn long_order_key() -> &'static str {
+    use wz_session_core::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
+    const REST: usize = "/x".len();
+    let rest = (MAX_KEYEXPR_BYTES + 150).min(PEER_KEYEXPR_BYTES - REST) - "demo/order/".len();
+    Box::leak(format!("demo/order/{}", "k".repeat(rest)).into_boxed_str())
+}
+
+/// The body of the tests of queries behind one kept: short queries until the link's debt has one
+/// kept, then `ask`'s, more than one read's run of them, then room.
+#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
+fn behind_one_kept(seed: u64, before: Option<Command>, ask: impl Fn(u32) -> Command) {
+    /// More queries than any batch of the build holds.
+    const MOST: u32 = 8192;
+    /// The queries sent behind the one kept, more than one read takes of a link.
+    const BEHIND: u32 = 40;
+    let sim = Sim::new(seed);
+    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+    let engine = sim.open_ip(
+        sim.config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xf6),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
+    let handed: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let into = handed.clone();
+    declare(&engine, "demo/order/**", move |engine, query, row| {
+        into.lock().unwrap().push(row.rid);
+        let _ = reply_own(engine, query, row, b"one");
+    });
+    sim.steps_until(&engine, 0, "the router to see the queryable", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    if let Some(before) = before {
+        router.send(before);
+    }
+    sim.rest(&engine);
+    sim.withhold_room(STAND_IN_AT);
+    let all_handed = || handed.lock().unwrap().len();
+    let mut sent = 0;
+    while all_handed() == sent as usize {
+        assert!(sent < MOST, "a link of no room has a query kept");
+        sent += 1;
+        router.send(Command::Query(sent, "demo/order/a"));
+        sim.turn();
+        sim.steps_until(&engine, 0, "the query to be read", || {
+            sim.waiting_for_the_session() == 0
+        });
+    }
+    let answered = all_handed();
+    assert_eq!(
+        answered + 1,
+        sent as usize,
+        "CONTROL: the last sent is kept"
+    );
+    for _ in 0..BEHIND {
+        sent += 1;
+        router.send(ask(sent));
+        sim.turn();
+        sim.steps_until(&engine, 0, "the query to be read or left", || {
+            sim.waiting_for_the_session() == 0 || engine.reads_stopped_for_room()
+        });
+    }
+    assert_eq!(
+        *handed.lock().unwrap(),
+        (1..=answered as u32).collect::<Vec<_>>(),
+        "none is handed while the one before it is kept (seed {seed:#x})"
+    );
+    sim.give_room(STAND_IN_AT);
+    sim.rest(&engine);
+    assert_eq!(engine.queries_refused(), 0, "none refused");
+    assert_eq!(
+        *handed.lock().unwrap(),
+        (1..=sent).collect::<Vec<_>>(),
+        "each is handed, in the order sent (seed {seed:#x})"
+    );
+    assert_eq!(engine.faces_up(), 1, "the link stays up");
+}
+
 /// A query a link that owes answers brings while other reads hold the room for those they were let
 /// on to is left where the link holds it, the read stopped at it, though the queries kept take less than a
 /// batch; once the link takes bytes again it reaches the callback and has its Final after those
@@ -2141,6 +2263,117 @@ fn a_query_with_no_room_beside_other_reads_waits_in_the_stream_and_is_answered()
             "in the order sent"
         );
         assert_eq!(engine.faces_up(), 1, "the link stays up");
+    });
+}
+
+/// A session whose queryable answered the router's query `rid` with replies of several fragments each,
+/// as many as it was told went, on a link whose stack was full and is read a byte a microsecond from here
+/// on: with room for one frame at a step of a millisecond, and never for a whole reply.
+#[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
+fn holding_long_replies(
+    sim: &Sim,
+    rid: u32,
+) -> (super::sim::StandIn, EngineHold<super::sim::IpEngine>, usize) {
+    use wz_session_core::session_init_params::TxQueueConf;
+    /// Past the bytes the stack is read of in a step, and past a frame.
+    const LEN: usize = 1_500;
+    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+    let engine = sim.open_ip(
+        sim.config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xf5),
+                tx_queue: TxQueueConf {
+                    wait_before_close_us: 5_000_000,
+                    expiry_keeps_session: true,
+                    ..config.tx_queue
+                },
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
+    let told: Arc<Mutex<Option<usize>>> = Arc::default();
+    let into = told.clone();
+    declare(&engine, "demo/long/**", move |engine, query, row| {
+        let made = (0..u16::MAX).take_while(|_| reply_own(engine, query, row, &[7; LEN]).is_ok());
+        *into.lock().unwrap() = Some(made.count());
+    });
+    sim.steps_until(&engine, 0, "the router to see the queryable", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    sim.rest(&engine);
+    sim.fill_stack_of(STAND_IN_AT, None);
+    router.send(Command::Query(rid, "demo/long/a"));
+    sim.steps_until(&engine, 0, "the callback to return", || {
+        told.lock().unwrap().is_some()
+    });
+    let went = told.lock().unwrap().expect("what it was told");
+    assert!(went > 0, "CONTROL: a reply is held");
+    assert_eq!(heard_of(&router, rid), (0, 0, 0), "CONTROL: none left");
+    sim.read_full_stack_at(Some(1));
+    (router, engine, went)
+}
+
+/// Step `engine` and the clock a millisecond at a time until `done`, for less than the wait of a send:
+/// whether it came to that.
+#[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
+fn steps_of_a_ms(sim: &Sim, engine: &super::sim::IpEngine, done: impl Fn() -> bool) -> bool {
+    (0..2_000).any(|_| {
+        SessionDrive::step_once(engine, 1).expect("the session steps");
+        sim.clock().advance_ms(1);
+        sim.turn();
+        done()
+    })
+}
+
+/// A reply the session holds for its link, longer than the room the link has at any one time, goes on
+/// from the fragment that found none, so each reply its program was told went reaches the peer that
+/// asked, and its Final behind them. The CONTROL is a chain that stopped. Turned red by a held reply begun again at each room, which sends its
+/// first fragment for as long as the link stands and the reply never (`Session::write_owed`, the name
+/// of its sends).
+#[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
+#[test]
+fn a_held_reply_longer_than_its_links_room_goes_on_where_it_stopped() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine, went) = holding_long_replies(&sim, 7);
+        let stopped = std::cell::Cell::new(false);
+        let ends = steps_of_a_ms(&sim, &engine, || {
+            stopped.set(stopped.get() || engine.keeps_an_answer());
+            heard_of(&router, 7).2 == 1
+        });
+        assert!(ends, "the answer ends (seed {seed:#x})");
+        assert!(stopped.get(), "CONTROL: a chain stopped (seed {seed:#x})");
+        // One reply was refused to its maker, which the Err says.
+        assert_eq!(heard_of(&router, 7), (went, 1, 1), "seed {seed:#x}");
+    });
+}
+
+/// A put that waits for its link's room under the link's place, where nothing makes a held reply go on
+/// meanwhile, is sent though the link keeps a chain of one, and the reply is sent whole after it. The
+/// CONTROL is the chain kept as the put is made. Turned red by a chain that holds the put back until its
+/// wait is spent (`Session::on_dial`).
+#[cfg(all(wz_owes_answers, wz_runtime_link_owes, wz_one_link, feature = "push"))]
+#[test]
+fn a_put_that_waits_at_its_link_is_not_held_back_by_a_held_replys_chain() {
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    let blocking = PublishOptions::put().with_congestion_control(CongestionControl::Block);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine, went) = holding_long_replies(&sim, 7);
+        assert!(
+            steps_of_a_ms(&sim, &engine, || engine.keeps_an_answer()),
+            "CONTROL: a chain is kept (seed {seed:#x})"
+        );
+        engine
+            .publish_on_wire_all("demo/beside", &WireKey::literal(), b"beside", &blocking)
+            .expect("a put on a link that is read is sent");
+        assert!(
+            steps_of_a_ms(&sim, &engine, || heard_of(&router, 7).2 == 1),
+            "the answer ends (seed {seed:#x})"
+        );
+        assert_eq!(heard_of(&router, 7), (went, 1, 1), "seed {seed:#x}");
+        assert_eq!(router.seen(|s| s.samples.len()), 1, "seed {seed:#x}");
     });
 }
 
@@ -3562,6 +3795,8 @@ fn ends_of_refused_beside(
 ) -> Vec<(usize, usize)> {
     /// More replies than a link's batch and the replies held take together.
     const REPLIES_AT_MOST: usize = 1000;
+    /// Each query kept, with the reply it was refused.
+    type Kept = Arc<Mutex<Vec<(QueryRow, [u8; 512])>>>;
     let sim = Sim::new(seed);
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
     let engine = sim.open_ip(
@@ -3572,7 +3807,7 @@ fn ends_of_refused_beside(
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );
-    let kept: Arc<Mutex<Vec<(QueryRow, [u8; 512])>>> = Arc::default();
+    let kept: Kept = Arc::default();
     let all = rids.len() * usize::from(makers);
     for maker in 0..makers {
         let slots = kept.clone();
@@ -3736,6 +3971,12 @@ fn a_refused_reply_made_again_once_there_is_room_leaves_the_answer_whole() {
                 heard_of(&router, 5),
                 (went + 1, refusals - 1, 1),
                 "{refusals} refused, one made again (seed {seed:#x})"
+            );
+            #[cfg(feature = "link-facts")]
+            assert_eq!(
+                lost_on_links(&engine),
+                refusals as u64 - 1,
+                "the one not made again (seed {seed:#x})"
             );
         });
     }
@@ -4621,8 +4862,10 @@ pub(super) fn reads_sleep_for(engine: &impl SessionDrive, clock: &SetClock) -> u
     clock.now_us() - from_us
 }
 
-/// A declaration made beside a long put whose rest the link keeps for its sender is owed the link and
-/// waited for as a reply there is: the read sleeps, and the put's end has the router told at once.
+/// A declaration a callback makes while the link keeps the rest of a long put for its sender is owed
+/// the link and waited for as a reply there is: the read sleeps, and the put's end has the router told
+/// at once. It is a callback's as the session's reader stands behind no send, and any other thread's
+/// declaration may stand behind the put, which goes on meanwhile and here does not.
 /// CONTROL: the link is owed the declaration, and the router told of none, while the put waits.
 /// Turned red by a declaration waited for as one refused for the link's room, at which every read
 /// ends at once and none sleeps (`Session::write_told_of`, and `Session::write_told` where the faces
@@ -4639,8 +4882,10 @@ pub(super) fn reads_sleep_for(engine: &impl SessionDrive, clock: &SetClock) -> u
 fn a_declaration_behind_a_put_its_link_keeps_is_waited_for_asleep_and_told_as_the_put_ends() {
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
+    use wz_session_core::sink::SampleRef;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -4655,6 +4900,28 @@ fn a_declaration_behind_a_put_its_link_keeps_is_waited_for_asleep_and_told_as_th
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
+        let made = Arc::new(AtomicBool::new(false));
+        {
+            let (made, session) = (Arc::clone(&made), EngineHold::downgrade(&engine));
+            engine
+                .declare_entity_on_wire(
+                    "demo/go",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Remote,
+                        wz_capi_port::SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            let engine = session.upgrade().expect("the session, in its callback");
+                            declare(&engine, "demo/late/**", |_, _, _| {});
+                            made.store(true, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+        }
+        sim.steps_until(&engine, 0, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) >= 1
+        });
         sim.rest(&engine);
         sim.spend_idle_waits();
         let before = router.seen(|s| s.declares);
@@ -4666,7 +4933,17 @@ fn a_declaration_behind_a_put_its_link_keeps_is_waited_for_asleep_and_told_as_th
             sim.beside_withheld_room(move || {
                 let engine = session.upgrade().expect("the session, in its put's wait");
                 super::sim::room_again(STAND_IN_AT);
-                declare(&engine, "demo/late/**", |_, _, _| {});
+                router.push("demo/go", b"go");
+                for _ in 0..READS {
+                    if made.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = SessionDrive::read(&*engine, false);
+                }
+                assert!(
+                    made.load(Ordering::SeqCst),
+                    "CONTROL: the callback ran beside the put"
+                );
                 assert!(engine.told_owes(0), "CONTROL: the link is owed it");
                 let slept = reads_sleep_for(&*engine, &clock);
                 assert!(engine.told_owes(0), "CONTROL: it stands behind the put");
@@ -5216,7 +5493,11 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
                 2,
                 "the kept query reaches the callback"
             );
-            assert_eq!(engine.answers_expired(), 1, "only the first query's Final");
+            assert_eq!(
+                engine.answers_expired(),
+                2,
+                "each query's Final: the peer took nothing between their waits, so the next one's was over"
+            );
             assert_eq!(
                 router.seen(|s| (s.answers.clone(), s.answer_ids.clone())),
                 (
@@ -5306,17 +5587,27 @@ fn owing_a_full_stack(
     seed: u64,
     us_a_byte: Option<u64>,
 ) -> (Sim, super::sim::StandIn, EngineHold<super::sim::IpEngine>) {
-    let (sim, router, _, engine) = owing_a_full_stack_beside(seed, us_a_byte, None);
+    let (sim, router, _, engine) = owing_a_full_stack_beside(seed, us_a_byte, None, None);
     (sim, router, engine)
 }
 
+/// How long a message waits for a peer that takes nothing in the tests of one spent behind an answer
+/// (`TxQueueConf::no_progress_us`): well inside the wait of what the link is owed, which stays owed.
+#[cfg(all(
+    wz_owes_answers,
+    any(feature = "push", all(feature = "query", feature = "listen"))
+))]
+const BEFORE_THE_ANSWER_US: u64 = 500_000;
+
 /// [`owing_a_full_stack`] of a session also linked to a peer at `beside`, where one is named, whose
-/// stack has room: that peer after the first.
+/// stack has room: that peer after the first. A message waits for a peer that takes nothing for
+/// `window_us` alone, where it is stated.
 #[cfg(wz_owes_answers)]
 fn owing_a_full_stack_beside(
     seed: u64,
     us_a_byte: Option<u64>,
     beside: Option<std::net::SocketAddr>,
+    window_us: Option<u64>,
 ) -> (
     Sim,
     super::sim::StandIn,
@@ -5351,6 +5642,7 @@ fn owing_a_full_stack_beside(
                 lease_ms: 1_000,
                 tx_queue: TxQueueConf {
                     sizes: [1; wz_session_core::qos::Priority::NUM],
+                    no_progress_us: window_us,
                     expiry_keeps_session: true,
                     ..config.tx_queue
                 },
@@ -5434,7 +5726,11 @@ impl BesideAnAnswer {
 }
 
 /// How many messages the links of `engine` lost.
-#[cfg(all(wz_owes_answers, feature = "push", feature = "link-facts"))]
+#[cfg(all(
+    wz_owes_answers,
+    any(feature = "push", feature = "replay-cache"),
+    feature = "link-facts"
+))]
 fn lost_on_links(engine: &super::sim::IpEngine) -> u64 {
     wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life
 }
@@ -5450,7 +5746,8 @@ fn lost_on_links(engine: &super::sim::IpEngine) -> u64 {
 fn each_message_spent_behind_an_answer_owed_is_refused_and_counted() {
     for message in BesideAnAnswer::BLOCKING {
         each_seed(|seed| {
-            let (sim, router, engine) = owing_a_full_stack(seed, None);
+            let (sim, router, _, engine) =
+                owing_a_full_stack_beside(seed, None, None, Some(BEFORE_THE_ANSWER_US));
             router.freeze();
             for made in 1..=3 {
                 let from_us = sim.clock().now_us();
@@ -5481,7 +5778,8 @@ fn each_message_spent_behind_an_answer_owed_is_refused_and_counted() {
 #[test]
 fn puts_that_wait_at_once_behind_an_answer_owed_are_each_refused_and_counted() {
     each_seed(|seed| {
-        let (sim, router, engine) = owing_a_full_stack(seed, None);
+        let (sim, router, _, engine) =
+            owing_a_full_stack_beside(seed, None, None, Some(BEFORE_THE_ANSWER_US));
         router.freeze();
         let told = std::rc::Rc::<std::cell::RefCell<Vec<_>>>::default();
         let (session, into) = (EngineHold::clone(&engine), std::rc::Rc::clone(&told));
@@ -5530,7 +5828,7 @@ fn a_message_one_link_took_and_one_that_owes_an_answer_did_not_is_taken_in_part(
     for message in BesideAnAnswer::BLOCKING {
         each_seed(|seed| {
             let (_sim, router, _beside, engine) =
-                owing_a_full_stack_beside(seed, None, Some(beside_at));
+                owing_a_full_stack_beside(seed, None, Some(beside_at), Some(BEFORE_THE_ANSWER_US));
             router.freeze();
             for made in 1..=3 {
                 let at = format!("{message:?} {made}, seed {seed:#x}");
@@ -5562,7 +5860,7 @@ fn a_put_spent_behind_an_answer_owed_is_reported_dropped_there() {
     let beside_at = std::net::SocketAddr::from(([10, 0, 0, 3], 7447));
     each_seed(|seed| {
         let (_sim, router, _beside, engine) =
-            owing_a_full_stack_beside(seed, None, Some(beside_at));
+            owing_a_full_stack_beside(seed, None, Some(beside_at), Some(BEFORE_THE_ANSWER_US));
         router.freeze();
         let report = super::get::Reported::with_room(2);
         let _ = engine.publish_on_wire_all(
@@ -5600,7 +5898,8 @@ fn a_get_spent_behind_an_answer_owed_says_that_a_peer_was_not_asked() {
     let beside_at = std::net::SocketAddr::from(([10, 0, 0, 3], 7447));
     for beside_at in [None, Some(beside_at)] {
         each_seed(|seed| {
-            let (sim, router, _beside, engine) = owing_a_full_stack_beside(seed, None, beside_at);
+            let (sim, router, _beside, engine) =
+                owing_a_full_stack_beside(seed, None, beside_at, Some(BEFORE_THE_ANSWER_US));
             router.freeze();
             let mut options = wz_session_core::query_options::QueryOptions::get();
             options.timeout_ms = 60_000;
@@ -6105,26 +6404,25 @@ fn a_late_reply_that_waits_for_a_stopped_peer_holds_back_no_other() {
     });
 }
 
-/// A reply held above a link that takes no bytes, answered `Ok` as it was held, is let go of once its
-/// wait for room is spent under the policy that keeps the session: its query is then short of a reply
-/// its program was told went, so an Err says so before its Final once the link takes bytes again, for
-/// a query its program kept and lets go of later too, and a reply made to it after the loss is
-/// refused. The query after it is answered whole.
-/// CONTROL: the first reply is the one frame the link keeps, and reaches the router. Turned red by a
-/// Final alone behind a reply its wait let go of, by none though the link lives, or by a reply taken
-/// after it.
+/// A reply held above a link that takes no bytes, answered `Ok` as it was held, waits on past its wait
+/// for room under the policy that keeps the session: once the link takes bytes again every reply its
+/// program was told went reaches the router, with no Err and the Final behind them, for a query its
+/// program kept and lets go of later too, whose reply made after that wait goes with them. The query
+/// after it is answered whole. The CONTROLS are the wait, spent, and more than the one frame the link
+/// keeps told as sent. Turned red by a reply let go of as its wait is spent, by its Final before it,
+/// or by a later reply refused for it.
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
 #[test]
-fn an_error_precedes_the_final_of_a_held_reply_its_wait_let_go_of() {
+fn a_held_reply_outlives_its_wait_for_room_and_leaves_before_its_final() {
     for keeps_query in [false, true] {
-        each_seed(|seed| short_of_a_reply_its_wait_let_go_of(seed, keeps_query));
+        each_seed(|seed| answered_past_the_wait_of_a_held_reply(seed, keeps_query));
     }
 }
 
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
-fn short_of_a_reply_its_wait_let_go_of(seed: u64, keeps_query: bool) {
+fn answered_past_the_wait_of_a_held_reply(seed: u64, keeps_query: bool) {
     use wz_session_core::session_init_params::TxQueueConf;
     const WAIT_US: u64 = 50_000;
     let blocking = wz_session_core::sample::QosLevel::from_parts(
@@ -6184,22 +6482,18 @@ fn short_of_a_reply_its_wait_let_go_of(seed: u64, keeps_query: bool) {
                 &(&AnswerParts::keyed("demo/short/a", b"late")).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             );
-            assert_eq!(late, Err(ReplyError::NoRoom), "a reply after the loss");
+            assert_eq!(late, Ok(()), "a reply after that wait");
             engine.release_query(row);
             sim.rest(&engine);
         }
         router.send(Command::QueryOf(46, "demo/short/b", blocking));
         sim.rest(&engine);
         let told = told.lock().unwrap()[..3].iter().filter(|ok| **ok).count();
-        let (heard, errs, finals) = heard_of(&router, 45);
-        assert!(
-            heard >= 1,
-            "CONTROL: the reply the link kept (seed {seed:#x})"
-        );
+        assert!(told > 1, "CONTROL: one held (seed {seed:#x})");
         assert_eq!(
-            (errs, finals),
-            (usize::from(heard < told), 1),
-            "{heard} of {told} replies told as sent heard (seed {seed:#x})"
+            heard_of(&router, 45),
+            (told + usize::from(keeps_query), 0, 1),
+            "every reply told as sent, no Err, the Final (seed {seed:#x})"
         );
         let after = heard_of(&router, 46);
         assert_eq!(after, (3, 0, 1), "the query after it (seed {seed:#x})");

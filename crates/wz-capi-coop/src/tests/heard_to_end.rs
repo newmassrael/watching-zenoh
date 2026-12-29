@@ -344,6 +344,256 @@ fn a_port_of_few_slots_hears_its_links_and_takes_a_new_peer() {
     }
 }
 
+/// How the reads of [`peers_that_dial_a_port_at_once`] are made.
+#[cfg(feature = "udp-listen")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ReadBy {
+    /// On the test's own thread, each read's wait turning the world.
+    Test,
+    /// By the world, as a read task steps the session.
+    World,
+}
+
+/// Three peers dial a `udp/` port at the same instant, each asking once, beside `living` links the
+/// session holds already, where it takes one handshake at a time: each of the three is answered with
+/// the clock standing still, the policies being `policy`'s and the reads made by `read_by`.
+#[cfg(feature = "udp-listen")]
+fn peers_that_dial_a_port_at_once(
+    read_by: ReadBy,
+    living: u8,
+    policy: fn(&crate::CoopConfig) -> wz_session_core::policy::SessionPolicy,
+) {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::WhatAmI;
+
+    const AT_ONCE: u8 = 3;
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = super::client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                accept_pending: 1,
+                ..config
+            })
+            .listen(vec![format!("udp/{listener}")]);
+        let policy = policy(&config);
+        let engine = sim
+            .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens");
+        let dial =
+            |at: u8| sim.udp_stand_in_dialling(host(3 + at), listener, 0xc1 + at, WhatAmI::Client);
+        let mut peers = Vec::new();
+        for at in 0..living {
+            let peer = dial(at);
+            sim.reads_until(&engine, "a link before the three", || peer.established());
+            peers.push(peer);
+        }
+        sim.rest(&engine);
+        peers.extend((living..living + AT_ONCE).map(dial));
+        let what = format!("every peer's link ({read_by:?}, {living} before)");
+        let every = || peers.iter().all(StandIn::established);
+        match read_by {
+            ReadBy::Test => {
+                sim.reads_until(&engine, &what, every);
+                assert_eq!(engine.faces_up(), peers.len(), "{what} (seed {seed:#x})");
+            }
+            ReadBy::World => {
+                let engine = sim.hand(engine);
+                sim.turns_until(&what, every);
+                assert_eq!(engine.faces_up(), peers.len(), "{what} (seed {seed:#x})");
+            }
+        }
+    });
+}
+
+/// Peers that dial a `udp/` port at the same instant are each answered, though the session takes one
+/// handshake at a time: what the ones past it said waits, and is read as the handshake before it
+/// ends. Turned red by a port that is not asked again for a source a read took off its socket while
+/// the ports were held (`DatagramPort::input_wait`).
+#[cfg(feature = "udp-listen")]
+#[test]
+fn peers_that_dial_a_udp_port_at_once_are_each_answered() {
+    for read_by in [ReadBy::Test, ReadBy::World] {
+        for living in [0, 1] {
+            peers_that_dial_a_port_at_once(read_by, living, crate::engine::resolve_policy);
+        }
+    }
+}
+
+/// [`peers_that_dial_a_udp_port_at_once_are_each_answered`] where reads run beside each other, so a
+/// handshake may end in a turn made beside the reader's seat.
+#[cfg(all(feature = "udp-listen", wz_leaders, not(wz_owners)))]
+#[test]
+fn peers_that_dial_a_udp_port_at_once_are_each_answered_beside_other_reads() {
+    for read_by in [ReadBy::Test, ReadBy::World] {
+        for living in [0, 1] {
+            peers_that_dial_a_port_at_once(read_by, living, reading_beside);
+        }
+    }
+}
+
+/// A new source whose `InitSyn` the read of another peer's link took off the port's one socket is
+/// answered with the clock standing still, though no wait finds the port for it: the entries the
+/// reader's wait keeps name the socket, whose datagram is gone, and are put anew. The session's wait
+/// tells of the port to no pass until the link's read took the source
+/// (`Takes::ports_kept_out`). CONTROL: the source is off the socket, its peer not answered. Turned
+/// red by a pass that does not ask whether what its wait names moved (`Session::take_waits_moved`
+/// left out of `Session::pump` or of `Session::lead`).
+#[cfg(all(feature = "udp-listen", feature = "std"))]
+#[test]
+fn a_source_a_links_read_took_is_answered_though_no_wait_finds_the_port() {
+    a_source_no_wait_finds_is_answered(crate::engine::resolve_policy);
+}
+
+/// [`a_source_a_links_read_took_is_answered_though_no_wait_finds_the_port`] where reads run beside
+/// each other.
+#[cfg(all(feature = "udp-listen", feature = "std", wz_leaders, not(wz_owners)))]
+#[test]
+fn a_source_a_links_read_took_is_answered_beside_other_reads() {
+    a_source_no_wait_finds_is_answered(reading_beside);
+}
+
+/// The run of [`a_source_a_links_read_took_is_answered_though_no_wait_finds_the_port`], the listener
+/// opened under `policy`.
+#[cfg(all(feature = "udp-listen", feature = "std"))]
+fn a_source_no_wait_finds_is_answered(
+    policy: fn(&crate::CoopConfig) -> wz_session_core::policy::SessionPolicy,
+) {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::atomic::Ordering;
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::WhatAmI;
+
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = super::client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .listen(vec![format!("udp/{listener}")]);
+        let policy = policy(&config);
+        let engine = sim
+            .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens");
+        let first = sim.udp_stand_in_dialling(host(3), listener, 0xc1, WhatAmI::Client);
+        sim.reads_until(&engine, "the first peer's link", || first.established());
+        sim.rest(&engine);
+        engine.takes.ports_kept_out.store(true, Ordering::SeqCst);
+        let second = sim.udp_stand_in_dialling(host(4), listener, 0xc2, WhatAmI::Client);
+        second.turn_alone();
+        assert!(sim.waiting_for_the_session() > 0, "CONTROL: it asked");
+        for _ in 0..8 {
+            if sim.waiting_for_the_session() == 0 {
+                break;
+            }
+            let _ = SessionDrive::read(&*engine, false);
+        }
+        engine.takes.ports_kept_out.store(false, Ordering::SeqCst);
+        assert!(
+            sim.waiting_for_the_session() == 0 && !second.established(),
+            "CONTROL: a link's read took it, and nobody answered (seed {seed:#x})"
+        );
+        sim.reads_until(&engine, "the second peer's link", || second.established());
+        assert_eq!(engine.faces_up(), 2, "seed {seed:#x}");
+    });
+}
+
+/// A peer whose `InitSyn` waits while the one before it shakes hands is answered with the clock
+/// standing still, though a link the session holds already has more to read than the ports have room
+/// for: the source stays beside that link's datagrams, which give the room back as they are read.
+/// CONTROL: more waits at the session's host than its ports hold at once, and the waiting peer was
+/// not answered before the one ahead of it. Turned red by a source shed from the last room as the
+/// port is held for the handshake (`PortRows::give_way`), its peer having said its one `InitSyn`.
+#[cfg(all(feature = "udp-listen", feature = "std"))]
+#[test]
+fn a_peer_that_waits_for_a_handshake_is_answered_beside_a_link_with_much_to_read() {
+    a_peer_waits_beside_a_busy_link(crate::engine::resolve_policy);
+}
+
+/// [`a_peer_that_waits_for_a_handshake_is_answered_beside_a_link_with_much_to_read`] where reads run
+/// beside each other.
+#[cfg(all(feature = "udp-listen", feature = "std", wz_leaders, not(wz_owners)))]
+#[test]
+fn a_peer_that_waits_for_a_handshake_is_answered_beside_other_reads() {
+    a_peer_waits_beside_a_busy_link(reading_beside);
+}
+
+/// The run of [`a_peer_that_waits_for_a_handshake_is_answered_beside_a_link_with_much_to_read`], the
+/// listener opened under `policy`.
+#[cfg(all(feature = "udp-listen", feature = "std"))]
+fn a_peer_waits_beside_a_busy_link(
+    policy: fn(&crate::CoopConfig) -> wz_session_core::policy::SessionPolicy,
+) {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::{caps, WhatAmI};
+
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = super::client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                accept_pending: 1,
+                ..config
+            })
+            .listen(vec![format!("udp/{listener}")]);
+        let policy = policy(&config);
+        let engine = sim
+            .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens");
+        let dial =
+            |at: u8| sim.udp_stand_in_dialling(host(3 + at), listener, 0xc1 + at, WhatAmI::Client);
+        let busy = dial(0);
+        sim.reads_until(&engine, "the busy peer's link", || busy.established());
+        sim.rest(&engine);
+        let [ahead, waits] = [dial(1), dial(2)];
+        for peer in [&ahead, &waits] {
+            peer.turn_alone();
+        }
+        for _ in 0..2 * caps::UDP_PORT_SLOTS {
+            busy.push("demo/busy", b"v");
+            busy.turn_alone();
+        }
+        assert!(
+            sim.waiting_for_the_session() > caps::UDP_PORT_SLOTS,
+            "CONTROL: more waits than the ports hold (seed {seed:#x})"
+        );
+        sim.reads_until(&engine, "the peer ahead", || {
+            assert!(
+                ahead.established() || !waits.established(),
+                "CONTROL: one handshake at a time, in the order they asked (seed {seed:#x})"
+            );
+            ahead.established()
+        });
+        sim.reads_until(&engine, "the peer that waited", || waits.established());
+        assert_eq!(engine.faces_up(), 3, "seed {seed:#x}");
+    });
+}
+
+/// The policies `config` resolves to, with reads run beside each other.
+#[cfg(all(feature = "udp-listen", wz_leaders, not(wz_owners)))]
+fn reading_beside(config: &crate::CoopConfig) -> wz_session_core::policy::SessionPolicy {
+    let mut policy = crate::engine::resolve_policy(config);
+    policy
+        .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+        .expect("a build carrying concurrent-reads admits it on");
+    policy
+}
+
 /// A callback that outlasts the lease keeps the port unread, and the read after it tells the peers
 /// that spoke meanwhile from the one that did not: the links of the first stand, the last's ends. Turned red by a link judged at its lease before the port is read
 /// (`LinkSession::hear_unread`), or put off past the read that found the port empty
@@ -533,6 +783,153 @@ fn a_silent_peers_link_ends_beside_one_whose_values_outrun_the_program() {
             values()
         );
     });
+}
+
+/// A `udp/` port whose network carries every datagram twice hands each value of its two peers once, in
+/// the order it was sent, and keeps both links: a number that comes again moves nothing, so it costs
+/// no other value. The peers send in turn and more lies on the socket than the port has room for, so
+/// each link's read sorts the other's datagrams too and the two copies of one may be taken by two
+/// reads. CONTROL: that many datagrams waited. Turned red by a gate that counts a number that comes
+/// again as the next one (`RxSnWords::admit_judged`).
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_datagram_that_arrives_twice_costs_no_other_value() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = doubled_listener(&sim, crate::engine::resolve_policy);
+        doubled_values_are_handed_once(&sim, &engine, seed, Reads::Test);
+    });
+}
+
+/// [`a_datagram_that_arrives_twice_costs_no_other_value`] where reads run beside each other.
+#[cfg(all(feature = "udp-listen", wz_leaders, not(wz_owners)))]
+#[test]
+fn a_datagram_that_arrives_twice_costs_no_other_value_beside_other_reads() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = doubled_listener(&sim, reading_beside);
+        doubled_values_are_handed_once(&sim, &engine, seed, Reads::Test);
+    });
+}
+
+/// [`a_datagram_that_arrives_twice_costs_no_other_value`] where a team of two owners reads.
+#[cfg(all(
+    feature = "udp-listen",
+    wz_owners,
+    feature = "driven-reader",
+    feature = "std"
+))]
+#[test]
+fn a_datagram_that_arrives_twice_costs_no_other_value_read_by_a_team() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = doubled_listener(&sim, |config| {
+            let mut policy = crate::engine::resolve_policy(config);
+            policy
+                .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+                .expect("a build carrying concurrent-reads admits it on");
+            policy
+        });
+        let team = sim.hand_team(engine, 2);
+        doubled_values_are_handed_once(&sim, &team, seed, Reads::Team);
+    });
+}
+
+/// Who reads the session of a test of a network that doubles.
+#[cfg(feature = "udp-listen")]
+#[derive(Clone, Copy)]
+enum Reads {
+    /// The test, on its own thread.
+    Test,
+    /// A team the world turns (`Sim::hand_team`).
+    #[cfg(all(wz_owners, feature = "driven-reader", feature = "std"))]
+    Team,
+}
+
+/// The `udp/` port of the tests of a network that doubles.
+#[cfg(feature = "udp-listen")]
+const DOUBLED_PORT: std::net::SocketAddr =
+    std::net::SocketAddr::new(super::sim::SESSION_HOST, 7447);
+
+/// A session listening on [`DOUBLED_PORT`] under `policy`.
+#[cfg(feature = "udp-listen")]
+fn doubled_listener(
+    sim: &Sim,
+    policy: fn(&crate::CoopConfig) -> wz_session_core::policy::SessionPolicy,
+) -> crate::EngineHold<IpEngine> {
+    let config = super::client_config()
+        .with(|config| crate::CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            ..config
+        })
+        .listen(vec![format!("udp/{DOUBLED_PORT}")]);
+    let policy = policy(&config);
+    sim.open_ip_keyed(
+        super::sim::SESSION_HOST,
+        config,
+        policy,
+        crate::OpenKeyIds::none(),
+    )
+    .expect("the session opens")
+}
+
+/// The run of [`a_datagram_that_arrives_twice_costs_no_other_value`] on `engine`.
+#[cfg(feature = "udp-listen")]
+fn doubled_values_are_handed_once(sim: &Sim, engine: &IpEngine, seed: u64, reads: Reads) {
+    use std::net::{IpAddr, Ipv4Addr};
+    use wz_session_core::{caps, WhatAmI};
+
+    const { assert!(4 * MOST > caps::UDP_PORT_SLOTS) };
+    let rest = || match reads {
+        Reads::Test => sim.rest(engine),
+        #[cfg(all(wz_owners, feature = "driven-reader", feature = "std"))]
+        Reads::Team => sim.turns_to_rest(),
+    };
+    let peers = [(3, 0xc1, "demo/heard/a"), (4, 0xc2, "demo/heard/b")].map(|(last, zid, key)| {
+        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+        let peer = sim.udp_stand_in_dialling(host, DOUBLED_PORT, zid, WhatAmI::Client);
+        let linked = || peer.established();
+        match reads {
+            Reads::Test => {
+                sim.reads_until(engine, "the peer's link", linked);
+            }
+            #[cfg(all(wz_owners, feature = "driven-reader", feature = "std"))]
+            Reads::Team => sim.turns_until("the peer's link", linked),
+        }
+        let taken: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let into = Arc::clone(&taken);
+        engine
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload[0]);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        (peer, key, taken)
+    });
+    rest();
+    sim.double_datagrams();
+    for value in VALUES.chunks(1) {
+        for (peer, key, _) in &peers {
+            peer.push(key, value);
+            peer.turn_alone();
+        }
+    }
+    assert!(
+        sim.waiting_for_the_session() >= 4 * MOST,
+        "CONTROL: every datagram lies there twice (seed {seed:#x})"
+    );
+    rest();
+    for (_, key, taken) in &peers {
+        assert_eq!(*taken.lock().unwrap(), VALUES, "{key} (seed {seed:#x})");
+    }
+    assert_eq!(engine.faces_up(), 2, "both links stand (seed {seed:#x})");
 }
 
 /// What two peers said while the program took a value of one of them for longer than the lease is
@@ -932,6 +1329,11 @@ fn a_read_of_one_unit_ends_no_link_whose_input_it_passed_over() {
 /// Links that lost a frame of their peer's reliable channel under `until-declarations-synced`.
 #[cfg(feature = "udp-listen")]
 mod after_a_loss {
+    #[cfg(feature = "liveliness")]
+    mod asked_again;
+    #[cfg(all(feature = "liveliness", feature = "interest-answer"))]
+    mod last_word;
+
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -965,35 +1367,79 @@ mod after_a_loss {
         scheme: &str,
         whatami: WhatAmI,
     ) -> (Sim, EngineHold<IpEngine>, StandIn) {
+        dialled_by_keyed(
+            policy_of(gap),
+            crate::OpenKeyIds::none(),
+            seed,
+            scheme,
+            whatami,
+        )
+    }
+
+    /// The defaults under `gap`.
+    fn policy_of(gap: ReliableGapReconnect) -> SessionPolicy {
         let mut policy = SessionPolicy::defaults();
         policy
             .select_reliable_gap_reconnect(gap)
             .expect("a test build carries every value");
+        policy
+    }
+
+    /// Where the stand-in that dials the session is.
+    const DIALLER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+
+    /// Where the session listens.
+    const LISTENER: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+
+    /// [`dialled_by`], the session under `policy` and holding `ids`.
+    fn dialled_by_keyed(
+        policy: SessionPolicy,
+        ids: crate::OpenKeyIds,
+        seed: u64,
+        scheme: &str,
+        whatami: WhatAmI,
+    ) -> (Sim, EngineHold<IpEngine>, StandIn) {
+        dialled_by_stated(client_config(), policy, ids, seed, scheme, whatami)
+    }
+
+    /// [`dialled_by_keyed`], the session stated by `stated`.
+    fn dialled_by_stated(
+        stated: super::super::Stated,
+        policy: SessionPolicy,
+        ids: crate::OpenKeyIds,
+        seed: u64,
+        scheme: &str,
+        whatami: WhatAmI,
+    ) -> (Sim, EngineHold<IpEngine>, StandIn) {
         let mut limits = SessionLimits::defaults();
         limits
             .select_declaration_sync_final_timeout_ms(u32::MAX as usize)
             .expect("a test build's domain holds every wait");
         let sim = Sim::new(seed);
-        let listener = SocketAddr::new(SESSION_HOST, 7447);
-        let config = client_config()
+        let config = stated
             .with(|config| crate::CoopConfig {
                 whatami: WhatAmI::Peer,
                 ..config
             })
-            .listen(vec![format!("{scheme}/{listener}")])
+            .listen(vec![format!("{scheme}/{LISTENER}")])
             .under(limits);
         let engine = sim
-            .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .open_ip_keyed(SESSION_HOST, config, policy, ids)
             .expect("the session opens");
-        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let peer = dials(&sim, &engine, scheme, whatami);
+        (sim, engine, peer)
+    }
+
+    /// The stand-in of `whatami` dials `engine` over `scheme`: its link is up.
+    fn dials(sim: &Sim, engine: &IpEngine, scheme: &str, whatami: WhatAmI) -> StandIn {
         let peer = match scheme {
-            "udp" => sim.udp_stand_in_dialling(host, listener, 0xc1, whatami),
-            _ => sim.tcp_stand_in_dialling(host, listener, 0xc1, whatami),
+            "udp" => sim.udp_stand_in_dialling(DIALLER, LISTENER, 0xc1, whatami),
+            _ => sim.tcp_stand_in_dialling(DIALLER, LISTENER, 0xc1, whatami),
         };
-        sim.reads_until(&engine, "the stand-in's link", || {
+        sim.reads_until(engine, "the stand-in's link", || {
             peer.established() && engine.faces_up() == 1
         });
-        (sim, engine, peer)
+        peer
     }
 
     /// A client under `gap` of a router it dialled over `scheme`, and that router.
@@ -1002,10 +1448,7 @@ mod after_a_loss {
         seed: u64,
         scheme: &str,
     ) -> (Sim, EngineHold<IpEngine>, StandIn) {
-        let mut policy = SessionPolicy::defaults();
-        policy
-            .select_reliable_gap_reconnect(gap)
-            .expect("a test build carries every value");
+        let policy = policy_of(gap);
         let sim = Sim::new(seed);
         let router = match scheme {
             "udp" => sim.stand_in(CatchAll::None),

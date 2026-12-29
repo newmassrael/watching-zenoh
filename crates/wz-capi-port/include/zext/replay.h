@@ -71,8 +71,7 @@ typedef uint8_t zext_replay_live_t;
 /* ================================================ the replay cache
  *
  * What each publisher of a message last sent, for a subscriber that arrives
- * later. Part of the unstable surface, and present only in a build with the
- * replay-cache capability.
+ * later. Requires: replay-cache. Stable.
  *
  * THE PUBLISHER keeps a ring of depth frames per instance of the message, in
  * the program's storage, each frame exactly as it was sent (a protection
@@ -173,9 +172,10 @@ typedef struct zext_replay_publisher_counts_t {
   uint64_t deferred_overwritten; /* events a link was to have behind its answer
                                     and has not, one for each link: too many
                                     were held, or the link was lost. This one
-                                    and the next may fall again by a frame
-                                    counted while it was being sent that then
-                                    went */
+                                    and the next count a frame held for every
+                                    link once, however many links there are,
+                                    and may fall again by a frame counted while
+                                    it was being sent that then went */
   uint64_t periodic_replaced; /* periodic frames a link was to have so and has
                                  not: replaced by a later one, or so lost */
   uint64_t answers;

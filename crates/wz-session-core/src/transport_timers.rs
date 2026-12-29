@@ -27,11 +27,15 @@
 
 use wz_runtime_core::TimeSource;
 
+#[cfg(feature = "reader-never-waits")]
+use crate::drive::end_as_expired;
 #[cfg(feature = "transport-keepalive")]
 use crate::drive::{judge_keepalive, keepalive_deadlines};
 use crate::drive::{judge_lease, lease_deadlines, SessionEngine};
 use crate::driver_loop::{EventSink, IterationEvent};
 use crate::due_word::{DUE_READ_ANEW, NO_DUE};
+#[cfg(feature = "reader-never-waits")]
+use crate::link::BoxedLinkDriver;
 use crate::link::SessionRuntime;
 use crate::session_actions::SessionLinkActions;
 use crate::session_timeouts::{HandshakeDeadlineTracker, SessionTimeouts};
@@ -144,6 +148,14 @@ impl TransportTimers {
             return;
         }
         actions.link.begin_due_read();
+        #[cfg(all(
+            feature = "link-admission",
+            feature = "session-unicast-accept",
+            target_has_atomic = "ptr"
+        ))]
+        if judging {
+            actions.leave_books_told();
+        }
         let handshake = handshake_ms != u64::MAX;
         let due_ms =
             check_link_deadlines(engine, actions, now_ms, handshake, judge).min(handshake_ms);
@@ -181,11 +193,37 @@ pub fn due_ms<R: SessionRuntime, T: TimeSource>(
     }
 }
 
+/// When an established link whose session bounds how long its peer may take nothing
+/// (`LINK_TX_NO_PROGRESS_MS`) is to be asked next how long it has: at `now_ms` or before where the
+/// peer took nothing for the whole bound. `None` where the session bounds nothing, with the link
+/// asked nothing. A link found taking bytes, or owing none, is asked again a whole bound on, and the
+/// time of one that then takes nothing counts from that question: it is ended no sooner than the
+/// bound and at most as long again after it.
+#[cfg(feature = "reader-never-waits")]
+fn next_look_ms<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    now_ms: u64,
+) -> Option<u64> {
+    let bound_ms = actions.params.limits.link_tx_no_progress_ms();
+    // A link the lease's judge just ended is asked nothing.
+    if bound_ms == 0 || !actions.link.lease_armed() {
+        return None;
+    }
+    let bound_ms = u64::try_from(bound_ms).unwrap_or(u64::MAX);
+    let nothing_ms = actions
+        .link
+        .tx
+        .hold()
+        .map_or(0, |link| u64::from(link.takes_nothing_ms(now_ms)));
+    Some(now_ms.saturating_add(bound_ms.saturating_sub(nothing_ms)))
+}
+
 /// Read the link's lease and keep-alive deadlines and, given `judge`, judge each that has passed
 /// by `now_ms`, each by the deadlines read here, so the stamps are read once: the first instant
 /// either can fall due, `u64::MAX` when neither duty is armed, or 0 when one has passed, since a
 /// judge moves what the deadlines are read from (a tick ended, the machine told) and one not
-/// judged here is the next turn's to judge. The lease's is left
+/// judged here is the next turn's to judge. A link whose session bounds how long its peer takes
+/// nothing is judged by that as by its lease, and ended alike. The lease's is left
 /// out while a handshake deadline stands. A session whose keep-alive worker has stopped (in
 /// Closing) arms no deadline and sends nothing after its Close. The application layer's wake is
 /// read with them and judged by none: what it adds is its instant.
@@ -213,12 +251,29 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
                 due_ms = due_ms.min(wake_ms);
             }
         }
+        #[cfg(feature = "reader-never-waits")]
+        if let Some(look_ms) = next_look_ms(actions, now_ms) {
+            if now_ms >= look_ms {
+                if let Some(sink) = &mut judge {
+                    let outcome = end_as_expired(actions, engine, &mut **sink);
+                    sink.event(IterationEvent::Lease(outcome));
+                }
+                reached = true;
+            } else {
+                due_ms = due_ms.min(look_ms);
+            }
+        }
     }
     // What the tick this turn ended came to, told once its KeepAlive was tried.
     #[cfg(feature = "transport-keepalive")]
     let mut ended = None;
+    // A link told its end, or whose writer is gone, speaks no more and keeps no tick: one read here
+    // would be due at every step until the link's input ends it.
     #[cfg(feature = "transport-keepalive")]
-    if let Some(deadlines) = keepalive_deadlines(actions) {
+    let speaks = cfg!(not(feature = "session-unicast-accept"))
+        || actions.link.tx.transport_available.is_open();
+    #[cfg(feature = "transport-keepalive")]
+    if let Some(deadlines) = speaks.then(|| keepalive_deadlines(actions)).flatten() {
         match deadlines.earliest() {
             Some(deadline_ms) if now_ms >= deadline_ms => {
                 if let Some(sink) = &mut judge {

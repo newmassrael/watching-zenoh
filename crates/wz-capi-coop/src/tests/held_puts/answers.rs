@@ -237,19 +237,23 @@ fn a_long_reply_not_made_again_leaves_its_link_to_the_others() {
             assert_eq!(
                 lost(&world),
                 0,
-                "the run refused the reply was told, {asks}"
+                "while its answer goes on it may be made again, {asks}"
             );
             assert_eq!(sim.clock().now_us(), started, "no wait was made");
             engine.release_query(row);
             sim.rest(engine);
             assert_eq!(heard_of(&world.router, 5), (went.len(), 1, 1));
+            #[cfg(feature = "link-facts")]
+            assert_eq!(lost(&world), 1, "the reply made no more, {asks}");
         }
     });
 }
 
 /// A program that comes back with another reply than the one it was refused, as long as that, has it sent
-/// whole, with no byte of the first in it, and the next after it. Turned red by a chain gone on with by
-/// the length of what comes back, or by the query it answers, alone (`PlaceState::resume_chain`).
+/// whole, with no byte of the first in it, and the next after it. The first is lost, though its program
+/// was told so and its link had begun it, and counts as one once the answer ends. Turned red by a chain
+/// gone on with by the length of what comes back, or by the query it answers, alone
+/// (`PlaceState::resume_chain`), and by a reply counted for its chain and for its refusal both.
 #[test]
 fn another_reply_than_the_refused_one_is_sent_as_its_own() {
     each_seed(|seed| {
@@ -265,6 +269,8 @@ fn another_reply_than_the_refused_one_is_sent_as_its_own() {
         sim.steps_until(engine, 0, "a reply to be refused", || {
             begun(engine, &program)
         });
+        #[cfg(feature = "link-facts")]
+        assert_eq!(lost(&world), 0, "it may be made again still");
         let went = payloads(MANY, LONG).len() - program.values.borrow().len();
         let others = [vec![0xee; LONG], vec![0xef; LONG]];
         *program.values.borrow_mut() = others.iter().cloned().collect();
@@ -274,7 +280,7 @@ fn another_reply_than_the_refused_one_is_sent_as_its_own() {
         want.extend(others);
         assert_told(&world, 5, &want, &format!("seed {seed:#x}"));
         #[cfg(feature = "link-facts")]
-        assert_eq!(lost(&world), 0, "the refused one was told of");
+        assert_eq!(lost(&world), 1, "the refused one, made no more");
     });
 }
 
@@ -322,3 +328,123 @@ fn what_waits_behind_a_part_of_a_reply_goes_once_that_went() {
         assert_eq!(sim.clock().now_us(), started, "no wait was made");
     });
 }
+
+/// Two answers that wait for the room of one link, of whose program the first to go on has another
+/// thread ask for a run of the node that stands for the link, as a put of its own does.
+#[cfg(feature = "threads")]
+struct TwoWait {
+    session: crate::engine::EngineHandle<IpEngine>,
+    link: *const wz_capi_port::AfterLink,
+    /// The answers that went on, on whichever thread.
+    went_on: std::sync::atomic::AtomicUsize,
+    /// How many had, as that thread's call came back.
+    beside: Cell<Option<usize>>,
+}
+
+#[cfg(feature = "threads")]
+impl TwoWait {
+    unsafe extern "C" fn goes_on(context: *mut c_void) {
+        use std::sync::atomic::Ordering;
+        // SAFETY: the program of the test below, which outlives its session.
+        let this = unsafe { &*context.cast::<Self>() };
+        if this.went_on.fetch_add(1, Ordering::SeqCst) != 0 {
+            return;
+        }
+        let Some(engine) = this.session.upgrade() else {
+            return;
+        };
+        let link = this.link.expose_provenance();
+        let engine = &*engine;
+        let asked = std::thread::scope(|threads| {
+            let put = threads.spawn(move || {
+                let link = core::ptr::with_exposed_provenance_mut(link);
+                engine.link_again(NonNull::new(link).expect("the node"))
+            });
+            put.join().expect("the call came back")
+        });
+        assert_eq!(asked, Ok(()));
+        this.beside.set(Some(this.went_on.load(Ordering::SeqCst)));
+    }
+}
+
+/// A thread of the program's that puts while a thread reads the session goes on with no answer, though
+/// the room one waits for was found and nobody ran it yet: the reader that found it does, in the read
+/// it is in. The CONTROL is that both had room by one look. Turned red by a put that takes the answers
+/// other readers have ready, which it sends for as long as the peers ask.
+#[cfg(feature = "threads")]
+#[test]
+fn a_put_beside_the_reader_goes_on_with_no_answer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    each_seed(|seed| {
+        let world = Dialled::new(seed);
+        let (sim, engine) = (&world.sim, &world.engine);
+        let link = wz_capi_port::AfterLink::new(nothing, core::ptr::null_mut(), Awaited::Over);
+        link.pass_from(1);
+        let program = TwoWait {
+            session: EngineHold::downgrade(engine),
+            link: &link,
+            went_on: AtomicUsize::new(0),
+            beside: Cell::new(None),
+        };
+        let context = core::ptr::from_ref(&program).cast_mut().cast();
+        let nodes =
+            [(); 2].map(|()| AfterAnswer::awaiting(TwoWait::goes_on, context, Awaited::Room));
+        let _closes = Closes(engine);
+        let first = links::asked_row(sim, engine, &world.kept);
+        world.router.send(Command::Query(6, HISTORY));
+        let second = links::asked_row(sim, engine, &world.kept);
+        let filter = engine
+            .declare_write_filter(
+                wz_capi_port::FilterPlane::Subscribers,
+                LIVE,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        // SAFETY: the nodes stand until the session is closed.
+        let kept = unsafe { engine.after_answer_link(first, NonNull::from(&link), filter) };
+        assert_eq!(kept, Ok(()));
+        // Let go of before the session is closed, which waits for the threads that hold on by it.
+        let reads = Arc::<std::sync::RwLock<()>>::default();
+        let _reads = reads.write().expect("no thread has it");
+        engine
+            .start_reader(false, |body| {
+                let reads = reads.clone();
+                wz_platform::os::spawn(move || {
+                    drop(body);
+                    drop(reads.read());
+                })
+                .map_err(|_| wz_capi_port::ReadTaskStartRefused::NoThread)
+            })
+            .expect("threads that read nothing");
+        for (node, row) in nodes.iter().zip([first, second]) {
+            // SAFETY: as above.
+            assert_eq!(
+                unsafe { engine.after_answer(row, NonNull::from(node)) },
+                Ok(())
+            );
+        }
+        assert_eq!(
+            program.went_on.load(Ordering::SeqCst),
+            0,
+            "seed {seed:#x}: not looked at"
+        );
+        let _ = SessionDrive::read(&**engine, false);
+        assert_eq!(
+            program.went_on.load(Ordering::SeqCst),
+            2,
+            "CONTROL: one look, seed {seed:#x}"
+        );
+        assert_eq!(
+            program.beside.get(),
+            Some(1),
+            "seed {seed:#x}: the put went on with one"
+        );
+    });
+}
+
+#[cfg(feature = "threads")]
+unsafe extern "C" fn nothing(_: *mut c_void) {}

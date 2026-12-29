@@ -156,6 +156,13 @@ where
         }
     }
 
+    #[cfg(wz_request_planned)]
+    fn on_wait(&self) {
+        if let Self::Through(send) = self {
+            send.on_wait();
+        }
+    }
+
     #[cfg(all(feature = "group", feature = "queryable"))]
     fn answer_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
         match self {
@@ -195,10 +202,14 @@ where
     /// Whether the last write of it found no room, and no place to hold it (`Self::lacked`).
     #[cfg(wz_owes_answers)]
     pub(super) lacks: Cell<bool>,
-    /// Whether its maker waits for the room, and comes back with it (`Session::reply_lacks_room`).
-    #[cfg(wz_replies_wait)]
+    /// Whether its link's own send refused it, and says what became of it.
+    #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+    pub(super) counted: Cell<bool>,
+    /// Whether its maker waits for the room, in its link's line (`Session::reply_lacks_room`).
+    #[cfg(wz_replies_in_line)]
     pub(super) waits: Cell<bool>,
-    /// Whether that wait is spent, which the write then made settles as any other's.
+    /// Whether the wait its maker makes for the room is spent, which the write then made settles as any
+    /// other's.
     #[cfg(wz_replies_wait)]
     pub(super) spent: Cell<bool>,
 }
@@ -263,16 +274,14 @@ where
         self.lacks.get() || self.went.get().is_none() || spent
     }
 
-    /// The name of its sends, whose link keeps a chain of it cut for want of room until its maker comes
-    /// back: the program that asks for the room, or the wait it is made in. `None` for one the sends of
+    /// The name of its sends, whose link keeps a chain of it cut for want of room until it is sent
+    /// again: off the store that holds it for the link (`Session::write_owed`), by the program that asks
+    /// for the room, or in the wait it is made in. `None` for one the sends of
     /// the calling thread are named for (`Session::chain_sender`).
-    #[cfg(any(wz_answers_go_on, wz_replies_wait))]
+    #[cfg(wz_owes_answers)]
     pub(super) fn sender(&self) -> Option<u64> {
-        #[cfg(wz_answers_go_on)]
-        let comes_back = self.reads;
-        #[cfg(not(wz_answers_go_on))]
-        let comes_back = self.waits.get();
-        comes_back.then(|| self.session.answer_sender(self.answer.rid))
+        self.reads
+            .then(|| self.session.answer_sender(self.answer.rid))
     }
 
     /// Keep it for the link of `actions`, which a write by a sender that does not come back
@@ -300,6 +309,8 @@ where
         if !raised.get() {
             raised.set(actions.hold_replies());
         }
+        #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+        self.counted.set(false);
         #[cfg(wz_owes_answers)]
         let went = {
             let to = self.query();
@@ -426,13 +437,26 @@ where
     ) {
         if let Some(at) = self.owed_at.get() {
             let once = wz_session_core::session_actions::RoomAsk::Tries;
+            // Where its writer waits for no room the read sends it, in the turn of what the link is owed.
+            #[cfg(wz_replies_in_line)]
+            let yields = !cfg!(wz_plans) || self.session.waits_for_no_room();
             let of_link = |of: &wz_session_core::query_plane::UnsentFinal| {
+                #[cfg(wz_replies_in_line)]
+                if yields && self.session.rooms.line_goes_first(at) {
+                    return None;
+                }
                 of.is_of(self.generation).then_some(true)
             };
-            self.took.set(
-                self.session
-                    .write_owed(at, Some(on), ask, once, false, &of_link),
-            );
+            // Another link's is passed over, so none is found gone here.
+            let gone = Cell::new(0);
+            self.took.set(self.session.write_owed(
+                at,
+                Some(on),
+                (ask, once),
+                super::owed::WalkBy::End,
+                &of_link,
+                &gone,
+            ));
         }
     }
 }

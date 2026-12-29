@@ -38,7 +38,7 @@ use wz_capi_port::{BatchStep, ListenerAsk, SessionDrive, SubscriberSink, WireKey
 use wz_runtime_coop::ClockSource;
 use wz_session_core::limits::SessionLimits;
 #[cfg(all(feature = "listen", feature = "connectivity"))]
-use wz_session_core::link::{LinkCause, LinkCauseKind};
+use wz_session_core::link::{LinkCause, LostCause, UnitPart};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
@@ -1610,10 +1610,10 @@ fn a_batch_a_peer_wrote_in_part_ends_that_peers_link_alone() {
     });
 }
 
-/// A stream that ends inside a batch hands none of it on: that link alone ends, told as closed by
-/// its peer, and the other peer's puts go on being heard. CONTROLS: one write was torn, and the
+/// A stream that ends inside a batch hands none of it on: that link alone ends, told as ended inside
+/// a frame, or as closed by its peer in a build that names no such end, and the other peer's puts go on being heard. CONTROLS: one write was torn, and the
 /// part alone ends no link. Turned red by a reader that hands on the part it holds when the stream
-/// ends.
+/// ends, or by an end inside a frame told as one between two.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 #[test]
 fn a_stream_that_ends_inside_a_batch_hands_none_of_it_on() {
@@ -1641,7 +1641,9 @@ fn a_stream_that_ends_inside_a_batch_hands_none_of_it_on() {
             );
             assert_eq!(
                 *reading.departures.lock().unwrap(),
-                [LinkCause::new(LinkCauseKind::ClosedByPeer, 0)],
+                [LostCause::PeerClosed
+                    .inside(UnitPart::held(kept))
+                    .link_cause()],
                 "(kept {kept}) the departure's cause"
             );
             assert_eq!(

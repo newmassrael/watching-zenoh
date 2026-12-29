@@ -189,7 +189,7 @@ impl ScoutAnswer {
         let mut identity = Some(identity);
         let mut made: Option<ResponderIdentity> = None;
         // A failed read is a quiet socket here: the next wait finds what is queued.
-        while let Ok(Some(arrival)) = self.group.try_recv_to(&mut self.buffer) {
+        while let Ok(Some(arrival)) = self.group.try_recv_scouted(&mut self.buffer) {
             let Some(got) = self.keeps.judge(arrival) else {
                 self.counts.foreign = self.counts.foreign.saturating_add(1);
                 continue;

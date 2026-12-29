@@ -816,7 +816,17 @@ mod quic {
 #[cfg(feature = "psk")]
 mod psk {
     use super::*;
-    use crate::channel::{Psk, PSK_IDENTITY_MAX, PSK_KEY_MAX};
+    use crate::channel::{Psk, PskVersions, PSK_IDENTITY_MAX, PSK_KEY_MAX};
+
+    #[cfg(feature = "psk-legacy-suite")]
+    mod tls12_peer;
+
+    /// Every statement of its versions a session of a key can make in this build.
+    const VERSIONS: &[PskVersions] = &[
+        PskVersions::Tls13,
+        #[cfg(feature = "psk-legacy-suite")]
+        PskVersions::FromTls12,
+    ];
 
     const KEY: [u8; 16] = *b"0123456789abcdef";
 
@@ -856,46 +866,55 @@ mod psk {
             out: &to_client,
             inn: &to_server,
         };
-        let mut c = Session::open_psk(Role::Client, client).expect("a client session");
-        let mut s = Session::open_psk(Role::Server, server).expect("a server session");
+        let mut c =
+            Session::open_psk(Role::Client, client, PskVersions::Tls13).expect("a client session");
+        let mut s =
+            Session::open_psk(Role::Server, server, PskVersions::Tls13).expect("a server session");
         handshake_outcome(&mut c, &client_end, &mut s, &server_end)
     }
 
     /// Two ends of one key and identity finish a TLS 1.3 handshake on the one suite, name no key
-    /// of a certificate, and carry data both ways. Turned red by a session left on TLS 1.2 or
-    /// offered another suite (`conf_psk`), or one that asks for a certificate.
-    #[cfg(not(feature = "psk-legacy-suite"))]
+    /// of a certificate, and carry data both ways, whichever versions each states it takes. Turned
+    /// red by a session left on TLS 1.2 or offered another suite (`conf_stream_psk`), one that
+    /// asks for a certificate, or two ends of the legacy suite that meet on it.
     #[test]
     fn two_ends_of_one_key_finish_on_tls13_and_carry_data() {
         let _library = library();
         let psk = Psk::new(&KEY, b"wz-node").expect("a key and its identity");
-        let (to_server, to_client) = (Ring::default(), Ring::default());
-        let client_end = End {
-            out: &to_server,
-            inn: &to_client,
-        };
-        let server_end = End {
-            out: &to_client,
-            inn: &to_server,
-        };
-        let mut client = Session::open_psk(Role::Client, &psk).expect("a client session");
-        let mut server = Session::open_psk(Role::Server, &psk).expect("a server session");
-        handshake(&mut client, &client_end, &mut server, &server_end);
-        for end in [&client, &server] {
-            assert_eq!(
-                end.suite().and_then(|s| s.to_str().ok()),
-                Some("TLS1-3-AES-128-GCM-SHA256")
-            );
-            assert_eq!(end.peer_zid(), Err(TlsError::NoPeerCertificate));
+        for dials in VERSIONS {
+            for listens in VERSIONS {
+                let (to_server, to_client) = (Ring::default(), Ring::default());
+                let client_end = End {
+                    out: &to_server,
+                    inn: &to_client,
+                };
+                let server_end = End {
+                    out: &to_client,
+                    inn: &to_server,
+                };
+                let mut client =
+                    Session::open_psk(Role::Client, &psk, *dials).expect("a client session");
+                let mut server =
+                    Session::open_psk(Role::Server, &psk, *listens).expect("a server session");
+                handshake(&mut client, &client_end, &mut server, &server_end);
+                for end in [&client, &server] {
+                    assert_eq!(
+                        end.suite().and_then(|s| s.to_str().ok()),
+                        Some("TLS1-3-AES-128-GCM-SHA256"),
+                        "{dials:?} dials {listens:?}"
+                    );
+                    assert_eq!(end.peer_zid(), Err(TlsError::NoPeerCertificate));
+                }
+                let hello = [0xa5u8; 700];
+                assert_eq!(client.write(&client_end, &hello), Ok(Step::Done(700)));
+                let mut buf = [0u8; 1024];
+                assert_eq!(server.read(&server_end, &mut buf), Ok(Step::Done(700)));
+                assert_eq!(&buf[..700], &hello[..]);
+                assert_eq!(server.write(&server_end, b"back"), Ok(Step::Done(4)));
+                assert_eq!(client.read(&client_end, &mut buf), Ok(Step::Done(4)));
+                assert_eq!(&buf[..4], b"back");
+            }
         }
-        let hello = [0xa5u8; 700];
-        assert_eq!(client.write(&client_end, &hello), Ok(Step::Done(700)));
-        let mut buf = [0u8; 1024];
-        assert_eq!(server.read(&server_end, &mut buf), Ok(Step::Done(700)));
-        assert_eq!(&buf[..700], &hello[..]);
-        assert_eq!(server.write(&server_end, b"back"), Ok(Step::Done(4)));
-        assert_eq!(client.read(&client_end, &mut buf), Ok(Step::Done(4)));
-        assert_eq!(&buf[..4], b"back");
     }
 
     /// A peer that holds another key fails the handshake, and so does a client that names another
@@ -930,6 +949,11 @@ mod psk {
     /// section 4.2.11), its binder left as zeros: with `dhe` it offers psk_dhe_ke and a P-256
     /// key share, without it psk_ke alone and no share.
     fn psk_hello(identity: &[u8], dhe: bool) -> Vec<u8> {
+        psk_hello_of(&[identity], dhe)
+    }
+
+    /// [`psk_hello`] that offers a key of each of `identities`, in their order.
+    fn psk_hello_of(identities: &[&[u8]], dhe: bool) -> Vec<u8> {
         fn extension(out: &mut Vec<u8>, kind: u16, data: &[u8]) {
             out.extend_from_slice(&kind.to_be_bytes());
             out.extend_from_slice(&u16::try_from(data.len()).unwrap().to_be_bytes());
@@ -944,16 +968,21 @@ mod psk {
             share.extend_from_slice(&P256_G);
             extension(&mut extensions, 51, &share);
         }
-        // The pre-shared key goes last: one identity, its ticket age 0, and one binder of 32
-        // bytes, the length of SHA-256.
-        let named = u16::try_from(identity.len()).unwrap();
+        // The pre-shared keys go last: each identity, its ticket age 0, and then for each one
+        // binder of 32 bytes, the length of SHA-256.
+        let len = |bytes: usize| u16::try_from(bytes).unwrap().to_be_bytes();
         let mut offered = Vec::new();
-        offered.extend_from_slice(&(named + 6).to_be_bytes());
-        offered.extend_from_slice(&named.to_be_bytes());
-        offered.extend_from_slice(identity);
-        offered.extend_from_slice(&[0; 4]);
-        offered.extend_from_slice(&[0, 33, 32]);
-        offered.extend_from_slice(&[0; 32]);
+        offered.extend_from_slice(&len(identities.iter().map(|named| named.len() + 6).sum()));
+        for identity in identities {
+            offered.extend_from_slice(&len(identity.len()));
+            offered.extend_from_slice(identity);
+            offered.extend_from_slice(&[0; 4]);
+        }
+        offered.extend_from_slice(&len(33 * identities.len()));
+        for _ in identities {
+            offered.push(32);
+            offered.extend_from_slice(&[0; 32]);
+        }
         extension(&mut extensions, 41, &offered);
 
         // legacy_version, random, no session id, TLS_AES_128_GCM_SHA256, null compression.
@@ -970,9 +999,9 @@ mod psk {
         record
     }
 
-    /// The description of the alert a server of [`KEY`] answers `hello` with, `None` when it
-    /// answers with anything but an alert or does not refuse it.
-    fn alert_for(hello: &[u8]) -> Option<u8> {
+    /// The description of the alert a server of [`KEY`] that takes `versions` answers `hello`
+    /// with, `None` when it answers with anything but an alert or does not refuse it.
+    fn alert_for(hello: &[u8], versions: PskVersions) -> Option<u8> {
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
         let (to_server, to_client) = (Ring::default(), Ring::default());
         to_server.bytes.borrow_mut().extend(hello);
@@ -981,7 +1010,7 @@ mod psk {
             inn: &to_server,
         };
         let mut server =
-            Session::<End<'_>>::open_psk(Role::Server, &psk).expect("a server session");
+            Session::<End<'_>>::open_psk(Role::Server, &psk, versions).expect("a server session");
         let refused = (0..4).any(|_| server.handshake(&server_end).is_err());
         let sent: Vec<u8> = to_client.bytes.borrow().iter().copied().collect();
         // An alert record: its type (21), version and length, then level and description.
@@ -992,12 +1021,7 @@ mod psk {
 
     /// The alert a server answers a hello of a protocol version it does not speak with
     /// (RFC 8446 section 6.2).
-    #[cfg(not(feature = "psk-legacy-suite"))]
     const PROTOCOL_VERSION: u8 = 70;
-    /// The alert a server answers a hello with when it shares no suite with it (RFC 5246 section
-    /// 7.4.1.3).
-    #[cfg(feature = "psk-legacy-suite")]
-    const HANDSHAKE_FAILURE: u8 = 40;
 
     /// The record of a TLS 1.2 ClientHello that offers the one suite of a key,
     /// TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 5487), and one extension, extended_master_secret
@@ -1036,70 +1060,25 @@ mod psk {
             .collect()
     }
 
-    /// A server of the default refuses a hello of the key on TLS 1.2 for its version, so a peer
-    /// whose key is spoken on TLS 1.2 alone meets no end of the default; a hello on TLS 1.3 is
-    /// read to its binder (CONTROL). Turned red by a stream session of a key that takes TLS 1.2
-    /// (`conf_stream_psk`).
-    #[cfg(not(feature = "psk-legacy-suite"))]
+    /// A server that states TLS 1.3 alone refuses a hello of the key on TLS 1.2 for its version, in
+    /// a build of the legacy suite too; a hello on TLS 1.3 is read to its binder (CONTROL). Turned
+    /// red by a stream session of a key that takes TLS 1.2 unasked (`conf_stream_psk`).
     #[test]
     fn the_default_refuses_a_hello_of_the_key_on_tls12() {
-        const DECRYPT_ERROR: u8 = 51;
         let _library = library();
         assert_eq!(
-            alert_for(&psk_hello(b"wz-node", true)),
+            alert_for(&psk_hello(b"wz-node", true), PskVersions::Tls13),
             Some(DECRYPT_ERROR),
             "CONTROL: TLS 1.3, read to its binder"
         );
-        assert_eq!(alert_for(&tls12_psk_hello()), Some(PROTOCOL_VERSION));
-    }
-
-    /// Two ends of the legacy suite finish a TLS 1.2 handshake on its one suite, name no key of a
-    /// certificate, and carry data both ways. Turned red by a stream session of a key left on TLS
-    /// 1.3 in a build of the legacy suite (`conf_stream_psk`).
-    #[cfg(feature = "psk-legacy-suite")]
-    #[test]
-    fn two_ends_of_the_legacy_suite_finish_on_tls12_and_carry_data() {
-        let _library = library();
-        let psk = Psk::new(&KEY, b"wz-node").expect("a key and its identity");
-        let (to_server, to_client) = (Ring::default(), Ring::default());
-        let client_end = End {
-            out: &to_server,
-            inn: &to_client,
-        };
-        let server_end = End {
-            out: &to_client,
-            inn: &to_server,
-        };
-        let mut client = Session::open_psk(Role::Client, &psk).expect("a client session");
-        let mut server = Session::open_psk(Role::Server, &psk).expect("a server session");
-        handshake(&mut client, &client_end, &mut server, &server_end);
-        for end in [&client, &server] {
-            assert_eq!(
-                end.suite().and_then(|s| s.to_str().ok()),
-                Some("TLS-PSK-WITH-AES-128-GCM-SHA256")
-            );
-            assert_eq!(end.peer_zid(), Err(TlsError::NoPeerCertificate));
-        }
-        assert_eq!(client.write(&client_end, b"there"), Ok(Step::Done(5)));
-        let mut buf = [0u8; 64];
-        assert_eq!(server.read(&server_end, &mut buf), Ok(Step::Done(5)));
-        assert_eq!(&buf[..5], b"there");
-        assert_eq!(server.write(&server_end, b"back"), Ok(Step::Done(4)));
-        assert_eq!(client.read(&client_end, &mut buf), Ok(Step::Done(4)));
-        assert_eq!(&buf[..4], b"back");
-        assert!(
-            meet(&psk, &Psk::new(b"fedcba9876543210", b"wz-node").unwrap()).is_err(),
-            "another key"
+        assert_eq!(
+            alert_for(&tls12_psk_hello(), PskVersions::Tls13),
+            Some(PROTOCOL_VERSION)
         );
     }
 
-    /// A client of the legacy suite offers TLS 1.2 alone, no supported_versions naming TLS 1.3,
-    /// and the one suite of a key and no suite of TLS 1.3. Turned red by a client of the legacy
-    /// suite that offers TLS 1.3 (`conf_tls12_psk` left out of `conf_stream_psk`).
-    #[cfg(feature = "psk-legacy-suite")]
-    #[test]
-    fn a_client_of_the_legacy_suite_offers_tls12_and_its_one_suite() {
-        let _library = library();
+    /// The ClientHello record a client of [`KEY`] that takes `versions` sends first.
+    fn client_hello(versions: PskVersions) -> Vec<u8> {
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
         let (to_server, to_client) = (Ring::default(), Ring::default());
         let client_end = End {
@@ -1107,30 +1086,37 @@ mod psk {
             inn: &to_client,
         };
         let mut client =
-            Session::<End<'_>>::open_psk(Role::Client, &psk).expect("a client session");
+            Session::<End<'_>>::open_psk(Role::Client, &psk, versions).expect("a client session");
         assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
         let hello: Vec<u8> = to_server.bytes.borrow().iter().copied().collect();
         assert_eq!(hello.first(), Some(&22), "a handshake record");
-        assert_eq!(hello.get(9..11), Some(&[3, 3][..]), "TLS 1.2");
-        assert_eq!(hello_extension(&hello, 43), None, "no supported_versions");
-        let suites = hello_suites(&hello);
-        assert!(suites.contains(&0x00a8), "{suites:x?}");
-        assert!(suites.iter().all(|suite| suite >> 8 != 0x13), "{suites:x?}");
+        hello
     }
 
-    /// A server of the legacy suite shares no suite with a hello of the key on TLS 1.3 and
-    /// refuses it, so a peer of the default meets no end of the legacy suite; a hello of the key
-    /// on TLS 1.2 is taken on (CONTROL: no alert). Turned red by a build of the legacy suite whose
-    /// stream sessions still take TLS 1.3 (`conf_stream_psk`).
+    /// A client that takes TLS 1.2 offers it behind TLS 1.3, and beside TLS 1.3's suite the one
+    /// suite of a key on TLS 1.2 and no other. Turned red by a client whose least version stays TLS
+    /// 1.3 (`conf_stream_psk`), or by a configuration that builds another suite of TLS 1.2.
     #[cfg(feature = "psk-legacy-suite")]
     #[test]
-    fn the_legacy_suite_refuses_a_hello_of_the_key_on_tls13() {
+    fn a_client_that_takes_tls12_offers_it_behind_tls13() {
         let _library = library();
-        assert_eq!(alert_for(&tls12_psk_hello()), None, "CONTROL: TLS 1.2");
+        let hello = client_hello(PskVersions::FromTls12);
         assert_eq!(
-            alert_for(&psk_hello(b"wz-node", true)),
-            Some(HANDSHAKE_FAILURE)
+            hello_extension(&hello, 43),
+            Some(&[4, 3, 4, 3, 3][..]),
+            "supported_versions: TLS 1.3, then TLS 1.2"
         );
+        assert_eq!(
+            hello_extension(&hello, 45),
+            Some(&[1, 1][..]),
+            "psk_key_exchange_modes: psk_dhe_ke alone"
+        );
+        let offered: Vec<u16> = hello_suites(&hello)
+            .into_iter()
+            // The signalling value of RFC 5746 names no suite.
+            .filter(|suite| *suite != 0x00ff)
+            .collect();
+        assert_eq!(offered, [0x1301, 0x00a8]);
     }
 
     /// The data of extension `kind` in the ClientHello record `hello`, `None` when it has none.
@@ -1158,21 +1144,10 @@ mod psk {
     /// mode: psk_dhe_ke, which gives the session forward secrecy (RFC 8446 section 4.2.9), and a
     /// key share for it. Turned red by a client on TLS 1.2, whose hello has none of these
     /// extensions, or one that offers psk_ke too.
-    #[cfg(not(feature = "psk-legacy-suite"))]
     #[test]
     fn a_client_offers_its_key_on_tls13_with_an_ephemeral_exchange_alone() {
         let _library = library();
-        let psk = Psk::new(&KEY, b"wz-node").unwrap();
-        let (to_server, to_client) = (Ring::default(), Ring::default());
-        let client_end = End {
-            out: &to_server,
-            inn: &to_client,
-        };
-        let mut client =
-            Session::<End<'_>>::open_psk(Role::Client, &psk).expect("a client session");
-        assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
-        let hello: Vec<u8> = to_server.bytes.borrow().iter().copied().collect();
-        assert_eq!(hello.first(), Some(&22), "a handshake record");
+        let hello = client_hello(PskVersions::Tls13);
         assert_eq!(
             hello_extension(&hello, 43),
             Some(&[2, 3, 4][..]),
@@ -1193,22 +1168,108 @@ mod psk {
     /// read up to its binder, whose zeros it refuses (CONTROL: the identity matched and the mode
     /// was taken). Turned red by a server on TLS 1.2 (another alert for both) or one that takes
     /// psk_ke (decrypt_error for both).
-    #[cfg(not(feature = "psk-legacy-suite"))]
     #[test]
     fn a_hello_of_the_key_alone_is_refused_before_its_binder_is_read() {
         const MISSING_EXTENSION: u8 = 109;
-        const DECRYPT_ERROR: u8 = 51;
         let _library = library();
-        assert_eq!(
-            alert_for(&psk_hello(b"wz-node", true)),
-            Some(DECRYPT_ERROR),
-            "CONTROL: psk_dhe_ke, read to its binder"
-        );
-        assert_eq!(
-            alert_for(&psk_hello(b"wz-node", false)),
-            Some(MISSING_EXTENSION),
-            "psk_ke alone"
-        );
+        for versions in VERSIONS {
+            assert_eq!(
+                alert_for(&psk_hello(b"wz-node", true), *versions),
+                Some(DECRYPT_ERROR),
+                "CONTROL: psk_dhe_ke, read to its binder, {versions:?}"
+            );
+            assert_eq!(
+                alert_for(&psk_hello(b"wz-node", false), *versions),
+                Some(MISSING_EXTENSION),
+                "psk_ke alone, {versions:?}"
+            );
+        }
+    }
+
+    /// The alert of a key whose proof does not hold (RFC 8446 section 6.2).
+    const DECRYPT_ERROR: u8 = 51;
+
+    /// `hello` of [`psk_hello_of`] with the binder in `row` of its `offered` made by [`KEY`] (RFC
+    /// 8446 sections 4.2.11.2 and 7.1), over the hello up to its binders.
+    fn bound(mut hello: Vec<u8>, row: usize, offered: usize) -> Vec<u8> {
+        use ring::{digest, hmac};
+        let mac = |key: &[u8], data: &[u8]| {
+            hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), data)
+                .as_ref()
+                .to_vec()
+        };
+        // HKDF-Expand-Label for one block of SHA-256.
+        let expand = |secret: &[u8], label: &[u8], context: &[u8]| {
+            let label = [b"tls13 ", label].concat();
+            let info = [
+                &[0, 32, u8::try_from(label.len()).unwrap()],
+                &label[..],
+                &[u8::try_from(context.len()).unwrap()],
+                context,
+                &[1],
+            ]
+            .concat();
+            mac(secret, &info)
+        };
+        let sha256 = |bytes: &[u8]| digest::digest(&digest::SHA256, bytes).as_ref().to_vec();
+        let binders = hello.len() - 33 * offered;
+        let early = mac(&[0; 32], &KEY);
+        let binder_key = expand(&early, b"ext binder", &sha256(b""));
+        let finished = expand(&binder_key, b"finished", b"");
+        // Past the record's header, up to the binders' own length.
+        let binder = mac(&finished, &sha256(&hello[5..binders - 2]));
+        let at = binders + 33 * row + 1;
+        hello[at..at + 32].copy_from_slice(&binder);
+        hello
+    }
+
+    /// A client that names a key the listener does not know is refused as one whose key is not the
+    /// listener's: by the same alert, so no answer tells a stranger which names there are (RFC 8446
+    /// section 6.2, "decrypt_error" in place of "unknown_psk_identity"), alone or beside another
+    /// unknown name. Turned red by a listener that finds no key for the name and says so
+    /// (`psk_named` in `csrc/wz_tls.c`).
+    #[test]
+    fn a_name_the_listener_does_not_know_is_refused_as_another_key_is() {
+        let _library = library();
+        for versions in VERSIONS {
+            for offered in [
+                &[&b"wz-node"[..]][..],
+                &[b"wz-nodf"],
+                &[b"a name of another length"],
+                &[b"wz-nodf", b"wz-other"],
+                &[b"wz-nodf", b"wz-node"],
+            ] {
+                assert_eq!(
+                    alert_for(&psk_hello_of(offered, true), *versions),
+                    Some(DECRYPT_ERROR),
+                    "{offered:?}, {versions:?}"
+                );
+            }
+        }
+    }
+
+    /// A client that offers several keys is taken by the one the listener knows, wherever it stands
+    /// among them. Turned red by a listener that answers the first name it does not know in place of a
+    /// later one it does (`offers_another` in `csrc/wz_tls.c`).
+    #[test]
+    fn a_key_offered_after_ones_the_listener_does_not_know_is_taken() {
+        let _library = library();
+        let names: [&[u8]; 3] = [b"wz-nodf", b"wz-other", b"wz-node"];
+        for (offered, row) in [(&names[..], 2), (&names[2..], 0)] {
+            let hello = bound(psk_hello_of(offered, true), row, offered.len());
+            let psk = Psk::new(&KEY, b"wz-node").unwrap();
+            let (to_server, to_client) = (Ring::default(), Ring::default());
+            to_server.bytes.borrow_mut().extend(hello);
+            let end = End {
+                out: &to_client,
+                inn: &to_server,
+            };
+            let mut server =
+                Session::<End<'_>>::open_psk(Role::Server, &psk, PskVersions::Tls13).unwrap();
+            assert_eq!(server.handshake(&end), Ok(Step::Wait(Want::Read)));
+            let answered = to_client.bytes.borrow().front().copied();
+            assert_eq!(answered, Some(22), "a server hello to {offered:?}");
+        }
     }
 
     /// A build of keys without datagrams carries no TLS 1.2: the library it links defines none of

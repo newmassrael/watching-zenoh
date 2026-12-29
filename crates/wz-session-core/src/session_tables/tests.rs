@@ -514,6 +514,9 @@ struct Peers {
     aggregated: Cell<Option<bool>>,
     /// Whether one of them is still to say it told all it holds.
     untold: Cell<bool>,
+    /// Whether one of them is on a link that states no write is held back from it.
+    #[cfg(feature = "link-write-filter")]
+    unfiltered: Cell<bool>,
     written: Cell<u64>,
     asked: Cell<u32>,
 }
@@ -521,6 +524,11 @@ struct Peers {
 impl PeerDeclarations for Peers {
     fn untold(&self, _told_all: ToldAll, _links: RowLinks, _node: Option<&[u8]>) -> bool {
         self.untold.get()
+    }
+
+    #[cfg(feature = "link-write-filter")]
+    fn unfiltered(&self, _links: RowLinks, _node: Option<&[u8]>) -> bool {
+        self.unfiltered.get()
     }
 
     fn declares(&self, _plane: Plane, _key: &str) -> bool {
@@ -2807,8 +2815,8 @@ fn a_filter_holds_its_entitys_writes_until_it_is_lifted() {
 }
 
 /// A write filter's verdict is judged by what the session reads of itself: nothing held back where
-/// no peer's declarations judge a write, nor for a filter addressed to no node while one was left
-/// unasked; else held back as the row's answer says. One of the session's own subscribers wants
+/// no peer's declarations judge a write, nor for a filter addressed to no node while the session holds
+/// a group; else held back as the row's answer says. One of the session's own subscribers wants
 /// its key only where the session delivers to them. Turned red by a verdict that holds back an
 /// unjudged write, or one that reads the subscribers the session does not deliver to
 /// (`SessionTables::judge_filter`).
@@ -2823,7 +2831,7 @@ fn a_filters_verdict_is_judged_by_what_the_session_reads_of_itself() {
     let row = tables.write_filter(filter).expect("the filter stands");
     let judging = FilterJudging {
         judged: true,
-        unasked: false,
+        grouped: false,
         own_subscribers: true,
         own_queryables: false,
     };
@@ -2842,18 +2850,18 @@ fn a_filters_verdict_is_judged_by_what_the_session_reads_of_itself() {
         &NoPeers,
     );
     assert!(!(unjudged.holds_back || unjudged.shut_own || unjudged.shut_peers));
-    let unasked = tables.judge_filter(
+    let grouped = tables.judge_filter(
         row,
         FilterJudging {
-            unasked: true,
+            grouped: true,
             ..judging
         },
         None,
         &NoPeers,
     );
     assert!(
-        !unasked.holds_back,
-        "addressed to no node, one left unasked"
+        !grouped.holds_back,
+        "addressed to no node, the session on a group"
     );
     let not_delivered = tables.judge_filter(
         row,
@@ -2885,7 +2893,7 @@ fn a_verdict_the_peers_moved_keeps_what_the_sessions_own_entities_answered() {
     let peers = Peers::default();
     let judging = FilterJudging {
         judged: true,
-        unasked: false,
+        grouped: false,
         own_subscribers: true,
         own_queryables: false,
     };
@@ -2925,6 +2933,106 @@ fn a_verdict_the_peers_moved_keeps_what_the_sessions_own_entities_answered() {
     assert_eq!(judged(&tables, Some(before)), kept, "the peers' half alone");
 }
 
+/// A link that states no write is held back from it opens the filter's verdict, so the write is
+/// taken and that link sent it, and opens neither the filter's matching status nor the answer the
+/// links that state nothing are sent it by; a peer's declaration opens all three. Turned red by a
+/// verdict that reads no link's rule, a status that reads one
+/// (`SessionTables::write_filter_row_answer`), or the session's answer read with it
+/// (`SessionTables::session_lets_through`).
+#[cfg(feature = "link-write-filter")]
+#[test]
+fn a_link_that_states_no_filter_opens_the_verdict_for_itself_alone() {
+    let mut tables = of_build::<Calls>();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "k", false)
+        .unwrap()
+        .handle;
+    let row = tables.write_filter(filter).expect("the filter stands");
+    let peers = Peers::default();
+    let judging = FilterJudging {
+        judged: true,
+        grouped: false,
+        own_subscribers: true,
+        own_queryables: false,
+    };
+    let read = |judging| {
+        (
+            !tables.judge_filter(row, judging, None, &peers).holds_back,
+            tables.write_filter_row_open(row, &peers),
+            tables.session_lets_through(row, judging, (true, true), &peers),
+        )
+    };
+    assert_eq!(read(judging), (false, false, false), "nothing declared");
+    peers.unfiltered.set(true);
+    assert_eq!(read(judging), (true, false, false), "the link's rule alone");
+    for (what, unjudged) in [
+        (
+            "not judged",
+            FilterJudging {
+                judged: false,
+                ..judging
+            },
+        ),
+        (
+            "beside a group",
+            FilterJudging {
+                grouped: true,
+                ..judging
+            },
+        ),
+    ] {
+        assert_eq!(read(unjudged), (true, false, true), "{what}");
+    }
+    peers.unfiltered.set(false);
+    peers.untold.set(true);
+    assert_eq!(read(judging), (true, false, true), "a peer still to tell");
+    peers.untold.set(false);
+    peers.declares.set(true);
+    peers.written.set(1);
+    assert_eq!(read(judging), (true, true, true), "a peer declared a match");
+    if WRITE_FILTERS_KEEP_PEERS {
+        assert!(
+            !tables.session_lets_through(row, judging, (true, false), &peers),
+            "a write that may go to no peer is let through by none"
+        );
+    }
+}
+
+/// Under `write-filter-scope = off` a filter asks its peers what they hold where a link states that
+/// its own peer's declarations hold writes back from it, and none where the links state nothing or
+/// state that nothing is held back. Turned red by a filter that reads the scope alone
+/// (`DeclareRules::filters_ask_none`), or a rule read as the other.
+#[cfg(all(feature = "alloc", feature = "link-write-filter"))]
+#[test]
+fn with_the_filter_off_a_link_that_states_one_has_its_peer_asked() {
+    use crate::link_settings::LinkWriteFilter;
+    let mut policy = upstream_policy();
+    policy
+        .select_write_filter_scope(crate::policy::WriteFilterScope::Off)
+        .expect("the test build's domain holds every value");
+    for (stated, asks) in [
+        (&[][..], false),
+        (&[LinkWriteFilter::Off][..], false),
+        (&[LinkWriteFilter::Off, LinkWriteFilter::On][..], true),
+    ] {
+        let mut tables = of_build::<Calls>();
+        tables.rule(&policy);
+        tables.read_link_filters(stated.iter().copied());
+        assert_eq!(tables.links_state_filters(), !stated.is_empty());
+        let filter = filter_to(Locality::Remote, None, false, own_key::Asking::Always);
+        let ask = Asked {
+            key: "k",
+            stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+            links: None,
+        };
+        let made =
+            declare_in(&mut tables, ask, Entity::Filter(filter)).expect("a filter with room");
+        let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+        let row = tables.write_filter(handle).expect("the filter stands");
+        assert_eq!(row.asks_peers(), asks, "{stated:?}");
+    }
+}
+
 /// Each row's read is handed the verdict its word was last written with, every bit as written,
 /// and nothing for a row written for the first time, so a session that keeps a row's verdict as it
 /// stood writes it back unchanged. Turned red by a read handed nothing where a word stands
@@ -2946,19 +3054,29 @@ fn a_rows_read_is_handed_the_verdict_it_was_last_written_with() {
         shut_peers: true,
     };
     let mut handed = Some(Some(RowVerdict::default()));
-    verdicts.publish(tables.kept_write_filter_rows(), |_, before| {
-        handed = Some(before);
-        every
-    });
+    verdicts.publish(
+        tables.kept_write_filter_rows(),
+        true,
+        |_| (),
+        |_, before| {
+            handed = Some(before);
+            every
+        },
+    );
     assert_eq!(
         handed,
         Some(None),
         "a row written for the first time stood at nothing"
     );
-    verdicts.publish(tables.kept_write_filter_rows(), |_, before| {
-        handed = Some(before);
-        before.unwrap_or_default()
-    });
+    verdicts.publish(
+        tables.kept_write_filter_rows(),
+        true,
+        |_| (),
+        |_, before| {
+            handed = Some(before);
+            before.unwrap_or_default()
+        },
+    );
     assert_eq!(handed, Some(Some(every)));
     assert_eq!(
         verdicts.holds_back(filter),
@@ -2969,12 +3087,67 @@ fn a_rows_read_is_handed_the_verdict_it_was_last_written_with() {
         shut_peers: true,
         ..RowVerdict::default()
     };
-    verdicts.publish(tables.kept_write_filter_rows(), |_, _| one);
-    verdicts.publish(tables.kept_write_filter_rows(), |_, before| {
-        handed = Some(before);
-        RowVerdict::default()
-    });
+    verdicts.publish(tables.kept_write_filter_rows(), true, |_| (), |_, _| one);
+    verdicts.publish(
+        tables.kept_write_filter_rows(),
+        true,
+        |_| (),
+        |_, before| {
+            handed = Some(before);
+            RowVerdict::default()
+        },
+    );
     assert_eq!(handed, Some(Some(one)), "each bit is read back as written");
+}
+
+/// A walk nobody asked a verdict of writes the word of the first filters and of each later one that
+/// has its word, reads nothing for the others, and hands every row on; one that was asked writes them all.
+/// Turned red by a walk that writes a later filter's first word unasked, by one that leaves a word that
+/// stands as it was, or by a row handed on only where its word is written.
+#[test]
+fn a_walk_nobody_asked_leaves_a_later_filter_without_its_word() {
+    use crate::filter_verdicts::{FilterVerdicts, RowVerdict};
+    const MANY: usize = 66;
+    if FILTER_ROWS <= 256 {
+        return;
+    }
+    let mut tables = of_build::<Calls>();
+    let verdicts = FilterVerdicts::new();
+    let filters: Vec<_> = (0..MANY)
+        .map(|_| {
+            tables
+                .declare_write_filter(Plane::Subscribers, "kept", false)
+                .unwrap()
+                .handle
+        })
+        .collect();
+    let last = filters[MANY - 1];
+    // How many rows were handed on and read by a walk that says `holds_back` of each.
+    let walk = |asked, holds_back| {
+        let (mut handed, mut read) = (0, 0);
+        verdicts.publish(
+            tables.kept_write_filter_rows(),
+            asked,
+            |_| handed += 1,
+            |_, _| {
+                read += 1;
+                RowVerdict {
+                    holds_back,
+                    ..RowVerdict::default()
+                }
+            },
+        );
+        (handed, read)
+    };
+    let (handed, read) = walk(false, true);
+    assert_eq!(handed, MANY);
+    assert!(read < MANY, "{read} rows were read");
+    assert_eq!(verdicts.holds_back(filters[0]), Some(true), "CONTROL");
+    assert_eq!(verdicts.holds_back(last), None);
+    assert_eq!(walk(true, true), (MANY, MANY), "the walk that was asked");
+    assert_eq!(verdicts.holds_back(last), Some(true));
+    assert_eq!(walk(false, false), (MANY, MANY), "each has its word now");
+    assert_eq!(verdicts.holds_back(last), Some(false));
 }
 
 /// The verdict each write filter's row was published with is read back through its handle, and
@@ -2996,16 +3169,24 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
     let held = declare(&mut tables, "held");
     let open = declare(&mut tables, "open");
     assert_eq!(verdicts.holds_back(held), None, "nothing published yet");
-    verdicts.publish(tables.kept_write_filter_rows(), |row, _| RowVerdict {
-        holds_back: row.key() == "held",
-        ..RowVerdict::default()
-    });
+    verdicts.publish(
+        tables.kept_write_filter_rows(),
+        true,
+        |_| (),
+        |row, _| RowVerdict {
+            holds_back: row.key() == "held",
+            ..RowVerdict::default()
+        },
+    );
     assert_eq!(verdicts.holds_back(held), Some(true));
     assert_eq!(verdicts.holds_back(open), Some(false));
     assert!(tables.undeclare_filter_alone(held).is_some());
-    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
-        RowVerdict::default()
-    });
+    verdicts.publish(
+        tables.kept_write_filter_rows(),
+        true,
+        |_| (),
+        |_, _| RowVerdict::default(),
+    );
     assert_eq!(
         verdicts.holds_back(held),
         None,
@@ -3017,9 +3198,12 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
         "CONTROL: the other row stands"
     );
     let again = declare(&mut tables, "again");
-    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
-        RowVerdict::default()
-    });
+    verdicts.publish(
+        tables.kept_write_filter_rows(),
+        true,
+        |_| (),
+        |_, _| RowVerdict::default(),
+    );
     assert_eq!(
         tables.write_filters().iter().count(),
         2,
@@ -3050,10 +3234,15 @@ fn a_walk_clears_every_place_no_row_stands_at() {
             .handle
     };
     let held = |verdicts: &FilterVerdicts, tables: &Tables| {
-        verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
-            holds_back: true,
-            ..RowVerdict::default()
-        });
+        verdicts.publish(
+            tables.kept_write_filter_rows(),
+            true,
+            |_| (),
+            |_, _| RowVerdict {
+                holds_back: true,
+                ..RowVerdict::default()
+            },
+        );
     };
     let [first, middle, gap, last] =
         ["first", "middle", "gap", "last"].map(|key| declare(&mut tables, key));
@@ -3086,9 +3275,12 @@ fn a_walk_clears_every_place_no_row_stands_at() {
         "the row that stands keeps its own word"
     );
     assert!(tables.undeclare_filter_alone(middle).is_some());
-    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
-        RowVerdict::default()
-    });
+    verdicts.publish(
+        tables.kept_write_filter_rows(),
+        true,
+        |_| (),
+        |_, _| RowVerdict::default(),
+    );
     assert_eq!(verdicts.holds_back(middle), None, "no row is left");
 }
 
@@ -3112,10 +3304,15 @@ fn a_walk_clears_the_places_it_wrote_across_the_words_of_its_set() {
         })
         .collect();
     let held = |verdicts: &FilterVerdicts, tables: &Tables| {
-        verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
-            holds_back: true,
-            ..RowVerdict::default()
-        });
+        verdicts.publish(
+            tables.kept_write_filter_rows(),
+            true,
+            |_| (),
+            |_, _| RowVerdict {
+                holds_back: true,
+                ..RowVerdict::default()
+            },
+        );
     };
     held(&verdicts, &tables);
     assert!(
@@ -3157,9 +3354,12 @@ fn a_walk_clears_the_places_it_wrote_across_the_words_of_its_set() {
     for filter in &kept {
         assert!(tables.undeclare_filter_alone(*filter).is_some());
     }
-    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
-        RowVerdict::default()
-    });
+    verdicts.publish(
+        tables.kept_write_filter_rows(),
+        true,
+        |_| (),
+        |_, _| RowVerdict::default(),
+    );
     assert!(
         filters
             .iter()
@@ -3241,10 +3441,15 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
             .declare_write_filter(Plane::Subscribers, "held", false)
             .unwrap()
             .handle;
-        verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
-            holds_back: true,
-            ..RowVerdict::default()
-        });
+        verdicts.publish(
+            tables.kept_write_filter_rows(),
+            true,
+            |_| (),
+            |_, _| RowVerdict {
+                holds_back: true,
+                ..RowVerdict::default()
+            },
+        );
         let reader = {
             let (verdicts, turns, seen) = (
                 Arc::clone(&verdicts),
@@ -3278,9 +3483,12 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
                 .unwrap()
                 .handle;
             turns.store(turn, Ordering::Relaxed);
-            verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
-                RowVerdict::default()
-            });
+            verdicts.publish(
+                tables.kept_write_filter_rows(),
+                true,
+                |_| (),
+                |_, _| RowVerdict::default(),
+            );
         }
         reader.join();
         assert_eq!(verdicts.holds_back(first), None);
@@ -3341,12 +3549,17 @@ fn a_puts_way_is_read_off_its_filters_word() {
         ))),
     );
     let publish = |tables: &Tables, holds_back: bool, wanted_here: bool| {
-        verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
-            holds_back,
-            wanted_here,
-            shut_own: holds_back,
-            shut_peers: holds_back,
-        });
+        verdicts.publish(
+            tables.kept_write_filter_rows(),
+            true,
+            |_| (),
+            |_, _| RowVerdict {
+                holds_back,
+                wanted_here,
+                shut_own: holds_back,
+                shut_peers: holds_back,
+            },
+        );
     };
     publish(&tables, false, false);
     assert_eq!(
@@ -3433,13 +3646,16 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_plain_whoever_wants_its_key_
     let one = addressed(&mut tables, "demo/one", Locality::Remote, node);
     let judging = FilterJudging {
         judged: false,
-        unasked: false,
+        grouped: false,
         own_subscribers: true,
         own_queryables: false,
     };
-    verdicts.publish(tables.kept_write_filter_rows(), |row, _| {
-        tables.judge_filter(row, judging, None, &NoPeers)
-    });
+    verdicts.publish(
+        tables.kept_write_filter_rows(),
+        true,
+        |_| (),
+        |row, _| tables.judge_filter(row, judging, None, &NoPeers),
+    );
     for (filter, plain) in [(every, PutWay::NotPlain), (one, PutWay::Goes)] {
         assert_eq!(
             verdicts.way(filter, PutBrings::Facts(Locality::Any)),
@@ -4019,12 +4235,17 @@ fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
         "not delivered here"
     );
     let verdicts = FilterVerdicts::new();
-    verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
-        holds_back: true,
-        shut_own: false,
-        shut_peers: true,
-        ..RowVerdict::default()
-    });
+    verdicts.publish(
+        tables.kept_write_filter_rows(),
+        true,
+        |_| (),
+        |_, _| RowVerdict {
+            holds_back: true,
+            shut_own: false,
+            shut_peers: true,
+            ..RowVerdict::default()
+        },
+    );
     assert_eq!(
         verdicts.way(filter, PutBrings::Options(Locality::SessionLocal)),
         Some(PutWay::Goes)
@@ -4044,11 +4265,16 @@ fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
         Some(PutWay::HeldBack),
         "a bare put is judged by the row's reach"
     );
-    verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
-        shut_own: true,
-        shut_peers: false,
-        ..RowVerdict::default()
-    });
+    verdicts.publish(
+        tables.kept_write_filter_rows(),
+        true,
+        |_| (),
+        |_, _| RowVerdict {
+            shut_own: true,
+            shut_peers: false,
+            ..RowVerdict::default()
+        },
+    );
     assert_eq!(
         verdicts.way(filter, PutBrings::Options(Locality::SessionLocal)),
         Some(if WRITE_FILTERS_KEEP_PEERS {
@@ -5264,6 +5490,41 @@ fn a_full_get_table_refuses_and_hands_the_callback_back() {
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
     assert_eq!(refused.callback, 5);
+}
+
+/// A session begins as many gets as it is asked for, one after another, however long it stands: with
+/// room for one get at a time, each of far more gets than a row's handle tells apart is begun and
+/// found by the request its legs carry. Turned red by a table whose rows are spent for good
+/// (`slot_map`'s `Core::revive`), which refuses every get past its rows' 65536th each as
+/// full, with none pending.
+#[test]
+fn a_session_goes_on_beginning_gets_past_every_generation_of_its_rows() {
+    let (mut tables, _space) = placed::<Calls>(
+        &TableRows {
+            pending_gets: 1,
+            ..small_rows()
+        },
+        64,
+    );
+    for n in 0..(1 << 17) + 1_u32 {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    deadline: u64::MAX,
+                },
+                n,
+            )
+            .unwrap_or_else(|refused| panic!("get {n} is refused: {:?}", refused.why));
+        let found = tables.pending_get(get.request()).map(|(row, _)| row);
+        assert_eq!(found, Some(get.handle), "get {n}");
+        assert!(matches!(
+            tables.cancel_get(get.handle, |_| {}),
+            Some(Removal::Taken(_))
+        ));
+    }
 }
 
 /// A get retired while a call of it ran keeps its slot until that call ends, and is then let go
@@ -6876,7 +7137,7 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
 /// The tables say whether a liveliness subscriber stands from the one written first to the end of
 /// the last, by its undeclaration or by an end whose caller names any kind, and a refused one is not
 /// said. The CONTROL is the subscriber and the token beside it, which hear no peer's token. Turned
-/// red by another kind counted among the hearers, or by one `count_kind` leaves uncounted as it
+/// red by another kind counted among the hearers, or by one `KindCounts::count` leaves uncounted as it
 /// comes or goes.
 #[test]
 fn the_tables_say_whether_a_liveliness_subscriber_stands() {
@@ -6923,7 +7184,7 @@ fn the_tables_say_whether_a_liveliness_subscriber_stands() {
 /// sample reaches. Turned red by `declare_token` writing a row of another kind or none, by
 /// `crowded_room` counting another kind's rows for a token, by a walk of the samples or
 /// of a peer's tokens that does not pass a token's row by, by `end_entity` handing a token
-/// back as another kind, or by a token `count_kind` leaves uncounted as it comes or goes.
+/// back as another kind, or by a token `KindCounts::count` leaves uncounted as it comes or goes.
 #[test]
 fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();
@@ -18440,6 +18701,7 @@ impl<'t> told::OwedAs<'t> for Words {
         names: Option<(ExprId, &'t str)>,
         key: Option<&'t str>,
         _: Option<(ExprId, &'t str)>,
+        _: bool,
     ) -> Self {
         Self(std::format!("entity gone {kind:?} {id} {names:?} {key:?}"))
     }

@@ -25,6 +25,7 @@ use super::sim::{
     SimEngine, StandIn, STAND_IN_AT,
 };
 use super::{CatchAll, Stated};
+use crate::engine::ReaderBody;
 use crate::{CoopConfig, CoopLinks, DialSet, EngineHold, Session};
 
 /// The lease the session and its peers advertise, short so the ticks pass in a few moves of the
@@ -35,7 +36,8 @@ pub(super) const LEASE_MS: u64 = 600;
 const TICK_MS: u64 = LEASE_MS / 3;
 
 /// How many ticks a blocking callback of these tests holds the read for: past a lease of the
-/// session's and one of a peer's whose last word came a tick before it.
+/// session's and one of a peer's whose last word came a tick before it, and with the tick it is
+/// entered in twice the lease.
 pub(super) const HELD_TICKS: usize = (LEASE_MS / TICK_MS + 2) as usize;
 
 /// The reads a test makes in each tick, past what two links have to read and to end in one.
@@ -116,16 +118,33 @@ fn start_unread(engine: &SimEngine) -> Result<(), ReadTaskStartRefused> {
 }
 
 /// Run the read task of `engine` on the calling thread, the world's, until `over` is told: a
-/// thread beside it then stops the task as a program does.
+/// thread beside it then stops the task as a program does. A team's other threads read nothing: a
+/// world is its thread's own, and in theirs, whose waits do not block, a read would spin.
 pub(super) fn read_until<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, over: &Parker)
 where
+    Session<L, SetClock>: Sync,
+{
+    read_beside_until(engine, over, drop);
+}
+
+/// [`read_until`], each of a team's other threads running `member` of its body.
+fn read_beside_until<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
+    over: &Parker,
+    member: impl Fn(ReaderBody<L, SetClock>) + Clone + Send + 'static,
+) where
     Session<L, SetClock>: Sync,
 {
     let made = Mutex::new(None);
     let ended = Arc::<Parker>::default();
     engine
         .start_reader(false, |body| {
-            *made.lock() = Some(body);
+            let mut first = made.lock();
+            if first.is_some() {
+                let member = member.clone();
+                return os::spawn(move || member(body)).map_err(|_| ReadTaskStartRefused::NoThread);
+            }
+            *first = Some(body);
             let ended = ended.clone();
             os::spawn(move || ended.park()).map_err(|_| ReadTaskStartRefused::NoThread)
         })
@@ -190,21 +209,26 @@ fn dialling_both(sim: &Sim) -> Stated {
 /// neither link is ended for them once the callback has returned. A put the callback makes last,
 /// answered as sent, reaches the peer that subscribes to it. CONTROL: with the policy off no tick
 /// of the same callback is heard, on either link. So with a keep-alive an interval after a link's
-/// last send as with one at a tick's end. Turned red by a start that makes no lease task
-/// (`Session::start_path_tasks`), or a task that reaches one link of the two
-/// (`PathTaskTable::leases_row`).
+/// last send as with one at a tick's end, and so in a session that states no policy at all. Turned red
+/// by a start that makes no lease task (`Session::start_path_tasks`), a task that reaches one link of
+/// the two (`PathTaskTable::leases_row`), or a `lease-beside-read` that defaults to `off`.
 #[test]
 fn a_callback_that_blocks_past_the_lease_leaves_every_peer_hearing_the_session() {
     let ways = [
-        (LeaseBesideRead::On, KeepAlivePace::Tick),
+        None,
+        Some((LeaseBesideRead::On, KeepAlivePace::Tick)),
         #[cfg(feature = "keep-alive-after-send")]
-        (LeaseBesideRead::On, KeepAlivePace::AfterLastSend),
-        (LeaseBesideRead::Off, KeepAlivePace::Tick),
+        Some((LeaseBesideRead::On, KeepAlivePace::AfterLastSend)),
+        Some((LeaseBesideRead::Off, KeepAlivePace::Tick)),
     ];
-    for (value, pace) in ways {
+    for stated in ways {
+        let value = stated.map_or(LeaseBesideRead::On, |(value, _)| value);
         drawn_schedules(move |sim| {
             let nodes = two_nodes(sim);
-            let engine = open_paced(sim, dialling_both(sim), value, pace);
+            let engine = match stated {
+                Some((value, pace)) => open_paced(sim, dialling_both(sim), value, pace),
+                None => sim.open(dialling_both(sim)),
+            };
             assert_eq!(engine.faces_up(), 2);
             sim.waits_sleep();
             let over = Arc::<Parker>::default();
@@ -311,6 +335,67 @@ fn a_peer_that_died_in_a_callback_is_let_go_and_one_that_spoke_is_not() {
             SessionDrive::close(&*engine);
         });
     });
+}
+
+/// Two threads that read one session (`concurrent-reads`): while a callback of one blocks past the
+/// lease the other reads on, so a peer that died is let go before the callback returns and the one
+/// that spoke is kept. CONTROL: a session with one reader has both links still as its callback
+/// returns. Each wait of either thread sleeps its bound on the search's clock, so a pass that went
+/// round without one would reach the most points a run may (`wz_host_sync::model`). Turned red by a
+/// team whose second thread reads nothing, or by a seat held through a callback
+/// (`Session::lead_read`).
+#[cfg(feature = "read-team")]
+#[test]
+fn a_team_reads_on_beside_a_callback_past_the_lease() {
+    use super::sim::WorldOnThread;
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::policy::ConcurrentReads;
+
+    for (reads, up) in [(ConcurrentReads::On, 1), (ConcurrentReads::Off, 2)] {
+        drawn_schedules(move |sim| {
+            let nodes = two_nodes(sim);
+            let config = dialling_both(sim);
+            let mut policy = policy_of(&config, LeaseBesideRead::On, KeepAlivePace::Tick);
+            policy
+                .select_concurrent_reads(reads)
+                .expect("the build's domain holds it");
+            let engine = sim.open_under(config, policy);
+            assert_eq!(engine.faces_up(), 2);
+            sim.waits_sleep();
+            let over = Arc::<Parker>::default();
+            let stood = Arc::<AtomicUsize>::default();
+            {
+                let (session, clock) = (EngineHold::downgrade(&engine), sim.clock());
+                let (over, stood) = (over.clone(), stood.clone());
+                subscribe(&engine, move || {
+                    for _ in 0..HELD_TICKS {
+                        let by = clock.now_us() + TICK_MS * 1_000;
+                        others_run_for(TICK_MS);
+                        clock.reach_us(by);
+                        turn_beside();
+                    }
+                    let engine = session.upgrade().expect("the session that calls back");
+                    stood.store(engine.faces_up(), Ordering::SeqCst);
+                    over.unpark();
+                });
+            }
+            sim.turns_to_rest();
+            nodes[0].freeze();
+            nodes[1].push(KEY, b"1");
+            let net = sim.world_net();
+            read_beside_until(&engine, &over, move |body| {
+                let _world = WorldOnThread::reading(net.clone());
+                body.run();
+            });
+            assert_eq!(
+                stood.load(Ordering::SeqCst),
+                up,
+                "the links up as the callback returned, {reads:?}"
+            );
+            assert!(!nodes[1].ended(), "the peer that spoke keeps its link");
+            SessionDrive::close(&*engine);
+        });
+    }
 }
 
 /// Two peers whose only word is one sample each, both taken in one read, the callback of the first
@@ -698,7 +783,9 @@ fn a_frame_begun_ends_no_link_in_a_long_callback_and_the_lease_alone_ends_one() 
                 puts.map(|put| put.1.clone()).collect::<Vec<_>>()
             })
         };
-        sim.waits_block();
+        // Asleep on the search's clock: a wait that only gave way would pass the peer's lease on the
+        // session's while the thread that stops the read is still to be run.
+        sim.waits_sleep();
         let over = Arc::<Parker>::default();
         {
             let (clock, over) = (sim.clock(), over.clone());

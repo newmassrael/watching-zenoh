@@ -142,7 +142,7 @@ pub use engine::{
 };
 pub use link_facts::{LinkFacts, LinkRole, SessionCounts, SessionLinkCounts};
 pub use peers::{
-    each_group_member, each_known_node, each_peer, reaches_node, KnownNode, PeerIdentity, PeerLists,
+    each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
     answer_as, answer_query, CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal,
@@ -159,6 +159,9 @@ pub use wz_session_core::after_answer::{
     ENDED, HELD, LEFT, LINK, PUTS,
 };
 pub use wz_session_core::callbacks::EngineDeliveries;
+// What came of an endpoint of a session is the core's, whose looks at the links' lives tell it.
+#[cfg(feature = "call-cause")]
+pub use wz_session_core::endpoint_tries::EndpointFacts;
 // Why a declaration was refused is the core's, whose tables refuse it.
 pub use wz_session_core::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
 pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};

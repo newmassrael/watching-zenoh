@@ -279,6 +279,7 @@ fn wz_pubkey_wire_decodes_on_zenohd_blocked_only_by_known_keys_todo() {
     // bail is past the decode), so this single positive witness proves wz's pubkey wire is
     // canonical-router decodable. A malformed wire would log a pubkey `Decoding error` and never
     // reach the lookup.
+    // barrier-origin: zenohd "Unauthorized PubKey" -- `io/zenoh-transport/src/unicast/establishment/ext/auth/pubkey.rs` @ `Unauthorized PubKey`
     until_said(&zenohd, &mut zenohd_log, "Unauthorized PubKey");
 }
 

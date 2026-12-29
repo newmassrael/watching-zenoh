@@ -117,8 +117,7 @@ typedef uint8_t zext_e2e_has_t;
 /* ================================================ reception supervision
  *
  * Reception supervision per stream: whether each periodic stream a program
- * receives keeps arriving. Part of the unstable surface, and present only in a
- * build with the e2e-supervision capability.
+ * receives keeps arriving. Requires: e2e-supervision. Stable.
  *
  * A stream is one message, of one instance, from one sender. The program adds
  * each with its period and a factor, and its deadline is their product: a
@@ -152,9 +151,12 @@ typedef uint8_t zext_e2e_has_t;
  * the program's time base given at creation (zext/node.h), or reads from its
  * own monotonic clock when the program gives none.
  *
- * THE POLL is the program's to call on its own cadence, which is how a
- * program of one thread and a program that steps its sessions drive it; a
- * build with tasks can have the library poll on a task of its own.
+ * THE POLL is the program's to call on its own cadence, as a program that
+ * steps its sessions does.
+ * @arm(multi-threaded)
+ * zext_stream_supervisor_start_task has the library poll on a task of its own
+ * instead.
+ * @arm-end
  *
  * THREADS. One supervisor may be called from several threads, each function
  * under its lock. The time base and the closure run inside that lock on the
@@ -332,7 +334,7 @@ ZEXT_API bool ZEXT_CALL zext_internal_stream_supervisor_check(
  * (a CRC, an identifier, a length) and whether it is the next one (a
  * counter). The header is described by a PROFILE the program hands over as
  * JSON text, with the rules a receiver judges by; the library holds no
- * deployment's layout or constants. Part of the unstable surface.
+ * deployment's layout or constants. Stable.
  *
  * THE SENDER (e2e-sender capability) protects a payload under the profile and
  * the program's header values, which are fixed when it is made: every field

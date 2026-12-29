@@ -50,12 +50,18 @@ use wz_session_core::unsent_replies::UnsentReplies;
 #[cfg(wz_replies_by_link)]
 pub(crate) const STORE_BYTES: usize = core::mem::size_of::<UnsentReplies>();
 
-/// The stores of a session each of whose links has its own: one for each place of the faces, side by
-/// side in the session's arena, which the open leaves as they were taken.
+/// The stores of a session each of whose links has its own: one for each place of the faces a link may
+/// take, side by side in the session's arena, which the open leaves as they were taken. A group's place
+/// has none: a group drops the reply its socket refuses.
 #[cfg(wz_replies_by_link)]
 pub(super) struct LinkStores {
     first: core::ptr::NonNull<UnsentReplies>,
-    places: usize,
+    stores: usize,
+    /// The places its groups' faces lie at, right past the dial role's.
+    groups: usize,
+    /// How far they are committed, from the first: the rest hold no reply, and are not read.
+    #[cfg(wz_rows_late)]
+    late: wz_heap::late_commit::LateRows,
 }
 
 // SAFETY: the stores are reached through this handle alone (`Self::laid`), and each is `Send`: plain
@@ -65,12 +71,14 @@ unsafe impl Send for LinkStores {}
 
 #[cfg(wz_replies_by_link)]
 impl LinkStores {
-    /// The stores of `places` places at `at` of `laid`, where the session's plan laid
-    /// [`STORE_BYTES`] out for each. None is written.
+    /// So many `stores` at `at` of `laid`, where the session's plan laid [`STORE_BYTES`] out for
+    /// each, of a session of `groups` groups, committed as far as `late` says. None is written.
     pub(super) fn laid(
         laid: &wz_session_core::bounded::Laid,
         at: wz_session_core::bounded::At,
-        places: usize,
+        stores: usize,
+        groups: usize,
+        #[cfg(wz_rows_late)] late: wz_heap::late_commit::LateRows,
     ) -> Self {
         const fn empty_at_zero<T: wz_session_core::bounded::ZeroEmpty>() {}
         const {
@@ -79,23 +87,74 @@ impl LinkStores {
                 core::mem::align_of::<UnsentReplies>() <= wz_session_core::bounded::ARENA_ALIGN
             );
         }
-        let bytes = places.saturating_mul(STORE_BYTES);
+        let bytes = stores.saturating_mul(STORE_BYTES);
         Self {
             first: laid.zeroed_span(at, bytes).cast(),
-            places,
+            stores,
+            groups,
+            #[cfg(wz_rows_late)]
+            late,
         }
     }
 
-    /// The store of the place `at` of the faces.
+    /// Which store is that of the place `at` of the faces: none for a group's.
+    fn index_of(&self, at: usize) -> Option<usize> {
+        // The groups' places lie right past the dial role's (`group::FIRST_GROUP_PLACE`), for the
+        // session's life.
+        let at = match at {
+            0 => 0,
+            past => past
+                .saturating_sub(1)
+                .checked_sub(self.groups)?
+                .saturating_add(1),
+        };
+        (at < self.stores).then_some(at)
+    }
+
+    /// The store of the place `at` of the faces, where it may hold a reply: none for a group's, and
+    /// none for one no reply was held in since the open left its pages waiting.
     fn of(&mut self, at: usize) -> Option<&mut UnsentReplies> {
-        if at >= self.places {
+        let at = self.index_of(at)?;
+        #[cfg(wz_rows_late)]
+        if at >= self.late.committed_rows(STORE_BYTES, self.stores) {
             return None;
         }
-        // SAFETY: the plan laid the span out for `places` stores on an arena's alignment, zero, which
+        // SAFETY: the plan laid the span out for so many `stores` on an arena's alignment, zero, which
         // is a store that holds none (`ZeroEmpty`); its memory is the session's block, which outlives
         // the engine, the one holder of this handle, whose borrow is the store's.
         Some(unsafe { &mut *self.first.as_ptr().add(at) })
     }
+
+    /// [`Self::of`] of a place a reply is to be held for, its pages committed: none where the system has
+    /// no page to give, too.
+    fn lent_to_hold(&mut self, at: usize) -> Option<&mut UnsentReplies> {
+        #[cfg(wz_rows_late)]
+        {
+            let needed = self
+                .index_of(at)?
+                .saturating_add(1)
+                .saturating_mul(STORE_BYTES);
+            // SAFETY: the stores are the column `late` was made for, in the session's block, which
+            // outlives the engine; the bytes end with one of them, and the store's lock, which the
+            // caller holds this handle through, lets nothing else grow the column.
+            if !unsafe { self.late.reach(self.first.cast(), needed) } {
+                return None;
+            }
+        }
+        self.of(at)
+    }
+}
+
+/// Whose walk of what a place is owed is made (`Session::write_owed`).
+#[cfg(wz_owes_answers)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WalkBy {
+    /// The read's, of everything the place is owed.
+    Read,
+    /// That of a reply made after others of its query, which leave before it.
+    Reply,
+    /// That of the end of a query's turn, for the Finals left in the rows.
+    End,
 }
 
 /// What a send of one owed answer came to.
@@ -139,6 +198,15 @@ impl Held {
             Some(&mut self.replies)
         }
     }
+
+    /// [`Self::replies_at`] of a place a reply is to be held for (`LinkStores::lent_to_hold`).
+    #[inline(always)]
+    fn replies_to_hold(&mut self, at: usize) -> Option<&mut UnsentReplies> {
+        #[cfg(wz_replies_by_link)]
+        return self.replies.lent_to_hold(at);
+        #[cfg(not(wz_replies_by_link))]
+        self.replies_at(at)
+    }
 }
 
 /// The word of a face's mark and its cell: as wide as the places of the Finals kept need, and,
@@ -171,7 +239,8 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// of its answer, which goes with the link too, and `WAITS` while a wait for room is under way or
 /// spent. `ROOM` marks an answer its program goes on with once the link was looked at again
 /// (`Session::ask_room`), taken and set again as `ROW` is. `LATE` marks a Final left in its row past its
-/// wait for room, which waits on as long as the link lives (`Session::send_owed_at`), taken and set
+/// wait for room, and the replies held past theirs, which wait on as long as the link lives
+/// (`Session::send_owed_at`), taken and set
 /// again as `ROW` is and apart from the debts, as nothing is held back for it any more. `PUTS` marks a put held back for an answer
 /// that found the link no room, and comes again once it was looked at (`Session::run_answered`):
 /// apart from the debts, as it is no answer. The bits above them say where the Finals kept beside the word
@@ -240,8 +309,8 @@ const WAITS: MarkWord = 256;
 /// there being no room for it among those kept (`parked::KeptRequests::room_for`).
 #[cfg(wz_owes_answers)]
 const LEFT: MarkWord = 512;
-/// The bit of a face's mark set while a Final owed to the face's place, or the Err before it, waits
-/// past the link's wait for room (`OwedAnswers::mark_late`). Apart from `OWES`: it keeps no Request
+/// The bit of a face's mark set while a Final owed to the face's place, the Err before it or a reply
+/// the store holds waits past the link's wait for room (`OwedAnswers::mark_late`). Apart from `OWES`: it keeps no Request
 /// undispatched, stops no read and holds no send back, and its wait has no end but the link's.
 #[cfg(wz_owes_answers)]
 const LATE: usize = LEFT << 1;
@@ -269,13 +338,9 @@ const AMID_SHIFT: u32 = 11 + 3 * cfg!(feature = "replay-cache") as u32;
 const AMID_SHIFT: u32 = 9;
 /// The bit of a face's mark set while its link owes its peer the end of the declarations it is
 /// told as it comes up (`Session::hold_chains_of`). Apart from `OWES`: its link has room, and it
-/// ends with the replay's turns. No bit in a build whose links hold nothing for that end.
-#[cfg(any(wz_owes_answers, wz_holds_chains))]
-const AMID: MarkWord = if cfg!(wz_holds_chains) {
-    1 << AMID_SHIFT
-} else {
-    0
-};
+/// ends with the replay's turns. A build whose links hold nothing for that end has no such bit.
+#[cfg(wz_holds_chains)]
+const AMID: MarkWord = 1 << AMID_SHIFT;
 /// The read left an answer where its link holds it, there being no room for the answer to wait for
 /// the running call of its get ([`OwesMark::leave_answer`]). Apart from [`LEFT`], whose Request
 /// waits for the peer to read what it is owed: this one waits for the program alone, so what the
@@ -360,6 +425,15 @@ const SERVED: MarkWord = {
 /// Every bit that says the face owes answers.
 #[cfg(wz_owes_answers)]
 const OWES: usize = FINAL | REPLIES | ROW | ROOM;
+
+/// Whether `word` says that its face owes answers the rest waits for. The replies of a face marked
+/// [`LATE`] are none: their wait was settled, and they leave as the link has room.
+#[cfg(wz_owes_answers)]
+#[inline(always)]
+const fn owes_in(word: MarkWord) -> bool {
+    let past = if word & LATE != 0 { REPLIES } else { 0 };
+    word & OWES & !past != 0
+}
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
@@ -503,7 +577,7 @@ impl Debts {
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn owes(self) -> bool {
-        self.0 & OWES != 0
+        owes_in(self.0)
     }
 
     /// Whether a Request of the face's link waited for its dispatch: the face owed answers, or its
@@ -512,7 +586,10 @@ impl Debts {
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn requests_wait(self) -> bool {
-        self.0 & (OWES | AMID) != 0
+        let waits = owes_in(self.0);
+        #[cfg(wz_holds_chains)]
+        let waits = waits || self.amid();
+        waits
     }
 
     /// Whether the face's link owed its peer the end of the declarations
@@ -545,6 +622,13 @@ impl Debts {
     #[inline(always)]
     pub(super) fn answers_left(self) -> bool {
         self.0 & (OWES | LATE) != 0
+    }
+
+    /// Whether an answer of the face waits past its wait for room ([`LATE`]).
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    fn waits_late(self) -> bool {
+        self.0 & LATE != 0
     }
 
     /// Whether the look for what the links are owed visits the face.
@@ -777,10 +861,10 @@ impl OwesMark {
     }
 
     /// Whether the face owes answers: a refused Request's Final it keeps, a Final left in its
-    /// query's row, or a reply the store holds.
+    /// query's row, or a reply the store holds within its wait for room.
     #[cfg(wz_owes_answers)]
     pub(super) fn owes(&self) -> bool {
-        self.word.load(Ordering::Acquire) & OWES != 0
+        owes_in(self.word.load(Ordering::Acquire))
     }
 
     /// Whether the store holds a reply for the face: what a send to it asks before it looks in
@@ -1018,7 +1102,7 @@ impl OwedAnswers {
 
     /// Hold a reply to the query `to` names, which `write` writes into the free bytes it is
     /// handed, `mark` the mark of the face of its place. Refused for room where every head of the
-    /// place's store is taken or `write` found none (the reply does not fit the bytes left there, or
+    /// place's store is taken, the system has no page to give for it, or `write` found none (the reply does not fit the bytes left there, or
     /// is not written from its parts), its maker's to wait with or to count
     /// (`Session::reply_lacks_room`); refused as `write` refused it where its own bytes cannot be
     /// written.
@@ -1029,7 +1113,7 @@ impl OwedAnswers {
         write: impl FnOnce(&mut [u8]) -> Result<WrittenReply, ReplyError>,
     ) -> Result<(), ReplyError> {
         let mut held = self.held.lock();
-        let kept = match held.replies_at(to.place()) {
+        let kept = match held.replies_to_hold(to.place()) {
             Some(replies) => replies.hold(to, write),
             None => Err(ReplyError::NoRoom),
         };
@@ -1037,6 +1121,12 @@ impl OwedAnswers {
             Ok(()) => {}
             Err(ReplyError::Unwritable) => return Err(ReplyError::Unwritable),
             Err(_) => return Err(ReplyError::NoRoom),
+        }
+        // A Final left past its wait is no reply's: the first one held behind it waits as any does, and
+        // the Final with it.
+        if !mark.holds_replies() && mark.word().waits_late() {
+            self.mark_row(mark);
+            self.take_late(mark);
         }
         self.marking(|| mark.note(REPLIES));
         Ok(())
@@ -1088,17 +1178,19 @@ impl OwedAnswers {
         self.set(mark, ROW);
     }
 
-    /// Mark `mark`'s face as owed a Final left in its query's row past its wait for room, by the
-    /// sender that left it there, as `Self::mark_row` marks one within it.
+    /// Mark `mark`'s face as owed a Final left in its query's row, or a reply held, past its wait for
+    /// room, by the sender that left it there, as `Self::mark_row` marks a Final within it.
     pub(super) fn mark_late(&self, mark: &OwesMark) {
         self.set(mark, LATE);
     }
 
-    /// Set `bit` of `mark`, its face counted, where it is not set already.
-    fn set(&self, mark: &OwesMark, bit: usize) {
-        if mark.word.load(Ordering::Acquire) & bit == 0 {
+    /// Set `bit` of `mark`, its face counted, where it is not set already: whether it was not.
+    fn set(&self, mark: &OwesMark, bit: usize) -> bool {
+        let clear = mark.word.load(Ordering::Acquire) & bit == 0;
+        if clear {
             self.marking(|| mark.note(bit));
         }
+        clear
     }
 
     /// Take `bit` of `mark`, its face counted no more where it owes nothing else: whether it was
@@ -1131,10 +1223,10 @@ impl OwedAnswers {
 
     /// Mark `mark`'s face as asked for its room by a program that goes on with an answer over it,
     /// counted as owing as the answers' bits are. A bit found set is left alone: every program that
-    /// waits looks once it is taken.
+    /// waits looks once it is taken. Whether this call set it.
     #[cfg(feature = "replay-cache")]
-    pub(super) fn ask_room(&self, mark: &OwesMark) {
-        self.set(mark, ROOM);
+    pub(super) fn ask_room(&self, mark: &OwesMark) -> bool {
+        self.set(mark, ROOM)
     }
 
     /// Take the ask for the room of `mark`'s face, by the sender of the place's answers with the
@@ -1174,6 +1266,13 @@ impl OwedAnswers {
         let mut held = self.held.lock();
         held.replies_at(of.place())
             .is_some_and(|replies| replies.holds_for(of))
+    }
+
+    /// How many replies are held for place `at`.
+    #[cfg(wz_replies_in_line)]
+    pub(super) fn held_at(&self, at: usize) -> usize {
+        let mut held = self.held.lock();
+        held.replies_at(at).map_or(0, |replies| replies.held_at(at))
     }
 
     /// The query the oldest reply held for place `at` answers.
@@ -1259,8 +1358,116 @@ mod tests {
             (0..PLACES).map(|_| MaybeUninit::zeroed()).collect();
         LinkStores {
             first: core::ptr::NonNull::from(alloc::boxed::Box::leak(stores)).cast(),
-            places: PLACES,
+            stores: PLACES,
+            groups: 0,
+            #[cfg(wz_rows_late)]
+            late: wz_heap::late_commit::LateRows::WHOLE,
         }
+    }
+
+    /// Stores an open left waiting have their pages committed as a reply is first held in one, a chunk at a
+    /// time and those before it with it, and none as one is only looked at. Where the memory has no page to
+    /// give the reply finds no store, and the next one held asks again. Turned red by a look that reaches a
+    /// store of no page, by a store lent before its pages are committed, or by one the refusal leaves
+    /// counted as committed.
+    #[cfg(all(wz_replies_by_link, wz_rows_late))]
+    #[test]
+    fn a_store_is_committed_as_a_reply_is_first_held_in_it() {
+        use core::cell::RefCell;
+        use core::ptr::NonNull;
+        use wz_heap::late_commit::{LateBlock, LateRef, OpenCommit, CHUNK, PAGE};
+        /// Where the first store starts in its page.
+        const AT: usize = 64;
+        const STORES: usize = 3 * CHUNK / STORE_BYTES + 2;
+        std::thread_local! {
+            static ASKED: RefCell<(bool, alloc::vec::Vec<usize>)> =
+                const { RefCell::new((true, alloc::vec::Vec::new())) };
+        }
+        unsafe fn door(_: NonNull<u8>, bytes: usize) -> bool {
+            ASKED.with_borrow_mut(|(answers, commits)| {
+                if *answers {
+                    commits.push(bytes);
+                }
+                *answers
+            })
+        }
+        let asked = || ASKED.with_borrow_mut(|asked| core::mem::take(&mut asked.1));
+        let answer = |answers| ASKED.with_borrow_mut(|asked| asked.0 = answers);
+
+        let bytes = (AT + STORES * STORE_BYTES + PAGE).next_multiple_of(PAGE);
+        let layout = core::alloc::Layout::from_size_align(bytes, PAGE).expect("a layout");
+        // SAFETY: a layout of some bytes.
+        let base = NonNull::new(unsafe { alloc::alloc::alloc_zeroed(layout) }).expect("a block");
+        let account = LateBlock::new(door);
+        // SAFETY: the block is this test's, on a page, and the account outlives the stores, both given
+        // back or dropped at the test's end; the stores lie in it, zero.
+        let mut stores = unsafe {
+            let mut walk = OpenCommit::new(base, 0, LateRef::new(NonNull::from(&account)));
+            let late = walk.column(AT, STORE_BYTES, STORES, 0).expect("the door");
+            assert!(walk.finish(bytes));
+            LinkStores {
+                first: base.add(AT).cast(),
+                stores: STORES,
+                groups: 0,
+                late,
+            }
+        };
+        let waiting = account.waiting();
+        assert!(waiting > 2 * CHUNK, "CONTROL: the stores wait");
+        assert_eq!(asked().len(), 2, "CONTROL: what lies beside them");
+
+        let last = STORES - 1;
+        assert!(stores.of(last).is_none());
+        answer(false);
+        assert!(stores.lent_to_hold(last).is_none() && stores.of(last).is_none());
+        answer(true);
+        assert_eq!((asked().len(), account.waiting()), (0, waiting));
+
+        // The first store past the page the open committed with what lies before them.
+        let first = (PAGE - AT) / STORE_BYTES;
+        assert!(stores.of(first).is_none());
+        assert!(stores.lent_to_hold(first).is_some());
+        let chunk = ((first + 1) * STORE_BYTES + AT - PAGE).max(CHUNK);
+        let chunk = chunk.next_multiple_of(PAGE);
+        assert_eq!(asked(), [chunk]);
+        assert!(stores.lent_to_hold(first).is_some() && stores.of(first).is_some());
+        assert_eq!((asked().len(), account.waiting()), (0, waiting - chunk));
+
+        assert!(stores.lent_to_hold(last).is_some());
+        assert_eq!(
+            (asked().as_slice(), account.waiting()),
+            (&[waiting - chunk][..], 0)
+        );
+        assert!((0..STORES).all(|at| stores.of(at).is_some()));
+        assert_eq!(asked().len(), 0);
+        // SAFETY: allocated with this layout, given back once.
+        unsafe { alloc::alloc::dealloc(base.as_ptr(), layout) };
+    }
+
+    /// The places of a session's groups, right past the dial role's, have no store, and every other has
+    /// one of its own, up to as many as the plan laid out. CONTROL: with no group every place has one.
+    /// Turned red by a store kept for a group, or by two places that share one.
+    #[cfg(wz_replies_by_link)]
+    #[test]
+    fn a_groups_place_has_no_store_and_every_other_its_own() {
+        let having = |groups: usize| {
+            let mut stores = LinkStores { groups, ..stores() };
+            let first = stores.first.as_ptr();
+            (0..8)
+                .map(|at| {
+                    let store = stores.of(at).map(core::ptr::from_mut);
+                    store.map(|store| (0..5).position(|nth| first.wrapping_add(nth) == store))
+                })
+                .collect::<alloc::vec::Vec<_>>()
+        };
+        let nth = |nth: usize| Some(Some(nth));
+        let none = [None, None, None];
+        assert_eq!(having(0)[..5], [nth(0), nth(1), nth(2), nth(3), nth(4)]);
+        assert_eq!(having(0)[5..], none, "CONTROL: past the last");
+        assert_eq!(
+            having(2),
+            [nth(0), None, None, nth(1), nth(2), nth(3), nth(4), None]
+        );
     }
 
     /// A store made as [`store`] makes one, in a place of the byte `fill`.
@@ -1767,6 +1974,38 @@ mod tests {
         );
         assert!(owed.take_row(&mark));
         assert!(!mark.owes() && !owed.owing_any(), "every mark cleared");
+    }
+
+    /// A reply held past its wait is no answer the rest waits for, but its face is looked for until it
+    /// left, and a Final left in its row beside it is owed as any. The first reply held behind a Final
+    /// past its wait is owed, and so is that Final again. The CONTROL is the reply within its wait.
+    /// Turned red by `REPLIES` read as owing beside `LATE`, by a face let go of while it holds the reply,
+    /// or by `LATE` left standing for a reply that had no wait.
+    #[test]
+    fn a_reply_held_past_its_wait_is_looked_for_and_holds_nothing_back() {
+        let owed = store();
+        let mark = OwesMark::new();
+        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        assert!(owed.hold(to, &mark, reply(1, 0)).is_ok());
+        assert!(mark.owes() && mark.word().requests_wait(), "CONTROL");
+        owed.mark_late(&mark);
+        assert!(!mark.owes() && !mark.word().owes() && !mark.word().requests_wait());
+        assert!(mark.holds_replies() && mark.word().looked_for() && owed.owing_any());
+        assert!(owed.hold(to, &mark, reply(1, 1)).is_ok());
+        assert!(!mark.owes(), "one more behind it has no wait of its own");
+        owed.mark_row(&mark);
+        assert!(mark.owes() && owed.take_row(&mark) && !mark.owes());
+        let send = || owed.send_first_at(3, &mark, &to, |_, _| Sent::Took);
+        assert_eq!((send(), send()), (Some(Sent::Took), Some(Sent::Took)));
+        assert!(!mark.holds_replies() && owed.owing_any(), "the Final stays");
+        assert!(owed.hold(to, &mark, reply(1, 2)).is_ok());
+        assert!(mark.owes() && !mark.word().waits_late(), "its own wait");
+        assert_eq!(send(), Some(Sent::Took));
+        assert!(mark.owes() && owed.take_row(&mark), "the Final waits again");
+        assert!(
+            !owed.owing_any(),
+            "every mark cleared, the face counted once"
+        );
     }
 
     /// A Request the read keeps is no answer owed: its bit is neither read as owing nor counted,

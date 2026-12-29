@@ -1866,6 +1866,7 @@ mod models {
     /// As above, the pinging session a client with the receive buffers of a library built for no
     /// operating system: an answer left unread for want of a buffer, or a put that waits for
     /// one its answer's delivery holds, ends the round trips.
+    #[cfg(feature = "config-limits")]
     #[test]
     fn a_round_trip_over_pools_of_two_comes_back_without_the_clock() {
         model::check_with(LONG, || {
@@ -3618,7 +3619,9 @@ mod models {
     /// zenoh-pico's contract: a callback runs on the read task, and the session's keep-alives on
     /// the same executor, so one that blocks stops them with the read, and the dialling session's
     /// lease of the listener runs out before the callback returns once the block passes a lease.
-    /// Turned red by a session that sends its keep-alives beside its read.
+    /// Turned red by a session that sends its keep-alives beside its read. A build that carries
+    /// `lease-beside-read` does, below.
+    #[cfg(not(feature = "lease-beside-read"))]
     #[test]
     fn a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read() {
         model::check_with(SAMPLED, || {
@@ -3635,6 +3638,27 @@ mod models {
                      (it lost it at {:?} ns, the callback returned at {} ns)",
                 blocked.ended_ns,
                 blocked.released_ns
+            );
+        });
+    }
+
+    /// The same callback in a session that states no policy, of a build that carries
+    /// `lease-beside-read`: the session's lease task sends its keep-alives beside the read, so the
+    /// dialling session keeps the listener through a block of more than two leases, and what it put
+    /// meanwhile is delivered after. Turned red by a `lease-beside-read` that defaults to `off`.
+    #[cfg(feature = "lease-beside-read")]
+    #[test]
+    fn a_callback_that_blocks_past_the_lease_leaves_an_unstated_session_its_link() {
+        model::check_with(SAMPLED, || {
+            let blocked = block_once(2 * LEASE_MS + 3_000);
+            assert_ne!(
+                blocked.released_ns, 0,
+                "the blocked callback never returned"
+            );
+            assert_eq!(blocked.ended_ns, None, "the dialling session lost it");
+            assert!(
+                blocked.delivered_after,
+                "no delivery after the callback returned"
             );
         });
     }
@@ -3915,18 +3939,22 @@ mod models {
             // SAFETY: the caller's; the names are C strings.
             unsafe {
                 open_with(streams, key, |config| {
-                    assert_eq!(state_policy(config), Z_OK, "the build carries the policy");
+                    assert_eq!(
+                        state_policy(config, c"on"),
+                        Z_OK,
+                        "the build carries the policy"
+                    );
                 })
             }
         }
 
-        unsafe fn state_policy(config: &mut z_owned_config_t) -> ZResult {
+        unsafe fn state_policy(config: &mut z_owned_config_t, value: &CStr) -> ZResult {
             // SAFETY: the caller's config, and two C strings.
             unsafe {
                 zext_config_set_policy(
                     z_config_loan_mut(config),
                     c"lease-beside-read".as_ptr(),
-                    c"on".as_ptr(),
+                    value.as_ptr(),
                 )
             }
         }
@@ -4358,12 +4386,14 @@ mod models {
                     assert_eq!(runs(&session), (true, true), "the read task's start alone");
                     close(session);
 
-                    let off = open(&Streams::new(), Z_CONFIG_LISTEN_KEY);
+                    let off = open_with(&Streams::new(), Z_CONFIG_LISTEN_KEY, |config| {
+                        assert_eq!(state_policy(config, c"off"), Z_OK);
+                    });
                     assert_eq!((tasks(&off), runs(&off)), (1, (true, true)), "the read's");
                     close(off);
 
                     let driven = open_with(&Streams::new(), Z_CONFIG_LISTEN_KEY, |config| {
-                        assert_eq!(state_policy(config), Z_OK);
+                        assert_eq!(state_policy(config, c"on"), Z_OK);
                         assert_eq!(
                             zext_config_set_drive(
                                 z_config_loan_mut(config),
@@ -4380,7 +4410,7 @@ mod models {
                     let mut config: z_owned_config_t = std::mem::zeroed();
                     assert_eq!(z_config_default(&mut config), Z_OK);
                     state_in(&mut config, Z_CONFIG_CONNECT_KEY, Streams::LOCATOR);
-                    assert_eq!(state_policy(&mut config), Z_OK);
+                    assert_eq!(state_policy(&mut config, c"on"), Z_OK);
                     streams.carry(&mut config);
                     let mut refused: z_owned_session_t = std::mem::zeroed();
                     assert_eq!(

@@ -61,6 +61,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("unstable-api", &["core", "pico"]),
     ("connectivity", &["core", "pico"]),
     ("link-event-cause", &["core", "pico"]),
+    ("call-cause", &["core", "pico"]),
     ("log-sink", &["core", "pico"]),
     ("link-facts", &["core", "pico"]),
     ("session-counts", &["core", "pico"]),
@@ -155,6 +156,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-times", &["core", "pico"]),
     ("link-tasks", &["core", "pico"]),
     ("link-dispatch", &["core", "pico"]),
+    ("link-write-filter", &["core", "pico"]),
+    ("link-capacity", &["core", "pico"]),
     ("task-attributes", &["core", "pico"]),
     ("task-deadlines", &["core", "pico"]),
     ("rx-callback-offload", &["core", "c"]),
@@ -202,6 +205,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-loopback", &["core", "pico", "c"]),
     ("multicast-beside-unicast", &["core", "pico"]),
     ("connect-joins-group", &["core", "pico"]),
+    ("group-link-once", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("session-groups", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
@@ -302,7 +306,6 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         4096,
     ),
     ("HELD_SESSIONS", "WZ_LIMIT_HELD_SESSIONS", 4),
-    ("CALLBACK_THREADS", "WZ_LIMIT_CALLBACK_THREADS", 8),
     ("ENGINE_ROWS", "WZ_LIMIT_ENGINE_ROWS", 256),
     (
         "HELD_COMMITTED_SLOTS",
@@ -476,12 +479,23 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES",
         0,
     ),
+    ("WAIT_BEFORE_DROP_US", "WZ_LIMIT_WAIT_BEFORE_DROP_US", 1000),
+    (
+        "WAIT_BEFORE_CLOSE_US",
+        "WZ_LIMIT_WAIT_BEFORE_CLOSE_US",
+        5000000,
+    ),
     (
         "TX_NO_PROGRESS_WINDOW_US",
         "WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US",
         5000000,
     ),
     ("TX_EXPIRY_CLOSE_AFTER", "WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER", 0),
+    (
+        "LINK_TX_NO_PROGRESS_MS",
+        "WZ_LIMIT_LINK_TX_NO_PROGRESS_MS",
+        0,
+    ),
     (
         "DATAGRAM_FRAGMENT_BURST",
         "WZ_LIMIT_DATAGRAM_FRAGMENT_BURST",
@@ -675,6 +689,7 @@ pub const PICO_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_MAX_TASKS", 11),
     ("WZ_LIMIT_MAX_FACES", 10),
     ("WZ_LIMIT_MAX_ACCEPT_PENDING", 1),
+    ("WZ_LIMIT_WAIT_BEFORE_DROP_US", 100000),
     ("WZ_LIMIT_APP_LINK_QUEUE_BYTES", 2050),
     ("WZ_LIMIT_UDP_PORT_SLOTS", 10),
 ];
@@ -1009,7 +1024,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "held-publish-drop",
         "WZ_POLICY_HELD_PUBLISH_DROP",
         &["held-faces", "every-face"],
-        "every-face",
+        "held-faces",
     ),
     (
         "write-filter-scope",
@@ -1105,7 +1120,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "tx-held-wait",
         "WZ_POLICY_TX_HELD_WAIT",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "dial-address-reader",
@@ -1219,6 +1234,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "connect-joins-group",
         "WZ_POLICY_CONNECT_JOINS_GROUP",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "group-link-once",
+        "WZ_POLICY_GROUP_LINK_ONCE",
         &["off", "on"],
         "off",
     ),
@@ -1448,7 +1469,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "lease-beside-read",
         "WZ_POLICY_LEASE_BESIDE_READ",
         &["off", "on"],
-        "off",
+        "on",
     ),
 ];
 
@@ -1505,6 +1526,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
     ("WZ_POLICY_GROUP_TX_COALESCE", "group-tx-coalesce"),
     ("WZ_POLICY_CONNECT_JOINS_GROUP", "connect-joins-group"),
+    ("WZ_POLICY_GROUP_LINK_ONCE", "group-link-once"),
     ("WZ_POLICY_GOVERN_MULTICAST", "access-acl-multicast"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_LINK_TAKEOVER", "link-takeover"),
@@ -1569,8 +1591,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
         "zenoh",
         "south-on-interest",
     ),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-c", "held-faces"),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh", "held-faces"),
     ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh-c", "peer-told"),
     ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh", "peer-told"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),
@@ -1651,6 +1671,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_PEER_ASKS_PEERS_ENTITIES", "zenoh", "never"),
     ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh-c", "never"),
     ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh", "never"),
+    ("WZ_POLICY_LEASE_BESIDE_READ", "zenoh-c", "off"),
+    ("WZ_POLICY_LEASE_BESIDE_READ", "zenoh", "off"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

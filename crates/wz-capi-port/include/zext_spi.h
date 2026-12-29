@@ -323,9 +323,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * room, run comes once the session looked at the query's link again and sent
  * what it held for it: the caller makes that reply again, and asks again where
  * it is refused. It comes too once the answer is over. ZEXT_ERR_ENTITY_UNKNOWN
- * says that no room is told of any more: the answer is over, or its link took
- * nothing for as long as a send waits for room. Under ZEXT_AFTER_ANSWER_OVER_SHORT the answer takes no
- * reply from here, whether or not after is taken for it: whoever asked is told
+ * says that no room is told of any more: the answer is over, or its link is
+ * gone. While one waits so, no clock ends what that link is owed, however long
+ * its peer takes nothing: the link's lease alone does.
+ * Under ZEXT_AFTER_ANSWER_OVER_SHORT the answer takes no reply from here, whether or not after is taken for it: whoever asked is told
  * an error and then the final, each once the link has room, so it does not take
  * the answer for whole. No final leaves where the link or the session ended
  * first.
@@ -339,9 +340,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * more when the session looked at that link again, or it is gone: it makes the
  * same put again first, which goes only to the links that did not take it, and
  * answers ZEXT_ERR_BUSY again where there is no room yet. Any other answer is
- * that of a put made outside run, and ends the put. One such after of a session has
- * its turn at a time, until it is through; as the session closes each runs
- * once, its puts refused. A library whose every put waits for room in its call
+ * that of a put made outside run, and ends the put. A put past the 16th of a run
+ * answers ZEXT_ERR_BUSY too, though every link has room, so that a run with ever
+ * more to put holds up nothing the session reads: run comes once more when the
+ * session looked at one of its links, and that put then goes as any other. One
+ * such after of a session has its turn at a time, until it is through; as the
+ * session closes each runs once, its puts refused. A library whose every put waits for room in its call
  * waits there instead, and answers none so.
  *
  * Since minor version 14 the run of an end is told how the answer went: awaits

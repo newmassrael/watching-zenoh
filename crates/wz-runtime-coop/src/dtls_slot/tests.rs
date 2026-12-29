@@ -295,7 +295,12 @@ impl DtlsOpen for TestOpen {
         })
     }
 
-    fn listen(&self, _at: SocketAddr) -> Result<Port, LinkOpenError> {
+    fn listen(
+        &self,
+        _at: SocketAddr,
+        _endpoint: &str,
+        _row: Option<usize>,
+    ) -> Result<Port, LinkOpenError> {
         Ok(Port::default())
     }
 }
@@ -452,7 +457,7 @@ fn a_peer_admitted_on_the_port_is_a_sealed_dtls_link_whose_place_goes_with_its_h
         IpStack::<Plain, NoDial>::new(NODE, &LANE_RX, &LANE_TX, NoDial).with_dtls(open.clone());
     let port: &'static SharedPort<Port, [PortLane; 1]> = Box::leak(Box::new(SharedPort::new()));
     assert!(port
-        .listen(open.listen(AT).expect("the host's port"))
+        .listen(open.listen(AT, "", None).expect("the host's port"))
         .is_ok());
     let (hold, lane) = port.reserve_lane(ADMITTED).expect("a lane for the peer");
     let mut out = MaybeUninit::uninit();

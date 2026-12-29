@@ -10,7 +10,7 @@
 //! speaks is a stream the test holds, and the bounds are read on the session's clock. What the read
 //! task does on a thread of its own, against the wall clock, is `tests::listen_host`'s.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -48,6 +48,7 @@ use super::get::{ask, Leg};
 use super::sim::{
     each_seed, HandedSession, IpEngine, SetClock, Sim, SimStream, SimTcpDial, SESSION_HOST,
 };
+pub(super) use super::sim::{host, world_listener_under};
 #[cfg(all(
     feature = "push",
     any(
@@ -74,31 +75,6 @@ pub(super) fn world_listener_on(
     tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (EngineHold<IpEngine>, String) {
     world_listener_under(sim, at, tune, crate::engine::resolve_policy)
-}
-
-/// [`world_listener_on`] under the policies `policy` makes of its config.
-pub(super) fn world_listener_under(
-    sim: &Sim,
-    at: IpAddr,
-    tune: impl FnOnce(&mut crate::tests::Stated),
-    policy: impl FnOnce(&CoopConfig) -> wz_session_core::policy::SessionPolicy,
-) -> (EngineHold<IpEngine>, String) {
-    let mut config = client_config()
-        .with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            ..config
-        })
-        .listen(vec![format!("tcp/{at}:0")]);
-    tune(&mut config);
-    let policy = policy(&config);
-    let engine = sim
-        .open_ip_keyed(at, config, policy, crate::OpenKeyIds::none())
-        .expect("the session opens");
-    let endpoint = crate::tests::listened(&engine)
-        .pop()
-        .expect("one port is bound");
-    (engine, endpoint)
 }
 
 /// [`world_listening`] under the policies that deliver the session's own get to its own
@@ -187,11 +163,6 @@ pub(super) fn counting<L: CoopLinks + 'static>(
         )
         .expect("the session declares the subscriber");
     heard
-}
-
-/// The host `10.0.0.{last}` of the world, beside the session's.
-pub(super) fn host(last: u8) -> IpAddr {
-    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
 }
 
 /// A client session on the host `10.0.0.{last}` that dials `endpoint`, handed to the world: its
@@ -285,39 +256,53 @@ pub(super) fn put<L: CoopLinks + 'static>(peer: &Session<L, SetClock>, key: &str
 /// turn a millisecond apart would ask waits of one input and a millisecond each. The CONTROL is the
 /// lone link's wait in `tests::sim` (`a_reads_wait_is_recorded_with_its_bound_and_the_inputs_it_names`),
 /// which names one. The listener is read on the test's thread, the client handed to the world, and
-/// nothing falls due before the idle wait ends: both leases are long. Run under each seed of
-/// `SEEDS`.
+/// nothing falls due before the idle wait ends: both leases are long. Run with one handshake at once
+/// and with as many as the build admits, as a port held through a handshake and let go of after it
+/// owes one look (`Links::hold_ports`): the one read that may make it asks it once, and no read
+/// after it does. Turned red by a look that owes itself again. Run under each seed of `SEEDS`.
 #[test]
 fn an_idle_listener_waits_on_its_port_and_its_links_together() {
     const IDLE_MS: u32 = 100;
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, endpoint) = world_reader(&sim, |config| {
-            config.idle_wait_ms = IDLE_MS;
-            config.lease_ms = 60_000;
-        });
-        let _client = arrived(&sim, &listener, 1, || {
-            sim.open_handed(
-                host(3),
-                client_config()
-                    .with(|config| CoopConfig {
-                        zid: config_zid(0xc1),
-                        lease_ms: 60_000,
-                        ..config
-                    })
-                    .dial(vec![endpoint.clone()]),
-            )
-        });
-        let _settled = sim.take_asked_waits();
-        let _ = SessionDrive::read(&*listener, false);
-        let waits = sim.take_asked_waits();
-        assert!(
-            !waits.is_empty()
-                && waits
-                    .iter()
-                    .all(|wait| wait.inputs >= 2 && wait.bound_us == u64::from(IDLE_MS) * 1_000),
-            "an idle listener's read waits on its port and its link at once: {waits:?}"
-        );
+        for pending in [1, wz_session_core::caps::MAX_ACCEPT_PENDING] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_reader(&sim, |config| {
+                config.idle_wait_ms = IDLE_MS;
+                config.lease_ms = 60_000;
+                config.accept_pending = pending;
+            });
+            let _client = arrived(&sim, &listener, 1, || {
+                sim.open_handed(
+                    host(3),
+                    client_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xc1),
+                            lease_ms: 60_000,
+                            ..config
+                        })
+                        .dial(vec![endpoint.clone()]),
+                )
+            });
+            let _settled = sim.take_asked_waits();
+            let _ = SessionDrive::read(&*listener, false);
+            let looked = sim.take_asked_waits();
+            assert!(
+                looked.iter().filter(|wait| wait.bound_us == 0).count() <= 1,
+                "{pending} at once: the look owed is made once: {looked:?}"
+            );
+            for read in 0..3 {
+                let _ = SessionDrive::read(&*listener, false);
+                let waits = sim.take_asked_waits();
+                assert!(
+                    !waits.is_empty()
+                        && waits
+                            .iter()
+                            .all(|wait| wait.inputs >= 2
+                                && wait.bound_us == u64::from(IDLE_MS) * 1_000),
+                    "{pending} at once: read {read} waits on its port and its link: {waits:?}"
+                );
+            }
+        }
     });
 }
 
@@ -1954,30 +1939,45 @@ fn a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy() {
 /// A close ends a taken connection whose handshake has not opened with the session, one that never
 /// spoke and one the session has answered alike: each reads the end of its stream once the close
 /// returns, the engine still held, rather than wait out the time a handshake is given. The CONTROL
-/// is both kept while the session is open. Turned red by a close that lets go of the links of the
+/// is each kept while the session is open. Each is run alone, and both at once where the build
+/// takes two handshakes at once. Turned red by a close that lets go of the links of the
 /// faces that are up alone. Run under each seed of `SEEDS`.
 #[test]
 fn a_close_ends_the_connections_whose_handshakes_are_under_way() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| {
-            config.accept_pending = 2;
-            config.timeouts.accepting_inactivity_ms = 60_000;
-        });
-        let silent = raw_dial(&endpoint, 3);
-        let answered = raw_dial(&endpoint, 4);
-        assert!(matches!(answered.write(&init_syn(0xc1)), Ok(9)));
-        sim.turns_until("the InitAck of the second connection", || {
-            waiting(&answered) > 0
-        });
-        sim.turns_to_rest();
-        assert!(
-            !closed_by_peer(&silent) && !closed_by_peer(&answered),
-            "CONTROL: the open session keeps both"
-        );
-        SessionDrive::close(&*listener);
-        assert!(closed_by_peer(&silent), "the connection that never spoke");
-        assert!(closed_by_peer(&answered), "the connection it answered");
+        for (silent, answered) in [(true, false), (false, true), (true, true)] {
+            let pending = usize::from(silent) + usize::from(answered);
+            if pending > wz_session_core::caps::MAX_ACCEPT_PENDING {
+                continue;
+            }
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listening(&sim, |config| {
+                config.accept_pending = pending;
+                config.timeouts.accepting_inactivity_ms = 60_000;
+            });
+            let silent = silent.then(|| raw_dial(&endpoint, 3));
+            let answered = answered.then(|| raw_dial(&endpoint, 4));
+            if let Some(answered) = &answered {
+                assert!(matches!(answered.write(&init_syn(0xc1)), Ok(9)));
+                sim.turns_until("the InitAck of the connection that spoke", || {
+                    waiting(answered) > 0
+                });
+            }
+            sim.turns_to_rest();
+            assert!(
+                !silent.iter().chain(&answered).any(closed_by_peer),
+                "CONTROL: the open session keeps its {pending}"
+            );
+            SessionDrive::close(&*listener);
+            assert!(
+                silent.iter().all(closed_by_peer),
+                "{pending} at once: the connection that never spoke"
+            );
+            assert!(
+                answered.iter().all(closed_by_peer),
+                "{pending} at once: the connection it answered"
+            );
+        }
     });
 }
 
@@ -2162,6 +2162,12 @@ fn an_accept_that_goes_nowhere_holds_its_place_for_two_bounds_at_most() {
 /// on the link it took before it looks at its port again. Run under each seed of `SEEDS`.
 #[test]
 fn a_peer_opens_while_another_connections_handshake_goes_nowhere() {
+    // A build that takes one handshake at once, as zenoh-pico does, has no second place: the peer
+    // waits on the port for the first one's bound, which
+    // `a_connection_that_never_speaks_is_let_go_when_the_bound_passes` holds.
+    if wz_session_core::caps::MAX_ACCEPT_PENDING < 2 {
+        return;
+    }
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, endpoint) = world_listening(&sim, |config| config.accept_pending = 2);
@@ -2422,6 +2428,41 @@ fn a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound() {
     });
 }
 
+/// What a write is told of the one link, numbered by `slot`, whose host refused its datagram for
+/// `errno`, as Linux numbers it: no room to send for the two that say so, and what the number
+/// itself says for any other.
+#[cfg(all(feature = "push", feature = "udp-listen", feature = "call-cause"))]
+pub(super) fn refused_by(
+    errno: i32,
+    slot: Option<u8>,
+) -> wz_session_core::write_failure::WriteFailure {
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
+    let cause = if [11, 105].contains(&errno) {
+        LinkCause::new(LinkCauseKind::SendRoom, errno)
+    } else {
+        LinkCause::of_os_error(errno)
+    };
+    wz_session_core::write_failure::WriteFailure {
+        links: 1,
+        slot,
+        cause,
+    }
+}
+
+/// What a write is told of `links` links of a session's one port, none of which had room for it.
+#[cfg(all(feature = "push", feature = "call-cause"))]
+pub(super) fn full(links: u16) -> wz_session_core::write_failure::WriteFailure {
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
+    use wz_session_core::link_restriction::LinkSlot;
+    wz_session_core::write_failure::WriteFailure {
+        links,
+        slot: LinkSlot::listener(0)
+            .filter(|_| cfg!(feature = "link-sets"))
+            .map(LinkSlot::get),
+        cause: LinkCause::new(LinkCauseKind::SendRoom, 0),
+    }
+}
+
 /// A datagram the stack refuses, for want of room, as too long, or for any reason that does not
 /// say its socket ended, is lost alone on a `udp/` link of a session that listens on `udp/` too,
 /// whichever end sends it: a dialled link's own socket (the client's) and a port's share (the
@@ -2430,7 +2471,10 @@ fn a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound() {
 /// Turned red by a table of refused sends that reads a code it does not name as the socket's end
 /// (`LossRows::lost`), by a link socket that does not tell what its socket's refusal lost
 /// (`LinkSocket::lost_datagram`), whose link ends its writer there, or by a leg that reads every
-/// failure of a write as its link's end (`leg_failure_on`). Run under each seed of `SEEDS`.
+/// failure of a write as its link's end (`leg_failure_on`). With `call-cause` the writer is told
+/// the link's slot and the stack's number, turned red by a refusal its driver does not note
+/// (`datagram_send_fault`) or a link that is not named as it comes up. Run under each seed of
+/// `SEEDS`.
 #[cfg(all(feature = "push", feature = "udp-listen"))]
 #[test]
 fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
@@ -2450,13 +2494,31 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
         let up = hearing(&listener, "demo/up/**");
         let down = hearing(&client, "demo/down/**");
         sim.turns_to_rest();
-        for (from, sender, key, heard) in [
+        // The client's one endpoint is its first connect row, and the listener's its first port.
+        #[cfg(feature = "call-cause")]
+        let slots = {
+            use wz_session_core::link_restriction::LinkSlot;
+            [LinkSlot::dial(0), LinkSlot::listener(0)].map(|slot| {
+                slot.filter(|_| cfg!(feature = "link-sets"))
+                    .map(LinkSlot::get)
+            })
+        };
+        #[cfg(not(feature = "call-cause"))]
+        let slots = [(), ()];
+        for ((from, sender, key, heard), slot) in [
             (host(3), &client, "demo/up/x", &up),
             (SESSION_HOST, &listener, "demo/down/x", &down),
-        ] {
+        ]
+        .into_iter()
+        .zip(slots)
+        {
+            #[cfg(not(feature = "call-cause"))]
+            let () = slot;
             put(sender, key, b"before");
             for errno in REFUSALS {
                 sim.refuse_next_datagram_of(from, 0, errno);
+                #[cfg(feature = "call-cause")]
+                wz_session_core::write_failure::forget();
                 let told = sender.publish_on_wire_all(
                     key,
                     &WireKey::literal(),
@@ -2468,7 +2530,19 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
                     "CONTROL: the put met the refusal"
                 );
                 assert_eq!(told, Err(FanoutError::HeldConduit), "{key}: errno {errno}");
+                #[cfg(feature = "call-cause")]
+                assert_eq!(
+                    wz_session_core::write_failure::take(),
+                    Some(refused_by(errno, slot)),
+                    "{key}: errno {errno}: told of the link that lost it"
+                );
                 put(sender, key, b"after");
+                #[cfg(feature = "call-cause")]
+                assert_eq!(
+                    wz_session_core::write_failure::take(),
+                    None,
+                    "{key}: a put its link took notes nothing"
+                );
             }
             let mut sent = vec![b"after".to_vec(); 1 + REFUSALS.len()];
             sent[0] = b"before".to_vec();
@@ -3242,11 +3316,11 @@ fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
 
 /// A put of a listener with two clients takes the session once, to answer it and read the faces
 /// it goes to, and sends each face its leg with that face's send place alone held
-/// (`Session::put_on_faces`): a droppable put whose wait for its turn on one face's place is
-/// spent while another sender holds it is dropped on that face alone, the listener opened under
-/// `held-publish-drop = held-faces`, and the other face is sent it once; its caller is answered as
-/// sent, so a caller that sends again on a failure hands that face no second copy.
-/// With the place free, a blocking put takes the session once too and reaches each face once. The
+/// (`Session::put_on_faces`), and again only to count a leg it dropped on that face's link: a
+/// droppable put whose wait for its turn on one face's place is spent while another sender holds it
+/// is dropped on that face alone, the listener opened under `held-publish-drop = held-faces`, and
+/// the other face is sent it once; its caller is answered as sent, so a caller that sends again on a
+/// failure hands that face no second copy. With the place free, a blocking put takes the session once too and reaches each face once. The
 /// place is held by the test's own thread, as a send holds it, and the put is made inside that hold
 /// barred from a wait on a face (`NoFaceWait`), so a leg that waited for the held place panics
 /// rather than hangs. Turned red by a put that takes the session for each face's leg, by a
@@ -3304,8 +3378,8 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
             .expect("a client's face holds its link at the first place");
         assert_eq!(
             takes() - before,
-            1,
-            "one take for the put, whatever its faces"
+            1 + usize::from(cfg!(feature = "link-facts")),
+            "one take for the put, whatever its faces, and one to count its loss on the held one"
         );
         assert_eq!(
             dropped,
@@ -4900,7 +4974,7 @@ fn a_put_kept_for_the_other_face_leaves_ahead_of_the_close() {
 /// next bare put asks again and keeps the plan, and the put after it is written from the plan.
 /// The place is held by the test's own thread, as a send holds it. The session states
 /// `held-publish-drop = held-faces`, the one under which a droppable put is dropped on the held
-/// face alone: under the build's default, zenoh-pico's `every-face`, no face is sent it. Turned
+/// face alone: under `every-face`, which a build may state, no face is sent it. Turned
 /// red by a try under the deciding take that a debug build fails on (`found_held`), by a plan kept
 /// past a face not asked, or by one not kept once the place is free. Run under each seed of
 /// `SEEDS`, every session handed to the world.
@@ -5670,6 +5744,114 @@ fn a_quiet_link_of_two_leases_stays_up_and_is_spoken_on_within_the_smaller() {
                 }
             }
         }
+    });
+}
+
+/// The sequence numbers of the reliable frames that open a batch of `stream`, in order.
+#[cfg(all(feature = "link-settings", feature = "push"))]
+fn reliable_numbers(stream: &[u8]) -> Vec<u64> {
+    /// The reliable frame's flag in its header.
+    const RELIABLE: u8 = 0x20;
+    let mut numbers = Vec::new();
+    let mut at = 0;
+    while let Some(&[low, high]) = stream.get(at..at + 2) {
+        let len = usize::from(u16::from_le_bytes([low, high]));
+        let batch = stream.get(at + 2..at + 2 + len).expect("a whole batch");
+        if let [head, rest @ ..] = batch {
+            if head & 0x1f == wz_codecs::wire_const::T_MID_FRAME && head & RELIABLE != 0 {
+                let (number, _) = wz_codecs::vle::decode_zint(rest).expect("a frame's number");
+                numbers.push(number);
+            }
+        }
+        at += 2 + len;
+    }
+    numbers
+}
+
+/// Two links of one session whose ports state 8 and 32 bits of sequence numbers are numbered apart:
+/// through three hundred puts that reach both, the frames of the first go round its ring of 128
+/// more than twice, those of the second go on from an origin no ring of 8 bits holds without a
+/// step back, and each client hears every put once, in order. The CONTROL is the origin each port
+/// states, the number of its link's first frame. Turned red by a session that numbers its links
+/// with one width, or by a frame made for both links that carries the number of one. Run under each
+/// seed of `SEEDS`, every session handed to the world.
+#[test]
+#[cfg(all(feature = "link-settings", feature = "push"))]
+fn two_links_of_one_session_are_numbered_on_the_ring_each_ports_width_states() {
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+    use wz_session_core::policy::SnResolution;
+
+    /// The puts: more than twice round the ring of 8 bits, whose numbers are 7 bits wide.
+    const PUTS: u16 = 300;
+    const NARROW_RING: u64 = 1 << 7;
+    const NARROW_FROM: u64 = 0x70;
+    const WIDE_FROM: u64 = 0x12_3456;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(SESSION_HOST);
+        let [narrow, wide] = [7447, 7448].map(|port| format!("tcp/{SESSION_HOST}:{port}"));
+        let mut statements = LinkStatements::new();
+        for (port, width, from) in [
+            (&narrow, SnResolution::Bits8, NARROW_FROM),
+            (&wide, SnResolution::Bits32, WIDE_FROM),
+        ] {
+            let stated = LinkSettings::default()
+                .with_sn_resolution(Some(width))
+                .with_initial_sn(Some(from));
+            statements
+                .state(port, stated)
+                .expect("an origin its ring holds");
+        }
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![narrow.clone(), wide.clone()]);
+        let listener = sim.hand(sim.open_ip_stating(config, statements));
+        let clients = [(&narrow, 3, 0xc1), (&wide, 4, 0xc2)]
+            .map(|(endpoint, last, id)| world_client(&sim, endpoint, last, id));
+        let heard = clients
+            .each_ref()
+            .map(|client| hearing(client, "demo/ring"));
+        sim.turns_until("a face on each port", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+
+        let puts: Vec<Vec<u8>> = (0..PUTS).map(|n| n.to_le_bytes().to_vec()).collect();
+        for payload in &puts {
+            put(&*listener, "demo/ring", payload);
+            sim.turns_to_rest();
+        }
+        for heard in &heard {
+            assert_eq!(
+                *heard.lock().unwrap(),
+                puts,
+                "seed {seed:#x}: every put, in order"
+            );
+        }
+        let streams = sim.recorded_writes();
+        assert_eq!(streams.len(), 2, "CONTROL: a stream of each port");
+        let [on_narrow, on_wide] =
+            [&streams[0], &streams[1]].map(|stream| reliable_numbers(stream));
+        assert!(
+            on_narrow.len() >= usize::from(PUTS),
+            "CONTROL: a frame each put"
+        );
+        let counted = |from: u64, ring: u64, frames: usize| -> Vec<u64> {
+            (from..).take(frames).map(|number| number % ring).collect()
+        };
+        assert_eq!(
+            on_narrow,
+            counted(NARROW_FROM, NARROW_RING, on_narrow.len()),
+            "seed {seed:#x}: round the ring of 8 bits"
+        );
+        assert_eq!(
+            on_wide,
+            counted(WIDE_FROM, u64::MAX, on_wide.len()),
+            "seed {seed:#x}: on past every number of the narrow ring"
+        );
     });
 }
 
@@ -6458,6 +6640,9 @@ fn the_sessions_own_due_reads_back_to_the_microsecond() {
         let sim = Sim::new(seed);
         sim.advance_us(300);
         let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        // The port held through the client's handshake, where the build takes one at once, was let
+        // go of in the wait that found the face quiet: the next read serves the look that owes.
+        listener.read_as_task().expect("the session is open");
         let id = listener
             .start_ticker(50, wz_capi_port::Tick::shared(|| true))
             .expect("the engine runs periodic jobs");

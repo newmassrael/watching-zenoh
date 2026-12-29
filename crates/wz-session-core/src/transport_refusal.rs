@@ -12,6 +12,9 @@ use wz_runtime_core::error::SpawnRefusal;
 use crate::caps;
 use crate::close_reason::CloseReason;
 use crate::group_locator::GroupLocatorError;
+use crate::link::LinkCause;
+#[cfg(feature = "call-cause")]
+use crate::link::LinkCauseKind;
 
 /// An endpoint a session could not use, at its open or at a later dial: which endpoint, by its
 /// row of the config, and why.
@@ -192,6 +195,17 @@ impl HandshakeLoss {
     }
 }
 
+/// What a link was told of the end of its handshake ([`Refusal::handshake_cause`]), read before the
+/// link is let go of.
+#[cfg(feature = "call-cause")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HandshakeTold {
+    /// Why the link ended.
+    pub end: LinkCause,
+    /// The reason the peer's Close named, as it came; none where the peer sent none.
+    pub peer_close: Option<u8>,
+}
+
 impl Refusal {
     /// The refusal as its cause, one word a log names it with and no text written: the word of
     /// the cause a refusal carries where it carries one. A refusal's text is written once, by the
@@ -248,6 +262,74 @@ impl Refusal {
     /// host's system left in parentheses, where the refusal holds one.
     pub const fn told(self) -> RefusalTold {
         RefusalTold(self)
+    }
+
+    /// Why the endpoint came to no link, as a program is told it. A handshake's end says more with
+    /// what its link was told ([`Self::handshake_cause`]).
+    #[cfg(feature = "call-cause")]
+    pub const fn link_cause(self) -> LinkCause {
+        let kind = match self {
+            Refusal::Link(why) => return why.link_cause(),
+            Refusal::Locator(DialRefused::NoResolver) => LinkCauseKind::NameNotFound,
+            Refusal::Locator(_)
+            | Refusal::ListeningNotBuilt
+            | Refusal::GroupsNotBuilt
+            | Refusal::GroupBesideLinks
+            | Refusal::SecondGroup
+            | Refusal::TextTooLong
+            | Refusal::KeyUnread
+            | Refusal::GroupEndpoint(_)
+            | Refusal::GroupCapBeyondTable { .. } => LinkCauseKind::Endpoint,
+            Refusal::NoAnswerInTime
+            | Refusal::NoNodeFound
+            | Refusal::HandshakeEnded(HandshakeLoss::Unanswered)
+            | Refusal::HandshakeClosed(CloseReason::Expired | CloseReason::Unresponsive) => {
+                LinkCauseKind::Timeout
+            }
+            Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => LinkCauseKind::PeerRefused,
+            Refusal::HandshakeClosed(_) => LinkCauseKind::AnswerRefused,
+            Refusal::HandshakeEnded(how) if how.is_refusal() => LinkCauseKind::AnswerRefused,
+            Refusal::ScoutNotSent => LinkCauseKind::NoSocket,
+            Refusal::HandshakeEnded(_)
+            | Refusal::ScoutSocketsLost
+            | Refusal::LinkLost
+            | Refusal::GroupLinkDidNotOpen
+            | Refusal::SessionClosed
+            | Refusal::FacesFull => LinkCauseKind::Other,
+        };
+        LinkCause::new(kind, 0)
+    }
+
+    /// Why a handshake that ended so came to no link, `told` being what its link was told of the
+    /// end: the reason the peer's Close named, where it sent one and this end refused nothing
+    /// before, and why the link went, where it was lost.
+    #[cfg(feature = "call-cause")]
+    pub fn handshake_cause(self, told: HandshakeTold) -> LinkCause {
+        let of_its_own = self.link_cause();
+        if of_its_own.kind == LinkCauseKind::AnswerRefused {
+            return of_its_own;
+        }
+        if let Some(reason) = told.peer_close {
+            let full =
+                reason == CloseReason::MaxSessions as u8 || reason == CloseReason::MaxLinks as u8;
+            let kind = if full {
+                LinkCauseKind::PeerFull
+            } else {
+                LinkCauseKind::PeerRefused
+            };
+            return LinkCause::new(kind, i32::from(reason));
+        }
+        match self {
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost) if told.end.is_stated() => told.end,
+            _ => of_its_own,
+        }
+    }
+
+    /// Whether a port or a group refused so is tried again, within the open's retry or behind the
+    /// open: only for an answer of the network, which may be another later. What the config states
+    /// or the build carries is no other at the next try ([`LinkOpenError::lasts`]).
+    pub const fn listened_again(self) -> bool {
+        matches!(self, Refusal::Link(why) if !why.lasts())
     }
 
     /// Whether an endpoint refused so is dialled again while the open's retry lasts. A link the
@@ -399,6 +481,19 @@ impl TransportRefusal {
     pub const fn unreachable(at: EndpointAt, why: Refusal) -> Self {
         Self::Unreachable(EndpointRefusal::new(at, why))
     }
+
+    /// Why the endpoint came to no link, as a program is told it ([`Refusal::link_cause`]).
+    #[cfg(feature = "call-cause")]
+    pub const fn link_cause(&self) -> LinkCause {
+        match self {
+            Self::Listen(refused) | Self::Group(refused) | Self::Unreachable(refused) => {
+                refused.why.link_cause()
+            }
+            Self::NoEndpoint => LinkCause::new(LinkCauseKind::Endpoint, 0),
+            Self::EntropyUnavailable => LinkCause::new(LinkCauseKind::Other, 0),
+            Self::NoTask(_) => LinkCause::new(LinkCauseKind::NoSocket, 0),
+        }
+    }
 }
 
 /// Why a dial could not even be attempted. Permanent for this endpoint text in this build, so it
@@ -465,24 +560,85 @@ pub enum LinkOpenError {
     NoMemory,
     /// The host gave a port listened on no local end, for the code `.0` its system left
     /// ([`Self::with_code`]). Worth trying again, as what it stands in for is. Only a build whose
-    /// log tells it holds one.
-    #[cfg(feature = "log")]
+    /// log or whose program is told it holds one.
+    #[cfg(any(feature = "log", feature = "call-cause"))]
     NotBound(i32),
+    /// The dial came to no link for the cause `.0`, told where [`Self::Refused`] and
+    /// [`Self::Exhausted`] would say less ([`Self::told_by`]). Worth trying again, as those are.
+    #[cfg(feature = "call-cause")]
+    NotMade(LinkCause),
 }
 
 impl LinkOpenError {
     /// This refusal of a port listened on, told by the `code` the host's call left where its own
-    /// word says less: [`Self::NotBound`] for one refused or out of sockets, in a build whose log
-    /// tells it, and this refusal otherwise.
+    /// word says less: `NotBound` for one refused or out of sockets, in a build whose log or
+    /// whose program is told it, and this refusal otherwise.
     #[must_use]
     pub const fn with_code(self, code: Option<i32>) -> Self {
-        #[cfg(feature = "log")]
+        #[cfg(any(feature = "log", feature = "call-cause"))]
         if let (LinkOpenError::Refused | LinkOpenError::Exhausted, Some(code)) = (self, code) {
             return LinkOpenError::NotBound(code);
         }
-        #[cfg(not(feature = "log"))]
+        #[cfg(not(any(feature = "log", feature = "call-cause")))]
         let _ = code;
         self
+    }
+
+    /// Whether the endpoint is refused so for as long as the session is open: what its text states
+    /// and what the links carry stay as they are, so a port listened on again or a group joined
+    /// again meets the same answer.
+    pub const fn lasts(self) -> bool {
+        matches!(
+            self,
+            LinkOpenError::Unsupported | LinkOpenError::GroupPortShared
+        )
+    }
+
+    /// This refusal of a dial, told by what `why` reads its stack's failure as, where its own word
+    /// says less: `NotMade` for one refused, and for one out of sockets, whose kind is that whatever
+    /// its number. In a build without `call-cause`, which asks nothing of `why`, and where it tells no
+    /// cause, this refusal as it is.
+    #[must_use]
+    #[inline(always)]
+    pub fn told_by(self, why: impl FnOnce() -> LinkCause) -> Self {
+        #[cfg(feature = "call-cause")]
+        match self {
+            LinkOpenError::Refused => {
+                let told = why();
+                if told.is_stated() {
+                    return LinkOpenError::NotMade(told);
+                }
+            }
+            // A datagram socket meets a network with no way to the address as it is made, where a
+            // stream's dial meets it as refused.
+            LinkOpenError::Exhausted => {
+                let told = why();
+                return LinkOpenError::NotMade(match told.kind {
+                    LinkCauseKind::Unreachable => told,
+                    _ => LinkCause::new(LinkCauseKind::NoSocket, told.native),
+                });
+            }
+            _ => {}
+        }
+        #[cfg(not(feature = "call-cause"))]
+        let _ = why;
+        self
+    }
+
+    /// Why the endpoint came to no link, as a program is told it.
+    #[cfg(feature = "call-cause")]
+    pub const fn link_cause(self) -> LinkCause {
+        let (kind, native) = match self {
+            LinkOpenError::NotMade(cause) => return cause,
+            LinkOpenError::NotBound(code) => (LinkCauseKind::NoSocket, code),
+            LinkOpenError::AddressInUse => (LinkCauseKind::NoSocket, LinkCause::ADDRESS_IN_USE),
+            LinkOpenError::Exhausted | LinkOpenError::NoMemory => (LinkCauseKind::NoSocket, 0),
+            LinkOpenError::Unsupported | LinkOpenError::GroupPortShared => {
+                (LinkCauseKind::Endpoint, 0)
+            }
+            LinkOpenError::Refused => (LinkCauseKind::Refused, 0),
+        };
+        LinkCause::new(kind, native)
     }
 
     /// The cause in the word a log names it with ([`Refusal::cause`]).
@@ -494,8 +650,15 @@ impl LinkOpenError {
             LinkOpenError::AddressInUse => "address_in_use",
             LinkOpenError::GroupPortShared => "group_port_shared",
             LinkOpenError::NoMemory => "link_no_memory",
-            #[cfg(feature = "log")]
+            #[cfg(any(feature = "log", feature = "call-cause"))]
             LinkOpenError::NotBound(_) => "not_bound",
+            #[cfg(feature = "call-cause")]
+            LinkOpenError::NotMade(LinkCause {
+                kind: LinkCauseKind::NoSocket,
+                ..
+            }) => "link_exhausted",
+            #[cfg(feature = "call-cause")]
+            LinkOpenError::NotMade(_) => "link_refused",
         }
     }
 }
@@ -713,7 +876,7 @@ mod tests {
                 LinkOpenError::AddressInUse,
                 LinkOpenError::GroupPortShared,
                 LinkOpenError::NoMemory,
-                #[cfg(feature = "log")]
+                #[cfg(any(feature = "log", feature = "call-cause"))]
                 LinkOpenError::NotBound(13),
             ]
             .map(Refusal::Link),
@@ -777,14 +940,127 @@ mod tests {
         }
     }
 
+    /// A port or a group is tried again for what the network answered and for nothing its endpoint
+    /// states or its build carries. Turned red by a refusal of the other kind.
+    #[test]
+    fn a_listener_is_tried_again_for_the_networks_refusals_alone() {
+        for passes in [
+            LinkOpenError::Exhausted,
+            LinkOpenError::Refused,
+            LinkOpenError::AddressInUse,
+            LinkOpenError::NoMemory,
+        ] {
+            assert!(Refusal::Link(passes).listened_again(), "{passes:?}");
+        }
+        for lasts in [
+            Refusal::Link(LinkOpenError::Unsupported),
+            Refusal::Link(LinkOpenError::GroupPortShared),
+            Refusal::Locator(DialRefused::BadAddress),
+            Refusal::KeyUnread,
+            Refusal::TextTooLong,
+            Refusal::ListeningNotBuilt,
+        ] {
+            assert!(!lasts.listened_again(), "{lasts:?}");
+        }
+    }
+
     /// A build whose log is not compiled in holds no code. Turned red by a refusal that changes
     /// with one.
-    #[cfg(not(feature = "log"))]
+    #[cfg(not(any(feature = "log", feature = "call-cause")))]
     #[test]
     fn a_build_without_the_log_holds_no_code() {
         let refused = LinkOpenError::Refused.with_code(Some(13));
         assert_eq!(refused, LinkOpenError::Refused);
         assert_eq!(Refusal::Link(refused).told().to_string(), "link_refused");
+    }
+
+    /// Each reason an endpoint comes to no link is told by its own kind, with its number where one
+    /// was given. Turned red by two of them told alike, or by a number let go of.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn each_refusal_is_told_by_its_kind_and_number() {
+        let cause = LinkCause::new;
+        let refused = cause(LinkCauseKind::Refused, 111);
+        let dial = |why: LinkOpenError, told| Refusal::Link(why.told_by(|| told)).link_cause();
+        assert_eq!(dial(LinkOpenError::Refused, refused), refused);
+        let unreachable = cause(LinkCauseKind::Unreachable, 101);
+        assert_eq!(dial(LinkOpenError::Refused, unreachable), unreachable);
+        assert_eq!(dial(LinkOpenError::Exhausted, unreachable), unreachable);
+        assert_eq!(
+            dial(LinkOpenError::Exhausted, cause(LinkCauseKind::Other, 24)),
+            cause(LinkCauseKind::NoSocket, 24)
+        );
+        assert_eq!(
+            dial(LinkOpenError::Refused, LinkCause::UNSTATED),
+            cause(LinkCauseKind::Refused, 0),
+            "a stack that gave no number"
+        );
+        for (why, kind) in [
+            (
+                Refusal::Locator(DialRefused::NoResolver),
+                LinkCauseKind::NameNotFound,
+            ),
+            (
+                Refusal::Locator(DialRefused::BadAddress),
+                LinkCauseKind::Endpoint,
+            ),
+            (
+                Refusal::Link(LinkOpenError::Unsupported),
+                LinkCauseKind::Endpoint,
+            ),
+            (Refusal::NoAnswerInTime, LinkCauseKind::Timeout),
+            (
+                Refusal::HandshakeEnded(HandshakeLoss::Unanswered),
+                LinkCauseKind::Timeout,
+            ),
+            (
+                Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
+                LinkCauseKind::AnswerRefused,
+            ),
+        ] {
+            assert_eq!(why.link_cause().kind, kind, "{why:?}");
+        }
+        let bound = LinkOpenError::Refused.with_code(Some(13));
+        assert_eq!(bound.link_cause(), cause(LinkCauseKind::NoSocket, 13));
+    }
+
+    /// A handshake's end is told by the reason the peer's Close named, a node that is full apart
+    /// from one that refuses, by why the link went where it was lost, and by this end's own refusal
+    /// of the answer whatever came after. Turned red by a Close of no reason read as none.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_handshakes_end_is_told_by_what_its_link_was_told() {
+        let closed = |reason: CloseReason| HandshakeTold {
+            end: LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+            peer_close: Some(reason as u8),
+        };
+        let by_peer = Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer);
+        for (reason, kind) in [
+            (CloseReason::Generic, LinkCauseKind::PeerRefused),
+            (CloseReason::Unsupported, LinkCauseKind::PeerRefused),
+            (CloseReason::MaxSessions, LinkCauseKind::PeerFull),
+            (CloseReason::MaxLinks, LinkCauseKind::PeerFull),
+        ] {
+            assert_eq!(
+                by_peer.handshake_cause(closed(reason)),
+                LinkCause::new(kind, reason as i32)
+            );
+        }
+        let secure = LinkCause::new(LinkCauseKind::Secure, -7);
+        let lost = HandshakeTold {
+            end: secure,
+            peer_close: None,
+        };
+        assert_eq!(
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost).handshake_cause(lost),
+            secure
+        );
+        assert_eq!(
+            Refusal::HandshakeEnded(HandshakeLoss::PatchRefused)
+                .handshake_cause(closed(CloseReason::Generic))
+                .kind,
+            LinkCauseKind::AnswerRefused
+        );
     }
 
     /// A group refused for its cap names the key and the rows its table holds, which may be fewer

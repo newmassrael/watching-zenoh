@@ -259,6 +259,14 @@ pub fn of_build(
             .unwrap_or(default)
     };
     policy_domains(stated(items::POLICY_DOMAINS_ENV).as_deref());
+    // A capability another ABI exports is no feature of this one's crate, so it carries no policy
+    // here.
+    let carries = |id: &str| {
+        has_feature(id)
+            && items::CAPABILITIES
+                .iter()
+                .any(|(name, abis)| *name == id && abis.contains(&abi))
+    };
     Statement {
         format: items::FORMAT,
         format_version: items::FORMAT_VERSION,
@@ -283,10 +291,10 @@ pub fn of_build(
         policies: items::POLICIES
             .iter()
             .map(|(id, env_name, values, default)| {
-                let unstated = original_value(abi, env_name, &has_feature, &stated)
-                    .unwrap_or_else(|| built_default(env_name, values, default, &has_feature));
+                let unstated = original_value(abi, env_name, &carries, &stated)
+                    .unwrap_or_else(|| built_default(env_name, values, default, &carries));
                 let value = policy_value(env_name, stated(env_name).as_deref(), values, unstated);
-                refuse_uncarried(env_name, &value, values, &has_feature);
+                refuse_uncarried(env_name, &value, values, carries);
                 (*id, value)
             })
             .collect(),
@@ -587,6 +595,24 @@ mod tests {
         );
         let c = of_build("c", |id| id == "os-zephyr", |_| None);
         assert_eq!((c.engine, c.platform), ("coop", "host"));
+    }
+
+    /// A capability the ABI does not export carries no policy in its statement, whatever name a
+    /// build turns on. Turned red by reading a policy's carrier as `has_feature` says it in
+    /// `of_build`: a policy that defaults to its carried value then moves.
+    #[test]
+    fn a_capability_of_another_abi_moves_no_policy() {
+        for &(id, abis) in items::CAPABILITIES {
+            for abi in ["core", "pico", "c"] {
+                if !abis.contains(&abi) {
+                    assert_eq!(
+                        of_build(abi, |name| name == id, |_| None).policies,
+                        of_build(abi, |_| false, |_| None).policies,
+                        "{id} in {abi}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

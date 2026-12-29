@@ -47,9 +47,11 @@
 //! failed one by its name alone, and by its node where both are known: pieces under the name are
 //! passed over until one says it is the last, which tells the program of the failure once more, as
 //! what was passed over may be the next message, or until nothing under it was heard for as long as
-//! a place lingers, counted from the failure at the earliest. So is a message whose first piece found every place taken, as long as a place
-//! has no failure to remember; past that many at once, the rest of one more is taken for a message
-//! of its own. Where a piece says how long the message is and never that it is the last, nothing
+//! a place lingers, counted from the failure at the earliest. So is a message whose first piece found
+//! every place taken, as long as a place has no failure to remember. Past that many at once a name is
+//! lost, and until nothing under it can come any more no piece under an unknown name opens a
+//! message: a whole one may be passed over then, and the program is told of it as of the others where
+//! a place can keep its name. Where a piece says how long the message is and never that it is the last, nothing
 //! would end the rest, and each piece after a failure is the first of a message.
 //!
 //! The same lease keeps apart the transfers of two endpoints a node has one after the other under
@@ -479,6 +481,11 @@ pub struct Endpoint<'s, 'w> {
     answers: Answers,
     /// How many answers there was no room for.
     answers_lost: u32,
+    /// How many messages were passed over without the program being told.
+    messages_lost: u32,
+    /// Until when a piece under no known name opens no message: the name of one that failed, or
+    /// that no place took, was not kept, and its rest may come until then.
+    names_lost_until: u64,
     /// Whether a place may owe a word that may be put now.
     places_owe: bool,
     /// When answers the session had no room for are to be put again.
@@ -611,6 +618,8 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 sample_bytes: _,
                 answers: _,
                 answers_lost: _,
+                messages_lost: _,
+                names_lost_until: _,
                 places_owe: _,
                 held_up_until: _,
                 written: _,
@@ -645,6 +654,8 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             // Zeroed where they lie, as they are more bytes than a frame should hold: no answers.
             addr_of_mut!((*at).answers).write_bytes(0, 1);
             addr_of_mut!((*at).answers_lost).write(0);
+            addr_of_mut!((*at).messages_lost).write(0);
+            addr_of_mut!((*at).names_lost_until).write(0);
             addr_of_mut!((*at).places_owe).write(false);
             addr_of_mut!((*at).held_up_until).write(None);
             addr_of_mut!((*at).written).write(None);

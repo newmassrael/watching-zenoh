@@ -35,6 +35,11 @@ const _: () = assert!(
     "HELD_LARGE_PAYLOAD_BLOCKS is retired: the payload memory is one arena, stated in bytes as HELD_PAYLOAD_BYTES"
 );
 
+const _: () = assert!(
+    option_env!("WZ_LIMIT_CALLBACK_THREADS").is_none(),
+    "CALLBACK_THREADS is retired: each thread marks its own callbacks, so no count bounds the threads inside them"
+);
+
 /// The default of a limit in a zenoh preset's build (`zenoh_build`, `zenoh_preset`):
 /// `zenoh` in a session core built with `limits-zenoh`, else the declared `own`.
 const fn zenoh_or(zenoh: usize, own: usize) -> usize {
@@ -148,7 +153,6 @@ pub(super) const MAX_DECLARED_KEYEXPRS: usize = limit(
     no_os_or(332, 4096),
 );
 pub(super) const HELD_SESSIONS: usize = limit(option_env!("WZ_LIMIT_HELD_SESSIONS"), 4);
-pub(super) const CALLBACK_THREADS: usize = limit(option_env!("WZ_LIMIT_CALLBACK_THREADS"), 8);
 pub(super) const ENGINE_ROWS: usize = limit(option_env!("WZ_LIMIT_ENGINE_ROWS"), 256);
 pub(super) const HELD_COMMITTED_SLOTS: usize =
     limit(option_env!("WZ_LIMIT_HELD_COMMITTED_SLOTS"), 4294967295);
@@ -305,6 +309,12 @@ pub(super) const SESSION_MAX_INBOUND_SUB_INTERESTS: usize = limit(
 );
 pub(super) const QUERIER_MAX_PENDING_QUERIES: usize =
     limit(option_env!("WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES"), 0);
+pub(super) const WAIT_BEFORE_DROP_US: usize = limit(
+    option_env!("WZ_LIMIT_WAIT_BEFORE_DROP_US"),
+    pico_or(100000, 1000),
+);
+pub(super) const WAIT_BEFORE_CLOSE_US: usize =
+    limit(option_env!("WZ_LIMIT_WAIT_BEFORE_CLOSE_US"), 5000000);
 pub(super) const TX_NO_PROGRESS_WINDOW_US: usize =
     limit(option_env!("WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US"), 5000000);
 #[cfg(feature = "tx-expiry-run")]
@@ -315,6 +325,15 @@ pub(super) const TX_EXPIRY_CLOSE_AFTER: usize =
 const _: () = assert!(
     option_env!("WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER").is_none(),
     "TX_EXPIRY_CLOSE_AFTER is stated for a build without tx-expiry-run, which has no such limit"
+);
+#[cfg(feature = "reader-never-waits")]
+pub(super) const LINK_TX_NO_PROGRESS_MS: usize =
+    limit(option_env!("WZ_LIMIT_LINK_TX_NO_PROGRESS_MS"), 0);
+// Only a build with reader-never-waits has it: one without it states none.
+#[cfg(not(feature = "reader-never-waits"))]
+const _: () = assert!(
+    option_env!("WZ_LIMIT_LINK_TX_NO_PROGRESS_MS").is_none(),
+    "LINK_TX_NO_PROGRESS_MS is stated for a build without reader-never-waits, which has no such limit"
 );
 pub(super) const DATAGRAM_FRAGMENT_BURST: usize =
     limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"), 0);
@@ -426,6 +445,12 @@ pub(super) const DECLARATION_SYNC_INTERVAL_MS: usize =
 pub(super) const DECLARATION_SYNC_RX_NO_PROGRESS_MS: usize = limit(
     option_env!("WZ_LIMIT_DECLARATION_SYNC_RX_NO_PROGRESS_MS"),
     0,
+);
+// Read by declaration-sync-watch alone: a build without it states no value but the default.
+#[cfg(not(feature = "declaration-sync-watch"))]
+const _: () = assert!(
+    DECLARATION_SYNC_RX_NO_PROGRESS_MS == 0,
+    "DECLARATION_SYNC_RX_NO_PROGRESS_MS is stated for a build without declaration-sync-watch, which reads it nowhere"
 );
 pub(super) const DECLARATION_SYNC_RETRY_INTERVAL_MS: usize = limit(
     option_env!("WZ_LIMIT_DECLARATION_SYNC_RETRY_INTERVAL_MS"),

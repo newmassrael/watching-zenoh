@@ -116,18 +116,29 @@ pub enum CloseTurn {
     Held,
 }
 
-/// How long a turn that reads a closing link's peer out waits for its input
-/// ([`SessionDatagramLink::read_out_turn`]), in microseconds: what its caller counts for one.
+/// How long a turn that reads a closing link's peer out waits for its input at most
+/// ([`SessionDatagramLink::read_out_turn`]), in microseconds: what its caller counts for one where
+/// no clock moved in it ([`CloseClock::waited`]).
 pub const READ_OUT_TICK_US: u64 = crate::udp_link::SERVICE_WAIT_MS as u64 * 1_000;
 
 /// The clock a close's turns are read on ([`CloseTurn`]), in microseconds from naught at the
-/// close's first turn: the time the waits between the turns took, each counted at least a tick.
-/// The session's clock is not read: it can stand still for the whole close (a program's time
-/// base, which no call of the program's moves while the program waits in its close), and a due
-/// read off it would never come. Whoever closes reads it, a link's own close and the drain of a
-/// session's links side by side alike, so a close's wait has one source.
+/// close's first turn: how far the clock under it went since, which is the session's, or, of a
+/// link that reaches none, the time its stack says its waits took. A wait's bound is no measure of
+/// it, since what a peer sends or takes ends a wait early and a platform may end one late.
+///
+/// The clock under it can stand still for the whole close (a program's time base, which no call of
+/// the program's moves while the program waits in its close), and a due read off it alone would
+/// never come: so the waits made since it last moved are counted ([`Self::waited`]), and dropped
+/// as it moves again, whose step holds their time. A reading is never less than the one before.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CloseClock {
+    /// The clock under this one at the close's first turn.
+    began_us: u64,
+    /// That clock as last read.
+    seen_us: u64,
+    /// The waits counted since it read so first.
+    stood_us: u64,
+    /// The last reading.
     now_us: u64,
 }
 
@@ -136,17 +147,40 @@ impl CloseClock {
     /// that counts in milliseconds makes, as a look is.
     pub const TICK_US: u64 = 1_000;
 
-    /// The clock's reading.
+    /// The clock of a close whose first turn is made as the clock under it reads `clock_us`.
+    pub const fn begun_at(clock_us: u64) -> Self {
+        Self {
+            began_us: clock_us,
+            seen_us: clock_us,
+            stood_us: 0,
+            now_us: 0,
+        }
+    }
+
+    /// The reading as the clock under this one reads `clock_us`.
+    // Out of line: one body for every close, none of which a call's cost matters to.
+    #[inline(never)]
+    pub fn at(&mut self, clock_us: u64) -> u64 {
+        if clock_us != self.seen_us {
+            self.seen_us = clock_us;
+            self.stood_us = 0;
+        }
+        let gone_us = clock_us.saturating_sub(self.began_us);
+        self.now_us = self.now_us.max(gone_us.saturating_add(self.stood_us));
+        self.now_us
+    }
+
+    /// The last reading.
     pub const fn now_us(&self) -> u64 {
         self.now_us
     }
 
-    /// A wait between two turns took `took_us`, as its stack says, counted at least a tick: a wait
-    /// that ends at once on an answer its turn does not bear out still runs the clock on. A
-    /// compare and an add, no larger than a call to it: kept in each close that reads it.
+    /// A wait of `bound_us` was made since the last reading, counted, at least a tick, where the
+    /// clock under this one does not move in it: how long one took that something ended early is
+    /// told by that clock alone, and a wait that ends at once each time still ends the close.
     #[inline]
-    pub fn waited(&mut self, took_us: u64) {
-        self.now_us = self.now_us.wrapping_add(took_us.max(Self::TICK_US));
+    pub fn waited(&mut self, bound_us: u64) {
+        self.stood_us = self.stood_us.saturating_add(bound_us.max(Self::TICK_US));
     }
 }
 
@@ -189,6 +223,10 @@ pub trait LinkReadiness {
     #[cfg(any(test, feature = "listen", feature = "group"))]
     fn fact_close_turn(&self, now_us: u64) -> CloseTurn;
 
+    /// [`SessionDatagramLink::read_out_turn`], beside that drain.
+    #[cfg(any(test, feature = "listen", feature = "group"))]
+    fn fact_read_out_turn(&self, now_us: u64) -> CloseTurn;
+
     /// [`SessionDatagramLink::step_due_ms`].
     #[cfg(wz_link_steps)]
     fn fact_step_due_ms(&self) -> Option<u64>;
@@ -228,6 +266,11 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     #[cfg(any(test, feature = "listen", feature = "group"))]
     fn fact_close_turn(&self, now_us: u64) -> CloseTurn {
         self.close_turn(now_us)
+    }
+
+    #[cfg(any(test, feature = "listen", feature = "group"))]
+    fn fact_read_out_turn(&self, now_us: u64) -> CloseTurn {
+        self.read_out_turn(now_us)
     }
 
     #[cfg(wz_link_steps)]
@@ -333,6 +376,9 @@ pub struct PeerCounts {
     pub acked: u32,
     /// The bytes that came from the peer, read here or not.
     pub came: u32,
+    /// How many bytes the stack was handed for the peer and the peer has yet to acknowledge: once
+    /// [`Self::acked`] grew by them, the peer has all it was sent until now.
+    pub held: u32,
 }
 
 /// What the drive loop needs from a network stack: advance its input path,
@@ -4024,8 +4070,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     }
 
     /// [`Self::open_listener`] on `at` for `endpoint`, the text the session listens on: what the
-    /// session calls for every port, as [`Self::begin_initiator_for`] is for a dial. A stack that
-    /// listens on a stream it sizes by the endpoint hands the text on
+    /// session calls for every port, as [`Self::begin_initiator_for`] is for a dial. `row` is the
+    /// endpoint's among those the session listens on, by which a secure link finds the material
+    /// of the endpoint, or `None` for a port no row of the session's holds. A stack that listens on
+    /// a stream it sizes by the endpoint hands both on
     /// (`StreamDial::listen_for`); the provided form refuses an endpoint that states an
     /// option of its socket (`crate::stream_link::refuse_stated_options`), as a stack that hands no
     /// text on applies none.
@@ -4034,7 +4082,9 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<Self::Listener, LinkOpenError> {
+        let _ = row;
         crate::stream_link::refuse_stated_options(endpoint)?;
         self.open_listener(at)
     }
@@ -4049,9 +4099,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
         keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
     ) -> Result<(), LinkOpenError> {
-        keep(self.open_listener_for(at, endpoint)?)
+        keep(self.open_listener_for(at, endpoint, row)?)
     }
 
     /// The multicast group `group` names, joined: the halves of the transport ([`Self::Group`]) a
@@ -4163,11 +4214,12 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
         carrier: wz_session_core::link_settings::LinkCarrier,
         keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
     ) -> Result<(), LinkOpenError> {
         let _ = carrier;
-        self.listen_in(at, endpoint, keep)
+        self.listen_in(at, endpoint, row, keep)
     }
 
     /// [`Self::open_group`] over the stack a link stated to ride `carrier` rides
@@ -4185,12 +4237,12 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         self.open_group(endpoint, group, options, joined)
     }
 
-    /// Whether the groups these links join keep each datagram by the address it was sent to
-    /// ([`GroupJoiner::tells_groups_apart`](crate::group_transport::GroupJoiner::tells_groups_apart)):
-    /// what lets a session join groups that share a port. The provided form does not.
+    /// By what the groups these links join are told apart on a port they share
+    /// ([`GroupJoiner::groups_apart`](crate::group_transport::GroupJoiner::groups_apart)): what lets
+    /// a session join them. The provided form tells nothing.
     #[cfg(feature = "alloc")]
-    fn tells_groups_apart(&self) -> bool {
-        false
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        crate::group_transport::GroupsApart::ByNothing
     }
 }
 
@@ -9495,6 +9547,67 @@ mod serial_line_tests {
     }
 }
 
+/// What each stack that listens on links of its own beside a stack that carries `tls/` is held to:
+/// the stack beside is handed an endpoint's text and its row, by which its material is found.
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+pub(crate) mod listen_row_tests {
+    use core::net::{Ipv4Addr, SocketAddr};
+
+    use super::{LinkOpenError, Locator, SessionLinks};
+    use crate::stream_link::{NoDial, StreamDial};
+
+    const AT: SocketAddr = SocketAddr::new(core::net::IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)), 0);
+    const ENDPOINT: &str = "tls/192.0.2.9:0#k=v";
+    const ROW: usize = 4;
+
+    /// The answer of a stand-in asked for a port: one way for the endpoint and the row a test
+    /// hands ([`the_stack_beside_is_handed_the_row`]), another for any other.
+    pub(crate) fn answer(endpoint: &str, row: Option<usize>) -> LinkOpenError {
+        if endpoint == ENDPOINT && row == Some(ROW) {
+            LinkOpenError::AddressInUse
+        } else {
+            LinkOpenError::Unsupported
+        }
+    }
+
+    /// A `tls/` dial that opens nothing and says what its listen was handed ([`answer`]).
+    #[derive(Clone, Copy)]
+    pub(crate) struct Secure;
+
+    impl StreamDial for Secure {
+        type Stream = <NoDial as StreamDial>::Stream;
+        type Listener = <NoDial as StreamDial>::Listener;
+
+        fn dial(&self, _to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn listen_for(
+            &self,
+            _at: SocketAddr,
+            endpoint: &str,
+            row: Option<usize>,
+        ) -> Result<Self::Listener, LinkOpenError> {
+            Err(answer(endpoint, row))
+        }
+    }
+
+    /// The stack beside `links` is handed the endpoint's text and its row, and neither for a port
+    /// no text names (the CONTROL).
+    pub(crate) fn the_stack_beside_is_handed_the_row(links: &impl SessionLinks) {
+        let at = Locator::tls(AT);
+        assert_eq!(
+            links.open_listener_for(at, ENDPOINT, Some(ROW)).err(),
+            Some(LinkOpenError::AddressInUse)
+        );
+        assert_eq!(
+            links.open_listener(at).err(),
+            Some(LinkOpenError::Unsupported),
+            "CONTROL"
+        );
+    }
+}
+
 /// A wait's bound reaches a platform that counts milliseconds whole: a part of one is waited for
 /// as one, so a due under a millisecond is no look of no time made again and again. Turned red by
 /// a conversion that rounds down (`999` would ask `0`, `1_500` would ask `1`).
@@ -9598,6 +9711,55 @@ mod any_set_tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 0, "CONTROL: held");
         drop(set);
         assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod close_clock_tests {
+    use super::CloseClock;
+
+    /// Waits ended early take what the clock under the close's says they took. Turned red by a wait
+    /// counted whole beside a clock that moves.
+    #[test]
+    fn a_clock_that_moves_times_the_waits_alone() {
+        let mut clock = CloseClock::begun_at(7);
+        assert_eq!(clock.at(7), 0, "from its beginning");
+        for gone_us in (100..=1_000).step_by(100) {
+            clock.waited(CloseClock::TICK_US);
+            assert_eq!(clock.at(7 + gone_us), gone_us);
+        }
+        assert_eq!(clock.now_us(), 1_000, "the last reading");
+    }
+
+    /// Where that clock stands still the waits are counted, each at least a tick, and dropped as it
+    /// moves on, a reading in between left as it was until the clock passed it. Turned red by a count
+    /// kept beside the step that holds its waits, or by a reading that goes back.
+    #[test]
+    fn a_clock_of_steps_holds_the_waits_it_stood_for_once() {
+        const STEP_US: u64 = 10_000;
+        let mut clock = CloseClock::begun_at(0);
+        for wait in 1..10 {
+            clock.waited(0);
+            assert_eq!(clock.at(0), wait * CloseClock::TICK_US);
+        }
+        clock.waited(5_000);
+        assert_eq!(clock.at(0), 14_000, "a longer wait by its length");
+        clock.waited(0);
+        assert_eq!(clock.at(STEP_US), 14_000, "no less than before");
+        clock.waited(0);
+        assert_eq!(clock.at(STEP_US), 14_000, "a wait since, behind it yet");
+        assert_eq!(clock.at(2 * STEP_US), 2 * STEP_US);
+    }
+
+    /// A clock set back leaves the reading where it was, and its waits go on being counted. Turned
+    /// red by a reading that follows it back.
+    #[test]
+    fn a_clock_set_back_moves_no_reading() {
+        let mut clock = CloseClock::begun_at(1_000);
+        assert_eq!(clock.at(5_000), 4_000);
+        assert_eq!(clock.at(0), 4_000);
+        clock.waited(6_000);
+        assert_eq!(clock.at(0), 6_000);
     }
 }
 

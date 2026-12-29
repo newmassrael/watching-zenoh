@@ -791,6 +791,14 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
             }
         }
     }
+    // The reason of a Close that ends the handshake, which the machine's event does not carry, is
+    // kept for the program that asks why the endpoint is no link.
+    #[cfg(all(feature = "call-cause", feature = "codec-close"))]
+    if let crate::inbound::ControlFacts::Close { reason, .. } = facts {
+        if !read_for.actions.is_established() {
+            read_for.actions.note_peer_close(*reason);
+        }
+    }
     // The peer refused the link in its handshake with `MaxLinks`: it holds, or prefers,
     // another link to this node, which upstream logs at debug and goes on from, as it
     // is not a fault of either end
@@ -1074,22 +1082,55 @@ fn admit_head_in_place<
     head: HeadGates,
     on_event: &mut F,
 ) -> HeadAdmission {
+    let verdict = judge_head(read_for, &head);
+    if verdict == Some(crate::sn::RxAdmit::Accept) {
+        return HeadAdmission::Admitted { missing: 0 };
+    }
+    refuse_frame(read_for, engine, head.head, head.unit, verdict, on_event)
+}
+
+/// The verdict of the gates on `head`, its unit counted and the link's receive stamp moved: none for
+/// a priority the session negotiated no QoS for.
+#[cfg(feature = "codec-frame")]
+#[inline(always)]
+fn judge_head<R: SessionRuntime, T: TimeSource>(
+    read_for: ReadFor<'_, R, T>,
+    head: &HeadGates,
+) -> Option<crate::sn::RxAdmit> {
     let HeadGates {
-        head,
-        received_ms,
-        unit,
-    } = head;
+        head, received_ms, ..
+    } = *head;
     // The datagram's bytes were counted when it was read (`account_datagram`); the head is one
     // transport message of it.
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(read_for.actions);
     read_for.actions.stamp_rx_activity_at(received_ms);
     let known = read_for.actions.negotiated_qos() || head.priority == crate::qos::Priority::DEFAULT;
-    let verdict = known.then(|| read_for.actions.admit_rx_head(read_for.peer, head));
-    if verdict == Some(crate::sn::RxAdmit::Accept) {
-        return HeadAdmission::Admitted { missing: 0 };
-    }
-    refuse_frame(read_for, engine, head, unit, verdict, on_event)
+    known.then(|| read_for.actions.admit_rx_head(read_for.peer, head))
+}
+
+/// [`admit_head_in_place`] of a reliable `Frame` that carries nothing. On a link that may lose a
+/// datagram it is the keep-alive of a peer that repeats the last number it used
+/// (`SessionLinkActions::send_repeated_number`): an old number is one that came, and nothing is
+/// refused, and a new one is that of a frame the link lost, judged as the jump past it would be. A
+/// link that brings each message once lost none, and the head is judged as any other.
+#[cfg(feature = "codec-frame")]
+#[cold]
+#[inline(never)]
+fn admit_repeated<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    read_for: ReadFor<'_, R, T>,
+    engine: &mut SessionEngine<R, T>,
+    head: HeadGates,
+    on_event: &mut F,
+) -> HeadAdmission {
+    use crate::sn::RxAdmit;
+    let verdict = match judge_head(read_for, &head) {
+        verdict if read_for.actions.link.brings_each_once() => verdict,
+        Some(RxAdmit::Stale) => return HeadAdmission::Dropped,
+        Some(RxAdmit::Accept) => Some(RxAdmit::Gap { missing: 1 }),
+        verdict => verdict,
+    };
+    refuse_frame(read_for, engine, head.head, head.unit, verdict, on_event)
 }
 
 /// What becomes of a `Frame` or a `Fragment` whose head is not the next on its channel: `verdict`
@@ -2555,7 +2596,12 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             received_ms,
             unit: HeadOf::Frame,
         };
-        match admit_head_in_place(read_for, engine, gates, on_event) {
+        let admission = if crate::sn::GAPS_ARE_REACTED_TO && reliable && records_at >= unit.len() {
+            admit_repeated(read_for, engine, gates, on_event)
+        } else {
+            admit_head_in_place(read_for, engine, gates, on_event)
+        };
+        match admission {
             HeadAdmission::Admitted { .. } => {}
             // A frame the SN gate refused is dropped with its records, and the batch goes on
             // behind them: a frame of the other reliability may follow it in the same batch.
@@ -3049,6 +3095,10 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
     deadlines: LeaseDeadlines,
     sink: &mut dyn crate::driver_loop::EventSink,
 ) -> LeaseCheckOutcome {
+    #[cfg(any(
+        feature = "declaration-sync-watch",
+        feature = "declaration-sync-lose-link"
+    ))]
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     // The watch of the peer's initial declarations first: the wake may be its own, and a sync
     // taken as lost ends the link however long the lease still has.
@@ -3080,17 +3130,28 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         return LeaseCheckOutcome::DeclarationsStalled;
     }
     if now_ms >= deadlines.expiry {
-        // Told as the lease's end before the event, which a Close owed may follow.
-        actions.note_end_cause(crate::link::LinkCause::new(
-            crate::link::LinkCauseKind::Timeout,
-            0,
-        ));
-        let event = failing_event(&actions.params, true, E::LinkLost);
-        step_session(engine, event, sink);
-        LeaseCheckOutcome::Expired
+        end_as_expired(actions, engine, sink)
     } else {
         LeaseCheckOutcome::WithinLease
     }
+}
+
+/// End `actions`' link as one whose lease ran out: the one end a link comes to for a time that
+/// passed on it, once it is established.
+pub(crate) fn end_as_expired<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    sink: &mut dyn crate::driver_loop::EventSink,
+) -> LeaseCheckOutcome {
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    // Told as the lease's end before the event, which a Close owed may follow.
+    actions.note_end_cause(crate::link::LinkCause::new(
+        crate::link::LinkCauseKind::Timeout,
+        0,
+    ));
+    let event = failing_event(&actions.params, true, E::LinkLost);
+    step_session(engine, event, sink);
+    LeaseCheckOutcome::Expired
 }
 
 /// R2678 (`session-close-ingress`) — drain a standing close request and inject
@@ -3732,6 +3793,11 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     // the deadline is read, and not where the stamp is written: the stamp stays the reading, which
     // the keep-alive and the declaration watch count from too, and a receipt costs no more.
     let heard = word_stamp(heard)?;
+    // A link this end told its end is read for what its peer sent before it read so, and ends as
+    // the peer ends it. One that never does is lost by a lease all the same, whatever it goes on
+    // sending.
+    #[cfg(all(feature = "transport-keepalive", feature = "session-unicast-accept"))]
+    let heard = told_end(actions).map_or(heard, |told| heard.min(told));
     Some(LeaseDeadlines {
         expiry: crate::dues::deadline_after(heard, actions.adopted_lease_ms()),
         #[cfg(feature = "declaration-sync-watch")]
@@ -3739,6 +3805,29 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
         #[cfg(feature = "declaration-sync-lose-link")]
         episode: actions.declaration_episode_deadline_after(word_stamp(established)),
     })
+}
+
+/// When `actions`' link was last to speak, where this end told its peer that it ends and reads it
+/// still (`SessionLinkActions::tell_link_end`): `None` of any other link, one whose writer a write
+/// found gone among them, whose receive ends it. Read off the link's keep-alive, which keeps no
+/// tick of a link that sends nothing more: the start of the tick the link was told in, so no later
+/// than the tell and less than an interval before it.
+#[cfg(all(feature = "transport-keepalive", feature = "session-unicast-accept"))]
+fn told_end<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) -> Option<u64> {
+    use crate::session_actions::{keepalive_start, later_word, word_stamp};
+    if actions.link.tx.transport_available.is_open()
+        || actions.end_cause().kind != crate::link::LinkCauseKind::ClosedHere
+    {
+        return None;
+    }
+    let word = actions.link.keepalive_word();
+    let start = keepalive_start(word)?;
+    let established = actions.link.established_word();
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    if paces_after_last_send(actions) {
+        return word_stamp(last_speech(actions, established).1);
+    }
+    word_stamp(start.map_or(established, |_| later_word(established, word)))
 }
 
 /// R311kx — absolute next keepalive TX deadline (ms): the end of the link's

@@ -450,6 +450,28 @@ fn a_get_whose_deadline_passes_in_its_wait_is_told_by_its_callback_alone() {
     });
 }
 
+/// A put that failed on the client's one link, whose peer left as `leaves` says, names that link and
+/// what ended it, whether the put met the end or came after one that did; and one answered as sent
+/// names none.
+#[cfg(feature = "call-cause")]
+fn noted_as_told(told: Told, leaves: Leaves) {
+    use wz_session_core::link::LinkCauseKind;
+    use wz_session_core::link_restriction::LinkSlot;
+    let noted = wz_session_core::write_failure::take();
+    if told != Told::Unsent {
+        assert_eq!(noted, None, "{leaves:?}: {told:?}");
+        return;
+    }
+    let noted = noted.unwrap_or_else(|| panic!("{leaves:?}: a put that failed names its link"));
+    let slot = LinkSlot::dial(0)
+        .filter(|_| cfg!(feature = "link-sets"))
+        .map(LinkSlot::get);
+    assert_eq!((noted.links, noted.slot), (1, slot), "{leaves:?}");
+    if leaves == Leaves::Reset {
+        assert_eq!(noted.cause.kind, LinkCauseKind::Reset, "{leaves:?}");
+    }
+}
+
 /// A put made as its session's one link had just ended, which waits for nothing, is answered as
 /// the next one is, made once the session knows of the end: a peer's as sent, its transport
 /// standing without the link, and a client's that goes nowhere as not sent, its link being its
@@ -478,7 +500,14 @@ fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
                     router.freeze();
                     let began_us = sim.clock().now_us();
                     leave_stream_beside(STAND_IN_AT, leaves);
-                    let at_the_end = [(); 3].map(|()| call.make(&engine).0);
+                    let at_the_end = [(); 3].map(|()| {
+                        #[cfg(feature = "call-cause")]
+                        wz_session_core::write_failure::forget();
+                        let told = call.make(&engine).0;
+                        #[cfg(feature = "call-cause")]
+                        noted_as_told(told, leaves);
+                        told
+                    });
                     assert_eq!(sim.clock().now_us(), began_us, "CONTROL: no put waited");
                     sim.reads_until(&engine, "the session to know of the end", || {
                         engine.faces_up() == 0
@@ -730,9 +759,10 @@ fn what_a_peer_sends_in_a_calls_wait_is_handed_over_after_it_whole_and_in_order(
 }
 
 /// A put that waited as its link's peer left, and left nowhere, is counted once among the messages
-/// the session's links lost, whatever its call answered and however the peer left. Those before it
-/// are not: their link had taken them, and held them for a stream with no room. Turned red by a wait
-/// that ends on a link that is gone and counts nothing (`Session::count_lost_waiting`), by one that
+/// the session's links lost, whatever its call answered and however the peer left. So is each before
+/// it, which its link had taken and held for a stream with no room. Turned red by a link that ends
+/// with what it holds unwritten and counts none of it (`LinkTx::count_unwritten`), by a wait that
+/// ends on a link that is gone and counts nothing (`Session::count_lost_waiting`), by one that
 /// counts again what the link it asked counted (`SendWait::met`), or by a send gate that counts
 /// nothing of a put its caller is told of (`SessionLinkActions::dispatch_network_message_at`).
 #[cfg(feature = "session-counts")]
@@ -760,19 +790,20 @@ fn a_put_whose_link_goes_in_its_wait_is_counted_lost_once() {
                                 let _ = wz_capi_port::SessionDrive::read(&*beside, false);
                             }
                         });
-                        (0..FILL)
+                        let puts = (1..=FILL)
                             .find(|_| {
                                 let _ = call.make(&engine);
                                 left.get()
                             })
                             .expect("CONTROL: a call waits for room");
+                        assert!(puts > 1, "CONTROL: the link took one before it");
                         sim.reads_until(&engine, "the session to know of the end", || {
                             engine.faces_up() == 0
                         });
                         let counts = wz_capi_port::SessionApi::session_counts(&*engine)
                             .expect("an open session reads its counts");
                         assert_eq!(
-                            counts.messages_lost, 1,
+                            counts.messages_lost, puts as u64,
                             "seed {seed:#x}: {session:?} {unsent:?} {call:?} {leaves:?}"
                         );
                     });

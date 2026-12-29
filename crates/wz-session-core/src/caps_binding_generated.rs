@@ -347,18 +347,6 @@ pub const HELD_SESSIONS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
-/// Where [`super::CALLBACK_THREADS`] is bound.
-pub const CALLBACK_THREADS: LimitBinding = LimitBinding {
-    kind: LimitKind::Bound,
-    driven: Some(Driven::Local),
-    range: None,
-    storage: Storage::Capacity,
-    scope: &[Scope::Runtime],
-    binding_heap: Some(Binding::Build),
-    binding_fixed: Some(Binding::Build),
-    wire: Wire::None,
-};
-
 /// Where [`super::ENGINE_ROWS`] is bound.
 pub const ENGINE_ROWS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
@@ -1188,6 +1176,30 @@ pub const QUERIER_MAX_PENDING_QUERIES: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::WAIT_BEFORE_DROP_US`] is bound.
+pub const WAIT_BEFORE_DROP_US: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((0, 4294967295)),
+    storage: Storage::Quota,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::Timing,
+};
+
+/// Where [`super::WAIT_BEFORE_CLOSE_US`] is bound.
+pub const WAIT_BEFORE_CLOSE_US: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((0, 4294967295)),
+    storage: Storage::Quota,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::Timing,
+};
+
 /// Where [`super::TX_NO_PROGRESS_WINDOW_US`] is bound.
 pub const TX_NO_PROGRESS_WINDOW_US: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
@@ -1206,6 +1218,19 @@ pub const TX_EXPIRY_CLOSE_AFTER: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Remote),
     range: Some((0, 65535)),
+    storage: Storage::Quota,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Live),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::Timing,
+};
+
+/// Where [`super::LINK_TX_NO_PROGRESS_MS`] is bound.
+#[cfg(feature = "reader-never-waits")]
+pub const LINK_TX_NO_PROGRESS_MS: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((0, 4294967295)),
     storage: Storage::Quota,
     scope: &[Scope::Session],
     binding_heap: Some(Binding::Live),

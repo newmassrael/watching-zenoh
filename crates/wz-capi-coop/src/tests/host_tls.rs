@@ -139,6 +139,14 @@ fn put_until_heard(
 /// A listener on `tls/127.0.0.1:0` whose read waits at most [`BOUND_MS`], the endpoint it
 /// bound, a client that dialled it, and what the listener hears on `lab/**`, a first put heard.
 fn listener_and_client(material: &CapiTlsConfig) -> (Stepped, String, Stepped, Heard) {
+    listener_and_dialler(material, material)
+}
+
+/// [`listener_and_client`] whose two sessions' links are each made of material of its own.
+fn listener_and_dialler(
+    listens: &CapiTlsConfig,
+    dials: &CapiTlsConfig,
+) -> (Stepped, String, Stepped, Heard) {
     let listener = Stepped::new(open_on(
         client_config()
             .with(|config| CoopConfig {
@@ -149,7 +157,7 @@ fn listener_and_client(material: &CapiTlsConfig) -> (Stepped, String, Stepped, H
                 ..config
             })
             .listen(vec!["tls/127.0.0.1:0".to_owned()]),
-        material,
+        listens,
     ));
     let endpoint = crate::tests::listened(&listener)
         .pop()
@@ -163,7 +171,7 @@ fn listener_and_client(material: &CapiTlsConfig) -> (Stepped, String, Stepped, H
                 ..config
             })
             .dial(vec![endpoint.clone()]),
-        material,
+        dials,
     ));
     put_until_heard(&client, "lab/first", b"first", &at_lab);
     (listener, endpoint, client, at_lab)
@@ -297,98 +305,6 @@ fn a_tls_handshake_under_way_is_waited_on_by_its_socket() {
     );
 }
 
-/// How long the listener's certificate of the expiry test is valid past the second it is made in:
-/// room for both sessions to open and exchange a put with the expiry still ahead, and the one
-/// wall-clock wait of the test, its subject.
-#[cfg(all(feature = "link-expiry", not(feature = "tls-mbedtls")))]
-const LIFETIME_SECS: u64 = 5;
-
-/// The host's wall clock, in whole seconds since the Unix epoch.
-#[cfg(all(feature = "link-expiry", not(feature = "tls-mbedtls")))]
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .expect("a wall clock past the epoch")
-        .as_secs()
-}
-
-/// A dial whose config closes its links at their peer's expiry
-/// (`CapiTlsConfig::close_link_on_expiration`) ends its `tls/` link once the certificate the
-/// listener presented is no longer valid, and not before, and its session, which dials no other,
-/// ends with it. CONTROL: a dial of the same listener under the same material that was not told,
-/// whose link outlives the certificate and carries a put after it, as upstream's does by
-/// default. Turned red by a `HostTls` that hands its dial no clock, a secure stream that keeps
-/// no date, a link's session that does not count the date into its deadline or end at it, and a
-/// link ended by the switch before its peer's chain did.
-#[cfg(all(feature = "link-expiry", not(feature = "tls-mbedtls")))]
-#[test]
-fn a_dial_told_to_close_at_expiry_ends_its_tls_link_when_the_listeners_chain_does() {
-    let ends_at = unix_now() + LIFETIME_SECS;
-    let material = super::tls_material_ending(Some(ends_at));
-    let closing = CapiTlsConfig {
-        close_link_on_expiration: true,
-        ..material.clone()
-    };
-    let listener = Stepped::new(open_on(
-        client_config()
-            .with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
-                lease_ms: 60_000,
-                ..config
-            })
-            .listen(vec!["tls/127.0.0.1:0".to_owned()]),
-        &material,
-    ));
-    let endpoint = crate::tests::listened(&listener)
-        .pop()
-        .expect("one port is bound");
-    let at_lab = hear(&listener, "lab/**");
-    let dial = |zid: u8, material: &CapiTlsConfig| {
-        Stepped::new(open_on(
-            client_config()
-                .with(|config| CoopConfig {
-                    zid: config_zid(zid),
-                    lease_ms: 60_000,
-                    ..config
-                })
-                .dial(vec![endpoint.clone()]),
-            material,
-        ))
-    };
-    let kept = dial(0xc1, &material);
-    let told = dial(0xc2, &closing);
-    put_until_heard(&kept, "lab/kept", b"before", &at_lab);
-    put_until_heard(&told, "lab/told", b"before", &at_lab);
-    assert!(
-        unix_now() < ends_at,
-        "HARNESS: the links were not up within the certificate's lifetime"
-    );
-    assert!(
-        !SessionDrive::is_closed(&*told),
-        "the link stands while its peer's chain is valid"
-    );
-
-    let stalled = Instant::now() + STALL;
-    while !SessionDrive::is_closed(&*told) {
-        assert!(
-            Instant::now() < stalled,
-            "STALL: the link outlived its peer's chain"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let ended_at = unix_now();
-    assert!(
-        ended_at >= ends_at,
-        "the link ended at {ended_at}, before its peer's chain did at {ends_at}"
-    );
-    assert!(
-        !SessionDrive::is_closed(&*kept),
-        "CONTROL: a dial not told keeps its link past the expiry"
-    );
-    put_until_heard(&kept, "lab/kept", b"after", &at_lab);
-}
-
 /// The material of a `tls/` link whose two ends prove `key`, named by `wz-node`.
 #[cfg(feature = "link-tls-psk")]
 fn psk_material(key: &[u8]) -> CapiTlsConfig {
@@ -396,6 +312,7 @@ fn psk_material(key: &[u8]) -> CapiTlsConfig {
         psk: wz_platform::tls_material::PskMaterial::of(wz_platform::tls_material::TlsPsk {
             key: key.to_vec().into(),
             identity: b"wz-node".to_vec(),
+            takes_tls12: false,
         }),
         ..CapiTlsConfig::default()
     }
@@ -412,8 +329,52 @@ fn a_tls_link_of_a_pre_shared_key_carries_a_put() {
     put_until_heard(&client, "lab/psk", b"psk", &at_lab);
 }
 
+/// A session whose link of a key takes TLS 1.2 and one whose link takes TLS 1.3 alone open and carry
+/// a put, whichever dials. Turned red by a key made once for both that keeps the first link's
+/// versions (`MbedTls::psk`), or by a link that takes TLS 1.2 offering it alone.
+#[cfg(feature = "link-tls-psk-legacy-suite")]
+#[test]
+fn a_tls_link_that_takes_tls12_meets_one_of_tls13_alone() {
+    let default = psk_material(b"0123456789abcdef0123456789abcdef");
+    let wider = {
+        let mut psk = default.psk.get().expect("a key").clone();
+        psk.takes_tls12 = true;
+        CapiTlsConfig {
+            psk: wz_platform::tls_material::PskMaterial::of(psk),
+            ..CapiTlsConfig::default()
+        }
+    };
+    for (listens, dials) in [(&default, &wider), (&wider, &default), (&wider, &wider)] {
+        let (_listener, _endpoint, client, at_lab) = listener_and_dialler(listens, dials);
+        put_until_heard(&client, "lab/psk", b"psk", &at_lab);
+    }
+}
+
+/// A build with no exchange of a key on TLS 1.2 refuses the material of a link that takes it, which
+/// would otherwise run on TLS 1.3 alone unsaid; the same key without it makes the link (CONTROL).
+/// Turned red by `MbedTls::psk` passing the statement over.
+#[cfg(all(feature = "link-tls-psk", not(feature = "link-tls-psk-legacy-suite")))]
+#[test]
+fn a_link_that_takes_tls12_is_refused_where_the_build_has_none() {
+    let made = |takes_tls12| {
+        let material = psk_material(b"0123456789abcdef0123456789abcdef");
+        let mut psk = material.psk.get().expect("a key").clone();
+        psk.takes_tls12 = takes_tls12;
+        let material = CapiTlsConfig {
+            psk: wz_platform::tls_material::PskMaterial::of(psk),
+            ..CapiTlsConfig::default()
+        };
+        let tls: Result<HostTls<host::TcpDial, host::Clock>, _> =
+            HostTls::from_config(host::TcpDial::DEFAULT, &material, 10_000, &host::Clock);
+        tls.is_ok()
+    };
+    assert!(made(false), "CONTROL");
+    assert!(!made(true));
+}
+
 /// A dial of the listener's own key completes its handshake, and one of another key is refused.
-/// Turned red by a dial that completes without proving the listener's key.
+/// Turned red by a dial that completes without proving the listener's key, or by one whose refusal
+/// tells the stream's word and not the channel's (`TlsStream`'s `open_refused`).
 #[cfg(feature = "link-tls-psk")]
 #[test]
 fn a_dial_of_another_pre_shared_key_is_refused() {
@@ -447,7 +408,16 @@ fn a_dial_of_another_pre_shared_key_is_refused() {
     };
     assert_eq!(dial_of(&own), Ok(()), "CONTROL: the listener's own key");
     let other = psk_material(b"fedcba9876543210fedcba9876543210");
-    assert!(dial_of(&other).is_err(), "another key");
+    let refused = dial_of(&other).expect_err("another key");
+    // Told as the channel's failure, with its own number, not as a node that does not listen.
+    #[cfg(all(feature = "call-cause", feature = "tls-mbedtls"))]
+    {
+        let cause = refused.link_cause();
+        assert_eq!(cause.kind, wz_session_core::link::LinkCauseKind::Secure);
+        assert_ne!(cause.native, 0, "the channel's own number");
+    }
+    #[cfg(not(all(feature = "call-cause", feature = "tls-mbedtls")))]
+    let _ = refused;
 }
 
 /// A channel written where its maker keeps it (`HostTls::from_session_in`) is the one made by

@@ -38,7 +38,7 @@ extern "C" {
  * them while it runs. The library has the pools in every build, reserved by
  * its first object from the build's limits; these
  * functions, which let a program reserve them with counts of its own and read
- * what they hold, are part of the unstable surface and present only in a
+ * what they hold, are Stable and present only in a
  * build with the object-pool capability; zext_object_pool_place also needs
  * object-pool-region.
  *
@@ -697,9 +697,8 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * reserved by under the limits it opened with: the snapshot its open resolved
  * from the config, the limits of a document handed to
  * zext_config_apply_document included. A program reads it once its session is
- * open, to know what the limits it chose cost before the session runs. Part
- * of the unstable surface, and present only in a build with the
- * session-memory capability.
+ * open, to know what the limits it chose cost before the session runs.
+ * Requires: session-memory. Stable.
  *
  * THE ROWS. First the session's state, then each table it keeps to a limit,
  * its keys, its links' receive buffers, transmit slots and reassembly
@@ -720,10 +719,10 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * commit-rows capability commits the rows of each table past the ones the open
  * guarantees (OPEN_COMMITTED_ROWS) as they are first used, and committed_bytes
  * counts what is committed now; it rises as the session uses more rows and
- * never falls while the session is open. Every other library commits the whole
- * at the open, and committed_bytes is total_bytes, but on Windows, where
- * committed_bytes leaves out the bytes of the session's keys (KEY_ARENA_BYTES)
- * that no key has reached yet.
+ * never falls while the session is open. A build without this capability
+ * commits the whole at the open, and committed_bytes is total_bytes, but on
+ * Windows, where committed_bytes leaves out the bytes of the session's keys
+ * (KEY_ARENA_BYTES) that no key has reached yet.
  *
  * THE BOUNDS. bounded is false for a row past the address space, and then for
  * the report, whose total_bytes is 0.
@@ -798,9 +797,31 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * An advanced publisher's cache keeps whole samples (key, payload, encoding,
  * attachment, timestamp, source info, kind) and answers zenoh's cache
  * queries with them on the reply QoS of its cache options. By default it
- * keeps them in its session's cache memory (ADVANCED_CACHE_BYTES), fixed
- * chunks every cache of the session takes from, each cache a queue of its
- * own that lets go of its own oldest samples alone, never another cache's.
+ * keeps them in its session's cache memory: ADVANCED_CACHE_BYTES and, once
+ * those are full, the bytes of each place the session has for an advanced
+ * subscriber while none is declared in it. With no subscriber the caches of a
+ * session so keep up to ADVANCED_CACHE_BYTES + MAX_ADVANCED_SUBSCRIBERS *
+ * ADVANCED_SUBSCRIBER_PENDING_BYTES together, as their max_samples ask for.
+ * Places that touch are borrowed as one, so a sample longer than one place's
+ * bytes is kept across as many as it takes, or in the caches' own bytes, and
+ * is sent and not kept where neither has a run so long. The memory is
+ * reserved at the open and taken from the system as samples first reach it,
+ * and what was taken is given back when the session closes, not before. The
+ * caches share what there is evenly: a cache may keep more than its share
+ * (the bytes, over as many caches as are declared) while the memory has room,
+ * and where it has none the cache that is furthest past its share lets its
+ * oldest samples go. A subscriber's declaration takes its place's bytes back:
+ * the samples in them move to where the rest has room, made the same way, and
+ * a put under way there that the rest has no room for goes out unkept. A
+ * cache within its share loses no sample to another's put or to a
+ * declaration. Where the free room lies in pieces a put moves no more samples
+ * to join them than its own length asks, so it takes no longer as more are
+ * kept: past that its cache lets its own oldest go, or the put is sent and not
+ * kept. For a declaration the cache that keeps the most may let its oldest go,
+ * where it holds more than seven eighths of its share. A sample longer than its
+ * cache's share, while the others are within theirs, is sent and not kept, and
+ * the log is told. The
+ * room of a put still under way is counted in no cache's share until it ends.
  * A program can lend a cache bytes of its own instead, sized for that
  * publisher's depth, and choose what a full cache does with a new sample.
  * It can also set the clock one session's history stamps are read
@@ -808,8 +829,8 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * wait for in a span the library keeps for each subscriber
  * (ADVANCED_SUBSCRIBER_PENDING_BYTES); a program can lend one subscriber
  * bytes of its own for them instead, sized for that subscriber, with the same
- * choice of what full bytes do with a new sample. Part of the unstable
- * surface, in a library built with the advanced capability; the functions
+ * choice of what full bytes do with a new sample. Stable, in a
+ * library built with the advanced capability; the functions
  * that take lent bytes are present only in a build with the
  * advanced-lent-storage capability too, off by default as zenoh-pico has no
  * such function. Their types stand in every build, so every program compiles
@@ -842,7 +863,9 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * one, past max_samples or the bytes. ZEXT_HISTORY_REFUSE_NEW keeps every
  * sample it holds: a put or delete it could keep only by letting one go
  * (max_samples kept, or its bytes full) is refused before anything is sent
- * or numbered, with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. */
+ * or numbered, with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. So is one that finds the
+ * free bytes in more pieces than one put joins; they are joined further for
+ * the next. */
 typedef uint8_t zext_history_overflow_t;
 #define ZEXT_HISTORY_EVICT_OLDEST ((zext_history_overflow_t)0) /* a full cache
                                                          lets its oldest go */

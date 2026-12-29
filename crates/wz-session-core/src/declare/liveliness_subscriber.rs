@@ -365,11 +365,12 @@ impl TokenNews {
         self.historical
     }
 
-    /// The key's place, for a token that is no news and is handed out by its key alone: one that
-    /// answers a pending liveliness get. A record's token is one or the other, so a caller lends one
-    /// place for both.
+    /// The key's place, for the token `token_id` that is no news and is handed out by its key and its
+    /// id alone: one that answers a pending liveliness get. A record's token is one or the other, so a
+    /// caller lends one place for both.
     #[cfg(feature = "liveliness-get")]
-    pub fn key_room(&mut self) -> &mut KeyexprRow {
+    pub fn key_room(&mut self, token_id: u64) -> &mut KeyexprRow {
+        self.token_id = token_id;
         &mut self.key
     }
 
@@ -671,6 +672,33 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     pub fn take_lost(&mut self, news: &mut TokenNews, after: Option<u64>) -> bool {
         let (table, lent) = self.lent_parts();
         table.take_lost(lent, news, after)
+    }
+
+    /// The peer answered an ask for all it declares whole: the token of the lowest id it did not say
+    /// again, unbound, its `Delete` written into `news` as [`Self::take_lost`] writes a lost link's.
+    /// `false` once none is left, and the table holds every token of the peer's again.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub fn take_unheard(&mut self, news: &mut TokenNews) -> bool {
+        let (table, lent) = self.lent_parts();
+        let (keys, link) = lent.parts();
+        while let Some(id) = table.0.first_unheard(keys, TOKEN) {
+            let Some(row) = table.0.unbind(keys, TOKEN, id) else {
+                break;
+            };
+            if news.write(
+                LivelinessSampleKind::Delete,
+                row.keyexpr.as_ref(),
+                crate::bounded::KeyBacking::held(&row.keyexpr),
+                id,
+                false,
+                link,
+            ) {
+                return true;
+            }
+        }
+        table.0.answered(TOKEN);
+        false
     }
 
     /// Have the peer's token `id`, where the table holds it on `key` and it stands, taken back: the
@@ -2311,6 +2339,7 @@ impl<P: Storage> RemoteTokens<P> {
         let resolved = match resolved {
             Ok(resolved) => resolved,
             Err(came) => {
+                self.0.heard(keys, TOKEN, id);
                 self.0.miss(TOKEN);
                 return came;
             }
@@ -2326,8 +2355,9 @@ impl<P: Storage> RemoteTokens<P> {
         };
         // The first declaration of an id wins and a repeat is silent: firing again would tell an
         // application that counts presence that the same token appeared twice, and the bind kept
-        // the row the retraction will name.
+        // the row the retraction will name, said again where the peer is asked for all it declares.
         if bound.held {
+            self.0.heard(keys, TOKEN, id);
             return DeclareCame::NOTHING;
         }
         // The row now holds the key, which a context that keeps the sample may hold too.
@@ -3076,7 +3106,7 @@ mod tests {
                     0,
                 ),
                 (1, 0, DeclareCame::NOTHING, 0),
-                (2, 9, DeclareCame::NOTHING, 0),
+                (2, 9, DeclareCame::UNKNOWN_NUMBER, 0),
                 (3, 0, DeclareCame::REFUSED, 1),
             ]
             .into_iter()
@@ -4045,6 +4075,55 @@ mod tests {
             "none left"
         );
         assert_eq!(peer.count(&keys,), 0);
+    }
+
+    /// The end of a peer's answer takes each token it did not say again, the lowest id first, its
+    /// `Delete` that of a retraction, and none it said, declared since, or had taken back over
+    /// another link. CONTROL: a token said again is no news. Turned red by a repeat that leaves its
+    /// row marked (`RemoteTokens::told_declared`), or by a sweep of the tokens taken back.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn the_end_of_an_answer_takes_the_tokens_not_said_again() {
+        const NAMES: [&str; 6] = ["", "t/1", "t/2", "t/3", "t/4", "t/5"];
+        let keys = crate::bounded::InlineKeys;
+        let lent = || crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED);
+        let mut decls: RemoteDeclPeer = RemoteDeclPeer::default();
+        let mut news = TokenNews::default();
+        let declare = |decls: &mut RemoteDeclPeer, news: &mut TokenNews, id: u64| {
+            let peer: &mut RemoteTokens = decls.kind_mut();
+            peer.take_token(
+                lent(),
+                &DeclareOwnedVariant::CodecZenohDeclToken(decl_token(
+                    id,
+                    0,
+                    Some(NAMES[id as usize]),
+                )),
+                &HashMap::new(),
+                false,
+                news,
+            )
+        };
+        for id in 1..=4 {
+            assert!(declare(&mut decls, &mut news, id), "{id}");
+        }
+        let mut peer = crate::table_view::TableViewMut::from_set(&mut decls, lent());
+        peer.mark_unheard(true);
+        let mut tokens = peer.into_tokens();
+        assert!(tokens.take_back(4, NAMES[4]), "CONTROL: it stood");
+        assert!(!declare(&mut decls, &mut news, 2), "CONTROL: said again");
+        assert!(declare(&mut decls, &mut news, 5));
+        let mut tokens =
+            crate::table_view::TableViewMut::from_set(&mut decls, lent()).into_tokens();
+        for gone in [1, 3] {
+            assert!(tokens.take_unheard(&mut news));
+            let sample = news.sample();
+            assert_eq!(
+                (sample.kind, sample.keyexpr, sample.token_id),
+                (LivelinessSampleKind::Delete, NAMES[gone as usize], gone)
+            );
+        }
+        assert!(!tokens.take_unheard(&mut news));
+        assert_eq!(tokens.shared().count(), 3, "2, 4 taken back, and 5");
     }
 
     /// A token's row keeps the last entity id handed out as it was bound, and a walk of what a

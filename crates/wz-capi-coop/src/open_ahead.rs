@@ -24,7 +24,9 @@
 //! open's frame holds none of it, and the block is no longer for it. A build whose links take their
 //! buffers elsewhere keeps it in a frame.
 
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
+use core::ptr::NonNull;
 
 use wz_session_core::limits::SessionLimits;
 
@@ -42,9 +44,20 @@ pub struct AheadRows {
     /// Whether the open commits some of them later.
     #[cfg(all(wz_open_ahead, wz_rows_late))]
     pub(crate) late: bool,
+    /// What of the ABI's places the open leaves waiting.
+    #[cfg(all(wz_open_ahead, wz_rows_late))]
+    pub(crate) places: crate::arena::PlacesWait,
     /// A build that takes no block ahead has no value of this.
     #[cfg(not(wz_open_ahead))]
     _none: core::convert::Infallible,
+}
+
+/// The places of an open's limits and of its config, apart and each aligned for its type: addresses, for
+/// [`ReadPlaces`]'s reason.
+#[derive(Clone, Copy)]
+pub(crate) struct SettingsAt {
+    pub(crate) limits: NonNull<MaybeUninit<SessionLimits>>,
+    pub(crate) config: NonNull<MaybeUninit<CoopConfig>>,
 }
 
 /// The session's block taken before its config is read (`Session::take_ahead`): it stands until the
@@ -56,11 +69,9 @@ pub struct OpenAhead<R> {
     /// The places of the engine's limits and config in the block, each valid for writes of one and
     /// reached by nothing else before the session is assembled in it.
     #[cfg(wz_open_ahead)]
-    pub(crate) limits: core::ptr::NonNull<SessionLimits>,
-    #[cfg(wz_open_ahead)]
-    pub(crate) config: core::ptr::NonNull<CoopConfig>,
+    pub(crate) settings: SettingsAt,
     /// The room, in the session's first buffer (`ArenaPlan::first_buffer`), valid and lent as the
-    /// two above are.
+    /// places above are.
     #[cfg(all(wz_open_ahead, wz_links_lent))]
     pub(crate) room: core::ptr::NonNull<R>,
     #[cfg(not(all(wz_open_ahead, wz_links_lent)))]
@@ -75,21 +86,20 @@ impl<R> OpenAhead<R> {
     /// What `place` answers of the places in the block.
     #[inline(always)]
     fn read_in<T>(&mut self, place: &mut impl FnMut(ReadPlaces<'_, R>) -> T) -> T {
-        // SAFETY: the two places lie apart in the block, aligned for their types, and the borrow of
-        // the block hands them out once for as long as they are used; the block stands past it.
-        let (limits, config) =
-            unsafe { (self.limits.cast().as_mut(), self.config.cast().as_mut()) };
+        // The two places lie apart in the block, aligned for their types, and the borrow of the
+        // block hands them out once for as long as they are used; the block stands past it.
+        let settings = self.settings;
         let ahead = Some(AheadRef(&self.block));
         #[cfg(not(wz_links_lent))]
-        return read_beside(limits, config, ahead, place);
+        return read_beside(settings, ahead, place);
         #[cfg(wz_links_lent)]
         {
             let placed = place(ReadPlaces {
-                limits,
-                config,
-                // SAFETY: as the two above, apart from both.
-                room: unsafe { self.room.cast().as_mut() },
+                settings,
+                // As the two above, apart from both.
+                room: self.room.cast(),
                 ahead,
+                _lent: PhantomData,
             });
             // The buffer's bytes are read as the zeros the block's memory gave them: nothing of
             // what the open held stays in them.
@@ -116,7 +126,26 @@ pub struct AheadRef<'a>(
 );
 
 /// Where an open writes what it reads of its config, neither written yet.
+///
+/// The limits and the config lie where the session keeps them, and the engine reaches them there by
+/// its own pointer while the function these are an argument of still assembles the session. So this
+/// holds addresses and no reference: a reference an argument holds is the only way to its value
+/// until the call returns, whether the call still uses it or not. The function takes the
+/// references inside itself ([`Self::lent`]).
 pub struct ReadPlaces<'a, R> {
+    settings: SettingsAt,
+    room: NonNull<MaybeUninit<R>>,
+    /// The block both lie in, which the open's input names; none where they lie apart from it.
+    pub ahead: Option<AheadRef<'a>>,
+    _lent: PhantomData<(
+        &'a mut MaybeUninit<SessionLimits>,
+        &'a mut MaybeUninit<CoopConfig>,
+        &'a mut MaybeUninit<R>,
+    )>,
+}
+
+/// The places of a [`ReadPlaces`], each borrowed for as long as they were lent.
+pub struct LentPlaces<'a, R> {
     /// The limits the session runs under.
     pub limits: &'a mut MaybeUninit<SessionLimits>,
     /// The engine's config.
@@ -124,8 +153,6 @@ pub struct ReadPlaces<'a, R> {
     /// What the caller holds beside them while it assembles the session, let go of by the time it
     /// answers.
     pub room: &'a mut MaybeUninit<R>,
-    /// The block both lie in, which the open's input names; none where they lie apart from it.
-    pub ahead: Option<AheadRef<'a>>,
 }
 
 impl<'a, R> ReadPlaces<'a, R> {
@@ -137,10 +164,27 @@ impl<'a, R> ReadPlaces<'a, R> {
         room: &'a mut MaybeUninit<R>,
     ) -> Self {
         Self {
-            limits,
-            config,
-            room,
+            settings: SettingsAt {
+                limits: NonNull::from(limits),
+                config: NonNull::from(config),
+            },
+            room: NonNull::from(room),
             ahead: None,
+            _lent: PhantomData,
+        }
+    }
+
+    /// The places, for the body that writes them.
+    #[inline(always)]
+    pub fn lent(self) -> LentPlaces<'a, R> {
+        // SAFETY: each address is of a place borrowed for `'a` as this was made, apart from the
+        // others and aligned for its type, and it is handed out once, this being taken whole.
+        unsafe {
+            LentPlaces {
+                limits: &mut *self.settings.limits.as_ptr(),
+                config: &mut *self.settings.config.as_ptr(),
+                room: &mut *self.room.as_ptr(),
+            }
         }
     }
 }
@@ -175,7 +219,11 @@ pub fn read_into<R, T>(
 fn read_apart<R, T>(place: &mut impl FnMut(ReadPlaces<'_, R>) -> T) -> T {
     let mut limits = MaybeUninit::uninit();
     let mut config = MaybeUninit::uninit();
-    read_beside(&mut limits, &mut config, None, place)
+    let settings = SettingsAt {
+        limits: NonNull::from(&mut limits),
+        config: NonNull::from(&mut config),
+    };
+    read_beside(settings, None, place)
 }
 
 /// What `place` answers with its room in this frame, beside places of no such room: a config read
@@ -184,17 +232,16 @@ fn read_apart<R, T>(place: &mut impl FnMut(ReadPlaces<'_, R>) -> T) -> T {
 #[cfg_attr(all(wz_open_ahead, not(wz_links_lent)), inline(never))]
 #[cfg_attr(not(all(wz_open_ahead, not(wz_links_lent))), inline(always))]
 fn read_beside<R, T>(
-    limits: &mut MaybeUninit<SessionLimits>,
-    config: &mut MaybeUninit<CoopConfig>,
+    settings: SettingsAt,
     ahead: Option<AheadRef<'_>>,
     place: &mut impl FnMut(ReadPlaces<'_, R>) -> T,
 ) -> T {
     let mut room = MaybeUninit::uninit();
     place(ReadPlaces {
-        limits,
-        config,
-        room: &mut room,
+        settings,
+        room: NonNull::from(&mut room),
         ahead,
+        _lent: PhantomData,
     })
 }
 
@@ -216,19 +263,22 @@ mod tests {
         ));
         let written = read_into(&mut ahead, |places| {
             assert!(places.ahead.is_some());
-            let at = (places.limits.as_ptr(), places.config.as_ptr());
+            let at = (
+                places.settings.limits.as_ptr(),
+                places.settings.config.as_ptr(),
+            );
             client_config().open_read_to(places, |_| ());
             at
         });
         let read = read_into(&mut ahead, |places| {
-            let at = (places.limits.as_ptr(), places.config.as_ptr());
+            let at = (
+                places.settings.limits.as_ptr(),
+                places.settings.config.as_ptr(),
+            );
+            let lent = places.lent();
             // SAFETY: both were written by the read above, in a block that stands.
-            let (limits, config) = unsafe {
-                (
-                    places.limits.assume_init_ref(),
-                    places.config.assume_init_ref(),
-                )
-            };
+            let (limits, config) =
+                unsafe { (lent.limits.assume_init_ref(), lent.config.assume_init_ref()) };
             assert!(*limits == client_config().limits);
             assert_eq!((config.batch_size, config.lease_ms), (1024, 10_000));
             at

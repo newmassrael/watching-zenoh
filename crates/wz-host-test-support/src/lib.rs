@@ -54,6 +54,10 @@ pub mod socket_place;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod kept_port;
 
+// A peer of a pre-shared key that speaks no TLS 1.3.
+#[cfg(feature = "tls-fixtures")]
+pub mod tls12_peer;
+
 /// A command that runs one test of the running test binary, named by its whole path, as a process
 /// of its own: the test runs whether it is ignored or not, alone, with what it prints shown. The
 /// path is a literal at every call: it is how the records tell that a run of the caller is a run
@@ -73,6 +77,45 @@ pub fn child_test(path: &str) -> std::process::Command {
         ])
         .stdin(std::process::Stdio::null());
     command
+}
+
+/// What says to a test that its process is its own ([`ran_alone`]).
+const ALONE: &str = "WZ_TEST_ALONE";
+
+/// Whether the calling test has been run already, in a process no other test runs in: `child` is
+/// the [`child_test`] that names the calling test itself, which is run to its end here, and there
+/// is answered `false`, so that it goes on. What a process holds once (a place, a cache, a pool) is
+/// then the test's own from its first call to its last: it asks once for what its calls left
+/// there, with no other test's to wait out. Under an interpreter, which starts no process and runs
+/// one test at a time, the answer is `false` at once.
+///
+/// # Panics
+/// When the test fails in the process of its own, with what that process printed, and when
+/// `child` names no test.
+#[must_use = "a test run already returns at once"]
+pub fn ran_alone(mut child: std::process::Command) -> bool {
+    if cfg!(miri) || std::env::var_os(ALONE).is_some() {
+        return false;
+    }
+    let ran = child
+        .env(ALONE, "1")
+        .output()
+        .expect("the running test binary starts again");
+    assert!(
+        ran_its_test(&ran),
+        "{child:?} answered {}\n{}{}",
+        ran.status,
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    true
+}
+
+/// Whether `ran`, a [`child_test`] run to its end, ran one test and it passed. A path that names
+/// none passes with nothing run.
+fn ran_its_test(ran: &std::process::Output) -> bool {
+    ran.status.success()
+        && String::from_utf8_lossy(&ran.stdout).contains("test result: ok. 1 passed; 0 failed")
 }
 
 /// Ports this process has already handed out. See [`free_port`].
@@ -1604,7 +1647,29 @@ mod port_tests {
 
 #[cfg(test)]
 mod child_tests {
-    use super::child_test;
+    use super::{child_test, ran_alone, ran_its_test, ALONE};
+
+    /// A test goes on only in a process that runs it and no other, and the caller's is told that it
+    /// ran and passed there. Turned red by a test told to go on where it was called.
+    #[test]
+    fn a_test_run_alone_goes_on_in_a_process_of_its_own() {
+        let ran = ran_alone(child_test(
+            "child_tests::a_test_run_alone_goes_on_in_a_process_of_its_own",
+        ));
+        let is_of_its_own = std::env::var_os(ALONE).is_some();
+        assert_ne!(ran, is_of_its_own);
+    }
+
+    /// A path that names no test is no run of one, though the process that found none says all is
+    /// well. Turned red by a judgement of the exit code alone.
+    #[test]
+    fn a_child_that_ran_no_test_is_no_run() {
+        let ran = child_test("child_tests::no_test_of_this_name")
+            .output()
+            .expect("the running test binary starts again");
+        assert!(ran.status.success(), "CONTROL: none failed");
+        assert!(!ran_its_test(&ran));
+    }
 
     /// The child is this binary, asked for the one test named and no other, ignored or not, on one
     /// thread. Turned red by a word the helper drops or changes: `--ignored` in place of

@@ -334,18 +334,6 @@ config WZ_LIMIT_HELD_SESSIONS
 	  the pool of sessions the library reserves at its first object when the
 	  program reserved none (object-pool). One more is refused at its open.
 
-config WZ_LIMIT_CALLBACK_THREADS
-	int "CALLBACK_THREADS"
-	default 8
-	help
-	  How many threads may answer queries from inside the program's callbacks at
-	  once in a library built without std and with threads: the rows of the table
-	  that holds each such thread's answer in flight, since the library has no
-	  thread-local storage. A thread delivers as a session's read task, or as a
-	  program thread whose call delivers in place. A thread past it answers with
-	  no answer of its own. The single-threaded arm takes one row whatever this
-	  says, as one thread calls the library at a time.
-
 config WZ_LIMIT_ENGINE_ROWS
 	int "ENGINE_ROWS"
 	default 256
@@ -796,15 +784,36 @@ config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	default 1632 if WZ_LIMITS_NO_OS
 	default 4194304
 	help
-	  The bytes the caches of a session's advanced publishers keep their samples in
-	  together, reserved when the session opens: one arena, each cache a queue in a
-	  block of its own and each sample a block as long as what it has: its header,
-	  encoding schema, payload and attachment. A cache keeps at most its own
-	  max_samples samples; a sample that finds no block free lets that cache's own
-	  oldest samples go, never another cache's. A put its cache cannot hold even with
-	  all of its own let go is sent all the same and not kept, as zenoh-pico's is. A
-	  sample a cache loses either way below its max_samples is told to the log, at the
-	  first and at each doubling of their count. A cache a program lent bytes of its
+	  The bytes the caches of a session's advanced publishers always have to keep their
+	  samples in together, reserved when the session opens: one arena, each cache a
+	  queue in a block of its own and each sample a block as long as what it has: its
+	  header, encoding schema, payload and attachment. Once they are full the caches
+	  borrow the bytes of each place the session has for an advanced subscriber while
+	  none is declared in it, so with no subscriber they keep up to
+	  ADVANCED_CACHE_BYTES + MAX_ADVANCED_SUBSCRIBERS * ADVANCED_SUBSCRIBER_PENDING_BYTES
+	  together, as their max_samples ask for. A subscriber's declaration takes its
+	  place's bytes back, and the samples in them move to the bytes left; the pages
+	  samples have reached stay the session's until it closes. A put under way there
+	  that the rest has no room for goes out and is not kept. Places nobody holds that
+	  touch are borrowed as one, so a sample may be as long as they are together; a
+	  subscriber declared among them parts them. A value so small that the lists of
+	  longer blocks take over an eighth of it borrows no more of each place than
+	  itself, and where it and the places are more than 2 GiB together the caches borrow
+	  none, which the open tells the log. A cache keeps at most its own
+	  max_samples samples, and the caches share the bytes there are evenly: a cache may
+	  keep more than its share, the bytes over as many caches as are declared, while a
+	  block is free, and where none is, for a put or for a sample moved out of a place,
+	  the cache furthest past its share lets its oldest samples go. A cache within its
+	  share loses no sample to another's put or to a declaration. Where the free bytes
+	  lie in pieces a put moves no more samples to join them than its own length asks,
+	  so it takes no longer as more are kept: past that its cache lets its own oldest
+	  go, or the put is sent and not kept. For a declaration the cache that keeps the
+	  most may let its oldest go, where it holds more than seven eighths of its share.
+	  A put its cache cannot hold even so, longer than its share while the others are within
+	  theirs, is sent all the same and not kept, as zenoh-pico's is. A sample a cache
+	  loses below its max_samples, and one never kept, are told to the log, each at the
+	  first and at each doubling of its count. The bytes of a put still under way are
+	  counted in no share until it ends. A cache a program lent bytes of its
 	  own with the choice to refuse what it has no room for refuses the put instead,
 	  before it is sent. An open reserves the arena's addresses and writes none of
 	  it: a page is taken as samples first reach it. On Windows, which charges memory
@@ -881,7 +890,10 @@ config WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES
 	  An open reserves the addresses of as many as the
 	  session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
 	  and a declaration writes the first page alone: the others are taken as samples
-	  reach them, and stay the place's for its next subscriber. On Windows, which
+	  reach them, and stay the place's for its next subscriber. While no subscriber is
+	  declared in a place, the caches of the session's advanced publishers may keep
+	  samples in its bytes once theirs are full (ADVANCED_CACHE_BYTES); a declaration
+	  moves them out. On Windows, which
 	  charges memory as it is committed, they are committed so too. A subscriber the
 	  program lends bytes of its own (zext_declare_advanced_subscriber) holds its
 	  samples there instead, sized for it.
@@ -1222,6 +1234,43 @@ config WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES
 	  table: it only refuses the one more. It binds the queriers of every interface
 	  and the replay subscriber of the zenoh-pico interface.
 
+config WZ_LIMIT_WAIT_BEFORE_DROP_US
+	int "WAIT_BEFORE_DROP_US"
+	range 0 4294967295
+	default 100000 if WZ_LIMITS_ZENOH_PICO
+	default 1000
+	help
+	  How long, in microseconds, a message that may be dropped waits in all for room
+	  on the links of its peers before it is dropped on those that have none, where
+	  the session's document states no
+	  transport/link/tx/queue/congestion_control/drop/wait_before_drop, which stands
+	  over this whichever layer states it; a link that states its own wait is waited
+	  for as long as that. 0 waits for nothing, another thread's send that is writing
+	  to the same peer among them, so a message may be dropped behind it though the
+	  peer has room: a program whose threads send beside one another and that does
+	  not want this states a short wait. As built it is
+	  zenoh's 1 millisecond, and 100 milliseconds in a build of the zenoh-pico
+	  interface alone.
+
+config WZ_LIMIT_WAIT_BEFORE_CLOSE_US
+	int "WAIT_BEFORE_CLOSE_US"
+	range 0 4294967295
+	default 5000000
+	help
+	  How long, in microseconds, a message that may not be dropped (a blocking put, a
+	  get, a declaration, an answer made in its query's callback) waits for a peer that
+	  takes nothing before it is given up on that link, where the session's document states no
+	  transport/link/tx/queue/congestion_control/block/wait_before_close, which
+	  stands over this whichever layer states it; a link that states its own wait is
+	  waited for as long as that, and none longer than the session's lease leaves. 0
+	  waits for nothing: such a message is given up at once on a link with no room. An
+	  answer made outside its query's callback waits 5 seconds, or as long as its link
+	  states. A peer whose receive buffer filled tells of room again only once about all
+	  of it was read: for one that reads slowly state more than that buffer divided by
+	  the rate it reads at. The window of tx-no-progress-deadline is within it: a
+	  window no shorter than this wait ends with it. As built it is zenoh's 5
+	  seconds.
+
 config WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US
 	int "TX_NO_PROGRESS_WINDOW_US"
 	range 1 5000000
@@ -1247,6 +1296,19 @@ config WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER
 	  closes the session, which is the policy as it was before this limit. At most
 	  65535, the count a session holds: a build that states more does not compile.
 	  It is read only when that policy is on.
+
+config WZ_LIMIT_LINK_TX_NO_PROGRESS_MS
+	int "LINK_TX_NO_PROGRESS_MS"
+	depends on WZ_CAP_READER_NEVER_WAITS
+	range 0 4294967295
+	default 0
+	help
+	  How long, in milliseconds, a stream link may owe its peer bytes of which the
+	  peer takes none before the link is ended, as one whose peer fell silent for a
+	  whole lease is. A byte taken starts the time again. The link ends no sooner
+	  than this and at most as long again after it. 0, the default, never ends a link
+	  for it: a peer that goes on speaking and reads nothing, whose program holds its
+	  reader for a while, keeps its link, and its lease alone ends one that is gone.
 
 config WZ_LIMIT_DATAGRAM_FRAGMENT_BURST
 	int "DATAGRAM_FRAGMENT_BURST"
@@ -1602,7 +1664,7 @@ config WZ_LIMIT_DECLARATION_SYNC_RX_NO_PROGRESS_MS
 	  opens again and redoes the sync, as for a gap on the reliable channel. Each
 	  declaration the peer sends starts the stretch again. 0 keeps no such watch, as
 	  upstream keeps none. Only the tokio engine reads it, since only it notes the
-	  end of the peer's declarations.
+	  end of the peer's declarations: a build of another engine refuses it by name.
 
 config WZ_LIMIT_DECLARATION_SYNC_RETRY_INTERVAL_MS
 	int "DECLARATION_SYNC_RETRY_INTERVAL_MS"

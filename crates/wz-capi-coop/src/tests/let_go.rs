@@ -480,8 +480,8 @@ fn what_reads_a_peers_declarations_stays_right_across_its_tokens() {
 
     const KEY: &str = "demo/let-go/first";
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open_ip(sim.config());
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     let heard = Arc::new(Mutex::new(Vec::new()));
     let into = heard.clone();
     engine
@@ -753,8 +753,8 @@ fn a_filter_counts_the_own_subscriber_that_came_while_none_stood() {
     use wz_session_core::sink::SampleRef;
 
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open_delivering();
+    let router = sim.stream_stand_in();
+    let engine = sim.open_delivering_on(super::sim::SESSION_HOST, sim.stream_config());
     // The peer told all it holds: nothing.
     router.send(Command::FinishInitial);
     sim.rest(&engine);
@@ -858,6 +858,50 @@ fn a_filter_asked_before_its_first_put_answers_as_judged() {
     assert_eq!(engine.verdict_published(filter), (None, true), "CONTROL");
     assert!(engine.holds_back(filter));
     assert_eq!(engine.verdict_published(filter), (Some(true), true));
+}
+
+/// The let-go after an undeclaration writes the verdicts of the first filters and none of a filter
+/// past them that nobody asked of, whose word would take a page of its own; the first that asks has it judged,
+/// and every let-go after that writes it again. The CONTROL is the first filters', which lie with
+/// what the open wrote. Turned red by a let-go that writes every filter's word
+/// (`FilterVerdicts::writes`), or by one that leaves a word that stands as it was.
+#[cfg(feature = "push")]
+#[test]
+fn a_let_go_writes_no_word_of_a_later_filter_nobody_asked_of() {
+    // Past the filters whose words lie with the fields the open writes.
+    const MANY: usize = 66;
+    // A build of few filters keeps every word there.
+    if wz_session_core::session_tables::FILTER_ROWS <= 256 {
+        return;
+    }
+    let sim = Sim::new(SEED);
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
+    // The peer told all it holds: nothing.
+    router.send(Command::FinishInitial);
+    sim.rest(&engine);
+    let filters: Vec<_> = (0..MANY)
+        .map(|_| filter_with(&engine, FIRST, None))
+        .collect();
+    let (near, last) = (filters[2], filters[MANY - 1]);
+    engine.undeclare_write_filter(filters[0]);
+    assert_eq!(
+        engine.verdict_published(near),
+        (Some(true), true),
+        "CONTROL"
+    );
+    assert_eq!(engine.verdict_published(last), (None, true));
+    assert_eq!(
+        engine.put_plain_filtered(last, b"v", &plain_params()),
+        FilteredPut::Suppressed,
+        "the first put has it judged"
+    );
+    assert_eq!(engine.verdict_published(last), (Some(true), true));
+    router.send(Command::DeclareSubscriber(1, FIRST));
+    sim.steps_until(&engine, 0, "the filters to open", || {
+        !engine.write_filter_active(near)
+    });
+    assert_eq!(engine.verdict_published(last), (Some(false), true));
 }
 
 /// A first put that may be dropped waits for no holder of the session: it is judged by none and

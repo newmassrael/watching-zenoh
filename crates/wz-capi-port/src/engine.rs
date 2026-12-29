@@ -492,7 +492,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
 
     /// Whether filter `id` holds a write back on this session: it says nothing matches, no peer is
     /// still to say it told all it holds, as one on a link that may lose a declaration unseen (udp)
-    /// always is, and the session has no group a write must reach regardless.
+    /// always is, and the session has no group a write must reach regardless. A querier's holds no
+    /// get back that a get of the session would be told of, its links being still to be opened.
     fn write_filter_holds_back(&self, id: FilterId) -> bool;
 
     /// Drop write filter `id`.
@@ -722,7 +723,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// answer once a reply of it was refused for want of it, or for the end of an answer it leaves
     /// short, which is sent no Final ([`Awaited`](crate::Awaited)): one told
     /// [`AfterRefused::Over`](crate::AfterRefused::Over) of the first is told of no room any more: the
-    /// answer is over, or its link's wait for room is spent. A node that puts what its program held
+    /// answer is over, or its link is gone. While one waits for its room no clock ends what the link is
+    /// owed, however long its peer takes nothing: its lease alone does. A node that puts what its program held
     /// back for the answer ([`AfterAnswer::putting`](crate::AfterAnswer::putting)) runs again for a put
     /// a link had no room for, once it has. Refused, it runs nothing for that query
     /// ([`AfterRefused`](crate::AfterRefused)); an engine that keeps no such table answers each as
@@ -1139,8 +1141,26 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         NextNode::Over
     }
 
-    /// A number that moves as a link of the session comes up or goes, by which
-    /// [`Self::may_declare`] is asked.
+    /// How long, in milliseconds, an answer to a get of this session may say nothing before the
+    /// machine that asked takes it for silent and asks once more for what is missing, or zero where
+    /// none falls silent: a link that carries every datagram loses no Final, and a get over it ends
+    /// with its answer. Over a group each may be lost, and the time is a piece of a member's lease,
+    /// the session's keep-alive interval, in which a member that lives is heard. The provided answer
+    /// is zero.
+    fn silence_ms(&self) -> u32 {
+        0
+    }
+
+    /// Tell the machines held as columns by `by_ms`, an instant of [`Self::now_ms`], as of room for
+    /// a get ([`crate::column::Entry::GetRoom`]) whether or not one left: what a machine whose get
+    /// may fall silent ([`Self::silence_ms`]) is walked by where no answer comes. The earliest instant
+    /// asked for is kept, and told once. The provided answer tells nothing.
+    fn tells_by(&self, by_ms: u64) {
+        let _ = by_ms;
+    }
+
+    /// A number that moves as a link of the session comes up or goes, or a node it did not reach
+    /// comes, by which [`Self::may_declare`] is asked.
     fn links_moved(&self) -> u64 {
         0
     }
@@ -1148,8 +1168,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// Whether word of what the node `node` declared may still be on its way, so a sample of it may
     /// come first: a peer of the session did not end its initial declarations, or `node` is a
     /// client of the session, which ends none, and a link came up or went since
-    /// [`Self::links_moved`] answered `since`. The provided answer is no, for an engine that knows
-    /// neither.
+    /// [`Self::links_moved`] answered `since`, or `node` is a member of a group, which ends none
+    /// either, and a node came since. The provided answer is no, for an engine that knows none of
+    /// it.
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         let _ = (node, since);
         false
@@ -1297,15 +1318,25 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// position, a peer that goes during the walk may hide the one after it from that walk.
     fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)>;
 
-    /// The member with the least key at or past `from` of the multicast groups the session
-    /// joined, and its key: its zid, as its group's member table holds it, whatever role it
-    /// announced. zenoh-pico lists each of them as a peer of its multicast transport
+    /// Whether an established link of the session reaches the node `node` names, or, for a write
+    /// that falls back to its groups (`falls_back`), a member of a group the session joined is that
+    /// node: the test a write addressed to one node is answered sent to none by, which each C ABI
+    /// makes as its write is. Asked at every such write, so it is one read of the session, not a
+    /// walk of its peers.
+    fn reaches_node(&self, node: &[u8], falls_back: bool) -> bool;
+
+    /// The member with the least zid past `after`, or with the least of all for none, of the
+    /// multicast groups the session joined, as its group's member table holds it, whatever role it
+    /// announced: a node that several of the groups hold is one member, and stands while any of
+    /// them holds it. zenoh-pico lists each of them as a peer of its multicast transport
     /// (`vendor/zenoh-pico/src/transport/multicast.c` @ `void _zp_multicast_fetch_zid(`). A
     /// group's members are not [`Self::next_peer`]'s, whose split by role is a link's. Read one at
-    /// a time as [`Self::next_peer`] is ([`crate::each_group_member`]). An engine that joins no
+    /// a time as [`Self::next_peer`] is ([`crate::each_group_member`]), past each zid answered, so
+    /// a walk reads each node that stands throughout it once, whatever group it comes into or goes
+    /// of meanwhile. An engine that joins no
     /// group has none, the provided answer.
-    fn next_group_member(&self, from: u64) -> Option<(u64, SessionZid)> {
-        let _ = from;
+    fn next_group_member(&self, after: Option<SessionZid>) -> Option<SessionZid> {
+        let _ = after;
         None
     }
 
@@ -1365,6 +1396,21 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
             at = at.saturating_add(1);
         }
         counts
+    }
+
+    /// What the session tells of the endpoint its links are named by `slot` from
+    /// ([`crate::EndpointFacts`]): how often it was tried, why the last try that came to no link did
+    /// not, and whether it is up, read in one hold of the session with no callback, before any link
+    /// of the session is up as after. `None` for a slot no endpoint of the session's is numbered by,
+    /// and [`Refusal::Closed`] for a closed session. The provided answer is [`Refusal::NotBuilt`],
+    /// for an engine that keeps no such record.
+    #[cfg(feature = "call-cause")]
+    fn endpoint_facts(
+        &self,
+        slot: wz_session_core::link_restriction::LinkSlot,
+    ) -> Result<Option<crate::EndpointFacts>, Refusal> {
+        let _ = slot;
+        Err(Refusal::NotBuilt)
     }
 
     /// What the session counted since its open, with no callback ([`crate::SessionCounts`]),

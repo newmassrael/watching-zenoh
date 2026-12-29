@@ -302,9 +302,10 @@ fn written_runs(written: &[(usize, usize)]) -> (usize, String) {
     (sum, each.join(","))
 }
 
-/// The held pages of `present` past the session's body, which lies first in its block: the body is
-/// the held pages from the first on, to the last before two in a row that are not. A single page not
-/// held inside it is a field as long as a page that nothing wrote.
+/// Where the session's body ends in `present`, the held pages of a block whose first `state` bytes
+/// are the session's state: at the first two pages in a row that are not held, from the state's last
+/// page on. A build whose state has a longer part nothing wrote holds pages on both sides of it, and
+/// those past it are the body's too. A single page not held is a field as long as a page.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
@@ -313,12 +314,46 @@ fn written_runs(written: &[(usize, usize)]) -> (usize, String) {
     feature = "queryable",
     not(feature = "gossip")
 ))]
-fn pages_apart(present: &[bool]) -> usize {
-    let end = present
+fn body_end(present: &[bool], state: usize) -> usize {
+    let last = state.saturating_sub(1) / PAGE;
+    present
+        .windows(2)
+        .skip(last)
+        .position(|pair| pair == [false, false])
+        .map_or(present.len(), |past| last + past)
+}
+
+/// The held pages of `present` past the session's body ([`body_end`]).
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+fn pages_apart(present: &[bool], state: usize) -> usize {
+    present[body_end(present, state)..]
+        .iter()
+        .filter(|held| **held)
+        .count()
+}
+
+/// The held pages of the body of `present` ([`body_end`]) before a part of it nothing wrote, two
+/// pages long or longer: none where the body has no such part, whose pages are its size's.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+fn pages_ahead(present: &[bool], state: usize) -> usize {
+    present[..body_end(present, state)]
         .windows(2)
         .position(|pair| pair == [false, false])
-        .unwrap_or(present.len());
-    present[end..].iter().filter(|held| **held).count()
+        .map_or(0, |gap| present[..gap].iter().filter(|held| **held).count())
 }
 
 /// The runs of held pages of `present`, each `first-last` by page index (`first` alone for a
@@ -668,6 +703,23 @@ fn stated(
             .collect();
         (held, rows)
     }
+}
+
+/// The bytes of `session`'s state, which leads its block.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "session-memory",
+    not(feature = "gossip")
+))]
+fn state_bytes(session: &z_owned_session_t) -> usize {
+    let (_, rows) = stated(session);
+    let (part, _, row) = rows.first().expect("the library states a row");
+    assert_eq!(part, "session state", "the state leads the rows");
+    row.total_bytes
 }
 
 /// Print each part of what `session` reserves, as the library states it.
@@ -1232,14 +1284,15 @@ impl Joined {
     }
 
     /// The pages the process holds of the listener's block and of the dialler's apart from the
-    /// session's body.
-    #[cfg(not(feature = "gossip"))]
-    fn held(&self) -> [usize; 2] {
-        [
-            self.listener.reservation.expect("the listener's block"),
-            self.dialler.reservation.expect("the dialler's block"),
-        ]
-        .map(|(start, end)| pages_apart(&present_pages(start, end)))
+    /// session's body, and those of the body before a part of it nothing wrote.
+    #[cfg(all(feature = "session-memory", not(feature = "gossip")))]
+    fn held(&self) -> [[usize; 2]; 2] {
+        let read = [&self.listener, &self.dialler].map(|opened| {
+            let (start, end) = opened.reservation.expect("the session's block");
+            let (present, state) = (present_pages(start, end), state_bytes(&opened.session));
+            (pages_apart(&present, state), pages_ahead(&present, state))
+        });
+        [read.map(|(apart, _)| apart), read.map(|(_, ahead)| ahead)]
     }
 
     /// End both sessions and what they were opened over.
@@ -1262,28 +1315,48 @@ impl Joined {
 /// more here. A step that brings two of them onto one page lowers its number. The body's pages are
 /// not judged: their number is the size the build's features give it. The process's pools
 /// are not counted: this harness states their share by the host's threads. Not judged in a build with
-/// gossip, whose tables of nodes and faces an open writes whole.
+/// gossip, whose tables of nodes and faces an open writes whole, nor in one that does not answer
+/// what a session holds (`session-memory`): where its state ends is read of nothing else, and a
+/// state with a part of two pages nothing wrote would have its own pages counted as apart from it.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
     feature = "app-transport",
     feature = "query",
     feature = "queryable",
+    feature = "session-memory",
     not(feature = "gossip")
 ))]
 const MOST_PAGES_APART: [(&str, [usize; 2]); 2] = [("joined", [3, 1]), ("running", [5, 4])];
+
+/// The most pages a session's body holds before a part of it nothing wrote ([`pages_ahead`]): what
+/// an open writes there fits one, unless a part as long as the build's limits make it, which the
+/// open leaves unwritten, lies ahead of it and moves it onto the next.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "session-memory",
+    not(feature = "gossip")
+))]
+const MOST_PAGES_AHEAD: usize = 1;
 
 /// Two joined sessions hold no more pages than counted ([`MOST_PAGES_APART`]), once open and once
 /// the listener was told of a subscriber and a queryable of the dialler's, declared a publisher,
 /// put twice (the second as the first prepared it) and asked once: what was written is read off
 /// the process's page map, so neither the time a step took nor where a block lies is judged.
-/// Turned red by a table whose first row an open or a first call writes on a page of its own.
+/// Turned red by a table whose first row an open or a first call writes on a page of its own, and
+/// by a part of the state the limits size lying ahead of what an open writes
+/// ([`MOST_PAGES_AHEAD`]).
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
     feature = "app-transport",
     feature = "query",
     feature = "queryable",
+    feature = "session-memory",
     not(feature = "gossip")
 ))]
 #[test]
@@ -1377,10 +1450,15 @@ fn two_sessions_hold_no_more_pages_than_counted() {
     joined.report("running");
     held.push(joined.held());
     joined.close();
-    for ((point, most), held) in MOST_PAGES_APART.iter().zip(&held) {
+    for ((point, most), [apart, ahead]) in MOST_PAGES_APART.iter().zip(&held) {
         assert!(
-            held.iter().zip(most).all(|(held, most)| held <= most),
-            "{point}: [listener, dialler] hold {held:?} pages apart from the body, at most {most:?}"
+            apart.iter().zip(most).all(|(held, most)| held <= most),
+            "{point}: [listener, dialler] hold {apart:?} pages apart from the body, at most {most:?}"
+        );
+        assert!(
+            ahead.iter().all(|held| *held <= MOST_PAGES_AHEAD),
+            "{point}: [listener, dialler] hold {ahead:?} pages of the body before what nothing \
+             wrote of it, at most {MOST_PAGES_AHEAD}"
         );
     }
 }
@@ -1460,6 +1538,72 @@ fn an_advanced_subscribers_declaration_writes_few_pages() {
     );
 }
 
+/// Undeclaring publishers none of which put anything writes no page of their session's block the
+/// session did not hold, more of them declared than have their filters' words where the open writes.
+/// Turned red by an undeclaration that writes a word of every publisher that stands
+/// (`FilterVerdicts::writes`), a page of 4 KiB a session.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn undeclaring_publishers_that_never_put_writes_no_page() {
+    use wz_capi_pico::{z_declare_publisher, z_publisher_drop, z_publisher_move};
+    const MANY: usize = 96;
+    if wz_session_core::caps::MAX_PUBLISHERS < MANY {
+        return;
+    }
+    let _program = crate::programs::admit();
+    // A process of the test's own: what another test maps is not read as a session's block.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(undeclaring_publishers_that_never_put_writes_no_page),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let _alone = alone();
+    let joined = Joined::open();
+    let (start, end) = joined.listener.reservation.expect("the listener's block");
+    // SAFETY (both unsafe blocks): the handles are this test's, made and used on this thread, each
+    // publisher dropped once.
+    let publishers: Vec<_> = (0..MANY)
+        .map(|_| unsafe {
+            let mut publisher = std::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(
+                    wz_capi_pico::z_session_loan(&joined.listener.session),
+                    &mut publisher,
+                    wz_capi_pico::z_view_keyexpr_loan(&view(c"probe/quiet")),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+            publisher
+        })
+        .collect();
+    at_rest();
+    let declared = present_pages(start, end);
+    for mut publisher in publishers {
+        unsafe { z_publisher_drop(z_publisher_move(&mut publisher)) };
+    }
+    at_rest();
+    let undeclared = present_pages(start, end);
+    joined.close();
+    let (before, after) = (held_runs(&declared), held_runs(&undeclared));
+    assert!(
+        undeclared
+            .iter()
+            .zip(&declared)
+            .all(|(now, was)| *was || !*now),
+        "the pages held once declared, {before}, and once undeclared, {after}"
+    );
+}
+
 /// What the library's log told the sink of the process ([`tell_log`]).
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "log-sink"))]
 static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -1487,6 +1631,123 @@ fn tell_log() {
     // SAFETY: the sink's function reads its record alone, and stands as long as the process.
     assert_eq!(unsafe { zext_log_set_callback(&sink) }, Z_OK);
     assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+}
+
+/// The bytes of addresses the process holds.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+fn mapped_bytes() -> usize {
+    let pages: usize = std::fs::read_to_string("/proc/self/statm")
+        .expect("the process's sizes")
+        .split_whitespace()
+        .next()
+        .and_then(|pages| pages.parse().ok())
+        .expect("the pages it mapped");
+    pages * PAGE
+}
+
+/// Bound the process to `bytes` of addresses (`RLIMIT_AS`), as one of 32-bit addresses is by the
+/// width, or to as many as it may have for `None`.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+fn bound_addresses(bytes: Option<usize>) {
+    // SAFETY: the limits are this frame's, and moving its own soft bound is the process's to do.
+    unsafe {
+        let mut limits = std::mem::zeroed::<libc::rlimit>();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_AS, &mut limits), 0);
+        limits.rlim_cur = bytes.map_or(limits.rlim_max, |bytes| bytes as libc::rlim_t);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &limits), 0);
+    }
+}
+
+/// What the open of a session that listens on `port` answers, and the session.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+fn open_listener(port: u16) -> (wz_capi_pico::result::ZResult, z_owned_session_t) {
+    // SAFETY: the config and the session are this frame's, the config consumed by the open.
+    unsafe {
+        let endpoint = format!("tcp/127.0.0.1:{port}");
+        let mut cfg = config(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint);
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        let opened = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+        (opened, session)
+    }
+}
+
+/// Whether the library's log told a line that starts with `said` ([`tell_log`]).
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "log-sink"
+))]
+fn assert_told(said: &str) {
+    let told = TOLD.lock().expect("no sink panics with it held");
+    assert!(told.iter().any(|line| line.starts_with(said)), "{told:?}");
+}
+
+/// An open whose session's block fits the addresses left and whose read task's stack does not is
+/// refused as zenoh-pico's is, whose task creation fails
+/// (`vendor/zenoh-pico/src/system/unix/system.c` @ `return _Z_ERR_SYSTEM_GENERIC;`), the log telling
+/// that it was the thread; it keeps no address, and the next open with addresses left is answered.
+/// Turned red by a refusal with no record, or by one that keeps the block or a part of it.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "multi-thread",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn an_open_whose_read_task_gets_no_thread_says_so_and_keeps_nothing() {
+    let _program = crate::programs::admit();
+    // A process of the test's own, which alone the bound is set for.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(an_open_whose_read_task_gets_no_thread_says_so_and_keeps_nothing),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let _alone = alone();
+    #[cfg(feature = "log-sink")]
+    tell_log();
+    let joined = Joined::open();
+    let (start, end) = joined.listener.reservation.expect("the listener's block");
+    let before = mapped_bytes();
+    // Room for the block and for a few pages more, below the stack of a thread.
+    bound_addresses(Some(before + (end - start) + (1 << 20)));
+    let (refused, _) = open_listener(7450);
+    let after = mapped_bytes();
+    bound_addresses(None);
+    assert_eq!(refused, wz_capi_pico::result::Z_ERR_SYSTEM_GENERIC);
+    assert_eq!(after, before, "the refused open keeps no address");
+    #[cfg(feature = "log-sink")]
+    assert_told("the system gave no thread for the session's read task");
+    let (opened, session) = open_listener(7450);
+    assert_eq!(opened, Z_OK, "the port and the memory were given back");
+    // SAFETY: the session is this test's, open, and closed once.
+    unsafe { close(session) };
+    joined.close();
 }
 
 /// An open the process has no addresses left for is refused for want of memory and told of in the
@@ -1522,43 +1783,16 @@ fn an_open_with_no_addresses_left_is_refused_and_the_sessions_before_it_go_on() 
     let (start, end) = joined.listener.reservation.expect("the listener's block");
     let block = end - start;
     println!("region-pages: a session of {block} bytes of addresses");
-    let mapped: usize = std::fs::read_to_string("/proc/self/statm")
-        .expect("the process's sizes")
-        .split_whitespace()
-        .next()
-        .and_then(|pages| pages.parse().ok())
-        .expect("the pages it mapped");
-    let bound = mapped * PAGE + block + block / 2;
-    // SAFETY: the limits are this frame's, and lowering its own bound is the process's to do.
-    unsafe {
-        let mut limits = std::mem::zeroed::<libc::rlimit>();
-        assert_eq!(libc::getrlimit(libc::RLIMIT_AS, &mut limits), 0);
-        limits.rlim_cur = bound as libc::rlim_t;
-        assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &limits), 0);
-    }
-    // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread;
-    // the subscriber is left to its session, which ends it.
-    let answered = |port: u16| unsafe {
-        let endpoint = format!("tcp/127.0.0.1:{port}");
-        let mut cfg = config(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint);
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        let opened = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
-        (opened, session)
-    };
-    let (first, more) = answered(7450);
+    bound_addresses(Some(mapped_bytes() + block + block / 2));
+    let (first, more) = open_listener(7450);
     assert_eq!(first, Z_OK, "the addresses of one session are left");
-    let (past, _) = answered(7451);
+    let (past, _) = open_listener(7451);
     assert_eq!(past, wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     #[cfg(feature = "log-sink")]
-    {
-        let told = TOLD.lock().expect("no sink panics with it held");
-        assert!(
-            told.iter()
-                .any(|said| said.starts_with("z_open: the system gave no ")),
-            "{told:?}"
-        );
-    }
+    assert_told("z_open: the system gave no ");
     let counts = std::sync::Arc::new(Counts::default());
+    // SAFETY: the handles are this test's, made and used on this thread; the subscriber is left to
+    // its session, which ends it.
     unsafe {
         let mut closure = sample_closure(&counts);
         let mut subscriber = std::mem::zeroed();
@@ -1586,7 +1820,7 @@ fn an_open_with_no_addresses_left_is_refused_and_the_sessions_before_it_go_on() 
             counts.heard.load(Ordering::SeqCst) == 1
         });
         close(more);
-        let (again, more) = answered(7452);
+        let (again, more) = open_listener(7452);
         assert_eq!(again, Z_OK, "the refused open and the close gave all back");
         close(more);
     }
@@ -1721,9 +1955,10 @@ fn held_pages_are_read_as_runs() {
     assert_eq!(held_runs(&[false, false]), "");
 }
 
-/// The held pages past the first run are counted, and a single page left unwritten inside that run
-/// does not end it. Turned red by a count that takes the run's own pages, that ends it at the first
-/// page not held, or that carries it over two.
+/// The held pages past the body are counted, and a single page left unwritten inside it does not end
+/// it, nor does a longer part before the state's last page: the pages before that part are counted
+/// apart. Turned red by a count that takes the body's own pages, that ends it at the first page not
+/// held or inside the state, or that carries it over two past the state.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
@@ -1735,13 +1970,14 @@ fn held_pages_are_read_as_runs() {
 #[test]
 fn the_pages_held_apart_from_the_first_run_are_counted() {
     let _program = crate::programs::admit();
-    let held = |pages: &[usize]| {
+    let read = |pages: &[usize], state: usize| {
         let mut present = [false; 16];
         for &page in pages {
             present[page] = true;
         }
-        pages_apart(&present)
+        (pages_apart(&present, state), pages_ahead(&present, state))
     };
+    let held = |pages: &[usize]| read(pages, 0).0;
     assert_eq!(held(&[]), 0);
     assert_eq!(held(&[0, 1, 2]), 0);
     assert_eq!(
@@ -1751,6 +1987,23 @@ fn the_pages_held_apart_from_the_first_run_are_counted() {
     );
     assert_eq!(held(&[0, 1, 4]), 1, "two are its end");
     assert_eq!(held(&[0, 1, 4, 5, 9]), 3, "each page past it is one");
+    let state = 5 * PAGE;
+    assert_eq!(
+        read(&[0, 1, 4, 5, 9], state),
+        (1, 2),
+        "the state's last page is the body's, and two pages lie before what nothing wrote"
+    );
+    assert_eq!(read(&[0, 4, 5, 9], state), (1, 1));
+    assert_eq!(
+        read(&[0, 1, 3, 4, 7], state),
+        (1, 0),
+        "a body of no such part holds none before one"
+    );
+    assert_eq!(
+        read(&[0, 1, 4, 5, 9], state + 1),
+        (1, 2),
+        "a state one byte longer ends on the next page, held here"
+    );
 }
 
 /// A range behind a mapping that grants no access is a stack, and one behind any other mapping or

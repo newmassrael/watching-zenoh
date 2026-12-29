@@ -1085,7 +1085,6 @@ pub unsafe extern "C" fn zext_internal_transfer_endpoint_check(
     feature = "connectivity",
     feature = "peer",
     feature = "config-policy",
-    feature = "config-limits",
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",

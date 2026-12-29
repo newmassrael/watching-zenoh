@@ -833,14 +833,15 @@ fn a_get_before_the_links_are_up_asks_nobody() {
 }
 
 /// A get made while one endpoint of the session is up and another still dialled is asked of the
-/// first and told at its end that the links were not all opened, after the reply that came; once the
-/// other was given up the get is its replies alone. The CONTROL is that one, and, in a build that
-/// addresses a get to one node, one asked of the node that is up while the other is still dialled.
-/// Turned red by an opening read as over once the dial role's link is up (`Session::links_ahead`),
-/// or by the word told of a get that lacks no node.
+/// first. One the first answers is that reply alone, and one it ends with no reply is told at its end
+/// that the links were not all opened; once the other was given up neither is told. The CONTROL is the
+/// get after that, and, in a build that addresses a get to one node, one asked of the node that is up
+/// while the other is still dialled. Turned red by an opening read as over once the dial role's link
+/// is up (`Session::links_ahead`), by the word told beside an answer (`GetRow::answered`), or by one
+/// told of a get that lacks no node.
 #[cfg(all(feature = "query", feature = "listen"))]
 #[test]
-fn a_get_while_an_endpoint_is_still_dialled_is_told_so_at_its_end() {
+fn a_get_nobody_answers_while_an_endpoint_is_still_dialled_is_told_so() {
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::reply_sink::ReplyKind;
 
@@ -870,8 +871,8 @@ fn a_get_while_an_endpoint_is_still_dialled_is_told_so_at_its_end() {
         });
         let answers = super::Command::Answer("demo/g/**", b"r");
         super::get::settle(&sim, &router, &engine, answers);
-        let get = |opts: &QueryOptions, what: &str| {
-            let (answered, leg) = super::get::ask(&engine, "demo/g/a", opts, None);
+        let get = |key: &str, opts: &QueryOptions, what: &str| {
+            let (answered, leg) = super::get::ask(&engine, key, opts, None);
             assert_eq!(answered, Ok(1), "seed {seed:#x}: {what}");
             sim.steps_until(&engine, 0, what, || leg.lock().unwrap().ended);
             let replies = core::mem::take(&mut leg.lock().unwrap().replies);
@@ -884,20 +885,23 @@ fn a_get_while_an_endpoint_is_still_dialled_is_told_so_at_its_end() {
             "seed {seed:#x}: one is still dialled"
         );
         assert_eq!(
-            get(&opts, "the get beside a dial"),
-            [
-                reply.clone(),
-                (ReplyKind::Err, String::new(), b"Not linked yet".to_vec())
-            ],
-            "seed {seed:#x}"
+            get("demo/g/a", &opts, "the get beside a dial"),
+            core::slice::from_ref(&reply),
+            "seed {seed:#x}: answered"
+        );
+        assert_eq!(
+            get("demo/other", &opts, "the get nobody answers beside a dial"),
+            [(ReplyKind::Err, String::new(), b"Not linked yet".to_vec())],
+            "seed {seed:#x}: nobody answered"
         );
         #[cfg(feature = "get-to-peer")]
         assert_eq!(
             get(
+                "demo/other",
                 &super::get::remote_get().with_target_peer([super::ROUTER_ZID; 4]),
                 "the get of the node that is up"
             ),
-            core::slice::from_ref(&reply),
+            [],
             "CONTROL: seed {seed:#x}"
         );
         assert!(engine.opens_by_steps(), "seed {seed:#x}: and still is");
@@ -905,8 +909,13 @@ fn a_get_while_an_endpoint_is_still_dialled_is_told_so_at_its_end() {
             !engine.opens_by_steps()
         });
         assert_eq!(
-            get(&opts, "the get past the opening"),
+            get("demo/g/a", &opts, "the get past the opening"),
             [reply],
+            "CONTROL: seed {seed:#x}"
+        );
+        assert_eq!(
+            get("demo/other", &opts, "the get nobody answers past it"),
+            [],
             "CONTROL: seed {seed:#x}"
         );
         SessionDrive::close(&*engine);
@@ -1063,8 +1072,8 @@ fn ports_standing(
 
 /// A get of a session that has a dial ahead is told so whether or not its port listens and takes its
 /// writes, before the first step and after it; one of a session with a port and nothing to dial is
-/// let go alone before its port listens as after, and so is one made once the first dial ended with
-/// no neighbour, as neither session waits for a node. Turned red by a get told by the transport a put
+/// let go alone before its port listens as after, as that session waits for no node. Turned red by a
+/// get told by the transport a put
 /// is judged by (`transport_under`), or by one that reads the hold and not what is ahead
 /// (`Session::links_ahead`).
 #[cfg(all(feature = "query", feature = "push", feature = "listen"))]
@@ -1090,12 +1099,357 @@ fn a_get_is_told_of_the_links_ahead_only_while_one_is() {
             assert_eq!(asked(&engine, false), told, "{case}: the ports stand");
             SessionDrive::step_once(&*engine, 0).expect("the first step");
             assert_eq!(asked(&engine, false), told, "{case}: still dialling");
-            sim.steps_with_time(&engine, 10, "the dial to be given up", || {
-                !engine.opens_by_steps()
-            });
-            assert_eq!(asked(&engine, false), nobody, "{case}: no neighbour");
             SessionDrive::close(&*engine);
         }
+    });
+}
+
+/// A get of a session its program drives, whose open began its dial and returned before the link
+/// (`link-activation` `at-open`), is told that its links are still to be opened, a liveliness get
+/// alike, whether the open or a start opened them, and a querier's is held back by no filter. It is
+/// asked of the link once that is up, and let go alone once the link is lost. A write is refused
+/// and counted throughout as before. The CONTROL is the session its program drives that dials
+/// nothing, let go alone. Turned red by an open or a start that leaves no word of its dial
+/// (`Session::opening_over`, `Session::start_held_links`), and by a session with ports alone told of
+/// a node it does not dial.
+#[cfg(all(feature = "query", feature = "push", feature = "listen"))]
+#[test]
+fn a_driven_sessions_get_is_told_while_its_dial_was_never_up() {
+    each_seed(|seed| {
+        let nobody = (Ok(0), (Vec::new(), true));
+        let told = (Ok(0), told_not_linked());
+        let sim = Sim::new(seed);
+        let engine = listening_not_begun(&sim, Vec::new());
+        engine.hold_links_to_start(crate::AfterStart::Open(OpenUntil::DialBegun));
+        assert_eq!(engine.start_held_links(), Ok(()), "the port is free");
+        assert_eq!(asked(&engine, false), nobody, "CONTROL: seed {seed:#x}");
+        SessionDrive::close(&*engine);
+
+        for started in [false, true] {
+            let case = format!("seed {seed:#x}: started {started}");
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let config = sim.config().with(|config| CoopConfig {
+                whatami: wz_session_core::WhatAmI::Peer,
+                ..config
+            });
+            let engine = if started {
+                let engine = sim.assembled(config);
+                engine.hold_links_to_start(crate::AfterStart::Open(OpenUntil::DialBegun));
+                assert_eq!(engine.start_held_links(), Ok(()), "{case}");
+                engine
+            } else {
+                sim.open_begun(config)
+            };
+            for tokens in [false, cfg!(feature = "liveliness-get")] {
+                assert_eq!(asked(&engine, tokens), told, "{case}, tokens {tokens}");
+            }
+            let querier = engine
+                .declare_write_filter(
+                    wz_capi_port::FilterPlane::Queryables {
+                        complete_required: false,
+                    },
+                    "demo/g/a",
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a row is free")
+                .id;
+            assert!(!engine.write_filter_holds_back(querier), "{case}");
+            let _ = engine.take_writes_not_sent();
+            assert!(engine.write_unlinked(), "{case}: a write is refused");
+            assert_eq!(engine.take_writes_not_sent(), 1, "{case}: and counted");
+            sim.steps_until(&engine, 0, "the link", || engine.faces_up() == 1);
+            let opts = super::get::remote_get();
+            let (answered, leg) = super::get::ask(&engine, "demo/g/a", &opts, None);
+            assert_eq!(answered, Ok(1), "{case}: asked of the link");
+            router.send(super::Command::Close);
+            sim.steps_until(&engine, 0, "the link to be lost", || engine.faces_up() == 0);
+            assert!(leg.lock().unwrap().ended, "{case}: its get");
+            assert_eq!(asked(&engine, false), nobody, "{case}: it was up");
+            SessionDrive::close(&*engine);
+        }
+
+        // A dial given up, of a session that goes on by its port.
+        let sim = Sim::new(seed);
+        let config = unanswered(&sim, 1_000)
+            .with(|config| CoopConfig {
+                whatami: wz_session_core::WhatAmI::Peer,
+                zid: super::config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![format!("tcp/{}:0", super::sim::SESSION_HOST)]);
+        let engine = sim.assembled_ip(config);
+        assert_eq!(engine.open_links_until(OpenUntil::DialBegun), Ok(()));
+        assert_eq!(asked(&engine, false), told, "seed {seed:#x}: dialled");
+        sim.steps_with_time(&engine, 10, "the dial to be given up", || {
+            asked(&engine, false) != told
+        });
+        assert_eq!(asked(&engine, false), nobody, "seed {seed:#x}: given up");
+        assert!(!SessionDrive::is_closed(&*engine), "seed {seed:#x}");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A querier's get is held back by no filter while a get of the session would be told that a node is
+/// ahead, on a session that listens too, whose transport stands with no peer in it: during the
+/// opening, and past it while a dial never up is tried again. The filter holds it back once the dial
+/// is given up. The CONTROL is a publisher's filter, which holds its puts back throughout, as nobody
+/// asked for them. Turned red by a filter with no peer to judge by that ends a querier's get with
+/// nothing said (`Session::write_filter_holds_back`).
+#[cfg(all(feature = "query", feature = "push", feature = "listen"))]
+#[test]
+fn a_filter_holds_no_queriers_get_back_while_a_node_is_ahead() {
+    use wz_capi_port::FilterPlane;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = ports_standing(&sim, unanswered(&sim, 1_000), true, false);
+        let filter = |plane| {
+            let key = WireKey::literal();
+            engine
+                .declare_write_filter(plane, "demo/g/a", &key, None, Locality::Remote, None)
+                .expect("a row is free")
+                .id
+        };
+        let puts = filter(FilterPlane::Subscribers);
+        let gets = filter(FilterPlane::Queryables {
+            complete_required: false,
+        });
+        let held = |when: &str| {
+            assert!(
+                engine.write_filter_holds_back(puts),
+                "CONTROL: seed {seed:#x}: {when}"
+            );
+            engine.write_filter_holds_back(gets)
+        };
+        assert!(!held("not begun"), "seed {seed:#x}: not begun");
+        SessionDrive::step_once(&*engine, 0).expect("the first step");
+        assert!(!held("dialling"), "seed {seed:#x}: dialling");
+        sim.steps_with_time(&engine, 10, "the first dials to be over", || {
+            !engine.opens_by_steps()
+        });
+        assert!(!held("tried again"), "seed {seed:#x}: tried again");
+        sim.steps_with_time(&engine, 10, "the dial to be given up", || {
+            asked(&engine, false) != (Ok(0), told_not_linked())
+        });
+        assert!(held("given up"), "seed {seed:#x}: given up");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// Past the opening, a get of a session with no link, which listens and so goes on without its dial,
+/// is told that its links are still to be opened for as long as it tries a dial that never came up
+/// again: the node dialled may start any moment, and nobody was asked. It is let go alone once the dial is given up, and where the link was up and
+/// is dialled again, as then the session's links were opened. The CONTROLs are the get asked of the
+/// node once it started, and the session whose open waited for its first dials, told nothing. Turned
+/// red by a get told only until the first dial is refused, which the program cannot tell from one
+/// nobody answers (`Session::opening_over`), by one told of a dial given up or of one that came up
+/// (`UnicastLink::is_ahead`), and by one told whoever opened the links.
+#[cfg(all(feature = "query", feature = "push", feature = "listen"))]
+#[test]
+fn a_get_with_no_link_is_told_while_a_dial_never_up_is_tried_again() {
+    const TOKENS: &[bool] = if cfg!(feature = "liveliness-get") {
+        &[false, true]
+    } else {
+        &[false]
+    };
+    each_seed(|seed| {
+        let nobody = (Ok(0), (Vec::new(), true));
+        let told = (Ok(0), told_not_linked());
+        let past_the_opening = |sim: &Sim, engine: &EngineHold<super::sim::IpEngine>| {
+            sim.steps_with_time(engine, 10, "the first dials to be over", || {
+                !engine.opens_by_steps()
+            });
+            assert!(!SessionDrive::is_closed(&**engine), "seed {seed:#x}");
+        };
+        for started in [false, true] {
+            let case = format!("seed {seed:#x}: started {started}");
+            let sim = Sim::new(seed);
+            let engine = ports_standing(&sim, unanswered(&sim, 1_000), true, started);
+            past_the_opening(&sim, &engine);
+            for tokens in TOKENS {
+                for _ in 0..2 {
+                    let answered = asked(&engine, *tokens);
+                    assert_eq!(answered, told, "{case}, tokens {tokens}: tried again");
+                }
+            }
+            sim.steps_with_time(&engine, 10, "the dial to be given up", || {
+                asked(&engine, false) != told
+            });
+            for tokens in TOKENS {
+                let answered = asked(&engine, *tokens);
+                assert_eq!(answered, nobody, "{case}, tokens {tokens}: given up");
+            }
+            SessionDrive::close(&*engine);
+
+            // Its node starts late, and leaves.
+            let sim = Sim::new(seed);
+            let late = unanswered(&sim, 60_000).with(|config| CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(50),
+                ..config
+            });
+            let engine = ports_standing(&sim, late, true, started);
+            past_the_opening(&sim, &engine);
+            assert_eq!(asked(&engine, false), told, "{case}: not started");
+            let router = sim.stand_in(CatchAll::None);
+            sim.steps_with_time(&engine, 10, "the node that started", || {
+                engine.faces_up() == 1
+            });
+            let opts = super::get::remote_get();
+            let (answered, leg) = super::get::ask(&engine, "demo/g/a", &opts, None);
+            assert_eq!(answered, Ok(1), "CONTROL: {case}");
+            router.send(super::Command::Close);
+            sim.steps_until(&engine, 0, "the link to be lost", || engine.faces_up() == 0);
+            assert!(
+                leg.lock().unwrap().ended,
+                "{case}: the get of the lost link"
+            );
+            assert_eq!(asked(&engine, false), nobody, "{case}: it was opened");
+            SessionDrive::close(&*engine);
+        }
+
+        // An open that waited for its first dials goes on without the node.
+        let sim = Sim::new(seed);
+        sim.spend_idle_waits();
+        let config = unanswered(&sim, 60_000)
+            .with(|config| CoopConfig {
+                whatami: wz_session_core::WhatAmI::Peer,
+                zid: super::config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![format!("tcp/{}:0", super::sim::SESSION_HOST)]);
+        let engine = sim.assembled_ip(config);
+        assert_eq!(engine.open_links_until(OpenUntil::LinkUp), Ok(()));
+        assert_eq!(
+            asked(&engine, false),
+            nobody,
+            "CONTROL: seed {seed:#x}: its open waited"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A get another thread makes once the first dial was refused, or its time ran out, and before the
+/// step that found it notes the opening over is told as one made before it and after it is: the
+/// endpoint never came up and is dialled again. A liveliness get alike. Turned red by a get that reads the first dials answered as no link ahead
+/// (`Session::links_ahead`), where the noting waits for the session's lock behind such gets.
+#[cfg(all(feature = "query", feature = "push", feature = "listen"))]
+#[test]
+fn a_get_between_the_first_dials_refusal_and_the_openings_end_is_told_so() {
+    let holds = |seed: u64, over: &str, tokens: bool| {
+        let case = format!("seed {seed:#x}: {over}, tokens {tokens}");
+        let told = (Ok(0), told_not_linked());
+        let sim = Sim::new(seed);
+        let config = unanswered(&sim, 60_000).dial(vec![format!("{over}/{STAND_IN_AT}")]);
+        let engine = ports_standing(&sim, config, true, false);
+        assert_eq!(asked(&engine, tokens), told, "{case}: not begun");
+        let between = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (into, session) = (between.clone(), EngineHold::downgrade(&engine));
+        engine.takes.opening_settles.set(Box::new(move || {
+            let engine = session.upgrade().expect("the session is stepped");
+            let opens = engine.opens_by_steps();
+            *into.lock().unwrap() = Some((opens, asked(&engine, tokens)));
+        }));
+        sim.steps_with_time(&engine, 10, "the first dial to be over", || {
+            !engine.opens_by_steps()
+        });
+        let between = between.lock().unwrap().take();
+        let between = between.expect("CONTROL: the look noted the opening over");
+        assert_eq!(between, (true, told.clone()), "{case}: between the two");
+        assert_eq!(asked(&engine, tokens), told, "{case}: tried again");
+        SessionDrive::close(&*engine);
+    };
+    each_seed(|seed| {
+        for over in ["tcp", "udp"] {
+            for tokens in [false, cfg!(feature = "liveliness-get")] {
+                holds(seed, over, tokens);
+            }
+        }
+    });
+}
+
+/// A peer of `sim` that dials its stand-in and an endpoint that never answers, the opening its steps
+/// made over: the stand-in linked and told to answer gets, the other endpoint dialled still.
+#[cfg(all(feature = "query", feature = "listen"))]
+fn one_endpoint_of_two_linked(sim: &Sim) -> (super::sim::StandIn, EngineHold<SimEngine>) {
+    let router = sim.stand_in(CatchAll::None);
+    let config = sim
+        .config()
+        .with(|config| CoopConfig {
+            dial_set: crate::DialSet::Every,
+            whatami: wz_session_core::WhatAmI::Peer,
+            open_timeout_ms: 300,
+            persistence: OpenPersistence {
+                connect: OpenRetry::For { ms: 60_000 },
+                connect_required: false,
+                ..config.persistence
+            },
+            ..config
+        })
+        .dial(vec![
+            format!("udp/{STAND_IN_AT}"),
+            "udp/10.0.0.77:7447".to_owned(),
+        ]);
+    let engine = returned(sim, config);
+    sim.steps_with_time(&engine, 10, "the opening to be over", || {
+        !engine.opens_by_steps()
+    });
+    assert_eq!(engine.faces_up(), 1, "one endpoint answered");
+    let answers = super::Command::Answer("demo/g/**", b"r");
+    super::get::settle(sim, &router, &engine, answers);
+    (router, engine)
+}
+
+/// Past the opening, a get asked of a link is its replies alone, though another endpoint of the
+/// session never answers and is still dialled: a program that names a spare node it leaves switched
+/// off hears no error at the end of every get. Turned red by a get that reads the dials ahead and
+/// not whether it had a link to ask (`Session::tells_links_ahead`).
+#[cfg(all(feature = "query", feature = "listen"))]
+#[test]
+fn a_get_asked_of_a_link_is_told_of_no_dial_never_up() {
+    use wz_session_core::reply_sink::ReplyKind;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = one_endpoint_of_two_linked(&sim);
+        for _ in 0..2 {
+            let opts = super::get::remote_get();
+            let (answered, leg) = super::get::ask(&engine, "demo/g/a", &opts, None);
+            assert_eq!(answered, Ok(1), "seed {seed:#x}");
+            sim.steps_until(&engine, 0, "the get", || leg.lock().unwrap().ended);
+            assert_eq!(
+                leg.lock().unwrap().replies,
+                [(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())],
+                "seed {seed:#x}"
+            );
+        }
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// Once the one linked endpoint of a session is lost, a get asks nobody and is told that the links are
+/// still to be opened, for the other endpoint, which never answered and is dialled still. Turned red
+/// by a session that forgets the dial a link stood beside (`Session::links_ahead` clearing the hold
+/// while a dial is ahead), or by one lost link that stands for every endpoint.
+#[cfg(all(feature = "query", feature = "listen"))]
+#[test]
+fn a_get_is_told_of_a_dial_never_up_once_the_other_link_is_lost() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = one_endpoint_of_two_linked(&sim);
+        router.send(super::Command::Close);
+        sim.steps_until(&engine, 0, "the link to be lost", || engine.faces_up() == 0);
+        for _ in 0..2 {
+            assert_eq!(
+                asked(&engine, false),
+                (Ok(0), told_not_linked()),
+                "seed {seed:#x}"
+            );
+        }
+        SessionDrive::close(&*engine);
     });
 }
 

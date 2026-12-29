@@ -307,6 +307,45 @@ fn a_session_that_answers_itself_hands_a_snapshot_its_own_tokens() {
     });
 }
 
+/// A snapshot whose session dials a node that never answered is told so where no token answers it, and
+/// not beside the session's own token. Turned red by an own token that does not count as an answer
+/// (`GetRow::answered`). The CONTROL is the snapshot of a key the session holds no token on.
+#[cfg(feature = "liveliness-to-self")]
+#[test]
+fn a_snapshot_its_sessions_own_token_answered_is_not_told_that_no_node_is_linked() {
+    let tells = wz_session_core::session_tables::MAY_TELL_CUT
+        && wz_session_core::policy::SessionPolicy::defaults().get_tells_cut_short();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_begun(sim.config().with(|config| CoopConfig {
+            liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
+            ..config
+        }));
+        engine
+            .declare_entity_on_wire(
+                "demo/snap/own",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::token(()),
+            )
+            .expect("the engine has liveliness");
+        let unlinked = (ReplyKind::Err, String::new(), b"Not linked yet".to_vec());
+        for (key, expected) in [
+            (
+                "demo/snap/**",
+                vec![(ReplyKind::Put, "demo/snap/own".to_owned(), Vec::new())],
+            ),
+            ("demo/none/**", Vec::from_iter(tells.then_some(unlinked))),
+        ] {
+            let (_, leg) = ask(&engine, key, 0, None);
+            let leg = leg.lock().unwrap();
+            assert!(leg.ended, "seed {seed:#x}, {key}: over inside the call");
+            assert_eq!(leg.replies, expected, "seed {seed:#x}, {key}");
+        }
+    });
+}
+
 /// A snapshot is handed a key the session itself and a peer both hold a token on once in a session
 /// told each token, whose own answer came first, and once from each in a session told of keys, as
 /// upstream's is. A token the session declared after the snapshot was asked answered nothing, so
@@ -476,9 +515,12 @@ fn a_session_with_no_token_of_its_own_answers_itself_in_no_hold_more() {
 /// snapshots, and whether or not it holds a token of its own. Each is asked of a session of its own,
 /// since a link that refused a request may be ended for it (`declaration-refusal-excludes`). The
 /// link is a stream: a datagram link has room whatever its peer reads. The CONTROL is the snapshot
-/// asked while the link has room, taken. Turned red by a snapshot that counts the session itself as
-/// one it asked where no link took it, or one that waits for its link's room by another rule than a
-/// query's.
+/// asked while the link has room, taken. A session that judges a wait by its peer's rest
+/// (`wz_peer_progress`) waits once for a peer that takes nothing: the next request is refused at once,
+/// and one made after the peer read again waits its whole bound. Turned red by a snapshot that counts
+/// the session itself as one it asked where no link took it, one that waits for its link's room by
+/// another rule than a query's, a request that waits twice for a peer at rest, or one that waits for
+/// none after the peer took something.
 #[cfg(feature = "push")]
 #[test]
 fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
@@ -541,51 +583,71 @@ fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
             "CONTROL: {case}: the link has room"
         );
         sim.rest(&engine);
-        sim.withhold_room(STAND_IN_AT);
-        let full = (0..FILLS).any(|_| {
-            engine
-                .publish_on_wire_all(
+        // The peer stops reading and its link is filled, by puts that may be dropped: their wait is
+        // no blocking message's, so the request after them is the first to wait for that peer.
+        let fill = || {
+            sim.withhold_room(STAND_IN_AT);
+            let full = (0..FILLS).any(|_| {
+                let from_us = sim.clock().now_us();
+                let _ = engine.publish_on_wire_all(
                     "demo/fill",
                     &WireKey::literal(),
                     &[b'f'; 512],
                     &PublishOptions::put()
                         .with_locality(Locality::Remote)
-                        .with_congestion_control(CongestionControl::Block),
-                )
-                .is_err()
-        });
-        assert!(full, "CONTROL: {case}: a put is refused by the full link");
-
-        let asked_us = sim.clock().now_us();
-        let (issued, ended, replies) = if snapshot {
-            let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
-            let leg = leg.lock().unwrap();
-            (issued, leg.ended, leg.replies.clone())
-        } else {
-            let options = super::get::remote_get();
-            let (issued, leg) = super::get::ask(&engine, "demo/snap/**", &options, None);
-            let leg = leg.lock().unwrap();
-            (issued, leg.ended, leg.replies.clone())
+                        .with_congestion_control(CongestionControl::Drop),
+                );
+                sim.clock().now_us() != from_us
+            });
+            assert!(full, "CONTROL: {case}: a put waits for the full link");
         };
-        assert!(
-            ended,
-            "{case}: over as the call returns, snapshot {snapshot}"
-        );
-        assert_eq!(
-            super::get::errors_after(&replies).1,
-            Vec::<&[u8]>::new(),
-            "{case}: told by the call alone, snapshot {snapshot}"
-        );
-        (issued, sim.clock().now_us() - asked_us)
+        let request = || {
+            let asked_us = sim.clock().now_us();
+            let (issued, ended, replies) = if snapshot {
+                let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+                let leg = leg.lock().unwrap();
+                (issued, leg.ended, leg.replies.clone())
+            } else {
+                let options = super::get::remote_get();
+                let (issued, leg) = super::get::ask(&engine, "demo/snap/**", &options, None);
+                let leg = leg.lock().unwrap();
+                (issued, leg.ended, leg.replies.clone())
+            };
+            assert!(
+                ended,
+                "{case}: over as the call returns, snapshot {snapshot}"
+            );
+            assert_eq!(
+                super::get::errors_after(&replies).1,
+                Vec::<&[u8]>::new(),
+                "{case}: told by the call alone, snapshot {snapshot}"
+            );
+            (issued, sim.clock().now_us() - asked_us)
+        };
+        fill();
+        let mut answered = vec![request()];
+        // A link that refused a request may be ended for it, and is then asked nothing more.
+        if !cfg!(feature = "declaration-refusal-excludes") {
+            answered.push(request());
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&engine);
+            fill();
+            answered.push(request());
+        }
+        answered
     };
     each_seed(|seed| {
         for whatami in [WhatAmI::Client, WhatAmI::Peer] {
             for &own in OWN {
                 let query = refused(seed, whatami, own, false);
+                let at_rest_us = if cfg!(wz_peer_progress) { 0 } else { WAIT_US };
+                let expected =
+                    [WAIT_US, at_rest_us, WAIT_US].map(|us| (Err(Refusal::Unavailable), us));
                 assert_eq!(
                     query,
-                    (Err(Refusal::Unavailable), WAIT_US),
-                    "seed {seed:#x}, {whatami:?}, {own:?}: a query"
+                    expected[..query.len()],
+                    "seed {seed:#x}, {whatami:?}, {own:?}: a query, one after it, and one once the \
+                     peer read again"
                 );
                 assert_eq!(
                     refused(seed, whatami, own, true),
@@ -1337,5 +1399,95 @@ fn a_snapshot_ends_with_the_final_that_comes_last_from_the_peer_that_answered_fi
                 );
             },
         );
+    });
+}
+
+/// A snapshot asks every link, and is handed a token its node tells over two of them once, whichever
+/// answers first, and whether that link then ends its answer or ends itself. The node's other tokens
+/// on the key, another node's token under the same id, and a token the second link alone tells are each
+/// handed; an answer that names its token by no id, as zenoh answers a current Interest, is matched by
+/// its node and its key. Turned red by a snapshot that keeps nothing of what it was handed
+/// (`Dispatch::admit_token`), by one that compares no id or no node (`HeldReply::tells`), and by one
+/// that forgets with the link (`Dispatch::said_beside`).
+#[cfg(all(feature = "listen", feature = "std", feature = "push"))]
+#[test]
+fn a_snapshot_is_handed_a_token_its_node_tells_over_two_links_once() {
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    const KEY: &str = "demo/snap/twice";
+    const UNNAMED: &str = "demo/snap/unnamed";
+    const LAST: &str = "demo/snap/last";
+    const LEFT: &str = "demo/snap/left";
+    each_seed(|seed| {
+        for (first, closes) in [(0, false), (0, true), (1, false), (1, true)] {
+            let case = format!("seed {seed:#x}: link {first} first, closes {closes}");
+            let sim = Sim::new(seed);
+            let listener = sim.open_ip_on(
+                super::sim::SESSION_HOST,
+                super::client_config()
+                    .with(|config| CoopConfig {
+                        whatami: wz_session_core::WhatAmI::Peer,
+                        zid: super::config_zid(0xa1),
+                        max_faces: 3,
+                        lease_ms: 60_000,
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{}:0", super::sim::SESSION_HOST)]),
+            );
+            let endpoint = super::listened(&listener).pop().expect("one port is bound");
+            let _turned = sim.beside(&listener);
+            let at: SocketAddr = endpoint
+                .strip_prefix("tcp/")
+                .and_then(|at| at.parse().ok())
+                .expect("the endpoint names its port");
+            let links = [(3, 0xc1), (4, 0xc1), (5, 0xc2)].map(|(n, zid)| {
+                let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, n));
+                let link = sim.tcp_stand_in_dialling(host, at, zid, wz_session_core::WhatAmI::Peer);
+                link.send(Command::MuteInterests);
+                link
+            });
+            sim.turns_until("a face for each link", || listener.faces_up() == 3);
+            sim.turns_to_rest();
+            let (issued, leg) = ask(&listener, "demo/snap/**", 60_000, None);
+            assert_eq!(issued, Ok(3), "{case}: every link is asked");
+            sim.turns_to_rest();
+            let asked = links
+                .each_ref()
+                .map(|link| link.seen(|s| *s.interest_ids.last().expect("the link was asked")));
+            let told = |by: usize, id: u64, key: &'static str| -> Vec<String> {
+                links[by].send(Command::AnswerTokenOf(asked[by], id, key));
+                sim.turns_to_rest();
+                let mut leg = leg.lock().unwrap();
+                leg.replies.drain(..).map(|(_, key, _)| key).collect()
+            };
+            let (one, other, beside) = (first, 1 - first, 2);
+            for (by, id, key, handed, what) in [
+                (one, 8, KEY, true, "the first word of it"),
+                (other, 8, KEY, false, "the word over the other link"),
+                (other, 9, KEY, true, "the node's other token on the key"),
+                (one, 9, KEY, false, "that one over the first link"),
+                (beside, 8, KEY, true, "another node's of the same id"),
+                (other, 0, UNNAMED, true, "one named by no id"),
+                (one, 10, UNNAMED, false, "that one named by its id"),
+                (one, 11, LAST, true, "the first link's last"),
+            ] {
+                let expected: &[&str] = if handed { &[key] } else { &[] };
+                assert_eq!(told(by, id, key), expected, "{case}: {what}");
+            }
+            if closes {
+                links[one].send(Command::Close);
+                sim.turns_until("the first link's end", || listener.faces_up() == 2);
+            } else {
+                links[one].send(Command::EndAnswer(asked[one]));
+            }
+            sim.turns_to_rest();
+            assert_eq!(told(other, 11, LAST), [""; 0], "{case}: its last again");
+            assert_eq!(told(other, 12, LEFT), [LEFT], "{case}: the other's own");
+            assert!(!leg.lock().unwrap().ended, "{case}: CONTROL: two owe");
+            for by in [other, beside] {
+                links[by].send(Command::EndAnswer(asked[by]));
+            }
+            sim.turns_to_rest();
+            assert!(leg.lock().unwrap().ended, "{case}: every Final arrived");
+        }
     });
 }
