@@ -1512,6 +1512,142 @@ fn a_liveliness_gets_interest_follows_the_links_form() {
     });
 }
 
+/// The policy of [`policy_of`] for a session whose links answer their peers' Interests.
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+fn answering(form: KeyWireForm) -> SessionPolicy {
+    let mut policy = policy_of(form);
+    policy
+        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+        .expect("a build carrying interest-answer admits it on");
+    policy
+}
+
+/// What a listener holds to name its keys by the dictionary: its session form `shared`, and its
+/// endpoint stated `form` where there is one.
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+fn shared_but_at_the_endpoint(form: Option<KeyWireForm>) -> OpenKeyIds {
+    OpenKeyIds::new(KeyIdsAtOpen {
+        ids: Some(dictionary()),
+        links: form
+            .map(|form| vec![(listen_at(), form)])
+            .unwrap_or_default(),
+    })
+}
+
+/// The answer to a peer's CURRENT Interest names a key as its link's key-wire form says, for each
+/// kind of entity, asked entity by entity and as an aggregate on the key: by the dictionary's id
+/// on a link of the `shared` form, and whole where the listener's endpoint is stated `declared`,
+/// whose peer is not taken to hold the dictionary. The CONTROL is a key outside the dictionary,
+/// whole on both. Turned red by an answer that names each key whole whatever its link's form
+/// (`replay::answer_link`), or by one that names it by the dictionary there.
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+#[test]
+fn an_interests_answer_names_its_keys_as_the_links_form_says() {
+    use super::link_interest::AskedKind;
+
+    /// The Interest in each entity, and the one in the aggregate on [`ASKED`].
+    const EACH: u64 = 7;
+    const AGGREGATE: u64 = 8;
+    const OUTSIDE: &str = "lab/mark";
+    each_seed(|seed| {
+        for (stated, alpha) in [
+            (None, (41, None)),
+            (Some(KeyWireForm::Declared), (0, Some(ASKED.to_owned()))),
+        ] {
+            for kind in AskedKind::EACH {
+                let sim = Sim::new(seed);
+                let (listener, endpoint) = listener_under(
+                    &sim,
+                    shared_but_at_the_endpoint(stated),
+                    answering(KeyWireForm::Shared),
+                );
+                kind.declare(&listener, ASKED);
+                kind.declare(&listener, OUTSIDE);
+                let at = endpoint
+                    .strip_prefix("tcp/")
+                    .and_then(|at| at.parse().ok())
+                    .expect("the listener is bound to an address");
+                let peer = sim.tcp_stand_in_dialling(host(3), at, 0xc5, WhatAmI::Peer);
+                sim.turns_until("the listener to hold the peer's face", || {
+                    listener.faces_up() == 1
+                });
+                let aggregate = InterestAsk {
+                    aggregate: true,
+                    ..kind.ask()
+                };
+                peer.send(Command::Ask(EACH, kind.ask(), "lab/**"));
+                peer.send(Command::Ask(AGGREGATE, aggregate, ASKED));
+                sim.turns_until("both answers to end", || {
+                    peer.seen(|seen| {
+                        [EACH, AGGREGATE]
+                            .iter()
+                            .all(|asked| seen.interest_finals.contains(asked))
+                    })
+                });
+                let named = |asked: u64| {
+                    peer.seen(|seen| {
+                        seen.answer_keys
+                            .iter()
+                            .filter(|(interest, ..)| *interest == asked)
+                            .map(|(_, _, id, rest)| (*id, rest.clone()))
+                            .collect::<Vec<_>>()
+                    })
+                };
+                assert_eq!(
+                    named(EACH),
+                    [alpha.clone(), (0, Some(OUTSIDE.to_owned()))],
+                    "each {kind:?}, the endpoint stated {stated:?} (seed {seed:#x})"
+                );
+                assert_eq!(
+                    named(AGGREGATE),
+                    [alpha.clone()],
+                    "the {kind:?} aggregate, the endpoint stated {stated:?} (seed {seed:#x})"
+                );
+            }
+        }
+    });
+}
+
+/// A client's liveliness get hears every token its peer holds, on a key of the dictionary, on one
+/// below it and on one outside: from a listener whose answer names them by the dictionary the
+/// client holds, and from one whose endpoint is stated `declared`, a client that holds no
+/// dictionary. Turned red by an answer that names a key by the dictionary to a client without it,
+/// or by a client that does not read the id its peer's answer names a key by.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "liveliness",
+    feature = "liveliness-get"
+))]
+#[test]
+fn a_liveliness_get_hears_the_tokens_of_a_shared_peer_with_and_without_the_dictionary() {
+    use super::link_interest::AskedKind;
+    use super::snapshot::{ask, keys};
+
+    const KEYS: [&str; 3] = ["lab/mark", ASKED, "lab/rig/alpha/x"];
+    each_seed(|seed| {
+        for (stated, held, form) in [
+            (None, Some(dictionary()), KeyWireForm::Shared),
+            (Some(KeyWireForm::Declared), None, KeyWireForm::Declared),
+        ] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listener_under(
+                &sim,
+                shared_but_at_the_endpoint(stated),
+                answering(KeyWireForm::Shared),
+            );
+            for key in KEYS {
+                AskedKind::Token.declare(&listener, key);
+            }
+            let ids = held.map_or_else(OpenKeyIds::none, OpenKeyIds::shared);
+            let client = dialler_with(&sim, &listener, &endpoint, ids, form);
+            let (issued, leg) = ask(&client, "lab/**", 0, None);
+            assert_eq!(issued, Ok(1), "one leg: the listener");
+            sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+            assert_eq!(keys(&leg), KEYS, "a client under {form:?} (seed {seed:#x})");
+        }
+    });
+}
+
 /// A publisher's bare put on a session that holds the dictionary goes the plain way: where its one
 /// link names the key whole by an id, the session's declaration under `declared` or the
 /// dictionary's own for a key it lists under `shared`, the put is planned, and one a take kept is
