@@ -669,6 +669,81 @@ fn what_a_full_link_held_as_it_ended_is_counted_lost() {
     }
 }
 
+/// Every reply the client made to a query whose peer reads nothing is counted lost once, over the
+/// lives of its face, by the time the link that ended comes up again: those it was told went, which
+/// the session or the link held, and those it was refused, whose program can make them no more. So
+/// it is whether the query ended behind them or the program keeps it past the link, and what it lets
+/// go of then counts nothing again. The CONTROL is a reply of each kind, and that no refused one is
+/// counted while the link stands and may still take it. Turned red by a refused reply that waits for
+/// its query's Final to leave (`FinalHolds::refused_lost_with`), by one no Final's walk counts, or by
+/// one counted at both.
+#[cfg(all(wz_owes_answers, feature = "query", feature = "link-facts"))]
+#[test]
+fn the_replies_refused_on_a_link_that_ends_are_counted_lost_once() {
+    use super::queryable::{declare, reply_own};
+    /// More replies than the session and the link hold.
+    const REPLIES: u8 = 64;
+    const ASKED: &str = "demo/ask/x";
+    let lost = |side: &IpEngine| {
+        messages_lost(side)
+            .and_then(|(_, every_life)| every_life)
+            .expect("the client's link is up")
+    };
+    for keeps in [false, true] {
+        each_seed(|seed| {
+            let case = format!("seed {seed:#x}, kept {keeps}");
+            let (sim, (listener, _), (client, _), at) = linked(seed);
+            let told = Arc::new(Mutex::new((Vec::new(), None)));
+            let into = told.clone();
+            declare(&client, ASKED, move |engine, query, row| {
+                let kept = keeps.then(|| engine.keep_query(row).expect("room to keep the query"));
+                let made: Vec<_> = (0..REPLIES)
+                    .map(|number| reply_own(engine, query, row, &[number; 100]).is_ok())
+                    .collect();
+                *into.lock().unwrap() = (made, kept);
+            });
+            sim.turns_to_rest();
+            let before = lost(&client);
+            sim.withhold_room(LISTENER_AT);
+            let mut ask = wz_session_core::query_options::QueryOptions::get();
+            ask.timeout_ms = 60_000;
+            let wire = WireKey::literal();
+            let order =
+                wz_capi_port::GetOrder::plain(ASKED, &wire, wz_capi_port::GetOf::Query(ask.ask()));
+            let reply = wz_capi_port::ReplyCallback::shared(|_| ());
+            listener
+                .issue_get(&order, None, reply)
+                .expect("a get the link carries");
+            sim.turns_until("the callback to return", || {
+                !told.lock().unwrap().0.is_empty()
+            });
+            let (made, kept) = core::mem::take(&mut *told.lock().unwrap());
+            let went = made.iter().filter(|went| **went).count();
+            assert!(went > 0 && went < made.len(), "CONTROL: {case}: {went}");
+            let standing = lost(&client) - before;
+            sim.end_stream_at(at);
+            sim.turns_until("the client to dial its link again", || {
+                sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2
+            });
+            sim.give_room(LISTENER_AT);
+            sim.turns_until("the link to come up again", || both_up(&listener, &client));
+            sim.turns_to_rest();
+            let ended = lost(&client) - before;
+            if let Some(row) = kept {
+                client.release_query(row);
+                sim.turns_to_rest();
+            }
+            let let_go = lost(&client) - before;
+            eprintln!("SEEN {case}: went {went}, {standing} {ended} {let_go}");
+            assert_eq!(
+                (ended, let_go),
+                (u64::from(REPLIES), u64::from(REPLIES)),
+                "{case}"
+            );
+        });
+    }
+}
+
 /// What `side` says of its one link: the messages it lost in its current life, and over every
 /// life of its face.
 #[cfg(feature = "link-facts")]
