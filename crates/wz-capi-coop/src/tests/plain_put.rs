@@ -2984,8 +2984,8 @@ fn a_put_its_write_filter_holds_back_is_counted() {
 }
 
 /// A put through a write filter the session undeclared sends nothing: its row is gone, so no
-/// entity names its key (`Session::decide_put`), and it is held back and counted, whether it
-/// states its plain way, brings nothing of its own or carries options. CONTROL: the puts made while
+/// entity names its key (`Session::decide_put`), and it is refused as one of an entity gone and
+/// counted as no put a filter held back, whether it states its plain way, brings nothing of its own or carries options. CONTROL: the puts made while
 /// the filter stood are sent, and a put of another filter the same subscriber opened, made after
 /// the held ones, is the next the router receives. Turned red by a put of an undeclared filter
 /// that reaches a link or is answered as sent.
@@ -3028,19 +3028,17 @@ fn a_put_of_an_undeclared_write_filter_sends_nothing() {
 
         engine.undeclare_write_filter(gone);
         let held = engine.held_back_puts();
-        assert_eq!(
-            engine.put_plain_filtered(gone, b"v", &params),
-            FilteredPut::Suppressed
-        );
-        assert_eq!(engine.put_bare(gone, b"v"), FilteredPut::Suppressed);
+        let refused = FilteredPut::Sent(Err(wz_capi_port::FanoutError::EntityGone));
+        assert_eq!(engine.put_plain_filtered(gone, b"v", &params), refused);
+        assert_eq!(engine.put_bare(gone, b"v"), refused);
         assert_eq!(
             engine.publish_filtered(gone, b"v", wz_capi_port::FilteredWrite::Options(&options)),
-            FilteredPut::Suppressed
+            refused
         );
         assert_eq!(
-            engine.held_back_puts() - held,
-            3,
-            "each is held back and counted"
+            engine.held_back_puts(),
+            held,
+            "no filter held any of them back"
         );
         assert!(matches!(
             engine.put_plain_filtered(stays, b"v", &params),

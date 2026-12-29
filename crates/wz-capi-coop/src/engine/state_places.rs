@@ -17,8 +17,6 @@ use wz_capi_port::EngineCallbacks;
 
 use wz_session_core::bounded::BoundedVec;
 use wz_session_core::bounded::ZeroEmpty;
-#[cfg(all(feature = "queryable", not(wz_rows_apart)))]
-use wz_session_core::caps;
 #[cfg(wz_state_planes)]
 use wz_session_core::placed::Placed;
 
@@ -34,8 +32,6 @@ use super::registry::FACE_SETS;
 use super::QueryPlane;
 #[cfg(feature = "connectivity")]
 use super::{told::FACE_SEATS, FacePlane};
-#[cfg(all(feature = "queryable", not(wz_rows_apart)))]
-use super::{FinalHold, RefusedReplies};
 use super::{RoomPlace, RoomPlaces};
 #[cfg(feature = "queryable")]
 use crate::StatePolicy;
@@ -52,10 +48,8 @@ use wz_session_core::{face_plane::SeatRoom, limits::SessionLimits};
 /// among where they lie apart (`table_rows::EngineTableRows::held_finals`).
 #[cfg(feature = "queryable")]
 pub(super) struct PlacedTables {
-    #[cfg(feature = "queryable")]
     pub(super) held_finals: query::HeldFinals<StatePolicy>,
     /// The replies refused of those queries, as many rows.
-    #[cfg(feature = "queryable")]
     pub(super) refused_replies: query::RefusedRows<StatePolicy>,
 }
 
@@ -83,21 +77,18 @@ pub(crate) struct StatePlaces<Rec: wz_session_core::peer_row::PeerParts, Abi: En
     ))]
     decl_watches: MaybeUninit<DeclWatches<Abi::DeclWatch>>,
     /// The rows of the session's plain tables, each table's at the build's bound: the queries the
-    /// queryables' plane answers. Where the engine's own tables' rows lie apart these lie with them
-    /// (`table_rows::HELD_SPAN`), which the open leaves unwritten.
+    /// queryables' plane answers and the replies refused of them. Where the engine's own tables' rows
+    /// lie apart these lie with them (`table_rows::HELD_SPAN`), which the open leaves unwritten.
     #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
-    held_finals: [MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
-    /// The replies refused of those queries, written once one is.
-    #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
-    refused_replies: [MaybeUninit<RefusedReplies>; caps::MAX_PENDING_FINALS],
+    held_finals: query::FinalRoom,
     /// The seats of the queue of the faces' changes held untold, two for each cell of the faces the
     /// build fixes, lent to the plane as it is made.
     #[cfg(feature = "connectivity")]
     face_seats: SeatRoom<FACE_SEATS>,
 }
 
-// SAFETY: every field is a `MaybeUninit`, an array of them or a room made of them (`SeatRoom`),
-// which holds no value at any bytes.
+// SAFETY: every field is a `MaybeUninit`, an array of them or a room made of them (`FinalRoom`,
+// `SeatRoom`), which holds no value at any bytes.
 unsafe impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> ZeroEmpty
     for StatePlaces<Rec, Abi>
 {
@@ -140,22 +131,17 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlace
     /// planes and its state drop before the region goes.
     #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
     pub(super) unsafe fn tables(at: NonNull<Self>, held_queries: usize) -> PlacedTables {
-        let at = at.as_ptr();
-        // SAFETY: the caller's contract; each field holds no value, and a field of a value at a
+        // SAFETY: the caller's contract; the field holds no value, and a field of a value at a
         // pointer that is not null is not null either.
-        unsafe {
-            PlacedTables {
-                #[cfg(feature = "queryable")]
-                held_finals: BoundedVec::placed_over(
-                    NonNull::new_unchecked(addr_of_mut!((*at).held_finals)),
-                    held_queries,
-                ),
-                #[cfg(feature = "queryable")]
-                refused_replies: BoundedVec::placed_over(
-                    NonNull::new_unchecked(addr_of_mut!((*at).refused_replies)),
-                    held_queries,
-                ),
-            }
+        let (held_finals, refused_replies) = unsafe {
+            query::FinalRoom::tables(
+                NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).held_finals)),
+                held_queries,
+            )
+        };
+        PlacedTables {
+            held_finals,
+            refused_replies,
         }
     }
 
@@ -319,7 +305,7 @@ mod tests {
         // which are dropped before it.
         let tables = unsafe { StatePlaces::tables(at, held) };
         {
-            assert!(held <= caps::MAX_PENDING_FINALS);
+            assert!(held <= wz_session_core::caps::MAX_PENDING_FINALS);
             assert_eq!(tables.held_finals.free_slots(), held);
             assert!(within.contains(&(tables.held_finals.as_ptr() as usize)));
             assert_eq!(tables.refused_replies.free_slots(), held);

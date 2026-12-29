@@ -1189,18 +1189,18 @@
 
 # The same table beside threads (`threads`, `listen`), each link's own node in it: a run that has
 # the turn while another thread ends an answer, every schedule of the two searched (`model`).
-"wz-capi-coop:engine::answered:::c0b3dbc2" = "wz-capi-coop|hook|engine::answered::|"
-"wz-capi-coop:engine::answered:::c0b3dbc2 -default" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 key-matching-listener" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 listen" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 model" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 push" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 query" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 queryable" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 reader-never-waits" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 replay-cache" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 std" = ""
-"wz-capi-coop:engine::answered:::c0b3dbc2 threads" = ""
+"wz-capi-coop:engine::answered:::8d5263cb" = "wz-capi-coop|hook|engine::answered::|"
+"wz-capi-coop:engine::answered:::8d5263cb -default" = ""
+"wz-capi-coop:engine::answered:::8d5263cb key-matching-listener" = ""
+"wz-capi-coop:engine::answered:::8d5263cb listen" = ""
+"wz-capi-coop:engine::answered:::8d5263cb model" = ""
+"wz-capi-coop:engine::answered:::8d5263cb push" = ""
+"wz-capi-coop:engine::answered:::8d5263cb query" = ""
+"wz-capi-coop:engine::answered:::8d5263cb queryable" = ""
+"wz-capi-coop:engine::answered:::8d5263cb reader-never-waits" = ""
+"wz-capi-coop:engine::answered:::8d5263cb replay-cache" = ""
+"wz-capi-coop:engine::answered:::8d5263cb std" = ""
+"wz-capi-coop:engine::answered:::8d5263cb threads" = ""
 
 # A publish to all of its faces or none (`atomic-tx`) on a build that listens: the passes of its
 # two phases.
@@ -1876,155 +1876,175 @@
 # ("The form that ships"). Where a feature of it changes what another's test reads, no leg of fewer
 # features says so. Scope `lane`: its tests ran 200 s on a 32-core host (2026-12-29), 1,381 s of
 # processor time with the build.
-"wz-capi-coop:tests:::6f1adeb6" = "wz-capi-coop|lane|tests::|"
-"wz-capi-coop:tests:::6f1adeb6 -default" = ""
-"wz-capi-coop:tests:::6f1adeb6 accept-cookie" = ""
-"wz-capi-coop:tests:::6f1adeb6 accept-pending-close" = ""
-"wz-capi-coop:tests:::6f1adeb6 admission-retry" = ""
-"wz-capi-coop:tests:::6f1adeb6 advanced" = ""
-"wz-capi-coop:tests:::6f1adeb6 app-transport" = ""
-"wz-capi-coop:tests:::6f1adeb6 c-library-form" = ""
-"wz-capi-coop:tests:::6f1adeb6 close-undeclarations" = ""
-"wz-capi-coop:tests:::6f1adeb6 concurrent-reads" = ""
-"wz-capi-coop:tests:::6f1adeb6 declarations-synced-event" = ""
-"wz-capi-coop:tests:::6f1adeb6 dial-address-reader" = ""
-"wz-capi-coop:tests:::6f1adeb6 event-ring" = ""
-"wz-capi-coop:tests:::6f1adeb6 ext-body-rules" = ""
-"wz-capi-coop:tests:::6f1adeb6 face-send-places" = ""
-"wz-capi-coop:tests:::6f1adeb6 filter-links" = ""
-"wz-capi-coop:tests:::6f1adeb6 filter-listeners" = ""
-"wz-capi-coop:tests:::6f1adeb6 filter-room" = ""
-"wz-capi-coop:tests:::6f1adeb6 get-to-peer" = ""
-"wz-capi-coop:tests:::6f1adeb6 group-host" = ""
-"wz-capi-coop:tests:::6f1adeb6 handshake-regions" = ""
-"wz-capi-coop:tests:::6f1adeb6 handshake-sieve" = ""
-"wz-capi-coop:tests:::6f1adeb6 host-pages" = ""
-"wz-capi-coop:tests:::6f1adeb6 interest-answer" = ""
-"wz-capi-coop:tests:::6f1adeb6 keep-alive-after-send" = ""
-"wz-capi-coop:tests:::6f1adeb6 key-set-closed" = ""
-"wz-capi-coop:tests:::6f1adeb6 lease-beside-read" = ""
-"wz-capi-coop:tests:::6f1adeb6 lease-expiry-close" = ""
-"wz-capi-coop:tests:::6f1adeb6 link-admission" = ""
-"wz-capi-coop:tests:::6f1adeb6 link-facts" = ""
-"wz-capi-coop:tests:::6f1adeb6 link-history-gate" = ""
-"wz-capi-coop:tests:::6f1adeb6 link-peer" = ""
-"wz-capi-coop:tests:::6f1adeb6 link-report" = ""
-"wz-capi-coop:tests:::6f1adeb6 link-settings" = ""
-"wz-capi-coop:tests:::6f1adeb6 listen-host-names" = ""
-"wz-capi-coop:tests:::6f1adeb6 listen-in-background" = ""
-"wz-capi-coop:tests:::6f1adeb6 liveliness-get" = ""
-"wz-capi-coop:tests:::6f1adeb6 liveliness-to-self" = ""
-"wz-capi-coop:tests:::6f1adeb6 lookup-walk" = ""
-"wz-capi-coop:tests:::6f1adeb6 memory-rows" = ""
-"wz-capi-coop:tests:::6f1adeb6 multicast-beside-unicast" = ""
-"wz-capi-coop:tests:::6f1adeb6 multicast-locator-keys" = ""
-"wz-capi-coop:tests:::6f1adeb6 multicast-loopback" = ""
-"wz-capi-coop:tests:::6f1adeb6 multicast-send-hold" = ""
-"wz-capi-coop:tests:::6f1adeb6 node-clock" = ""
-"wz-capi-coop:tests:::6f1adeb6 prepared-group-puts" = ""
-"wz-capi-coop:tests:::6f1adeb6 publish-fallback" = ""
-"wz-capi-coop:tests:::6f1adeb6 publish-reached-targets" = ""
-"wz-capi-coop:tests:::6f1adeb6 push-runs" = ""
-"wz-capi-coop:tests:::6f1adeb6 query-replies-with-final" = ""
-"wz-capi-coop:tests:::6f1adeb6 reassembly-router" = ""
-"wz-capi-coop:tests:::6f1adeb6 remote-declaration-watch" = ""
-"wz-capi-coop:tests:::6f1adeb6 replay-cache" = ""
-"wz-capi-coop:tests:::6f1adeb6 request-put-del" = ""
-"wz-capi-coop:tests:::6f1adeb6 resource-snapshot" = ""
-"wz-capi-coop:tests:::6f1adeb6 runtime-plan" = ""
-"wz-capi-coop:tests:::6f1adeb6 rx-key-plans" = ""
-"wz-capi-coop:tests:::6f1adeb6 sample-verdict" = ""
-"wz-capi-coop:tests:::6f1adeb6 scout" = ""
-"wz-capi-coop:tests:::6f1adeb6 scout-group-socket" = ""
-"wz-capi-coop:tests:::6f1adeb6 scout-rx-verdicts" = ""
-"wz-capi-coop:tests:::6f1adeb6 scouting-ext-read-past" = ""
-"wz-capi-coop:tests:::6f1adeb6 set-reads" = ""
-"wz-capi-coop:tests:::6f1adeb6 shared-key-ids" = ""
-"wz-capi-coop:tests:::6f1adeb6 std" = ""
-"wz-capi-coop:tests:::6f1adeb6 stream-socket-buffers" = ""
-"wz-capi-coop:tests:::6f1adeb6 thread-names" = ""
-"wz-capi-coop:tests:::6f1adeb6 ticker" = ""
-"wz-capi-coop:tests:::6f1adeb6 time-base" = ""
-"wz-capi-coop:tests:::6f1adeb6 tls-mbedtls" = ""
-"wz-capi-coop:tests:::6f1adeb6 tx-expiry-run" = ""
-"wz-capi-coop:tests:::6f1adeb6 tx-fragment-credit" = ""
-"wz-capi-coop:tests:::6f1adeb6 tx-held-wait" = ""
-"wz-capi-coop:tests:::6f1adeb6 udp-listen" = ""
+"wz-capi-coop:tests:::621042e3" = "wz-capi-coop|lane|tests::|"
+"wz-capi-coop:tests:::621042e3 -default" = ""
+"wz-capi-coop:tests:::621042e3 accept-cookie" = ""
+"wz-capi-coop:tests:::621042e3 accept-pending-close" = ""
+"wz-capi-coop:tests:::621042e3 admission-retry" = ""
+"wz-capi-coop:tests:::621042e3 advanced" = ""
+"wz-capi-coop:tests:::621042e3 app-transport" = ""
+"wz-capi-coop:tests:::621042e3 c-library-form" = ""
+"wz-capi-coop:tests:::621042e3 call-cause" = ""
+"wz-capi-coop:tests:::621042e3 close-undeclarations" = ""
+"wz-capi-coop:tests:::621042e3 concurrent-reads" = ""
+"wz-capi-coop:tests:::621042e3 declarations-synced-event" = ""
+"wz-capi-coop:tests:::621042e3 dial-address-reader" = ""
+"wz-capi-coop:tests:::621042e3 entity-link-rules" = ""
+"wz-capi-coop:tests:::621042e3 event-ring" = ""
+"wz-capi-coop:tests:::621042e3 ext-body-rules" = ""
+"wz-capi-coop:tests:::621042e3 face-send-places" = ""
+"wz-capi-coop:tests:::621042e3 filter-links" = ""
+"wz-capi-coop:tests:::621042e3 filter-listeners" = ""
+"wz-capi-coop:tests:::621042e3 filter-room" = ""
+"wz-capi-coop:tests:::621042e3 get-to-peer" = ""
+"wz-capi-coop:tests:::621042e3 group-host" = ""
+"wz-capi-coop:tests:::621042e3 group-link-once" = ""
+"wz-capi-coop:tests:::621042e3 handshake-regions" = ""
+"wz-capi-coop:tests:::621042e3 handshake-sieve" = ""
+"wz-capi-coop:tests:::621042e3 host-pages" = ""
+"wz-capi-coop:tests:::621042e3 interest-answer" = ""
+"wz-capi-coop:tests:::621042e3 keep-alive-after-send" = ""
+"wz-capi-coop:tests:::621042e3 key-set-closed" = ""
+"wz-capi-coop:tests:::621042e3 lease-beside-read" = ""
+"wz-capi-coop:tests:::621042e3 lease-expiry-close" = ""
+"wz-capi-coop:tests:::621042e3 link-admission" = ""
+"wz-capi-coop:tests:::621042e3 link-capacity" = ""
+"wz-capi-coop:tests:::621042e3 link-dtls" = ""
+"wz-capi-coop:tests:::621042e3 link-facts" = ""
+"wz-capi-coop:tests:::621042e3 link-history-gate" = ""
+"wz-capi-coop:tests:::621042e3 link-peer" = ""
+"wz-capi-coop:tests:::621042e3 link-report" = ""
+"wz-capi-coop:tests:::621042e3 link-settings" = ""
+"wz-capi-coop:tests:::621042e3 link-times" = ""
+"wz-capi-coop:tests:::621042e3 link-tls-psk" = ""
+"wz-capi-coop:tests:::621042e3 link-tls-psk-legacy-suite" = ""
+"wz-capi-coop:tests:::621042e3 link-write-filter" = ""
+"wz-capi-coop:tests:::621042e3 listen-host-names" = ""
+"wz-capi-coop:tests:::621042e3 listen-in-background" = ""
+"wz-capi-coop:tests:::621042e3 listen-set" = ""
+"wz-capi-coop:tests:::621042e3 liveliness-get" = ""
+"wz-capi-coop:tests:::621042e3 liveliness-to-self" = ""
+"wz-capi-coop:tests:::621042e3 lookup-walk" = ""
+"wz-capi-coop:tests:::621042e3 memory-rows" = ""
+"wz-capi-coop:tests:::621042e3 multicast-beside-unicast" = ""
+"wz-capi-coop:tests:::621042e3 multicast-locator-keys" = ""
+"wz-capi-coop:tests:::621042e3 multicast-loopback" = ""
+"wz-capi-coop:tests:::621042e3 multicast-send-hold" = ""
+"wz-capi-coop:tests:::621042e3 node-clock" = ""
+"wz-capi-coop:tests:::621042e3 prepared-group-puts" = ""
+"wz-capi-coop:tests:::621042e3 publish-fallback" = ""
+"wz-capi-coop:tests:::621042e3 publish-reached-targets" = ""
+"wz-capi-coop:tests:::621042e3 push-runs" = ""
+"wz-capi-coop:tests:::621042e3 query-replies-with-final" = ""
+"wz-capi-coop:tests:::621042e3 reassembly-router" = ""
+"wz-capi-coop:tests:::621042e3 remote-declaration-watch" = ""
+"wz-capi-coop:tests:::621042e3 replay-cache" = ""
+"wz-capi-coop:tests:::621042e3 request-put-del" = ""
+"wz-capi-coop:tests:::621042e3 resource-snapshot" = ""
+"wz-capi-coop:tests:::621042e3 runtime-plan" = ""
+"wz-capi-coop:tests:::621042e3 rx-key-plans" = ""
+"wz-capi-coop:tests:::621042e3 sample-verdict" = ""
+"wz-capi-coop:tests:::621042e3 scout" = ""
+"wz-capi-coop:tests:::621042e3 scout-group-socket" = ""
+"wz-capi-coop:tests:::621042e3 scout-rx-verdicts" = ""
+"wz-capi-coop:tests:::621042e3 scouting-ext-read-past" = ""
+"wz-capi-coop:tests:::621042e3 set-reads" = ""
+"wz-capi-coop:tests:::621042e3 shared-key-ids" = ""
+"wz-capi-coop:tests:::621042e3 std" = ""
+"wz-capi-coop:tests:::621042e3 stream-socket-buffers" = ""
+"wz-capi-coop:tests:::621042e3 thread-names" = ""
+"wz-capi-coop:tests:::621042e3 ticker" = ""
+"wz-capi-coop:tests:::621042e3 time-base" = ""
+"wz-capi-coop:tests:::621042e3 tls-mbedtls" = ""
+"wz-capi-coop:tests:::621042e3 tx-expiry-run" = ""
+"wz-capi-coop:tests:::621042e3 tx-fragment-credit" = ""
+"wz-capi-coop:tests:::621042e3 tx-held-wait" = ""
+"wz-capi-coop:tests:::621042e3 udp-listen" = ""
 
 # The same suite in the form of the one-thread library (`host-peer-ext-admin-st`), which has neither the
 # threads nor what stands beside one. Scope `lane`: its tests ran 632 s on a 32-core host
 # (2026-12-29), most of it one test's, 676 s of processor time with the build.
-"wz-capi-coop:tests:::72070b3b" = "wz-capi-coop|lane|tests::|"
-"wz-capi-coop:tests:::72070b3b -default" = ""
-"wz-capi-coop:tests:::72070b3b accept-cookie" = ""
-"wz-capi-coop:tests:::72070b3b accept-pending-close" = ""
-"wz-capi-coop:tests:::72070b3b admission-retry" = ""
-"wz-capi-coop:tests:::72070b3b advanced" = ""
-"wz-capi-coop:tests:::72070b3b app-transport" = ""
-"wz-capi-coop:tests:::72070b3b c-library-form" = ""
-"wz-capi-coop:tests:::72070b3b close-undeclarations" = ""
-"wz-capi-coop:tests:::72070b3b declarations-synced-event" = ""
-"wz-capi-coop:tests:::72070b3b dial-address-reader" = ""
-"wz-capi-coop:tests:::72070b3b event-ring" = ""
-"wz-capi-coop:tests:::72070b3b ext-body-rules" = ""
-"wz-capi-coop:tests:::72070b3b face-send-places" = ""
-"wz-capi-coop:tests:::72070b3b filter-links" = ""
-"wz-capi-coop:tests:::72070b3b filter-listeners" = ""
-"wz-capi-coop:tests:::72070b3b filter-room" = ""
-"wz-capi-coop:tests:::72070b3b get-to-peer" = ""
-"wz-capi-coop:tests:::72070b3b group-host" = ""
-"wz-capi-coop:tests:::72070b3b handshake-regions" = ""
-"wz-capi-coop:tests:::72070b3b handshake-sieve" = ""
-"wz-capi-coop:tests:::72070b3b host-pages" = ""
-"wz-capi-coop:tests:::72070b3b interest-answer" = ""
-"wz-capi-coop:tests:::72070b3b keep-alive-after-send" = ""
-"wz-capi-coop:tests:::72070b3b key-set-closed" = ""
-"wz-capi-coop:tests:::72070b3b lease-expiry-close" = ""
-"wz-capi-coop:tests:::72070b3b link-admission" = ""
-"wz-capi-coop:tests:::72070b3b link-facts" = ""
-"wz-capi-coop:tests:::72070b3b link-history-gate" = ""
-"wz-capi-coop:tests:::72070b3b link-peer" = ""
-"wz-capi-coop:tests:::72070b3b link-report" = ""
-"wz-capi-coop:tests:::72070b3b link-settings" = ""
-"wz-capi-coop:tests:::72070b3b listen-host-names" = ""
-"wz-capi-coop:tests:::72070b3b listen-in-background" = ""
-"wz-capi-coop:tests:::72070b3b liveliness-get" = ""
-"wz-capi-coop:tests:::72070b3b liveliness-to-self" = ""
-"wz-capi-coop:tests:::72070b3b lookup-walk" = ""
-"wz-capi-coop:tests:::72070b3b memory-rows" = ""
-"wz-capi-coop:tests:::72070b3b multicast-beside-unicast" = ""
-"wz-capi-coop:tests:::72070b3b multicast-locator-keys" = ""
-"wz-capi-coop:tests:::72070b3b multicast-loopback" = ""
-"wz-capi-coop:tests:::72070b3b multicast-send-hold" = ""
-"wz-capi-coop:tests:::72070b3b node-clock" = ""
-"wz-capi-coop:tests:::72070b3b prepared-group-puts" = ""
-"wz-capi-coop:tests:::72070b3b publish-fallback" = ""
-"wz-capi-coop:tests:::72070b3b publish-reached-targets" = ""
-"wz-capi-coop:tests:::72070b3b push-runs" = ""
-"wz-capi-coop:tests:::72070b3b query-replies-with-final" = ""
-"wz-capi-coop:tests:::72070b3b reassembly-router" = ""
-"wz-capi-coop:tests:::72070b3b remote-declaration-watch" = ""
-"wz-capi-coop:tests:::72070b3b replay-cache" = ""
-"wz-capi-coop:tests:::72070b3b request-put-del" = ""
-"wz-capi-coop:tests:::72070b3b resource-snapshot" = ""
-"wz-capi-coop:tests:::72070b3b runtime-plan" = ""
-"wz-capi-coop:tests:::72070b3b rx-key-plans" = ""
-"wz-capi-coop:tests:::72070b3b sample-verdict" = ""
-"wz-capi-coop:tests:::72070b3b scout" = ""
-"wz-capi-coop:tests:::72070b3b scout-group-socket" = ""
-"wz-capi-coop:tests:::72070b3b scout-rx-verdicts" = ""
-"wz-capi-coop:tests:::72070b3b scouting-ext-read-past" = ""
-"wz-capi-coop:tests:::72070b3b set-reads" = ""
-"wz-capi-coop:tests:::72070b3b shared-key-ids" = ""
-"wz-capi-coop:tests:::72070b3b std" = ""
-"wz-capi-coop:tests:::72070b3b stream-socket-buffers" = ""
-"wz-capi-coop:tests:::72070b3b ticker" = ""
-"wz-capi-coop:tests:::72070b3b time-base" = ""
-"wz-capi-coop:tests:::72070b3b tls-mbedtls" = ""
-"wz-capi-coop:tests:::72070b3b tx-expiry-run" = ""
-"wz-capi-coop:tests:::72070b3b tx-fragment-credit" = ""
-"wz-capi-coop:tests:::72070b3b tx-held-wait" = ""
-"wz-capi-coop:tests:::72070b3b udp-listen" = ""
+"wz-capi-coop:tests:::75465db8" = "wz-capi-coop|lane|tests::|"
+"wz-capi-coop:tests:::75465db8 -default" = ""
+"wz-capi-coop:tests:::75465db8 accept-cookie" = ""
+"wz-capi-coop:tests:::75465db8 accept-pending-close" = ""
+"wz-capi-coop:tests:::75465db8 admission-retry" = ""
+"wz-capi-coop:tests:::75465db8 advanced" = ""
+"wz-capi-coop:tests:::75465db8 app-transport" = ""
+"wz-capi-coop:tests:::75465db8 c-library-form" = ""
+"wz-capi-coop:tests:::75465db8 call-cause" = ""
+"wz-capi-coop:tests:::75465db8 close-undeclarations" = ""
+"wz-capi-coop:tests:::75465db8 declarations-synced-event" = ""
+"wz-capi-coop:tests:::75465db8 dial-address-reader" = ""
+"wz-capi-coop:tests:::75465db8 entity-link-rules" = ""
+"wz-capi-coop:tests:::75465db8 event-ring" = ""
+"wz-capi-coop:tests:::75465db8 ext-body-rules" = ""
+"wz-capi-coop:tests:::75465db8 face-send-places" = ""
+"wz-capi-coop:tests:::75465db8 filter-links" = ""
+"wz-capi-coop:tests:::75465db8 filter-listeners" = ""
+"wz-capi-coop:tests:::75465db8 filter-room" = ""
+"wz-capi-coop:tests:::75465db8 get-to-peer" = ""
+"wz-capi-coop:tests:::75465db8 group-host" = ""
+"wz-capi-coop:tests:::75465db8 group-link-once" = ""
+"wz-capi-coop:tests:::75465db8 handshake-regions" = ""
+"wz-capi-coop:tests:::75465db8 handshake-sieve" = ""
+"wz-capi-coop:tests:::75465db8 host-pages" = ""
+"wz-capi-coop:tests:::75465db8 interest-answer" = ""
+"wz-capi-coop:tests:::75465db8 keep-alive-after-send" = ""
+"wz-capi-coop:tests:::75465db8 key-set-closed" = ""
+"wz-capi-coop:tests:::75465db8 lease-expiry-close" = ""
+"wz-capi-coop:tests:::75465db8 link-admission" = ""
+"wz-capi-coop:tests:::75465db8 link-capacity" = ""
+"wz-capi-coop:tests:::75465db8 link-dtls" = ""
+"wz-capi-coop:tests:::75465db8 link-facts" = ""
+"wz-capi-coop:tests:::75465db8 link-history-gate" = ""
+"wz-capi-coop:tests:::75465db8 link-peer" = ""
+"wz-capi-coop:tests:::75465db8 link-report" = ""
+"wz-capi-coop:tests:::75465db8 link-settings" = ""
+"wz-capi-coop:tests:::75465db8 link-times" = ""
+"wz-capi-coop:tests:::75465db8 link-tls-psk" = ""
+"wz-capi-coop:tests:::75465db8 link-tls-psk-legacy-suite" = ""
+"wz-capi-coop:tests:::75465db8 link-write-filter" = ""
+"wz-capi-coop:tests:::75465db8 listen-host-names" = ""
+"wz-capi-coop:tests:::75465db8 listen-in-background" = ""
+"wz-capi-coop:tests:::75465db8 listen-set" = ""
+"wz-capi-coop:tests:::75465db8 liveliness-get" = ""
+"wz-capi-coop:tests:::75465db8 liveliness-to-self" = ""
+"wz-capi-coop:tests:::75465db8 lookup-walk" = ""
+"wz-capi-coop:tests:::75465db8 memory-rows" = ""
+"wz-capi-coop:tests:::75465db8 multicast-beside-unicast" = ""
+"wz-capi-coop:tests:::75465db8 multicast-locator-keys" = ""
+"wz-capi-coop:tests:::75465db8 multicast-loopback" = ""
+"wz-capi-coop:tests:::75465db8 multicast-send-hold" = ""
+"wz-capi-coop:tests:::75465db8 node-clock" = ""
+"wz-capi-coop:tests:::75465db8 prepared-group-puts" = ""
+"wz-capi-coop:tests:::75465db8 publish-fallback" = ""
+"wz-capi-coop:tests:::75465db8 publish-reached-targets" = ""
+"wz-capi-coop:tests:::75465db8 push-runs" = ""
+"wz-capi-coop:tests:::75465db8 query-replies-with-final" = ""
+"wz-capi-coop:tests:::75465db8 reassembly-router" = ""
+"wz-capi-coop:tests:::75465db8 remote-declaration-watch" = ""
+"wz-capi-coop:tests:::75465db8 replay-cache" = ""
+"wz-capi-coop:tests:::75465db8 request-put-del" = ""
+"wz-capi-coop:tests:::75465db8 resource-snapshot" = ""
+"wz-capi-coop:tests:::75465db8 runtime-plan" = ""
+"wz-capi-coop:tests:::75465db8 rx-key-plans" = ""
+"wz-capi-coop:tests:::75465db8 sample-verdict" = ""
+"wz-capi-coop:tests:::75465db8 scout" = ""
+"wz-capi-coop:tests:::75465db8 scout-group-socket" = ""
+"wz-capi-coop:tests:::75465db8 scout-rx-verdicts" = ""
+"wz-capi-coop:tests:::75465db8 scouting-ext-read-past" = ""
+"wz-capi-coop:tests:::75465db8 set-reads" = ""
+"wz-capi-coop:tests:::75465db8 shared-key-ids" = ""
+"wz-capi-coop:tests:::75465db8 std" = ""
+"wz-capi-coop:tests:::75465db8 stream-socket-buffers" = ""
+"wz-capi-coop:tests:::75465db8 ticker" = ""
+"wz-capi-coop:tests:::75465db8 time-base" = ""
+"wz-capi-coop:tests:::75465db8 tls-mbedtls" = ""
+"wz-capi-coop:tests:::75465db8 tx-expiry-run" = ""
+"wz-capi-coop:tests:::75465db8 tx-fragment-credit" = ""
+"wz-capi-coop:tests:::75465db8 tx-held-wait" = ""
+"wz-capi-coop:tests:::75465db8 udp-listen" = ""
 
 # The read task's threads started with what the program stated of them (`task-attributes`):
 # the CPU stated read back from the thread, and a value the host does not take refused. Run in
@@ -2504,16 +2524,16 @@
 # What the close of a session does with what its links owe, in a build whose every send ends in the
 # call that makes it (without `reader-never-waits`): beside a read task, and where one thread steps
 # the faces a listener takes.
-"wz-capi-coop:tests::close_drain:::34d2097d" = "wz-capi-coop|hook|tests::close_drain::|"
-"wz-capi-coop:tests::close_drain:::34d2097d -default" = ""
-"wz-capi-coop:tests::close_drain:::34d2097d connectivity" = ""
-"wz-capi-coop:tests::close_drain:::34d2097d listen" = ""
-"wz-capi-coop:tests::close_drain:::34d2097d push" = ""
-"wz-capi-coop:tests::close_drain:::34d2097d query" = ""
-"wz-capi-coop:tests::close_drain:::34d2097d query-replies-with-final" = ""
-"wz-capi-coop:tests::close_drain:::34d2097d queryable" = ""
-"wz-capi-coop:tests::close_drain:::34d2097d std" = ""
-"wz-capi-coop:tests::close_drain:::34d2097d threads" = ""
+"wz-capi-coop:tests::close_drain:::6a163cc5" = "wz-capi-coop|hook|tests::close_drain::|"
+"wz-capi-coop:tests::close_drain:::6a163cc5 -default" = ""
+"wz-capi-coop:tests::close_drain:::6a163cc5 connectivity" = ""
+"wz-capi-coop:tests::close_drain:::6a163cc5 listen" = ""
+"wz-capi-coop:tests::close_drain:::6a163cc5 push" = ""
+"wz-capi-coop:tests::close_drain:::6a163cc5 query" = ""
+"wz-capi-coop:tests::close_drain:::6a163cc5 query-replies-with-final" = ""
+"wz-capi-coop:tests::close_drain:::6a163cc5 queryable" = ""
+"wz-capi-coop:tests::close_drain:::6a163cc5 std" = ""
+"wz-capi-coop:tests::close_drain:::6a163cc5 threads" = ""
 "wz-capi-coop:tests::close_drain:::d6b26028" = "wz-capi-coop|hook|tests::close_drain::|"
 "wz-capi-coop:tests::close_drain:::d6b26028 -default" = ""
 "wz-capi-coop:tests::close_drain:::d6b26028 connectivity" = ""
@@ -2522,16 +2542,16 @@
 "wz-capi-coop:tests::close_drain:::d6b26028 query" = ""
 "wz-capi-coop:tests::close_drain:::d6b26028 queryable" = ""
 "wz-capi-coop:tests::close_drain:::d6b26028 std" = ""
-"wz-capi-coop:tests::close_rest:::34d2097d" = "wz-capi-coop|hook|tests::close_rest::|"
-"wz-capi-coop:tests::close_rest:::34d2097d -default" = ""
-"wz-capi-coop:tests::close_rest:::34d2097d connectivity" = ""
-"wz-capi-coop:tests::close_rest:::34d2097d listen" = ""
-"wz-capi-coop:tests::close_rest:::34d2097d push" = ""
-"wz-capi-coop:tests::close_rest:::34d2097d query" = ""
-"wz-capi-coop:tests::close_rest:::34d2097d query-replies-with-final" = ""
-"wz-capi-coop:tests::close_rest:::34d2097d queryable" = ""
-"wz-capi-coop:tests::close_rest:::34d2097d std" = ""
-"wz-capi-coop:tests::close_rest:::34d2097d threads" = ""
+"wz-capi-coop:tests::close_rest:::6a163cc5" = "wz-capi-coop|hook|tests::close_rest::|"
+"wz-capi-coop:tests::close_rest:::6a163cc5 -default" = ""
+"wz-capi-coop:tests::close_rest:::6a163cc5 connectivity" = ""
+"wz-capi-coop:tests::close_rest:::6a163cc5 listen" = ""
+"wz-capi-coop:tests::close_rest:::6a163cc5 push" = ""
+"wz-capi-coop:tests::close_rest:::6a163cc5 query" = ""
+"wz-capi-coop:tests::close_rest:::6a163cc5 query-replies-with-final" = ""
+"wz-capi-coop:tests::close_rest:::6a163cc5 queryable" = ""
+"wz-capi-coop:tests::close_rest:::6a163cc5 std" = ""
+"wz-capi-coop:tests::close_rest:::6a163cc5 threads" = ""
 "wz-capi-coop:tests::close_rest:::d6b26028" = "wz-capi-coop|hook|tests::close_rest::|"
 "wz-capi-coop:tests::close_rest:::d6b26028 -default" = ""
 "wz-capi-coop:tests::close_rest:::d6b26028 connectivity" = ""
@@ -2789,6 +2809,14 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
 
+# Why an endpoint of a session is no link, asked of the session with no callback (`call-cause`): a
+# name with no address, a node that refuses, answers nothing or is full, and a port held elsewhere.
+"wz-capi-coop:tests::endpoint_facts:::0bb8c25d" = "wz-capi-coop|hook|tests::endpoint_facts::|"
+"wz-capi-coop:tests::endpoint_facts:::0bb8c25d call-cause" = ""
+"wz-capi-coop:tests::endpoint_facts:::0bb8c25d listen-host-names" = ""
+"wz-capi-coop:tests::endpoint_facts:::0bb8c25d query" = ""
+"wz-capi-coop:tests::endpoint_facts:::0bb8c25d queryable" = ""
+
 # The sends of a build without `reader-never-waits`, each of which ends in the call that makes it
 # (docs/design/reader-stops-for-room.md, section 7): beside a read task, the faces under the
 # session's send lock, as zenoh-pico's locks.
@@ -2952,11 +2980,11 @@
 
 # An address that states one link (`link-capacity`) refuses the next peer's open and takes another
 # once the first goes. One build with the row of `tests::listen::` that ends two handshakes.
-"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055" = "wz-capi-coop|hook|tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes|"
-"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055 connectivity" = ""
-"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055 link-capacity" = ""
-"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055 query" = ""
-"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055 queryable" = ""
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:88ce564a" = "wz-capi-coop|hook|tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes|"
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:88ce564a connectivity" = ""
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:88ce564a link-capacity" = ""
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:88ce564a query" = ""
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:88ce564a queryable" = ""
 
 # The filters' scopes where a publisher may be declared for one node (`publish-target`): its put is
 # kept for that node's face. The faces share the session's send lock in this form.
@@ -2966,16 +2994,16 @@
 
 # A link's own rule for the write filters (`link-write-filter`): each way a put is made, a
 # querier's get, the links a filter answers, a group and the open of a session that routes.
-"wz-capi-coop:tests::filter_scope:::58cddb3c" = "wz-capi-coop|hook|tests::filter_scope::|"
-"wz-capi-coop:tests::filter_scope:::58cddb3c app-transport" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c filter-links" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c group" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c key-matching-listener" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c link-write-filter" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c listen" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c query" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c queryable" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c router" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993" = "wz-capi-coop|hook|tests::filter_scope::|"
+"wz-capi-coop:tests::filter_scope:::d363a993 app-transport" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 filter-links" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 group" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 key-matching-listener" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 link-write-filter" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 listen" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 query" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 queryable" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 router" = ""
 
 # The same build's write filter under the `fixed-keys` profile, whose deployments share a key
 # dictionary (`tests::filter_scope::`, the module path; the module asks `listen`).
@@ -3631,6 +3659,20 @@
 "wz-capi-coop:tests::held_puts:::44be52f9 std" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 threads" = ""
 
+# A put beside a reader that holds answers, whose thread is the model's.
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb" = "wz-capi-coop|hook|tests::held_puts::answers::a_put_beside_the_reader|"
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb -default" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb key-matching-listener" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb listen" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb model" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb push" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb query" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb queryable" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb reader-never-waits" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb replay-cache" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb std" = ""
+"wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb threads" = ""
+
 # A publisher gated on each link by its history (`link-history-gate`), in the world: the links
 # that come up after the gate, opened by an answer over the link or by the wait, and a put the
 # history makes while it answers, compiled with `listen`, which dials the links beside the first.
@@ -3728,6 +3770,13 @@
 "wz-capi-coop:tests::host_tls:::b127c5cb link-expiry" = ""
 "wz-capi-coop:tests::host_tls:::b127c5cb listen" = ""
 "wz-capi-coop:tests::host_tls:::b127c5cb quic-datagram" = ""
+
+# A dial of another pre-shared key told as the secure channel's failure with the channel's own number
+# (`call-cause`), which the rows above build as a refusal of one word.
+"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:82fbf19c" = "wz-capi-coop|hook|tests::host_tls::a_dial_of_another_pre_shared_key_is_refused|"
+"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:82fbf19c call-cause" = ""
+"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:82fbf19c link-tls-psk" = ""
+"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:82fbf19c listen" = ""
 
 # The host's FIFOs as every ABI composes them (`unixpipe-host`): two clients of one listener,
 # each over a pair of its own, and the request FIFO's mode. No other row builds the feature.
@@ -3957,10 +4006,10 @@
 
 # A count of links past what the session holds, or stated for an endpoint it dials, refused at the
 # open (`link-capacity`).
-"wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:82ef1996" = "wz-capi-coop|hook|tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open|"
-"wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:82ef1996 link-capacity" = ""
-"wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:82ef1996 query" = ""
-"wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:82ef1996 queryable" = ""
+"wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:5be8001e" = "wz-capi-coop|hook|tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open|"
+"wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:5be8001e link-capacity" = ""
+"wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:5be8001e query" = ""
+"wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:5be8001e queryable" = ""
 
 # A datagram the host refuses, and one that meets the end of its link's socket, counted lost to the
 # link (`link-facts`) at both ends of a `udp/` link, and the ended link dialled again at once; and the
@@ -3977,11 +4026,11 @@
 
 # A link past the count its address states, refused as it ends its handshake and told to nobody
 # (`link-capacity`).
-"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055" = "wz-capi-coop|hook|tests::listen::a_link_past_the_count_its_address_states_never_comes_up|"
-"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 connectivity" = ""
-"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 link-capacity" = ""
-"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 query" = ""
-"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 queryable" = ""
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:88ce564a" = "wz-capi-coop|hook|tests::listen::a_link_past_the_count_its_address_states_never_comes_up|"
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:88ce564a connectivity" = ""
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:88ce564a link-capacity" = ""
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:88ce564a query" = ""
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:88ce564a queryable" = ""
 
 # The listener on a `udp/` port read as a team under the concurrent-reads policy (`read-team`,
 # its owners a driver turns, `driven-reader`, on faces the session takes and joins,
@@ -4184,6 +4233,13 @@
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c local-queryable" = ""
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c replay-cache" = ""
 
+# A put whose link goes in its wait is counted lost once by its session (`session-counts`), and one a
+# link that ended did not take is told why the link ended (`call-cause`).
+"wz-capi-coop:tests::lost_in_a_wait:::0b1462d3" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::0b1462d3 call-cause" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0b1462d3 listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0b1462d3 session-counts" = ""
+
 # The same calls in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), which wait for room with that
 # lock let go of.
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
@@ -4193,13 +4249,6 @@
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 listen" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 model" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 publish-targets" = ""
-
-# A put whose link goes in its wait is counted lost once by its session (`session-counts`), and one a
-# link that ended did not take is told why the link ended (`call-cause`).
-"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
-"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 call-cause" = ""
-"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 listen" = ""
-"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 session-counts" = ""
 
 # The same calls where the faces share the send lock and a call waits for room with nothing held
 # (`reader-never-waits` without `face-send-places`).
@@ -4533,17 +4582,17 @@
 "wz-capi-coop:tests::own_lease:::95ce875f query" = ""
 "wz-capi-coop:tests::own_lease:::95ce875f queryable" = ""
 "wz-capi-coop:tests::own_lease:::95ce875f time-base" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c" = "wz-capi-coop|hook|tests::own_lease::|"
-"wz-capi-coop:tests::own_lease:::b1dce04c declare" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c keep-alive-after-send" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c lease-beside-read" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c listen" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c model" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c push" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c query" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c queryable" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c read-team" = ""
-"wz-capi-coop:tests::own_lease:::b1dce04c time-base" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e" = "wz-capi-coop|hook|tests::own_lease::|"
+"wz-capi-coop:tests::own_lease:::d8eb237e declare" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e keep-alive-after-send" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e lease-beside-read" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e listen" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e model" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e push" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e query" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e queryable" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e read-team" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e time-base" = ""
 
 # What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 # makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
@@ -4800,6 +4849,18 @@
 "wz-capi-coop:tests::put_targets:::8cb79542 query" = ""
 "wz-capi-coop:tests::put_targets:::8cb79542 queryable" = ""
 
+# Where a send waits for its links' room with nothing held (`reader-never-waits`): a put that loses
+# one of several links it waits for is told that link's slot (`link-sets`) and its end
+# (`call-cause`).
+"wz-capi-coop:tests::put_targets:::c0dcae10" = "wz-capi-coop|hook|tests::put_targets::|"
+"wz-capi-coop:tests::put_targets:::c0dcae10 call-cause" = ""
+"wz-capi-coop:tests::put_targets:::c0dcae10 link-sets" = ""
+"wz-capi-coop:tests::put_targets:::c0dcae10 listen" = ""
+"wz-capi-coop:tests::put_targets:::c0dcae10 publish-targets" = ""
+"wz-capi-coop:tests::put_targets:::c0dcae10 query" = ""
+"wz-capi-coop:tests::put_targets:::c0dcae10 queryable" = ""
+"wz-capi-coop:tests::put_targets:::c0dcae10 reader-never-waits" = ""
+
 # A publish addressed to a set of nodes (`publish-targets`): a listener's put to sets of the two
 # clients that dialled it, the session's own subscribers among them.
 "wz-capi-coop:tests::put_targets:::ca9cb1ab" = "wz-capi-coop|hook|tests::put_targets::|"
@@ -4924,11 +4985,11 @@
 
 # A peer that restarts at the address its old link stands on, over `udp/` (`udp-listen`) and over TCP,
 # and a node that dials from the address of its session of before.
-"wz-capi-coop:tests::restarted_peer:::7e57a4d1" = "wz-capi-coop|hook|tests::restarted_peer::|"
-"wz-capi-coop:tests::restarted_peer:::7e57a4d1 connectivity" = ""
-"wz-capi-coop:tests::restarted_peer:::7e57a4d1 query" = ""
-"wz-capi-coop:tests::restarted_peer:::7e57a4d1 queryable" = ""
-"wz-capi-coop:tests::restarted_peer:::7e57a4d1 udp-listen" = ""
+"wz-capi-coop:tests::restarted_peer:::4339eb72" = "wz-capi-coop|hook|tests::restarted_peer::|"
+"wz-capi-coop:tests::restarted_peer:::4339eb72 connectivity" = ""
+"wz-capi-coop:tests::restarted_peer:::4339eb72 query" = ""
+"wz-capi-coop:tests::restarted_peer:::4339eb72 queryable" = ""
+"wz-capi-coop:tests::restarted_peer:::4339eb72 udp-listen" = ""
 
 # How long an open that tries again goes on, by a stated schedule's rule and by zenoh-pico's
 # (`tests::retry_budget::`): its dials and its ports, the ports named by a host the world's
@@ -5590,18 +5651,19 @@
 
 # The same values where several threads read the session (`concurrent-reads`), so that a callback
 # of the one way may run beside the other's.
-"wz-capi-coop:tests::two_ways:::b3c07d15" = "wz-capi-coop|hook|tests::two_ways::|"
-"wz-capi-coop:tests::two_ways:::b3c07d15 app-transport" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 concurrent-reads" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 declare" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 face-send-places" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 group" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 group-link-once" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 link-sets" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 listen" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 push" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 query" = ""
-"wz-capi-coop:tests::two_ways:::b3c07d15 queryable" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a" = "wz-capi-coop|hook|tests::two_ways::|"
+"wz-capi-coop:tests::two_ways:::a9b3f59a app-transport" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a concurrent-reads" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a declare" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a face-send-places" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a group" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a group-link-once" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a link-sets" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a listen" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a model" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a push" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a query" = ""
+"wz-capi-coop:tests::two_ways:::a9b3f59a queryable" = ""
 
 # A value a session says both on a link and through a group (`group-link-once`), handed once by the
 # policy and twice without it, with the subscribers that hear some links alone (`link-sets`).
@@ -6340,6 +6402,15 @@
 "wz-capi-pico:--test=log_sink:16d8302e session-step" = ""
 "wz-capi-pico:--test=log_sink:16d8302e time-base" = ""
 
+# The same file in the library of one thread, whose full fifo says once that it drops.
+"wz-capi-pico:--test=log_sink:7256a6bc" = "wz-capi-pico|lane|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:7256a6bc -default" = ""
+"wz-capi-pico:--test=log_sink:7256a6bc link-tcp" = ""
+"wz-capi-pico:--test=log_sink:7256a6bc link-udp" = ""
+"wz-capi-pico:--test=log_sink:7256a6bc log-sink" = ""
+"wz-capi-pico:--test=log_sink:7256a6bc os-host" = ""
+"wz-capi-pico:--test=log_sink:7256a6bc single-thread" = ""
+
 # The same file with a transfer endpoint bound over a multicast group, whose samples it passes over
 # and tells the sink of once.
 "wz-capi-pico:--test=log_sink:795fef9f" = "wz-capi-pico|hook|--test=log_sink|"
@@ -6356,8 +6427,10 @@
 "wz-capi-pico:--test=log_sink:795fef9f time-base" = ""
 "wz-capi-pico:--test=log_sink:795fef9f transfer-endpoint" = ""
 
-# The same file with the `tls/` link: an open whose TLS material makes no channel says why in the log.
+# The same file with the `tls/` link and a config's document: an open whose TLS material makes no
+# channel says why in the log, and each setting an open took that no reader reads is told.
 "wz-capi-pico:--test=log_sink:b4fa01d2" = "wz-capi-pico|hook|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:b4fa01d2 config-document" = ""
 "wz-capi-pico:--test=log_sink:b4fa01d2 log-sink" = ""
 "wz-capi-pico:--test=log_sink:b4fa01d2 tls-mbedtls" = ""
 
@@ -6365,15 +6438,6 @@
 "wz-capi-pico:--test=log_sink:cbb2622e" = "wz-capi-pico|hook|--test=log_sink|"
 "wz-capi-pico:--test=log_sink:cbb2622e link-dtls" = ""
 "wz-capi-pico:--test=log_sink:cbb2622e log-sink" = ""
-
-# The same file in the library of one thread, whose full fifo says once that it drops.
-"wz-capi-pico:--test=log_sink:e8c120fd" = "wz-capi-pico|lane|--test=log_sink|"
-"wz-capi-pico:--test=log_sink:e8c120fd -default" = ""
-"wz-capi-pico:--test=log_sink:e8c120fd link-tcp" = ""
-"wz-capi-pico:--test=log_sink:e8c120fd link-udp" = ""
-"wz-capi-pico:--test=log_sink:e8c120fd log-sink" = ""
-"wz-capi-pico:--test=log_sink:e8c120fd os-host" = ""
-"wz-capi-pico:--test=log_sink:e8c120fd single-thread" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f" = "wz-capi-pico|hook|--test=memory_provider_doors|"
 "wz-capi-pico:--test=memory_provider_doors:7d06827f memory-provider" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f object-pool" = ""
@@ -6820,6 +6884,11 @@
 "wz-capi-pico:config_limits::tests::a_build_without_the_expiry_run_refuses_its_count:2863c48e os-host" = ""
 "wz-capi-pico:config_limits::tests::a_build_without_the_expiry_run_refuses_its_count:2863c48e peer" = ""
 
+# What a document names that no session reads, told to the library's log.
+"wz-capi-pico:config_members::tests:::0f8a3017" = "wz-capi-pico|hook|config_members::tests::|"
+"wz-capi-pico:config_members::tests:::0f8a3017 config-document" = ""
+"wz-capi-pico:config_members::tests:::0f8a3017 log-sink" = ""
+
 # The document's keys in the build with groups, where the listen list keeps one locator for the
 # key and hands each other group on as a row (`config_members::tests::`).
 "wz-capi-pico:config_members::tests:::8437c704" = "wz-capi-pico|hook|config_members::tests::|"
@@ -6905,6 +6974,11 @@
 # entry's share, and what the door refuses (`config_policy::tests::listen_entries`).
 "wz-capi-pico:config_policy::tests::listen_entries:::cb16041a" = "wz-capi-pico|hook|config_policy::tests::listen_entries::|"
 "wz-capi-pico:config_policy::tests::listen_entries:::cb16041a listen-set" = ""
+
+# The protections a document asks for, in a build whose listener has TLS.
+"wz-capi-pico:config_policy::tests::protections:::94a4f08d" = "wz-capi-pico|hook|config_policy::tests::protections::|"
+"wz-capi-pico:config_policy::tests::protections:::94a4f08d config-document" = ""
+"wz-capi-pico:config_policy::tests::protections:::94a4f08d tls-mbedtls" = ""
 
 # The document door reads `zext/e2e` and answers each refusal by its kind (`config-e2e`), and a
 # build without the capability refuses the member.
@@ -7281,6 +7355,7 @@
 # key opens nothing, an endpoint of no key is refused at the open, and each end reads the
 # dialler's address as its link names it (`connectivity`).
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489" = "wz-capi-pico|hook|files::dtls_coop_roundtrip::|"
+"wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 config-policy" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 connectivity" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 link-dtls" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 object-pool" = ""
@@ -7295,6 +7370,16 @@
 "wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 object-pool" = ""
 "wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 session-step" = ""
 "wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 time-base" = ""
+
+# What came of each endpoint of a session through its C door (`call-cause`), between sessions of the
+# simulated world: the merged executable needs `object-pool`, the world the other three.
+"wz-capi-pico:files::endpoint_door:::8c942636" = "wz-capi-pico|hook|files::endpoint_door::|"
+"wz-capi-pico:files::endpoint_door:::8c942636 app-transport" = ""
+"wz-capi-pico:files::endpoint_door:::8c942636 call-cause" = ""
+"wz-capi-pico:files::endpoint_door:::8c942636 config-drive" = ""
+"wz-capi-pico:files::endpoint_door:::8c942636 object-pool" = ""
+"wz-capi-pico:files::endpoint_door:::8c942636 session-step" = ""
+"wz-capi-pico:files::endpoint_door:::8c942636 time-base" = ""
 
 # The same handles in a build of one thread (`single-thread`), whose own locks are flags: a handle's
 # lock keeps the program's threads out there too, and no call of one reaches the pools, whose lock
@@ -8226,6 +8311,23 @@
 "wz-capi-pico:message_payload:::9f9f5e21 message-payload" = ""
 "wz-capi-pico:message_payload:::9f9f5e21 object-pool" = ""
 
+# A session that states no policy keeps its link through a callback longer than the lease, its
+# keep-alives sent beside the read (`lease-beside-read`): the build of `models::own_lease::` below.
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d" = "wz-capi-pico|hook|models::a_callback_that_blocks_past_the_lease_leaves|"
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d advanced" = ""
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d app-transport" = ""
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d config-drive" = ""
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d config-policy" = ""
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d lease-beside-read" = ""
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d liveliness" = ""
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d model" = ""
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d peer" = ""
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d placed-channels" = ""
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d query" = ""
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d queryable" = ""
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d session-step" = ""
+"wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d time-base" = ""
+
 # A replay cache dropped beside the read tasks of its sessions, searched (`model`): the drop waits
 # for the room a link is about to have (`models::dropped_cache::`).
 "wz-capi-pico:models::dropped_cache:::611eb4e2" = "wz-capi-pico|hook|models::dropped_cache::|"
@@ -8846,15 +8948,15 @@
 "wz-capi-pico:tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row:cfa3830e listen-set" = ""
 "wz-capi-pico:tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row:cfa3830e tls-mbedtls" = ""
 
+# A `tls/` endpoint's pre-shared key with TLS 1.2's exchange of a key (`link-tls-psk-legacy-suite`):
+# an endpoint whose `min_tls_version` is 1.2 takes it, which the leg below refuses.
+"wz-capi-pico:tls_config::tests::psk:::0090f755" = "wz-capi-pico|hook|tls_config::tests::psk::|"
+"wz-capi-pico:tls_config::tests::psk:::0090f755 link-tls-psk-legacy-suite" = ""
+
 # A `tls/` endpoint's pre-shared key and identity (`link-tls-psk`): read from the locator alone,
 # at their bounds, and every combination no link is made of refused (`tls_config::tests::psk::`).
 "wz-capi-pico:tls_config::tests::psk:::71cd7497" = "wz-capi-pico|hook|tls_config::tests::psk::|"
 "wz-capi-pico:tls_config::tests::psk:::71cd7497 link-tls-psk" = ""
-
-# The same with TLS 1.2's exchange of a key (`link-tls-psk-legacy-suite`): an endpoint whose
-# `min_tls_version` is 1.2 takes it, which the leg above refuses.
-"wz-capi-pico:tls_config::tests::psk:::78de329e" = "wz-capi-pico|hook|tls_config::tests::psk::|"
-"wz-capi-pico:tls_config::tests::psk:::78de329e link-tls-psk-legacy-suite" = ""
 
 # The TLS library's memory door refuses a null base or no length (Mbed TLS, built as the row
 # that names the link's certificate names).
@@ -8884,6 +8986,11 @@
 "wz-capi-pico:token_state::tests::sessions:::b21f7880 switch-doors" = ""
 "wz-capi-pico:token_state::tests::sessions:::b21f7880 time-base" = ""
 "wz-capi-pico:token_state::tests::sessions:::b21f7880 token-state" = ""
+
+# The names of a setting no reader reads, cut at the log's bound (`told_names`).
+"wz-capi-pico:told_names:::0f8a3017" = "wz-capi-pico|hook|told_names::|"
+"wz-capi-pico:told_names:::0f8a3017 config-document" = ""
+"wz-capi-pico:told_names:::0f8a3017 log-sink" = ""
 
 # The transfer endpoint driven from C (`zext_transfer_endpoint_*`): the module's unit tests, two
 # endpoints over the doors on a loopback the test carries, and every door's refusals.
@@ -8942,6 +9049,13 @@
 "wz-capi-pico:transmit_hold:::1354e915 testing-doors" = ""
 "wz-capi-pico:transmit_hold:::706d3397" = "wz-capi-pico|hook|transmit_hold::|"
 "wz-capi-pico:transmit_hold:::706d3397 transmit-hold" = ""
+
+# What a config states and its session does not read, by kind (`unread_settings`), with the `tls/`
+# link and its pre-shared key.
+"wz-capi-pico:unread_settings:::9a31e733" = "wz-capi-pico|hook|unread_settings::|"
+"wz-capi-pico:unread_settings:::9a31e733 config-document" = ""
+"wz-capi-pico:unread_settings:::9a31e733 link-tls-psk" = ""
+"wz-capi-pico:unread_settings:::9a31e733 log-sink" = ""
 
 # The liveliness token and subscriber as kinds a declaration orders (`liveliness`), which the
 # crates whose door or engine serves them turn on: a token's key admitted in the token's role
@@ -9786,8 +9900,10 @@
 
 # What a write is told of a datagram its stack refused alone (`call-cause`): why, and the number the
 # stack gave.
-"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:cee55bec" = "wz-runtime-coop|hook|erased_socket::tests::a_datagram_refused_alone_|"
-"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:cee55bec call-cause" = ""
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:37991a77" = "wz-runtime-coop|hook|erased_socket::tests::a_datagram_refused_alone_|"
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:37991a77 alloc" = ""
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:37991a77 call-cause" = ""
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:37991a77 session-unicast" = ""
 
 # The faces of a session where the departures of their links are held for watchers
 # (`connectivity`): the dial role's face whose link was lost reads its departure told before
@@ -10073,17 +10189,17 @@
 "wz-runtime-coop:stream_link::tests:::43f3d306" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests:::43f3d306 quic-datagram" = ""
 
+# A stream link whose end is told by the kinds that fit it (`call-cause`): a stream that ends
+# inside a unit is told apart from one that ends between two.
+"wz-runtime-coop:stream_link::tests:::468c8ec5" = "wz-runtime-coop|hook|stream_link::tests::|"
+"wz-runtime-coop:stream_link::tests:::468c8ec5 alloc" = ""
+"wz-runtime-coop:stream_link::tests:::468c8ec5 session-unicast" = ""
+"wz-runtime-coop:stream_link::tests:::468c8ec5 wz-session-core/call-cause" = ""
+
 # A stream link's promise of room on its ring (`room-promises`): held from every sender that asks
 # for room until the permit drops, and taken by the promise's own frame.
 "wz-runtime-coop:stream_link::tests:::561b2707" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests:::561b2707 room-promises" = ""
-
-# A stream link whose end is told by the kinds that fit it (`call-cause`): a stream that ends
-# inside a unit is told apart from one that ends between two.
-"wz-runtime-coop:stream_link::tests:::a8a471df" = "wz-runtime-coop|hook|stream_link::tests::|"
-"wz-runtime-coop:stream_link::tests:::a8a471df alloc" = ""
-"wz-runtime-coop:stream_link::tests:::a8a471df session-unicast" = ""
-"wz-runtime-coop:stream_link::tests:::a8a471df wz-session-core/call-cause" = ""
 
 # The lean transport's stream framing (`transport-lowlatency`): once lean, a link frames and
 # reads each batch behind a length of four bytes, and a length past its buffer ends it.
@@ -10669,24 +10785,24 @@
 # in every row whose build has tick alone, and red here. The features are the lend-only unicast
 # set with a group, the batch and a link's own times. The filter is EMPTY so a test added later is
 # claimed without touching this row.
-"wz-session-core:*:1ba10ec5" = "wz-session-core|hook||"
-"wz-session-core:*:1ba10ec5 carries-keep-alive-after-send" = ""
-"wz-session-core:*:1ba10ec5 codec-close" = ""
-"wz-session-core:*:1ba10ec5 codec-frame" = ""
-"wz-session-core:*:1ba10ec5 codec-init-body" = ""
-"wz-session-core:*:1ba10ec5 codec-keep-alive" = ""
-"wz-session-core:*:1ba10ec5 codec-open-body" = ""
-"wz-session-core:*:1ba10ec5 codec-push" = ""
-"wz-session-core:*:1ba10ec5 link-times" = ""
-"wz-session-core:*:1ba10ec5 pubsub-put" = ""
-"wz-session-core:*:1ba10ec5 session-multicast" = ""
-"wz-session-core:*:1ba10ec5 session-unicast" = ""
-"wz-session-core:*:1ba10ec5 session-unicast-accept" = ""
-"wz-session-core:*:1ba10ec5 session-unicast-open" = ""
-"wz-session-core:*:1ba10ec5 storage-profile" = ""
-"wz-session-core:*:1ba10ec5 transport-batching" = ""
-"wz-session-core:*:1ba10ec5 transport-keepalive" = ""
-"wz-session-core:*:1ba10ec5 tx-lend-only" = ""
+"wz-session-core:*:119fe502" = "wz-session-core|hook||"
+"wz-session-core:*:119fe502 carries-keep-alive-after-send" = ""
+"wz-session-core:*:119fe502 codec-close" = ""
+"wz-session-core:*:119fe502 codec-frame" = ""
+"wz-session-core:*:119fe502 codec-init-body" = ""
+"wz-session-core:*:119fe502 codec-keep-alive" = ""
+"wz-session-core:*:119fe502 codec-open-body" = ""
+"wz-session-core:*:119fe502 codec-push" = ""
+"wz-session-core:*:119fe502 link-times" = ""
+"wz-session-core:*:119fe502 pubsub-put" = ""
+"wz-session-core:*:119fe502 session-multicast" = ""
+"wz-session-core:*:119fe502 session-unicast" = ""
+"wz-session-core:*:119fe502 session-unicast-accept" = ""
+"wz-session-core:*:119fe502 session-unicast-open" = ""
+"wz-session-core:*:119fe502 storage-profile" = ""
+"wz-session-core:*:119fe502 transport-batching" = ""
+"wz-session-core:*:119fe502 transport-keepalive" = ""
+"wz-session-core:*:119fe502 tx-lend-only" = ""
 
 # The receive key plans (`rx-key-plans`): a delivery plan in each alias row of a peer's,
 # read by the message that names the key by the alias, whose tests (the plan's compile, its count
@@ -11050,9 +11166,9 @@
 
 # The table where a link's end is told by the kinds that fit it (`call-cause`), with a place of a
 # stream's storage lent: a commit or a send past what was handed out is told as this side's finding.
-"wz-session-core:app_link_table:::2cafb46d" = "wz-session-core|hook|app_link_table::|"
-"wz-session-core:app_link_table:::2cafb46d app-link-lend" = ""
-"wz-session-core:app_link_table:::2cafb46d call-cause" = ""
+"wz-session-core:app_link_table:::10617039" = "wz-session-core|hook|app_link_table::|"
+"wz-session-core:app_link_table:::10617039 app-link-lend" = ""
+"wz-session-core:app_link_table:::10617039 call-cause" = ""
 
 # The table where a count is one thread's alone to let go of (`wz-own`'s `one-thread`): a wake is made
 # in its hold, the waker kept by its side until a wait or the release, and counted as every other.
@@ -11210,6 +11326,11 @@
 # to its tag and written back by its name, which a build without it reads as no link's.
 "wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:df2f579f" = "wz-session-core|hook|endpoint::tests::a_scheme_is_read_to_its_tag|"
 "wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:df2f579f link-quic-datagram" = ""
+
+# What came of each endpoint of a session (`call-cause`): a row an endpoint, its tries counted and
+# its last failure kept once a later try brings a link up.
+"wz-session-core:endpoint_tries:::e7f3f7d3" = "wz-session-core|hook|endpoint_tries::|"
+"wz-session-core:endpoint_tries:::e7f3f7d3 call-cause" = ""
 
 # The rules of an extension chain zenoh-pico's reader does not have left out (`ext-body-rules`,
 # contract switch C33, a default of the crate), as the zenoh-pico preset builds the session
@@ -11540,18 +11661,26 @@
 
 # Why a link was lost where its end is told by the kinds that fit it (`call-cause`): an end inside
 # a unit apart from one between two, and what each lets a session do with its peer.
-"wz-session-core:link::tests:::d4da4fcd" = "wz-session-core|hook|link::tests::|"
-"wz-session-core:link::tests:::d4da4fcd call-cause" = ""
+"wz-session-core:link::tests:::e7f3f7d3" = "wz-session-core|hook|link::tests::|"
+"wz-session-core:link::tests:::e7f3f7d3 call-cause" = ""
+
+# A failed channel told with its own number (`call-cause`), and below, in the same build, an end
+# inside a unit told apart from one between two and the notes of a link's life by its endpoint.
+"wz-session-core:link::tests::a_channels_failure_is_told_with_its_own_number:22e0a49b" = "wz-session-core|hook|link::tests::a_channels_failure_is_told_with_its_own_number|"
+"wz-session-core:link::tests::a_channels_failure_is_told_with_its_own_number:22e0a49b call-cause" = ""
+"wz-session-core:link::tests::a_channels_failure_is_told_with_its_own_number:22e0a49b session-unicast" = ""
+"wz-session-core:link::tests::a_channels_failure_is_told_with_its_own_number:22e0a49b storage-profile" = ""
 
 # The kind of wz's own DTLS link (`link-dtls`): its row of the kind table and the protocol a
 # rule names it by.
 "wz-session-core:link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule:0cdc68d1" = "wz-session-core|hook|link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule|"
 "wz-session-core:link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule:0cdc68d1 link-dtls" = ""
 
-# A link that ended inside a unit told apart from one that ended between two (`call-cause`).
-"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:023d4667" = "wz-session-core|hook|link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two|"
-"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:023d4667 call-cause" = ""
-"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:023d4667 storage-profile" = ""
+# As `link::tests::a_channels_failure_is_told_with_its_own_number` (`call-cause`).
+"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:22e0a49b" = "wz-session-core|hook|link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two|"
+"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:22e0a49b call-cause" = ""
+"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:22e0a49b session-unicast" = ""
+"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:22e0a49b storage-profile" = ""
 
 # Every kind and every protocol listed once with the DTLS link built (`link-dtls`).
 "wz-session-core:link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol:0cdc68d1" = "wz-session-core|hook|link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol|"
@@ -11559,9 +11688,9 @@
 
 # The table that admits a session's links, counting those of an endpoint that states how many it
 # holds (`link-capacity`), in a build whose new links may take a held one's place.
-"wz-session-core:link_admission::book_tests:::329794c5" = "wz-session-core|hook|link_admission::book_tests::|"
-"wz-session-core:link_admission::book_tests:::329794c5 carries-link-takeover" = ""
-"wz-session-core:link_admission::book_tests:::329794c5 link-capacity" = ""
+"wz-session-core:link_admission::book_tests:::b91271f6" = "wz-session-core|hook|link_admission::book_tests::|"
+"wz-session-core:link_admission::book_tests:::b91271f6 carries-link-takeover" = ""
+"wz-session-core:link_admission::book_tests:::b91271f6 link-capacity" = ""
 
 # A node's book of its links where two to one node both ran the multilink extension.
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7" = "wz-session-core|hook|link_admission::book_tests::links_that_both_ran|"
@@ -11597,6 +11726,12 @@
 "wz-session-core:link_life:::ee56a85f face-departures" = ""
 "wz-session-core:link_life:::ee56a85f session-unicast" = ""
 "wz-session-core:link_life:::ee56a85f session-unicast-accept" = ""
+
+# As `link::tests::a_channels_failure_is_told_with_its_own_number` (`call-cause`).
+"wz-session-core:link_life::state_look_tests::each_try_of_an_endpoint:22e0a49b" = "wz-session-core|hook|link_life::state_look_tests::each_try_of_an_endpoint|"
+"wz-session-core:link_life::state_look_tests::each_try_of_an_endpoint:22e0a49b call-cause" = ""
+"wz-session-core:link_life::state_look_tests::each_try_of_an_endpoint:22e0a49b session-unicast" = ""
+"wz-session-core:link_life::state_look_tests::each_try_of_an_endpoint:22e0a49b storage-profile" = ""
 
 # A build whose every policy keeps its default alone closes no link for another: the session core's
 # dev-dependency on itself would otherwise keep every value of `reliable-gap-reconnect`.
@@ -11801,31 +11936,31 @@
 # only such a build compiles the readers of; a path read from the crate's directory.
 "wz-session-core:policy_document:::85880824" = "wz-session-core|hook|policy_document::|"
 "wz-session-core:policy_document:::85880824 @env:WZ_SESSION_PROFILES_FILE=tests/profiles/build_profiles.toml" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3" = "wz-session-core|hook|policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window|"
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 -default" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 alloc" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 codec-close" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 codec-frame" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 codec-init-body" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 codec-keep-alive" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 codec-open-body" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 codec-push" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 interest-answer" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 keyexpr-dollar-star" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 keyexpr-includes" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 keyexpr-wildcard-double" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 keyexpr-wildcard-single" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 log" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 policy-selection" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 pubsub-put" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 request-put-del" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 session-unicast" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 session-unicast-accept" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 session-unicast-open" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 south-subregions" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 transport-fragmentation" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 transport-keepalive" = ""
-"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:c2f259c3 tx-lend-only" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7" = "wz-session-core|hook|policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window|"
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 -default" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 alloc" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 codec-close" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 codec-frame" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 codec-init-body" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 codec-keep-alive" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 codec-open-body" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 codec-push" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 interest-answer" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 keyexpr-dollar-star" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 keyexpr-includes" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 keyexpr-wildcard-double" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 keyexpr-wildcard-single" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 log" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 policy-selection" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 pubsub-put" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 request-put-del" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 session-unicast" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 session-unicast-accept" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 session-unicast-open" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 south-subregions" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 transport-fragmentation" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 transport-keepalive" = ""
+"wz-session-core:policy_document::tests::a_build_without_the_declaration_watch_refuses_its_window:f414d3d7 tx-lend-only" = ""
 "wz-session-core:policy_document::tests::a_build_without_the_expiry_run_refuses_its_count:c2f259c3" = "wz-session-core|hook|policy_document::tests::a_build_without_the_expiry_run_refuses_its_count|"
 "wz-session-core:policy_document::tests::a_build_without_the_expiry_run_refuses_its_count:c2f259c3 -default" = ""
 "wz-session-core:policy_document::tests::a_build_without_the_expiry_run_refuses_its_count:c2f259c3 alloc" = ""
@@ -12088,14 +12223,6 @@
 "wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 declare-token" = ""
 "wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 rx-in-place" = ""
 "wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 session-unicast" = ""
-
-# What a link states of the write filters (`link-write-filter`), told to its actions before the
-# handshake and kept by a reopen.
-"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16" = "wz-session-core|hook|session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen|"
-"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16 codec-init-body" = ""
-"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16 codec-open-body" = ""
-"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16 link-write-filter" = ""
-"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16 session-unicast" = ""
 
 # The same build form as the rows of `c2f259c3` below, which has no `tcp-mss-batch` (a default
 # left out with the others): the batch a TCP link is advertised with is the configured one, as
@@ -12361,6 +12488,15 @@
 "wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 session-keeps-keyexprs" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 storage-profile" = ""
+
+# What a link states of the write filters (`link-write-filter`), told to its actions before the
+# handshake and kept by a reopen.
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:8419586c" = "wz-session-core|hook|session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen|"
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:8419586c codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:8419586c codec-open-body" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:8419586c link-write-filter" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:8419586c session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:8419586c storage-profile" = ""
 
 # What a retraction names on a link under `on-use` (`keyexpr-declare-on-use`), in the heap
 # session's build with every declaration kind, where the link holds the key expressions it
@@ -13174,6 +13310,11 @@
 "wz-session-core:text_out::tests:::912fb12d" = "wz-session-core|hook|text_out::tests::|"
 "wz-session-core:text_out::tests:::912fb12d host-address-text" = ""
 
+# A refusal told by its kind and its host's number, and a handshake's end by the peer's Close
+# (`call-cause`), which no build without it holds.
+"wz-session-core:transport_refusal:::e7f3f7d3" = "wz-session-core|hook|transport_refusal::|"
+"wz-session-core:transport_refusal:::e7f3f7d3 call-cause" = ""
+
 # A group's batching send with no unicast session: the batch flush and the open batch's close
 # are `transport_tx`'s, which a group sends through too, so the frame reliability they read
 # must be built where a group batches (`frame_encode::frame_wire_reliability`). No row above
@@ -13222,8 +13363,8 @@
 
 # Which links did not take a write, and why the first did not, kept for the thread that made it
 # (`call-cause`).
-"wz-session-core:write_failure:::cee55bec" = "wz-session-core|hook|write_failure::|"
-"wz-session-core:write_failure:::cee55bec call-cause" = ""
+"wz-session-core:write_failure:::e7f3f7d3" = "wz-session-core|hook|write_failure::|"
+"wz-session-core:write_failure:::e7f3f7d3 call-cause" = ""
 
 # Fixed-memory step S4 — the same crate under the LEND-ONLY send profile, a
 # separate row because `tx-lend-only` (forwarded to wz-session-core) turns the

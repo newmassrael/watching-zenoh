@@ -544,7 +544,7 @@ fn a_batch_under_the_handshakes_room_holds_its_buffers_at_the_room() {
 /// buffer holds the whole batch a peer may send; a session that dials a stream keeps slots of the
 /// whole batch, the CONTROL. Turned red by slots laid out at the receive buffers' length whatever
 /// the links (`arena::slot_capacity`), by a stream's slot cut to a datagram's, or by a session
-/// read as datagrams alone while it names a `tcp/` endpoint (`arena::opens_streams`).
+/// read as datagrams alone while it names a `tcp/` endpoint (`arena::PlanShape::opening`).
 #[cfg(wz_links_lent)]
 #[test]
 fn a_session_of_datagrams_alone_holds_its_slots_at_the_datagram_mtu() {

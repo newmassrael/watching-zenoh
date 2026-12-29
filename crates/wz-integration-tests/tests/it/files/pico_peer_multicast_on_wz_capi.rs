@@ -370,8 +370,52 @@ fn recorded_while_running(programs: &[OnGroup<'_>]) -> Vec<Vec<u8>> {
     datagrams
 }
 
+/// The one Interest a session of wz's drop-in asks the group it joins beside what upstream's
+/// program declares: the subscribers and queryables its members declared before it joined, and
+/// each one after.
+const ASKED_BESIDE: &str = "Interest(1, [current,future,subscribers,queryables], )";
+
+/// The Interest by which a session of zenoh-pico built with
+/// `Z_FEATURE_MULTICAST_DECLARATIONS` pulls the keyexprs of the group it joins, and the one a
+/// session of wz's drop-in asks in its place, which is [`ASKED_BESIDE`]'s with the keyexprs in it.
+const PULLED: &str = "Interest(1, [current,keyexprs], )";
+const PULLED_WITH_ASKED: &str = "Interest(1, [current,future,keyexprs,subscribers,queryables], )";
+
+/// `declarations` with each entity and Interest numbered from `first` in place of the least id
+/// among them. Those ids are of one count, which a session of zenoh-pico starts at 1 and a session
+/// of wz that joins a group at a place its zid gives it, as a zenoh-pico member keeps what every
+/// member declared in one table by the id alone (`vendor/zenoh-pico/src/session/liveliness.c` @
+/// `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`). A keyexpr's
+/// id is of a table of its own and stands as it is.
+fn numbered_from(first: u64, declarations: &BTreeSet<String>) -> BTreeSet<String> {
+    /// The name before a declaration's id, the id and what follows it; `None` for a keyexpr's.
+    fn parts(declaration: &str) -> Option<(&str, u64, &str)> {
+        let (name, rest) = declaration.split_once('(')?;
+        let (id, rest) = rest.split_once(',')?;
+        if name.ends_with("kexpr") {
+            return None;
+        }
+        Some((name, id.parse().ok()?, rest))
+    }
+    let least = declarations
+        .iter()
+        .filter_map(|declaration| parts(declaration))
+        .map(|(_, id, _)| id)
+        .min();
+    declarations
+        .iter()
+        .map(|declaration| match (parts(declaration), least) {
+            (Some((name, id, rest)), Some(least)) => {
+                format!("{name}({},{rest}", id - least + first)
+            }
+            _ => declaration.clone(),
+        })
+        .collect()
+}
+
 /// Upstream's `z_sub.c`, `z_queryable.c` and `z_liveliness.c` put the same declarations on the
-/// group on wz's drop-in as on the real library, which sends a session's declarations over
+/// group on wz's drop-in as on the real library, behind the one Interest wz asks beside them
+/// ([`ASKED_BESIDE`]) and numbered from it. The real library sends a session's declarations over
 /// whatever transport it holds (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `z_result_t _z_send_declare(`), its multicast declarations switch left at its default 0.
 ///
@@ -417,21 +461,25 @@ fn upstream_examples_on_wz_declare_on_a_multicast_group_as_the_real_library_does
             real.iter().any(|d| d.contains(key)),
             "the real {example} declared nothing on {key}: {real:#?}"
         );
-        if wz != real {
+        let mut expected = numbered_from(2, &real);
+        expected.insert(ASKED_BESIDE.to_owned());
+        if numbered_from(1, &wz) != expected {
             differ.push(format!("{example}: real {real:?}, wz {wz:?}"));
         }
     }
     assert!(
         differ.is_empty(),
-        "upstream's examples on wz declare on the group otherwise than on the real library:\n{}",
+        "upstream's examples on wz declare on the group otherwise than on the real library and the \
+         one Interest wz asks beside:\n{}",
         differ.join("\n")
     );
 }
 
 /// With pico's `Z_FEATURE_MULTICAST_DECLARATIONS=1`, upstream's examples put the same
 /// declarations and interests on the group on wz's drop-in built with `multicast-declarations`
-/// as on the real library built with the switch: the open-time interest that pulls the
-/// members' keyexprs (`vendor/zenoh-pico/src/session/interest.c` @
+/// as on the real library built with the switch, numbered from the first: the open-time interest that
+/// pulls the members' keyexprs, which wz's asks their subscribers and queryables by as well
+/// ([`PULLED_WITH_ASKED`]) (`vendor/zenoh-pico/src/session/interest.c` @
 /// `z_result_t _z_interest_pull_resource_from_peers(_z_session_t *zn) {`), a write filter's
 /// interest, and each entity's declaration.
 ///
@@ -475,7 +523,13 @@ fn upstream_examples_with_multicast_declarations_declare_on_a_group_as_the_real_
             real.iter().any(|d| d.contains(key)),
             "the real {example} declared nothing on {key}: {real:#?}"
         );
-        if wz != real {
+        let mut expected = numbered_from(1, &real);
+        assert!(
+            expected.remove(PULLED),
+            "the real {example} pulled no keyexpr of the group: {real:#?}"
+        );
+        expected.insert(PULLED_WITH_ASKED.to_owned());
+        if numbered_from(1, &wz) != expected {
             differ.push(format!("{example}: real {real:?}, wz {wz:?}"));
         }
     }

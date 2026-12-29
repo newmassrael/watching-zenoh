@@ -1805,6 +1805,115 @@ fn a_reply_a_driving_program_makes_again_is_not_lost() {
     }
 }
 
+/// A blocking put its program gave up partway holds nothing of its link up, whichever channel and
+/// priority it rode: once the peer reads again the end of an answer its link was owed leaves in the next
+/// step, the program sending nothing more, and so does a declaration, and a reliable put is taken. So it is
+/// where the program drives the session, whose put is refused at once, and where the library does, whose
+/// put waited. The CONTROLS are that the put was refused with a part of it written, and that the answer's
+/// end was held up while the peer read nothing. Turned red by a chain kept for a program that may not come
+/// back (`wz_session_core::tx_deadline::waits_for_no_maker`).
+#[cfg(all(feature = "app-transport", wz_runtime_link_owes))]
+#[test]
+fn a_put_the_program_gave_up_holds_nothing_of_its_link_up() {
+    use wz_capi_port::{SessionDrive, WireKey};
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::{CongestionControl, Priority};
+    use wz_session_core::reliability::Reliability;
+    /// Far more than the link's own buffers hold.
+    const GIVEN_UP: usize = 200_000;
+    #[derive(Clone, Copy, Debug)]
+    enum After {
+        End,
+        Put,
+        Declaration,
+    }
+    let given_up = |driven: bool, reliability, priority, after| {
+        let of = format!("driven {driven}, {reliability:?}, {priority:?}, {after:?}");
+        let sim = Sim::new(1);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                tx_queue: waits_of(WAIT_US)(TxQueueConf {
+                    expiry_keeps_session: true,
+                    ..config.tx_queue
+                }),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+        let engine = match driven {
+            true => sim.open_ip_begun(config),
+            false => sim.open_ip(config),
+        };
+        sim.steps_until(&engine, 0, "the link to be up", || engine.faces_up() == 1);
+        let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
+        let into = kept.clone();
+        declare(&engine, "demo/held/**", move |engine, _, row| {
+            *into.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(RID, "demo/held/a"));
+        sim.steps_until(&engine, 0, "the query to be kept", || {
+            kept.lock().unwrap().is_some()
+        });
+        sim.rest(&engine);
+        let put = |payload: &[u8], priority, reliability| {
+            let options = PublishOptions::put()
+                .with_priority(priority)
+                .with_reliability(reliability)
+                .with_congestion_control(CongestionControl::Block);
+            engine
+                .publish_on_wire_all("demo/down", &WireKey::literal(), payload, &options)
+                .is_ok()
+        };
+        sim.cut_the_next_write(STAND_IN_AT, 194);
+        assert!(!put(&[7; GIVEN_UP], priority, reliability), "CONTROL: {of}");
+        assert_eq!(sim.cut_writes().len(), 1, "CONTROL: {of}");
+        let declares = router.seen(|s| s.declares);
+        match after {
+            After::End => {
+                let row = kept.lock().unwrap().take().expect("the kept query");
+                engine.release_query(row);
+            }
+            After::Put => {}
+            After::Declaration => declare(&engine, "demo/after/**", |_, _, _| ()),
+        }
+        for _ in 0..4 {
+            SessionDrive::step_once(&*engine, 0).expect("the session steps");
+            sim.turn();
+        }
+        assert_eq!(heard_of(&router, RID).2, 0, "CONTROL: {of}");
+        sim.give_room(STAND_IN_AT);
+        SessionDrive::step_once(&*engine, 0).expect("the session steps");
+        sim.turn();
+        match after {
+            After::End => assert_eq!(heard_of(&router, RID), (0, 0, 1), "{of}"),
+            After::Put => {
+                assert!(put(b"after", Priority::Data, Reliability::Reliable), "{of}");
+                sim.rest(&engine);
+                let heard = router.seen(|s| s.samples.clone());
+                assert_eq!(heard, [("demo/down".into(), b"after".to_vec())], "{of}");
+            }
+            After::Declaration => {
+                assert_eq!(router.seen(|s| s.declares), declares + 1, "{of}");
+            }
+        }
+        assert_eq!(engine.faces_up(), 1, "{of}");
+        assert!(!router.ended(), "{of}");
+    };
+    for driven in [true, false] {
+        for reliability in [Reliability::Reliable, Reliability::BestEffort] {
+            for priority in [Priority::RealTime, Priority::Data, Priority::Background] {
+                for after in [After::End, After::Put, After::Declaration] {
+                    given_up(driven, reliability, priority, after);
+                }
+            }
+        }
+    }
+}
+
 /// An answer short of replies refused for want of room is told so, by one Err ahead of its Final, however
 /// many others go after them, and the link counts each of those refused lost once. The CONTROL is as
 /// many refused as the query remembers, each made again once the others went: the answer is whole, and

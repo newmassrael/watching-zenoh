@@ -58,7 +58,7 @@ use crate::UdpDriver;
 /// the scouting FSM per cycle — see the module doc for why that split is the
 /// load-bearing part.
 pub struct ScoutedGroup {
-    /// The joined scouting socket. `tokio`'s mutex rather than `std`'s because
+    /// The socket the Scout leaves from and its Hello comes back to. `tokio`'s mutex rather than `std`'s because
     /// the guard is held across the `await` that drives the cycle.
     driver: tokio::sync::Mutex<UdpDriver>,
     /// The Scout this plan re-emits. Cloned into a fresh [`ScoutWindow`]
@@ -72,8 +72,8 @@ pub struct ScoutedGroup {
 }
 
 impl ScoutedGroup {
-    /// Retain `driver` (a socket already joined to the scouting group) as the
-    /// re-scouting plan for a reconnect supervisor.
+    /// Retain `driver` (a socket that sends to the scouting group and reads what
+    /// comes back to it) as the re-scouting plan for a reconnect supervisor.
     ///
     /// `params.exit_on_first` is FORCED on rather than trusted from the caller,
     /// and pico is why: `_z_locators_by_scout` passes `true` to
