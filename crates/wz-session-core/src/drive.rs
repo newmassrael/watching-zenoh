@@ -1082,22 +1082,55 @@ fn admit_head_in_place<
     head: HeadGates,
     on_event: &mut F,
 ) -> HeadAdmission {
+    let verdict = judge_head(read_for, &head);
+    if verdict == Some(crate::sn::RxAdmit::Accept) {
+        return HeadAdmission::Admitted { missing: 0 };
+    }
+    refuse_frame(read_for, engine, head.head, head.unit, verdict, on_event)
+}
+
+/// The verdict of the gates on `head`, its unit counted and the link's receive stamp moved: none for
+/// a priority the session negotiated no QoS for.
+#[cfg(feature = "codec-frame")]
+#[inline(always)]
+fn judge_head<R: SessionRuntime, T: TimeSource>(
+    read_for: ReadFor<'_, R, T>,
+    head: &HeadGates,
+) -> Option<crate::sn::RxAdmit> {
     let HeadGates {
-        head,
-        received_ms,
-        unit,
-    } = head;
+        head, received_ms, ..
+    } = *head;
     // The datagram's bytes were counted when it was read (`account_datagram`); the head is one
     // transport message of it.
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(read_for.actions);
     read_for.actions.stamp_rx_activity_at(received_ms);
     let known = read_for.actions.negotiated_qos() || head.priority == crate::qos::Priority::DEFAULT;
-    let verdict = known.then(|| read_for.actions.admit_rx_head(read_for.peer, head));
-    if verdict == Some(crate::sn::RxAdmit::Accept) {
-        return HeadAdmission::Admitted { missing: 0 };
-    }
-    refuse_frame(read_for, engine, head, unit, verdict, on_event)
+    known.then(|| read_for.actions.admit_rx_head(read_for.peer, head))
+}
+
+/// [`admit_head_in_place`] of a reliable `Frame` that carries nothing. On a link that may lose a
+/// datagram it is the keep-alive of a peer that repeats the last number it used
+/// (`SessionLinkActions::send_repeated_number`): an old number is one that came, and nothing is
+/// refused, and a new one is that of a frame the link lost, judged as the jump past it would be. A
+/// link that brings each message once lost none, and the head is judged as any other.
+#[cfg(feature = "codec-frame")]
+#[cold]
+#[inline(never)]
+fn admit_repeated<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    read_for: ReadFor<'_, R, T>,
+    engine: &mut SessionEngine<R, T>,
+    head: HeadGates,
+    on_event: &mut F,
+) -> HeadAdmission {
+    use crate::sn::RxAdmit;
+    let verdict = match judge_head(read_for, &head) {
+        verdict if read_for.actions.link.brings_each_once() => verdict,
+        Some(RxAdmit::Stale) => return HeadAdmission::Dropped,
+        Some(RxAdmit::Accept) => Some(RxAdmit::Gap { missing: 1 }),
+        verdict => verdict,
+    };
+    refuse_frame(read_for, engine, head.head, head.unit, verdict, on_event)
 }
 
 /// What becomes of a `Frame` or a `Fragment` whose head is not the next on its channel: `verdict`
@@ -2563,7 +2596,12 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             received_ms,
             unit: HeadOf::Frame,
         };
-        match admit_head_in_place(read_for, engine, gates, on_event) {
+        let admission = if crate::sn::GAPS_ARE_REACTED_TO && reliable && records_at >= unit.len() {
+            admit_repeated(read_for, engine, gates, on_event)
+        } else {
+            admit_head_in_place(read_for, engine, gates, on_event)
+        };
+        match admission {
             HeadAdmission::Admitted { .. } => {}
             // A frame the SN gate refused is dropped with its records, and the batch goes on
             // behind them: a frame of the other reliability may follow it in the same batch.

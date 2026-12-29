@@ -9133,6 +9133,13 @@ pub(crate) fn open_refusal_code(refused: &wz_capi_coop::OpenError) -> ZResult {
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
         // judges it again with the same rule.
         OpenError::KeyWireForm(_) => crate::result::Z_EINVAL,
+        // A policy that paces a datagram link's fragments, by numbers the config left unstated, or in
+        // a build that paces none.
+        OpenError::FragmentPacing(wz_capi_coop::PacingRefused::Unstated(unstated)) => {
+            wz_session_core::diag_warn!("z_open: {unstated}");
+            crate::result::Z_ERR_CONFIG_INVALID_VALUE
+        }
+        OpenError::FragmentPacing(_) => crate::result::ZEXT_ERR_UNSUPPORTED,
         OpenError::Arena(ArenaRefused::Limit { .. })
         | OpenError::SnResolution(_)
         | OpenError::LeaseSpentSilent { .. } => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
@@ -9783,6 +9790,33 @@ mod coop_open_refusal_tests {
                     coop_open_refusal(&refused),
                     Z_ERR_TRANSPORT_OPEN_FAILED,
                     "{refused:?}"
+                );
+            }
+        }
+    }
+
+    /// A dial the network refused, and one the host had no socket for, answer pico's failed transport
+    /// whether the build tells why (`call-cause`) or not: the code a program branches on is the same,
+    /// and the cause is read beside it. Turned red by a told refusal given a code of its own.
+    #[test]
+    fn a_refused_dial_answers_one_code_whether_or_not_it_is_told_why() {
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        use wz_session_core::transport_refusal::LinkOpenError;
+        for (refused, kind) in [
+            (LinkOpenError::Refused, LinkCauseKind::Refused),
+            (LinkOpenError::Refused, LinkCauseKind::Unreachable),
+            (LinkOpenError::Exhausted, LinkCauseKind::NoSocket),
+        ] {
+            for why in [refused, refused.told_by(|| LinkCause::new(kind, 7))] {
+                let open = OpenError::Unreachable(EndpointRefusal::new(
+                    EndpointAt::Dial(0),
+                    Refusal::Link(why),
+                ));
+                assert_eq!(
+                    coop_open_refusal(&open),
+                    Z_ERR_TRANSPORT_OPEN_FAILED,
+                    "{open:?}"
                 );
             }
         }
