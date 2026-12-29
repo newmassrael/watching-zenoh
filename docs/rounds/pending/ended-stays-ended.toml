@@ -1,0 +1,33 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A message being received that failed by its silence was received after all when its last piece came later: in arrival order a piece says no place, so any piece heard under a name that was over opened a new message, and a protocol that says only which piece is the last handed over the end of a message as a whole one. A message now ends once. The place that names a failed one passes over what comes under the name up to the piece that says it is the last, and the message after that is whole. The same holds for a message whose first piece found every place taken, which was opened in its middle once a place was free. What is passed over may be the next message sent again under the name, so its last piece tells the program of the failure once more, of 0 bytes; and a sender made again under another node goes on with none of the former's. A sender that puts on after its receiver gave a transfer up is answered with an abort again, where the protocol has one.
+'''
+changes = '''
+- wz-app-schema receiving.rs: a place and the name it remembers say whether their message was left unfinished; only a protocol in arrival order that offers nothing and says the last piece passes anything over
+- the name stays for twice the lease from the failure or from the last piece passed over, whichever is later
+- a protocol that says a message's length and never its last piece keeps what it did: each piece after a failure is the first of a message
+- a place given to another message keeps the name of the failed one, and a message no place was free for has its name kept where a place has no failure to remember
+- one abort for all the late pieces that come between two puts
+- zext/transfer_endpoint.h says which pieces are of no message, whose node tells them apart, that the failure is told again, and which protocols cannot tell a rest from the next message; no type, value or function changes
+- deploy/ssot_census.toml: a place and what it remembers of the transfer before are two facts
+'''
+verification = '''
+- cargo test -p wz-app-schema --lib transfer_endpoint:: : 112 passed at the tip, one of them a table of seven forms of a protocol, each followed by whole messages under the same name and another, from the same node and another
+- cargo test -p wz-capi-pico --lib transfer_endpoint:: : 40 passed at 325154d8862, which is the tip but for comments of a test
+- cargo test -p wz-capi-c --lib transfer_endpoint:: : 18 passed at c1e2a1f3c96
+- cargo check --release of wz-capi-pico in the forms host-peer-ext-admin and host-peer-ext-admin-st: green at c1e2a1f3c96, whose product code is the tip's but for a comment of the header
+- cargo clippy -D warnings, all targets, of wz-app-schema, wz-capi-pico and wz-capi-c: green at 325154d8862
+- a program that plays every form of a protocol through the pico door, built from c1e2a1f3c96 in both shipped forms by another lane: no message lost in silence and none received wrong
+- the 18 static gates 0 at 325154d8862, and the landing preflight 0 at the tip against 8ba84b32b33
+- not run: the tests against the code before the change, mutants, the sizes of the images, and anything for Windows
+'''
+carry = '''
+- a whole message is lost with no word where one place saw two messages fail and a third comes under another name: the place still names both, and nothing is told
+- where more messages are passed over at once than places can remember, the rest of one more is received as a whole message
+- a protocol that says a message's length and never its last piece or a place: the rest of a failed message and the front of the next one add up to the length and are received as one message, as before
+- a node is the far end of the link a sample came over: behind two routers a sender whose way changes is taken for another, and the rest of its failed message for a message
+- a name whose place was given to another message is told by the name alone, whatever node sends under it: the message is passed over and told as a failure
+- a rest that comes later than twice the lease after the failure and after the last piece passed over is taken for a message
+- the time of a name counts from the failure, not from when the program asks for the event, which says no time
+- a protocol with no answers tells the sender nothing: it ends its message as sent though the receiver has it as failed
+'''
