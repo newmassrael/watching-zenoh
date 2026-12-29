@@ -865,7 +865,8 @@ unsafe fn put_left(
         passes_from: 0,
         gives_up: 0,
     };
-    zext_interface_after_answer(core::ptr::null(), addr_of_mut!(put).cast())
+    // The code is one put's of several, which the cache answers for as a whole.
+    crate::ffi::step(|| zext_interface_after_answer(core::ptr::null(), addr_of_mut!(put).cast()))
 }
 
 /// Copy `bytes` into an owned payload, moved into `put`.
