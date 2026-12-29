@@ -25,7 +25,7 @@ use rcgen::ExtendedKeyUsagePurpose;
 use common::{library, server_config, Authority, NOW_UNIX};
 use memory::{at, ConnectRefused, Dial, Network};
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
-use wz_session_core::link::LostCause;
+use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{TlsError, Trust};
 use wz_tls_mbedtls::stream::{ChainTrust, HandshakeBudget, TlsDial, TlsStreamError};
@@ -112,7 +112,8 @@ fn a_begun_dial_waits_for_nothing_while_the_peer_says_nothing() {
             waits: 7,
         })
         .dial(at(port));
-    assert!(matches!(waited, Err(LinkOpenError::Refused)));
+    let late = LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::Timeout, 0));
+    assert_eq!(waited.err(), Some(late));
     assert_eq!(
         network.waits(),
         8,
