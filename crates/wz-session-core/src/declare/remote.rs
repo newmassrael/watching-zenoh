@@ -951,6 +951,36 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .find(|id| rows.find(*id).is_none())
     }
 
+    /// Hold the entity a group's member said on `keyexpr` by `id` as the one it said on that key by
+    /// another id, if a row of it unheard is one: the member numbers what it declares anew, and that
+    /// row is let go of. Whether one was.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub(super) fn heard_as(
+        &mut self,
+        keys: &P::Keys,
+        kind: DeclKind,
+        id: u64,
+        keyexpr: &str,
+    ) -> bool {
+        use crate::id_map::IdMap;
+        use crate::wire_id::entity_sender;
+        let rows = self.rows(keys, kind).into_entries();
+        let before = rows
+            .filter(|(at, row)| entity_sender(*at) == entity_sender(id) && row.said.unheard())
+            .find_map(|(at, row)| (row.keyexpr.as_ref() == keyexpr).then_some(at));
+        // SAFETY: as `declared_ref`'s.
+        let mut rows =
+            unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
+        let Some(before) = before.and_then(|at| rows.unbind(at)) else {
+            return false;
+        };
+        if let Some(row) = rows.find_mut(id) {
+            row.said = before.said.marked(false);
+        }
+        true
+    }
+
     /// Hold the row `id` of a group's member under an id it declares nothing by, unheard, so what it
     /// declares by `id` from here on is another. Of a token its node took back the row is let go of.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]

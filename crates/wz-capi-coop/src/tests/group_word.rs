@@ -446,6 +446,12 @@ impl Group {
                     self.alive[key] = (0..NODES).any(heard);
                 } else if (0..NODES).any(heard) {
                     return Err("gone while a node that stands holds it".to_owned());
+                } else {
+                    // Of a node whose address ended: what it says from here on is news.
+                    for node in &mut self.nodes {
+                        let tokens = &node.tokens;
+                        node.heard.retain(|id| !tokens.contains(&(*id, key)));
+                    }
                 }
             }
         }
