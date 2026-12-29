@@ -1126,6 +1126,18 @@ impl TimesUs {
     }
 }
 
+/// How long the first link to an endpoint whose messages may be lost untold waits for the answers of
+/// its handshake before the endpoint is dialled again ([`UnicastLink::ask_in_turns`]), and what each
+/// link after it waits twice the last one's: the pace zenoh dials a node again at
+/// (`commons/zenoh-config/src/defaults.rs` @
+/// `period_init_ms: Some(ModeDependentValue::Unique(1000)),`, doubled by its
+/// `period_increase_factor`). Longer than a round trip of any network the two ends reach each other
+/// over, and short of the ten seconds zenoh and zenoh-pico wait on one lost message.
+const FIRST_ASK_US: u64 = 1_000_000;
+
+/// How often the wait of [`FIRST_ASK_US`] doubles before it grows no more: past an hour.
+const ASK_GROWTH: u8 = 12;
+
 /// Whether the endpoint dialled is dialled once more for an OpenAck that was lost
 /// ([`UnicastLink::dial_once_more`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1151,7 +1163,8 @@ struct LinkData {
     /// When the dial under way, and the handshake after it, are given up.
     deadline_us: u64,
     /// When a wait to dial again is over; while a dial whose time its handshake shares is under
-    /// way ([`OpenCounts`]), when that whole time is, `deadline_us` being the address's share.
+    /// way ([`OpenCounts`]), when that whole time is, `deadline_us` being the address's share, and
+    /// so while a link asked in turns runs its handshake (`asks`).
     until_us: u64,
     /// How many addresses its host has past the one the dial is under way to, which share what is
     /// left of its time ([`UnicastLink::dial_addresses`]).
@@ -1178,6 +1191,11 @@ struct LinkData {
     behind: bool,
     /// Whether the endpoint dialled is dialled once more ([`UnicastLink::dial_once_more`]).
     once_more: OnceMore,
+    /// How many links the endpoint dialled was asked over, each in its turn of the time its first
+    /// dial was given ([`UnicastLink::ask_in_turns`]): 0 of a link that waits for its answers all
+    /// of that time. While one runs its handshake, `until_us` holds when that whole time is over and
+    /// `deadline_us` when the turn is.
+    asks: u8,
     /// Whether the session goes on without the link once it was up and is lost with no endpoint
     /// to dial again ([`UnicastLink::rest_when_lost`]).
     rests_lost: bool,
@@ -1416,8 +1434,8 @@ impl LinkData {
         #[cfg(not(feature = "link-settings"))]
         let open_us = session_us;
         let deadline_us = now_us.saturating_add(open_us);
-        // The time of the first of the two dials, which its deadline still holds.
-        let deadline_us = if self.once_more == OnceMore::Made {
+        // The time of the endpoint's first dial, which its deadline still holds.
+        let deadline_us = if self.once_more == OnceMore::Made || self.asks != 0 {
             deadline_us.min(self.deadline_us)
         } else {
             deadline_us
@@ -1540,6 +1558,7 @@ impl UnicastLink {
                 rests_unreached: false,
                 behind: false,
                 once_more: OnceMore::No,
+                asks: 0,
                 rests_lost: false,
                 #[cfg(feature = "link-settings")]
                 dial_open_us: None,
@@ -1987,6 +2006,29 @@ impl UnicastLink {
         dials
     }
 
+    /// The link the last dial made, whose handshake begins at `now_us`, is over a network that may
+    /// lose what either end sends with nothing told to either: where its answers have not all come
+    /// within its turn ([`FIRST_ASK_US`]), the endpoint is dialled again, over and over within the
+    /// time its first dial was given. Told once the dial is reported made and before
+    /// [`LinkInput::HandshakeBegun`]; nothing for a link that was taken.
+    ///
+    /// Asked over a link of its own, and not by the same message sent again on the one it has: a node
+    /// that took the first and whose answer was lost, or is on its way yet, waits for the next
+    /// message of the handshake there and ends the link on any other
+    /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+    /// `"Received invalid message instead of an OpenSyn on {}: {:?}",`), so a message sent twice
+    /// would end a handshake that lost none.
+    pub fn ask_in_turns(&mut self, now_us: u64) {
+        if self.data.stage == DialStage::Made
+            && self.engine.get_current_state() == UnicastLinkState::Dialing
+        {
+            let turn_us = FIRST_ASK_US << self.data.asks.min(ASK_GROWTH);
+            self.data.asks = self.data.asks.saturating_add(1);
+            self.data.until_us = self.data.deadline_us;
+            self.data.deadline_us = now_us.saturating_add(turn_us).min(self.data.until_us);
+        }
+    }
+
     /// The row of the endpoint the link dials, or whose link's handshake runs: what names the
     /// endpoint of a dial under way or of the link it made, so the owner keeps no copy of it
     /// beside the dial. Row 0 for a taken face, which dials none of the session's endpoints.
@@ -2202,9 +2244,7 @@ impl UnicastLink {
                         Some(UnicastLinkEvent::HandshakeDone)
                     }
                     LinkInput::Ended if self.data.once_more == OnceMore::Owed => {
-                        self.dial_row(self.data.row);
-                        self.data.once_more = OnceMore::Made;
-                        Some(FROM_HANDSHAKING.next)
+                        Some(self.dial_again(OnceMore::Made))
                     }
                     LinkInput::Ended => Some(self.walk_on(now_us, &FROM_HANDSHAKING)),
                     LinkInput::HeldElsewhere => Some(if self.data.stays() {
@@ -2213,7 +2253,11 @@ impl UnicastLink {
                         UnicastLinkEvent::HandshakeGone
                     }),
                     _ if now_us >= self.data.deadline_us => {
-                        Some(self.walk_on(now_us, &FROM_HANDSHAKING))
+                        Some(if self.data.asks != 0 && now_us < self.data.until_us {
+                            self.dial_again(self.data.once_more)
+                        } else {
+                            self.walk_on(now_us, &FROM_HANDSHAKING)
+                        })
                     }
                     _ => None,
                 },
@@ -2571,6 +2615,7 @@ impl UnicastLink {
         self.data.row = row;
         self.data.stage = DialStage::Owed;
         self.data.once_more = OnceMore::No;
+        self.data.asks = 0;
         #[cfg(feature = "link-settings")]
         {
             self.data.dial_open_us = None;
@@ -2580,6 +2625,19 @@ impl UnicastLink {
                 self.data.dial_attempt_us = None;
             }
         }
+    }
+
+    /// Ready the dial of the endpoint whose handshake ends once more, within the time its first dial
+    /// was given: the event that asks for it.
+    fn dial_again(&mut self, once_more: OnceMore) -> UnicastLinkEvent {
+        let asks = self.data.asks;
+        if asks != 0 {
+            self.data.deadline_us = self.data.until_us;
+        }
+        self.dial_row(self.data.row);
+        self.data.once_more = once_more;
+        self.data.asks = asks;
+        FROM_HANDSHAKING.next
     }
 
     /// Raise `event`, the input's at endpoint `from`, and take the duties it ran; the wake is
@@ -2780,6 +2838,11 @@ impl FaceLife {
     /// [`UnicastLink::dial_once_more`].
     pub fn dial_once_more(&mut self, now_us: u64) -> bool {
         self.0.dial_once_more(now_us)
+    }
+
+    /// [`UnicastLink::ask_in_turns`].
+    pub fn ask_in_turns(&mut self, now_us: u64) {
+        self.0.ask_in_turns(now_us);
     }
 
     /// [`UnicastLink::end_retry`].
@@ -5640,6 +5703,92 @@ mod tests {
                 assert!(over.ends_session(), "past the retry's time: {told}");
             }
         }
+    }
+
+    /// A link that may lose its handshake untold is given a turn of the time its endpoint's first dial
+    /// was given, and the endpoint is dialled again as each is over: a second, then two, then four, and
+    /// the last what is left, past which the walk goes on to the endpoint after it, whose turns are a
+    /// second's from their first. A link that is not asked in turns is given all of that time at once,
+    /// one that ends within its turn is walked past as any is, and one whose OpenAck was lost is dialled
+    /// once more in the time of the first and asked on in turns. CONTROL: the turn under way is no
+    /// shorter than it was a microsecond before its end. Turned red by a turn that ends the walk of the
+    /// endpoint (`UnicastLink::dial_again`), by turns that do not grow or outlast the first dial's time,
+    /// and by a second endpoint that goes on with the first one's.
+    #[test]
+    fn an_endpoint_whose_link_may_lose_its_answers_is_dialled_again_in_turns() {
+        const OPEN_MS: u64 = 10_000;
+        let times = LinkTimes {
+            open_timeout_ms: OPEN_MS,
+            ..TIMES
+        };
+        let begun = |link: &mut UnicastLink, at_ms: u64| {
+            link.input(LinkInput::DialMade, at_ms * MS);
+            link.ask_in_turns(at_ms * MS);
+            link.input(LinkInput::HandshakeBegun, at_ms * MS);
+        };
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 2);
+        link.ask_in_turns(0);
+        assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
+        for (row, from_ms) in [(0, 0), (1, OPEN_MS)] {
+            for (at_ms, until_ms) in [(0, 1_000), (1_000, 3_000), (3_000, 7_000), (7_000, OPEN_MS)]
+            {
+                begun(link, from_ms + at_ms);
+                let over_us = (from_ms + until_ms) * MS;
+                assert_eq!(link.wake_at(0), Some(over_us), "endpoint {row}");
+                assert!(link.input(LinkInput::Tick, over_us - 1).is_empty());
+                let over = link.input(LinkInput::Tick, over_us);
+                if until_ms < OPEN_MS {
+                    assert_eq!(over.dial(), Some(row), "at {until_ms} ms");
+                } else if row == 0 {
+                    assert_eq!(over.dial(), Some(1), "the endpoint after it");
+                } else {
+                    assert!(over.ends_session());
+                }
+            }
+        }
+
+        let mut slot = MaybeUninit::uninit();
+        let waits = made(&mut slot, times, 1);
+        waits.input(LinkInput::Open, 0);
+        waits.input(LinkInput::DialMade, 0);
+        waits.input(LinkInput::HandshakeBegun, 0);
+        waits.ask_in_turns(0);
+        assert_eq!(waits.wake_at(0), Some(OPEN_MS * MS), "not asked in turns");
+
+        let mut slot = MaybeUninit::uninit();
+        let ended = made(&mut slot, times, 2);
+        ended.input(LinkInput::Open, 0);
+        begun(ended, 0);
+        assert_eq!(
+            ended.input(LinkInput::Ended, 500 * MS).dial(),
+            Some(1),
+            "ended within its turn"
+        );
+
+        let mut slot = MaybeUninit::uninit();
+        let refused = made(&mut slot, times, 1);
+        refused.input(LinkInput::Open, 0);
+        begun(refused, 0);
+        assert!(refused.dial_once_more(500 * MS));
+        assert_eq!(
+            refused.input(LinkInput::Ended, 500 * MS).dial(),
+            Some(0),
+            "its OpenAck lost"
+        );
+        begun(refused, 500);
+        assert_eq!(refused.wake_at(0), Some(2_500 * MS), "the second turn");
+        assert!(!refused.dial_once_more(600 * MS), "a third dial at once");
+        assert_eq!(refused.input(LinkInput::Tick, 2_500 * MS).dial(), Some(0));
+        begun(refused, 2_500);
+        assert_eq!(refused.wake_at(0), Some(6_500 * MS), "the third turn");
+        assert_eq!(refused.input(LinkInput::Tick, 6_500 * MS).dial(), Some(0));
+        begun(refused, 6_500);
+        assert_eq!(
+            refused.wake_at(0),
+            Some(OPEN_MS * MS),
+            "in the first's time"
+        );
     }
 
     /// An endpoint whose OpenAck was lost is dialled once more at once, whatever the open's retry,
