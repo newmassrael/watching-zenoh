@@ -588,21 +588,6 @@ pub(super) fn answer_init_ack(stream: &mut SimStream, ack: &[u8]) {
     );
 }
 
-/// Have `config` state that each `tcp/` address it listens on of the session's host holds `most`
-/// links at once, or that it states nothing.
-#[cfg(feature = "link-capacity")]
-pub(super) fn holding_at_most(config: &mut crate::tests::Stated, most: Option<u16>) {
-    use wz_session_core::link_settings::{LinkSettings, LinkStatements};
-    let mut statements = LinkStatements::new();
-    statements
-        .state(
-            &format!("tcp/{SESSION_HOST}:0"),
-            LinkSettings::default().with_max_links(most),
-        )
-        .expect("a count of links is a statement");
-    config.state_links(statements);
-}
-
 /// Of two peers that dial an address that states one link, the first to end its handshake is the
 /// address's link and the second is refused as it ends its: no watcher of the faces is told of it and
 /// it counts among none, though the session holds room for more. Once the first goes, the next peer
@@ -624,7 +609,7 @@ fn a_link_past_the_count_its_address_states_never_comes_up() {
             let (listener, endpoint) = world_listening(&sim, |config| {
                 config.max_faces = 3;
                 config.accept_pending = at_once;
-                holding_at_most(config, most);
+                config.hold_at_most(most);
             });
             let told: Arc<Mutex<Vec<FaceEventKind>>> = Arc::default();
             let into = told.clone();

@@ -119,7 +119,7 @@ fn two_entries_that_state_no_budget_share_the_sessions() {
 #[cfg(feature = "link-capacity")]
 #[test]
 fn each_address_holds_the_links_it_states_by_itself() {
-    use super::listen::{answer_init_ack, holding_at_most, init_acked, read_to_end};
+    use super::listen::{answer_init_ack, init_acked, read_to_end};
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (engine, _) = world_listener_on(&sim, SESSION_HOST, |config| {
@@ -128,7 +128,7 @@ fn each_address_holds_the_links_it_states_by_itself() {
                 format!("tcp/{SESSION_HOST}:0"),
             ]);
             config.max_faces = 3;
-            holding_at_most(config, Some(1));
+            config.hold_at_most(Some(1));
         });
         let [first, second]: [String; 2] = super::listened(&engine)
             .try_into()
