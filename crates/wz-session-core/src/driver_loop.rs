@@ -428,7 +428,8 @@ pub enum IterationEvent<'a, 'f> {
     /// declaration of the peer's may have been among them ([`crate::sn::GapEnd`]): fired before the
     /// frame that showed the jump is read, at every such jump. Whoever keeps what the peer declared
     /// reads it from here on as missing one, which reaches every entity
-    /// (`crate::slot_observer::SlotObserverOf::miss_declarations_among`), until the link is gone.
+    /// (`crate::slot_observer::SlotObserverOf::miss_declarations_among`), until the peer said again
+    /// what it declares (`crate::reask`) or the link is gone.
     /// Ungated, as the others. `Copy`.
     DeclarationsMissed,
     /// R311y784 — a multicast group peer left, by its own Close or by lease
