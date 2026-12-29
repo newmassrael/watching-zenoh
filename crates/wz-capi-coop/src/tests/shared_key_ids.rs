@@ -2182,9 +2182,13 @@ fn a_client_that_comes_up_after_a_plan_is_told_the_key_before_a_put_names_it() {
 /// The node the dialling session of the shared-dictionary tests runs on, as its config states it.
 const DIALLER_ADDRESS: [u8; 4] = [10, 0, 0, 3];
 
-/// A peer under `policy` listening on [`listen_at`] with no zid of its own, holding `ids`,
+/// A peer under `policy` listening on [`listen_at`] with no zid of its own, opened with `key_ids`,
 /// handed to the world, with the endpoint it is bound to.
-fn fixed_listener(sim: &Sim, policy: SessionPolicy, ids: KeyIds) -> (HandedSession, String) {
+fn fixed_listener(
+    sim: &Sim,
+    policy: SessionPolicy,
+    key_ids: OpenKeyIds,
+) -> (HandedSession, String) {
     let engine = sim
         .open_ip_keyed(
             SESSION_HOST,
@@ -2196,7 +2200,7 @@ fn fixed_listener(sim: &Sim, policy: SessionPolicy, ids: KeyIds) -> (HandedSessi
                 })
                 .listen(vec![listen_at()]),
             policy,
-            OpenKeyIds::shared(ids),
+            key_ids,
         )
         .expect("the listener opens");
     let endpoint = crate::tests::listened(&engine)
@@ -2245,7 +2249,7 @@ fn two_nodes_of_one_dictionary_exchange_a_put_by_id_from_an_address_zid() {
     let policy = shared_dictionary_policy();
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = fixed_listener(&sim, policy, dictionary());
+        let (listener, endpoint) = fixed_listener(&sim, policy, OpenKeyIds::shared(dictionary()));
         let heard = hear(&listener, "lab/**", WireKey::literal());
         let client = fixed_dialler(&sim, &listener, &endpoint, policy, dictionary());
         assert_eq!(
@@ -2271,23 +2275,16 @@ fn two_nodes_of_one_dictionary_exchange_a_put_by_id_from_an_address_zid() {
     });
 }
 
-/// Whether a get the client names by an id only its own dictionary holds has ended by the time
-/// everything the listener sent before a mark has reached the client: the listener cannot run
-/// the query, and `listener_policy` says whether it answers it at once. The client puts a mark
+/// Whether a get the client names by an id of its dictionary has ended by the time everything the
+/// listener sent before a mark has reached the client: the listener holds no dictionary and says
+/// so by announcing none, which leaves the client under `shared`, so it cannot run the query, and `listener_policy` says whether it answers it at once. The client puts a mark
 /// after the get on the same reliable link; the listener answers it with a mark of its own, which
 /// the client hears after any final the listener sent first.
 fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> bool {
     let client_policy = shared_dictionary_policy();
-    let (listener, endpoint) = fixed_listener(sim, listener_policy, dictionary());
+    let (listener, endpoint) = fixed_listener(sim, listener_policy, OpenKeyIds::none());
     let marks = hear(&listener, "lab/mark", WireKey::literal());
-    let wider = KeyIds::new([
-        (40, "lab/rig"),
-        (41, "lab/rig/alpha"),
-        (43, "lab/q"),
-        (44, "lab/z"),
-    ])
-    .expect("a valid dictionary");
-    let client = fixed_dialler(sim, &listener, &endpoint, client_policy, wider);
+    let client = fixed_dialler(sim, &listener, &endpoint, client_policy, dictionary());
     let back = hear(&client, "lab/back", WireKey::literal());
     let ended = Arc::new(Mutex::new(0usize));
     struct End(Arc<Mutex<usize>>);
@@ -2299,8 +2296,8 @@ fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> b
     let end = End(ended.clone());
     let issued = client.issue_get(
         &wz_capi_port::GetOrder::plain(
-            "lab/z",
-            &WireKey::aliased(44, None),
+            "lab/q",
+            &WireKey::aliased(43, None),
             wz_capi_port::GetOf::Query(remote_get().ask()),
         ),
         None,
@@ -2325,15 +2322,18 @@ fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> b
     legs_ended == 1
 }
 
-/// Under `query-unanswerable-final = empty-final` a query on an id outside the listener's
-/// dictionary, which no declaration will ever resolve, is answered at once with a final and no
+/// Under `query-unanswerable-final = empty-final` a query on an id of a dictionary the listener does
+/// not hold, which no declaration will ever resolve, is answered at once with a final and no
 /// reply. The CONTROL is the same listener under `query-unanswerable-final = none`,
 /// zenoh-pico's, whose asker is told nothing. Turned red by a listener that leaves the asker to its timeout.
 #[test]
 #[cfg(feature = "push")]
 fn a_query_on_an_id_outside_the_dictionary_ends_at_once() {
     use wz_session_core::policy::QueryUnanswerableFinal;
-    let policy = shared_dictionary_policy();
+    let mut policy = shared_dictionary_policy();
+    policy
+        .select_key_wire_form(KeyWireForm::Declared)
+        .expect("a host build allows every value of the key-wire form");
     let mut silent = policy;
     silent
         .select_query_unanswerable_final(QueryUnanswerableFinal::None)
