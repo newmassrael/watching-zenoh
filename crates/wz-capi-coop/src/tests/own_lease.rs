@@ -25,6 +25,7 @@ use super::sim::{
     SimEngine, StandIn, STAND_IN_AT,
 };
 use super::{CatchAll, Stated};
+use crate::engine::ReaderBody;
 use crate::{CoopConfig, CoopLinks, DialSet, EngineHold, Session};
 
 /// The lease the session and its peers advertise, short so the ticks pass in a few moves of the
@@ -123,13 +124,25 @@ pub(super) fn read_until<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, 
 where
     Session<L, SetClock>: Sync,
 {
+    read_beside_until(engine, over, drop);
+}
+
+/// [`read_until`], each of a team's other threads running `member` of its body.
+fn read_beside_until<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
+    over: &Parker,
+    member: impl Fn(ReaderBody<L, SetClock>) + Clone + Send + 'static,
+) where
+    Session<L, SetClock>: Sync,
+{
     let made = Mutex::new(None);
     let ended = Arc::<Parker>::default();
     engine
         .start_reader(false, |body| {
             let mut first = made.lock();
             if first.is_some() {
-                return os::spawn(move || drop(body)).map_err(|_| ReadTaskStartRefused::NoThread);
+                let member = member.clone();
+                return os::spawn(move || member(body)).map_err(|_| ReadTaskStartRefused::NoThread);
             }
             *first = Some(body);
             let ended = ended.clone();
@@ -322,6 +335,67 @@ fn a_peer_that_died_in_a_callback_is_let_go_and_one_that_spoke_is_not() {
             SessionDrive::close(&*engine);
         });
     });
+}
+
+/// Two threads that read one session (`concurrent-reads`): while a callback of one blocks past the
+/// lease the other reads on, so a peer that died is let go before the callback returns and the one
+/// that spoke is kept. CONTROL: a session with one reader has both links still as its callback
+/// returns. Each wait of either thread sleeps its bound on the search's clock, so a pass that went
+/// round without one would reach the most points a run may (`wz_host_sync::model`). Turned red by a
+/// team whose second thread reads nothing, or by a seat held through a callback
+/// (`Session::lead_read`).
+#[cfg(feature = "read-team")]
+#[test]
+fn a_team_reads_on_beside_a_callback_past_the_lease() {
+    use super::sim::WorldOnThread;
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::policy::ConcurrentReads;
+
+    for (reads, up) in [(ConcurrentReads::On, 1), (ConcurrentReads::Off, 2)] {
+        drawn_schedules(move |sim| {
+            let nodes = two_nodes(sim);
+            let config = dialling_both(sim);
+            let mut policy = policy_of(&config, LeaseBesideRead::On, KeepAlivePace::Tick);
+            policy
+                .select_concurrent_reads(reads)
+                .expect("the build's domain holds it");
+            let engine = sim.open_under(config, policy);
+            assert_eq!(engine.faces_up(), 2);
+            sim.waits_sleep();
+            let over = Arc::<Parker>::default();
+            let stood = Arc::<AtomicUsize>::default();
+            {
+                let (session, clock) = (EngineHold::downgrade(&engine), sim.clock());
+                let (over, stood) = (over.clone(), stood.clone());
+                subscribe(&engine, move || {
+                    for _ in 0..HELD_TICKS {
+                        let by = clock.now_us() + TICK_MS * 1_000;
+                        others_run_for(TICK_MS);
+                        clock.reach_us(by);
+                        turn_beside();
+                    }
+                    let engine = session.upgrade().expect("the session that calls back");
+                    stood.store(engine.faces_up(), Ordering::SeqCst);
+                    over.unpark();
+                });
+            }
+            sim.turns_to_rest();
+            nodes[0].freeze();
+            nodes[1].push(KEY, b"1");
+            let net = sim.world_net();
+            read_beside_until(&engine, &over, move |body| {
+                let _world = WorldOnThread::reading(net.clone());
+                body.run();
+            });
+            assert_eq!(
+                stood.load(Ordering::SeqCst),
+                up,
+                "the links up as the callback returned, {reads:?}"
+            );
+            assert!(!nodes[1].ended(), "the peer that spoke keeps its link");
+            SessionDrive::close(&*engine);
+        });
+    }
 }
 
 /// Two peers whose only word is one sample each, both taken in one read, the callback of the first

@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! Sessions over links of a pre-shared key in the simulated world, `dtls/` over its datagrams and
+//! `tls/` over its streams: the network is never shown the key or what the sessions say, a dial of
+//! another key or another name meets no listener, and over a network that loses, repeats and
+//! disorders datagrams a session of a `dtls/` link hears each put at most once and lives on. The
+//! network and the clock are the world's, so a run is a function of its seed.
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, Mutex};
+
+use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_platform::tls_material::{
+    CapiTlsConfig, EndpointTls, PskMaterial, SessionTls, TlsPsk, TlsRole,
+};
+use wz_runtime_coop::group_transport::NoGroups;
+use wz_runtime_coop::ip_stack::IpLinks;
+use wz_runtime_coop::stream_link::NoDial;
+use wz_runtime_coop::ClockSource;
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::sink::SampleRef;
+use wz_session_core::WhatAmI;
+
+use super::sim::{each_seed, SeededEntropy, SetClock, Sim, SimTcpDial, SimUdpSocket, SESSION_HOST};
+use super::{client_config, config_zid};
+use crate::tls::dtls::{with_dtls, DtlsSockets, HostDtls, WithDtls};
+use crate::tls::HostTls;
+use crate::{ComposedLinks, CoopConfig, EngineHold, OpenError, Session};
+
+/// The world's IP links with `tls/` links over the secure channel of the build beside them.
+type Streams = <<<IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as ComposedLinks>::WithTls<
+    HostTls<SimTcpDial, SetClock>,
+> as ComposedLinks>::Closed as ComposedLinks>::Drawing<SeededEntropy>;
+
+/// The place of their sockets with those of a `dtls/` link beside them.
+type Place = crate::OneOf<<Streams as ComposedLinks>::Place, DtlsSockets<SimUdpSocket, SetClock>>;
+
+type Links = WithDtls<<Streams as ComposedLinks>::PlacedIn<Place>, SimUdpSocket, SetClock>;
+
+type Engine = Session<Links, SetClock>;
+
+/// What a subscriber heard: each sample's key and payload.
+type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+/// The host the listeners are on.
+const LISTENER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
+
+const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
+const OTHER_KEY: &[u8] = b"fedcba9876543210fedcba9876543210";
+const NAME: &[u8] = b"wz-node";
+
+/// The two links of a pre-shared key.
+const SEALED: [&str; 2] = ["dtls", "tls"];
+
+/// The session `config` opens on `host`, each of its endpoints of the key `key` named `name`.
+fn open(
+    sim: &Sim,
+    host: IpAddr,
+    config: super::Stated,
+    (key, name): (&[u8], &[u8]),
+) -> Result<EngineHold<Engine>, OpenError> {
+    let policy = crate::engine::resolve_policy(&config);
+    let own = |role, endpoints: &[String]| -> Vec<EndpointTls> {
+        endpoints
+            .iter()
+            .enumerate()
+            .filter(|(_, endpoint)| SEALED.iter().any(|scheme| endpoint.starts_with(scheme)))
+            .map(|(row, endpoint)| EndpointTls {
+                role,
+                row,
+                endpoint: endpoint.clone(),
+                tls: CapiTlsConfig {
+                    psk: PskMaterial::of(TlsPsk {
+                        key: key.to_vec().into(),
+                        identity: name.to_vec(),
+                        takes_tls12: false,
+                    }),
+                    ..CapiTlsConfig::default()
+                },
+                dials: true,
+                handshake_timeout_ms: None,
+            })
+            .collect()
+    };
+    let tls = SessionTls {
+        session: CapiTlsConfig::default(),
+        endpoints: [
+            own(TlsRole::Dial, config.dials()),
+            own(TlsRole::Listen, config.listens()),
+        ]
+        .concat(),
+        ..SessionTls::default()
+    };
+    let streams = HostTls::from_session(SimTcpDial::on(host), &tls, 10_000, &sim.clock())
+        .unwrap_or_else(|_| panic!("the session's tls/ keys"));
+    let datagrams = HostDtls::from_session((), host, &tls, sim.clock())
+        .unwrap_or_else(|_| panic!("the session's dtls/ keys"));
+    let links = IpLinks::new(host, SimTcpDial::on(host))
+        .counted_by::<crate::LinkCount>()
+        .with_tls(streams)
+        .closed()
+        .waited_by_owner()
+        .drawing()
+        .placed_in::<Place>();
+    let links = with_dtls(links, datagrams).waited_by_owner();
+    sim.open_over(links, host, config, policy, crate::OpenKeyIds::none())
+}
+
+/// A session on [`LISTENER`] that listens on a port of `scheme` the system picks, and the endpoint
+/// it bound.
+fn listening(sim: &Sim, scheme: &str) -> (EngineHold<Engine>, String) {
+    let config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            lease_ms: 60_000,
+            ..config
+        })
+        .listen(vec![format!("{scheme}/{LISTENER}:0")]);
+    let engine = open(sim, LISTENER, config, (KEY, NAME))
+        .unwrap_or_else(|refused| panic!("the {scheme}/ listener opens: {refused:?}"));
+    let bound = super::listened(&engine).pop().expect("one port is bound");
+    (engine, bound)
+}
+
+/// A client that dials `endpoint` with the key and the name `own`.
+fn dialling(
+    sim: &Sim,
+    endpoint: &str,
+    own: (&[u8], &[u8]),
+) -> Result<EngineHold<Engine>, OpenError> {
+    let config = client_config()
+        .with(|config| CoopConfig {
+            zid: config_zid(0xc1),
+            lease_ms: 60_000,
+            ..config
+        })
+        .dial(vec![endpoint.to_owned()]);
+    open(sim, SESSION_HOST, config, own)
+}
+
+/// What a subscriber of `engine` on `pattern` hears.
+fn hear(engine: &Engine, pattern: &str) -> Heard {
+    let heard = Heard::default();
+    let into = heard.clone();
+    engine
+        .declare_entity_on_wire(
+            pattern,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
+                }),
+            ),
+        )
+        .expect("the session declares");
+    heard
+}
+
+fn put(from: &Engine, key: &str, payload: &[u8]) {
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    from.publish_on_wire_all(key, &WireKey::literal(), payload, &remote)
+        .expect("a put the link carries");
+}
+
+/// The payloads `heard` holds, in the order they were heard.
+fn payloads(heard: &Heard) -> Vec<Vec<u8>> {
+    let heard = heard.lock().unwrap();
+    heard.iter().map(|(_, payload)| payload.clone()).collect()
+}
+
+/// The payload of put `n`.
+fn numbered(n: u16) -> Vec<u8> {
+    n.to_be_bytes().to_vec()
+}
+
+/// Whether `bytes` hold `part` somewhere.
+fn hold(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|at| at == part)
+}
+
+const SAID: &[u8] = b"what one session says to the other";
+const SAID_ON: &str = "lab/said";
+
+/// What the network carried from the host `from` while two sessions opened over a link of
+/// `scheme` and each put [`SAID`] to the other, which heard it: each stream and each datagram.
+fn carried_from(seed: u64, scheme: &str, from: IpAddr) -> Vec<Vec<u8>> {
+    let sim = Sim::new(seed);
+    sim.keep_datagrams();
+    sim.record_writes_from(from);
+    let (listener, endpoint) = listening(&sim, scheme);
+    let at_listener = hear(&listener, "lab/**");
+    let _listens = sim.beside(&listener);
+    let client = dialling(&sim, &endpoint, (KEY, NAME))
+        .unwrap_or_else(|refused| panic!("the {scheme}/ dial opens: {refused:?}"));
+    let at_client = hear(&client, "lab/**");
+    let _steps = sim.beside(&client);
+    sim.turns_to_rest();
+    for (by, heard) in [(&client, &at_listener), (&listener, &at_client)] {
+        put(by, SAID_ON, SAID);
+        sim.turns_until("the put to be heard", || payloads(heard) == [SAID]);
+    }
+    let datagrams = sim.kept_datagrams();
+    let datagrams = datagrams.into_iter().filter(|sent| sent.from.ip() == from);
+    let mut carried = sim.recorded_writes();
+    carried.extend(datagrams.map(|sent| sent.bytes));
+    carried
+}
+
+/// Neither end of a `dtls/` or a `tls/` link shows the network its key, as its bytes or as the hex
+/// an endpoint states it by, nor the key expression or the payload of a put. CONTROL: the dial's
+/// hello or key exchange names the key in the clear, and the same sessions over `udp/` and `tcp/`
+/// show the put. Turned red by a link carried by the host's own `udp/` or `tcp/` one, or a name
+/// told that holds the key.
+#[test]
+fn neither_the_key_nor_a_put_is_shown_to_the_network() {
+    let hex = |upper: bool| -> Vec<u8> {
+        let digits = KEY.iter().map(|byte| match upper {
+            true => format!("{byte:02X}"),
+            false => format!("{byte:02x}"),
+        });
+        digits.collect::<String>().into_bytes()
+    };
+    let hidden = [
+        KEY.to_vec(),
+        hex(false),
+        hex(true),
+        SAID.to_vec(),
+        SAID_ON.as_bytes().to_vec(),
+    ];
+    each_seed(|seed| {
+        for from in [SESSION_HOST, LISTENER] {
+            for scheme in SEALED {
+                let carried = carried_from(seed, scheme, from);
+                assert!(!carried.is_empty(), "{scheme} from {from}");
+                for (which, secret) in hidden.iter().enumerate() {
+                    assert!(
+                        !carried.iter().any(|bytes| hold(bytes, secret)),
+                        "{scheme} from {from} shows secret {which}"
+                    );
+                }
+                if from == SESSION_HOST {
+                    assert!(
+                        carried.iter().any(|bytes| hold(bytes, NAME)),
+                        "CONTROL: the {scheme}/ dial names its key"
+                    );
+                }
+            }
+            for scheme in ["udp", "tcp"] {
+                let carried = carried_from(seed, scheme, from);
+                for shown in [SAID, SAID_ON.as_bytes()] {
+                    assert!(
+                        carried.iter().any(|bytes| hold(bytes, shown)),
+                        "CONTROL: {scheme} from {from}"
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// A dial of the listener's key by another name, and one of another key by the listener's name,
+/// open no session over either link, and the listener holds no face of them. CONTROL: a dial of the
+/// listener's own key and name opens. Turned red by a listener that takes a key by its bytes alone or a
+/// name without its key.
+#[test]
+fn a_dial_of_another_name_or_another_key_opens_no_session() {
+    each_seed(|seed| {
+        for scheme in SEALED {
+            let sim = Sim::new(seed);
+            // A `dtls/` listener answers a key that is not its own with nothing, so the dial ends
+            // where its budget does.
+            sim.spend_idle_waits();
+            let (listener, endpoint) = listening(&sim, scheme);
+            let _listens = sim.beside(&listener);
+            for other in [(KEY, &b"wz-other"[..]), (OTHER_KEY, NAME)] {
+                let opened = dialling(&sim, &endpoint, other);
+                assert!(
+                    matches!(opened, Err(OpenError::Unreachable(_))),
+                    "{scheme}: {:?}",
+                    opened.err()
+                );
+                assert_eq!(listener.faces_up(), 0, "{scheme}");
+            }
+            let own = dialling(&sim, &endpoint, (KEY, NAME));
+            assert!(own.is_ok(), "CONTROL: {scheme}: {:?}", own.err());
+        }
+    });
+}
+
+/// What a dial of the key and the name `own` meets at a `dtls/` listener that refuses it: the kind
+/// and the length of each datagram the listener sent, and how long the open took, in milliseconds.
+fn refused_dtls_dial(seed: u64, own: (&[u8], &[u8])) -> (Vec<(u8, usize)>, u64) {
+    let sim = Sim::new(seed);
+    sim.keep_datagrams();
+    sim.spend_idle_waits();
+    let (listener, endpoint) = listening(&sim, "dtls");
+    let _listens = sim.beside(&listener);
+    let began_us = sim.clock().now_us();
+    assert!(dialling(&sim, &endpoint, own).is_err());
+    let took_ms = (sim.clock().now_us() - began_us) / 1_000;
+    let sent = sim.kept_datagrams();
+    let sent = sent.iter().filter(|sent| sent.from.ip() == LISTENER);
+    let shape = sent.map(|sent| (sent.bytes[0], sent.bytes.len()));
+    (shape.collect(), took_ms)
+}
+
+/// A dial of a name the `dtls/` listener does not know ends as one of another key does: the
+/// listener sends the same datagrams, none of them an alert (RFC 6347 section 4.1.2.7), and the
+/// dial waits as long, so nothing tells a stranger which names there are. Turned red by a listener
+/// that says it knows no such name (`psk_named` in `wz-tls-mbedtls`'s `csrc/wz_tls.c`).
+#[test]
+fn a_dtls_dial_of_an_unknown_name_ends_as_one_of_another_key_does() {
+    const ALERT: u8 = 21;
+    each_seed(|seed| {
+        let another_key = refused_dtls_dial(seed, (OTHER_KEY, NAME));
+        let answers = &another_key.0;
+        assert!(!answers.is_empty(), "CONTROL: the listener's own flight");
+        assert!(
+            answers.iter().all(|(kind, _)| *kind != ALERT),
+            "{answers:?}"
+        );
+        assert_eq!(refused_dtls_dial(seed, (KEY, b"wz-nodf")), another_key);
+    });
+}
+
+/// How many puts a test of a faulty network sends each way.
+const PUTS: u16 = 48;
+
+/// Over a network that delivers every datagram twice, the handshakes' among them, a client opens
+/// its session and each end hears each put of the other once, in the order they were put. Turned
+/// red by a handshake that ends at a datagram it was given before, or records whose repeats are
+/// opened again.
+#[test]
+fn over_a_network_that_repeats_every_datagram_each_put_is_heard_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.double_datagrams();
+        let (listener, endpoint) = listening(&sim, "dtls");
+        let at_listener = hear(&listener, "lab/**");
+        let _listens = sim.beside(&listener);
+        let client = dialling(&sim, &endpoint, (KEY, NAME))
+            .unwrap_or_else(|refused| panic!("the dial opens: {refused:?}"));
+        let at_client = hear(&client, "lab/**");
+        let _steps = sim.beside(&client);
+        sim.turns_to_rest();
+        for n in 0..PUTS {
+            put(&client, "lab/up", &numbered(n));
+            put(&listener, "lab/down", &numbered(n));
+            sim.turns_to_rest();
+        }
+        let all: Vec<_> = (0..PUTS).map(numbered).collect();
+        assert_eq!(payloads(&at_listener), all);
+        assert_eq!(payloads(&at_client), all);
+        assert_eq!(listener.faces_up(), 1);
+    });
+}
+
+/// Every datagram two sessions sent each other, their handshake's among them, sent again to both
+/// ends once the puts are heard makes neither hear anything, ends neither session, and leaves the
+/// link carrying puts both ways. Turned red by a port that begins a session anew at an old hello, or
+/// by records opened a second time.
+#[test]
+fn what_two_sessions_said_sent_again_is_heard_by_neither() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.keep_datagrams();
+        let (listener, endpoint) = listening(&sim, "dtls");
+        let at_listener = hear(&listener, "lab/**");
+        let _listens = sim.beside(&listener);
+        let client = dialling(&sim, &endpoint, (KEY, NAME))
+            .unwrap_or_else(|refused| panic!("the dial opens: {refused:?}"));
+        let at_client = hear(&client, "lab/**");
+        let _steps = sim.beside(&client);
+        sim.turns_to_rest();
+        put(&client, "lab/up", &numbered(1));
+        put(&listener, "lab/down", &numbered(1));
+        sim.turns_to_rest();
+
+        let said = sim.kept_datagrams();
+        assert!(said.len() > 2, "CONTROL: the handshake and the puts");
+        for datagram in &said {
+            sim.arrive_again(datagram);
+            sim.turns_to_rest();
+        }
+        assert_eq!(payloads(&at_listener), [numbered(1)]);
+        assert_eq!(payloads(&at_client), [numbered(1)]);
+
+        put(&client, "lab/up", &numbered(2));
+        put(&listener, "lab/down", &numbered(2));
+        sim.turns_to_rest();
+        assert_eq!(payloads(&at_listener), [numbered(1), numbered(2)]);
+        assert_eq!(payloads(&at_client), [numbered(1), numbered(2)]);
+        assert_eq!(listener.faces_up(), 1);
+        assert!(!SessionDrive::is_closed(&*client));
+    });
+}
+
+/// Over a network that loses, repeats and disorders datagrams, what each end hears of the other's puts
+/// is in the order they were put with none twice, and the sessions live: once the network
+/// is whole again each hears a put of the other. CONTROL: over the seeds the network took some put.
+/// Turned red by a record opened twice or one that came late handed up, or a session ended by a
+/// record it cannot open.
+#[test]
+fn over_a_network_that_loses_repeats_and_disorders_each_put_is_heard_at_most_once() {
+    let taken = Mutex::new(0usize);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening(&sim, "dtls");
+        let at_listener = hear(&listener, "lab/**");
+        let _listens = sim.beside(&listener);
+        let client = dialling(&sim, &endpoint, (KEY, NAME))
+            .unwrap_or_else(|refused| panic!("the dial opens: {refused:?}"));
+        let at_client = hear(&client, "lab/**");
+        let _steps = sim.beside(&client);
+        sim.turns_to_rest();
+
+        sim.double_datagrams();
+        sim.disorder();
+        for n in 0..PUTS {
+            put(&client, "lab/up", &numbered(n));
+            put(&listener, "lab/down", &numbered(n));
+            // Several puts are queued at each end at once, which one can arrive ahead of.
+            if n % 4 == 3 {
+                sim.turns_to_rest();
+            }
+        }
+        for heard in [&at_listener, &at_client] {
+            let heard = payloads(heard);
+            assert!(
+                heard.windows(2).all(|two| two[0] < two[1]),
+                "in the order they were put, none twice: {heard:?}"
+            );
+            assert!(!heard.is_empty());
+            *taken.lock().unwrap() += usize::from(PUTS) - heard.len();
+        }
+
+        sim.settle_datagrams();
+        put(&client, "lab/up", &numbered(PUTS));
+        put(&listener, "lab/down", &numbered(PUTS));
+        sim.turns_to_rest();
+        for heard in [&at_listener, &at_client] {
+            assert_eq!(payloads(heard).last(), Some(&numbered(PUTS)));
+        }
+        assert_eq!(listener.faces_up(), 1);
+    });
+    assert!(taken.into_inner().unwrap() > 0, "CONTROL");
+}

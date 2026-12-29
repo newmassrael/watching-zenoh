@@ -54,6 +54,10 @@ pub mod socket_place;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod kept_port;
 
+// A peer of a pre-shared key that speaks no TLS 1.3.
+#[cfg(feature = "tls-fixtures")]
+pub mod tls12_peer;
+
 /// A command that runs one test of the running test binary, named by its whole path, as a process
 /// of its own: the test runs whether it is ignored or not, alone, with what it prints shown. The
 /// path is a literal at every call: it is how the records tell that a run of the caller is a run

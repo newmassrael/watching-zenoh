@@ -134,7 +134,7 @@ pub const CONTROL_WORDS: usize = 16;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 mod posix;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-pub use posix::{ask_destination, Receiver};
+pub use posix::{ask_destination, destination_told, Receiver, DESTINATION_WORDS};
 
 #[cfg(windows)]
 mod windows;
