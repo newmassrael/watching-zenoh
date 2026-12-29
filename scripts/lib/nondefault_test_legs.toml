@@ -7715,9 +7715,10 @@
 
 # The module of a link's cause (`link_cause::tests::`, compiled with `link-event-cause` over the
 # program's transport): the kinds' numbers are the table's and the struct is laid out as the
-# header states it.
+# header states it; with `call-cause` a call's kinds too.
 "wz-capi-pico:link_cause::tests:::cebf30f0" = "wz-capi-pico|hook|link_cause::tests::|"
 "wz-capi-pico:link_cause::tests:::cebf30f0 app-transport" = ""
+"wz-capi-pico:link_cause::tests:::cebf30f0 call-cause" = ""
 "wz-capi-pico:link_cause::tests:::cebf30f0 link-event-cause" = ""
 
 # Which end opened each link and whether its declarations are synced (`link-facts`): the doors'

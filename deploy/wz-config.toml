@@ -1627,6 +1627,21 @@ abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors)."
 
+# Why a call failed, where zenoh-pico's result code is one for several reasons: the kind of the
+# failure, from the table a link's cause is told by, and the stack's own number, kept for the thread
+# that made the call. The codes stay zenoh-pico's. Off by default: zenoh-pico answers its code alone.
+# The pico ABI's doors are zext_* and part of its unstable surface.
+[[capability]]
+id = "call-cause"
+kconfig = "WZ_CAP_CALL_CAUSE"
+basis = "use: A program that is told a call failed learns which of its causes it was (a link that ended, no room to send, a table that is full, no thread) without reading a log, and answers each its own way."
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "Why a call failed, told apart where zenoh-pico's result code is one for several reasons (ZEXT_CAUSE_*, wz-own doors)."
+
 # The library's own log handed to the program: the records the library writes about itself (a link
 # that ended and why, an endpoint that came to no link), each formatted where it is written into a
 # ring of the process and handed to the sink the program set where no thread holds a lock of the
