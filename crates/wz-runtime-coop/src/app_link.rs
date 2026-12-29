@@ -3963,9 +3963,10 @@ mod tests {
 
     /// The socket a group's link sends by refuses at once a datagram the program has no room for
     /// where its sender asked for no wait, or asked for one before the send before it. One whose
-    /// link keeps what is refused waits in the ask alone, for as long as it was given. Turned red by
-    /// a send that waits for a sender who may not, or a wait asked once that holds for the send
-    /// after it. The wait itself is
+    /// link keeps what is refused waits in the ask alone, for as long as it was given. One whose
+    /// sender waits is refused once the time it was given ran out, the program silent. Turned red by
+    /// a send that waits for a sender who may not, a wait asked once that holds for the send
+    /// after it, or a send that goes on with its wait past the time (`Held::send_held`). The wait itself is
     /// `searches::a_groups_socket_waits_in_its_send_until_the_program_takes_the_datagram`.
     #[test]
     fn a_groups_socket_refuses_at_once_a_sender_that_may_not_wait() {
@@ -3992,6 +3993,16 @@ mod tests {
         assert_eq!(
             socket.send_to(UNNAMED, b"at once"),
             Err(AppLinkError::WouldBlock)
+        );
+        assert_eq!(
+            socket.wait_to_send(2_000),
+            (true, 0),
+            "the send is the wait"
+        );
+        assert_eq!(
+            socket.send_to(UNNAMED, b"spent"),
+            Err(AppLinkError::WouldBlock),
+            "its wait ran out"
         );
         assert_eq!(script.sent.lock().unwrap().as_slice(), b"waited");
 
