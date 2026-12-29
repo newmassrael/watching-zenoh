@@ -4,5 +4,5 @@ reads as 65535, over the smaller of the two batches, as zenoh does; it answered
 _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION (-101), as zenoh-pico's still does.
 '''
 change = "meaning"
-reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: an open refused every zenoh-pico listener built with a batch of 65535, whose InitAck names no batch.'''
-approved_by = "the owner, 2026-12-26"
+reason = '''the owner's standing rule, of 2026-12-24, is that a defect of zenoh-pico is not followed, and, of 2026-12-26, that an existing public contract is put right. The delegate's judgement: a zenoh-pico listener built with a batch of 65535 answers with an InitAck that names no batch, and an open that refuses it never reaches a peer that would have taken the smaller of the two.'''
+approved_by = "the owner's delegate, 2026-12-28"
