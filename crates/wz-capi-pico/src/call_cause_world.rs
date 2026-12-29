@@ -49,7 +49,11 @@ use crate::result::{
 use crate::session::{zp_batch_flush, zp_batch_start};
 use crate::sim_world::{Fault, World};
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
-use crate::{z_bytes_copy_from_buf, z_bytes_drop};
+use crate::{
+    liveliness::z_liveliness_get,
+    querier::{z_querier_get, z_querier_loan},
+    z_bytes_copy_from_buf, z_bytes_drop,
+};
 use crate::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
     z_declare_subscriber, z_loaned_session_t, z_owned_bytes_t, z_owned_closure_sample_t,
@@ -700,14 +704,20 @@ enum Sends {
     Undeclares(Kind),
     /// A get.
     Get,
+    /// A querier's get.
+    QuerierGet,
+    /// A get of the tokens.
+    LivelinessGet,
     /// The flush of a batch that holds a put.
     Flush,
 }
 
 /// A call whose message is the first over a link the network reset, before the session read the
 /// link's end, tells the reset and its number, as a put does: every kind's declaration and
-/// undeclaration, a get, and the flush of a batch. The CONTROL is the same call made before the reset, which the link
-/// takes. Turned red by a refusal that is told as another failure with no number.
+/// undeclaration, the gets, and the flush of a batch. The declarations made after it, before the
+/// session read the link's end and once it has, tell the same end. The CONTROL is the same call
+/// made before the reset, which the link takes. Turned red by a refusal that is told as another
+/// failure with no number, or by one that says nothing of an end already told.
 #[test]
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 fn a_call_that_meets_its_links_reset_tells_the_reset() {
@@ -722,7 +732,12 @@ fn a_call_that_meets_its_links_reset_tells_the_reset() {
         .map(Sends::Declares)
         .into_iter()
         .chain(undeclares.map(Sends::Undeclares))
-        .chain([Sends::Get, Sends::Flush]);
+        .chain([
+            Sends::Get,
+            Sends::QuerierGet,
+            Sends::LivelinessGet,
+            Sends::Flush,
+        ]);
     let mut untold = Vec::new();
     for call in calls {
         let world = World::new();
@@ -736,17 +751,30 @@ fn a_call_that_meets_its_links_reset_tells_the_reset() {
                 (Sends::Declares(kind), _) => declare(kind, zs, on).0,
                 (Sends::Undeclares(_), Some(made)) => made.undeclare(zs),
                 (Sends::Flush, _) => zp_batch_flush(zs),
-                _ => {
+                (_, of) => {
                     let mut closure: z_owned_closure_reply_t = zeroed();
                     assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
                     let closure = z_closure_reply_move(&mut closure);
-                    z_get(zs, &key(on), c"".as_ptr(), closure, null_mut())
+                    match (call, of) {
+                        (Sends::QuerierGet, Some(Declared::Querier(asks))) => {
+                            let asks = z_querier_loan(&asks);
+                            z_querier_get(asks, c"".as_ptr(), closure, null_mut())
+                        }
+                        (Sends::LivelinessGet, _) => {
+                            z_liveliness_get(zs, &key(on), closure, null_mut())
+                        }
+                        _ => z_get(zs, &key(on), c"".as_ptr(), closure, null_mut()),
+                    }
                 }
             }
         };
         // SAFETY: as above.
         let held = |on: &str| match call {
-            Sends::Undeclares(kind) => {
+            Sends::Undeclares(_) | Sends::QuerierGet => {
+                let kind = match call {
+                    Sends::Undeclares(kind) => kind,
+                    _ => Kind::Querier,
+                };
                 let (code, made) = unsafe { declare(kind, z_session_loan(client.place()), on) };
                 assert_eq!(code, Z_OK);
                 Some(made)
@@ -784,10 +812,73 @@ fn a_call_that_meets_its_links_reset_tells_the_reset() {
             },
         };
         if code == Z_OK || last() != told {
-            untold.push((call, code, last().why));
+            untold.push((call, None, code, last().why));
+        }
+        for read in [false, true] {
+            if read {
+                world.turns_to_rest();
+            }
+            for kind in KINDS {
+                // SAFETY: as above; a refused declaration makes nothing to let go of.
+                let code = unsafe { declare(kind, z_session_loan(client.place()), "demo/after").0 };
+                if code == Z_OK || last().why != told.why {
+                    untold.push((call, Some((kind, read)), code, last().why));
+                }
+            }
         }
         world.end([client, listening]);
     }
+    assert_eq!(untold, []);
+}
+
+/// A key longer than the session holds is told as one, of every declaration and of every get that
+/// states it. The CONTROL is the longest key the session holds, which each takes. Turned red by a
+/// long key told as a failure of a cause unknown.
+#[test]
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+fn a_key_past_what_the_session_holds_tells_its_length() {
+    /// The longest key a session of this build holds.
+    const MOST: usize = 256;
+    let world = World::new();
+    let listening = world.listening();
+    let client = world.dialling();
+    world.turns_to_rest();
+    let mut untold = Vec::new();
+    let calls = KINDS.map(Some).into_iter().chain([None]);
+    for (call, tokens) in calls.flat_map(|call| [(call, false), (call, true)]) {
+        if call.is_some() && tokens {
+            continue;
+        }
+        // SAFETY: a session of the world's; every value is this frame's until the call takes it.
+        let make = |bytes: usize| unsafe {
+            let zs = z_session_loan(client.place());
+            let text = "k".repeat(bytes);
+            if let Some(kind) = call {
+                let (code, made) = declare(kind, zs, &text);
+                if code == Z_OK {
+                    made.let_go(zs);
+                }
+                return code;
+            }
+            let mut closure: z_owned_closure_reply_t = zeroed();
+            assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
+            let closure = z_closure_reply_move(&mut closure);
+            if tokens {
+                z_liveliness_get(zs, &key(&text), closure, null_mut())
+            } else {
+                z_get(zs, &key(&text), c"".as_ptr(), closure, null_mut())
+            }
+        };
+        assert_eq!(make(MOST), Z_OK, "CONTROL: {call:?}, tokens {tokens}");
+        world.turns_to_rest();
+        let before = fail_for_a_key();
+        let code = make(MOST + 1);
+        let told = next(before, Z_ERR_SYSTEM_OUT_OF_MEMORY, LinkCauseKind::TooLong);
+        if last() != told {
+            untold.push((call, tokens, code, last().why));
+        }
+    }
+    world.end([client, listening]);
     assert_eq!(untold, []);
 }
 
