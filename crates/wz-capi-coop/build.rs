@@ -252,6 +252,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_request_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_planned)");
     println!("cargo:rustc-check-cfg=cfg(wz_issue_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_request_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_passes_over)");
@@ -711,6 +712,11 @@ fn main() {
     let request_planned = queries && dial_alone && plans && !in_place;
     if ((request_passes || request_after_take) && !in_place) || request_planned {
         println!("cargo:rustc-cfg=wz_issue_waits");
+    }
+    // Such an issue waits by passes with nothing held, within the get's own deadline too
+    // (`SendWait::ends_by`): not one whose request is a plan's, nor one that waits on its one link.
+    if (request_passes || request_after_take) && !in_place && !one_link {
+        println!("cargo:rustc-cfg=wz_request_waits");
     }
     if request_planned {
         println!("cargo:rustc-cfg=wz_request_planned");

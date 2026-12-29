@@ -71,6 +71,20 @@ impl Drop for Ends {
 
 impl Asks {
     fn ask(self, engine: &IpEngine) -> (Result<usize, Refusal>, Arc<Mutex<Told>>) {
+        self.ask_by(engine, remote_get(), 0)
+    }
+
+    /// [`Self::ask`], a query's as `options` state it, whose deadline is `timeout_ms` from now, the
+    /// platform's where that is zero.
+    fn ask_by(
+        self,
+        engine: &IpEngine,
+        mut options: wz_session_core::query_options::QueryOptions,
+        timeout_ms: u32,
+    ) -> (Result<usize, Refusal>, Arc<Mutex<Told>>) {
+        if timeout_ms != 0 {
+            options.timeout_ms = timeout_ms;
+        }
         let told: Arc<Mutex<Told>> = Arc::default();
         let ends = Ends(Arc::clone(&told));
         let callback = ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
@@ -80,7 +94,6 @@ impl Asks {
                 reply.payload.to_vec(),
             ));
         });
-        let options = remote_get();
         let mut query = options.ask();
         let of = match self {
             Self::Get => GetOf::Query(query),
@@ -89,7 +102,7 @@ impl Asks {
                 GetOf::Query(query)
             }
             #[cfg(all(feature = "liveliness", feature = "liveliness-get"))]
-            Self::Tokens => GetOf::tokens(0),
+            Self::Tokens => GetOf::tokens(timeout_ms),
         };
         let issued = engine.issue_get(
             &GetOrder::plain(KEY, &WireKey::literal(), of),
@@ -124,6 +137,15 @@ impl World {
         seed: u64,
         policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
     ) -> Self {
+        Self::waiting(seed, WAIT_US, policy)
+    }
+
+    /// [`Self::under`], a message that may be dropped waiting `drop_us` for its link's room.
+    fn waiting(
+        seed: u64,
+        drop_us: u64,
+        policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
+    ) -> Self {
         let sim = Sim::new(seed);
         let to = SocketAddr::new(SESSION_HOST, 7447);
         let config = client_config()
@@ -133,7 +155,7 @@ impl World {
                 max_faces: 2,
                 tx_queue: TxQueueConf {
                     wait_before_close_us: WAIT_US,
-                    wait_before_drop_us: WAIT_US,
+                    wait_before_drop_us: drop_us,
                     no_progress_us: None,
                     expiry_keeps_session: true,
                     ..config.tx_queue
@@ -326,6 +348,150 @@ fn a_get_that_left_out_a_peer_whose_link_is_full_is_told_so_once() {
                 Vec::new()
             };
             assert_eq!(world.end(&told), (1, expected), "{case}");
+        }
+    });
+}
+
+/// How long a get whose deadline comes within its request's wait stands, in milliseconds.
+#[cfg(wz_request_waits)]
+const SHORT_MS: u32 = 20;
+
+/// Run the clock to the deadline of a get asked for [`SHORT_MS`] inside its request's wait, the read
+/// beside the call finding it there, as a session's own thread does.
+#[cfg(all(wz_request_waits, feature = "threads"))]
+fn read_past_the_deadline(world: &World) {
+    let (clock, beside) = (world.sim.clock(), world.engine.clone());
+    world.sim.beside_withheld_room(move || {
+        clock.advance_ms(u64::from(SHORT_MS));
+        let _ = wz_capi_port::SessionDrive::read(&*beside, false);
+    });
+}
+
+/// A get whose request finds a link full waits for its room no longer than to its own deadline, and is
+/// told what came of it once: refused by its call, its callback let go of with nothing told, where no
+/// link took the request, and by its callback, once, where one did, its call counting that one. The
+/// links the wait ended on stand, and take the next get as they have room; the get with time left waits
+/// their whole wait ([`a_get_that_may_be_dropped_waits_as_a_droppable_message_does`]). Turned red by a wait that outlasts the get
+/// (`SendWait::ends_by`), by a sweep that tells a get of its deadline while its request waits
+/// (`SessionTables::take_deadline`), by a deadline not given back (`SessionTables::give_deadline`), or
+/// by one that ends the link as its own spent wait would.
+#[cfg(wz_request_waits)]
+#[test]
+fn a_get_waits_for_its_links_room_to_its_own_deadline_and_is_told_once() {
+    let short_us = u64::from(SHORT_MS) * 1_000;
+    each_seed(|seed| {
+        for (&asks, stalled) in EACH
+            .iter()
+            .flat_map(|asks| [(asks, &[0, 1][..]), (asks, &[0])])
+        {
+            let case = format!("seed {seed:#x}, {asks:?}, full {stalled:?}");
+            let world = World::new(seed, true);
+            for (peer, _) in &world.peers {
+                peer.send(Command::Silence);
+            }
+            world.sim.rest(&world.engine);
+            world.fill_unwaited(stalled);
+            #[cfg(feature = "threads")]
+            read_past_the_deadline(&world);
+            let from_us = world.sim.clock().now_us();
+            let (issued, told) = asks.ask_by(&world.engine, remote_get(), SHORT_MS);
+            let took_us = world.sim.clock().now_us() - from_us;
+            // At most the look the read ran the clock in, past the deadline.
+            assert!(
+                (short_us..=short_us + 1_000).contains(&took_us),
+                "{case}: held for {took_us} us"
+            );
+            if stalled.len() == world.peers.len() {
+                assert_eq!(issued, Err(Refusal::Unavailable), "{case}");
+                let told = told.lock().unwrap();
+                assert!(told.ended, "{case}: let go of by the call");
+                assert!(told.replies.is_empty(), "{case}: {:?}", told.replies);
+            } else {
+                assert_eq!(issued, Ok(1), "{case}: the peer with room alone");
+                // The peer with room keeps quiet of a query, and says which tokens it holds.
+                let (replies, errors) = world.end(&told);
+                assert_eq!(errors.len(), 1, "{case}: {errors:?}");
+                if !matches!(asks, Asks::Get | Asks::Querier) {
+                    assert!(replies <= 1, "{case}: {replies}");
+                } else {
+                    assert_eq!((replies, &errors[0][..]), (0, &b"Timeout"[..]), "{case}");
+                }
+            }
+            assert_eq!(world.engine.faces_up(), 2, "{case}: the links stand");
+
+            for &n in stalled {
+                world.sim.give_room(world.peers[n].1);
+            }
+            world.sim.rest(&world.engine);
+            let from_us = world.sim.clock().now_us();
+            let (issued, _) = asks.ask(&world.engine);
+            assert_eq!(issued, Ok(2), "{case}: room again");
+            assert_eq!(world.sim.clock().now_us(), from_us, "{case}: at once");
+        }
+    });
+}
+
+/// A long request its link took the first fragments of is given up with its get: the message after it
+/// waits behind nothing of it. Turned red by a chain the link keeps for a sender that comes back no
+/// more (`RequestLeg::send_on`).
+#[cfg(all(wz_request_waits, wz_owes_answers))]
+#[test]
+fn a_long_request_its_get_ended_before_holds_no_message_after_it() {
+    each_seed(|seed| {
+        let world = World::new(seed, true);
+        let (sim, slow) = (&world.sim, world.peers[0].1);
+        sim.withhold_room(slow);
+        let long = remote_get()
+            .with_payload(vec![
+                b'l';
+                wz_session_core::caps::PICO_FRAG_MAX_BYTES - 1_024
+            ])
+            .with_congestion_control(CongestionControl::Block);
+        let from_us = sim.clock().now_us();
+        let _ = Asks::Get.ask_by(&world.engine, long, SHORT_MS);
+        let took_us = sim.clock().now_us() - from_us;
+        assert!(
+            (u64::from(SHORT_MS) * 1_000..WAIT_US).contains(&took_us),
+            "seed {seed:#x}: CONTROL: it waited to its deadline, {took_us} us"
+        );
+        sim.give_room(slow);
+        let from_us = sim.clock().now_us();
+        let (issued, told) = Asks::Get.ask(&world.engine);
+        assert_eq!(issued, Ok(2), "seed {seed:#x}");
+        assert_eq!(sim.clock().now_us(), from_us, "seed {seed:#x}: at once");
+        assert!(world.end(&told).1.is_empty(), "seed {seed:#x}");
+    });
+}
+
+/// A get whose request may be dropped waits for a full link as a droppable message does, and no longer:
+/// its call refuses it, and its callback is let go of with nothing told.
+/// The CONTROL is the same get that may not be dropped. Turned red by a request that waits as one that
+/// may not be whatever its congestion control (`Session::bound_by_the_get`).
+#[cfg(all(wz_request_waits, feature = "push"))]
+#[test]
+fn a_get_that_may_be_dropped_waits_as_a_droppable_message_does() {
+    const DROP_US: u64 = 5_000;
+    each_seed(|seed| {
+        for asks in [Asks::Get, Asks::Querier] {
+            for (congestion, waits) in [
+                (CongestionControl::Drop, DROP_US..DROP_US + 1_000),
+                (CongestionControl::Block, WAIT_US..WAIT_US + 1_000),
+            ] {
+                let case = format!("seed {seed:#x}, {asks:?}, {congestion:?}");
+                let world = World::waiting(seed, DROP_US, |config| {
+                    crate::engine::resolve_policy(config)
+                });
+                world.fill_unwaited(&[0, 1]);
+                let from_us = world.sim.clock().now_us();
+                let options = remote_get().with_congestion_control(congestion);
+                let (issued, told) = asks.ask_by(&world.engine, options, 200);
+                let took_us = world.sim.clock().now_us() - from_us;
+                assert!(waits.contains(&took_us), "{case}: held for {took_us} us");
+                assert_eq!(issued, Err(Refusal::Unavailable), "{case}");
+                let told = told.lock().unwrap();
+                assert!(told.ended && told.replies.is_empty(), "{case}");
+                assert_eq!(world.engine.faces_up(), 2, "{case}: the links stand");
+            }
         }
     });
 }

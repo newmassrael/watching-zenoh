@@ -3642,9 +3642,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             } else {
                 queue.wait_before_close_us
             },
-            window_us: queue.no_progress_us,
+            window_us: queue.no_progress_us.unwrap_or(u64::MAX),
             from_us: now_us,
+            until_us: u64::MAX,
         }
+    }
+
+    /// The get that asked under the name `sender` asks this group no more, its own time over: a chain
+    /// the group's link keeps for it is no one's.
+    #[cfg(all(wz_request_waits, wz_owes_answers))]
+    #[cold]
+    pub(super) fn asks_no_more(&self, sender: u64) {
+        self.actions.give_chain(&|kept| kept == sender, 0);
     }
 
     /// What the group, whose row lies at place `at`, answers a pass of the put of `leg` sent to
