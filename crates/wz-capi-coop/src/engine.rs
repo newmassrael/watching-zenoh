@@ -15397,22 +15397,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             && before.is_some_and(|before| before.with_written_of(inputs) == inputs);
         let peers = self.peers();
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        published.ways.publish(tables.kept_write_filter_rows());
+        published
+            .ways
+            .publish(tables.kept_write_filter_rows(), |filter| {
+                published.verdicts.writes(filter, asked)
+            });
         let judging = self.filter_judging(&inputs);
         // A listener's status is of its filter's peers whatever holds the filter's writes back, and
         // what moves it moves what this hold judges the filters by, so it is read beside each.
         let mut moved = false;
-        published
-            .verdicts
-            .publish(tables.kept_write_filter_rows(), |row, before| {
+        published.verdicts.publish(
+            tables.kept_write_filter_rows(),
+            asked,
+            |row| {
                 #[cfg(all(feature = "push", not(wz_prepared_puts)))]
                 if forget {
                     row.forget_plan();
                 }
                 moved |= tables.matching_moved(row, &peers);
+            },
+            |row, before| {
                 let stood = before.filter(|_| own_stands);
                 tables.judge_filter(row, judging, stood, &peers)
-            });
+            },
+        );
         if moved {
             self.matching.owe();
         }
