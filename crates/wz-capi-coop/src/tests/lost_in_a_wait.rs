@@ -281,17 +281,6 @@ fn says_the_rest(_told: Told, heard: &Heard) -> bool {
     match *heard {}
 }
 
-/// Whether a call that waits as its link's peer leaves by `leaves` is held to its answer in this build.
-/// The wait of a build of one thread whose read waits for no room (`reader-never-waits`) reads
-/// nothing of the peer: it ends as the stream does, and a Close whose stream stands is found by the
-/// program's next read, past the message's own deadline; and a peer's put lost so is answered as
-/// one made after. Of that build only a client whose stream ended is held.
-fn is_held(session: Session, leaves: Leaves) -> bool {
-    cfg!(any(feature = "threads", wz_in_place))
-        || (matches!(session, Session::Client | Session::EndingClient)
-            && !matches!(leaves, Leaves::Close))
-}
-
 /// Every call that waits as its link's peer leaves, however the peer leaves and whatever the
 /// session is once its link is gone, returns as the peer leaves and tells its caller that nothing
 /// was sent, or, in a session that accepts a message no link sent, that it was accepted. A peer's
@@ -328,10 +317,7 @@ fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent()
                     Leaves::CloseThenEnd,
                     Leaves::End,
                     Leaves::Reset,
-                ]
-                .into_iter()
-                .filter(|&leaves| is_held(session, leaves))
-                {
+                ] {
                     let seen = Cell::new(None);
                     each_seed(|seed| {
                         let (told, after_us, whole) =
