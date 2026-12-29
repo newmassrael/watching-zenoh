@@ -94,7 +94,13 @@ use wz_session_core::session_actions::RoomAsk;
 #[cfg(wz_plans)]
 use wz_session_core::session_tables::told::Owed;
 
-#[cfg(any(wz_plans, wz_transmit_hold, wz_keeps_between, wz_peer_progress))]
+#[cfg(any(
+    wz_plans,
+    wz_transmit_hold,
+    wz_keeps_between,
+    wz_peer_progress,
+    wz_owes_answers
+))]
 use wz_runtime_coop::faces::hold_written;
 #[cfg(any(wz_face_places, wz_send_lock))]
 use wz_runtime_coop::faces::lend_written;
@@ -8191,7 +8197,13 @@ trait SessionRowOwn<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     fn end_owed_wait(&self);
 
     #[cfg(wz_owes_answers)]
-    fn mark_owed(&self, now_us: u64, wait_us: u64, moved: bool, took: &dyn Fn() -> u32) -> u64;
+    fn mark_owed(
+        &self,
+        now_us: u64,
+        wait_us: u64,
+        moved: bool,
+        took: &dyn Fn() -> Option<u32>,
+    ) -> u64;
 
     #[cfg(wz_owes_answers)]
     fn owed_spent(&self) -> bool;
@@ -8561,22 +8573,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// for once, and not once for each answer.
     ///
     /// `took` says what the peer has taken by now. It is a call of the system, so it is made as the wait
-    /// begins and as it would end alone, or where `moved` says that the link's stack took more.
+    /// begins and as it would end alone, or where `moved` says that the link's stack took more. `None`
+    /// where a send on the link stands in the way of saying it: no wait begins or ends on a count that
+    /// was not read, and the link is due again a look later.
     #[cfg(wz_owes_answers)]
-    fn mark_owed(&self, now_us: u64, wait_us: u64, moved: bool, took: &dyn Fn() -> u32) -> u64 {
+    fn mark_owed(
+        &self,
+        now_us: u64,
+        wait_us: u64,
+        moved: bool,
+        took: &dyn Fn() -> Option<u32>,
+    ) -> u64 {
         let progress = &self.words.progress;
         let begins = !self.words.owes.word().waits_room();
-        if begins {
-            self.words.owes.begin_wait();
-            #[cfg(wz_replies_wait)]
-            if self.words.owed_wait.load(Ordering::Relaxed) == OWED_ANEW {
-                progress.forget();
-            }
-            self.words.owed_wait.store(OWED_WAITS, Ordering::Relaxed);
-        }
         let ends = || !self.owed_spent() && progress.left_us(wait_us, now_us) == 0;
         if begins || moved || ends() {
-            progress.stands_at(took(), now_us);
+            let Some(took) = took() else {
+                return now_us.saturating_add(wz_runtime_coop::session_drive::LOOK_US);
+            };
+            if begins {
+                self.words.owes.begin_wait();
+                #[cfg(wz_replies_wait)]
+                if self.words.owed_wait.load(Ordering::Relaxed) == OWED_ANEW {
+                    progress.rests_anew();
+                }
+                self.words.owed_wait.store(OWED_WAITS, Ordering::Relaxed);
+            }
+            progress.stands_at(took, now_us);
         }
         let left_us = progress.left_us(wait_us, now_us);
         let stands = if left_us == 0 { OWED_SPENT } else { OWED_WAITS };
@@ -19846,8 +19869,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// sent, as every send that waits for the link counts it (`Self::progress_left_us`): a link whose
     /// peer reads slowly has as long for all of it as it takes, and one whose peer reads nothing has
     /// one wait. Of a link whose stack counts nothing of its peer, the bytes the stack takes of what it is
-    /// owed say it as well as the frames the link took. A link a node stands for waits for as long as it
-    /// lives (`answered::Answered::stands_at`).
+    /// owed say it as well as the frames the link took, which are read under the link's send place, where
+    /// each send numbers them, and not while another thread holds it. A link a node stands for waits for
+    /// as long as it lives (`answered::Answered::stands_at`).
     /// Where not `begins` and no wait stands, none begins and the link is due at once.
     #[cfg(wz_owes_answers)]
     fn owed_until(
@@ -19874,12 +19898,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(counts) =
                 pump_of(read).and_then(|pump| SessionDatagramLink::peer_counts(pump.link()))
             {
-                return counts.acked;
+                return Some(counts.acked);
             }
             if moved {
-                face.words.progress.forget();
+                face.words.progress.rests_anew();
             }
-            records_of(read).map_or(0, |records| records.actions.frames_numbered())
+            // Taken in the order every send takes them, so a send made under the session's lock, or the
+            // lock its sends share, finds the place free as it reads it.
+            #[cfg(wz_place_waits)]
+            let _turn = self.try_place_turn()?;
+            #[cfg(not(wz_place_waits))]
+            let _turn = self.place_turn();
+            match hold_written(face, false) {
+                Lend::Lent(mut held) => {
+                    Some(Self::taken_by_peer(&mut held).map_or(0, |(took, _)| took))
+                }
+                Lend::Held => None,
+                Lend::Empty => Some(0),
+            }
         })
     }
 
@@ -22895,7 +22931,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// stack holds for it yet (`SessionDatagramLink::peer_counts`), or, of a link whose stack counts
     /// nothing of its peer, the frames the link took for it and the next of them. `None` of a group's
     /// and of a link that went.
-    #[cfg(wz_peer_progress)]
+    #[cfg(any(wz_peer_progress, wz_owes_answers))]
     fn taken_by_peer(
         held: &mut WrittenLink<'_, DirectLock, DirectParts<L, C, Abi>>,
     ) -> Option<(u32, u32)> {
