@@ -284,12 +284,14 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *   "Link full"  a node it was to ask was not, while others were: its link
  *                had no room for the request to the end of the send's wait, or
  *                refused it;
- *   "Reply lost" a reply came while the closure ran for another, the session
- *                had no room to keep it till that call returned, and no
- *                link brought it whose read could stop before it: it is of
+ *   "Reply lost" a reply was longer than the longest message the session
+ *                rejoins; or it came while the closure ran for another, the
+ *                session had no room to keep it till that call returned, and
+ *                no link brought it whose read could stop before it: it is of
  *                a queryable or a token of the session itself, of a member
  *                of a group, or passed on by the session as a router. A
- *                reply a link brings is not lost so (A SLOW CLOSURE).
+ *                reply a link brings is not lost for want of that room (A
+ *                SLOW CLOSURE).
  * One is told: "Timeout" where the deadline ended the get, else the first of
  * the other three that came. A z_close made after the get ended changes nothing
  * of it. Not told: a get with no node to ask as it was made, whose
