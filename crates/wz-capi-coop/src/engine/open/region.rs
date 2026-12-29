@@ -592,6 +592,12 @@ pub(in crate::engine) unsafe fn lend_session<
         plan.session().reply_stores_at(),
         plan.reply_stores(),
         plan.transport().groups_counted(),
+        // SAFETY: the state's hold was written by the prepare, and nothing else reaches it until the
+        // engine is handed out.
+        #[cfg(wz_rows_late)]
+        unsafe {
+            (*core).holds._state.replies_late()
+        },
     );
     // The faces' plane, the queryables' plane, the declaration watches and the plain tables' rows
     // lie in the region, each in a field of it no other owner reaches.
