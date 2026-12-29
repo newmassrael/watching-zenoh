@@ -239,8 +239,9 @@ pub(super) fn still_said<
 }
 
 /// The other links the node that declared the token `news` tells of, read over the face at place
-/// `at`, tells the same token over: a node held by two links, each dialled by one of the two nodes,
-/// or by a link and a group, tells each of its tokens over both under the one id it gave it, and
+/// `at`, tells the same token over, and that face's own where the node stands at another address of
+/// its group too: a node held by two links, each dialled by one of the two nodes, or by a link and a
+/// group, tells each of its tokens over both under the one id it gave it, and
 /// zenoh-pico keeps a session's remote tokens by that id alone, a repeat telling nothing
 /// (`vendor/zenoh-pico/src/session/liveliness.c` @
 /// `const _z_keyexpr_t *pkeyexpr = _z_keyexpr_intmap_get(&zn->_remote_tokens, id);`). A token that
@@ -265,10 +266,14 @@ pub(super) fn said_by_node<
     }
     let said = news.sample();
     let taken_back = said.kind == LivelinessSampleKind::Delete;
-    for other in 0..core.faces.places() {
-        let Some(id) = core.faces.token_beside((at, said.token_id), other) else {
+    let mut from = (0, None);
+    while from.0 < core.faces.places() {
+        let other = from.0;
+        let Some(id) = core.faces.token_beside((at, said.token_id), from) else {
+            from = (other + 1, None);
             continue;
         };
+        from.1 = Some(wz_session_core::wire_id::entity_sender(id));
         let Some(place) = core.faces.get_mut(other) else {
             continue;
         };
