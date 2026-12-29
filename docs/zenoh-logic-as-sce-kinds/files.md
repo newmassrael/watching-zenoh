@@ -632,6 +632,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/config_policy/tests/kept_documents.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/config_policy/tests/listen_entries.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/config_policy/tests/plain_documents.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-pico/src/config_policy/tests/protections.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/owned_rule.rs` | S7 | |
 | `crates/wz-capi-pico/src/additional.rs` | S12 | |
 | `crates/wz-capi-pico/src/door_reads.rs` | S12 | |
@@ -751,6 +752,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/process_pool.rs` | S12 | |
 | `crates/wz-capi-pico/src/program_call_world.rs` | excluded: test | The doors of this ABI called from inside a transport's own calls, over the simulated world; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/proto_file.rs` | S12 | |
+| `crates/wz-capi-pico/src/protections.rs` | S7 | |
 | `crates/wz-capi-pico/src/publication.rs` | S7 | |
 | `crates/wz-capi-pico/src/publish_retry.rs` | S7 | |
 | `crates/wz-capi-pico/src/publisher_metadata.rs` | S7 | |
@@ -811,6 +813,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/tls_config.rs` | S7 | |
 | `crates/wz-capi-pico/src/tls_memory.rs` | S7 | |
 | `crates/wz-capi-pico/src/token_state.rs` | S7 | |
+| `crates/wz-capi-pico/src/told_names.rs` | S7 | |
 | `crates/wz-capi-pico/src/transfer_endpoint.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_endpoint/binding.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_endpoint/binding_tests.rs` | excluded: test | Test-only file by its name. |
