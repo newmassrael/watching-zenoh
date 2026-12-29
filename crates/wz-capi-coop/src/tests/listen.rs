@@ -2511,6 +2511,8 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
             put(sender, key, b"before");
             for errno in REFUSALS {
                 sim.refuse_next_datagram_of(from, 0, errno);
+                #[cfg(feature = "call-cause")]
+                wz_session_core::write_failure::forget();
                 let told = sender.publish_on_wire_all(
                     key,
                     &WireKey::literal(),

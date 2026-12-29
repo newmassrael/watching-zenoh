@@ -373,21 +373,8 @@ mod tests {
     use crate::result::{Z_EINVAL, Z_ERR_NULL};
     use crate::sized::a_short_struct_is_refused_untouched;
 
-    /// Run `test` on a thread that failed nothing: a new one, and, in a build of one thread, whose
-    /// record is the image's, with that emptied.
-    fn with_no_failure(test: impl FnOnce() + Send + 'static) {
-        std::thread::spawn(|| {
-            for words in [&LAST, &NOTED] {
-                if words.read() != [0; WORDS] {
-                    assert!(words.write([0; WORDS]));
-                }
-            }
-            write_failure::forget();
-            test();
-        })
-        .join()
-        .unwrap();
-    }
+    // Each test's record starts as none, and is put back after, by what a callback's does
+    // (`in_callback`), so it needs no thread of its own.
 
     /// A write that failed tells how many of its links did not take it, and the slot, the kind and the
     /// system's number of the first; what a call that failed for another reason, or a callback run
@@ -399,7 +386,7 @@ mod tests {
         use crate::result::Z_ERR_TRANSPORT_TX_FAILED;
         use wz_capi_port::FanoutError;
         use wz_session_core::link::LinkCause;
-        with_no_failure(|| {
+        in_callback(|| {
             let reset = LinkCause::new(LinkCauseKind::Reset, 104);
             let room = LinkCause::new(LinkCauseKind::SendRoom, 0);
             let refuse = |refused| guarded(|| crate::pubsub::publish_code(Err(refused)));
@@ -429,9 +416,6 @@ mod tests {
             assert_eq!(after.kind, LinkCauseKind::SendRoom.code());
         });
     }
-
-    // Each test's record starts as none, and is put back after, by what a callback's does
-    // (`in_callback`), so it needs no thread of its own.
 
     /// What the door writes for the calling thread.
     fn told() -> zext_call_cause_t {

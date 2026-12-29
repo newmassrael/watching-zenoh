@@ -501,6 +501,8 @@ fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
                     let began_us = sim.clock().now_us();
                     leave_stream_beside(STAND_IN_AT, leaves);
                     let at_the_end = [(); 3].map(|()| {
+                        #[cfg(feature = "call-cause")]
+                        wz_session_core::write_failure::forget();
                         let told = call.make(&engine).0;
                         #[cfg(feature = "call-cause")]
                         noted_as_told(told, leaves);
