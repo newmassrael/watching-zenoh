@@ -891,16 +891,17 @@ fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
 }
 
 /// A peer that never stops reading, and whose host says so a lump at a time, is given up by no reply
-/// made outside a callback, though its lumps lie further apart than a put waits for one that took
-/// nothing: every one is told sent, and the router hears each. The CONTROLS are the longest call, past
-/// that wait, and more than one lump read. Turned red by such a reply given up by the bound of a put
+/// made outside a callback, though its lumps lie four seconds apart and the session's messages wait half
+/// a second: every one is told sent, and the router hears each. The CONTROLS are the longest call and
+/// more than one lump read. Turned red by such a reply given up by the session's wait
 /// (`SendWait::of_a_late_answer`).
 #[cfg(all(feature = "listen", wz_runtime_link_owes))]
 #[test]
 fn a_reply_made_outside_a_callback_waits_for_a_peer_that_reads_in_lumps() {
     use super::queryable::reply_kept;
-    /// The stack tells of 87,381 bytes at a time, so of a lump each 874 ms: 1.75 of the wait.
-    const US_A_BYTE: u64 = 10;
+    /// The stack tells of 87,381 bytes at a time, so of a lump each 4.02 s.
+    const US_A_BYTE: u64 = 46;
+    const LUMP_US: u64 = 4_000_000;
     const PUT_US: u64 = 500_000;
     const REPLIES: u8 = 100;
     each_seed(|seed| {
@@ -918,8 +919,9 @@ fn a_reply_made_outside_a_callback_waits_for_a_peer_that_reads_in_lumps() {
             longest_us = longest_us.max(took_us);
             waits += u32::from(took_us > PUT_US);
         }
-        assert!(longest_us < 2 * PUT_US, "{longest_us} us, seed {seed:#x}");
-        assert!(waits > 1, "CONTROL: {waits} waits, seed {seed:#x}");
+        let read = (longest_us, waits);
+        assert!(longest_us > LUMP_US, "CONTROL: {read:?}, seed {seed:#x}");
+        assert!(waits > 1, "CONTROL: {read:?}, seed {seed:#x}");
         engine.release_query(row);
         sim.read_full_stack_at(Some(1));
         sim.steps_with_time(&engine, 1, "the answer to be read", || {
@@ -931,19 +933,20 @@ fn a_reply_made_outside_a_callback_waits_for_a_peer_that_reads_in_lumps() {
     });
 }
 
-/// A peer that stopped has a blocking put wait its one bound, and a reply made outside a callback twice
-/// that, counted from the last the peer took and not from the call: a reply after the put waits what is
-/// left of it, and whatever comes after that reply is refused at once. Turned red by a put given the
-/// bound of a reply, or by a peer waited for anew by each (`Session::progress_left_us`).
+/// A peer that stopped has a blocking put wait what the session states, and a reply made outside a
+/// callback five seconds, counted from the last the peer took and not from the call: a reply after the
+/// put waits what is left of them, and whatever comes after that reply is refused at once. Turned red by
+/// a put given the wait of a reply, or by a peer waited for anew by each (`Session::progress_left_us`).
 #[cfg(all(feature = "listen", wz_runtime_link_owes))]
 #[test]
-fn a_stopped_peer_has_a_reply_wait_twice_what_a_put_waits() {
+fn a_stopped_peer_is_waited_for_once_by_the_replies_and_puts_made_to_it() {
     use super::queryable::reply_kept;
     use wz_session_core::qos::CongestionControl;
     use wz_session_core::{locality::Locality, publish_options::PublishOptions};
     const PUT_US: u64 = 500_000;
-    /// What a peer took is found up to a reading late.
-    const LATE_US: u64 = PUT_US / 8 + 1_000;
+    const REPLY_US: u64 = 5_000_000;
+    // What a peer took is found up to a reading of the wait late.
+    let within = |wait_us: u64| wait_us..=wait_us + wait_us / 8 + 1_000;
     for puts_first in [false, true] {
         each_seed(|seed| {
             let sim = Sim::new(seed);
@@ -981,8 +984,10 @@ fn a_stopped_peer_has_a_reply_wait_twice_what_a_put_waits() {
                     made += 1;
                     assert!(made < 1_000, "CONTROL: the link fills");
                 };
-                let one = PUT_US..=PUT_US + LATE_US;
-                assert!(one.contains(&waited_us), "a put, {waited_us} us, {seed:#x}");
+                assert!(
+                    within(PUT_US).contains(&waited_us),
+                    "a put, {waited_us} us, {seed:#x}"
+                );
             }
             let mut made = 0;
             while reply().0.is_ok() {
@@ -990,9 +995,8 @@ fn a_stopped_peer_has_a_reply_wait_twice_what_a_put_waits() {
                 assert!(made < 1_000, "CONTROL: the link fills");
             }
             let waited_us = clock.now_us() - from_us;
-            let two = 2 * PUT_US..=2 * PUT_US + LATE_US;
             assert!(
-                two.contains(&waited_us),
+                within(REPLY_US).contains(&waited_us),
                 "replies, {waited_us} us, {puts_first}, {seed:#x}"
             );
             assert_eq!(reply(), (Err(ReplyError::NoRoom), 0), "seed {seed:#x}");
