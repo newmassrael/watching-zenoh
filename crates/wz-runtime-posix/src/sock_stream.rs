@@ -17,7 +17,7 @@ use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::sock_stream_link::FamilySocket;
 use wz_runtime_coop::stream_link::WriteWake;
 use wz_runtime_coop::ClockSource;
-use wz_session_core::link::LostCause;
+use wz_session_core::link::{LinkCause, LostCause};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 #[cfg(target_os = "macos")]
@@ -90,7 +90,7 @@ impl FamilySocket for PosixFamilySocket {
         }
         match self.connect_error() {
             0 => Ok(true),
-            _ => Err(LinkOpenError::Refused),
+            errno => Err(LinkOpenError::Refused.told_by(|| LinkCause::of_os_error(errno))),
         }
     }
 
@@ -180,6 +180,8 @@ pub(crate) fn connect_to<A>(
     address: &A,
     length: libc::socklen_t,
 ) -> Result<PosixFamilySocket, LinkOpenError> {
+    // Told with the number the kernel refused the dial by.
+    let refused = |errno| refused(errno).told_by(|| LinkCause::of_os_error(errno));
     let fd = open_socket(family, libc::SOCK_STREAM).map_err(refused)?;
     // Owned from here, so an early return closes it.
     let socket = PosixFamilySocket { fd };
