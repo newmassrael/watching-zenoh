@@ -319,9 +319,8 @@ fn a_dial_that_hears_a_session_of_before_ends_it_and_is_linked() {
 
 /// A peer that comes while as many handshakes run as the session admits is taken in the step that
 /// ends one, told by nothing but the times the session's steps report: its InitSyn is off the socket,
-/// read by a link the port took before. CONTROL: none answered it before that. Turned red by a hold of
-/// the ports that outlasts the step (`Session::session_turn`), or a port let go of that keeps the wait
-/// it was named by (`LinkSupervisor::hold_ports`).
+/// read by a link the port took before. CONTROL: none answered it before that. Turned red by a
+/// port let go of that keeps the wait it was named by (`LinkSupervisor::tell_holds`).
 #[test]
 fn a_peer_past_the_handshakes_admitted_is_taken_as_one_ends() {
     const MOST_ADMITTED: usize = 3;
