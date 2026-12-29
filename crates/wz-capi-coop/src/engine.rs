@@ -28749,7 +28749,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A close beside this one returns from here on, and its program may let go of the session.
         #[cfg(feature = "threads")]
-        self.raise(self.standing.stage() + Standing::ENDED);
+        self.raise(self.standing.stage().saturating_add(Standing::ENDED));
     }
 
     /// Drain the closes of the session's links, told their end ([`Ending::end_links`]): each turn
