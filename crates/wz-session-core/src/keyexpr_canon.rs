@@ -188,7 +188,8 @@ pub enum CanonStop {
 /// the walk read of its bytes, each of which it reads once.
 ///
 /// Two steps of zenoh-pico's walk are not taken: they are zenoh-pico defects, and upstream zenoh
-/// 1.10.2 answers as this walk and the canon pass do. A chunk of one byte other than `*` is judged
+/// 1.10.2 answers as this walk and the canon pass do (cell
+/// `z_keyexpr_is_canon 0 scene-chunk-of-one-byte`). A chunk of one byte other than `*` is judged
 /// as any other chunk is, where zenoh-pico passes it unread
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
 /// `chunk_start = _z_cptr_char_offset(chunk_end, 1);`), so `a/#` is refused, as upstream refuses
