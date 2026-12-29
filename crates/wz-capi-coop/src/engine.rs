@@ -16671,7 +16671,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(
             feature = "transport-shm",
             feature = "multicast-declarations",
-            feature = "shared-key-ids"
+            all(feature = "shared-key-ids", feature = "group")
         )))]
         let _ = of;
         let answer = self.engine.policy.query_unanswerable_final();

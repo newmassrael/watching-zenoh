@@ -453,7 +453,11 @@ pub(crate) trait RecordActions {
     /// record on, `None` where nothing moved. A group's form is stated for all its members, and no
     /// one of them moves it.
     #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
-    fn hear_key_declared(&self, id: ExprId, key: &str) -> Option<KeyTableReading>;
+    fn hear_key_declared(
+        &self,
+        id: ExprId,
+        key: &str,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading>;
 
     /// The face's peer as the session's ingress rules read it, `None` for a face they do not
     /// govern.
@@ -531,7 +535,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     }
 
     #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
-    fn hear_key_declared(&self, id: ExprId, key: &str) -> Option<KeyTableReading> {
+    fn hear_key_declared(
+        &self,
+        id: ExprId,
+        key: &str,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
         LinkActions::hear_key_declared(self, id, key)
     }
 
@@ -643,7 +651,11 @@ where
     }
 
     #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
-    fn hear_key_declared(&self, id: ExprId, key: &str) -> Option<KeyTableReading> {
+    fn hear_key_declared(
+        &self,
+        id: ExprId,
+        key: &str,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
         match self {
             FaceSink::Link(link) => link.hear_key_declared(id, key),
             _ => None,
