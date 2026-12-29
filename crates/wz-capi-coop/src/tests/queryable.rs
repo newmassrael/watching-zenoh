@@ -5654,6 +5654,9 @@ fn keeping_queries(
     EngineHold<super::sim::IpEngine>,
     Vec<QueryRow>,
 ) {
+    use wz_session_core::policy::KeepAlivePace;
+    use wz_session_core::policy_binding::PolicyValue;
+
     let blocking = wz_session_core::sample::QosLevel::from_parts(
         wz_session_core::qos::Priority::Data,
         wz_session_core::qos::CongestionControl::Block,
@@ -5672,7 +5675,13 @@ fn keeping_queries(
                 whatami: wz_session_core::WhatAmI::Peer,
                 dial_set: crate::DialSet::Every,
                 lease_ms: 1_000,
-                keep_alive: wz_session_core::session_init_params::KeepAliveConf::new(2),
+                keep_alive: wz_session_core::session_init_params::KeepAliveConf::new(
+                    // Each pace leaves the half second by a count of its own.
+                    match <KeepAlivePace as PolicyValue>::DEFAULT {
+                        KeepAlivePace::Tick => 4,
+                        KeepAlivePace::AfterLastSend => 2,
+                    },
+                ),
                 ..config
             })
             .dial(peers.iter().map(|at| format!("tcp/{at}"))),
