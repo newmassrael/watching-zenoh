@@ -3,8 +3,8 @@
 
 //! What a session tells of an endpoint it holds no link to (`SessionApi::endpoint_facts`): why the
 //! last try came to none, with the stack's number where it gave one, how often it was tried, and
-//! each endpoint for itself. The nodes are the simulated world's; the test of the kernel's own
-//! number dials and listens on the host's loopback.
+//! each endpoint for itself. The nodes are the simulated world's, which gives no number of its own;
+//! the kernel's is read by the pico ABI's system test (`files::endpoint_door`).
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -243,29 +243,4 @@ fn a_node_with_no_face_left_is_told_as_full() {
             .contains(&cause.native),
         "{cause:?}"
     );
-}
-
-/// The kernel's own number comes with the kind: a connect no socket listens for, on the loopback.
-/// Turned red by a dial whose error number is let go of where the stack reads it
-/// (`StreamSocket::open_refused` of the host's stream).
-#[cfg(unix)]
-#[test]
-fn a_refused_connect_is_told_with_the_kernels_number() {
-    let router = super::Router::start(CatchAll::None);
-    let held = super::dial_set::refused_port();
-    let engine = super::open_with(
-        super::config(&router)
-            .with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
-                ..config
-            })
-            .dial(vec![format!("tcp/127.0.0.1:{}", held.port())])
-            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
-    );
-    let facts = told(&*engine, dialled(0));
-    assert_eq!(
-        facts.cause,
-        LinkCause::new(LinkCauseKind::Refused, libc::ECONNREFUSED)
-    );
-    assert!(!facts.up && facts.failed > 0, "{facts:?}");
 }
