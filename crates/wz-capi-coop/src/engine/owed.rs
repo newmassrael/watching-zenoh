@@ -98,6 +98,18 @@ impl LinkStores {
     }
 }
 
+/// Whose walk of what a place is owed is made (`Session::write_owed`).
+#[cfg(wz_owes_answers)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OwedWalk {
+    /// The read's, of everything the place is owed.
+    Read,
+    /// That of a reply made after others of its query, which leave before it.
+    Reply,
+    /// That of the end of a query's turn, for the Finals left in the rows.
+    End,
+}
+
 /// What a send of one owed answer came to.
 #[cfg(wz_owes_answers)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1199,6 +1211,13 @@ impl OwedAnswers {
         let mut held = self.held.lock();
         held.replies_at(of.place())
             .is_some_and(|replies| replies.holds_for(of))
+    }
+
+    /// How many replies are held for place `at`.
+    #[cfg(wz_replies_in_line)]
+    pub(super) fn held_at(&self, at: usize) -> usize {
+        let mut held = self.held.lock();
+        held.replies_at(at).map_or(0, |replies| replies.held_at(at))
     }
 
     /// The query the oldest reply held for place `at` answers.

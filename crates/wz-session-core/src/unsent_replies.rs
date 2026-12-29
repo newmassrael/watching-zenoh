@@ -106,6 +106,11 @@ impl UnsentReplies {
         self.rows.iter().any(|row| row.to.same_query(of))
     }
 
+    /// How many replies are held for place `at`.
+    pub fn held_at(&self, at: usize) -> usize {
+        self.rows.iter().filter(|row| row.to.place() == at).count()
+    }
+
     /// The oldest reply held for place `at`: the query it answers, what its writer said of it and
     /// its bytes.
     pub fn first_at(&self, at: usize) -> Option<(&UnsentFinal, &WrittenReply, &[u8])> {
