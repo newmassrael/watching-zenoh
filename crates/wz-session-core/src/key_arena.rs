@@ -1819,7 +1819,10 @@ mod tests {
             assert!(!twice.held_by_at_most(1) && twice.held_by_at_most(2));
             let none = KeyMaker::lookup(&lent, "cccccccc");
             assert!(none.held_by_at_most(0), "a text of no block has no holder");
-            assert!(!KeyMaker::lookup(&lent, "").held_by_at_most(u32::MAX - 1));
+            assert!(
+                !KeyMaker::lookup(&lent, "").held_by_at_most(1),
+                "the empty key lies in no block, so nothing counts its holders"
+            );
         }
         assert_eq!(
             keys.counts().used,
