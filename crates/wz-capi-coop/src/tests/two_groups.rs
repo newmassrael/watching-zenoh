@@ -190,6 +190,52 @@ fn a_session_in_two_groups_exchanges_with_each_and_carries_nothing_between_them(
     }
 }
 
+/// A group whose endpoint states a lease of a second and ten keepalives in it, beside one that states
+/// neither, is held by its member through quiet leases: nothing is sent but keepalives for five
+/// seconds, and at every turn the member of each group lists the session. The CONTROL is the
+/// session gone silent, which the member of the stated group loses within its lease and the other
+/// still lists then. Turned red by keepalives sent at the session's pace on a group that stated a
+/// shorter lease, or by the other group's member told that lease.
+#[test]
+#[cfg(feature = "link-times")]
+fn a_member_holds_a_group_that_states_its_lease_and_keepalives_while_it_is_quiet() {
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+
+    const LEASE_MS: u64 = 1_000;
+    let turns = Turns::new(SEED);
+    let groups = Arc::new(Groups::default());
+    let mut statements = LinkStatements::new();
+    let stated = LinkSettings::default()
+        .with_lease_ms(Some(LEASE_MS))
+        .with_join_interval_ms(Some(60_000))
+        .with_group_keep_alive(Some(10));
+    statements
+        .state(FIRST, stated)
+        .expect("a lease, a beacon and a count");
+    let config = member_config(1, &[FIRST, SECOND]).stating(statements);
+    let both = open_member(&turns, &groups, 1, config).expect("the session joins its groups");
+    let first = started(&turns, &groups, 2, &[FIRST]);
+    let second = started(&turns, &groups, 3, &[SECOND]);
+    let listed = || [&first, &second].map(|engine| members(engine) == [zid(1)]);
+    turns.until("each member to list the session", || listed() == [true; 2]);
+    for _ in 0..50 {
+        turns.for_ms(LEASE_MS / 10);
+        assert_eq!(
+            listed(),
+            [true; 2],
+            "a quiet session its members still hear"
+        );
+    }
+    groups.silence(1);
+    turns.until("the stated group's member to lose the session", || {
+        !listed()[0]
+    });
+    assert!(listed()[1], "CONTROL: the other group's lease stands");
+    for engine in [&second, &first, &both] {
+        SessionDrive::close(&**engine);
+    }
+}
+
 /// A node heard in both groups is one node of the session's lists, listed once while either group
 /// hears it: the group it is lost of first, the first the session joined or the second, leaves it
 /// listed by the other, and the last takes it off. It is two sessions of one zid, one in each group,
