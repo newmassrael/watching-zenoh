@@ -355,13 +355,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // is written into bytes by the link's own session, which is out on the send this one is made
         // inside of. The refusal is marked in its query's row, which its digest is read for.
         let shut = self.shut();
-        let in_call = shut.is_some() && self.is_in_program_call();
-        if shut.is_some() && !in_call {
+        let in_transport = shut.is_some() && self.is_in_program_call();
+        if shut.is_some() && !in_transport {
             return Err(ReplyError::NoRoom);
         }
         #[cfg(feature = "router")]
         if row.generation == super::router_role::ROUTED_QUERY {
-            if in_call {
+            if in_transport {
                 return Err(ReplyError::NoRoom);
             }
             return self.reply_routed(row.rid, answer, from);
@@ -384,7 +384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "replay-cache")]
             goes_on: from.goes_on,
             #[cfg(feature = "app-transport")]
-            in_transport: in_call,
+            in_transport,
             #[cfg(wz_replies_wait)]
             in_call: found.in_call,
             raised: Cell::new(found.in_call && found.raised),
@@ -406,7 +406,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         // Refused, so no turn of the answer is left to end, and none ends under the locks of the call.
-        if in_call {
+        if in_transport {
             return staged;
         }
         let raised = record.raised.get();
