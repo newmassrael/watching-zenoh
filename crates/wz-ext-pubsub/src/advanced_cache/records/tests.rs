@@ -1004,10 +1004,10 @@ fn one_chain_links_and_unlinks_records_anywhere_and_stays_whole() {
 }
 
 /// Caches sharing one arena of a session's bytes under a long run of puts of mixed sizes, each
-/// cache letting its own oldest go: how many puts were refused, and the samples kept summed over
-/// the run. `by_chunks` runs it over chunks of 96 bytes of the same memory, a sample of a head of
+/// cache letting its oldest go: how many puts were refused, and the samples kept and the bytes of
+/// their payloads, each summed over the run. `by_chunks` runs it over chunks of 96 bytes of the same memory, a sample of a head of
 /// 76 bytes in its chain and a queue in a chunk, the measure this store is held to.
-fn long_run(caches: usize, sizes: &[usize], by_chunks: bool) -> (usize, usize) {
+fn long_run(caches: usize, sizes: &[usize], by_chunks: bool) -> (usize, usize, usize) {
     const BYTES: usize = 1632;
     const DEPTH: usize = 16;
     let mut span = Span::new(BYTES);
@@ -1026,22 +1026,24 @@ fn long_run(caches: usize, sizes: &[usize], by_chunks: bool) -> (usize, usize) {
     };
     let source = SourceInfo::new(&[1; 16], 7, 0);
     let time = TimestampHint::new(1, &[1; 16]).expect("an id");
-    let (mut refused, mut kept) = (0, 0);
+    let (mut refused, mut kept, mut kept_bytes) = (0, 0, 0);
     for _ in 0..20_000 {
         let (cache, payload) = (next(caches), vec![5; sizes[next(sizes.len())]]);
         if by_chunks {
             let chain = &mut chains[cache];
             let need = (76 + payload.len()).div_ceil(92);
-            if free + chain.iter().sum::<usize>() < need {
+            let held = chain.iter().map(|&(chunks, _)| chunks).sum::<usize>();
+            if free + held < need {
                 refused += 1;
             } else {
                 while free < need || chain.len() >= DEPTH {
-                    free += chain.pop_front().expect("its own hold the room");
+                    free += chain.pop_front().expect("its own hold the room").0;
                 }
                 free -= need;
-                chain.push_back(need);
+                chain.push_back((need, payload.len()));
             }
             kept += chains.iter().map(|chain| chain.len()).sum::<usize>();
+            kept_bytes += chains.iter().flatten().map(|&(_, len)| len).sum::<usize>();
         } else {
             let (queue, body) = (queues[cache], put(&payload));
             let before = queue.len(&table);
@@ -1053,13 +1055,17 @@ fn long_run(caches: usize, sizes: &[usize], by_chunks: bool) -> (usize, usize) {
                 }
             }
             kept += queues.iter().map(|queue| queue.len(&table)).sum::<usize>();
+            for queue in &queues {
+                samples(queue, &table, |sample| kept_bytes += sample.payload.len());
+            }
         }
     }
-    (refused, kept)
+    (refused, kept, kept_bytes)
 }
 
-/// Long runs of mixed sizes refuse no more puts, and keep no fewer samples, than chunks of the same
-/// bytes would: what is free joins, and is gathered where a put would be refused. Turned red by
+/// Long runs of mixed sizes refuse no more puts, and keep no fewer bytes, than chunks of the same
+/// bytes would, nor fewer samples but where those chunks refuse more puts, the longest, and keep short
+/// ones in their place: what is free joins, and is gathered where a put would be refused. Turned red by
 /// blocks that stay apart, or an eviction that lets go of more than the put needs.
 #[test]
 fn a_long_mixed_run_refuses_no_more_and_keeps_no_fewer_than_chunks_did() {
@@ -1075,13 +1081,14 @@ fn a_long_mixed_run_refuses_no_more_and_keeps_no_fewer_than_chunks_did() {
                 long_run(caches, sizes, true),
                 long_run(caches, sizes, false),
             );
-            if records.0 > chunks.0 || records.1 < chunks.1 {
+            let fewer = records.1 < chunks.1 && records.0 == chunks.0;
+            if records.0 > chunks.0 || records.2 < chunks.2 || fewer {
                 worse.push((caches, sizes, records, chunks));
             }
         }
     }
     assert!(
         worse.is_empty(),
-        "(caches, sizes, (refused, kept), by chunks): {worse:#?}"
+        "(caches, sizes, (refused, kept, their bytes), by chunks): {worse:?}"
     );
 }
