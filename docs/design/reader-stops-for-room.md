@@ -484,7 +484,10 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 What the store holds is sent once the link has room, in the order held. Its wait is the one wait
 in all of this: a link that stays full for `wait_before_close` (`owed_wait_us`), its peer reading
 nothing, has what it owes sent once more as a send whose wait was spent
-(`RoomAsk::Spent`), which the session's expiry policy settles (section 4, "The expiry").
+(`RoomAsk::Spent`), which the session's expiry policy settles (section 4, "The expiry"). Where that
+policy keeps the session, a reply held is not let go of then, as its maker was told it went: it waits
+on for as long as the link lives, as a late Final does, and holds nothing else back
+(`Session::write_owed`). One whose link ends first is counted among the session's lost messages.
 
 ### The least store
 
@@ -536,7 +539,7 @@ one link and one thread, or one whose sends end in their call, has none of this 
   something again.
 - A session its spent wait does not close (`tx-expiry-keeps-session`) refuses that reply alone:
   what is held for the same link was told as sent and keeps a wait of its own, which begins anew once
-  the callback's ends.
+  the callback's ends, and which it outlives as long as the link does.
 - It leaves no link of the session unread but the one its query came by. An owner of the pool is
   marked blocked for the wait, so another reads its other links. Where no thread would be left to
   read them (the last owner of a pool, a session of one thread with two links) the reply is refused at
