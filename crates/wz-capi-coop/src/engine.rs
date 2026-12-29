@@ -30629,6 +30629,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         least
     }
 
+    /// How many of the groups the session joined hold a member that is the node `zid` names, which
+    /// the walk of the members reads once.
+    #[cfg(all(
+        test,
+        feature = "group",
+        feature = "app-transport",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(crate) fn groups_holding(&self, zid: &[u8]) -> usize {
+        self.live().map_or(0, |core| {
+            groups_of(&core.0.faces)
+                .joins()
+                .filter(|group| group.members().any(|(_, facts)| facts.zid == *zid))
+                .count()
+        })
+    }
+
     /// Send each group the session joined its JOIN now, as the tokio engine's group sends one when
     /// it is asked and zenoh-pico's `zp_send_join` does: by the walk of the face table's group rows,
     /// each through its row's send place, with the session's lock not taken
