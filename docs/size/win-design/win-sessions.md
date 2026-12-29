@@ -140,7 +140,7 @@ with it: `Order::next` and `Order::stamp`, the stamp in each `Untold` (`came: Op
 `MemberChanges::first`, and the walk of every place and member row that picked the lowest stamp
 (`Pick::offer`'s stamp arm). A cell holds its arrival and its departure at most, so two seats a
 cell (`SEATS_PER_CELL`) bound the ring and it has no full case: the seats are lent beside the
-plane (`SeatedPlace`, `told::FACE_SEATS` in the cooperative engine) and a member table that
+plane (`StatePlaces`, `told::FACE_SEATS` in the cooperative engine) and a member table that
 grows its rows past the build's asks the ring for two seats more as it grows each row
 (`EventSink::room_for_member`), so a push never allocates.
 
