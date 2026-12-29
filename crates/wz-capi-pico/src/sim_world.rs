@@ -562,30 +562,16 @@ impl World {
     }
 
     /// A world of streams whose time moves on by `step_ms` at each read this thread makes of it, so a
-    /// call that waits on this thread for room no turn brings ends its wait.
-    #[cfg(all(
-        not(wz_additional_apart),
-        any(
-            all(
-                feature = "segment-sender",
-                feature = "transfer-sender",
-                feature = "replay-cache",
-                feature = "link-facts",
-                feature = "config-limits"
-            ),
-            all(feature = "replay-cache", feature = "advanced"),
-            all(
-                feature = "multi-thread",
-                feature = "transfer-endpoint",
-                feature = "publication-fallback",
-                feature = "face-send-places",
-                feature = "link-peer"
-            )
-        ),
-        feature = "config-policy"
-    ))]
+    /// call that waits on this thread for room no turn brings, or for a time, ends its wait.
+    #[cfg(feature = "config-policy")]
     pub(crate) fn moving(step_ms: u64) -> Arc<Self> {
         Self::carrying_on(STREAMS, StillClock::of_this_thread(LOOKS, step_ms))
+    }
+
+    /// [`Self::moving`], of a world of datagrams.
+    #[cfg(all(feature = "config-policy", feature = "udp-listen"))]
+    pub(crate) fn moving_datagrams(step_ms: u64) -> Arc<Self> {
+        Self::carrying_on(DATAGRAMS, StillClock::of_this_thread(LOOKS, step_ms))
     }
 
     fn carrying(network: Network) -> Arc<Self> {
