@@ -7140,6 +7140,31 @@
 "wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be time-base" = ""
 "wz-capi-pico:drive_mode::one_thread_world_tests:::b37c97be udp-listen" = ""
 
+# Two sessions over one transport of the program's, whoever drives each and whichever opens first
+# (`drive_mode::shared_transport_tests::`), in the one-thread build above and in the build of the
+# world's tests below, where each may have a thread of its own.
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be" = "wz-capi-pico|lane|drive_mode::shared_transport_tests::|"
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be -default" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be app-transport" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be config-drive" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be connectivity" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be link-tcp" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be link-udp" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be object-pool" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be os-host" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be peer" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be query" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be session-step" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be time-base" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::b37c97be udp-listen" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::e4da4c78" = "wz-capi-pico|lane|drive_mode::shared_transport_tests::|"
+"wz-capi-pico:drive_mode::shared_transport_tests:::e4da4c78 app-transport" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::e4da4c78 config-drive" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::e4da4c78 config-limits" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::e4da4c78 connectivity" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::e4da4c78 session-step" = ""
+"wz-capi-pico:drive_mode::shared_transport_tests:::e4da4c78 time-base" = ""
+
 # Sessions the application drives in the simulated world (`drive_mode::world_tests::`) and the
 # world itself (`sim_world::`), both compiled with `app-transport`, `session-step`,
 # `config-drive` and `connectivity` on the cooperative engine: no row above names the two

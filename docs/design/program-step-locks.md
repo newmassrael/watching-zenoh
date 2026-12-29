@@ -126,6 +126,10 @@ a read of the word with no hold sees what a read under the hold saw.
 Deletes: `AppLinkTable::drive`, `is_bound`, `may_call` and the hold of each of their readers in
 `AppTransport`. Target: a put 16 to 14 (P6, P7), a get 67 to 61.
 
+The word is each link's own since one transport carries sessions of either drive: a look reads
+which its session is where its links are made, and `in_program_call` reads the count of calls
+under way before it takes the table.
+
 ### 4.2 ML-2: the time told takes the sleepers' lock once
 
 `TimeBase::wake` enters a section (a mutex and a condvar: who wakes, how deep), takes the sleepers

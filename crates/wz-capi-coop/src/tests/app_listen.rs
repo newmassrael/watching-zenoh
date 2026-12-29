@@ -8,7 +8,7 @@
 //! The session's clock and entropy are the simulated world's (`tests::sim`), under each seed of
 //! its list: the program's transport is its links, and the open waits on nothing of the host's.
 //!
-//! A session whose transport is bound to the test's thread, as an application drives it, opens
+//! A session driven on the test's thread, as an application drives it, opens
 //! with a port the program reports listening only at a later step: the open returns with the port
 //! under way, and the steps judge it once the program says how its open went.
 
@@ -599,8 +599,8 @@ mod under_way {
         MARK.with(|mark| core::ptr::from_ref(mark) as usize)
     }
 
-    /// A transport over [`Late`] bound to the test's thread, as the open of a session the
-    /// application drives binds it, and what its program was asked; the word it was bound by.
+    /// A transport over [`Late`] that names the thread it is called on, what its program was asked,
+    /// and the word of the test's thread, on which every session opened over it here is driven.
     fn bound_transport() -> (TransportHold, Arc<Asked>, usize) {
         let asked = Arc::new(Asked::default());
         let transport = AppTransport::over_port(
@@ -608,7 +608,7 @@ mod under_way {
             Late(Arc::clone(&asked)),
             Some(this_thread),
         );
-        let word = transport.bind_drive().expect("the test's thread binds");
+        let word = this_thread();
         (transport, asked, word)
     }
 
@@ -620,16 +620,18 @@ mod under_way {
         >,
     >;
 
-    /// The links of a session over a bound transport.
+    /// The links of a session driven over such a transport.
     type HeldLinks = crate::tests::AppLinks<crate::tests::sim::SeededEntropy>;
 
-    /// A session opened with `config` over a bound transport.
+    /// A session opened with `config` driven over such a transport.
     fn open_with(
         sim: &Sim,
         transport: &TransportHold,
         config: crate::tests::Stated,
     ) -> Result<Held, OpenError> {
-        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
+        let links = app_links(
+            SessionTransport::new(transport.clone(), &config.limits).driven_on(this_thread()),
+        );
         open_over(sim, links, config)
     }
 
@@ -642,7 +644,7 @@ mod under_way {
         Session::open_stated(links, sim.clock(), sim.entropy(), config)
     }
 
-    /// A session that listens on `listen`, with `persistence`, over a bound transport: opened
+    /// A session that listens on `listen`, with `persistence`, driven over such a transport: opened
     /// with its late port under way, which a failed open would have refused.
     fn open_listening(
         sim: &Sim,
@@ -718,7 +720,7 @@ mod under_way {
                 "{scheme}: the step took the connection"
             );
             drop(engine);
-            transport.release_drive(word);
+            transport.end_drive(word);
         }
     }
 
@@ -758,7 +760,7 @@ mod under_way {
                 Err(StepRefused::Closed)
             );
             drop(engine);
-            transport.release_drive(word);
+            transport.end_drive(word);
         }
     }
 
@@ -800,7 +802,7 @@ mod under_way {
             "the failed port is passed over"
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
 
         let (transport, asked, word) = bound_transport();
         let engine = open_listening(&sim, &transport, vec![late.clone()], not_required);
@@ -813,7 +815,7 @@ mod under_way {
             "a session left with nothing to open ends"
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A port the program refuses at once, which the open does not require: under the session's
@@ -853,7 +855,9 @@ mod under_way {
         let sim = Sim::new(SEED);
         let open_under = |transport: &TransportHold, listen, value| -> Result<Held, OpenError> {
             let config = config(listen);
-            let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
+            let links = app_links(
+                SessionTransport::new(transport.clone(), &config.limits).driven_on(this_thread()),
+            );
             Session::open_stated_under(links, sim.clock(), sim.entropy(), config, under(value))
         };
 
@@ -863,7 +867,7 @@ mod under_way {
             "off: an open left with nothing to open fails"
         );
         assert_eq!(asked.opens(&taken), 1, "off: tried once");
-        transport.release_drive(word);
+        transport.end_drive(word);
 
         let (transport, asked, word) = bound_transport();
         let engine = open_under(&transport, OpenRetry::Once, ListenInBackground::On)
@@ -877,7 +881,7 @@ mod under_way {
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         assert_eq!(asked.opens(&taken), 1, "on: no retry, so tried once");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
 
         let (transport, asked, word) = bound_transport();
         let engine = open_under(
@@ -898,7 +902,7 @@ mod under_way {
             "on: listened on again behind the open"
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A peer that states nothing to dial, listen on or join starts alone under the session's
@@ -923,7 +927,9 @@ mod under_way {
                 .expect("a build carrying listen-in-background admits both values");
             let (transport, _, word) = bound_transport();
             let config = client_config().with(|config| CoopConfig { whatami, ..config });
-            let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
+            let links = app_links(
+                SessionTransport::new(transport.clone(), &config.limits).driven_on(this_thread()),
+            );
             let opened: Result<Held, OpenError> =
                 Session::open_stated_under(links, sim.clock(), sim.entropy(), config, policy);
             match opened {
@@ -937,7 +943,7 @@ mod under_way {
                     assert_eq!(refused, OpenError::NoEndpoint, "{whatami:?} {value:?}");
                 }
             }
-            transport.release_drive(word);
+            transport.end_drive(word);
         }
     }
 
@@ -1009,7 +1015,7 @@ mod under_way {
             core::slice::from_ref(&late)
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
 
         // A bound of 150 ms: a wait of 100 ms, then the 50 ms left of it, then none.
         let (transport, asked, word) = bound_transport();
@@ -1038,7 +1044,7 @@ mod under_way {
             "the retry is over and the port was required"
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// The session's policy with `listen-in-background` off, as the zenoh-pico preset states it,
@@ -1081,7 +1087,9 @@ mod under_way {
                 ..config
             })
             .listen(listen);
-        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
+        let links = app_links(
+            SessionTransport::new(transport.clone(), &config.limits).driven_on(this_thread()),
+        );
         match Session::open_stated_under(links, sim.clock(), sim.entropy(), config, policy) {
             Ok(engine) => engine,
             Err(refused) => panic!("a port under way refused the open: {refused:?}"),
@@ -1135,7 +1143,7 @@ mod under_way {
         assert_eq!(asked.opens(&late), 1, "never listened on again");
         assert_eq!(crate::tests::listened(&engine), core::slice::from_ref(&up));
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
 
         let (transport, asked, word) = bound_transport();
         let engine = open_listening_under(
@@ -1154,7 +1162,7 @@ mod under_way {
             "a required port's refusal ends the session at that step"
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// [`open_with`] of `config` under `policy`, whose endpoints read the statements `statements`.
@@ -1169,7 +1177,9 @@ mod under_way {
         statements: wz_session_core::link_settings::LinkStatements,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> Held {
-        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
+        let links = app_links(
+            SessionTransport::new(transport.clone(), &config.limits).driven_on(this_thread()),
+        );
         Session::open_made_in(
             links,
             sim.clock(),
@@ -1224,7 +1234,7 @@ mod under_way {
             }
             let in_a_lease = sent(&asked) - before;
             drop(engine);
-            transport.release_drive(word);
+            transport.end_drive(word);
             in_a_lease
         };
         let preset = sent_in_a_lease(None);
@@ -1283,7 +1293,7 @@ mod under_way {
             }
             let after = sent();
             drop(engine);
-            transport.release_drive(word);
+            transport.end_drive(word);
             [after[0] - before[0], after[1] - before[1]]
         };
         let [own, beside] = sent_in_a_lease(None);
@@ -1380,7 +1390,7 @@ mod under_way {
                 assert_eq!(asked.opens(handed), opens, "{handed}: {wait_ms} ms");
             }
             drop(engine);
-            transport.release_drive(word);
+            transport.end_drive(word);
         }
     }
 
@@ -1437,7 +1447,7 @@ mod under_way {
                 assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
             }
             drop(engine);
-            transport.release_drive(word);
+            transport.end_drive(word);
         }
 
         let (transport, _, word) = bound_transport();
@@ -1448,7 +1458,7 @@ mod under_way {
             ),
             "a port under way does not listen yet"
         );
-        transport.release_drive(word);
+        transport.end_drive(word);
         let (transport, _, word) = bound_transport();
         let up = "tcp/127.0.0.1:7448".to_owned();
         assert!(
@@ -1458,7 +1468,7 @@ mod under_way {
             ),
             "CONTROL: a port that listens makes the miss partial"
         );
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A JOIN asked of a session a step ended is refused as one asked after its close is: the
@@ -1502,7 +1512,7 @@ mod under_way {
             "and after its close, the same"
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A session that joins a group with `persistence` and listens on `listen`, opened with a
@@ -1579,7 +1589,7 @@ mod under_way {
         );
         assert!(engine.has_transport(), "the group joined is a transport");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A group's session is read where its join placed it: the join writes the session in the
@@ -1640,7 +1650,7 @@ mod under_way {
             "the join again opened where it wrote its session"
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A join of a group made while the program's batch window stands holds no window, as
@@ -1724,7 +1734,7 @@ mod under_way {
             lose(group);
         }
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A join the program refused after the open leaves the session's counts as they stood while it
@@ -1784,7 +1794,7 @@ mod under_way {
             "CONTROL: the next join's JOIN is counted"
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A group whose first join the program reports failed after the open returned is joined
@@ -1841,7 +1851,7 @@ mod under_way {
         assert!(asked.sent_on(again), "the join again's first JOIN");
         assert!(!asked.sent_on(refused), "nothing on the refused join");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
 
         // A bound of 150 ms: a wait of 100 ms, then the 50 ms left of it, then none.
         let (transport, asked, word) = bound_transport();
@@ -1864,7 +1874,7 @@ mod under_way {
             "the retry is over and the group was required"
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// Without `group-join-retry`, as zenoh-pico's open of a group: a group whose first join the
@@ -1898,7 +1908,7 @@ mod under_way {
         assert_eq!(asked.opens(group_at), 1, "never joined again");
         assert!(!asked.sent_on(refused), "nothing on the refused join");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A group whose join the program leaves under way past the open's timeout
@@ -1957,7 +1967,7 @@ mod under_way {
         assert!(asked.sent_on(again), "the join again's first JOIN");
         assert!(engine.has_transport(), "the join again is a transport");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// Without `group-join-retry`, as zenoh-pico's open of a group waits on its socket's join: a
@@ -1993,7 +2003,7 @@ mod under_way {
         assert!(asked.sent_on(group), "CONTROL: the join's first JOIN");
         assert!(engine.has_transport(), "the group joined is a transport");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A group whose join the program leaves under way, under an open's timeout without end, is
@@ -2034,7 +2044,7 @@ mod under_way {
         assert!(asked.sent_on(group), "CONTROL: the join's first JOIN");
         assert!(engine.has_transport(), "the group joined is a transport");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A group lost once joined is joined again at once, and then at its own wait while the stack
@@ -2080,7 +2090,7 @@ mod under_way {
             "the join again's first JOIN"
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A group the stack joins whose link goes before the session's first step on it, none of its
@@ -2113,7 +2123,7 @@ mod under_way {
         let engine = open_joining(&sim, &transport, retried, Vec::new());
         assert!(engine.has_transport(), "CONTROL: the join's link stays");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
 
         // A bound of 150 ms: a wait of 100 ms, then the 50 ms left of it, then none.
         let (transport, asked, word) = bound_transport();
@@ -2159,7 +2169,7 @@ mod under_way {
         );
         assert_eq!(closed.borrow().len(), 3, "asked at each wait of the bound");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// Without `group-join-retry`, as zenoh-pico's open fails with its transport: the open's join
@@ -2186,7 +2196,7 @@ mod under_way {
         let engine = open_joining(&sim, &transport, retried, Vec::new());
         assert!(engine.has_transport(), "CONTROL: the join's link stays");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
 
         let (transport, asked, word) = bound_transport();
         asked.answer_joins([Join::Up]);
@@ -2225,7 +2235,7 @@ mod under_way {
             "the seam ran for the one join, and its link went there"
         );
         assert_eq!(closed.borrow().len(), 1);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A group the program refuses at once when the open asks to join it is judged as one it
@@ -2272,14 +2282,14 @@ mod under_way {
         let (transport, _, word) = bound_transport();
         let engine = open_joining(&sim, &transport, OpenPersistence::default(), Vec::new());
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
 
         for persistence in [OpenPersistence::default(), not_required] {
             let (transport, asked, word) = bound_transport();
             asked.answer_joins([Join::Refused]);
             refused_by_link(open_with(&sim, &transport, config(persistence, Vec::new())));
             assert_eq!(asked.opens(group_at), 1, "{persistence:?}: asked once");
-            transport.release_drive(word);
+            transport.end_drive(word);
         }
 
         // A group beside a port is a build's that holds both (`multicast-beside-unicast`).
@@ -2303,7 +2313,7 @@ mod under_way {
                 core::slice::from_ref(&port)
             );
             drop(engine);
-            transport.release_drive(word);
+            transport.end_drive(word);
         }
 
         let (transport, asked, word) = bound_transport();
@@ -2323,7 +2333,7 @@ mod under_way {
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         assert!(asked.sent_on(again), "the join again's first JOIN");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
 
         // A bound of 150 ms: a wait of 100 ms, then the 50 ms left of it, then none.
         let (transport, asked, word) = bound_transport();
@@ -2340,7 +2350,7 @@ mod under_way {
         );
         assert_eq!(asked.opens(group_at), 3, "asked at each wait of the bound");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A group whose join the program reports failed from another thread while the open is under
@@ -2382,7 +2392,7 @@ mod under_way {
             Err(other) => panic!("refused as {other:?}"),
             Ok(_) => panic!("opened"),
         }
-        transport.release_drive(word);
+        transport.end_drive(word);
 
         let (transport, asked, word) = bound_transport();
         asked.answer_joins([
@@ -2406,7 +2416,7 @@ mod under_way {
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         assert_eq!(asked.opens(first), 1, "the failed group is passed over");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A group whose first join the program reports failed after the open returned, where the
@@ -2445,7 +2455,7 @@ mod under_way {
                 "{persistence:?}: required, or nothing else is left"
             );
             drop(engine);
-            transport.release_drive(word);
+            transport.end_drive(word);
         }
 
         // A group beside a port is a build's that holds both (`multicast-beside-unicast`).
@@ -2476,17 +2486,19 @@ mod under_way {
                 core::slice::from_ref(&port)
             );
             drop(engine);
-            transport.release_drive(word);
+            transport.end_drive(word);
         }
     }
-    /// A session opened with `config` over a bound transport as the application's open opens it:
+    /// A session opened with `config` driven over such a transport as the application's open opens it:
     /// its first dial begun and nothing waited for (`OpenUntil::DialBegun`).
     fn open_begun(
         sim: &Sim,
         transport: &TransportHold,
         config: crate::tests::Stated,
     ) -> Result<Held, OpenError> {
-        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
+        let links = app_links(
+            SessionTransport::new(transport.clone(), &config.limits).driven_on(this_thread()),
+        );
         begun_over(sim, links, config)
     }
 
@@ -2572,7 +2584,7 @@ mod under_way {
                 "{listen:?}: required, or nothing else is left"
             );
             drop(engine);
-            transport.release_drive(word);
+            transport.end_drive(word);
         }
 
         let (transport, asked, word) = bound_transport();
@@ -2592,7 +2604,7 @@ mod under_way {
             core::slice::from_ref(&port)
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
 
         let retried = OpenPersistence {
             connect: OpenRetry::For { ms: 150 },
@@ -2625,7 +2637,7 @@ mod under_way {
             "the bound is over and nothing else is left"
         );
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
     /// A session that joins a group, dials an endpoint and may listen on `listen`, every one of
@@ -2688,7 +2700,7 @@ mod under_way {
                 assert!(engine.has_transport(), "the group carries the session");
             }
             drop(engine);
-            transport.release_drive(word);
+            transport.end_drive(word);
         }
     }
 
@@ -2720,7 +2732,7 @@ mod under_way {
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         assert_eq!(asked.opens(DIALLED_LATE), 1, "not dialled again");
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
     /// A session driven by the application that only joins a group: a write made while the join
     /// is under way is refused and counted, as the session holds no transport yet; once the
@@ -2780,11 +2792,11 @@ mod under_way {
         assert_eq!(report.faces_up, 1, "the group joined is a link up");
         assert_eq!(engine.take_writes_not_sent(), 0);
         drop(engine);
-        transport.release_drive(word);
+        transport.end_drive(word);
     }
 
-    /// Two sessions over one program, each on a transport bound to the test's thread and stepped
-    /// by it, as an application drives its sessions: the program's port is up at once, a dial is
+    /// Two sessions over one program, each on its own transport and driven on the test's thread, as
+    /// an application drives its sessions: the program's port is up at once, a dial is
     /// that port's accept, and what one side sends is handed in on the other's link before the
     /// send returns.
     #[cfg(feature = "push")]
@@ -2919,9 +2931,8 @@ mod under_way {
             }
         }
 
-        /// The transport of a side of `carry` (the listener's when `listener`), bound to the
-        /// test's thread as the open of a session the application drives binds it, and the word it
-        /// was bound by.
+        /// The transport of a side of `carry` (the listener's when `listener`), and the word of the
+        /// test's thread, on which the side's session is driven.
         fn bound_to(carry: &Arc<Carry>, listener: bool) -> (TransportHold, usize) {
             let transport = AppTransport::over_port(
                 AppLinkTable::new(),
@@ -2934,7 +2945,7 @@ mod under_way {
                 .unwrap()
                 .replace(TransportHold::loose(&transport));
             assert!(held.is_none(), "one session a side");
-            let word = transport.bind_drive().expect("the test's thread binds");
+            let word = this_thread();
             (transport, word)
         }
 
@@ -2947,10 +2958,13 @@ mod under_way {
         /// The links over `transport` as every product opens a program's: waited on by their
         /// owner, the session's step (`AppLinks::waited_by_owner`).
         fn owned(transport: &TransportHold, config: &crate::tests::Stated) -> HeldLinks {
-            app_links(SessionTransport::new(transport.clone(), &config.limits)).waited_by_owner()
+            app_links(
+                SessionTransport::new(transport.clone(), &config.limits).driven_on(this_thread()),
+            )
+            .waited_by_owner()
         }
 
-        /// The two sides of a `carry`, each on a transport bound to the test's thread: the
+        /// The two sides of a `carry`, each driven on the test's thread over its own transport: the
         /// listener, and the dialler subscribed to [`KEY`], with the count of the puts it heard.
         struct Sides {
             listener: Held,
@@ -3038,7 +3052,7 @@ mod under_way {
                 self.heard.load(Ordering::SeqCst)
             }
 
-            /// Let both sides go, then their transports' binds.
+            /// Let both sides go, then their drives.
             fn end(self) {
                 let Self {
                     listener,
@@ -3049,19 +3063,19 @@ mod under_way {
                 } = self;
                 drop(dialler);
                 drop(listener);
-                dialling.release_drive(dial_word);
-                listening.release_drive(listen_word);
+                dialling.end_drive(dial_word);
+                listening.end_drive(listen_word);
             }
         }
 
         /// A listening session an application drives, its one face up, takes no turn of its own
-        /// at a step at which nothing was handed in: its port, on a transport bound to the drive
+        /// at a step at which nothing was handed in: its port, a link of its drive
         /// thread, is asked once the step's look finds the program's accept by the port's mark, as
         /// every link of the transport is found, and not at every step. So a put and the two steps
         /// after it, as a program puts and steps its sessions, cost the sender no turn of the
         /// session and no ask of its port. CONTROL: the listener took the dial's connection, and
         /// the dialler hears every put. Turned red by a port asked at every step
-        /// (`AppListener::asked_when_ready` false on a bound transport), whose every step turns the
+        /// (`AppListener::asked_when_ready` false in a driven session), whose every step turns the
         /// session.
         #[test]
         fn a_driven_listener_s_steps_with_nothing_handed_in_take_no_turn() {

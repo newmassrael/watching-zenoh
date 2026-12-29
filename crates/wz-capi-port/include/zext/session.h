@@ -243,10 +243,13 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                never end, so an open whose listener or group the program
  *                keeps refusing does not return, as zenoh-pico's does not.
  *   the thread   that called z_open is the session's drive thread. Every call
- *                the library makes into the program's transport (open, send,
- *                close, drained) is made on it, inside a call of the
- *                application's; a send another thread makes is held and
- *                written at the next step. A close or a drained that work
+ *                the library makes into the program's transport for a link of
+ *                the session (open, send, close, drained) is made on it,
+ *                inside a call of the application's; a send another thread
+ *                makes is held and written at the next step. The transport
+ *                may carry other sessions beside it (THREADS, in
+ *                zext/transport.h), the calls for their links made where each
+ *                is driven. A close or a drained that work
  *                on another thread makes due is made by the next step that
  *                runs, however it ends; next_due_ms does not count it, so a
  *                program that wants it made sooner wakes its drive thread
@@ -338,9 +341,9 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                ends it when its lease runs out, and the next step dials
  *                again. Step it at least once per keep-alive interval.
  *
- * A session the library drives is refused (ZEXT_ERR_NOT_DRIVE_THREAD) a
- * transport that an application-driven session holds bound to its drive
- * thread.
+ * Sessions of either drive, and application-driven ones of several drive
+ * threads, may open over one transport, in any order: which thread calls the
+ * program is each link's own, its session's.
  * @arm(multi-threaded)
  * zp_start_read_task on a session the application drives answers
  * ZEXT_ERR_APP_DRIVEN, and two calls at once, on two threads, are safe: a put

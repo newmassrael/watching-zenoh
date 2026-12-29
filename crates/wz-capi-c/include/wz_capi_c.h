@@ -1928,11 +1928,13 @@ bool wz_capi_c_internal_time_base_check(
  * THE DRIVE. A session is driven by its read task (the default), or by
  * the application (WZ_CAPI_C_DRIVE_APPLICATION): then the session starts
  * no thread, the thread that opened it is its drive thread, every call
- * into the program's transport is made on it, z_open only begins the
- * first dial, and the program completes the open by stepping the session
- * (wz_capi_c_session_step) until faces_up is above 0. z_close, and a
- * step, made on another thread are refused with
- * WZ_CAPI_C_E_NOT_DRIVE_THREAD. A write made while no link is up is
+ * into the program's transport for a link of the session is made on it,
+ * z_open only begins the first dial, and the program completes the open by
+ * stepping the session (wz_capi_c_session_step) until faces_up is above 0.
+ * z_close, and a step, made on another thread are refused with
+ * WZ_CAPI_C_E_NOT_DRIVE_THREAD. Sessions of either drive may open over one
+ * transport, in any order: its calls for two different links may then be
+ * made at once, on two threads. A write made while no link is up is
  * refused and counted (writes_not_sent).
  *
  * INSIDE A CALL. The program's open, send, close and drained may call the

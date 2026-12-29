@@ -348,8 +348,8 @@ pub unsafe extern "C" fn wz_capi_c_transport_new(
         };
         let calls =
             PortCalls::of_program(calls.context, open, send, close, calls.drained, calls.drop);
-        // A session the application drives binds the transport to its drive thread, which the
-        // transport names by the calling thread's word.
+        // The links of a session the application drives are called for on its drive thread, which
+        // the transport names by the calling thread's word.
         let made = program_port::transport(calls, facts, Some(wz_capi_coop::calling_thread));
         // SAFETY: the caller's contract: the storage is the program's to give.
         unsafe {
