@@ -86,6 +86,19 @@ whose tree took the sheriff's declaration while it ran was refused ("did not run
 key"). A derive passes there when its `when` names only the pending inputs it consumes: main never
 holds one, so on main's trees it is a recorded no-op.
 
+And no product hangs on an action that has no key (`keyless_product_findings`). An action that writes the tree and
+reads a product has none outside a set that gives it that product, and a product made after it has none either:
+`bx --product` then makes it for nobody. `formal-units` read the modules `formal-transport-models` writes, that
+action came to read `products/sce-codegen`, and from 2026-12-26 no commit's units could be had. What such a product
+reads of the writer's files it names in `bootstrap` (bx RFC 0105, 34): as the tree holds them, in its key, the writer
+after it. bx's rules of that list are held here too (`bootstrap_findings`), since a declaration that breaks one is
+read by no bx, and so is what the action then lists by name (`unread_findings`): a file of the directory it reads
+that no pattern names is not in the copy it runs in, and the units of it would be left out in silence.
+
+And a product is of an action whose `network` is "deny" or "pinned" (`unkept_product_findings`). Unsaid it is "allow", and bx
+then uses what the action made and keeps none of it (bx RFC 0105, 4.3): each caller makes it again. `formal-units` lost
+its line with the build it no longer ran, and each asking for the units of a commit took 16 minutes.
+
 And no input goes below a file a derive writes (`below_file_findings`). bx reads two patterns as
 meeting once one of them is used up, so `deploy/*/Cargo.toml` of `cargo-locks` met the file
 `deploy/gate-landings.toml` of `file-round`, and the filing of a round stood before the locks and,
@@ -119,6 +132,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -144,10 +158,20 @@ from decl_toml import read_decl_toml  # noqa: E402
 #: What the arm that builds nothing reads (changed_gate_selftests.py), so a submission that moves the
 #: declaration is told before it lands: bx.toml, and a module its imports read out of scripts/lib.
 ARM_READS = {"--order": ("bx.toml", "scripts/host-bench/opcount_agree.py", "**/Cargo.toml", "**/Cargo.lock",
-                         "vendor/sce")}
+                         "vendor/sce", "docs/formal/**")}
 
 ROOT = Path(__file__).resolve().parents[2]
 BX_TOML = Path("bx.toml")
+
+#: The key of bx.toml whose files an action reads as the tree holds them, as `critical` names it (bx RFC 0105, 34.1).
+BOOTSTRAP_KEY = "actions.*.bootstrap"
+
+#: What an action's `network` says where bx keeps what it makes (bx RFC 0105, 4.3).
+KEPT_NETWORKS = ("deny", "pinned")
+
+#: The directory each action reads every file of: `formal-units` lists the units of every model there
+#: (formal_units.PRODUCT_INPUTS).
+READ_WHOLE = {"formal-units": "docs/formal"}
 
 #: The ledger segments mnemosyne seals the store's entries into, relative to the store's directory
 #: (atomic_ledger's docstring): a filing that seals one writes it there.
@@ -397,7 +421,8 @@ def check(bx_text: str, read: Read, segments: list[str], generated: Generated | 
 
 def order_findings(actions: dict, derive: list[str]) -> list[str]:
     """What the order bx puts the actions in has wrong, read of the declaration alone."""
-    return below_file_findings(actions, derive) + cycle_findings(actions) + budget_findings(actions)
+    return (below_file_findings(actions, derive) + cycle_findings(actions) + budget_findings(actions)
+            + keyless_product_findings(actions))
 
 
 def budget_findings(actions: dict) -> list[str]:
@@ -483,14 +508,118 @@ def manifest_findings(actions: dict, root: Path) -> list[str]:
     return cargo_locks.undeclared_findings(root, actions, cargo_locks.locks(root)) + cargo_findings(actions, root)
 
 
+def runs_before(actions: dict) -> dict[str, list[str]]:
+    """Each action, by name, with those bx runs right before it (its `action_graph::predecessors`): the ones it names
+    in `deps` and the ones whose outputs or products its inputs can meet, its own left out. What it reads as its
+    `bootstrap` puts nothing before it."""
+    named = {name: a for name, a in sorted(actions.items()) if isinstance(a, dict)}
+    return {name: [other for other, b in named.items() if other in (a.get("deps") or []) or other != name and any(
+        may_overlap(i, o) for i in a.get("inputs") or [] for o in (b.get("outputs") or []) + (b.get("products") or []))]
+        for name, a in named.items()}
+
+
+def all_before(before: dict[str, list[str]], name: str) -> set[str]:
+    """Every action that runs before `name`, through those between; `before` is `runs_before`'s."""
+    found: set[str] = set()
+    ahead = list(before.get(name, ()))
+    while ahead:
+        if (other := ahead.pop()) not in found:
+            found.add(other)
+            ahead += before.get(other, ())
+    return found - {name}
+
+
+def keyless_product_findings(actions: dict) -> list[str]:
+    """Each action that makes products after one that writes the tree and has a product made before it: bx has no key
+    for either (`action_cache::unkeyed`), so what the first makes is kept for no commit."""
+    before = runs_before(actions)
+    findings: list[str] = []
+    for name in before:
+        if not actions[name].get("products"):
+            continue
+        for writer in sorted(all_before(before, name)):
+            made = sorted(p for p in all_before(before, writer) if actions[p].get("products"))
+            if made and not actions[writer].get("products"):
+                findings.append(f"[actions.{name}] runs after [actions.{writer}], which writes the tree and reads the "
+                                f"products of [actions.{made[0]}]: bx has no key for such an action, nor for a product "
+                                f"made after it, so no commit's {name} can be had. Where {name} reads what {writer} "
+                                "writes as the tree holds it, name those files in `bootstrap` and not in `inputs`")
+    return findings
+
+
+def bootstrap_findings(actions: dict, critical: list[str]) -> list[str]:
+    """What bx refuses of an action's `bootstrap` (bx RFC 0105, 34.1): the declaration names the key among those a
+    release must know; the action makes products; no pattern meets one of its inputs or products; and each pattern is
+    of files an action writes, every one of which runs after this one."""
+    before = runs_before(actions)
+    findings: list[str] = []
+    for name in before:
+        action = actions[name]
+        read = action.get("bootstrap") or []
+        if not read:
+            continue
+        at = f"[actions.{name}] bootstrap"
+        if BOOTSTRAP_KEY not in critical:
+            findings.append(f"{at}: `critical` does not name {BOOTSTRAP_KEY!r}, and a bx that does not know the key "
+                            "would make the product without those files")
+        if not action.get("products"):
+            findings.append(f"{at}: only an action that makes products has one")
+        for pattern in read:
+            findings += [f"{at}: {pattern!r} can name a path {other!r} of its `{key}` names too, and a file is read one way"
+                         for key in ("inputs", "products") for other in action.get(key) or []
+                         if may_overlap(pattern, other)]
+            writers = [other for other in before if other != name
+                       and any(may_overlap(pattern, o) for o in actions[other].get("outputs") or [])]
+            if not writers:
+                findings.append(f"{at}: no action writes {pattern!r}, so it is an input as any other")
+            findings += [f"{at}: [actions.{writer}] writes {pattern!r} and does not run after {name}: name {name} in its "
+                         "`deps`" for writer in writers if name not in all_before(before, writer)]
+    return findings
+
+
+def unkept_product_findings(actions: dict) -> list[str]:
+    """Each action whose products bx uses and does not keep, since it may reach the network."""
+    return [f"[actions.{name}] makes products and its network is {action.get('network', 'allow')!r}, so bx keeps none of them "
+            f"and each caller makes them again: declare {' or '.join(map(repr, KEPT_NETWORKS))}"
+            for name, action in actions.items() if action.get("products") and action.get("network") not in KEPT_NETWORKS]
+
+
+def unread_findings(actions: dict, tracked: Iterable[str]) -> list[str]:
+    """Each of the `tracked` files of a directory an action reads whole (`READ_WHOLE`) that it does not name."""
+    findings: list[str] = []
+    for name, directory in READ_WHOLE.items():
+        action = actions.get(name)
+        if not isinstance(action, dict):
+            findings.append(f"there is no [actions.{name}], which {directory} is read by")
+            continue
+        read = [*(action.get("inputs") or []), *(action.get("bootstrap") or [])]
+        findings += [f"[actions.{name}] reads {directory} whole, and names {path!r} neither in `inputs` nor in "
+                     "`bootstrap`: its run would not have the file, and would say nothing of it"
+                     for path in tracked if covers(directory, path) and not any(covers(p, path) for p in read)]
+    return findings
+
+
+def declared_findings(decl: dict, root: Path) -> list[str]:
+    """What the actions of the tree at `root` say wrong of its files, beside their order."""
+    actions = decl.get("actions") or {}
+    return (bootstrap_findings(actions, decl.get("critical") or []) + unkept_product_findings(actions)
+            + unread_findings(actions, tracked_files(root)) + manifest_findings(actions, root))
+
+
+def tracked_files(root: Path) -> list[str]:
+    """The files of `READ_WHOLE`'s directories git tracks at `root`."""
+    said = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", *READ_WHOLE.values()],
+                          capture_output=True, text=True, check=False)
+    if said.returncode:
+        raise ValueError(f"git cannot list its files: {said.stderr.strip()}")
+    return [path for path in said.stdout.split("\0") if path]
+
+
 def cycle_findings(actions: dict) -> list[str]:
     """The first cycle of the order bx puts the actions in (its `action_graph::edges`): one runs after
     each it names in `deps` and each whose outputs or products its inputs can meet, its own left out. bx
     reads no declaration that has one, so one on main stops every landing."""
-    named = {name: a for name, a in sorted(actions.items()) if isinstance(a, dict)}
-    before = {name: [other for other, b in named.items() if other in (a.get("deps") or []) or other != name and any(
-        may_overlap(i, o) for i in a.get("inputs") or [] for o in (b.get("outputs") or []) + (b.get("products") or []))]
-        for name, a in named.items()}
+    before = runs_before(actions)
     done: set[str] = set()
 
     def walk(name: str, path: list[str]) -> list[str]:
@@ -502,7 +631,7 @@ def cycle_findings(actions: dict) -> list[str]:
         done.add(name)
         return found
 
-    found = next((c for name in named if (c := walk(name, []))), [])
+    found = next((c for name in before if (c := walk(name, []))), [])
     return [f"bx.toml: the actions {' -> '.join(found)} each read what the next writes, or name it in `deps`: bx "
             "reads no declaration with such a cycle. Name in each action's inputs only what its run reads"] if found else []
 
@@ -522,7 +651,7 @@ def run_check(root: Path) -> int:
         return 1
     findings = check(bx_text, tree_read(root), segments, lambda: derived_merge.generated_paths(root),
                      lambda: cargo_locks.locks(root))
-    findings += manifest_findings(read_decl_toml(bx_text).get("actions") or {}, root)
+    findings += declared_findings(read_decl_toml(bx_text), root)
     if findings:
         print("derive-outputs: FAIL", file=sys.stderr)
         for f in findings:
@@ -542,7 +671,7 @@ def run_order(root: Path) -> int:
         print(f"derive-outputs: FAIL bx.toml cannot be read: {err}", file=sys.stderr)
         return 1
     actions = decl.get("actions") or {}
-    findings = order_findings(actions, (decl.get("land") or {}).get("derive") or []) + manifest_findings(actions, root)
+    findings = order_findings(actions, (decl.get("land") or {}).get("derive") or []) + declared_findings(decl, root)
     if findings:
         print("derive-outputs: FAIL\n" + "\n".join(f"  - {f}" for f in findings), file=sys.stderr)
         return 1
@@ -716,6 +845,46 @@ def selftest() -> int:
            cycle_findings({"count": count_of, "records": {**records, "inputs": ["t/*.txt"]}}) == [])
     expect("a cycle through deps is one",
            len(cycle_findings({"a": {"deps": ["b"]}, "b": {"deps": ["c"]}, "c": {"deps": ["a"]}})) == 1)
+    # Red when a product made after an action with no key is taken: no bx gives it for a commit.
+    makes = {"cache": True}
+    graph = {"tool": {**makes, "inputs": ["t"], "products": ["products/tool"]},
+             "writer": {**makes, "inputs": ["products/tool"], "outputs": ["d/gen.txt"]},
+             "listed": {**makes, "inputs": ["d/**", "products/tool"], "products": ["products/listed"]}}
+    found = keyless_product_findings(graph)
+    expect("a product made after a writer that reads a product is named with both", len(found) == 1 and found[0].startswith(
+        "[actions.listed] runs after [actions.writer], which writes the tree and reads the products of [actions.tool]"), found)
+    found = keyless_product_findings({**graph, "between": {**makes, "inputs": ["d/gen.txt"], "outputs": ["e/x"]},
+                                      "listed": {**graph["listed"], "inputs": ["e/x"]}})
+    expect("and so is one that reaches it through another action", len(found) == 2, found)
+    expect("a product after a product, and one after a writer that reads none, have keys", keyless_product_findings(
+        {**graph, "writer": {**graph["writer"], "inputs": ["t"]}}) == [], "")
+    held = {**graph, "writer": {**graph["writer"], "deps": ["listed"]},
+            "listed": {**graph["listed"], "inputs": ["d/hand.txt", "products/tool"], "bootstrap": ["d/gen.txt"]}}
+    found = [*order_findings(held, []), *bootstrap_findings(held, [BOOTSTRAP_KEY])]
+    expect("a product that reads the writer's file as the tree holds it has a key", found == [], found)
+    # Red when a rule bx holds the list to is not asked here: bx would read none of the file once it landed.
+    for what, moved, known, word in (
+            ("no `critical`", {}, [], "`critical` does not name"),
+            ("an input that meets it", {"listed": {**held["listed"], "inputs": ["d/**"]}}, [BOOTSTRAP_KEY], "read one way"),
+            ("a file no action writes", {"writer": {**held["writer"], "outputs": ["f"]}}, [BOOTSTRAP_KEY], "no action writes"),
+            ("a writer that does not run after it", {"writer": {**held["writer"], "deps": []}}, [BOOTSTRAP_KEY],
+             "does not run after listed"),
+            ("an action that makes no product", {"listed": {**held["listed"], "products": []}}, [BOOTSTRAP_KEY],
+             "only an action that makes products")):
+        found = bootstrap_findings({**held, **moved}, known)
+        expect(f"a bootstrap with {what} is refused", len(found) == 1 and word in found[0], found)
+    # Red when a product bx keeps for nobody passes, or an action that makes none is asked for the word.
+    found = unkept_product_findings({**{word: {"products": ["products/x"], "network": word} for word in (*KEPT_NETWORKS, "allow")},
+                                     "unsaid": {"products": ["products/x"]}, "writer": {"outputs": ["f"]}})
+    expect("an action whose products are not kept is refused, its network said or not", [f.split("]")[0] for f in found]
+           == ["[actions.allow", "[actions.unsaid"] and all("network is 'allow'" in f for f in found), found)
+    # Red when a file of a directory an action reads whole is left out of what it names, or one it names is not.
+    whole = {"formal-units": {"inputs": ["docs/formal/*.json", "docs/formal/a/**"], "bootstrap": ["docs/formal/b/g.tla"]}}
+    found = unread_findings(whole, ["docs/formal/m.json", "docs/formal/a/x/y", "docs/formal/b/g.tla", "docs/formal/b/h.tla",
+                                    "docs/other"])
+    expect("a file of a directory read whole that is not named is", len(found) == 1 and "'docs/formal/b/h.tla'" in found[0],
+           found)
+    expect("the action of such a directory is there", len(unread_findings({}, [])) == 1)
     tree_decl = read_decl_toml(tree_read(ROOT)(BX_TOML))
     # Red if a crate of the workspace an action builds is not asked for, one its crates' tests alone link
     # among them, or the action that generates the code is not read as one that runs cargo.

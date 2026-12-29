@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-JOIN-3 (purposes/transport.toml): a Join that leaves S clear states the default resolutions and
+  TP-JOIN-3 (purposes/transport): a Join that leaves S clear states the default resolutions and
   batch size.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

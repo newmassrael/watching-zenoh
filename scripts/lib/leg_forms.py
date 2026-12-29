@@ -170,7 +170,8 @@ import platform_surface_matrix as surface  # noqa: E402 -- the reader of cfg att
 import row_table  # noqa: E402 -- the table of legs
 from first_error import first_error  # noqa: E402
 import shape_runner  # noqa: E402 -- the runner of a form's unit, and how it says a first error
-from git_tree import Entry, Fixture, GitError, GitTree, MemoryTree, git  # noqa: E402 -- the trees of commits
+import git_tree  # noqa: E402 -- the trees of commits
+from git_tree import Entry, Fixture, GitError, GitTree, MemoryTree, git  # noqa: E402
 
 DEFINES = re.compile(r"\b(fn|struct|enum|union|trait|type|const|static|mod|macro_rules!)\s+"
                      r"(?:mut\s+)?(?:r#)?([A-Za-z_]\w*)")
@@ -1901,9 +1902,31 @@ def inputs(form: Form, tree: GitTree) -> list[str]:
     return patterns(tree.entries, read.files | read.beside, read.links, read.listed | read.beside_dirs, read.looked)
 
 
-def key_of(command: str, read: Reads, entries: Mapping[str, object]) -> str:
+class Below:
+    """The names below the directories of a tree's paths. A key holds those of some five hundred directories, most of them the
+    same for every form, and a tree has a thousand forms: the paths are sorted once, and each directory is read once."""
+
+    def __init__(self, paths: Iterable[str]) -> None:
+        self._paths = sorted(paths)
+        self._held: dict[tuple[str, bool], list[str]] = {}
+
+    def __call__(self, d: str, deep: bool) -> list[str]:
+        """The names in `d`, or with `deep` every path below it, sorted."""
+        if (d, deep) not in self._held:
+            at = f"{d}/" if d else ""
+            first = bisect.bisect_left(self._paths, at)
+            rest = [p[len(at):] for p in itertools.takewhile(lambda p: p.startswith(at), itertools.islice(self._paths, first, None))]
+            self._held[d, deep] = rest if deep else sorted({p.split("/", 1)[0] for p in rest})
+        return self._held[d, deep]
+
+
+#: `Below` of the trees read last, by commit.
+_BELOW = git_tree.Bounded(2, lambda _commit, _below: 1)
+
+
+def key_of(command: str, read: Reads, entries: Mapping[str, object], below: Below | None = None) -> str:
     """The digest of a command and of all it reads of a tree's `entries`: two trees that give one are the same
-    to the compile. What each part holds:
+    to the compile. `below` is those of `entries`, where the caller has them. What each part holds:
 
     | part | what it is of |
     |---|---|
@@ -1918,11 +1941,7 @@ def key_of(command: str, read: Reads, entries: Mapping[str, object]) -> str:
     What it leaves out is the machine's: the C compiler, and a cargo configuration in the home. A run that
     read past them is said so by bx, which then judges the unit over the whole tree: that verdict is of
     `tree_key`, and of no key of these."""
-    def below(d: str, deep: bool) -> list[str]:
-        at = f"{d}/" if d else ""
-        rest = (e[len(at):] for e in entries if e.startswith(at))
-        return sorted(set(rest if deep else (r.split("/", 1)[0] for r in rest)))
-
+    below = below or Below(entries)
     held = {p: entries.get(p) for p in read.files | read.links}
     rows = [["command", command],
             ["files", sorted([p, e.mode, e.oid] for p, e in held.items() if e is not None and p in read.files)],
@@ -1938,7 +1957,7 @@ def read_key(form: Form, tree: GitTree) -> str:
     """The key of the form's compile at `tree` (`key_of` of its `reads`), or of the whole tree where what it
     reads cannot be said."""
     try:
-        return key_of(form.command(), reads(form, tree), tree.entries)
+        return key_of(form.command(), reads(form, tree), tree.entries, _BELOW.take(tree.commit, lambda: Below(tree.entries)))
     except Unread:
         return tree_key(form, tree)
 
@@ -3891,6 +3910,10 @@ def selftest() -> None:
     seen = Reads({"a.rs", "gone.rs"}, {"sub"}, {"d"}, {"d"})
     names = Reads(set(), set(), {"d"}, set())
     base = key_of("c", seen, at)
+    # Red if a name beside a directory whose own begins as its does is taken for one below it, or the order is not the names'.
+    under = Below(["d.x", "d/e/y", "d/e.z", "d/x", "d0/q", "da", "a"])
+    assert (under("d", True), under("d", False), under("", False), under("no", True)) == (
+        ["e.z", "e/y", "x"], ["e", "e.z", "x"], ["a", "d", "d.x", "d0", "da"], []), under("d", True)
     for what, key in (("the command", key_of("c2", seen, at)),
                       ("a file's bytes", key_of("c", seen, {**at, "a.rs": Entry("100644", "blob", "9")})),
                       ("a file's mode", key_of("c", seen, {**at, "a.rs": Entry("100755", "blob", "1")})),

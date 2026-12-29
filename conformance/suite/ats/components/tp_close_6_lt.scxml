@@ -14,6 +14,7 @@
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
+       xmlns:xi="http://www.w3.org/2001/XInclude"
        version="1.0" sce:kind="test-component" name="tp_close_6_lt"
        datamodel="sce-static" initial="greeting">
   <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
@@ -60,108 +61,11 @@
     <data id="told_id" sce:type="uint32" expr="0"/>
     <data id="undeclared" sce:type="bool" expr="false"/>
   </datamodel>
-  <state id="greeting">
-    <onentry>
-      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendHello"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="HelloAccepted" target="listening">
-      <sce:stop-timer timer="t_answer"/>
-    </transition>
-    <transition sce:receive="ut" target="done">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive" reason="'the upper tester refused the hello'"/>
-    </transition>
-    <transition sce:timeout="t_answer" target="done">
-      <sce:setverdict value="inconclusive" reason="'the upper tester did not answer the hello'"/>
-    </transition>
-  </state>
-  <state id="listening">
-    <onentry>
-      <assign location="seq" expr="1"/>
-      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendOpenRouter"
-            sce:template-args="seq X_IUT_LOCATORS"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq session"
-                target="initiating_1">
-      <sce:stop-timer timer="t_answer"/>
-    </transition>
-    <transition sce:receive="ut" target="resetting">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive" reason="'the open made no session that listens'"/>
-    </transition>
-    <transition sce:timeout="t_answer" target="settling">
-      <sce:setverdict value="inconclusive" reason="'the open did not end'"/>
-    </transition>
-  </state>
-  <state id="initiating_1">
-    <onentry>
-      <assign location="resolution" expr="T_FSN_RES / 16 - T_FSN_RES / 64 + (T_RID_RES / 16 - T_RID_RES / 64) * 4"/>
-      <send type="http://sce.dev/ext/test-port" target="lt1" sce:test-template="SendInitSyn"
-            sce:template-args="zid_1 resolution T_BATCH_UNICAST"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="lt1" sce:test-template="InitAckAny" target="establishing_1">
-      <sce:stop-timer timer="t_answer"/>
-      <foreach array="_event.data.batch.messages" item="transport">
-        <if cond="transport.arm.arm === transport_message_arm_tag.transport_init">
-          <if cond="transport.arm.cookie !== null">
-            <assign location="cookie" expr="transport.arm.cookie.value"/>
-          </if>
-        </if>
-      </foreach>
-    </transition>
-    <transition sce:receive="lt1" target="resetting">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive" reason="'the answer to an InitSyn is no InitAck'"/>
-    </transition>
-    <transition sce:timeout="t_answer" target="resetting">
-      <sce:setverdict value="inconclusive" reason="'no answer to an InitSyn'"/>
-    </transition>
-  </state>
-  <state id="establishing_1">
-    <onentry>
-      <send type="http://sce.dev/ext/test-port" target="lt1" sce:test-template="SendOpenSyn"
-            sce:template-args="cookie"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="lt1" sce:test-template="OpenAckAny" target="initiating_2">
-      <sce:stop-timer timer="t_answer"/>
-    </transition>
-    <transition sce:receive="lt1" target="resetting">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive" reason="'the answer to an OpenSyn is no OpenAck'"/>
-    </transition>
-    <transition sce:timeout="t_answer" target="resetting">
-      <sce:setverdict value="inconclusive" reason="'no answer to an OpenSyn'"/>
-    </transition>
-  </state>
-  <state id="initiating_2">
-    <onentry>
-      <assign location="resolution" expr="T_FSN_RES / 16 - T_FSN_RES / 64 + (T_RID_RES / 16 - T_RID_RES / 64) * 4"/>
-      <send type="http://sce.dev/ext/test-port" target="lt2" sce:test-template="SendInitSyn"
-            sce:template-args="zid_2 resolution T_BATCH_UNICAST"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="lt2" sce:test-template="InitAckAny" target="establishing_2">
-      <sce:stop-timer timer="t_answer"/>
-      <foreach array="_event.data.batch.messages" item="transport">
-        <if cond="transport.arm.arm === transport_message_arm_tag.transport_init">
-          <if cond="transport.arm.cookie !== null">
-            <assign location="cookie" expr="transport.arm.cookie.value"/>
-          </if>
-        </if>
-      </foreach>
-    </transition>
-    <transition sce:receive="lt2" target="resetting">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive" reason="'the answer to an InitSyn is no InitAck'"/>
-    </transition>
-    <transition sce:timeout="t_answer" target="resetting">
-      <sce:setverdict value="inconclusive" reason="'no answer to an InitSyn'"/>
-    </transition>
-  </state>
+  <xi:include href="../states/greeting_to_listen.scxml"/>
+  <xi:include href="../states/listening_as_router.scxml"/>
+  <xi:include href="../states/initiating_1.scxml"/>
+  <xi:include href="../states/establishing_1.scxml"/>
+  <xi:include href="../states/initiating_2.scxml"/>
   <state id="establishing_2">
     <onentry>
       <send type="http://sce.dev/ext/test-port" target="lt2" sce:test-template="SendOpenSyn"
@@ -274,29 +178,7 @@
                       reason="'the router kept the subscriber of a session whose last link had ended'"/>
     </transition>
   </state>
-  <state id="settling">
-    <onentry>
-      <sce:start-timer timer="t_settle"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
-                target="resetting">
-      <sce:stop-timer timer="t_settle"/>
-    </transition>
-    <transition sce:timeout="t_settle" target="done"/>
-  </state>
-  <state id="resetting">
-    <onentry>
-      <assign location="seq" expr="seq + 1"/>
-      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendReset"
-            sce:template-args="seq"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
-                target="done">
-      <sce:stop-timer timer="t_answer"/>
-    </transition>
-    <transition sce:receive="ut"/>
-    <transition sce:timeout="t_answer" target="done"/>
-  </state>
+  <xi:include href="../states/settling.scxml"/>
+  <xi:include href="../states/resetting.scxml"/>
   <final id="done"/>
 </scxml>

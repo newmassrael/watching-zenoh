@@ -107,7 +107,7 @@ reference measured takes one lock a message.
   where the slot's memory is (`tx_lease::OpenSlot`): an append takes no lock of the link's and
   asks its driver nothing, and the link's record of the slot is written at the open and cleared
   before the slot is sent or aborted (row 6). Tests: `tx_lease::tests::an_open_slot_is_picked_up_again_without_asking_the_driver`
-  (four pick-ups, one question, against five for the held form), and in the tokio runtime
+  (four pick-ups, one question, against five for the held form), and over a real session
   `lent_slot_send::a_window_asks_its_link_where_the_slot_is_once_whatever_its_messages` (eight
   messages and the flush ask once; the same window asked nine times before).
 * A stream link tries its write before it asks the socket for room, and asks only after a write

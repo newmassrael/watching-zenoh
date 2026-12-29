@@ -2,11 +2,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The timers of a row of the transport as a session shows them on the wire: a peer gone silent
-//! is held while its lease runs and lost within two, a link that speaks in every tick of its
+//! is held while its lease runs and lost as it ends, a link that speaks in every tick of its
 //! keep-alive sends none and a quiet one does, and a group's JOIN leaves every beacon interval
-//! whatever the group sends while its keep-alive leaves only when it is quiet. What each preset's
-//! rule decides within those bounds is its own (`LeaseExpiry`, the keep-alive's tick); these hold
-//! for every rule, so they hold as the rows move onto the one transport machine
+//! whatever the group sends while its keep-alive leaves only when it is quiet. When within its tick
+//! a KeepAlive leaves is each preset's own (`KeepAlivePace`); these hold
+//! for every pace, so they hold as the rows move onto the one transport machine
 //! (`sources/session/transport.scxml`), which holds the timers while the host answers the
 //! instants its preset reads.
 //!
@@ -49,14 +49,14 @@ fn put(engine: &SimEngine) {
     );
 }
 
-/// A peer that goes silent is held for at least half its lease and lost within two leases of
-/// the last it was heard: the bounds of both of the presets' rules, one lease after the last
-/// receipt and a judgment a lease apart from the open. The CONTROL is the face up before the peer
-/// goes silent. Turned red by a lease armed on the keep-alive's interval or never re-armed past
-/// a receipt (lost early), or one whose check is never made or never re-armed after the peer
-/// went silent (held past two leases).
+/// A peer that goes silent is held for at least half its lease and lost within one of the last it
+/// was heard, wherever between two turns a lease apart from the open that fell: it goes silent half
+/// a lease past such a turn (cell `z_open 0 scene-dead-peer`). The
+/// CONTROL is the face up before the peer goes silent. Turned red by a lease armed on the
+/// keep-alive's interval or never re-armed past a receipt (lost early), by one judged at turns a
+/// lease apart, or by one whose step wakes at such a turn and not at the lease's end (lost late).
 #[test]
-fn a_silent_peer_is_held_through_half_its_lease_and_lost_within_two() {
+fn a_silent_peer_is_held_through_half_its_lease_and_lost_within_one() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         // The router is silent here, so the session hears it by its keep-alives alone: a router of
@@ -74,10 +74,10 @@ fn a_silent_peer_is_held_through_half_its_lease_and_lost_within_two() {
             1,
             "CONTROL: seed {seed:#x}: the face is up"
         );
-        // Two leases of the peer heard first, so each judgment past the open has run.
+        // Two leases and a half of the peer heard first.
         let began = now_ms(&sim);
-        sim.steps_with_time(&engine, STEP_MS, "two leases heard", || {
-            now_ms(&sim) - began >= 2 * LEASE_MS || engine.faces_up() != 1
+        sim.steps_with_time(&engine, STEP_MS, "two leases and a half heard", || {
+            now_ms(&sim) - began >= 5 * LEASE_MS / 2 || engine.faces_up() != 1
         });
         assert_eq!(engine.faces_up(), 1, "seed {seed:#x}: a heard peer is held");
         router.freeze();
@@ -91,7 +91,7 @@ fn a_silent_peer_is_held_through_half_its_lease_and_lost_within_two() {
             "seed {seed:#x}: lost {lost} ms after the peer went silent, in a lease of {LEASE_MS}"
         );
         assert!(
-            lost <= 2 * LEASE_MS + 2 * u64::from(STEP_MS),
+            lost <= LEASE_MS + 3 * u64::from(STEP_MS),
             "seed {seed:#x}: still held {lost} ms after the peer went silent"
         );
     });

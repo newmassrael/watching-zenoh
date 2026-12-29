@@ -408,8 +408,10 @@
  *     `declaration_let_go`  the handle held more than its byte ceiling, and
  *                       what messages it no longer holds declared was let go
  *                       of. This id may have been among them, or may have been
- *                       given another key there, so no key is named. RAISE
- *                       `stream_bytes_total`; the wire had nothing wrong.
+ *                       given another key there, so no key is named; nor is
+ *                       one for an id declared as such an id's key and more.
+ *                       RAISE `stream_bytes_total`; the wire had nothing
+ *                       wrong.
  *
  * The two send you to opposite places, which is why they are not one count.
  * The same enum reaches the census document under `cause`, at its revision 11.
@@ -2246,8 +2248,9 @@
  * capturing earlier", not "hunt for a missing declaration".
  *
  * `declaration_let_go` (census revision 32) -- the byte ceiling took what messages
- * no longer held declared, and this id may have been among it. It is said only of a
- * handle opened with a ceiling.
+ * no longer held declared, and this id may have been among it, or was declared as the
+ * key of one that may have been, and more. It is said only of a handle opened with a
+ * ceiling.
  *
  * Folded into one `unresolved` count -- which is all revision 10 could give
  * you -- those two are indistinguishable, and the consumer report that asked
@@ -8345,9 +8348,10 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  * keys kept so may come to a quarter of the ceiling, within that half. Past it the
  * ones no held message was read under go first and then the oldest declared, and a
  * reference that may have been to one of those names no key: its cause is
- * `declaration_let_go`, and never another key's name. A quarter of the live tap preset's ceiling holds every id both
- * sides of a session can declare (65535 each) at keys of 96 bytes. (Before
- * retention-document revision 11 these keys were held under no ceiling.)
+ * `declaration_let_go`, and never another key's name. A quarter of the live tap
+ * preset's ceiling holds every id both sides of a session can declare (65535 each) at
+ * keys of 96 bytes. (Before retention-document revision 11 these keys were held under
+ * no ceiling.)
  * (Before retention-document revision 10 those bytes were held under no ceiling
  * and were in no figure.)
  *

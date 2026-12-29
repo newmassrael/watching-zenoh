@@ -1,5 +1,5 @@
 {
- "about": "Scripts that parse a list a parameter hands them, each read by lane_digest.py (selftest) and by its port tools/wz-verify/wz-plan/src/pyrefs.rs (test pyrefs_argv_seams_read_as_the_python_reader_does): each case edits the base text (each old text found once), and the reader must give the case's options (whether its modes are read) and the paths a run given the case's options reads.",
+ "about": "Scripts that parse a list a parameter hands them, read by lane_digest.py (selftest): each case edits the base text (each old text found once), and the reader must give the case's options (whether its modes are read) and the paths a run given the case's options reads.",
  "base": "import argparse\n\n\ndef parse(argv=None):\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--read\", action=\"store_true\")\n    ap.add_argument(\"--audit\", action=\"store_true\")\n    args = ap.parse_args(argv)\n    return args\n\n\ndef checked(words):\n    return parse(list(words))\n\n\ndef main(argv=None):\n    args = parse(argv)\n    if args.read:\n        print(\"docs/read.md\")\n    elif args.audit:\n        checked([\"x\"])\n        print(\"docs/audit.md\")\n    else:\n        print(\"docs/neither.md\")\n    return 0\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n",
  "cases": [
   {

@@ -43,7 +43,7 @@ use wz_session_core::app_transport::{
 };
 
 use crate::abi::z_loaned_config_t;
-use crate::config::ConfigState;
+use crate::config::stating;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 
@@ -308,18 +308,14 @@ pub unsafe extern "C" fn zext_config_set_transport(
     config: *mut z_loaned_config_t,
     transport: *const zext_loaned_transport_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() {
-            return Z_ERR_NULL;
-        }
+    stating(config, |state| {
         if transport.is_null() || (*transport).handle.is_null() {
-            return Z_ERR_NULL;
+            return Err(Z_ERR_NULL);
         }
         // One more reference, for the config: the program's own stays its own.
         let shared = TransportHold::clone(&TransportHold::lent((*transport).handle));
-        let state = &mut *((*config).handle as *mut ConfigState);
         state.transport = Some(shared);
-        Z_OK
+        Ok(())
     })
 }
 

@@ -21,11 +21,10 @@ use wz_session_core::link_restriction::{LinkName, LinkSlot, GROUP_SLOTS};
 use wz_session_core::policy::MulticastLoopback;
 
 use crate::abi::z_loaned_config_t;
-use crate::config::ConfigState;
-use crate::ffi::guarded;
+use crate::config::{stating, ConfigState};
 use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_FAILED_INSERT,
-    Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
 };
 
 /// The loopback a group's sockets take (`ZEXT_GROUP_LOOPBACK_*`).
@@ -283,42 +282,20 @@ pub unsafe extern "C" fn zext_config_group(
     locator: *const c_char,
     options: *const zext_group_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() || locator.is_null() {
-            return Z_ERR_NULL;
+    stating(config, |state| {
+        if locator.is_null() {
+            return Err(Z_ERR_NULL);
         }
         let stated = if options.is_null() {
             GroupOptions::default()
         } else {
-            let raw = match crate::sized_in::read_in(options) {
-                Ok(raw) => raw,
-                Err(code) => return code,
-            };
-            match options_of(&raw) {
-                Ok(stated) => stated,
-                Err(code) => return code,
-            }
+            options_of(&crate::sized_in::read_in(options)?)?
         };
-        let Ok(locator) = CStr::from_ptr(locator).to_str() else {
-            return Z_EINVAL;
-        };
-        let id = if id.is_null() {
-            None
-        } else {
-            match CStr::from_ptr(id).to_str() {
-                Ok(id) => Some(id),
-                Err(_) => return Z_EINVAL,
-            }
-        };
-        let row = match GroupRow::judged(id, locator, stated) {
-            Ok(row) => row,
-            Err(code) => return code,
-        };
-        let state = &mut *((*config).handle as *mut ConfigState);
-        match state.beside_mut().groups.state(row) {
-            Ok(()) => Z_OK,
-            Err(code) => code,
-        }
+        let text = |text| CStr::from_ptr(text).to_str().map_err(|_| Z_EINVAL);
+        let locator = text(locator)?;
+        let id = if id.is_null() { None } else { Some(text(id)?) };
+        let row = GroupRow::judged(id, locator, stated)?;
+        state.beside_mut().groups.state(row)
     })
 }
 
@@ -327,11 +304,25 @@ fn door_rows(cfg: &ConfigState) -> &[GroupRow] {
     cfg.beside().map_or(&[], |beside| beside.groups.rows())
 }
 
-/// Whether the door added a row to `cfg`.
+/// The groups the listen list of `cfg` names beside what its listen key's rows hold, in its order.
+#[cfg(feature = "config-document")]
+fn listed_rows(cfg: &ConfigState) -> &[GroupRow] {
+    cfg.beside()
+        .map_or(&[], |beside| beside.listed_groups.rows())
+}
+
+/// None: only a document lists several.
+#[cfg(not(feature = "config-document"))]
+fn listed_rows(_cfg: &ConfigState) -> &[GroupRow] {
+    &[]
+}
+
+/// Whether `cfg` states a row beside those of its document's `zext`: one the door added, or one its
+/// listen list names.
 #[cfg(feature = "app-transport")]
 #[inline(always)]
-pub(crate) fn door_states_a_row(cfg: &ConfigState) -> bool {
-    !door_rows(cfg).is_empty()
+pub(crate) fn states_a_row_of_its_own(cfg: &ConfigState) -> bool {
+    !(door_rows(cfg).is_empty() && listed_rows(cfg).is_empty())
 }
 
 /// The locators of every group row `cfg` states, the door's and the document's.
@@ -339,7 +330,7 @@ pub(crate) fn row_endpoints(cfg: &ConfigState) -> impl Iterator<Item = &str> + '
     door_rows(cfg)
         .iter()
         .chain(cfg.policies.document_groups())
-        .chain(cfg.policies.document_listened_groups())
+        .chain(listed_rows(cfg))
         .map(|row| row.endpoint.as_str())
 }
 
@@ -379,8 +370,8 @@ pub(crate) struct SessionGroup {
 }
 
 /// The rows of `cfg` in the order the session joins them: the document's `zext/groups`, a door
-/// row whose id one of them has taking its place; the group entries of the document's
-/// `listen/endpoints` but `listened`, the group the listen key names, which is joined once as the
+/// row whose id one of them has taking its place; the group entries of the listen list but
+/// `listened`, the group the listen key names, which is joined once as the
 /// key's; then the door's other rows.
 fn composed<'c>(
     cfg: &'c ConfigState,
@@ -395,8 +386,7 @@ fn composed<'c>(
         .iter()
         .map(move |row| named_in(door, row.id).unwrap_or(row))
         .chain(
-            cfg.policies
-                .document_listened_groups()
+            listed_rows(cfg)
                 .iter()
                 .filter(move |row| Some(row.endpoint.as_str()) != listened),
         )
@@ -412,7 +402,7 @@ fn composed<'c>(
 pub(crate) fn states_a_row(cfg: &ConfigState) -> bool {
     !(door_rows(cfg).is_empty()
         && cfg.policies.document_groups().is_empty()
-        && cfg.policies.document_listened_groups().is_empty())
+        && listed_rows(cfg).is_empty())
 }
 
 /// The groups a session opened from `cfg` joins beyond `listened`, the group its listen key names,
@@ -493,6 +483,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "config-document")]
     use crate::config::Z_CONFIG_LISTEN_KEY;
+    use crate::result::Z_OK;
     use wz_session_core::limit_binding::Quota;
     use wz_session_core::limits::SessionLimits;
 
@@ -1132,7 +1123,6 @@ mod tests {
             ),
             Z_OK
         );
-        assert_eq!(cfg.insert(Z_CONFIG_LISTEN_KEY, KEY_GROUP), Z_OK);
         let expected = [
             "udp/239.10.0.31:7481#iface=lo",
             "udp/239.10.0.11:7461#iface=lo",
@@ -1173,6 +1163,16 @@ mod tests {
             row_endpoints(&cfg).count(),
             5,
             "the door's row, the document's two and both group entries of its list"
+        );
+        assert_eq!(cfg.insert(Z_CONFIG_LISTEN_KEY, KEY_GROUP), Z_OK);
+        assert_eq!(
+            joined(&cfg, Some(KEY_GROUP), &limits),
+            if most > 2 {
+                Ok(expected[..2].iter().copied().map(String::from).collect())
+            } else {
+                Err(Z_ERR_CONFIG_INVALID_VALUE)
+            },
+            "a value inserted for the key leaves none of the list it replaces"
         );
     }
 }

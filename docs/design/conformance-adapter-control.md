@@ -7,11 +7,11 @@ Status: accepted by the coordinator on 2026-12-22, with the conditions in the se
 Three test purposes need the lower tester (LT) to act on its link, or to observe it, in a way
 that no message on the link says:
 
-- TP-BATCH-1 (`conformance/suite/purposes/transport.toml` @ `id = "TP-BATCH-1"`): the LT writes
+- TP-BATCH-1 (`conformance/suite/purposes/transport/TP-BATCH-1.toml`): the LT writes
   one batch as two writes, split inside the second Push.
-- TP-LEASE-1 (`conformance/suite/purposes/transport.toml` @ `id = "TP-LEASE-1"`): the
+- TP-LEASE-1 (`conformance/suite/purposes/transport/TP-LEASE-1.toml`): the
   implementation closes the link once the lease has run out, so the LT must see the link close.
-- TP-KA-1 (`conformance/suite/purposes/transport.toml` @ `id = "TP-KA-1"`) needs the same
+- TP-KA-1 (`conformance/suite/purposes/transport/TP-KA-1.toml`) needs the same
   observation as a failure branch: a close while KeepAlives are expected fails the purpose.
 
 ## Why this is not TMP
@@ -69,12 +69,27 @@ In, from the adapter to the LT:
   The message is delivered at the instant the adapter saw the close, which the adapter announces
   through `next_input`. After it, a send on `link` is a dynamic error.
 
-Nothing else is added until a purpose needs it. One later candidate is a `close-link` that the LT
-gives without a Close message.
+Nothing else is added until a purpose needs it.
+
+### Joining writes
+
+TP-OPEN-3 (`conformance/suite/purposes/transport/TP-OPEN-3.toml`) needs the OpenAck and what
+the LT sends behind it to be there together when the implementation reads. Two sends are two writes,
+and which of them an implementation finds in one read is the hosts' to choose. So the LT has one more
+message out:
+
+- `join-next-write { more: uint8 }`: the adapter holds the next message the component sends on `link`
+  until `more` others were sent after it, and writes them all as one write. A `more` of 0 is a dynamic
+  error. While a message is held, so are a split, a join and an end of the link, and a run that ends
+  then has the messages that were not written among its faults. A datagram carries one message, so a
+  join on a multicast group is a dynamic error too.
+
+Whether the implementation reads the octets of one write at once is still its own choice: one that
+reads each batch by its length does not. The purpose asks the same of both.
 
 ### Holding the reading
 
-TP-FRAG-18 (`conformance/suite/purposes/transport.toml` @ `id = "TP-FRAG-18"`) needs the
+TP-FRAG-18 (`conformance/suite/purposes/transport/TP-FRAG-18.toml`) needs the
 implementation to give a message up between two of its Fragments, which it does where its link takes
 nothing more. Nothing the LT sends brings that about; the LT not reading does. So the LT has one more
 message out:
@@ -89,6 +104,26 @@ several segments before the LT's host has room for them, megabytes over loopback
 a small receive buffer and, where the host has the option, states a segment of 536 octets, the least
 every host takes. On a host without that option a case has to write more before its link is full, and
 one that sees no message given up ends inconclusive.
+
+### Ending the link
+
+TP-CLOSE-9 (`conformance/suite/purposes/transport/TP-CLOSE-9.toml`) needs a link that ends
+with no Close on it, as when the program of a peer is gone. No message on the link says that, so the LT
+has one more message out:
+
+- `close-link { how: enum { eof } }`: the adapter ends the link, and the implementation reads the end
+  of the stream after all it was sent before. No `link-closed` follows, since the implementation
+  closed nothing. A later send on the link, and the end of a multicast group, are dynamic errors. How
+  it ends is a field because SCE makes no record of a message that has none; a reset would be its
+  second value.
+
+### An adapter that does not carry one out
+
+A case names what it asks of the adapter (`crates/wz-conformance-run/src/catalog.rs` @
+`pub asks_adapter: Vec<String>,`), by the messages of `ac.toml` its component sends, so a test system
+sees before a run which cases an adapter that lacks one can not ask. An adapter given a message it does
+not know carries nothing out: the run ends with no verdict, as a failure of the test system that names
+the message (`crates/wz-conformance-lt/src/adapter.rs` @ `Unsent::Unknown(message.type_name()`).
 
 ## The implementation side
 

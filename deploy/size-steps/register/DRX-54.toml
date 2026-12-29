@@ -1,0 +1,13 @@
+title = "a row is taken out by the body that finds it"
+design = "docs/size/steps/decl-receive.md"
+section = "46"
+status = "branch"
+branch = "drx-one-return-1227"
+change = "I0c6635c10bc285e9360a2a5d8e7e3a656d7b1de2"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-49"]
+# A step for instructions and lines: three bodies of a retraction by id are one.
+estimate = [-128, 128]
+deletes = ["RawRows::place_of_id as a body of its own", "the copy of a row taken out", "RawRows::detach in a retraction by id"]

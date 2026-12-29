@@ -23,7 +23,15 @@ use core::ptr::NonNull;
 #[cfg(feature = "advanced-retention")]
 use core::time::Duration;
 
-#[cfg(feature = "advanced-recovery")]
+#[cfg(all(
+    feature = "advanced-recovery",
+    any(
+        test,
+        feature = "callback-outlet",
+        feature = "cache-heap",
+        not(feature = "engine-host")
+    )
+))]
 use wz_session_core::caps;
 use wz_session_core::sample::{EntityGlobalId, Sample, TimestampZid};
 use wz_session_core::sink::SampleRef;
@@ -39,8 +47,6 @@ use super::plans::AdvPublisherSource;
 use crate::advanced_cache::records::lent_table;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::records::{Chain, SPAN_ALIGN};
-#[cfg(feature = "engine-host")]
-use crate::advanced_cache::CacheMemoryAt;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::Overflow;
 #[cfg(feature = "advanced-recovery")]
@@ -54,19 +60,27 @@ pub use wz_capi_port::column::{Job, JobOut};
 use wz_host_sync::CalledGuard;
 #[cfg(feature = "engine-host")]
 use wz_session_core::bounded::left_empty;
-#[cfg(feature = "advanced-recovery")]
+#[cfg(all(
+    feature = "advanced-recovery",
+    any(test, feature = "callback-outlet", not(feature = "engine-host"))
+))]
 use wz_session_core::cache_arena::CacheTable;
 #[cfg(feature = "engine-host")]
-use wz_session_core::cache_arena::HOLD_BACK_BYTES;
+use wz_session_core::diag::Doublings;
+#[cfg(feature = "engine-host")]
+use wz_session_core::held_place::LateAt;
+
+#[cfg(feature = "engine-host")]
+use super::host::SourceJob;
 
 mod sources;
 
 #[cfg(feature = "advanced-recovery")]
 pub use sources::SourceTag;
 
-#[cfg(feature = "advanced-recovery")]
-use sources::Met;
-use sources::Sources;
+#[cfg(feature = "engine-host")]
+pub(crate) use sources::{place_of, rows_of, BLOCKS, OWN_ROWS};
+use sources::{Room, Sources};
 
 /// Whether a source's sequence number `later` comes after `earlier`: ahead of it by at most half
 /// the ring of a `u32`, as zenoh orders a source's numbers (`zenoh-ext/src/utils.rs` @
@@ -82,6 +96,31 @@ pub(crate) const fn sn_follows(earlier: u32, later: u32) -> bool {
 /// ([`sn_follows`]): the size of the hole between them, counted across `u32::MAX`.
 fn sn_gap(last: u32, sn: u32) -> u32 {
     sn.wrapping_sub(last).wrapping_sub(1)
+}
+
+/// How many units of a stamp lie in a second ([`stamp_of`]).
+const STAMPS_A_SECOND: u32 = 16;
+
+/// The units two samples' stamps differ by at the least where one was put after the other by the
+/// clock: two neighbouring stamps may be of one instant.
+const APART: u32 = 2;
+
+/// A sequenced sample's place in its source's order: its number, and in the high half, which no
+/// number reaches, the sixteenth of a second it was put at by its publisher's clock, zero for a
+/// sample with no timestamp. The clock is read on a ring of eight years.
+pub(super) fn numbered_key(sn: u32, time: u64) -> u64 {
+    (u64::from((time >> 28) as u32) << 32) | u64::from(sn)
+}
+
+/// The stamp of a sequenced source's key ([`numbered_key`]): `None` for a sample with no timestamp.
+fn stamp_of(key: u64) -> Option<u32> {
+    Some((key >> 32) as u32).filter(|stamp| *stamp != 0)
+}
+
+/// Whether the stamp `later` was read `units` or more after `earlier`, on their ring.
+fn stamped_after(earlier: u32, later: u32, units: u32) -> bool {
+    let apart = later.wrapping_sub(earlier);
+    apart >= units && apart <= u32::MAX / 2
 }
 
 /// A detected gap in a sequenced source's stream: `nb` samples between the
@@ -619,10 +658,8 @@ impl core::fmt::Debug for SampleMissListener {
 /// configured through `RecoveryConfig`, because that is where upstream puts it,
 /// and upstream spawns its `gc_task` from the recovery path. A build without the
 /// feature (the zenoh-pico preset's, whose subscriber keeps each source until it
-/// goes) has no flag and no sweep: a source keeps its row until a new source takes
-/// the one met longest ago among those that hold nothing back. Compiling the
-/// bookkeeping into a build that can never sweep would be the dead surface this
-/// module refuses elsewhere.
+/// goes) has no flag and no sweep. Compiling the bookkeeping into a build that can
+/// never sweep would be the dead surface this module refuses elsewhere.
 #[cfg(feature = "advanced-retention")]
 struct Retention {
     /// When this source was last touched, in the host's milliseconds. Upstream's
@@ -672,28 +709,172 @@ struct SourceState {
     /// R2621 — see [`Retention`].
     #[cfg(feature = "advanced-retention")]
     retention: Retention,
-    /// The key of the last sample handed on, in the source's order (`None` before the first):
-    /// a sequenced source's number, which [`sn_of`] reads back, or a timestamped one's time.
-    last_delivered: Option<u64>,
+    /// The key of the last sample handed on, in the source's order, where `delivers`
+    /// ([`Self::last_delivered`]): a sequenced source's, which [`sn_of`] and [`stamp_of`] read back,
+    /// or a timestamped one's time. Until the first of a life that began (`began`): the number of the
+    /// sample that began it, and the stamp of the last of the life before.
+    last: u64,
+    /// The stamp of the earliest sample of the source's life, where the source was seen to start
+    /// again: zero where it was not, or no stamp said so.
+    began: u32,
+    /// Whether a sample of the source's life was handed on.
+    delivers: bool,
+    /// Whether the source came anew after a sample of it was handed on: its token was declared, or
+    /// its node reached by a new link. Its publisher started again or a link did, which the samples
+    /// that follow tell apart ([`Self::life_of`]).
+    #[cfg(feature = "advanced-history")]
+    renewed: bool,
     /// In-flight gets of this source (zenoh `pending_queries`): a sequenced source's recovery
     /// and late-publisher gets, a timestamped one's history gets. A sample, a beacon or a period
-    /// asks only when this is 0, a late publisher's every token asks whatever it is, as does
-    /// zenoh-pico's beacon for a source nothing of which was delivered, and the held samples go
-    /// on when it returns to 0. Upstream counts in a `u64`; a get in flight holds a row of the
+    /// asks only when this is 0, a late publisher's every token asks whatever it is, and the held
+    /// samples go on when it returns to 0. Upstream counts in a `u64`; a get in flight holds a row of the
     /// engine's table of gets, far fewer than a `u32` counts.
     #[cfg(feature = "advanced-recovery")]
     pending_queries: u32,
     /// The samples this source holds back, in its order, as a chain of records of the subscriber's share.
     #[cfg(feature = "advanced-recovery")]
     held: Chain,
-    /// Whether this sequenced source's periodic job was asked to start, where the machine runs one
-    /// per source (`State::source_jobs`): asked once, as zenoh-pico spawns it once, a refused start
-    /// not asked again.
+    /// What is so of the source of [`Self::JOB`] and the marks after it.
     #[cfg(feature = "advanced-recovery")]
-    job: bool,
+    marks: Marks,
+    /// The first number of the hole the last recovery get asked for, where it asked for it whole
+    /// ([`Self::ASKED_WHOLE`]).
+    #[cfg(feature = "advanced-recovery")]
+    asked_from: u32,
+    /// The number of the first sample handed on of this sequenced source's life, or of the least one
+    /// an answer brought after it, told lost ([`Self::lose_before`]). Zero, which nothing comes
+    /// before, where none is known.
+    #[cfg(feature = "advanced-history")]
+    first: u32,
+    /// Whether a get of this source is asked again, and what it waits for; counted in
+    /// `pending_queries` meanwhile, so what the source holds back waits for it as for one that is out.
+    #[cfg(feature = "engine-host")]
+    owed: Owes,
+    /// The low bits of the nodes the engine came to reach as the source's last get was asked
+    /// ([`State::note_asking`]): one that came since may answer what a node that went did not.
+    #[cfg(feature = "engine-host")]
+    asked_at_nodes: u16,
+    /// The low bits of the host's millisecond the source's last get is over at, and one owed is given
+    /// up at.
+    #[cfg(feature = "engine-host")]
+    owed_by: u32,
+}
+
+/// What a get of a source that is owed waits for.
+#[cfg(feature = "engine-host")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owes {
+    /// None is owed.
+    Nothing,
+    /// A row in the engine's table of gets, which had none for it ([`State::owe_recovery`]).
+    Room,
+    /// A node: the one asked went before it answered, or there was none ([`State::owe_to_node`]).
+    Node,
+}
+
+/// What a walk knows of the engine's table of gets, which a recovery owed waits for.
+#[cfg(feature = "engine-host")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RoomWord {
+    /// Nothing, or that it has no row.
+    None,
+    /// A get left it.
+    Came,
+    /// None did by the deadline of the last get it refused.
+    Over,
+}
+
+/// A recovery get a source was owed, taken up ([`State::next_owed`]).
+#[cfg(feature = "engine-host")]
+pub(super) enum Owed {
+    /// Ask it now, over once so many milliseconds went by.
+    Ask(RecoveryRequest, u32),
+    /// It found no row in its time: what the source holds back goes on, its holes told.
+    Over(SourceTag),
+    /// It waits for a node past the so many the engine had come to reach, for so many milliseconds
+    /// more: asked once one came ([`State::take_owed`]).
+    Node(SourceTag, u16, u32),
+    /// No node came in its time, or the source waits for none of it any more
+    /// ([`State::unanswered`]).
+    Unanswered(SourceTag),
+}
+
+/// Whether the millisecond `by` names by its low bits is come at `now`, no more than half their
+/// ring away.
+#[cfg(feature = "engine-host")]
+fn is_come(by: u32, now_ms: u64) -> bool {
+    (now_ms as u32).wrapping_sub(by) as i32 >= 0
+}
+
+/// What is so and what is not of one holder, a bit for each, so a holder of many says all of them in
+/// a byte of its place.
+#[cfg(feature = "advanced-recovery")]
+#[derive(Clone, Copy)]
+struct Marks(u8);
+
+#[cfg(feature = "advanced-recovery")]
+impl Marks {
+    const NONE: Self = Self(0);
+
+    /// Whether any of `marks` is so.
+    const fn has(self, marks: Self) -> bool {
+        self.0 & marks.0 != 0
+    }
+
+    /// Each of `marks` is so from here on, or is not, as `so` says.
+    fn set(&mut self, marks: Self, so: bool) {
+        if so {
+            self.0 |= marks.0;
+        } else {
+            self.0 &= !marks.0;
+        }
+    }
+
+    /// Whether `mark` was so, which it is not from here on.
+    #[cfg(feature = "engine-host")]
+    fn take(&mut self, mark: Self) -> bool {
+        let was = self.has(mark);
+        self.set(mark, false);
+        was
+    }
 }
 
 impl SourceState {
+    /// This sequenced source's periodic job was asked to start, where the machine runs one per
+    /// source (`State::SOURCE_JOBS`): asked once, as zenoh-pico spawns it once, a refused start not
+    /// asked again.
+    #[cfg(feature = "advanced-recovery")]
+    const JOB: Marks = Marks(1);
+    /// The last recovery get of this sequenced source asked for a hole whole: one with no bound of its
+    /// own, asked while a later sample was held, so all of the hole was put by then. Not once what is
+    /// held went on ([`Self::unasked`]).
+    #[cfg(feature = "advanced-recovery")]
+    const ASKED_WHOLE: Marks = Marks(1 << 1);
+    /// A get the source waits for brought a sample of it: its node began to answer
+    /// ([`State::node_to_ask_again`]).
+    #[cfg(feature = "engine-host")]
+    const ANSWERS: Marks = Marks(1 << 2);
+    /// What the source holds back waits for a second get, after which none is asked for it
+    /// ([`State::node_asked`], [`State::source_asked`]).
+    #[cfg(feature = "engine-host")]
+    const AGAIN: Marks = Marks(1 << 3);
+    /// What the source holds back goes on once no get of its own is out, though gets of every
+    /// publisher's history are ([`State::ended_beside_others`]).
+    #[cfg(feature = "engine-host")]
+    const GOES_ON: Marks = Marks(1 << 4);
+    /// A get that asks the source's node again is out ([`State::count_node_again`]).
+    #[cfg(feature = "engine-host")]
+    const ASKS_NODE: Marks = Marks(1 << 5);
+    /// The marks of the source's second get, none of which outlives what it held back.
+    #[cfg(feature = "engine-host")]
+    const SECOND_GET: Marks = Marks(Self::ANSWERS.0 | Self::AGAIN.0 | Self::GOES_ON.0);
+
+    /// Whether a history of the source began to come and what it holds back waited no second get.
+    #[cfg(feature = "engine-host")]
+    fn begun(&self) -> bool {
+        self.marks.has(Self::ANSWERS) && !self.marks.has(Self::AGAIN)
+    }
+
     /// A source first seen at `now_ms`. The reading is the retention clock's, so a build
     /// without the sweep, which has none, ignores it.
     fn new(now_ms: u64) -> Self {
@@ -702,32 +883,215 @@ impl SourceState {
         Self {
             #[cfg(feature = "advanced-retention")]
             retention: Retention::new(now_ms),
-            last_delivered: None,
+            last: 0,
+            began: 0,
+            delivers: false,
+            #[cfg(feature = "advanced-history")]
+            renewed: false,
             #[cfg(feature = "advanced-recovery")]
             pending_queries: 0,
             #[cfg(feature = "advanced-recovery")]
             held: Chain::default(),
             #[cfg(feature = "advanced-recovery")]
-            job: false,
+            marks: Marks::NONE,
+            #[cfg(feature = "advanced-recovery")]
+            asked_from: 0,
+            #[cfg(feature = "advanced-history")]
+            first: 0,
+            #[cfg(feature = "engine-host")]
+            owed: Owes::Nothing,
+            #[cfg(feature = "engine-host")]
+            asked_at_nodes: 0,
+            #[cfg(feature = "engine-host")]
+            owed_by: 0,
         }
     }
 
-    /// Whether this source may give its row to a new one: it holds no sample back and waits on no
-    /// get.
-    #[cfg(feature = "advanced-recovery")]
-    fn idle(&self) -> bool {
-        self.pending_queries == 0 && self.held.len() == 0
+    /// The key of the last sample handed on (`None` before the first).
+    fn last_delivered(&self) -> Option<u64> {
+        self.delivers.then_some(self.last)
+    }
+
+    /// Note the sample at `key` handed on.
+    fn deliver(&mut self, key: u64) {
+        /// A stamp this far past the start, two years, is compared with it no more: the ring of the
+        /// stamps goes round, and no sample of the life before is still on its way.
+        const PAST: u32 = 1 << 30;
+        if stamp_of(key).is_some_and(|at| at.wrapping_sub(self.began) >= PAST) {
+            self.began = 0;
+        }
+        #[cfg(feature = "advanced-history")]
+        if !self.delivers {
+            self.first = sn_of(key);
+        }
+        self.last = key;
+        self.delivers = true;
+    }
+
+    /// The samples lost with the one numbered `sn` an answer brought after a later one of this
+    /// sequenced source went on as its first, as the history's depth or a full hold-back let it: that
+    /// one and those between, counted once. `None` of one handed on or counted already.
+    #[cfg(feature = "advanced-history")]
+    fn lose_before(&mut self, sn: u32) -> Option<u32> {
+        if !self.delivers || self.first == 0 || !sn_follows(sn, self.first) {
+            return None;
+        }
+        let nb = self.first.wrapping_sub(sn);
+        self.first = sn;
+        Some(nb)
     }
 
     /// The sequence number a sequenced source delivered last.
     #[cfg(feature = "advanced-recovery")]
     fn last_sn(&self) -> Option<u32> {
-        self.last_delivered.map(sn_of)
+        self.last_delivered().map(sn_of)
+    }
+
+    /// Whether the source came anew ([`Self::renewed`]).
+    fn is_renewed(&self) -> bool {
+        #[cfg(feature = "advanced-history")]
+        {
+            self.renewed
+        }
+        #[cfg(not(feature = "advanced-history"))]
+        {
+            false
+        }
+    }
+
+    /// Which life of its publisher the sample of this sequenced source at `key` is of. A publisher
+    /// that starts again under its session's fixed id has the source's name and counts from zero, and
+    /// both upstreams hand none of it on until its numbers pass the old ones
+    /// (`zenoh-ext/src/advanced_subscriber.rs` @
+    /// `if source_info.source_sn() > state.last_delivered.unwrap() {`; the cell
+    /// `ze_declare_advanced_subscriber 0 scene-publisher-restarted`).
+    ///
+    /// A number that goes back is a late sample's too, so the clock tells the two apart: a sample at
+    /// or behind the last that was put after it is of a new life. A live one says so where it was put
+    /// a second after, as a publisher takes a number and then the time, and two threads' puts may
+    /// take them in two orders; where the source came anew any time after does, a history's answer
+    /// told so too. With no stamp to compare, a live number behind the last says so once the source
+    /// came anew.
+    fn life_of(&mut self, key: u64, live: bool) -> Life {
+        let (sn, at) = (sn_of(key), stamp_of(key));
+        let before_began =
+            at.is_some_and(|at| self.began != 0 && stamped_after(at, self.began, APART));
+        if !self.delivers {
+            // The life before is over by the number that began this one, or by its last stamp.
+            if !before_began {
+                return Life::Same;
+            }
+            let old = sn_follows(sn_of(self.last), sn)
+                || !stamp_of(self.last)
+                    .zip(at)
+                    .is_some_and(|(last, at)| stamped_after(last, at, 1));
+            if old {
+                return Life::Before;
+            }
+            self.began = at.unwrap_or(self.began);
+            return Life::Same;
+        }
+        if sn_follows(sn_of(self.last), sn) {
+            return if before_began {
+                Life::Before
+            } else {
+                Life::Same
+            };
+        }
+        let over = match (stamp_of(self.last), at) {
+            (Some(last), Some(at)) => {
+                let units = if self.is_renewed() {
+                    APART
+                } else {
+                    STAMPS_A_SECOND
+                };
+                (live || self.is_renewed()) && stamped_after(last, at, units)
+            }
+            _ => live && self.is_renewed() && sn != sn_of(self.last),
+        };
+        if over {
+            Life::Over
+        } else {
+            Life::Same
+        }
+    }
+
+    /// Count the source anew from the sample at `key`, the first met of its publisher's new life,
+    /// which goes on as a source's first does. One with no stamp to tell its life by goes on as the
+    /// next, so what comes of the numbers before it, which may have been handed on, does not.
+    fn begin_again(&mut self, key: u64) {
+        match (stamp_of(self.last), stamp_of(key)) {
+            (Some(_), Some(at)) => {
+                self.last = (self.last >> 32 << 32) | u64::from(sn_of(key));
+                self.began = at;
+                self.delivers = false;
+            }
+            _ => {
+                self.last = u64::from(sn_of(key).wrapping_sub(1));
+                self.began = 0;
+                #[cfg(feature = "advanced-history")]
+                {
+                    self.first = 0;
+                }
+            }
+        }
+        #[cfg(feature = "advanced-history")]
+        {
+            self.renewed = false;
+        }
+        #[cfg(feature = "advanced-recovery")]
+        {
+            self.marks.set(Self::ASKED_WHOLE, false);
+        }
+    }
+
+    /// Note a recovery get of this source, `open` or up to a number, as asked: the first number it
+    /// asks for, `None` before anything of the source was delivered.
+    #[cfg(feature = "advanced-recovery")]
+    fn asks(&mut self, open: bool) -> Option<u32> {
+        let from = self.last_sn().map(|sn| sn.wrapping_add(1));
+        let whole = open && self.held.len() != 0 && from.is_some();
+        self.marks.set(Self::ASKED_WHOLE, whole);
+        self.asked_from = from.unwrap_or(0);
+        from
+    }
+
+    /// Whether a hole lies between the last number delivered and `sn` that is not given up: a get
+    /// of the source is out, or none that ended asked for the hole from its first number on. One that
+    /// did and brought some of it moved that number, and the rest is asked for again, as its answer
+    /// may have been cut short on the way; one that brought none of it says that it is gone.
+    #[cfg(feature = "advanced-recovery")]
+    fn unasked(&self, sn: u32) -> bool {
+        let next = self.last_sn().map(|last| last.wrapping_add(1));
+        next.is_some_and(|next| {
+            sn_follows(next, sn)
+                && (self.pending_queries != 0
+                    || !self.marks.has(Self::ASKED_WHOLE)
+                    || self.asked_from != next)
+        })
+    }
+
+    /// Whether the source's first samples wait for a get of its own, which asks from no number and so
+    /// for all that one more would. Not while a history get is out, which they wait for as they do in
+    /// both upstreams.
+    #[cfg(feature = "advanced-recovery")]
+    fn first_waits(&self, history_pending: bool) -> bool {
+        !history_pending && !self.delivers && self.held.len() != 0 && self.pending_queries != 0
     }
 }
 
-/// The sequence number a sequenced source's key holds: its keys are the `u32` numbers they were
-/// written from, so the low half is the whole of it.
+/// Which life of its publisher a sample is of ([`SourceState::life_of`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Life {
+    /// The one its source counts.
+    Same,
+    /// The one before it: a sample that came late, whose number is of another count.
+    Before,
+    /// A new one: the one its source counts is over ([`SourceState::begin_again`]).
+    Over,
+}
+
+/// The sequence number a sequenced source's key holds ([`numbered_key`]).
 fn sn_of(key: u64) -> u32 {
     key as u32
 }
@@ -746,6 +1110,24 @@ pub(super) enum SourceKey {
 }
 
 impl SourceKey {
+    /// The entity a numbered source's name holds, none for a timestamped one.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn eid(&self) -> Option<u32> {
+        match self {
+            Self::Sequenced(source) => Some(source.eid()),
+            Self::Timestamped(_) => None,
+        }
+    }
+
+    /// The node the source's name holds.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn node(&self) -> &[u8] {
+        match self {
+            Self::Sequenced(source) => source.zid(),
+            Self::Timestamped(id) => id.as_slice(),
+        }
+    }
+
     /// The order the source's samples are held back in. A build without history holds no
     /// timestamped sample back, so its timestamped rows' chains stay empty and are read in none.
     #[cfg(feature = "advanced-recovery")]
@@ -771,23 +1153,46 @@ impl SourceKey {
     }
 }
 
-/// The row of `source`, met now, made when it has none: `None` when every row holds samples back or
-/// waits on a get. While `every_history` is asked for, a source something of which was delivered
-/// keeps its row too: forgotten, its history would be handed on once more by that get's replies.
-// Out of line: a sample's, a beacon's and a token's meeting of their source are this one body.
+/// A source's row as a sample, a beacon or a token meets it ([`Outlet::meet`]): its tag, whether it
+/// was made by the meeting, and its state.
 #[cfg(feature = "advanced-recovery")]
+struct Met<'a> {
+    tag: SourceTag,
+    made: bool,
+    value: &'a mut SourceState,
+}
+
+// Nothing of a source is dropped with its row, so a table outlives the memory its blocks lie in.
+const _: () = assert!(!core::mem::needs_drop::<(SourceKey, SourceState)>());
+
+/// Tell the log of a sample that went on unordered, its source with no row
+/// ([`Sources::count_unordered`]).
+// Out of line: only a table with no row left comes here.
+#[cold]
 #[inline(never)]
-fn meet<'a>(
-    sources: &'a mut Sources<SourceKey, SourceState>,
-    source: &SourceKey,
-    every_history: bool,
-    now_ms: u64,
-) -> Option<Met<'a, SourceState>> {
-    sources.entry_met(
-        source,
-        || SourceState::new(now_ms),
-        |_, row| row.idle() && !(every_history && row.last_delivered.is_some()),
-    )
+fn tell_unordered(sources: &mut Sources<SourceKey, SourceState>) {
+    if let Some(samples) = sources.count_unordered() {
+        wz_session_core::diag_warn!(
+            "advanced subscriber: {} sample(s) of publishers past the ones it orders delivered as \
+             they came, with no recovery, miss or duplicate told: raise MAX_ADVANCED_SOURCES, or \
+             ADVANCED_SUBSCRIBER_PENDING_BYTES where the samples held back leave no room",
+            samples
+        );
+    }
+}
+
+/// Tell the log that `gets` histories ran out of their time ([`State::out_of_time`]).
+// Out of line: only a node that does not answer in time comes here.
+#[cfg(feature = "engine-host")]
+#[cold]
+#[inline(never)]
+fn tell_out_of_time(gets: u32) {
+    wz_session_core::diag_warn!(
+        "advanced subscriber: {} history get(s) ran out of time before every node asked was done \
+         answering: values put before the subscriber was declared may be missing: raise its query \
+         timeout",
+        gets
+    );
 }
 
 /// `n` rounded up to [`SPAN_ALIGN`]; `None` past the address space.
@@ -855,10 +1260,6 @@ const _: () = assert!(
     )
 ))]
 impl PendingSpan {
-    pub(crate) const fn empty() -> Self {
-        Self([0; INLINE_SPAN_BYTES])
-    }
-
     /// The span at `at`, as its address: what a share is laid over.
     pub(crate) fn at(at: NonNull<Self>) -> NonNull<[u8]> {
         NonNull::slice_from_raw_parts(at.cast::<u8>(), INLINE_SPAN_BYTES)
@@ -885,12 +1286,13 @@ pub(crate) struct HoldIn {
 }
 
 /// The memory a subscriber holds samples back in, and what it does with a sample it has no room
-/// for: a span its host lends it, sized for that subscriber, or a share of a memory its host
-/// keeps for its session, reserved at its declaration (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), or,
+/// for: a span its host lends it, sized for that subscriber, or the bytes the place its host keeps
+/// the subscriber in ends in (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), or,
 /// for a host that lends neither, a span of that size its part keeps.
 ///
-/// Under [`Overflow::EvictOldest`] a sample it has no room for gives up the wait: what its
-/// source holds goes on first, in order, with a [`Miss`] for each hole given up, and then it.
+/// Under [`Overflow::EvictOldest`] a sample it has no room for gives up the oldest wait: the hole
+/// the source that holds the most waits on is told as a [`Miss`], what follows it goes on, and so
+/// until there is room.
 /// Under [`Overflow::RefuseNew`] it is not held and not handed on, and what is held stays:
 /// a sequenced source's sample is then a hole its recovery asks for again, a timestamped one's is
 /// gone.
@@ -905,11 +1307,8 @@ pub struct HoldBack {
 #[cfg(feature = "engine-host")]
 #[derive(Debug)]
 pub(crate) enum HoldFrom {
-    /// Bytes its host lent, shared whole.
-    Lent(NonNull<[u8]>),
-    /// A share of a memory, given back to it as the subscriber goes: none until the
-    /// declaration is admitted ([`HoldBack::reserved`]).
-    Memory(Option<CacheMemoryAt>, Option<CacheTable>),
+    /// Bytes its host lent, shared whole, and where the host keeps how far they are committed.
+    Lent(NonNull<[u8]>, LateAt),
     /// A span of [`PendingSpan`]'s size its part keeps, shared whole.
     #[cfg(any(test, feature = "cache-heap"))]
     Heap,
@@ -917,28 +1316,21 @@ pub(crate) enum HoldFrom {
 
 #[cfg(feature = "engine-host")]
 impl HoldBack {
-    /// A share of `memory`, its session's, which gives up the wait once it has no room. It is
-    /// reserved whole as the declaration it is handed to is admitted, which is refused as a spent
-    /// memory's is where the session keeps none, and given back as the subscriber goes, before its
-    /// core is.
-    pub fn share_of(memory: Option<CacheMemoryAt>) -> Self {
+    /// The bytes of the place its host keeps the subscriber in ([`HoldBackPlace::span`]), which gives up
+    /// the wait once it has no room: a subscriber lent too few for a block holds nothing back. How far
+    /// they are committed is kept where `late` says as the subscriber goes, for the place's next one.
+    ///
+    /// # Safety
+    /// `span` lies on [`HOLD_BACK_ALIGN`], is valid for reads and writes as far as `late` says it is
+    /// committed, and nothing but the subscriber it is handed to reaches either until that
+    /// subscriber's core is given back (`LentCore::new`).
+    ///
+    /// [`HoldBackPlace::span`]: wz_session_core::held_place::HoldBackPlace::span
+    pub unsafe fn in_place(span: NonNull<[u8]>, late: LateAt) -> Self {
         Self {
-            from: HoldFrom::Memory(memory, None),
+            from: HoldFrom::Lent(span, late),
             overflow: Overflow::EvictOldest,
         }
-    }
-
-    /// This, its share of a memory taken now; `None` when the memory has no block free for it. A
-    /// build that holds no sample back (`HOLD_BACK_BYTES` of none) takes none.
-    pub(crate) fn reserved(self) -> Option<Self> {
-        let Self { from, overflow } = self;
-        let from = match from {
-            HoldFrom::Memory(memory, _) if HOLD_BACK_BYTES != 0 => {
-                HoldFrom::Memory(memory, Some(memory?.get().reserve()?))
-            }
-            from => from,
-        };
-        Some(Self { from, overflow })
     }
 
     /// A span its part keeps, which gives up the wait once it has no room.
@@ -961,7 +1353,7 @@ impl HoldBack {
         let least = hold_back_bytes(1, 0)?;
         ((span.cast::<u8>().as_ptr() as usize).is_multiple_of(SPAN_ALIGN) && span.len() >= least)
             .then_some(Self {
-                from: HoldFrom::Lent(span),
+                from: HoldFrom::Lent(span, LateAt::NONE),
                 overflow,
             })
     }
@@ -976,11 +1368,9 @@ pub const HOLD_BACK_ALIGN: usize = SPAN_ALIGN;
 /// `sample_bytes` together; `None` past the address space.
 #[cfg(feature = "engine-host")]
 pub fn hold_back_bytes(samples: usize, sample_bytes: usize) -> Option<usize> {
-    span_aligned(crate::advanced_cache::records::span_bytes(
-        0,
-        samples.max(1),
-        sample_bytes,
-    )?)
+    use crate::advanced_cache::records::{span_bytes, LINK_PEER_BYTES};
+    let sample_bytes = sample_bytes.checked_add(LINK_PEER_BYTES)?;
+    span_aligned(span_bytes(0, samples.max(1), sample_bytes)?)
 }
 
 /// The job outlet of a machine its engine's host walks as a column of its subscriber's row: the
@@ -991,21 +1381,30 @@ pub fn hold_back_bytes(samples: usize, sample_bytes: usize) -> Option<usize> {
 pub(crate) struct HostOut {
     at: *const (),
     job: unsafe fn(*const (), JobOut) -> bool,
+    places: unsafe fn(*const (), usize, NonNull<SourceJob>),
 }
 
 #[cfg(feature = "engine-host")]
 impl HostOut {
     /// The outlet of the host at `at`: `job` starts or stops a source's job and answers whether
-    /// it took it.
+    /// it took it, and `places` is told where the jobs of a block of rows past the first ones lie,
+    /// each running none, before a job of the block is started.
     ///
     /// # Safety
-    /// `job` may be called with `at` from any step of the machine while the host's part stands,
+    /// Both may be called with `at` from any step of the machine while the host's part stands,
     /// the state borrowed by that step.
     pub(crate) const unsafe fn new(
         at: *const (),
         job: unsafe fn(*const (), JobOut) -> bool,
+        places: unsafe fn(*const (), usize, NonNull<SourceJob>),
     ) -> Self {
-        Self { at, job }
+        Self { at, job, places }
+    }
+
+    /// Tell the host the jobs of the rows of `block` lie at `jobs`.
+    fn place_jobs(self, block: usize, jobs: NonNull<SourceJob>) {
+        // SAFETY: `Self::new`'s.
+        unsafe { (self.places)(self.at, block, jobs) }
     }
 
     /// Start or stop a source's job: whether the host took it.
@@ -1030,7 +1429,7 @@ struct Outlet<'a> {
     #[cfg(feature = "engine-host")]
     host: Option<HostOut>,
     /// Whether a source's periodic job may start at this moment: the machine runs one per sequenced
-    /// source (`State::source_jobs`), and under zenoh-pico's contract no history get is out, as
+    /// source (`State::SOURCE_JOBS`), and under zenoh-pico's contract no history get is out, as
     /// zenoh-pico starts none while one is; zenoh starts it the history get out or not.
     source_jobs: bool,
     /// The host's taker of a job's start or stop where no engine's host walks the machine
@@ -1046,23 +1445,50 @@ enum Hold {
     Held,
     /// The hold-back had no room and refuses a new sample: it goes no further.
     Refused,
-    /// The hold-back had no room and lets the oldest go: what the source holds goes on first, then
-    /// the sample, if it still goes.
+    /// The hold-back had no room and lets the oldest wait go for the sample.
     Overflowed,
+    /// The hold-back had no room and the sample comes before all its source holds, or is the first
+    /// met of one nothing of which went on: it goes on, and what is held waits on.
+    First,
 }
 
 #[cfg(feature = "advanced-recovery")]
 impl Outlet<'_> {
+    /// The row of `source` in `sources`, made when it has none, its block taken of the memory the
+    /// samples are held back in: `None` when no row is left.
+    // Out of line: a sample's, a beacon's and a token's meeting of their source are this one body.
+    #[inline(never)]
+    fn meet<'s>(
+        &mut self,
+        sources: &'s mut Sources<SourceKey, SourceState>,
+        source: &SourceKey,
+        now_ms: u64,
+    ) -> Option<Met<'s>> {
+        let mut held = self.held;
+        let mut room = |bytes| held.as_mut()?.take_room(bytes);
+        let (tag, made) =
+            sources.entry_tag(source, || SourceState::new(now_ms), Room::new(&mut room))?;
+        #[cfg(feature = "engine-host")]
+        if made {
+            if let (Some(host), Some((block, jobs))) = (self.host, sources.jobs_of(tag.slot())) {
+                host.place_jobs(block, jobs);
+            }
+        }
+        let (_, value) = sources.tagged_mut(tag)?;
+        Some(Met { tag, made, value })
+    }
+
     /// Ask for the periodic job of the sequenced source `state` whose row `tag` names, where the
     /// machine runs one per source and none was asked for it yet: handed to its host
     /// ([`Self::job`]). A start the host refuses leaves the source with no periodic gets and is not
     /// asked again until the history's end, as zenoh-pico ignores a refused spawn and its history
     /// end spawns the job of each source whose spawn left it none.
     fn start_job(&mut self, state: &mut SourceState, tag: SourceTag) {
-        if !self.source_jobs || state.job {
+        if !self.source_jobs || state.marks.has(SourceState::JOB) {
             return;
         }
-        state.job = self.job(JobOut::Start(tag.word()));
+        let started = self.job(JobOut::Start(tag.word()));
+        state.marks.set(SourceState::JOB, started);
     }
 
     /// Ask for the periodic job of the sequenced source `state` whose row `tag` names again,
@@ -1076,8 +1502,9 @@ impl Outlet<'_> {
         if !self.source_jobs {
             return;
         }
-        let started = self.job(JobOut::Start(tag.word()));
-        state.job |= started;
+        if self.job(JobOut::Start(tag.word())) {
+            state.marks.set(SourceState::JOB, true);
+        }
     }
 
     /// Ask that the periodic job of the source `tag` named stops: the source was let go of.
@@ -1127,12 +1554,14 @@ impl Outlet<'_> {
     /// A sample numbered as one held takes its place, as an insert into upstream's map does; at an
     /// instant held the first stays, upstream's `entry(..).or_insert(sample)`.
     ///
-    /// A sample the share has no room for is not held. Under [`Overflow::EvictOldest`] what the
-    /// source holds goes on first, in order, with a [`Miss`] for each hole it gives up, and then
-    /// the sample when [`goes`] lets it ([`Hold::Overflowed`]): the span's bound gives up the
+    /// A sample the share has no room for is not held. Under [`Overflow::EvictOldest`] the oldest
+    /// wait is given up for it ([`Hold::Overflowed`], [`gives_up`]): the span's bound gives up a
     /// wait, never a sample or its order. Under [`Overflow::RefuseNew`] it goes no further and what
     /// is held stays: a numbered sample is a hole its source's recovery asks for again or reports
-    /// once it is given up, one of no number is counted lost on the subscriber.
+    /// once it is given up, one of no number is counted lost on the subscriber. A numbered sample that
+    /// comes before all its source holds goes on under either ([`Hold::First`]), the hole before it
+    /// told: once a later one went before it, it goes no more. So does the first met of a source
+    /// nothing of which went on.
     // Out of line: both kinds and every site of each hold through it.
     #[inline(never)]
     fn hold_back(
@@ -1156,6 +1585,14 @@ impl Outlet<'_> {
         }
         if self.hold(&mut state.held, order, &sample) {
             return Hold::Held;
+        }
+        let first = (self.held.as_ref()).and_then(|held| held.chain_first(&state.held, order));
+        if matches!(order, Order::Sn)
+            && first.map_or(!state.delivers, |(first, _)| {
+                sn_follows(sn_of(key), sn_of(first))
+            })
+        {
+            return Hold::First;
         }
         if self.overflow == Overflow::RefuseNew {
             match order {
@@ -1195,9 +1632,21 @@ enum Handed {
     No,
     /// It does, after the hole before it, if any, is told.
     Now(Option<Miss>),
-    /// It does if [`goes`] admits it in the row `tag` names at `key` once the records before it
-    /// went on: a sample the hold-back had no room for ([`Hold::Overflowed`]).
+    /// It does not, and is told lost: an answer that came after a later sample of its source went on
+    /// as the first ([`SourceState::lose_before`]).
+    #[cfg(feature = "advanced-history")]
+    Lost(Miss),
+    /// It does if [`goes`] admits it in the row `tag` names at `key`: a sample the hold-back has no
+    /// room for that waits no more ([`Hold::First`]).
     IfGoes(SourceTag, u64),
+    /// Nothing is decided of it: it is the first of a source whose history may be asked for before
+    /// it is admitted again ([`State::STOPS_AT_FIRST`]).
+    #[cfg(feature = "engine-host")]
+    First,
+    /// Nothing is decided of it: it is admitted again once the records before it went on
+    /// ([`Run::begins_again`]). It begins a new life of its publisher, and those are what its source
+    /// held back of the one before, or the hold-back has no room for it until they left theirs.
+    Again,
 }
 
 #[cfg(feature = "advanced-recovery")]
@@ -1236,6 +1685,19 @@ impl Run {
         self.then.take()
     }
 
+    /// Whether the step stopped at the first sample of a source, to be admitted again
+    /// ([`State::admit_first`]).
+    #[cfg(feature = "engine-host")]
+    pub(super) fn stopped_at_first(&self) -> bool {
+        matches!(self.lent, Handed::First)
+    }
+
+    /// Whether the step's sample is admitted again once the records before it went on
+    /// ([`Self::first`]).
+    pub(crate) fn begins_again(&self) -> bool {
+        matches!(self.lent, Handed::Again)
+    }
+
     /// The source whose recovery is read once the step handed on what it hands
     /// ([`State::recovery_after`]).
     pub(crate) fn ask_after(&self) -> Option<SourceTag> {
@@ -1260,6 +1722,9 @@ enum DrainAt {
     Every {
         timestamped: bool,
         slot: usize,
+        /// Whether the sources marked so ([`SourceState::GOES_ON`]) go alone.
+        #[cfg(feature = "engine-host")]
+        marked: bool,
     },
 }
 
@@ -1270,11 +1735,16 @@ enum How {
     /// Every one, least key first, each that [`goes`] admits handed and the rest let go, a hole
     /// given up told (zenoh-pico's `flush_sequenced_source` and `flush_timestamped_source`).
     All,
+    /// As [`How::All`], up to the first hole no recovery get asked for ([`SourceState::unasked`]),
+    /// which is asked for next ([`State::recovery_after`]): a get of a source's history ends with
+    /// the hole its bounds left, and both upstreams give that up unasked.
+    Asked,
     /// From the number after the last delivered on, for as long as the run has no hole
     /// (zenoh-pico's `deliver_and_flush`).
     Contiguous,
-    /// The least one whatever its number, then on as [`How::Contiguous`]: a sequenced source past
-    /// its hold-back's bound (R2503: the oldest is delivered, never dropped).
+    /// The least one whatever its number, the hole before it told, then on as [`How::Contiguous`]:
+    /// a sequenced source past its hold-back's bound (R2503: the oldest is delivered, never dropped).
+    /// Of a source ordered by time, that one alone.
     First,
 }
 
@@ -1311,37 +1781,60 @@ fn next_of(
 ) -> Option<Out> {
     let order = source.order();
     match how {
-        How::First => {
-            let (first, at) = held.chain_first(&state.held, order)?;
-            state.last_delivered = Some(first);
-            *how = How::Contiguous;
-            Some(Out {
-                miss: None,
-                kept: held.chain_unlink(&mut state.held, at),
-            })
-        }
         How::Contiguous => {
+            if !matches!(order, Order::Sn) {
+                return None;
+            }
             let next = u64::from(state.last_sn()?.wrapping_add(1));
             let at = held.chain_find(&state.held, Order::Sn, next)?;
-            state.last_delivered = Some(next);
+            state.deliver(held.key_at(at, Order::Sn));
             Some(Out {
                 miss: None,
                 kept: held.chain_unlink(&mut state.held, at),
             })
         }
-        How::All => loop {
-            let (key, at) = held.chain_first(&state.held, order)?;
-            match goes(source, &mut state.last_delivered, key) {
+        How::First | How::All | How::Asked => loop {
+            let first = held.chain_first(&state.held, order);
+            if *how == How::Asked && matches!(order, Order::Sn) {
+                let stops = first.is_none_or(|(key, _)| state.unasked(sn_of(key)));
+                if stops {
+                    if state.pending_queries == 0 {
+                        state.marks.set(SourceState::ASKED_WHOLE, false);
+                    }
+                    return None;
+                }
+            }
+            let (key, at) = first?;
+            match goes(source, state, key) {
                 Some(miss) => {
+                    if *how == How::First {
+                        *how = How::Contiguous;
+                    }
                     return Some(Out {
                         miss,
                         kept: held.chain_unlink(&mut state.held, at),
-                    })
+                    });
                 }
                 None => held.chain_let_go(&mut state.held, at),
             }
         },
     }
+}
+
+/// The source whose oldest wait a full hold-back gives up for a sample it has no room for, its least
+/// sample handed on with what follows it: the one that holds the most, so a source that waits for
+/// little keeps its wait while another's samples fill the room, and of the sources something of
+/// which went on while there is one, as those alone are told the hole given up. `None` where none
+/// holds a sample.
+#[cfg(feature = "advanced-recovery")]
+#[cold]
+#[inline(never)]
+fn gives_up(sources: &mut Sources<SourceKey, SourceState>) -> Option<SourceTag> {
+    sources
+        .iter_mut()
+        .filter(|(_, _, state)| state.held.len() != 0)
+        .max_by_key(|(_, _, state)| (state.delivers, state.held.len()))
+        .map(|(tag, ..)| tag)
 }
 
 /// What a recovery trigger asks the caller to do AFTER releasing the state
@@ -1365,8 +1858,9 @@ pub struct RecoveryRequest {
 
 /// The get that asks the sequenced source `source`, whose row `tag` names and whose state is
 /// `state`, for what followed its last delivered sample, the source marked as asked; with
-/// `waits`, none while a get of it is in flight. A get its host does not send has its mark taken
-/// back ([`State::take_back_source`]), as zenoh-pico takes it back at once
+/// `waits`, or while its first samples wait for one ([`SourceState::first_waits`]), none while a
+/// get of it is in flight. The end of a get its host does not send
+/// takes its mark back, as zenoh-pico takes it back at once
 /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `_Z_WARN("Failed to run periodic query");`),
 /// and the next period asks again.
 #[cfg(feature = "advanced-recovery")]
@@ -1375,27 +1869,19 @@ fn periodic_request(
     tag: SourceTag,
     state: &mut SourceState,
     waits: bool,
+    history_pending: bool,
 ) -> Option<RecoveryRequest> {
-    if waits && state.pending_queries != 0 {
+    if (waits && state.pending_queries != 0) || state.first_waits(history_pending) {
         return None;
     }
     state.pending_queries += 1;
     Some(RecoveryRequest {
         source,
         tag,
-        from_sn: state.last_sn().map(|s| s.wrapping_add(1)),
+        from_sn: state.asks(true),
         to_sn: None,
     })
 }
-
-/// One period's requests, a row for each row of the table of sources, so a period cannot
-/// overfill it ([`State::periodic_list`]).
-#[cfg(feature = "advanced-recovery")]
-pub type PeriodicList = wz_session_core::bounded::BoundedVec<
-    RecoveryRequest,
-    { caps::MAX_ADVANCED_SOURCES },
-    wz_session_core::bounded::Static,
->;
 
 /// A sample the machine is handed or hands on, read where it lies for the length of the call: a
 /// live one where the session lent it, one the subscriber held back where its share holds it, or a
@@ -1455,7 +1941,7 @@ pub fn owned_samples(
 /// GET is deliberately deferred OUTSIDE the lock (the `RecoveryRequest` return +
 /// the host's `issue_recovery_get`) for exactly this reason.
 pub struct State {
-    /// Every source the subscriber orders, of both kinds, in one table of
+    /// Every source the subscriber orders, of both kinds, in one table of up to
     /// `MAX_ADVANCED_SOURCES` rows keyed by the source's name ([`SourceKey`]), each row one
     /// [`SourceState`]: a sequenced source by its `(zid, eid)`, a timestamped one by its
     /// timestamp's id. Both kinds share the rows, so a subscriber that hears both orders as many
@@ -1531,11 +2017,23 @@ pub struct State {
     /// change is therefore not merely reassuring, it is the proof.
     #[cfg(feature = "advanced-history")]
     global_pending_queries: usize,
-    /// Whether a publisher's history was not asked for, for want of a row for its get or for its
-    /// source: one get of every publisher's history is owed ([`Self::owe_history`]), counted
-    /// above meanwhile, so what is live is held back for it as for one that is out.
+    /// What is so of the subscriber of [`Self::SOURCE_JOBS`] and the marks after it.
+    #[cfg(feature = "advanced-recovery")]
+    marks: Marks,
+    /// The nodes its engine had come to reach as that get was last asked ([`Self::note_nodes`]).
     #[cfg(feature = "engine-host")]
-    history_owed: bool,
+    nodes_at_ask: u32,
+    /// The histories that ran out of their time, told to the log ([`Self::out_of_time`]).
+    #[cfg(feature = "engine-host")]
+    late_histories: Doublings,
+    /// What the engine answered of its links as the subscriber was made, which its host reads at
+    /// a stop of [`Self::STOPS_AT_FIRST`].
+    #[cfg(feature = "engine-host")]
+    links_at_first: u64,
+    /// Whether a source's get is owed ([`Self::owe_recovery`], [`Self::owe_to_node`]), and the low
+    /// bits of the millisecond the first of them is given up at.
+    #[cfg(feature = "engine-host")]
+    recoveries_owed: Option<u32>,
     /// R2503 — the pending buffer's CEILING, from the same config the history
     /// GET's `_max` selector uses. `usize::MAX` when the user set no bound,
     /// which is upstream's own answer rather than a wz choice:
@@ -1547,13 +2045,6 @@ pub struct State {
     /// second meaning invented here.
     #[cfg(feature = "advanced-history")]
     max_history_depth: usize,
-    /// Whether the periodic gets are one job per sequenced source, each started when the source is
-    /// first met, as both upstreams run them (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-    /// `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`), the history get
-    /// out or not as [`Self::contract`] says, rather than one job of the subscriber's host over
-    /// every source.
-    #[cfg(feature = "advanced-recovery")]
-    source_jobs: bool,
     /// Where a job's start or stop goes outside a walk of an engine's column: the host's callback.
     #[cfg(all(
         feature = "advanced-recovery",
@@ -1575,6 +2066,42 @@ unsafe impl Send for State {}
 // SAFETY: as `Send`.
 unsafe impl Sync for State {}
 
+#[cfg(feature = "advanced-recovery")]
+impl State {
+    /// The periodic gets are one job per sequenced source, each started when the source is first met,
+    /// as both upstreams run them (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+    /// `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`), the history get
+    /// out or not as [`Self::contract`] says, rather than one job of the subscriber's host over
+    /// every source.
+    const SOURCE_JOBS: Marks = Marks(1);
+    /// A publisher's history was not asked for, for want of a row for its get or for its source: one
+    /// get of every publisher's history is owed ([`Self::owe_history`]), counted in
+    /// `global_pending_queries` meanwhile, so what is live is held back for it as for one that is
+    /// out.
+    #[cfg(feature = "engine-host")]
+    const HISTORY_OWED: Marks = Marks(1 << 1);
+    /// A get of every publisher's history found no node to ask, or one that went before it
+    /// answered: it is owed once another comes ([`Self::node_came`]), and not counted until then, as
+    /// what is live meanwhile is of the nodes that answered or this node's own.
+    #[cfg(feature = "engine-host")]
+    const AWAITS_NODE: Marks = Marks(1 << 2);
+    /// A node the links of the session's opening come to may be one to ask still
+    /// ([`Self::await_opening`]).
+    #[cfg(feature = "engine-host")]
+    const AWAITS_OPENING: Marks = Marks(1 << 3);
+    /// A get of every publisher's history ran out of its time and no node came since: the next that
+    /// comes is asked, of it alone ([`Self::await_later`]).
+    #[cfg(feature = "engine-host")]
+    const AWAITS_LATER: Marks = Marks(1 << 4);
+    /// The node such a get waited for was asked, which is done once.
+    #[cfg(feature = "engine-host")]
+    const ASKED_LATER: Marks = Marks(1 << 5);
+    /// The first live sample of a numbered source no get was asked of stops for its host
+    /// ([`Handed::First`]), as its publisher's token may still be on its way.
+    #[cfg(feature = "engine-host")]
+    const STOPS_AT_FIRST: Marks = Marks(1 << 6);
+}
+
 impl State {
     /// A machine that delivers to `on_sample` and reports holes to `miss_handlers`, with
     /// forward gaps reported and delivered past (the plain subscriber) and no history get in
@@ -1592,18 +2119,22 @@ impl State {
     pub fn delivering_to(on_sample: OnSample, miss_handlers: MissHandlers) -> Self {
         // Kept where it is as it moves into the state, and the share with it.
         #[cfg(feature = "advanced-recovery")]
-        let own = super::held::Leaked::new(OwnHold {
-            share: None,
-            span: PendingSpan::empty(),
-        });
-        // SAFETY: the span is the share's alone while the state lives; `own` is this frame's alone
-        // until the state keeps it.
-        #[cfg(feature = "advanced-recovery")]
-        let held = unsafe {
-            let at = own.at().as_ptr();
-            (*at).share = lent_table(PendingSpan::at(NonNull::from(&mut (*at).span)));
-            Held::over(&mut (*at).share)
+        let own = {
+            let made = |at: NonNull<OwnHold>| {
+                let at = at.as_ptr();
+                // SAFETY: a place of zeroes for an `OwnHold`, whose span they are and whose share is
+                // written here; the span is the share's alone while the state lives.
+                unsafe {
+                    let span = NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).span));
+                    core::ptr::addr_of_mut!((*at).share).write(lent_table(PendingSpan::at(span)));
+                }
+            };
+            // SAFETY: `made` writes the share, and zeroes are a span.
+            unsafe { super::held::Leaked::<OwnHold>::zeroed(made) }
         };
+        // SAFETY: the share stays where it is; `own` is this frame's alone until the state keeps it.
+        #[cfg(feature = "advanced-recovery")]
+        let held = unsafe { Held::over(&mut (*own.at().as_ptr()).share) };
         Self {
             sources: Sources::new(),
             #[cfg(feature = "advanced-recovery")]
@@ -1621,12 +2152,18 @@ impl State {
             retransmission: false,
             #[cfg(feature = "advanced-history")]
             global_pending_queries: 0,
+            #[cfg(feature = "advanced-recovery")]
+            marks: Marks::NONE,
             #[cfg(feature = "engine-host")]
-            history_owed: false,
+            nodes_at_ask: 0,
+            #[cfg(feature = "engine-host")]
+            late_histories: Doublings::new(),
+            #[cfg(feature = "engine-host")]
+            links_at_first: 0,
+            #[cfg(feature = "engine-host")]
+            recoveries_owed: None,
             #[cfg(feature = "advanced-history")]
             max_history_depth: usize::MAX,
-            #[cfg(feature = "advanced-recovery")]
-            source_jobs: false,
             #[cfg(feature = "advanced-recovery")]
             on_job: None,
             #[cfg(feature = "advanced-recovery")]
@@ -1644,13 +2181,13 @@ impl State {
 
     /// Run the periodic gets as one job for each sequenced source, each job's start and stop handed
     /// to `on_job`, which answers whether it took it: a host with no engine's column runs a job of
-    /// its own for each, and asks each period's gets of [`Self::periodic_list`].
+    /// its own for each, and asks each period's gets of [`Self::periodic_next`].
     #[cfg(all(
         feature = "advanced-recovery",
         any(test, feature = "callback-outlet", not(feature = "engine-host"))
     ))]
     pub fn with_source_jobs(mut self, on_job: Box<dyn FnMut(JobOut) -> bool + Send>) -> Self {
-        self.source_jobs = true;
+        self.marks.set(Self::SOURCE_JOBS, true);
         self.on_job = Some(on_job);
         self
     }
@@ -1714,9 +2251,17 @@ impl State {
             left_empty(core::ptr::addr_of_mut!((*at).lost));
             core::ptr::addr_of_mut!((*at).retransmission).write(retransmission);
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
-            left_empty(core::ptr::addr_of_mut!((*at).history_owed));
+            let jobs = if source_jobs {
+                Self::SOURCE_JOBS
+            } else {
+                Marks::NONE
+            };
+            core::ptr::addr_of_mut!((*at).marks).write(jobs);
+            left_empty(core::ptr::addr_of_mut!((*at).nodes_at_ask));
+            core::ptr::addr_of_mut!((*at).late_histories).write(Doublings::new());
+            left_empty(core::ptr::addr_of_mut!((*at).links_at_first));
+            core::ptr::addr_of_mut!((*at).recoveries_owed).write(None);
             core::ptr::addr_of_mut!((*at).max_history_depth).write(max_history_depth);
-            core::ptr::addr_of_mut!((*at).source_jobs).write(source_jobs);
             #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
             core::ptr::addr_of_mut!((*at).on_job).write(None);
             core::ptr::addr_of_mut!((*at).contract).write(contract);
@@ -1738,9 +2283,12 @@ impl State {
                 lost: _,
                 retransmission: _,
                 global_pending_queries: _,
-                history_owed: _,
+                marks: _,
+                nodes_at_ask: _,
+                late_histories: _,
+                links_at_first: _,
+                recoveries_owed: _,
                 max_history_depth: _,
-                source_jobs: _,
                 #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
                     on_job: _,
                 contract: _,
@@ -1755,18 +2303,6 @@ impl State {
     #[cfg(feature = "advanced-recovery")]
     pub fn holds_at(&self, address: usize) -> bool {
         self.held.is_some_and(|held| held.holds(address))
-    }
-
-    /// Let go of every record the sources hold back: the subscriber goes, and its share goes back
-    /// whole to the table that lent them.
-    #[cfg(feature = "engine-host")]
-    pub(crate) fn let_go_every_held(&mut self) {
-        let Some(mut held) = self.held else {
-            return;
-        };
-        for (_, _, state) in self.sources.iter_mut() {
-            held.chain_let_go_all(&mut state.held);
-        }
     }
 
     /// The listener registry, for declaring and retracting a listener.
@@ -1795,15 +2331,6 @@ impl State {
         INLINE_SPAN_BYTES / wz_heap::tlsf::LEAST_BLOCK
     }
 
-    /// Take back the mark of a get of the source `tag` names that did not go out: the source is
-    /// asked again on its next trigger, which the mark left standing would refuse for good.
-    #[cfg(feature = "advanced-recovery")]
-    pub(crate) fn take_back_source(&mut self, tag: SourceTag) {
-        if let Some((_, state)) = self.sources.tagged_mut(tag) {
-            state.pending_queries = state.pending_queries.saturating_sub(1);
-        }
-    }
-
     /// The next record `drain` hands on, taken out of its source's chain and counted delivered,
     /// with the hole before it: `None` once the drain is done. Each call finds the source again by
     /// its tag, so a call the program made between two of them, which walked the state, is read
@@ -1817,7 +2344,12 @@ impl State {
                 next_of(&mut held, source, state, &mut drain.how)
             }
             #[cfg(feature = "advanced-history")]
-            DrainAt::Every { timestamped, slot } => loop {
+            DrainAt::Every {
+                timestamped,
+                slot,
+                #[cfg(feature = "engine-host")]
+                marked,
+            } => loop {
                 let Some((_, row)) = self.sources.at_slot_mut(*slot) else {
                     if *timestamped {
                         return None;
@@ -1828,9 +2360,17 @@ impl State {
                 };
                 if let Some((source, state)) = row {
                     let kind_now = matches!(source, SourceKey::Timestamped(_)) == *timestamped;
-                    if kind_now && state.pending_queries == 0 {
+                    #[cfg(feature = "engine-host")]
+                    let goes = !*marked || state.marks.has(SourceState::GOES_ON);
+                    #[cfg(not(feature = "engine-host"))]
+                    let goes = true;
+                    if kind_now && goes && state.pending_queries == 0 {
                         if let Some(out) = next_of(&mut held, source, state, &mut drain.how) {
                             return Some(out);
+                        }
+                        #[cfg(feature = "engine-host")]
+                        {
+                            state.marks.set(SourceState::GOES_ON, false);
                         }
                     }
                 }
@@ -1839,18 +2379,23 @@ impl State {
         }
     }
 
-    /// Whether the sample `run`'s step was handed goes on, and the hole before it: read once the
-    /// records before it went on, so a sample the hold-back had no room for is admitted past them.
+    /// The hole to tell for the sample `run`'s step was handed, and whether the sample goes on after:
+    /// read once the records before it went on, so a sample the hold-back had no room for is admitted
+    /// past them.
     #[cfg(feature = "advanced-recovery")]
-    pub(crate) fn lent_goes(&mut self, run: &Run) -> Option<Option<Miss>> {
-        match run.lent {
-            Handed::No => None,
+    pub(crate) fn lent_goes(&mut self, run: &Run) -> (Option<Miss>, bool) {
+        let miss = match run.lent {
+            Handed::No | Handed::Again => None,
+            #[cfg(feature = "engine-host")]
+            Handed::First => None,
             Handed::Now(miss) => Some(miss),
+            #[cfg(feature = "advanced-history")]
+            Handed::Lost(miss) => return (Some(miss), false),
             Handed::IfGoes(tag, key) => {
-                let (source, state) = self.sources.tagged_mut(tag)?;
-                goes(source, &mut state.last_delivered, key)
+                (self.sources.tagged_mut(tag)).and_then(|(source, state)| goes(source, state, key))
             }
-        }
+        };
+        (miss.flatten(), miss.is_some())
     }
 
     /// The sample-driven recovery of the sequenced source `tag` names, read once a live sample of
@@ -1871,9 +2416,50 @@ impl State {
         Some(RecoveryRequest {
             source: *source,
             tag,
-            from_sn: state.last_sn().map(|s| s.wrapping_add(1)),
+            from_sn: state.asks(true),
             to_sn: None,
         })
+    }
+
+    /// The recovery of the next source, from the slot `from` on, whose hole no get asked for, read
+    /// once the history's end handed on what it lets go ([`How::Asked`]), as
+    /// [`Self::recovery_after`] reads one source's: `None` past the last, while a history get is
+    /// still out, or where the subscriber recovers no hole.
+    #[cfg(feature = "advanced-history")]
+    pub fn next_hole(&mut self, from: &mut usize) -> Option<RecoveryRequest> {
+        if !self.retransmission || self.global_pending_queries != 0 {
+            return None;
+        }
+        loop {
+            let (tag, _) = self.sources.at_slot_mut(*from)?;
+            *from += 1;
+            let request = self.recovery_after(tag);
+            if request.is_some() {
+                return request;
+            }
+        }
+    }
+
+    /// Admit `sample` ([`Self::admit`]) and hand on what its step says, with the state borrowed.
+    #[cfg(all(
+        feature = "advanced-recovery",
+        any(test, feature = "callback-outlet", not(feature = "engine-host"))
+    ))]
+    fn step_here(
+        &mut self,
+        sample: Delivery<'_>,
+        live: bool,
+        now_ms: u64,
+    ) -> Option<RecoveryRequest> {
+        loop {
+            let mut run = self.admit(sample, live, now_ms);
+            if !run.begins_again() {
+                return self.run_here(run, Some(sample));
+            }
+            if let Some(mut drain) = run.first() {
+                self.drain_here(&mut drain);
+            }
+        }
     }
 
     /// Hand on what `run` says with the state borrowed: the sample callback and the miss listeners
@@ -1888,11 +2474,14 @@ impl State {
         if let Some(mut drain) = run.first() {
             self.drain_here(&mut drain);
         }
-        if let (Some(miss), Some(sample)) = (self.lent_goes(&run), lent) {
+        if let Some(sample) = lent {
+            let (miss, goes) = self.lent_goes(&run);
             if let Some(miss) = miss {
                 self.miss_handlers.fire(miss);
             }
-            self.on_sample.call(sample);
+            if goes {
+                self.on_sample.call(sample);
+            }
         }
         if let Some(mut drain) = run.then() {
             self.drain_here(&mut drain);
@@ -1938,7 +2527,7 @@ impl State {
                 lost: &mut self.lost,
                 #[cfg(feature = "engine-host")]
                 host: self.host,
-                source_jobs: self.source_jobs && jobs_now,
+                source_jobs: self.marks.has(Self::SOURCE_JOBS) && jobs_now,
                 #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
                 on_job: &mut self.on_job,
             },
@@ -1959,19 +2548,22 @@ impl State {
 ///   sample goes on as it came. It stays LAST: it is the fallback, not the rule.
 fn ordered_by(sample: &Delivery<'_>) -> Option<(SourceKey, u64)> {
     if let Some(info) = sample.source_info() {
-        return Some((SourceKey::Sequenced(info.source_id()), u64::from(info.sn())));
+        let time = sample.0.timestamp.map_or(0, |(time, _)| time);
+        let key = numbered_key(info.sn(), time);
+        return Some((SourceKey::Sequenced(info.source_id()), key));
     }
     sample
         .timestamp_hint()
         .map(|ts| (SourceKey::Timestamped(ts.zid), ts.time))
 }
 
-/// Whether the sample of `source` at `key`, its place in the source's order, goes on now past
-/// `last_delivered`, which then moves to it: `None` when it does not, and the hole before it, if
+/// Whether the sample of `source` at `key`, its place in the source's order, goes on now past the
+/// last delivered of `state`, which then moves to it: `None` when it does not, and the hole before it, if
 /// any, when it does. A sequenced source's goes when it is the first, the next, or one past a hole
 /// (zenoh advanced_subscriber.rs:521-535); a timestamped source's when it is strictly newer. A
 /// duplicate or a late one does not.
-fn goes(source: &SourceKey, last_delivered: &mut Option<u64>, key: u64) -> Option<Option<Miss>> {
+fn goes(source: &SourceKey, state: &mut SourceState, key: u64) -> Option<Option<Miss>> {
+    let last_delivered = state.last_delivered();
     let mut miss = None;
     match source {
         SourceKey::Sequenced(id) => {
@@ -1994,7 +2586,7 @@ fn goes(source: &SourceKey, last_delivered: &mut Option<u64>, key: u64) -> Optio
             }
         }
     }
-    *last_delivered = Some(key);
+    state.deliver(key);
     Some(miss)
 }
 
@@ -2006,18 +2598,31 @@ impl State {
     pub fn handle(&mut self, view: &SampleRef<'_>, now_ms: u64) {
         let sample = Delivery(view);
         let miss = match ordered_by(&sample) {
-            // With nothing held back and no get, every row may go to a new source; a table of no
-            // rows orders nothing.
             Some((source, key)) => {
+                let mut heap = sources::heap_room;
+                let room = Room::new(&mut heap);
                 match self
                     .sources
-                    .entry(&source, || SourceState::new(now_ms), |_, _| true)
+                    .entry(&source, || SourceState::new(now_ms), room)
                 {
-                    Some((_, state)) => match goes(&source, &mut state.last_delivered, key) {
-                        Some(miss) => miss,
-                        None => return,
-                    },
-                    None => None,
+                    Some((_, state)) => {
+                        if matches!(source, SourceKey::Sequenced(_)) {
+                            match state.life_of(key, true) {
+                                Life::Same => {}
+                                Life::Before => return,
+                                Life::Over => state.begin_again(key),
+                            }
+                        }
+                        match goes(&source, state, key) {
+                            Some(miss) => miss,
+                            None => return,
+                        }
+                    }
+                    // A source with no row left for it goes on as it came, ordered by nothing.
+                    None => {
+                        tell_unordered(&mut self.sources);
+                        None
+                    }
                 }
             }
             None => None,
@@ -2037,8 +2642,7 @@ impl State {
     /// the state lock. `now_ms` is the host's clock reading.
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn handle_live(&mut self, view: &SampleRef<'_>, now_ms: u64) -> Option<RecoveryRequest> {
-        let run = self.admit(Delivery(view), true, now_ms);
-        self.run_here(run, Some(Delivery(view)))
+        self.step_here(Delivery(view), true, now_ms)
     }
 
     /// R2554 — THE ONE INGEST ENTRY of a recovery-enabled build, and upstream's
@@ -2053,8 +2657,7 @@ impl State {
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn ingest(&mut self, sample: Sample, live: bool, now_ms: u64) -> Option<RecoveryRequest> {
         let record = sample.record();
-        let run = self.admit(Delivery(&record), live, now_ms);
-        self.run_here(run, Some(Delivery(&record)))
+        self.step_here(Delivery(&record), live, now_ms)
     }
 
     /// Ingest a RECOVERED sample read where its reply lies (a recovery or history get's reply),
@@ -2066,8 +2669,7 @@ impl State {
         view: &SampleRef<'_>,
         now_ms: u64,
     ) -> Option<RecoveryRequest> {
-        let run = self.admit(Delivery(view), false, now_ms);
-        self.run_here(run, Some(Delivery(view)))
+        self.step_here(Delivery(view), false, now_ms)
     }
 
     /// [`Self::ingest`] of a sample lent, held or walked: THE ONE ADMISSION of a sample of either
@@ -2081,6 +2683,8 @@ impl State {
         let held_for_history = self.global_pending_queries != 0;
         #[cfg(not(feature = "advanced-history"))]
         let held_for_history = false;
+        #[cfg(feature = "engine-host")]
+        let stops_at_first = live && self.marks.has(Self::STOPS_AT_FIRST) && !held_for_history;
         #[cfg(feature = "advanced-history")]
         let max_history_depth = self.max_history_depth;
         // With no history config there is no bound, which is upstream's answer (below).
@@ -2095,26 +2699,77 @@ impl State {
             tag,
             made,
             value: state,
-        }) = meet(sources, &source, held_for_history, now_ms)
+        }) = out.meet(sources, &source, now_ms)
         else {
-            // Every row holds samples back or waits on a get: a source with none goes on as it
-            // came, ordered by nothing.
+            // A source with no row left for it goes on as it came, ordered by nothing.
+            tell_unordered(sources);
             return Run::lent(None);
         };
         // R2621 — delivery is activity.
         #[cfg(feature = "advanced-retention")]
         state.retention.touch(now_ms);
+        #[cfg(feature = "engine-host")]
+        {
+            if !live && (held_for_history || state.pending_queries != 0) {
+                state.marks.set(SourceState::ANSWERS, true);
+            }
+        }
+        if matches!(source, SourceKey::Sequenced(_)) {
+            match state.life_of(key, live) {
+                Life::Same => {}
+                Life::Before => return Run::NONE,
+                // What the source holds back is of the life that is over, and goes on before the
+                // one that begins.
+                Life::Over if state.held.len() != 0 => {
+                    return Run {
+                        first: Some(Drain::one(tag, How::All)),
+                        lent: Handed::Again,
+                        ..Run::NONE
+                    };
+                }
+                Life::Over => state.begin_again(key),
+            }
+            // A number past the last once the source's history is in: it came anew by a link.
+            #[cfg(feature = "advanced-history")]
+            if live
+                && state.pending_queries == 0
+                && state
+                    .last_sn()
+                    .is_some_and(|last| sn_follows(last, sn_of(key)))
+            {
+                state.renewed = false;
+            }
+        }
+        #[cfg(feature = "engine-host")]
+        if stops_at_first
+            && matches!(source, SourceKey::Sequenced(_))
+            && state.last_sn().is_none()
+            && state.pending_queries == 0
+        {
+            if made {
+                out.start_job(state, tag);
+            }
+            return Run {
+                lent: Handed::First,
+                ..Run::NONE
+            };
+        }
 
         // How many held samples spill, where the sample is held back.
         //
         // A sequenced source: R311y86 — while the startup history GET is in flight, a first
         // sample (live or recovered) is HELD so the whole history delivers in order on completion
-        // (zenoh advanced_subscriber.rs:504-516), spilling at the history's depth; past a forward
+        // (zenoh advanced_subscriber.rs:504-516), spilling at the history's depth, and so while a
+        // get of its own is, whose answers the history's end may fall between: one handed on then as
+        // the first drops the older ones held before it with no miss told, as both upstreams do,
+        // which read the history's gets alone; past a forward
         // gap with retransmission no bound but the span's, as both upstreams hold a gap until its
         // get ends, the history's depth bounding only the history arm and the timestamped one
         // (`zenoh-ext/src/advanced_subscriber.rs` @ `if states.retransmission {`, and
         // `vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `if (states->_retransmission) {`);
-        // the recovery GET (below) back-fills the hole.
+        // the recovery GET (below) back-fills the hole. One with no retransmission that holds
+        // samples still, its first spilled while its history is out, holds what follows them
+        // too: a later one handed on before them leaves them behind it.
         //
         // A timestamped source: STRICTLY newer, so a retransmission at an equal instant and a
         // late arrival at an older one are both dropped before anything else; held while a
@@ -2124,15 +2779,21 @@ impl State {
         // a buffer of one can hold nothing that reordering would help, so that build delivers live.
         let hold_depth = match &source {
             SourceKey::Sequenced(_) => match state.last_sn() {
-                None => held_for_history.then_some(max_history_depth),
+                None => {
+                    (held_for_history || state.pending_queries != 0).then_some(max_history_depth)
+                }
                 Some(last) => {
                     let sn = sn_of(key);
-                    (retransmission && sn != last.wrapping_add(1) && sn_follows(last, sn))
-                        .then_some(usize::MAX)
+                    let past = sn != last.wrapping_add(1) && sn_follows(last, sn);
+                    if retransmission {
+                        past.then_some(usize::MAX)
+                    } else {
+                        (past && state.held.len() != 0).then_some(max_history_depth)
+                    }
                 }
             },
             SourceKey::Timestamped(_) => {
-                if state.last_delivered.is_some_and(|last| key <= last) {
+                if state.last_delivered().is_some_and(|last| key <= last) {
                     return Run::NONE;
                 }
                 ((held_for_history || state.pending_queries != 0) && max_history_depth != 1)
@@ -2164,15 +2825,45 @@ impl State {
                     };
                 }
                 Hold::Held | Hold::Refused => {}
+                // Admitted again once a wait left its room, and so until the sample is held or goes on:
+                // past its hole where nothing is left to give up. One longer than the whole share
+                // gives up its own source's waits alone, as no room of another's holds it.
                 Hold::Overflowed => {
-                    run.first = Some(Drain::one(tag, How::All));
+                    let outgrown =
+                        (out.held).is_some_and(|held| held.is_outgrown_by(sample.0.payload.len()));
+                    let oldest = if outgrown {
+                        (state.held.len() != 0).then_some(tag)
+                    } else {
+                        gives_up(sources)
+                    };
+                    return match oldest {
+                        Some(oldest) => Run {
+                            first: Some(Drain::one(oldest, How::First)),
+                            lent: Handed::Again,
+                            ..Run::NONE
+                        },
+                        None => Run {
+                            lent: Handed::IfGoes(tag, key),
+                            ..Run::NONE
+                        },
+                    };
+                }
+                Hold::First => {
                     run.lent = Handed::IfGoes(tag, key);
+                    run.then = Some(Drain::one(tag, How::Contiguous));
                 }
             }
-        } else if let Some(miss) = goes(&source, &mut state.last_delivered, key) {
+        } else if let Some(miss) = goes(&source, state, key) {
             run.lent = Handed::Now(miss);
             if in_run {
                 run.then = Some(Drain::one(tag, How::Contiguous));
+            }
+        } else {
+            #[cfg(feature = "advanced-history")]
+            if let (SourceKey::Sequenced(id), false) = (&source, live) {
+                if let Some(nb) = state.lose_before(sn_of(key)) {
+                    run.lent = Handed::Lost(Miss { source: *id, nb });
+                }
             }
         }
 
@@ -2199,14 +2890,15 @@ impl State {
     /// A source's get completed (its terminal Final fired): a sequenced source's recovery or
     /// late-publisher GET, or a timestamped one's history GET. Decrement the in-flight count and,
     /// when it reaches 0, hand on what the source holds back in its order, reporting a [`Miss`]
-    /// for any hole the recovery did not fill (zenoh `SequencedRepliesHandler::drop` ->
+    /// for any hole a recovery asked for and did not fill (zenoh `SequencedRepliesHandler::drop` ->
     /// `flush_sequenced_source`, advanced_subscriber.rs:1362-1382 / 1266-1306, and
     /// `zenoh-ext/src/advanced_subscriber.rs` @ `impl Drop for TimestampedRepliesHandler`).
-    /// `saturating_sub` because the failed-to-issue rollback runs this too.
+    /// `saturating_sub` because the failed-to-issue rollback runs this too. The recovery of the
+    /// first hole nobody asked for, if any, is its caller's to issue: what lies behind it waits.
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
-    pub fn finish_recovery(&mut self, tag: SourceTag) {
+    pub fn finish_recovery(&mut self, tag: SourceTag) -> Option<RecoveryRequest> {
         let run = self.recovery_ended(tag);
-        let _ = self.run_here(run, None);
+        self.run_here(run, None)
     }
 
     /// [`Self::finish_recovery`]'s step, what it hands on handed by its host.
@@ -2223,10 +2915,20 @@ impl State {
         };
         state.pending_queries = state.pending_queries.saturating_sub(1);
         let may_flush = state.pending_queries == 0;
+        // One that waited a whole get before this one waits for no other's.
+        #[cfg(feature = "engine-host")]
+        let history_pending = history_pending && !state.marks.has(SourceState::GOES_ON);
         #[cfg(feature = "advanced-history")]
         let may_flush = may_flush && !history_pending;
         if may_flush {
-            Run::draining(Drain::one(tag, How::All))
+            #[cfg(feature = "engine-host")]
+            {
+                state.marks.set(SourceState::SECOND_GET, false);
+            }
+            Run {
+                ask_after: self.retransmission.then_some(tag),
+                ..Run::draining(Drain::one(tag, self.at_an_end()))
+            }
         } else {
             Run::NONE
         }
@@ -2276,6 +2978,10 @@ impl State {
         let contract = self.contract.linked();
         let (sources, mut out) = self.parts();
         for (tag, key, state) in sources.iter_mut() {
+            #[cfg(feature = "engine-host")]
+            if state.pending_queries == 0 {
+                state.marks.set(SourceState::SECOND_GET, false);
+            }
             if let SourceKey::Sequenced(_) = key {
                 // Each source met while the history was out asks for its periodic job now, as
                 // zenoh-pico's history end spawns the job of each source that has none
@@ -2294,9 +3000,169 @@ impl State {
             at: DrainAt::Every {
                 timestamped: false,
                 slot: 0,
+                #[cfg(feature = "engine-host")]
+                marked: false,
             },
-            how: How::All,
+            how: self.at_an_end(),
         })
+    }
+
+    /// Whether the get that ran out of its time, of the source `recovery` names where it asked for a
+    /// hole and none for one that asked for a history, was a history's: a source's hole is told as
+    /// missed, and of one nothing was handed on of the get asked for all there is, of which nothing
+    /// tells what is missing. A history's is counted, and told to the log.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn out_of_time(&mut self, recovery: Option<SourceTag>) -> bool {
+        let hole = recovery.is_some_and(|tag| {
+            let row = self.sources.tagged_mut(tag);
+            row.is_none_or(|(source, state)| {
+                matches!(source, SourceKey::Sequenced(_)) && state.delivers
+            })
+        });
+        if !hole {
+            if let Some(gets) = self.late_histories.count() {
+                tell_out_of_time(gets);
+            }
+        }
+        !hole
+    }
+
+    /// The next source, from the slot `from` on, a get of every publisher's history brought a sample
+    /// of before it ran out of its time, so its node's answer may be cut short. Passed over are the
+    /// sources of `own`, this session's node, and those that wait for a second get already.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn node_to_ask_again(
+        &mut self,
+        from: &mut usize,
+        own: &[u8],
+    ) -> Option<(SourceTag, SourceKey)> {
+        loop {
+            let (tag, row) = self.sources.at_slot_mut(*from)?;
+            *from += 1;
+            if let Some((source, _)) =
+                row.filter(|(source, state)| state.begun() && source.node() != own)
+            {
+                return Some((tag, source.clone()));
+            }
+        }
+    }
+
+    /// Count a get that asks the node of the source `tag` names once more for every history it
+    /// holds: over by [`Self::node_answered_again`].
+    #[cfg(feature = "engine-host")]
+    pub(super) fn count_node_again(&mut self, tag: SourceTag) {
+        self.open_global_history_slot();
+        if let Some((_, state)) = self.sources.tagged_mut(tag) {
+            state.marks.set(SourceState::ASKS_NODE, true);
+        }
+    }
+
+    /// The node `node`, or each node for none, is asked by a second get: what its sources hold back
+    /// waits for that and for none after it. Told once the get is taken, as one that is not leaves
+    /// them waiting for the history owed.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn node_asked(&mut self, node: Option<&[u8]>) {
+        for (_, source, state) in self.sources.iter_mut() {
+            if node.is_none_or(|node| wz_session_core::peer_target::names_node(source.node(), node))
+            {
+                state.marks.set(SourceState::ANSWERS, false);
+                state.marks.set(SourceState::AGAIN, true);
+            }
+        }
+    }
+
+    /// The source `tag` names, if its history, whose get ran out of its time, is to be asked for
+    /// once more: it began to come, and what is held back for it waited no get before.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn source_to_ask_again(&mut self, tag: SourceTag) -> Option<SourceKey> {
+        let (source, state) = self.sources.tagged_mut(tag)?;
+        state.begun().then(|| source.clone())
+    }
+
+    /// The source `tag` names is asked by a second get of its own, as [`Self::node_asked`] says of
+    /// a node's: what it holds back goes on at that one's end.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn source_asked(&mut self, tag: SourceTag) {
+        if let Some((_, state)) = self.sources.tagged_mut(tag) {
+            state.marks.set(SourceState::ANSWERS, false);
+            state.marks.set(SourceState::AGAIN, true);
+            state.marks.set(SourceState::GOES_ON, true);
+        }
+    }
+
+    /// Whether the get of every publisher's history that ends is the only one of its kind out but
+    /// for those that ask a node again.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn ends_alone(&mut self) -> bool {
+        let asks = (self.sources.iter_mut())
+            .filter(|(_, _, state)| state.marks.has(SourceState::ASKS_NODE))
+            .count();
+        self.global_pending_queries <= 1 + asks
+    }
+
+    /// A get of every publisher's history ran out of its time: what a source holds back whose node
+    /// is asked nothing more goes on at its end, where it was the only one out (`alone`), or at the
+    /// end of a get of its own that is out, for which no other is asked.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn waited_whole_get(&mut self, alone: bool) {
+        for (_, _, state) in self.sources.iter_mut() {
+            if state.held.len() != 0 && !state.marks.has(SourceState::AGAIN) {
+                if alone {
+                    state.marks.set(SourceState::GOES_ON, true);
+                }
+                state
+                    .marks
+                    .set(SourceState::AGAIN, state.pending_queries != 0);
+            }
+        }
+    }
+
+    /// The get that asked the node of the source `tag` names again is over: what its sources hold
+    /// back goes on at its end.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn node_answered_again(&mut self, tag: SourceTag) {
+        let Some(node) = self.sources.tagged_mut(tag).map(|(source, state)| {
+            state.marks.set(SourceState::ASKS_NODE, false);
+            source.clone()
+        }) else {
+            return;
+        };
+        for (_, source, state) in self.sources.iter_mut() {
+            if state.marks.has(SourceState::AGAIN)
+                && wz_session_core::peer_target::names_node(source.node(), node.node())
+            {
+                state.marks.set(SourceState::AGAIN, false);
+                state.marks.set(SourceState::GOES_ON, true);
+            }
+        }
+    }
+
+    /// [`Self::history_ended`], and where other gets of every publisher's history are out still,
+    /// what the sources marked so hold back ([`SourceState::GOES_ON`]).
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn ended_beside_others(&mut self) -> Run {
+        let run = self.history_ended();
+        if self.global_pending_queries == 0 {
+            return run;
+        }
+        Run::draining(Drain {
+            at: DrainAt::Every {
+                timestamped: false,
+                slot: 0,
+                marked: true,
+            },
+            how: self.at_an_end(),
+        })
+    }
+
+    /// Which of a source's held records a get's end hands on: a subscriber that recovers a hole
+    /// gives up none it asked nobody for.
+    fn at_an_end(&self) -> How {
+        if self.retransmission {
+            How::Asked
+        } else {
+            How::All
+        }
     }
 
     /// R2621 — RECLAIM SOURCE STATES NOBODY HAS HEARD FROM, the sweep wz had
@@ -2304,7 +3170,7 @@ impl State {
     ///
     /// This is the deterministic core; the background task is thin timer glue
     /// over it, the same split the periodic job uses over
-    /// [`Self::periodic_requests`]. Written that way so the policy is unit
+    /// [`Self::periodic_next`]. Written that way so the policy is unit
     /// tested at an instant the test chooses rather than through a sleep.
     ///
     /// THE RULE IS UPSTREAM'S, CLAUSE FOR CLAUSE
@@ -2350,7 +3216,7 @@ impl State {
                 if let Some(back) = out.held.as_mut() {
                     back.chain_let_go_all(&mut state.held);
                 }
-                if state.job {
+                if state.marks.has(SourceState::JOB) {
                     out.stop_job(tag);
                 }
             }
@@ -2393,8 +3259,8 @@ impl State {
 
     /// The next get of one period of the periodic job `job`, its source marked as asked, `from`
     /// the place the period has reached, zero at its start: `None` once the period asks no more. A
-    /// get its host does not send has its mark taken back ([`Self::take_back_source`]), and is
-    /// asked again the next period. The one body of every host's periodic
+    /// get its host does not send has its mark taken back by the get's end, and is asked again the
+    /// next period. The one body of every host's periodic
     /// gets, a job of the declaration's or one of a source's, whichever host runs it.
     ///
     /// The declaration's job (`Job::Periodic`, wz's, `PeriodicJobs::AtDeclare`) asks every
@@ -2413,7 +3279,7 @@ impl State {
     /// `fn periodic_query(statesref: &Arc<Mutex<State>>, source_id: EntityGlobalId) {`). A tag
     /// that names no sequenced source any more stops its job: the row was let go of or holds
     /// another kind.
-    pub(crate) fn periodic_next(&mut self, job: Job, from: &mut usize) -> Option<RecoveryRequest> {
+    pub fn periodic_next(&mut self, job: Job, from: &mut usize) -> Option<RecoveryRequest> {
         let waits = self.contract.linked() == AdvancedContract::ZenohPico;
         #[cfg(feature = "advanced-history")]
         let history_pending = self.global_pending_queries != 0;
@@ -2434,7 +3300,7 @@ impl State {
                     let (tag, row) = sources.at_slot_mut(slot)?;
                     *from = slot + 1;
                     if let Some((SourceKey::Sequenced(source), state)) = row {
-                        let request = periodic_request(*source, tag, state, true);
+                        let request = periodic_request(*source, tag, state, true, history_pending);
                         if request.is_some() {
                             return request;
                         }
@@ -2453,30 +3319,10 @@ impl State {
                 if waits && history_pending {
                     return None;
                 }
-                periodic_request(*source, tag, state, waits)
+                periodic_request(*source, tag, state, waits, history_pending)
             }
             Job::Retention => None,
         }
-    }
-
-    /// One period of `job` (`Self::periodic_next`), each request handed to `each`, which
-    /// answers whether it will be asked.
-    pub fn periodic_requests(&mut self, job: Job, mut each: impl FnMut(RecoveryRequest) -> bool) {
-        let mut from = 0;
-        while let Some(request) = self.periodic_next(job, &mut from) {
-            let tag = request.tag;
-            if !each(request) {
-                self.take_back_source(tag);
-            }
-        }
-    }
-
-    /// One period's requests of `job` ([`Self::periodic_requests`]) in a list of fixed rows, for a
-    /// host that issues them once its lock of the state is let go.
-    pub fn periodic_list(&mut self, job: Job) -> PeriodicList {
-        let mut list = PeriodicList::new_static();
-        self.periodic_requests(job, |request| list.push(request).is_ok());
-        list
     }
 
     /// R311y84 — the heartbeat trigger: a beacon reporting the publisher's last
@@ -2487,8 +3333,8 @@ impl State {
     ///
     /// Two rules are the contract's ([`Self::with_contract`]): whether a beacon
     /// from a source not met while a history get is out makes the source's row,
-    /// and whether a source nothing of which was delivered waits for its GET in
-    /// flight.
+    /// and whether one from a source met and nothing of which was delivered asks
+    /// while that get is out.
     pub fn handle_heartbeat(
         &mut self,
         zid: &[u8],
@@ -2537,12 +3383,13 @@ impl State {
         {
             return None;
         }
-        // A beacon from a source the table has no row for asks nothing: every row is busy.
+        let (sources, mut out) = self.parts();
+        // A beacon from a source the table has no row left for asks nothing.
         let Met {
             tag,
             made,
             value: state,
-        } = meet(&mut self.sources, &key, global_pull_in_flight, now_ms)?;
+        } = out.meet(sources, &key, now_ms)?;
         // R2621 — a beacon is the publisher saying it is still there, which is
         // exactly what upstream's heartbeat arm refreshes `latest_access` for.
         #[cfg(feature = "advanced-retention")]
@@ -2550,30 +3397,30 @@ impl State {
         if made && global_pull_in_flight {
             return None;
         }
-        // A source nothing of which was delivered: zenoh asks only with no GET
-        // of it in flight
-        // (`zenoh-ext/src/advanced_subscriber.rs` @
-        // `|| state.last_delivered.is_some_and(|sn| heartbeat_sn > sn))`),
-        // zenoh-pico whatever is in flight, every beacon one more GET
-        // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-        // `(_z_seqnumber_diff(heartbeat_sn, state->_last_delivered) > 0 && state->_pending_queries == 0)) {`).
+        // A source nothing of which was delivered is asked only with no GET of it in flight, as
+        // zenoh asks it (`zenoh-ext/src/advanced_subscriber.rs` @
+        // `|| state.last_delivered.is_some_and(|sn| heartbeat_sn > sn))`). zenoh-pico asks one more
+        // on every beacon (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+        // `(_z_seqnumber_diff(heartbeat_sn, state->_last_delivered) > 0 && state->_pending_queries == 0)) {`),
+        // and the source's first samples wait for the end of each: its contract is not followed
+        // there, and asks nothing under the history get either, which brings the same.
         let asks = match state.last_sn() {
             Some(last) => sn_follows(last, hb_sn) && state.pending_queries == 0,
-            None => match contract {
-                AdvancedContract::Zenoh => state.pending_queries == 0,
-                AdvancedContract::ZenohPico => true,
-            },
+            None => {
+                state.pending_queries == 0
+                    && !(global_pull_in_flight && contract == AdvancedContract::ZenohPico)
+            }
         };
         if !asks {
             return None;
         }
         state.pending_queries += 1;
-        let from_sn = state.last_sn().map(|s| s.wrapping_add(1));
+        let to_sn = Some(hb_sn);
         Some(RecoveryRequest {
             source,
             tag,
-            from_sn,
-            to_sn: Some(hb_sn),
+            from_sn: state.asks(false),
+            to_sn,
         })
     }
 
@@ -2631,17 +3478,16 @@ impl State {
     /// none, opens one more get. Every token asks, a get of the source out or not, as both
     /// upstreams' liveliness callbacks do (`zenoh-ext/src/advanced_subscriber.rs` @
     /// `// we should query with the appropriate range to avoid unnecessary retransmissions`).
-    /// None when every row is busy: the history of a source with none is not asked for by a get of
-    /// its own.
+    /// None when no row is left: the history of a source with none is not asked for by a get of its
+    /// own.
     #[cfg(feature = "advanced-history")]
     pub(super) fn late_source(&mut self, source: &SourceKey, now_ms: u64) -> Option<SourceTag> {
-        let every_history = self.global_pending_queries != 0;
         let (sources, mut out) = self.parts();
         let Met {
             tag,
             made,
             value: state,
-        } = meet(sources, source, every_history, now_ms)?;
+        } = out.meet(sources, source, now_ms)?;
         // A sequenced source first met by its token asks for its periodic job before its history
         // is asked for, as zenoh-pico's liveliness callback spawns it
         // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
@@ -2650,7 +3496,21 @@ impl State {
             out.start_job(state, tag);
         }
         state.pending_queries += 1;
+        state.renewed |= state.delivers;
         Some(tag)
+    }
+
+    /// The node `node` is reached by a new link, where none reached it: each of its sources came
+    /// anew, as its token would say ([`Self::late_source`]).
+    #[cfg(feature = "link-history-gate")]
+    pub(super) fn node_came_anew(&mut self, node: &wz_session_core::link_gate::GateKey) {
+        for (_, key, state) in self.sources.iter_mut() {
+            if matches!(key, SourceKey::Sequenced(source)
+                if wz_session_core::peer_target::names_node(source.zid(), node))
+            {
+                state.renewed |= state.delivers;
+            }
+        }
     }
 
     /// R2555 — open a GLOBAL history slot for a publisher with no readable
@@ -2675,9 +3535,10 @@ impl State {
     /// still held.
     #[cfg(feature = "engine-host")]
     pub(super) fn owe_history(&mut self, counted: bool) {
-        if !core::mem::replace(&mut self.history_owed, true) && !counted {
+        if !self.marks.has(Self::HISTORY_OWED) && !counted {
             self.global_pending_queries += 1;
         }
+        self.marks.set(Self::HISTORY_OWED, true);
     }
 
     /// Whether the get of the owed history may go out: it may, once no other get of every
@@ -2686,12 +3547,283 @@ impl State {
     /// one lets nothing go.
     #[cfg(feature = "engine-host")]
     pub(super) fn takes_owed_history(&mut self) -> bool {
-        let takes = self.history_owed && self.global_pending_queries == 1;
+        let takes = self.marks.has(Self::HISTORY_OWED) && self.global_pending_queries == 1;
         if takes {
-            self.history_owed = false;
+            self.marks.set(Self::HISTORY_OWED, false);
             self.global_pending_queries = 2;
+            // Every node there is is asked by it.
+            if self.marks.take(Self::AWAITS_LATER) {
+                self.marks.set(Self::ASKED_LATER, true);
+            }
         }
         takes
+    }
+
+    /// Stop at the first live sample of each numbered source from here on ([`Self::admit_first`]),
+    /// the engine's links as `links` says.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn stop_at_first(&mut self, links: u64) {
+        self.marks.set(Self::STOPS_AT_FIRST, true);
+        self.links_at_first = links;
+    }
+
+    /// The engine's links as they were at [`Self::stop_at_first`].
+    #[cfg(feature = "engine-host")]
+    pub(super) fn links_at_first(&self) -> u64 {
+        self.links_at_first
+    }
+
+    /// Admit a live sample a step stopped at ([`Run::stopped_at_first`]), its source's history asked
+    /// for by now or not to be.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn admit_first(&mut self, sample: Delivery<'_>, now_ms: u64) -> Run {
+        let stops = self.marks.take(Self::STOPS_AT_FIRST);
+        let run = self.admit(sample, true, now_ms);
+        self.marks.set(Self::STOPS_AT_FIRST, stops);
+        run
+    }
+
+    /// The engine came to reach `nodes` nodes so far, as a get of every publisher's history is
+    /// about to be asked: one that comes after is what such a get may wait for.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn note_nodes(&mut self, nodes: u32) {
+        self.nodes_at_ask = nodes;
+    }
+
+    /// What the last [`Self::note_nodes`] noted.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn nodes_at_ask(&self) -> u32 {
+        self.nodes_at_ask
+    }
+
+    /// The get of every publisher's history finds no node, or lost one before it answered: it is
+    /// asked again once another comes, however long that takes, as nobody answered for what the
+    /// node holds.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn await_node(&mut self) {
+        self.marks.set(Self::AWAITS_NODE, true);
+    }
+
+    /// A get of every publisher's history ran out of its time: the next node that comes is asked, of
+    /// it alone, as the one that said nothing may be the one that comes back. Once, and not where
+    /// every node is to be asked as one comes ([`Self::await_node`]).
+    #[cfg(feature = "engine-host")]
+    pub(super) fn await_later(&mut self) {
+        let done = Marks(Self::ASKED_LATER.0 | Self::AWAITS_NODE.0);
+        self.marks.set(Self::AWAITS_LATER, !self.marks.has(done));
+    }
+
+    /// Whether a node that comes from now on is asked ([`Self::await_later`]).
+    #[cfg(feature = "engine-host")]
+    pub(super) fn awaits_later(&self) -> bool {
+        self.marks.has(Self::AWAITS_LATER)
+    }
+
+    /// The nodes that came were asked: none that comes after is.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn later_asked(&mut self) {
+        self.marks.set(Self::AWAITS_LATER, false);
+        self.marks.set(Self::ASKED_LATER, true);
+    }
+
+    /// Whether a node the links of the session's opening come to is still to be asked its history as
+    /// it comes: nothing is held back for it until then, as the nodes reached are asked already.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn await_opening(&mut self, awaited: bool) {
+        self.marks.set(Self::AWAITS_OPENING, awaited);
+    }
+
+    /// What [`Self::await_opening`] last noted.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn awaits_opening(&self) -> bool {
+        self.marks.has(Self::AWAITS_OPENING)
+    }
+
+    /// Whether a history waits for a node to ask ([`Self::await_node`]).
+    #[cfg(feature = "engine-host")]
+    pub(super) fn awaits_node(&self) -> bool {
+        self.marks.has(Self::AWAITS_NODE)
+    }
+
+    /// There is a node to ask for the history that waited for one: it is owed from here, so what is
+    /// live is held back for it.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn node_came(&mut self) {
+        if self.marks.take(Self::AWAITS_NODE) {
+            self.owe_history(false);
+        }
+    }
+
+    /// Count the asking of a get of the source `tag` names beside the get's own count, so a get
+    /// that ends as it is asked gives up no hole before its asker knows why: given back by
+    /// [`Self::recovery_ended`], or kept by [`Self::owe_recovery`] or [`Self::owe_to_node`].
+    #[cfg(feature = "engine-host")]
+    pub(super) fn count_asking(&mut self, tag: SourceTag) {
+        if let Some((_, state)) = self.sources.tagged_mut(tag) {
+            state.pending_queries += 1;
+        }
+    }
+
+    /// A get of the source `tag` names is about to be asked, over at `by_ms`, of an engine that came
+    /// to reach `nodes` nodes so far.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn note_asking(&mut self, tag: SourceTag, by_ms: u64, nodes: u32) {
+        if let Some((_, state)) = self.sources.tagged_mut(tag) {
+            (state.owed_by, state.asked_at_nodes) = (by_ms as u32, nodes as u16);
+        }
+    }
+
+    /// Whether the get of the source `tag` names just asked, whose asking is still counted
+    /// ([`Self::count_asking`]), ended as it was asked and left the source holding samples back.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn ended_short(&mut self, tag: SourceTag) -> bool {
+        (self.sources.tagged_mut(tag))
+            .is_some_and(|(_, state)| state.pending_queries == 1 && state.held.len() != 0)
+    }
+
+    /// A get of the source `tag` names ended with a node it was asked of gone, or none to ask, so it
+    /// says nothing of what that node holds: it is owed to the next that comes, until the get would
+    /// have been over ([`Self::note_asking`]), the count the call would give back kept. Not owed,
+    /// which the answer says, once that is past, for a source that holds nothing back, whose next
+    /// sample asks, for a hole of a subscriber that recovers none, and for a first sample another get
+    /// of every publisher's history is out for.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn owe_to_node(&mut self, tag: SourceTag, now_ms: u64) -> bool {
+        let (recovers, history) = (self.retransmission, self.global_pending_queries != 0);
+        let Some((SourceKey::Sequenced(_), state)) = self.sources.tagged_mut(tag) else {
+            return false;
+        };
+        let by = state.owed_by;
+        let owes = state.owed == Owes::Nothing
+            && state.held.len() != 0
+            && if state.delivers { recovers } else { !history }
+            && !is_come(by, now_ms);
+        if owes {
+            state.owed = Owes::Node;
+            self.note_owed(by);
+        }
+        owes
+    }
+
+    /// The get owed for the source `tag` names, to be asked now: `None` where none is.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn take_owed(&mut self, tag: SourceTag) -> Option<RecoveryRequest> {
+        let (SourceKey::Sequenced(source), state) = self.sources.tagged_mut(tag)? else {
+            return None;
+        };
+        if core::mem::replace(&mut state.owed, Owes::Nothing) == Owes::Nothing {
+            return None;
+        }
+        Some(RecoveryRequest {
+            source: *source,
+            tag,
+            from_sn: state.asks(true),
+            to_sn: None,
+        })
+    }
+
+    /// No node came for what the source `tag` names was owed: what it holds back goes on, every hole
+    /// of it told, as the get that was cut asked for each and there is nobody to ask again.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn unanswered(&mut self, tag: SourceTag) -> Run {
+        let history = self.global_pending_queries != 0;
+        let Some((_, state)) = self.sources.tagged_mut(tag) else {
+            return Run::NONE;
+        };
+        state.pending_queries = state.pending_queries.saturating_sub(1);
+        if state.pending_queries != 0 || (history && !state.marks.has(SourceState::GOES_ON)) {
+            return Run::NONE;
+        }
+        state.marks.set(SourceState::SECOND_GET, false);
+        Run::draining(Drain::one(tag, How::All))
+    }
+
+    /// The recovery get of the source `tag` names found no row in the engine's table of gets: it is
+    /// owed until there is one or `by_ms` is come, the count of its asking ([`Self::count_asking`])
+    /// kept, so what the source holds back waits for it as for one that is out. Not owed, which the
+    /// answer says, for a source nothing of which was handed on while a get of every publisher's
+    /// history is out or owed: that get brings what this one asked for.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn owe_recovery(&mut self, tag: SourceTag, by_ms: u64) -> bool {
+        let by = by_ms as u32;
+        let history = self.global_pending_queries != 0;
+        let owes = match self.sources.tagged_mut(tag) {
+            Some((_, state)) if !history || state.last_sn().is_some() => {
+                (state.owed, state.owed_by) = (Owes::Room, by);
+                true
+            }
+            _ => false,
+        };
+        if owes {
+            self.note_owed(by);
+        }
+        owes
+    }
+
+    /// A recovery given up at `by` is owed: the first of them all is kept.
+    #[cfg(feature = "engine-host")]
+    fn note_owed(&mut self, by: u32) {
+        let first = self
+            .recoveries_owed
+            .is_none_or(|first| is_come(by, u64::from(first)));
+        if first {
+            self.recoveries_owed = Some(by);
+        }
+    }
+
+    /// Whether the recoveries owed are to be taken up at `now_ms` ([`Self::next_owed`]): at a word
+    /// of `room` for a get, or once the time of the first of them is come. One that stands after is
+    /// noted again.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn takes_owed_recoveries(&mut self, now_ms: u64, room: RoomWord) -> bool {
+        let takes = self
+            .recoveries_owed
+            .is_some_and(|by| room != RoomWord::None || is_come(by, now_ms));
+        if takes {
+            self.recoveries_owed = None;
+        }
+        takes
+    }
+
+    /// The next recovery owed, from the slot `from` on, to be asked while there is `room` or given
+    /// up once its time is come. One that waits on is noted again. `None` past the last.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn next_owed(
+        &mut self,
+        from: &mut usize,
+        now_ms: u64,
+        room: RoomWord,
+    ) -> Option<Owed> {
+        loop {
+            let (tag, row) = self.sources.at_slot_mut(*from)?;
+            *from += 1;
+            let Some((SourceKey::Sequenced(_), state)) =
+                row.filter(|(_, state)| state.owed != Owes::Nothing)
+            else {
+                continue;
+            };
+            let by = state.owed_by;
+            let left = by.wrapping_sub(now_ms as u32);
+            if state.owed == Owes::Node {
+                if is_come(by, now_ms) || state.held.len() == 0 {
+                    state.owed = Owes::Nothing;
+                    return Some(Owed::Unanswered(tag));
+                }
+                let nodes = state.asked_at_nodes;
+                self.note_owed(by);
+                return Some(Owed::Node(tag, nodes, left));
+            }
+            let over = room == RoomWord::Over || is_come(by, now_ms);
+            if !over && room == RoomWord::None {
+                self.note_owed(by);
+                continue;
+            }
+            if over {
+                state.owed = Owes::Nothing;
+                return Some(Owed::Over(tag));
+            }
+            return self.take_owed(tag).map(|request| Owed::Ask(request, left));
+        }
     }
 }
 

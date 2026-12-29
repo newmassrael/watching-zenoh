@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-CLOSE-2 (purposes/transport.toml): what the user put before it closed the session is sent
+  TP-CLOSE-2 (purposes/transport): what the user put before it closed the session is sent
   before the Close.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

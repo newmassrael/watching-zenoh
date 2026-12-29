@@ -220,6 +220,70 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
     });
 }
 
+/// A reply made in a callback on an owner, past what its link and the session hold, waits for the link's
+/// room where the pool has another owner to read the session's other face meanwhile, and is told sent; in
+/// a pool one owner wide it is refused at once, the clock standing. The CONTROL is that both faces are
+/// owned. Turned red by a wait in the last owner left (`OwnerPool::mark_here`), or by a reply refused
+/// though another could read.
+#[cfg(wz_replies_wait)]
+#[test]
+fn a_reply_waits_in_an_owners_callback_where_another_owner_is_left() {
+    use super::get::{ask, remote_get};
+    use super::queryable::{declare, reply_own};
+    /// More than a link's batches and the session hold of replies this long.
+    const REPLIES: usize = 48;
+    const LONG: usize = 3_500;
+    for width in [1, 2] {
+        each_seed(|seed| {
+            let of = format!("{width} wide, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listening_team(&sim, width, ConcurrentReads::On);
+            let near = world_client(&sim, &endpoint, 3, 0xd3);
+            let _far = world_client(&sim, &endpoint, 4, 0xd4);
+            sim.turns_until("CONTROL: both faces owned", || owned(&listener) == 2);
+            let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+            let into = told.clone();
+            declare(&listener.engine_hold(), KEY, move |engine, query, row| {
+                for _ in 0..REPLIES {
+                    let went = reply_own(engine, query, row, &[0x5a; LONG]).is_ok();
+                    into.lock().unwrap().push(went);
+                }
+            });
+            sim.turns_to_rest();
+            let at = endpoint
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("a tcp endpoint names an address");
+            let near_end = sim
+                .dialled_from(super::listen::host(3), at)
+                .expect("CONTROL: the near client dialled the session");
+            sim.withhold_room(near_end);
+            let waited = Rc::new(Cell::new(false));
+            let waits = waited.clone();
+            sim.beside_withheld_room(move || {
+                waits.set(true);
+                room_again(near_end);
+            });
+            let began = sim.clock().now_us();
+            let opts = remote_get()
+                .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+            let (asked, leg) = ask(&*near, KEY, &opts, None);
+            asked.expect("the near client's get is sent");
+            sim.turns_until("the callback to return", || {
+                told.lock().unwrap().len() == REPLIES
+            });
+            assert_eq!(sim.clock().now_us(), began, "{of}");
+            let went = told.lock().unwrap().iter().filter(|went| **went).count();
+            let waits = width > 1;
+            assert_eq!((waited.get(), went == REPLIES), (waits, waits), "{of}");
+            sim.give_room(near_end);
+            sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+            let heard = leg.lock().unwrap().replies.len();
+            assert_eq!(heard, went + usize::from(!waits), "{of}");
+        });
+    }
+}
+
 /// A turn of the driver's made while a program's blocking put waits for its link's room waits for
 /// nothing, as no turn does whatever a peer does (`wz_capi_port::DrivenSession::turn`): the clock
 /// stands where it stood, on the live session and once its links ended it, whose turn lets go of
@@ -375,11 +439,15 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
             1,
         );
         let heard = Heard::by(&dialler);
+        sim.turns_until("the listener reached", || first.faces_up() == 1);
+        // The seat gives a face to an owner in the first pass that finds something to read, and a
+        // listener tells a link it took nothing of its own accord before its keep-alive is due.
+        put(&first, KEY, &[REDIALS, 0]);
+        let mut sent = vec![vec![REDIALS, 0]];
         sim.turns_until("CONTROL: the client's face owned", || {
-            owned(&dialler) == 1 && first.faces_up() == 1
+            owned(&dialler) == 1 && heard.count() == sent.len()
         });
         let mut peer = first;
-        let mut sent = Vec::new();
         for round in 0..REDIALS {
             let given = dialler.takes.faces_owned.load(Ordering::SeqCst);
             drop(peer);
@@ -774,4 +842,123 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
             );
         }
     });
+}
+
+/// What the checker searches of a path's receive task beside the stop that ends its run.
+#[cfg(all(feature = "link-tasks", feature = "model"))]
+mod searches {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_host_sync::yield_now;
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::policy::ConcurrentReads;
+    use wz_session_core::sink::SampleRef;
+
+    use super::super::sim::{every_schedule, SimEngine, STAND_IN_AT};
+    use super::super::{CatchAll, Command};
+    use super::KEY;
+
+    /// Turns of a session or of a thread beside it within which what a search waits for comes.
+    const TURNS: usize = 256;
+
+    /// Wait until `done`, each other thread of the search let run after each `turn`.
+    fn until(what: &str, mut turn: impl FnMut(), mut done: impl FnMut() -> bool) {
+        for _ in 0..TURNS {
+            if done() {
+                return;
+            }
+            turn();
+            yield_now();
+        }
+        panic!("{what} did not come within {TURNS} turns");
+    }
+
+    /// A link the seat turns between the end of a run and the end of the path's receive task of
+    /// that run is not that task's: the stop, once it joined the task, leaves the link owned by
+    /// none, and the receive task of the next run is given it and hands out what comes over it.
+    /// CONTROL: in some schedule the task still took faces in once the seat had turned the link;
+    /// and the next run's task owns it. Turned red by a face given to a task in any run but the
+    /// one the task lets go of it in (`Session::give_path`): the row stays marked, and no thread
+    /// reads its link.
+    #[test]
+    fn a_link_turned_between_a_runs_end_and_its_tasks_is_read_in_the_next_run() {
+        let beside_the_task = Arc::new(AtomicUsize::new(0));
+        let seen = beside_the_task.clone();
+        every_schedule(move |sim| {
+            sim.makes_ready_sets();
+            let router = sim.stand_in(CatchAll::None);
+            let dialled = format!("udp/{STAND_IN_AT}");
+            let receive = PathTasks {
+                receive: true,
+                ..PathTasks::NONE
+            };
+            let mut statements = LinkStatements::new();
+            statements
+                .state_path("own", &[&dialled], LinkSettings::default(), receive)
+                .expect("a path of one endpoint");
+            let config = sim.config().dial(vec![dialled.clone()]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_concurrent_reads(ConcurrentReads::On)
+                .expect("a build with a team admits it on");
+            let engine = sim.open_stating_under(config, statements, policy);
+            let heard = Arc::new(AtomicUsize::new(0));
+            let into = heard.clone();
+            engine
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                            into.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            let step = |engine: &SimEngine| {
+                let _ = SessionDrive::step_once(engine, 0);
+                sim.turn();
+            };
+            let begin = || {
+                let run = engine.start_paths_alone();
+                until("the task's body", || {}, || engine.path_reads(0));
+                run
+            };
+            let run = begin();
+            // The two halves of a stop, the seat's turn of the link between them.
+            engine.end_reader_run();
+            router.send(Command::Push(KEY, b"1"));
+            until(
+                "the seat's turn",
+                || step(&engine),
+                || heard.load(Ordering::SeqCst) == 1,
+            );
+            seen.fetch_add(usize::from(engine.path_reads(0)), Ordering::SeqCst);
+            engine.join_paths_of(run);
+            assert_eq!(engine.rows_of_path_task(0), 0, "owned past its task's end");
+            let run = begin();
+            for n in 2..=3 {
+                router.send(Command::Push(KEY, b"1"));
+                until(
+                    "a put of the next run",
+                    || step(&engine),
+                    || heard.load(Ordering::SeqCst) == n,
+                );
+            }
+            assert_eq!(engine.rows_of_path_task(0), 1, "CONTROL: its own task's");
+            engine.end_reader_run();
+            engine.join_paths_of(run);
+            assert_eq!(engine.rows_of_path_task(0), 0);
+            SessionDrive::close(&*engine);
+        });
+        assert!(
+            beside_the_task.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the task took faces in after the seat's turn"
+        );
+    }
 }

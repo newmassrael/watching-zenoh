@@ -8,7 +8,7 @@
 //! interception in `main.rs` is the cfg site that makes "mesh topology" a
 //! truthful catalog atom.
 //!
-//! Distinct from `wz_peer_mesh` (the positive e2e), which needs the
+//! Distinct from the tests of a `--peer` node, which need the
 //! `--features routing-peer` binary: this NEGATIVE test needs the DEFAULT binary,
 //! so it rides its own self-contained run-ci lane that builds the default binary
 //! immediately before running it — the two never share a binary build.

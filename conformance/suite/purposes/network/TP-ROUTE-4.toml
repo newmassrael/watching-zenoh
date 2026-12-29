@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-ROUTE-1", words = ["A router that receives ... intersects the Push's"] },
+]
+configuration = "CF-ROUTER-THREE"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 and lt3 have each declared a subscriber on b/*."
+when = "lt1 sends a Push on b/x, then another one."
+then = "lt2 and lt3 each read the first Push once before they read the second."

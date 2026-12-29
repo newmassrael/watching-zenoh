@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-4 (purposes/transport.toml): an implementation answers an InitSyn of another version with a
+  TP-INIT-4 (purposes/transport): an implementation answers an InitSyn of another version with a
   Close of reason invalid, and no InitAck.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

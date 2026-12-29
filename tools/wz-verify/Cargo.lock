@@ -533,16 +533,6 @@ name = "wz-home-path"
 version = "0.1.0"
 
 [[package]]
-name = "wz-plan"
-version = "0.1.0"
-dependencies = [
- "indexmap",
- "serde_json",
- "sha2",
- "wz-corpus",
-]
-
-[[package]]
 name = "wz-round-prose"
 version = "0.1.0"
 dependencies = [
@@ -563,7 +553,6 @@ dependencies = [
  "toml",
  "wz-corpus",
  "wz-home-path",
- "wz-plan",
  "wz-round-prose",
 ]
 

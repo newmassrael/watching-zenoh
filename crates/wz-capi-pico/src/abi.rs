@@ -651,41 +651,44 @@ unsafe fn copy_into_block(
     keep(dst, src, into)
 }
 
+/// What the take of one type of element reads of it, a constant of the type.
+pub(crate) struct TakeFacts {
+    /// The bytes of the owned block.
+    pub(crate) size: usize,
+    /// The bytes of the loaned cell.
+    pub(crate) cell: usize,
+    /// How the cell holds what it names.
+    pub(crate) holding: HoldingOf,
+    /// What keeps a copy of what the cell lends.
+    pub(crate) keep: KeepCopy,
+    /// Which of the elements zenoh-pico's channels hold it is; `None` for one none of them does.
+    pub(crate) channel: Option<crate::handlers::ChannelElement>,
+}
+
 /// The one body of every `z_*_take_from_loaned` of a sample, a reply, a reply error and a query:
 /// the element the loaned cell at `src` names moved into the owned block at `dst`, of the type
-/// `facts` describes, as [`Holding`] says for how `src` holds it, the cell `cell` bytes long.
+/// `facts` describes, as [`Holding`] says for how `src` holds it.
 /// `Z_ERR_NULL` for a null `dst`, or for a null `src` with `dst` left null; an empty cell moves
 /// as an empty element, `dst` left null; a take of a cell into itself takes nothing and leaves it as
-/// it is; `keep`'s refusal with `dst` left null and `src` as it was.
+/// it is; `keep`'s refusal with `dst`'s handle left null and `src` as it was. A refused element of a
+/// channel says so behind its null handle (`crate::handlers::RefusedTake`).
 ///
 /// # Safety
 /// `dst` is null or a writable owned block of the type `facts` describes; `src` is null or a
-/// writable loaned cell of `cell` bytes that `holding` and `keep` read.
-#[inline(always)]
+/// writable loaned cell that `facts`' `holding` and `keep` read.
+#[inline(never)]
 pub(crate) unsafe fn element_take_into(
     dst: *mut u8,
     src: *mut u8,
-    facts: TypeFacts,
-    cell: usize,
-    holding: HoldingOf,
-    keep: KeepCopy,
+    facts: &'static TakeFacts,
 ) -> crate::result::ZResult {
-    take_into_block(dst, src, usize::from(facts.size), cell, holding, keep)
-}
-
-/// [`element_take_into`]'s body.
-///
-/// # Safety
-/// As [`element_take_into`]'s, for a block of `size` bytes.
-#[inline(never)]
-unsafe fn take_into_block(
-    dst: *mut u8,
-    src: *mut u8,
-    size: usize,
-    cell: usize,
-    holding: HoldingOf,
-    keep: KeepCopy,
-) -> crate::result::ZResult {
+    let TakeFacts {
+        size,
+        cell,
+        holding,
+        keep,
+        channel,
+    } = *facts;
     if dst.is_null() {
         return crate::result::Z_ERR_NULL;
     }
@@ -706,7 +709,11 @@ unsafe fn take_into_block(
         return crate::result::Z_OK;
     }
     let code = keep(dst, src.cast_const().cast(), crate::bytes::LayIn::ARENA);
-    if code == crate::result::Z_OK && how == Holding::Lends {
+    if code != crate::result::Z_OK {
+        if let Some(channel) = channel {
+            crate::handlers::RefusedTake::leave_in(dst, src, channel, facts);
+        }
+    } else if how == Holding::Lends {
         null_block(src, cell);
     }
     code
@@ -1338,17 +1345,18 @@ macro_rules! impl_value_ownership {
 pub(crate) use impl_value_ownership;
 
 /// The bytes an owned element block (`impl_boxed_element!`) takes: `lp64`, pico's size as its
-/// header measures on a 64-bit host, on a 64-bit target; the handle alone on any other. Every
-/// owned type of this crate that is a handle padded with BYTES to a 64-bit measurement (an error
+/// header measures on a 64-bit host, on a 64-bit target; the words this crate writes on any other.
+/// Every owned type of this crate that is a handle padded with BYTES to a 64-bit measurement (an error
 /// reply) is sized by it too, and one that holds more by [`element_bytes_holding`]: bytes do not halve with the
 /// word, so a pad of them written for 64 bits would make the type larger than pico's on a 32-bit
 /// host. A type padded with WORDS follows the word on its own.
 ///
-/// The block holds the handle in its first word and nothing this crate reads after it, so what a
-/// C program's storage must hold is the handle, and the padding exists only to make the block the
+/// The block holds the handle in its first word, and one a channel holds the word a refused take
+/// leaves behind it ([`crate::handlers::channel_element_bytes`]), so what a
+/// C program's storage must hold is those, and the padding exists only to make the block the
 /// size pico's header gives it. pico's element on a 32-bit core carries 64-bit fields (a
 /// timestamp's time) that do not halve with the word, so the 64-bit figure halved would be a guess
-/// at its size; the handle alone is never larger than pico's block, which is the one direction
+/// at its size; those words are never larger than pico's block, which is the one direction
 /// that would write past a program's storage. A 32-bit image pins that against pico's header
 /// (`csrc/pico_layout_pins.c`).
 pub(crate) const fn element_bytes(lp64: usize) -> usize {
@@ -1391,7 +1399,7 @@ pub(crate) const fn element_bytes_holding(lp64: usize, least: usize) -> usize {
 /// its object's owners hold it.
 macro_rules! impl_boxed_element {
     ($Owned:ident, $Moved:ident, $Loaned:ty, $Shape:ty, $size:expr,
-     $free:path, $keep:path, $holding:path,
+     $free:path, $keep:path, $holding:path, $channel:expr,
      $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
      $mv:ident, $take:ident, $drop:ident, $take_from_loaned:ident) => {
         /// Owned element: a cell of this crate's handle and the fields a program reads
@@ -1403,7 +1411,9 @@ macro_rules! impl_boxed_element {
             pub(crate) shape: $Shape,
             pub(crate) _pad: [u8; $crate::abi::element_bytes_holding(
                 $size,
-                ::core::mem::size_of::<$crate::abi::Cell<$Shape>>(),
+                $crate::handlers::channel_element_bytes(
+                    ::core::mem::size_of::<$crate::abi::Cell<$Shape>>(),
+                ),
             ) - ::core::mem::size_of::<$crate::abi::Cell<$Shape>>()],
         }
 
@@ -1427,6 +1437,15 @@ macro_rules! impl_boxed_element {
             /// cell at `dst`, as `crate::abi::element_copy_into` reads its type's copy: the keep
             /// itself, so no function of its own stands between a door and it.
             pub(crate) const KEEP_COPY: $crate::abi::KeepCopy = $keep;
+
+            /// What a take out of a loan reads of this element.
+            pub(crate) const TAKE: $crate::abi::TakeFacts = $crate::abi::TakeFacts {
+                size: ::core::mem::size_of::<$Owned>(),
+                cell: Self::CELL,
+                holding: $holding,
+                keep: $keep,
+                channel: ::core::option::Option::Some($channel),
+            };
         }
 
         $crate::abi::impl_type_facts!(
@@ -1489,14 +1508,7 @@ macro_rules! impl_boxed_element {
             dst: *mut $Owned,
             src: *mut $Loaned,
         ) -> $crate::result::ZResult {
-            $crate::abi::element_take_into(
-                dst.cast(),
-                src.cast(),
-                <$Owned>::facts(),
-                <$Owned>::CELL,
-                $holding,
-                $keep,
-            )
+            $crate::abi::element_take_into(dst.cast(), src.cast(), &<$Owned>::TAKE)
         }
     };
 }
@@ -1799,6 +1811,17 @@ mod tests {
         }
     }
 
+    /// The facts of a take of an element no channel holds, whose cell holds it as `holding` says.
+    const fn taking(holding: HoldingOf) -> TakeFacts {
+        TakeFacts {
+            size: SIZE,
+            cell: core::mem::size_of::<Handle>(),
+            holding,
+            keep: keep_plus_one,
+            channel: None,
+        }
+    }
+
     /// The one take body, for each way a cell holds what it names: a cell that owns it is moved
     /// whole and left empty, nothing kept; one that lends it keeps a copy and is left empty; one
     /// that shares it keeps a copy and is left as it was; a refused copy leaves the destination
@@ -1808,18 +1831,18 @@ mod tests {
     /// a sharing cell, empties the source of a refused copy, or nulls a cell taken into itself.
     #[test]
     fn an_element_take_moves_keeps_or_shares_as_the_cell_holds() {
-        const FACTS: TypeFacts = TypeFacts::of(SIZE, None);
-        const CELL: usize = core::mem::size_of::<Handle>();
-        unsafe fn owns(_: *const c_void) -> Holding {
+        unsafe fn owned(_: *const c_void) -> Holding {
             Holding::Owns
         }
-        unsafe fn lends(_: *const c_void) -> Holding {
+        unsafe fn lent(_: *const c_void) -> Holding {
             Holding::Lends
         }
-        let take = |dst: &mut z_owned_config_t, src: *mut u8, holding: HoldingOf| {
+        let owns = &const { taking(owned) };
+        let lends = &const { taking(lent) };
+        let take = |dst: &mut z_owned_config_t, src: *mut u8, facts: &'static TakeFacts| {
             let at = core::ptr::from_mut(dst).cast::<u8>();
             // SAFETY: a block of `SIZE` bytes and a writable cell of this frame.
-            unsafe { element_take_into(at, src, FACTS, CELL, holding, keep_plus_one) }
+            unsafe { element_take_into(at, src, facts) }
         };
 
         let mut src = block(0x40, [1, 2, 3]);
@@ -1869,7 +1892,7 @@ mod tests {
         let mut itself = block(0x40, [1, 2, 3]);
         let from = core::ptr::from_mut(&mut itself).cast::<u8>();
         // SAFETY: as above, the destination the source itself.
-        let code = unsafe { element_take_into(from, from, FACTS, CELL, lends, keep_plus_one) };
+        let code = unsafe { element_take_into(from, from, lends) };
         assert_eq!(code, crate::result::Z_OK);
         assert_eq!(
             words(&itself),
@@ -1878,16 +1901,7 @@ mod tests {
         );
 
         // SAFETY: a null destination, which the body refuses before it reads anything.
-        let code = unsafe {
-            element_take_into(
-                core::ptr::null_mut(),
-                from,
-                FACTS,
-                CELL,
-                owns,
-                keep_plus_one,
-            )
-        };
+        let code = unsafe { element_take_into(core::ptr::null_mut(), from, owns) };
         assert_eq!(code, crate::result::Z_ERR_NULL);
         assert_eq!(
             take(&mut dst, core::ptr::null_mut(), owns),
@@ -1911,10 +1925,7 @@ mod tests {
             element_take_into(
                 core::ptr::from_mut(&mut dst).cast(),
                 core::ptr::from_mut(&mut src).cast(),
-                TypeFacts::of(SIZE, None),
-                core::mem::size_of::<Handle>(),
-                shares,
-                keep_plus_one,
+                &const { taking(shares) },
             )
         };
         assert_eq!(code, crate::result::Z_OK);

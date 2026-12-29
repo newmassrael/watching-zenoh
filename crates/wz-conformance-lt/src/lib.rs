@@ -51,12 +51,25 @@
 //! [`adapter::AdapterControl::asked_of`]; the values are the records the suite's SCE units of
 //! `conformance/suite/ac/` declare, and those documents are what the messages mean.
 //!
+//! # Joining writes
+//!
+//! A `join-next-write` on the control port holds the next message sent on the link until as many as
+//! it names were sent after it, and writes them all as one ([`stream_link::StreamLink::write_joined`]),
+//! so an implementation finds in one read what a component says in several messages. Messages that
+//! still wait as the run ends are a fault.
+//!
 //! # Holding the reading
 //!
 //! A `hold-reads` on the control port holds the link's reading, or ends the hold
 //! ([`stream_link::StreamLink::hold`]), so a component makes the implementation write to a link that
 //! takes nothing more. On a link whose end is `accepts-narrow` ([`pixit::ComponentEnd`]) little is
 //! written before that.
+//!
+//! # Ending the link
+//!
+//! A `close-link` on the control port ends the link from the lower tester's side with no message on
+//! it, as a host does whose program is gone. The run is told of no close then, since the
+//! implementation made none.
 //!
 //! # Observing the close
 //!

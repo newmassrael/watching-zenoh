@@ -48,7 +48,7 @@
        codec carries the entries opaquely. Default state (no ext) keeps Z=0 and
        the byte-identical `[0x44, 0x00, 0x00]` wire. -->
   <sce:import src="ext_entry.scxml" kind="codec" as="codec_zenoh_ext_entry"/>
-  <sce:admission-set name="pico" unknown-mandatory="refuse"/>
+  <sce:admission-set name="pico" unknown-mandatory="refuse" reserved="refuse"/>
   <sce:admission-set name="strict" unknown-mandatory="refuse" reserved="refuse"
                      unread-body="refuse"/>
   <datamodel>

@@ -49,11 +49,11 @@ fn under(scope: WriteFilterScope) -> SessionPolicy {
 /// The two routers of `sim`, each a node of its own, and a session under `policy` opened to the
 /// first, which then dials the second as a face of its own, both links' handshakes complete.
 fn on_two_faces(sim: &Sim, policy: SessionPolicy) -> (StandIn, StandIn, EngineHold<Engine>) {
-    let first = sim.stand_in(CatchAll::None);
-    let second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
-    let engine = sim.open_ip_under(sim.config(), policy);
+    let first = sim.stream_stand_in();
+    let second = sim.tcp_stand_in(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
+    let engine = sim.open_ip_under(sim.stream_config(), policy);
     engine
-        .attach_face(&format!("udp/{SECOND_AT}"))
+        .attach_face(&format!("tcp/{SECOND_AT}"))
         .expect("the second router is dialled");
     sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
     (first, second, engine)
@@ -110,6 +110,8 @@ fn filtered_write_reaches(
         "the first router's subscriber to open the filter",
         || !engine.write_filter_active(filter),
     );
+    // Both ended their answers to the filter's Interest: the second told of nobody.
+    sim.rest(&engine);
     assert!(
         matches!(write(&engine, filter), FilteredPut::Sent(Ok(_))),
         "{scope:?}: the filter lets the write through"
@@ -148,13 +150,55 @@ fn under_link_a_put_reaches_only_the_face_whose_peer_subscribed() {
     });
 }
 
+/// Under `link` a put is sent to a face whose peer has not ended its answer to the filter's
+/// Interest too, and to it no more from the first put after it ended with nothing declared: the put
+/// kept for both faces is forgotten as the end arrives. The face whose peer subscribed is sent each.
+/// Turned red by a face asked its declarations alone (`FilterMatch::takes`), or an end that moves
+/// no version a kept put stands on (`SessionTables::filter_answered`).
+#[test]
+fn under_link_a_put_reaches_a_face_until_its_peer_ended_its_answer() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (first, second, engine) = on_two_faces(&sim, under(WriteFilterScope::Link));
+        second.send(Command::MuteInterests);
+        sim.rest(&engine);
+        let filter = publisher_filter(&engine);
+        first.send(Command::DeclareSubscriber(1, KEY));
+        sim.rest(&engine);
+        assert!(!engine.write_filter_active(filter), "the first subscribed");
+        let puts = || {
+            let before = [&first, &second].map(|router| router.seen(|s| s.pushes));
+            for _ in 0..2 {
+                let put = engine.put_as_door(
+                    filter,
+                    b"x",
+                    wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+                );
+                assert!(matches!(put, FilteredPut::Sent(Ok(_))), "{put:?}");
+            }
+            sim.rest(&engine);
+            [
+                first.seen(|s| s.pushes) - before[0],
+                second.seen(|s| s.pushes) - before[1],
+            ]
+        };
+        assert_eq!(puts(), [2, 2], "the second has not told");
+        let asked = second.seen(|s| s.interest_ids.last().copied());
+        second.send(Command::EndAnswer(asked.expect("it was asked")));
+        sim.rest(&engine);
+        assert_eq!(puts(), [2, 0], "the second told of nobody");
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// The key of a put both stand-ins subscribe to, so each hears it under every scope.
 const HEARD_BY_BOTH: &str = "demo/scope/barrier";
 
 /// A session of role `own` under `scope` on two faces, the stand-ins at their far ends of role
 /// `far` and subscribed to [`HEARD_BY_BOTH`], the first to [`KEY`] too, and the publisher's
 /// filter on [`KEY`], open and keeping its entity's bare way. `second_ends` where the second ends
-/// its initial declarations, as the first does.
+/// its initial declarations, as the first does. The second is met over a stream, as nothing is held
+/// back from a peer over a link that may lose its declarations (`FaceRow::loses_unseen`).
 fn on_two_nodes(
     sim: &Sim,
     (own, far): (WhatAmI, WhatAmI),
@@ -167,14 +211,14 @@ fn on_two_nodes(
         far,
         CatchAll::None,
     );
-    let second = sim.stand_in_announcing(SECOND_AT, SECOND_ROUTER_ZID, far, CatchAll::None);
+    let second = sim.tcp_stand_in_announcing(SECOND_AT, SECOND_ROUTER_ZID, far, CatchAll::None);
     let config = sim.config().with(|config| crate::CoopConfig {
         whatami: own,
         ..config
     });
     let engine = sim.open_ip_under(config, under(scope));
     engine
-        .attach_face(&format!("udp/{SECOND_AT}"))
+        .attach_face(&format!("tcp/{SECOND_AT}"))
         .expect("the second node is dialled");
     sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
     let levels = PublishOptions::put()
@@ -385,8 +429,7 @@ fn under_link_a_put_is_kept_until_what_its_faces_declared_moves() {
 #[test]
 fn a_put_of_a_publisher_for_one_node_is_kept_for_that_nodes_face() {
     use wz_session_core::link_restriction::EntityLinks;
-    use wz_session_core::session_tables::own_key::{Asking, RowAsk};
-    use wz_session_core::session_tables::Plane;
+    use wz_session_core::session_tables::own_key::RowAsk;
     use wz_session_core::session_zid::SessionZid;
     each_seed(|seed| {
         for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
@@ -395,16 +438,10 @@ fn a_put_of_a_publisher_for_one_node_is_kept_for_that_nodes_face() {
             let (nodes, engine, every) = on_two_nodes(&sim, peers, scope, true);
             nodes[1].send(Command::DeclareSubscriber(3, KEY));
             sim.rest(&engine);
-            let ask = RowAsk::WriteFilter {
-                plane: Plane::Subscribers,
-                word: super::levels_to(Locality::Remote).to_bits(),
-                timeout_ms: 0,
-                node: Some(SessionZid::new(&[SECOND_ROUTER_ZID; 4]).expect("a zid")),
-                aggregate: false,
-                asks: Asking::Always,
-                schema: None,
-                plain: true,
-            };
+            let mut ask = super::publisher_ask(super::levels_to(Locality::Remote), true);
+            ask.node = Some(SessionZid::new(&[SECOND_ROUTER_ZID; 4]).expect("a zid"));
+            ask.aggregate = false;
+            let ask = RowAsk::WriteFilter(&mut ask);
             let one = engine
                 .declare_row(KEY, super::filter_key(None), EntityLinks::ANY, ask)
                 .expect("a session with ids left declares")
@@ -545,6 +582,7 @@ fn under_link_a_put_on_a_pattern_within_a_chunk_reaches_the_face_it_takes_in() {
                 "the first router's subscriber to open the filter",
                 || !engine.write_filter_active(filter),
             );
+            sim.rest(&engine);
             let put = engine.publish_filtered(
                 filter,
                 b"x",
@@ -628,6 +666,8 @@ fn a_lifted_filter_sends_every_write_to_every_face() {
                 )),
                 wz_session_core::publish_options::WriteOwn::NONE,
             );
+            // Both ended their answers to its Interest.
+            sim.rest(&engine);
             assert_eq!(
                 engine.put_as_door(filter, b"x", bare),
                 FilteredPut::Suppressed,
@@ -692,13 +732,15 @@ fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
         ] {
             let sim = Sim::new(seed);
             let policy = under(scope);
-            let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open_ip_under(sim.config(), policy);
+            let router = sim.stream_stand_in();
+            let engine = sim.open_ip_under(sim.stream_config(), policy);
             let filter = publisher_filter(&engine);
             assert!(
                 engine.write_filter_active(filter),
                 "{scope:?}: no peer declared anything, whatever the scope"
             );
+            // The router ends its answer to the filter that asked, which holds back from then on.
+            sim.rest(&engine);
             let put = engine.publish_filtered(
                 filter,
                 b"x",
@@ -759,6 +801,8 @@ fn with_the_filter_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_th
                 engine.write_filter_active(filter),
                 "{scope:?}: no peer declared anything"
             );
+            // The router ended its answer where it was asked.
+            sim.rest(&engine);
             let put = engine.publish_filtered(
                 filter,
                 b"x",
@@ -811,7 +855,11 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
                     },
                     key,
                     &WireKey::literal(),
-                    None,
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some(key),
+                        aggregate: false,
+                    }),
                     Locality::Remote,
                     None,
                 )
@@ -823,6 +871,8 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
                 "the first router's queryable to open the filter",
                 || !engine.write_filter_active(filter),
             );
+            // Both ended their answers: the second told of nobody.
+            sim.rest(&engine);
             let issued = engine.issue_get(
                 &wz_capi_port::GetOrder {
                     filter: Some(filter),
@@ -875,12 +925,17 @@ fn under_link_a_group_the_filters_do_not_ask_opens_no_face_beside_it() {
                     FilterPlane::Subscribers,
                     KEY,
                     &WireKey::literal(),
-                    None,
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some(KEY),
+                        aggregate: false,
+                    }),
                     Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
                 .id;
+            // The router ended its answer to the filter's Interest.
             sim.rest(&engine);
             let before = (router.seen(|s| s.pushes), sim.sent_to_group(GROUP_AT));
             let put = engine.publish_filtered(

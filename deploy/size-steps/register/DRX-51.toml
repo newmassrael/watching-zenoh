@@ -1,0 +1,13 @@
+title = "a bind reads its table's first row once"
+design = "docs/size/steps/decl-receive.md"
+section = "47"
+status = "branch"
+branch = "drx-one-return-1227"
+change = "I263f1a79c69f2e6567a0ac1da742276a53667d9e"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-54"]
+# A step for lines: what a bind of the scenes never runs lies apart.
+estimate = [-96, 96]
+deletes = ["the second read of the first row in a bind"]

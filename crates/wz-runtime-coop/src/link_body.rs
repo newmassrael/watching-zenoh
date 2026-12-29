@@ -150,9 +150,8 @@ impl<P: PlacedSockets, C: CellFlag, X> LinkBody<P, C, X> {
         }
     }
 
-    /// The failure the socket reported, the one that ended the link, if it has failed: a
-    /// stream's first, a datagram socket's most recent receive failure. A link the set adds
-    /// reports its own.
+    /// The failure the socket reported first, the one that ended the link, if it has failed. A
+    /// link the set adds reports its own.
     pub fn error(&self) -> Option<SocketFault> {
         match self {
             LinkBody::Flow(flow) => flow.error(),
@@ -410,16 +409,25 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
+    #[cfg(wz_waits_in_call)]
+    fn ended_a_wait(&self) -> bool {
+        on_flow!(self, flow => flow.ended_a_wait())
+    }
+
+    #[cfg(not(feature = "keeps-rest"))]
+    fn leaves_rest(&self) -> bool {
+        on_flow!(self, flow => flow.leaves_rest())
+    }
+
     #[cfg(wz_bands_share_ring)]
     fn tx_held_back(&self) -> bool {
         on_flow!(self, flow => flow.tx_held_back())
     }
 
-    // A flow never waits for its peer to read: what its stream does not take waits in its ring.
+    // Out of line: the session's establishment is its one caller.
+    #[inline(never)]
     fn set_lease(&self, lease_ms: u64) {
-        if let LinkBody::Added(link) = self {
-            link.set_lease(lease_ms);
-        }
+        on_flow!(self, flow => flow.set_lease(lease_ms))
     }
 
     // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.
@@ -597,12 +605,17 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.unit_over(unit, after))
     }
 
+    #[inline(always)]
     fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         on_flow!(self, flow => flow.unit_after(unit))
     }
 
     fn lost(&self) -> Option<LostCause> {
         on_flow!(self, flow => flow.lost())
+    }
+
+    fn part_came(&self) -> bool {
+        on_flow!(self, flow => flow.part_came())
     }
 
     // Out of line, this entry and `waits_for_buffer`: the turn asks each and so do the readiness
@@ -619,6 +632,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.waits_for_buffer())
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn may_hold_unread(&self) -> bool {
+        on_flow!(self, flow => flow.may_hold_unread())
+    }
+
     #[cfg(feature = "keeps-rest")]
     fn owes_write(&self) -> bool {
         on_flow!(self, flow => flow.owes_write())
@@ -630,8 +648,32 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[cfg(feature = "keeps-rest")]
+    fn took_owed(&self) -> bool {
+        on_flow!(self, flow => flow.took_owed())
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        on_flow!(self, flow => flow.peer_counts())
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn silent_for(&self, silent_us: u64) {
+        on_flow!(self, flow => flow.silent_for(silent_us))
+    }
+
+    #[cfg(feature = "keeps-rest")]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         on_flow!(self, flow => flow.write_owed_now())
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn read_ahead(&self) -> Option<bool> {
+        on_flow!(self, flow => flow.read_ahead())
+    }
+
+    fn loses_untold(&self) -> bool {
+        on_flow!(self, flow => flow.loses_untold())
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

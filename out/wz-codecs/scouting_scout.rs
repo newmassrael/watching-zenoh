@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: c23b6d0bc4e9ea1ec6c71b42bdaecffc4a65bed44d1bf70337ee34765628e988
+// source-hash: 76cfe6c4fa0b64fa111dee836f69f9abc2fa33374f280b0ac5544b220750771f
 // source: scouting_scout.scxml
 // SCE-MAP: scouting_scout.scxml:30 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xc23b6d0bc4e9ea1e;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x76cfe6c4fa0b64fa;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -182,7 +182,7 @@ unsafe impl<S: ScoutingScoutStated> ::sce_forge_runtime::table::TableType for Sc
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0xc23b6d0bc4e9ea1e,
+                document: 0x76cfe6c4fa0b64fa,
                 codec: "scouting_scout",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -613,7 +613,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for ScoutingScoutParts<'a>
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0xc23b6d0bc4e9ea1e,
+                document: 0x76cfe6c4fa0b64fa,
                 codec: "scouting_scout",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -627,46 +627,24 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for ScoutingScoutParts<'a>
 
 
 /// The admission set `pico` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value read, the
+/// unknown mandatory entry refused, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: false,
-    refuse_unread_body: false,
-    bodies: &[],
-};
-
-/// The admission set `strict` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value refused, the
-/// bytes a known body leaves unread refused.
-pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
-    refuse_unknown_mandatory: true,
-    refuse_unknown: false,
     refuse_reserved: true,
-    refuse_unread_body: true,
+    refuse_unread_body: false,
     bodies: &[],
 };
 
 /// The admission set `read-past` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry read past, the reserved value read, the
+/// unknown mandatory entry read past, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_READ_PAST: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: false,
     refuse_unknown: false,
-    refuse_reserved: false,
-    refuse_unread_body: false,
-    bodies: &[],
-};
-
-/// The admission set `strict-read-past` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry read past, the reserved value refused, the
-/// bytes a known body leaves unread refused.
-pub static ADMISSION_STRICT_READ_PAST: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
-    refuse_unknown_mandatory: false,
-    refuse_unknown: false,
     refuse_reserved: true,
-    refuse_unread_body: true,
+    refuse_unread_body: false,
     bodies: &[],
 };
 
@@ -1027,7 +1005,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for ScoutingScoutView<'a> 
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0xc23b6d0bc4e9ea1e,
+                document: 0x76cfe6c4fa0b64fa,
                 codec: "scouting_scout",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

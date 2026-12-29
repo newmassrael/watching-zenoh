@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-SN-1", words = ["On each channel the sequence number of a Frame", "is one more ... 2^7 - 1 for 8 bits,"] },
+    { of = "B-OPEN-6", words = ["The initial sequence number ... on each channel."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established whose InitAck states sequence numbers of 8 bits, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts on a/b with congestion control block, again and again, each time once the LT has read the Push of the put before."
+then = "The first Frame the LT reads on a channel is of the initial sequence number the OpenSyn states, which is 127 at most, and each one after it of the next number, 0 after 127."

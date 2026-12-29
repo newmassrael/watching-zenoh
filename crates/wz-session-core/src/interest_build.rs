@@ -351,6 +351,11 @@ impl InterestKinds {
     pub const fn bits(self) -> u8 {
         self.0
     }
+
+    /// Whether every kind of `kinds` is one of these.
+    pub const fn contains(self, kinds: Self) -> bool {
+        self.0 & kinds.0 == kinds.0
+    }
 }
 
 // THE EMPTY SET IS UNREPRESENTABLE, and that is the whole guard: this type
@@ -915,6 +920,17 @@ mod tests {
         crate::declare_ext_qos::QOS_EXT_HEADER,
         crate::declare_ext_qos::QOS_DECLARE.raw,
     ];
+
+    /// A union holds each kind it was made of and no other, and a wider set is in none of its parts.
+    #[test]
+    fn a_union_of_kinds_contains_its_own_alone() {
+        let both = InterestKinds::SUBSCRIBERS | InterestKinds::TOKENS;
+        assert!(both.contains(InterestKinds::SUBSCRIBERS));
+        assert!(both.contains(InterestKinds::TOKENS));
+        assert!(both.contains(both));
+        assert!(!both.contains(InterestKinds::QUERYABLES));
+        assert!(!InterestKinds::TOKENS.contains(both));
+    }
 
     /// R279 — `build_interest_liveliness_subscriber` produces an
     /// `Interest` envelope with the inner `InterestBody` carrier

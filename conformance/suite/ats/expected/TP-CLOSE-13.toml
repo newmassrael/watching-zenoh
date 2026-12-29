@@ -1,0 +1,28 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "pass"
+wz-pico = "pass"
+zenoh = "inconc"
+wz-zenoh = "inconc"
+zenoh-c = "inconc"
+wz-zenoh-c = "inconc"
+
+[[why]]
+libraries = ["zenoh", "wz-zenoh", "zenoh-c", "wz-zenoh-c"]
+text = '''
+zenoh ends a link whose lease has passed with no Close. zenoh-pico's client says one of the reason
+expired first. No rule asks for it, so the end of the link alone is not judged.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`',
+    '`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`',
+]
+
+[faults]
+EndsLeaseOtherwise = "fail"
+EndsUnsaid = "inconc"
+OutlivesLease = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

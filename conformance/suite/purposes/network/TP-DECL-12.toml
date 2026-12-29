@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-DECL-3", words = ["Then the expression id ... fits 16 bits"] },
+    { of = "B-NET-3", words = ["A wire expression ... followed by its suffix."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/**."
+when = "The LT declares 17 key expressions, a, a/a and so on, each a chunk longer than that before it, under the expression ids 1 to 17, and sends a Push of the scope 1 and the suffix /b, then one of the scope 17 and the same suffix."
+then = "The UT indicates a sample on a/b, then one on the longest of the 17 with /b after it."

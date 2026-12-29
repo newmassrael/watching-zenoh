@@ -68,8 +68,10 @@ type Bound = Option<binding::Bound>;
 mod port {
     use alloc::sync::Arc;
 
+    use super::binding::LINKS_NAMED;
     use wz_app_frame::transfer_endpoint::Outcome;
     use wz_capi_port::FanoutError;
+    use wz_host_sync::ThreadsMutex;
     use wz_session_core::session_zid::SessionZid;
 
     pub(super) use crate::abi::{
@@ -91,6 +93,8 @@ mod port {
     use crate::sub::{z_declare_subscriber, z_undeclare_subscriber};
     use wz_capi_port::SessionApi;
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+    use wz_session_core::link_report::{LinkOutcome, LinkReport};
+    use wz_session_core::link_restriction::LinkSlot;
     use wz_session_core::publish_options::PublishOptions;
 
     /// What a binding asks of its session.
@@ -119,7 +123,10 @@ mod port {
         crate::ffi::guard_val(None, || Some(body()))
     }
 
-    /// Declare `subscriber` on `key`, handing it `closure`.
+    /// Whether the subscribers of a binding are handed the samples of other nodes alone.
+    pub(super) const HEARS_OTHERS_ALONE: bool = true;
+
+    /// Declare `subscriber` on `key`, handing it `closure` ([`HEARS_OTHERS_ALONE`]).
     ///
     /// # Safety
     /// `session` is a loaned session; `key` a view of a live key.
@@ -129,12 +136,15 @@ mod port {
         key: &z_view_keyexpr_t,
         closure: &mut z_owned_closure_sample_t,
     ) -> ZResult {
+        let mut stated = crate::sub::z_subscriber_options_t {
+            allowed_origin: crate::publisher::ZC_LOCALITY_REMOTE,
+        };
         z_declare_subscriber(
             session,
             subscriber,
             z_view_keyexpr_loan(key),
             core::ptr::from_mut(closure).cast::<z_moved_closure_sample_t>(),
-            core::ptr::null_mut(),
+            &mut stated,
         )
     }
 
@@ -187,8 +197,8 @@ mod port {
         Ok(ClosedWatch { engine, watcher })
     }
 
-    /// The node at the far end of the link `sample` came over; `None` for a sample of the
-    /// session's own, which came over no link.
+    /// The node at the far end of the link `sample` came over; `None` for one that came over a
+    /// group, and for a sample of the session's own, which came over no link.
     ///
     /// # Safety
     /// `sample` is a loaned sample of this ABI's.
@@ -204,22 +214,123 @@ mod port {
         crate::bytes::bytes_slice(crate::sample::z_sample_payload(sample))
     }
 
-    /// What came of a put the session's fan-out answered `sent` of: one dropped for congestion,
-    /// or whose retry was spent with no link having had room, is put later; one the session took is
-    /// sent, whether or not the network then loses it, which the protocol's answers and times
-    /// recover; one the session refused is unreachable.
-    pub(super) fn outcome_of(sent: Result<usize, FanoutError>) -> Outcome {
-        match sent {
-            Ok(_) => Outcome::Sent,
-            Err(FanoutError::HeldConduit | FanoutError::RetrySpent) => Outcome::Later,
-            Err(_) => Outcome::Unreachable,
+    /// The links the last put was made for, as the engine reports each. Made once, when the binding
+    /// is.
+    pub(super) struct PutLinks(ThreadsMutex<Noted>);
+
+    struct Noted {
+        /// The first links noted, and what came of the put on each.
+        named: Vec<(Option<z_id_t>, LinkOutcome)>,
+        /// The ones past them, counted alone.
+        past: usize,
+    }
+
+    impl Default for PutLinks {
+        fn default() -> Self {
+            Self(ThreadsMutex::for_threads(Noted {
+                named: Vec::with_capacity(LINKS_NAMED),
+                past: 0,
+            }))
         }
+    }
+
+    impl PutLinks {
+        /// Note the links of another put.
+        fn clear(&mut self) {
+            let mut noted = self.0.lock();
+            noted.named.clear();
+            noted.past = 0;
+        }
+
+        /// Whether a link was there for the put: a send past those told apart counts as one's.
+        pub(super) fn linked(&self) -> bool {
+            let noted = self.0.lock();
+            let mut named = noted.named.iter();
+            noted.past > 0 || named.any(|(_, outcome)| *outcome != LinkOutcome::NoRoute)
+        }
+
+        /// The node at the far end of each link, `None` for a group or a peer that named none, and
+        /// what came of the put on it. The ones past those told apart are one link that had no
+        /// room.
+        pub(super) fn each(&self) -> impl Iterator<Item = (Option<z_id_t>, Outcome)> + '_ {
+            let link = |at: usize| {
+                let noted = self.0.lock();
+                let past =
+                    (at == noted.named.len() && noted.past > 0).then_some((None, Outcome::Later));
+                let named = noted.named.get(at).map(|(node, outcome)| {
+                    let outcome = match outcome {
+                        LinkOutcome::Sent => Outcome::Sent,
+                        LinkOutcome::Dropped => Outcome::Later,
+                        LinkOutcome::NoRoute | LinkOutcome::Aborted | LinkOutcome::Refused(_) => {
+                            Outcome::Unreachable
+                        }
+                    };
+                    (*node, outcome)
+                });
+                named.or(past)
+            };
+            (0..=LINKS_NAMED).map_while(link)
+        }
+    }
+
+    impl LinkReport for PutLinks {
+        fn note(
+            &self,
+            _slot: Option<LinkSlot>,
+            node: Option<&SessionZid>,
+            outcome: LinkOutcome,
+        ) -> Option<usize> {
+            let mut noted = self.0.lock();
+            let at = noted.named.len();
+            if at < LINKS_NAMED {
+                let node = node.map(|node| z_id_t::from_wire(node.as_slice()));
+                noted.named.push((node, outcome));
+                Some(at)
+            } else {
+                noted.past += 1;
+                Some(LINKS_NAMED)
+            }
+        }
+
+        fn settle(&self, entry: usize, outcome: LinkOutcome) {
+            if let Some((_, noted)) = self.0.lock().named.get_mut(entry) {
+                *noted = outcome;
+            }
+        }
+    }
+
+    /// What came of a put the session's fan-out answered `sent` of ([`Outcome::of_put`]), a link
+    /// there for it where `linked`: short of room where a link that is up had none, whether the put was dropped, waited
+    /// its time out, was not let wait, spent its retry or is to come again.
+    pub(super) fn outcome_of(sent: Result<usize, FanoutError>, linked: bool) -> Outcome {
+        let (took, no_room) = match sent {
+            // `PutLinks::each` says which of the links did not take it.
+            Ok(_) | Err(FanoutError::TookInPart) => (true, false),
+            Err(
+                FanoutError::HeldConduit
+                | FanoutError::RetrySpent
+                | FanoutError::Expired
+                | FanoutError::NoRoom
+                | FanoutError::ComesBack,
+            ) => (false, true),
+            Err(
+                FanoutError::ExceedsCapacity
+                | FanoutError::NotHonoured(_)
+                | FanoutError::RetriedChain
+                | FanoutError::NoPush
+                | FanoutError::LinkLost,
+            ) => (false, false),
+        };
+        Outcome::of_put(took, linked, no_room)
     }
 
     /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it: a put
     /// addressed to a node no established link of the session reaches, or that the session's
     /// `targeted-publication` refuses, is sent nothing and is unreachable; any other is as
-    /// [`outcome_of`] reads the session's answer.
+    /// [`outcome_of`] reads the session's answer. `links`, where the caller asks it, says what came
+    /// of it on each link; without it a put the session took counts as one a link was there for.
+    /// `targeted-publication` says whether a program may name a node, and is not asked of one the
+    /// endpoint chose itself, where `alone`.
     ///
     /// # Safety
     /// `session` is a loaned session; `key` a view of a live key.
@@ -228,7 +339,13 @@ mod port {
         key: &z_view_keyexpr_t,
         bytes: &[u8],
         node: Option<z_id_t>,
+        alone: bool,
+        links: Option<&mut PutLinks>,
     ) -> Outcome {
+        let links = links.map(|links| {
+            links.clear();
+            &*links
+        });
         let Some(held) = crate::session::session_handle(session) else {
             return Outcome::Unreachable;
         };
@@ -237,11 +354,13 @@ mod port {
                 let Ok(zid) = SessionZid::new(&id.id) else {
                     return Outcome::Unreachable;
                 };
-                let admitted = wz_session_core::peer_target::admit_publication_by(
-                    Some(zid.as_slice()),
-                    held.session_policy(),
-                );
-                if admitted.is_err()
+                let admitted = alone
+                    || wz_session_core::peer_target::admit_publication_by(
+                        Some(zid.as_slice()),
+                        held.session_policy(),
+                    )
+                    .is_ok();
+                if !admitted
                     || !wz_capi_port::reaches_node(held.engine_ref(), zid.as_slice(), false)
                 {
                     return Outcome::Unreachable;
@@ -256,18 +375,27 @@ mod port {
         {
             return Outcome::Unreachable;
         }
-        let statement = match target_peer {
-            Some(zid) => PublishOptions::default().with_target_peer(zid),
+        let statement = match links {
+            Some(links) => PublishOptions::default().with_link_report(links),
             None => PublishOptions::default(),
         };
+        let statement = match target_peer {
+            Some(zid) => statement.with_target_peer(zid),
+            None => statement,
+        };
+        let mut options: crate::put::z_put_options_t = core::mem::zeroed();
+        crate::put::z_put_options_default(&mut options);
+        // An endpoint's puts are for other nodes: the session's own subscribers, the endpoint's
+        // among them, are not handed them.
+        options.allowed_destination = crate::publisher::ZC_LOCALITY_REMOTE;
         match crate::put::put_published(
             session,
             z_view_keyexpr_loan(key),
             core::ptr::from_mut(&mut payload).cast::<z_moved_bytes_t>(),
-            core::ptr::null_mut(),
+            &mut options,
             Ok(statement),
         ) {
-            Ok(sent) => outcome_of(sent),
+            Ok(sent) => outcome_of(sent, links.is_none_or(PutLinks::linked)),
             Err(_) => Outcome::Unreachable,
         }
     }

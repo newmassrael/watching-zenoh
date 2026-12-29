@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-13 (purposes/transport.toml): a message is rejoined where its sequence numbers begin again
+  TP-FRAG-13 (purposes/transport): a message is rejoined where its sequence numbers begin again
   from 0.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-KA-1 (purposes/transport.toml): an idle link gets a KeepAlive as often as the PICS says.
+  TP-KA-1 (purposes/transport): an idle link gets a KeepAlive as often as the PICS says.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

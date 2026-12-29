@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
+    { of = "B-REPLY-1", words = ["and one Put"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "A session is established whose batch size has room for 2000 bytes and more, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b with request id 5; the UT replies to the query it is indicated with 2000 bytes, then ends it."
+then = "The LT reads one Response of request id 5 that holds the 2000 bytes, then one ResponseFinal of request id 5."

@@ -278,8 +278,8 @@ UNITS: tuple[Unit, ...] = (
     # only marks it taken, under a lock and condition in a build of threads and a flag in one of
     # one thread; the interpreter reads each form's hand-over of that place.
     Unit("seat", "wz-capi-coop", "args", (), lanes=MIRI, filters=("seat::",)),
-    Unit("seat-one-thread", "wz-capi-coop", "args", ("--no-default-features", "--features", "std"),
-         lanes=MIRI, filters=("seat::",)),
+    Unit("seat-one-thread", "wz-capi-coop", "args",
+         ("--no-default-features", "--features", "std,declare"), lanes=MIRI, filters=("seat::",)),
     # A watch of a time base dropped while another thread wakes its waker, and one dropped from
     # inside its own wake: the order the time base's wake section forces, read by the interpreter.
     Unit("time-base-watch", "wz-node-time", "args", ("--features", "time-base,threads"), lanes=MIRI,

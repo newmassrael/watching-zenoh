@@ -5,16 +5,23 @@
 //! of SCE's namespace and one of none are never both on an element, so an attribute is read by its
 //! local name; an attribute no reader knows is refused, since it would change what the document
 //! says unseen.
+//!
+//! A state that several components hold alike is written once, below `ats/states/`, and stands in
+//! each of them where an `<xi:include>` names it.
 
 use wz_conformance_suite::documents::{document, imported};
 
 const SCE: &str = "http://sce.dev/ext";
+const SCXML: &str = "http://www.w3.org/2005/07/scxml";
+const XINCLUDE: &str = "http://www.w3.org/2001/XInclude";
 
 pub(super) type Node<'a> = roxmltree::Node<'a, 'static>;
 
 pub(super) struct Source {
     pub(super) path: String,
     xml: roxmltree::Document<'static>,
+    /// The documents its includes name, in the order of the includes.
+    included: Vec<roxmltree::Document<'static>>,
 }
 
 /// What an import names.
@@ -31,10 +38,12 @@ impl Source {
     }
 
     pub(super) fn parse(path: &str, text: &'static str, kind: &str) -> Result<Self, String> {
-        let xml =
-            roxmltree::Document::parse(text).map_err(|e| format!("{path}: is no XML: {e}"))?;
+        let xml = xml(path, text)?;
+        let includes = elements(xml.root_element()).filter(|node| is_include(*node));
+        let included = includes.map(|node| states(path, node));
         let source = Source {
             path: path.to_string(),
+            included: included.collect::<Result<_, _>>()?,
             xml,
         };
         match attribute(source.root(), "kind") {
@@ -57,11 +66,17 @@ impl Source {
         body.filter(|node| node.has_tag_name("data"))
     }
 
-    /// The elements of the document's datamodel, or of the document, but its imports.
+    /// The elements of the document's datamodel, or of the document, but its imports; those of an
+    /// included document stand where the include does.
     pub(super) fn body(&self) -> Vec<Node<'_>> {
+        let mut included = self.included.iter();
         elements(self.root())
             .flat_map(|node| match node.tag_name().name() {
                 "datamodel" => elements(node).collect(),
+                _ if is_include(node) => included
+                    .next()
+                    .map(|document| elements(document.root_element()).collect())
+                    .unwrap_or_default(),
                 _ => vec![node],
             })
             .filter(|node| !is(*node, "import"))
@@ -96,6 +111,34 @@ impl Source {
     /// `why`, said of this document.
     pub(super) fn wrong(&self, why: impl std::fmt::Display) -> String {
         format!("{}: {why}", self.path)
+    }
+}
+
+fn xml(path: &str, text: &'static str) -> Result<roxmltree::Document<'static>, String> {
+    roxmltree::Document::parse(text).map_err(|e| format!("{path}: is no XML: {e}"))
+}
+
+fn is_include(node: Node<'_>) -> bool {
+    node.has_tag_name((XINCLUDE, "include"))
+}
+
+/// The document the include `node` of the document at `path` names, which holds states alone: an
+/// include in it, or a part a reader of the component does not look for there, is refused.
+fn states(path: &str, node: Node<'_>) -> Result<roxmltree::Document<'static>, String> {
+    only(node, &["href"]).map_err(|why| format!("{path}: {why}"))?;
+    let href = required(node, "href").map_err(|why| format!("{path}: {why}"))?;
+    let at = imported(path, href)
+        .ok_or_else(|| format!("{path}: includes {href}, outside the suite"))?;
+    let text = document(&at).ok_or_else(|| format!("{at}: is no document of the suite"))?;
+    let included = xml(&at, text)?;
+    let other = elements(included.root_element())
+        .find(|node| !node.has_tag_name((SCXML, "state")))
+        .map(|node| node.tag_name().name().to_string());
+    match other {
+        None => Ok(included),
+        Some(other) => Err(format!(
+            "{path}: includes {at}, whose <{other}> is no state"
+        )),
     }
 }
 
@@ -209,6 +252,43 @@ pub(super) mod tests {
         assert!(refused(source.imported("It", "enum")).contains("not enum"));
         let outside = import("../../../x.scxml").import("It").err().unwrap();
         assert!(outside.contains("outside the suite"), "{outside}");
+    }
+
+    #[test]
+    fn an_included_state_stands_where_its_include_does() {
+        let component = |includes: &str| {
+            let text = format!(
+                r#"<scxml xmlns="{SCXML}" xmlns:sce="{SCE}" xmlns:xi="{XINCLUDE}"
+                          sce:kind="test-component" name="written">{includes}</scxml>"#
+            );
+            let path = "ats/components/written.scxml";
+            Source::parse(path, Box::leak(text.into_boxed_str()), "test-component")
+        };
+        let include = |href: &str| format!(r#"<xi:include href="{href}"/>"#);
+        let of = component(&format!(
+            r#"<state id="first"/>{}<state id="between"/>{}<final id="done"/>"#,
+            include("../states/closing.scxml"),
+            include("../states/settling.scxml"),
+        ));
+        let of = of.unwrap();
+        let ids = of.body().into_iter().map(|node| required(node, "id"));
+        assert_eq!(
+            ids.collect::<Result<Vec<_>, _>>().unwrap(),
+            ["first", "closing", "between", "settling", "done"]
+        );
+        for (wrong, why) in [
+            ("<xi:include/>".to_string(), "states no href"),
+            (
+                r#"<xi:include href="../states/closing.scxml" parse="text"/>"#.to_string(),
+                "states parse",
+            ),
+            (include("../states/none.scxml"), "no document of the suite"),
+            (include("../../../x.scxml"), "outside the suite"),
+            (include("../ports/tmp_port.scxml"), "is no state"),
+        ] {
+            let refused = refused(component(&wrong));
+            assert!(refused.contains(why), "{refused}");
+        }
     }
 
     #[test]

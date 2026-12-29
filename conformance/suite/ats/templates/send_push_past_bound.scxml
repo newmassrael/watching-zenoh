@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The octets of a batch of one Frame of the reliable channel, of the sequence number 2, that holds one
+  Push on a/b, whose Put says the payload is of 4294967303 bytes, which is 7 in the low 32 bits: the
+  seven of `refused` follow. No codec writes a length its bytes do not have.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_push_past_bound"
+       sce:type="bytes[1024]">
+  <sce:specific value="150025023d0003612f6201878080801072656675736564"/>
+</scxml>

@@ -317,6 +317,8 @@ enum Act {
     Guard,
     /// Runs the wait that is the subject ([`LEAST`]).
     Lasts,
+    /// Runs a scenario under the model's checker.
+    Searched,
 }
 
 /// What a call of `path`, with its first name replaced by what a `use` binds it to, does.
@@ -342,16 +344,22 @@ fn act_of(path: &[String]) -> Option<Act> {
         (Some("thread"), "yield_now") | (Some("hint"), "spin_loop") => Some(Act::Yield),
         (Some("stall"), name) if name == GUARD.1 => Some(Act::Guard),
         (Some("stall"), LEAST) => Some(Act::Lasts),
+        (Some("model"), "check" | "check_with" | "simulate") => Some(Act::Searched),
         _ => None,
     }
 }
+
+/// The timed waits of `wz_host_sync`'s condition variables, by name and arguments: in a scenario
+/// its checker runs they wait on the model's clock, which moves only as every thread of the run
+/// sleeps, so no load of the host changes their answer.
+const MODELLED: [(&str, usize); 2] = [("wait_timeout_ms", 2), ("wait_for", 2)];
 
 /// What a method of this name with this many arguments does.
 fn method_act(name: &str, args: usize) -> Option<Act> {
     match (name, args) {
         ("elapsed", 0) => Some(Act::Clock),
         ("recv_timeout" | "recv_deadline", 1)
-        | ("wait_timeout" | "wait_timeout_ms", 2)
+        | ("wait_timeout" | "wait_timeout_ms" | "wait_for", 2)
         | ("wait_timeout_while", 3) => Some(Act::Bounded),
         ("set_read_timeout" | "set_write_timeout", 1) => Some(Act::Bound),
         _ => None,
@@ -489,6 +497,8 @@ struct Reader<'r> {
     loops: usize,
     /// How many calls of [`LEAST`] hold the node.
     lasting: usize,
+    /// How many calls of the model's checker hold the node.
+    searched: usize,
     /// Set in a condition whose verdict is one site already.
     absorbed: usize,
     /// The bounded waits whose answer is thrown away, by where each is written.
@@ -550,6 +560,14 @@ impl Reader<'_> {
             let read = matches!(act, Act::Clock | Act::Sleep | Act::Bounded);
             !(read && self.virtual_clock(&path) || *act == Act::Sleep && subject)
         })
+    }
+
+    /// What the method call `call` does. This workspace's own timed wait is no wait of the host's in
+    /// a scenario of its model, and is the subject where it is held to its least length.
+    fn method(&self, call: &syn::ExprMethodCall) -> Option<Act> {
+        let (name, args) = (call.method.to_string(), call.args.len());
+        let own = (self.searched > 0 || self.lasting > 0) && MODELLED.contains(&(&*name, args));
+        method_act(&name, args).filter(|_| !own)
     }
 
     fn timely(&self, expr: &syn::Expr) -> bool {
@@ -684,11 +702,14 @@ impl Reader<'_> {
             ..Frame::default()
         });
         // What a function a loop or an assertion declares does, it does where it is called.
-        let held = (self.guarded, self.loops, self.absorbed, self.lasting);
-        (self.guarded, self.loops, self.absorbed, self.lasting) = (0, 0, 0, 0);
+        let held = (self.guarded, self.loops, self.absorbed);
+        let within = (self.lasting, self.searched);
+        (self.guarded, self.loops, self.absorbed) = (0, 0, 0);
+        (self.lasting, self.searched) = (0, 0);
         visit(self);
         self.gave_port_back(block);
-        (self.guarded, self.loops, self.absorbed, self.lasting) = held;
+        (self.guarded, self.loops, self.absorbed) = held;
+        (self.lasting, self.searched) = within;
         let frame = self.frames.pop().expect("pushed above");
         let timed = |sites: &[Site]| sites.iter().any(|s| TIMED.contains(&s.rule));
         let own = timed(&self.sites[frame.first..]);
@@ -741,7 +762,7 @@ fn holds_bounded(reader: &Reader, expr: &syn::Expr) -> bool {
     loop {
         match expr {
             syn::Expr::MethodCall(call) => {
-                if method_act(&call.method.to_string(), call.args.len()) == Some(Act::Bounded) {
+                if reader.method(call) == Some(Act::Bounded) {
                     return true;
                 }
                 expr = &call.receiver;
@@ -990,8 +1011,10 @@ impl<'ast> Visit<'ast> for Reader<'_> {
         }
         let guard = act == Some(Act::Guard);
         let lasts = act == Some(Act::Lasts);
+        let searched = act == Some(Act::Searched);
         self.guarded += usize::from(guard);
         self.lasting += usize::from(lasts);
+        self.searched += usize::from(searched);
         // A path that is called is the call's, read above; one that is not is read as a value.
         if !matches!(&*node.func, syn::Expr::Path(_)) {
             self.visit_expr(&node.func);
@@ -1001,6 +1024,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
         }
         self.guarded -= usize::from(guard);
         self.lasting -= usize::from(lasts);
+        self.searched -= usize::from(searched);
     }
 
     fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
@@ -1012,7 +1036,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
         let line = node.method.span().start().line;
         let unset =
             matches!(node.args.first(), Some(syn::Expr::Path(p)) if p.path.is_ident("None"));
-        match method_act(&name, node.args.len()) {
+        match self.method(node) {
             Some(Act::Bound) if unset => {}
             Some(Act::Clock) if self.paused() => {}
             Some(act) => {
@@ -1111,9 +1135,7 @@ impl Reader<'_> {
     fn throws(&mut self, expr: &syn::Expr) {
         let expr = thrown(expr);
         let bounded = match expr {
-            syn::Expr::MethodCall(call) => {
-                method_act(&call.method.to_string(), call.args.len()) == Some(Act::Bounded)
-            }
+            syn::Expr::MethodCall(call) => self.method(call) == Some(Act::Bounded),
             syn::Expr::Call(call) => self.act(&call.func) == Some(Act::Bounded),
             _ => false,
         };
@@ -1329,6 +1351,7 @@ fn read_file(path: &str, text: &str, asked: &Asked) -> Result<Given, String> {
             owners: Vec::new(),
             guarded: 0,
             lasting: 0,
+            searched: 0,
             loops: 0,
             absorbed: 0,
             dropped: HashSet::new(),
@@ -2200,6 +2223,10 @@ fn lasted() {
     lasted_at_least("a park", D, || assert!(!parker.park_timeout_ns(1)));
     lasted_at_least("another's sleep", D, || std::thread::sleep(D)); // sleep
     lasted_at_least("a bounded wait", D, || assert!(rx.recv_timeout(D).is_err())); // verdict
+    lasted_at_least("our timed wait", D, || while !changed.wait_for(&lock, 1) {});
+    let ran_out = changed.wait_for(&lock, 1); // verdict
+    while !changed.wait_for(&lock, 1) {} // verdict
+    changed.wait_timeout_ms(held, 1); // wait
     lasted_at_least("an order", D, || std::thread::yield_now()); // order
     lasted_at_least("a clock", D, || { wz_host_sync::monotonic_ns(); }); // clock
     wz_host_sync::sleep_ms(1); // sleep
@@ -2366,6 +2393,13 @@ mod inner { use super::Held; fn l() { let _ = Held::new(0); } } // unmodeled
 mod own { use wz_host_sync::Mutex; fn l() { let _ = Mutex::new(0); } }
 fn t() {
     check(|| ());
+    check(|| {
+        assert!(!changed.wait_for(&lock, 1));
+        let _ = changed.wait_timeout_ms(held, 1);
+        assert!(rx.recv_timeout(D).is_err()); // verdict
+        fn own() { let _ = changed.wait_for(&lock, 1); } // wait
+    });
+    assert!(!changed.wait_for(&lock, 1)); // verdict
     let _ = Arc::new(Held::new(0)); // unmodeled
     let _ = mpsc::channel::<u8>(); // unmodeled
     { use std::sync::Barrier; let _ = Barrier::new(2); } // unmodeled

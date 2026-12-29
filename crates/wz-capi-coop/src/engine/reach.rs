@@ -38,10 +38,11 @@
 //! context a release gives back: a reach a program keeps outlives every session.
 //!
 //! The sessions a program states through an ABI's doors that reserve its pools are a count of
-//! this table's ([`RowClaim::hold_to`]): the table is held to that many rows, those past them
-//! withheld from the opens and, on the heap policy, none taken of the heap past them, so the open
-//! of one more session is refused by its claim, until the count is let go of with the pools. The
-//! count is no second table: a session takes its row and nothing else.
+//! this table's ([`RowClaim::hold_to`]): an open's claim counts the rows of the sessions open and
+//! is refused past the count, until the count is let go of with the pools. A session closed while a
+//! call of it runs still has its engine in its row and is not counted, so a program that closes its
+//! session in a callback opens the next there. The count is no second table: a session takes its
+//! row and nothing else.
 //!
 //! The table is this engine's: a reach is of the type the engine was put in as, and reaching it is
 //! a count of that type's `Shared` taken where it lies, so no table of operations stands between a
@@ -68,17 +69,18 @@ const CLAIMED: u32 = 1;
 /// engine still in the row: reached as before, but no longer current ([`ReachEngine::end`]).
 const ENDED: u32 = 2;
 
-/// The bit of a row's mark that says no open takes the row: the table is held to a count of
-/// sessions that leaves the row out ([`RowClaim::hold_to`]), until the count is let go of.
-const WITHHELD: u32 = 4;
+/// The bit of a row's mark that says the session of the engine it holds closed while a call of it
+/// may run still ([`ReachEngine::leave`]): the row is not taken until its engine is taken out, and is
+/// none of the sessions a count holds the table to ([`Row::counts`]).
+const LEFT: u32 = 4;
 
 /// What a row's mark moves on by at a close: one generation, in the bits above [`CLAIMED`],
-/// [`ENDED`] and [`WITHHELD`].
+/// [`ENDED`] and [`LEFT`].
 const GENERATION_STEP: u32 = 8;
 
 /// The generation a row's mark is at.
 const fn generation(mark: u32) -> u32 {
-    mark & !(CLAIMED | ENDED | WITHHELD)
+    mark & !(CLAIMED | ENDED | LEFT)
 }
 
 /// The last generation of a row: a close that moves the row to it retires the row, which no open
@@ -100,7 +102,7 @@ struct UnderLock<T>(UnsafeCell<T>);
 
 // SAFETY: the word is reached only through `get` and `set`, which take what the rows' one lock
 // lends while it is held, so no two threads reach it at once; the words kept so are the place of an
-// engine that is `Send + Sync` (`RowClaim::fill`), rows the table grew by, which are `Sync`, a flag,
+// engine that is `Send + Sync` (`RowClaim::fill`), rows the table grew by, which are `Sync`, a count,
 // and where the run of pages the rows are carved from goes on.
 unsafe impl<T: Copy> Sync for UnderLock<T> {}
 
@@ -124,7 +126,7 @@ impl<T: Copy> UnderLock<T> {
 }
 
 /// One row: the control block of one session's engine. Its mark (the generation it is at, whether
-/// an open claimed it, whether its session ended, whether a count of sessions withholds it) is one
+/// an open claimed it, whether its session ended, whether it closed with a call running) is one
 /// word a reach reads with no lock; where the engine it holds lies is a word under the rows' lock.
 struct Row {
     /// Written only under the rows' lock, each change one store; read under it, and without it by
@@ -158,19 +160,23 @@ impl Row {
         self.mark.store(value, Ordering::Release);
     }
 
-    /// Whether an open may take the row: it holds no engine, no open has claimed it, no count of
-    /// sessions withholds it and it is not retired ([`RETIRED`]).
+    /// Whether an open may take the row: it holds no engine, no open has claimed it and it is not
+    /// retired ([`RETIRED`]).
     fn is_vacant(&self, locked: &Locked) -> bool {
         let mark = self.mark();
-        self.engine.get(locked).is_none()
-            && mark & (CLAIMED | WITHHELD) == 0
-            && generation(mark) != RETIRED
+        self.engine.get(locked).is_none() && mark & CLAIMED == 0 && generation(mark) != RETIRED
     }
 
     /// Whether a session holds the row: its engine is in it, or an open claimed it for the engine
     /// it is making.
     fn is_open(&self, locked: &Locked) -> bool {
         self.engine.get(locked).is_some() || self.mark() & CLAIMED != 0
+    }
+
+    /// Whether the row is one of the sessions open at once a count holds the table to: a session
+    /// holds it and has not closed ([`LEFT`]).
+    fn counts(&self, locked: &Locked) -> bool {
+        self.is_open(locked) && self.mark() & LEFT == 0
     }
 
     /// Where the row lies: what a reach names it by.
@@ -305,11 +311,16 @@ impl GrownPlaces {
         let mut fresh = (NonNull::dangling(), 0);
         if lacking > 0 {
             let row = core::mem::size_of::<GrownRow>();
+            // The run's last bytes are the host's, which gives a run back as a library's image goes.
             let bytes = lacking
                 .checked_mul(row)?
+                .checked_add(wz_host_sync::pages::KEPT_NOTE)?
                 .checked_next_multiple_of(wz_host_sync::pages::ALIGN)?;
-            let past = bytes.checked_div(row)?.checked_sub(lacking)?;
-            let base = wz_host_sync::pages::reserve(bytes)?.cast::<GrownRow>();
+            let past = bytes
+                .checked_sub(wz_host_sync::pages::KEPT_NOTE)?
+                .checked_div(row)?
+                .checked_sub(lacking)?;
+            let base = wz_host_sync::pages::reserve_kept(bytes)?.cast::<GrownRow>();
             fresh = (base, lacking);
             rest = PagesLeft {
                 // SAFETY: the run holds `lacking` places and `past` more.
@@ -331,9 +342,9 @@ impl GrownPlaces {
 struct EngineRows<const FIXED: usize, const GROWS: bool> {
     fixed: [Row; FIXED],
     grown: UnderLock<Option<&'static GrownRow>>,
-    /// The table is held to a count of sessions ([`RowClaim::hold_to`]): on the heap policy it
-    /// takes no row of the heap until the count is let go of.
-    held: UnderLock<bool>,
+    /// One more than the count of sessions the table is held to ([`RowClaim::hold_to`]), and zero
+    /// while it is held to none, so the image keeps no initialised bytes of the table.
+    held: UnderLock<usize>,
 }
 
 impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
@@ -342,7 +353,7 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
         Self {
             fixed: [const { Row::marked(0) }; FIXED],
             grown: UnderLock::new(None),
-            held: UnderLock::new(false),
+            held: UnderLock::new(0),
         }
     }
 
@@ -354,16 +365,17 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
     }
 
     /// Take a vacant row for an engine an open is about to make: of the rows of the table that hold
-    /// no engine, that no open took and that no count withholds, the one at the lowest generation,
-    /// so the opens wear the rows evenly toward their retirement, and past them on the heap policy one
-    /// more row of the heap, kept by the table from then on. `None` when every row of a fixed table
-    /// is held, taken or withheld, when the table is held to a count every row of which is open, or
-    /// when the heap has no room for one more row. The one body every open calls, out of line.
+    /// no engine and that no open took, the one at the lowest generation, so the opens wear the rows
+    /// evenly toward their retirement, and past them on the heap policy one more row of the heap,
+    /// kept by the table from then on. `None` when every row of a fixed table is held or taken, when
+    /// as many sessions are open as the count the table is held to, or when the heap has no room for
+    /// one more row. The one body every open calls, out of line.
     #[inline(never)]
     fn claim(&'static self) -> Option<RowClaim> {
         ROWS_LOCK.with(|locked| {
             let locked: &Locked = locked;
             let mut vacant: Option<&Row> = None;
+            let mut open: usize = 0;
             // One look in the loop's own body: an adapter's fold writes it once for the rows in
             // static memory and once for those the table grew by.
             for row in self.rows(locked) {
@@ -372,12 +384,22 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
                 {
                     vacant = Some(row);
                 }
+                open = open.saturating_add(usize::from(row.counts(locked)));
+            }
+            // One more than the count: past it with as many open, held to none at zero.
+            if self
+                .held
+                .get(locked)
+                .checked_sub(1)
+                .is_some_and(|most| open >= most)
+            {
+                return None;
             }
             if let Some(row) = vacant {
                 row.set_mark(row.mark() | CLAIMED);
                 return Some(RowClaim { row });
             }
-            if !GROWS || self.held.get(locked) {
+            if !GROWS {
                 return None;
             }
             // Grown with the lock held: neither the allocator nor the system's pages take a lock of
@@ -388,10 +410,9 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
         })
     }
 
-    /// Hold the table to `sessions` rows ([`RowClaim::hold_to`]): on the heap policy the table
-    /// grows by the rows it lacks now, at once, and by none after; the rows past the count are
-    /// withheld from the opens. Refused while a session holds a row, and when there is no room for
-    /// the rows it lacks; either way the table is as it was.
+    /// Hold the table to `sessions` sessions open at once ([`RowClaim::hold_to`]): on the heap
+    /// policy the table grows by the rows it lacks now, at once. Refused while a session holds a
+    /// row, and when there is no room for the rows it lacks; either way the table is as it was.
     fn hold_to(&'static self, sessions: usize) -> Result<(), RowsRefused> {
         ROWS_LOCK.with(|locked| {
             let locked: &Locked = locked;
@@ -405,29 +426,62 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
                         .ok_or(RowsRefused::NoMemory)?;
                     self.grown.set(locked, Some(first));
                 }
-                self.held.set(locked, true);
             }
-            for (at, row) in self.rows(locked).enumerate() {
-                let mark = row.mark() & !WITHHELD;
-                row.set_mark(if at < sessions { mark } else { mark | WITHHELD });
-            }
+            self.held.set(locked, sessions.saturating_add(1));
             Ok(())
         })
     }
 
-    /// Let go of the count the table is held to: every row may be taken again and, on the heap
-    /// policy, the table takes rows of the heap again. `false`, the count kept, while a session
-    /// holds a row.
+    /// Whether `ask` answers `true` of an engine in the table, each asked under a count of it taken
+    /// for the ask, with no lock held. The rows are walked by their place, the lock taken anew for
+    /// each: a table that grows meanwhile puts its new rows before those walked, so the walk may ask
+    /// an engine twice and misses none that was in the table as it began.
+    ///
+    /// # Safety
+    /// Every engine put in the table is an `E`.
+    #[cfg(all(
+        feature = "query",
+        any(feature = "threads", all(test, feature = "std"))
+    ))]
+    unsafe fn any<E>(&'static self, ask: impl Fn(&E) -> bool) -> bool {
+        let mut from: usize = 0;
+        loop {
+            let found = ROWS_LOCK.with(|locked| {
+                let locked: &Locked = locked;
+                self.rows(locked)
+                    .enumerate()
+                    .skip(from)
+                    .find_map(|(at, row)| {
+                        let engine = row.engine.get(locked)?;
+                        // SAFETY: the row holds an engine a fill put there, an `E` by the caller's
+                        // contract, whose place stands while the row holds it
+                        // (`RowClaim::fill`); the count is taken under the lock the clear takes
+                        // it out under.
+                        let held = unsafe { Shared::retain_live(engine.cast::<E>()) }?;
+                        Some((at, held))
+                    })
+            });
+            let Some((at, held)) = found else {
+                return false;
+            };
+            // The count is let go of with the lock free: the last holder's drop takes it.
+            if ask(&held) {
+                return true;
+            }
+            from = at.saturating_add(1);
+        }
+    }
+
+    /// Let go of the count the table is held to: the opens are bound by the table's rows alone
+    /// again. `false`, the count kept, while a session holds a row, one closed with a call of it
+    /// running among them.
     fn let_go_of_count(&'static self) -> bool {
         ROWS_LOCK.with(|locked| {
             let locked: &Locked = locked;
             if self.rows(locked).any(|row| row.is_open(locked)) {
                 return false;
             }
-            for row in self.rows(locked) {
-                row.set_mark(row.mark() & !WITHHELD);
-            }
-            self.held.set(locked, false);
+            self.held.set(locked, 0);
             true
         })
     }
@@ -460,6 +514,18 @@ impl RowSource for Static {
 
 /// The process's table of engines, of the build's storage policy.
 static ENGINES: <Profile as RowSource>::Rows = EngineRows::new();
+
+/// Whether `ask` answers `true` of a session's engine the process has open ([`EngineRows::any`]).
+///
+/// # Safety
+/// Every session the process opens is an `E`.
+// Out of line: asked where a wait is about to be made, and nowhere else.
+#[cfg(all(feature = "query", feature = "threads"))]
+#[inline(never)]
+pub(super) unsafe fn any_open<E>(ask: impl Fn(&E) -> bool) -> bool {
+    // SAFETY: the caller's.
+    unsafe { ENGINES.any(ask) }
+}
 
 /// A reach of an engine of type `E` through its row: where the row lies and the generation it was
 /// at, copied freely, keeping nothing of the engine standing.
@@ -519,7 +585,22 @@ impl<E> ReachEngine<E> {
     /// generations, and the row is retired. A count taken before is kept until it is given back.
     /// A reach whose row moved on already takes nothing out.
     pub(crate) fn close(&self, next_floor: Option<u32>) {
-        clear_row(self.row(), self.at.generation, next_floor);
+        end_row(self.row(), self.at.generation, next_floor, false);
+    }
+
+    /// [`Self::close`] of a session a call of which may run still: every reach ends as there, and the
+    /// engine stays in its row, asked whether a thread is inside a call of it ([`any_open`]), until it
+    /// is taken out ([`Self::vacate`]), the row vacant from then on.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    pub(super) fn leave(&self, next_floor: Option<u32>) {
+        end_row(self.row(), self.at.generation, next_floor, true);
+    }
+
+    /// Take `engine` out of the row of this reach where its close left it there ([`Self::leave`]):
+    /// nothing where its row holds none, or a later session's.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    pub(super) fn vacate(&self, engine: NonNull<E>) {
+        vacate_row(self.row(), engine.cast());
     }
 
     /// [`Self::close`] of a session whose entities' generations do not matter to the test.
@@ -574,25 +655,46 @@ impl<E> ReachEngine<E> {
     }
 }
 
-/// Take the engine out of `row`, the row of a reach that names the generation `named`, unless the
-/// row moved on from it or holds no engine, and leave the row the floor `next_floor`, or retire
-/// it with none: [`ReachEngine::close`], of no engine's type, so the session's close and its
-/// engine's last drop call one body.
+/// End every reach that names the generation `named` of `row`, unless the row moved on from it or
+/// holds no engine, and leave the row the floor `next_floor`, or retire it with none; its engine is
+/// taken out unless it `stays`, which the row's mark says ([`LEFT`]). [`ReachEngine::close`] and
+/// [`ReachEngine::leave`], of no engine's type, so the session's close and its engine's last drop call
+/// one body.
 #[inline(never)]
-fn clear_row(row: Option<&'static Row>, named: u32, next_floor: Option<u32>) {
+fn end_row(row: Option<&'static Row>, named: u32, next_floor: Option<u32>, stays: bool) {
     let Some(row) = row else {
         return;
     };
     ROWS_LOCK.with(|locked| {
         let mark = row.mark();
         if generation(mark) == named && row.engine.get(locked).is_some() {
-            row.engine.set(locked, None);
+            let left = if stays {
+                LEFT
+            } else {
+                row.engine.set(locked, None);
+                0
+            };
             let Some(floor) = next_floor else {
-                row.set_mark(RETIRED);
+                row.set_mark(RETIRED | left);
                 return;
             };
             row.floor.set(locked, floor);
-            row.set_mark(generation(mark).wrapping_add(GENERATION_STEP));
+            row.set_mark(generation(mark).wrapping_add(GENERATION_STEP) | left);
+        }
+    });
+}
+
+/// [`ReachEngine::vacate`], of no engine's type.
+#[cfg(all(feature = "query", feature = "threads"))]
+#[inline(never)]
+fn vacate_row(row: Option<&'static Row>, engine: NonNull<()>) {
+    let Some(row) = row else {
+        return;
+    };
+    ROWS_LOCK.with(|locked| {
+        if row.engine.get(locked) == Some(engine) {
+            row.engine.set(locked, None);
+            row.set_mark(row.mark() & !LEFT);
         }
     });
 }
@@ -653,11 +755,13 @@ impl RowClaim {
         ROWS_LOCK.with(|locked| self.row.floor.get(locked))
     }
 
-    /// Hold the process's table to `sessions` rows: the count of sessions open at once a program
-    /// states through the doors that reserve an ABI's pools. An open past them is refused by its
-    /// claim ([`Self::take`]) until the count is let go of ([`Self::let_go_of_count`]). On the heap
-    /// policy the table takes the rows it lacks of the heap now, and none after; on the fixed
-    /// policy a count past the table's rows is held to them. Refused while a session holds a row
+    /// Hold the process's table to `sessions` sessions open at once: the count a program states
+    /// through the doors that reserve an ABI's pools. An open past them is refused by its claim
+    /// ([`Self::take`]) until the count is let go of ([`Self::let_go_of_count`]). A session closed
+    /// while a call of it runs is not counted from its close on. On the heap policy the table takes
+    /// the rows it lacks of the heap now, and one more only for an open that finds each of them
+    /// retired or its last session's call running still; on the fixed policy a count past the
+    /// table's rows is held to them. Refused while a session holds a row
     /// or an open has claimed one ([`RowsRefused::Open`]), and when the heap has no room for the
     /// rows ([`RowsRefused::NoMemory`]): either way the table, and the heap, are as they were.
     pub fn hold_to(sessions: usize) -> Result<(), RowsRefused> {
@@ -666,7 +770,8 @@ impl RowClaim {
 
     /// Let go of the count of sessions the process's table is held to ([`Self::hold_to`]), so the
     /// opens take rows as the storage policy says again: what the doors that give an ABI's pools
-    /// up ask. `false`, and the count kept, while a session holds a row or an open has claimed one;
+    /// up ask. `false`, and the count kept, while a session holds a row, one closed with a call of
+    /// it running among them, or an open has claimed one;
     /// `true` too when the table is held to no count.
     pub fn let_go_of_count() -> bool {
         ENGINES.let_go_of_count()
@@ -941,7 +1046,7 @@ mod tests {
 
     /// A row is the place of its engine and a mark of 32 bits beside it, under no lock of its own;
     /// a reach is where the row lies and its generation. The heap policy's table holds in static
-    /// memory the word that keeps its rows of the heap, the flag of its count and the build's first
+    /// memory the word that keeps its rows of the heap, the count it is held to and the build's first
     /// rows ([`HOST_ROWS`]), none but on a host whose rows are its pages', and the fixed policy's
     /// holds the build's rows beside the same; the process's table is the
     /// build's policy's. Turned red by a row that holds a lock or a table of operations, or a
@@ -957,7 +1062,7 @@ mod tests {
         let heap = core::mem::size_of::<<Heap as RowSource>::Rows>();
         let rows = HOST_ROWS * core::mem::size_of::<Row>();
         assert_eq!(rows == 0, cfg!(not(feature = "host-pages")));
-        assert!(heap - rows <= 2 * word, "the heap policy's word and flag");
+        assert!(heap - rows <= 2 * word, "the heap policy's word and count");
         let fixed = core::mem::size_of::<<Static as RowSource>::Rows>();
         assert_eq!(
             fixed,
@@ -981,8 +1086,8 @@ mod tests {
     /// A fixed table held to two of its three rows lets two sessions open and refuses the third,
     /// keeps the count while a session holds a row, and once the count is let go of every row is
     /// taken again; a reach kept past its close reaches nothing throughout. Turned red by a claim
-    /// that takes a withheld row (`WITHHELD` in `is_vacant`), a count that withholds nothing past
-    /// it, or a count let go of while a session is open (`is_open` in `let_go_of_count`).
+    /// that asks no count (`held` in `claim`), or a count let go of while a session is open
+    /// (`is_open` in `let_go_of_count`).
     #[test]
     fn a_fixed_table_held_to_a_count_refuses_the_open_past_it_until_the_count_is_let_go_of() {
         static TABLE: EngineRows<3, false> = EngineRows::new();
@@ -1012,8 +1117,8 @@ mod tests {
 
     /// A heap table held to a count takes the rows it lacks of the heap at once, lets that many
     /// sessions open, refuses the next without taking a row of the heap for it, and once the count
-    /// is let go of takes rows of the heap for the opens again. Turned red by a claim that grows a
-    /// held table (`self.held` in `claim`), or a count that takes no row of the heap.
+    /// is let go of takes rows of the heap for the opens again. Turned red by a claim that grows the
+    /// table past the count (`self.held` in `claim`), or a count that takes no row of the heap.
     #[test]
     fn a_heap_table_held_to_a_count_takes_its_rows_at_once_and_none_past_them() {
         static TABLE: EngineRows<0, true> = EngineRows::new();
@@ -1041,9 +1146,9 @@ mod tests {
         }
     }
 
-    /// A heap table that kept more rows from earlier opens than the count it is held to withholds
-    /// those past the count: one session opens, the second is refused though a kept row is vacant.
-    /// Turned red by a count that withholds only rows it took itself.
+    /// A heap table that kept more rows from earlier opens than the count it is held to is held to
+    /// the count all the same: one session opens, the second is refused though a kept row is vacant.
+    /// Turned red by a claim that takes a vacant row before it asks the count.
     #[test]
     fn a_count_withholds_the_kept_rows_past_it() {
         static TABLE: EngineRows<0, true> = EngineRows::new();
@@ -1058,13 +1163,80 @@ mod tests {
         assert_eq!(TABLE.hold_to(1), Ok(()));
         assert_eq!(grown(&TABLE), 3, "no row is given back");
         let open = put(&TABLE, &engines[0]).expect("the one row of the count");
-        assert!(refuses(&TABLE), "a kept row past the count is withheld");
+        assert!(refuses(&TABLE), "a kept row past the count is not taken");
         assert!(
             earlier.iter().all(|reach| reach.reach().is_none()),
             "a reach kept past its close reaches nothing"
         );
         open.clear();
         assert!(TABLE.let_go_of_count());
+    }
+
+    /// A session closed while a call of it runs, its engine in its row still, is not one of the
+    /// sessions a count holds a table to: the next opens beside it, on a row of its own, and the one
+    /// past that is refused, then and once the row is vacated. The count is kept until then. The
+    /// CONTROL is the open refused before the close. Turned red by a claim that counts the row a
+    /// close left its engine in (`Row::counts`), or one that counts none.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    #[test]
+    fn a_session_closed_in_a_call_of_it_is_not_counted() {
+        fn holds_to_one<const FIXED: usize, const GROWS: bool>(
+            table: &'static EngineRows<FIXED, GROWS>,
+        ) {
+            let (first, second) = (engine(), engine());
+            assert_eq!(table.hold_to(1), Ok(()));
+            let left = put(table, &first).expect("the count's one session");
+            assert!(refuses(table), "CONTROL: open, it is the count");
+            left.leave(Some(7));
+            let next = put(table, &second).expect("closed, it is not counted");
+            assert_ne!(next.at.row, left.at.row, "its row is not taken");
+            assert!(refuses(table), "the next one is the count");
+            next.clear();
+            assert!(!table.let_go_of_count(), "kept while its call runs");
+            left.vacate(Shared::as_ptr(&first));
+            let again = put(table, &second).expect("the count's one session");
+            assert!(refuses(table), "the row it vacated adds none");
+            again.clear();
+            assert!(table.let_go_of_count());
+        }
+        static GROWN: EngineRows<0, true> = EngineRows::new();
+        static HOST: EngineRows<2, true> = EngineRows::new();
+        static FIXED: EngineRows<2, false> = EngineRows::new();
+        holds_to_one(&GROWN);
+        holds_to_one(&HOST);
+        holds_to_one(&FIXED);
+    }
+
+    /// A heap table held to a count still opens that many sessions once a row of it is retired: it
+    /// takes one more row for it. Turned red by a held table that takes no row past those the count
+    /// took.
+    #[test]
+    fn a_retired_row_takes_nothing_from_a_count() {
+        static TABLE: EngineRows<0, true> = EngineRows::new();
+        let held = engine();
+        assert_eq!(TABLE.hold_to(1), Ok(()));
+        put(&TABLE, &held)
+            .expect("the count's one session")
+            .close(None);
+        let next = put(&TABLE, &held).expect("a row past the retired one");
+        assert!(refuses(&TABLE), "the count is one session still");
+        next.clear();
+        assert!(TABLE.let_go_of_count());
+    }
+
+    /// A row left with its engine by a session that spent the generations is retired all the same:
+    /// no open takes it while the engine is there nor once it is vacated. Turned red by a vacate that
+    /// gives the row another generation than the close did.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    #[test]
+    fn a_row_left_by_a_session_that_spent_the_generations_is_retired() {
+        static TABLE: EngineRows<1, false> = EngineRows::new();
+        let held = engine();
+        let left = put(&TABLE, &held).expect("the one row");
+        left.leave(None);
+        assert!(refuses(&TABLE), "its engine is there");
+        left.vacate(Shared::as_ptr(&held));
+        assert!(refuses(&TABLE), "and it is retired");
     }
 
     /// A count the heap cannot give rows for is refused and leaves the table as it was: held to no
@@ -1331,6 +1503,78 @@ mod tests {
             1,
             "a closed engine is not reached"
         );
+    }
+
+    /// The table's one question is put to each engine it holds and to none it holds no more: past a
+    /// vacant row to the last engine, up to the first that answers yes, each count taken for it given
+    /// back. The CONTROL is the table before any engine is in it. Turned red by a walk that ends at a
+    /// vacant row, that asks an engine past its close, or that keeps the count it took.
+    #[cfg(feature = "query")]
+    #[test]
+    fn the_table_asks_each_engine_it_holds_and_no_other() {
+        static TABLE: EngineRows<1, true> = EngineRows::new();
+        let asks = |wanted: u32| {
+            let asked = core::cell::RefCell::new(Vec::new());
+            // SAFETY: every engine put in this table is a `u32`.
+            let found = unsafe {
+                TABLE.any(|engine: &u32| {
+                    asked.borrow_mut().push(*engine);
+                    *engine == wanted
+                })
+            };
+            let mut asked = asked.into_inner();
+            asked.sort_unstable();
+            (found, asked)
+        };
+        assert_eq!(asks(1), (false, Vec::new()), "CONTROL: an empty table");
+        let engines: Vec<Shared<u32>> = (1..=3)
+            .map(|number| Shared::try_boxed(number).expect("the heap has room for the engine"))
+            .collect();
+        let reaches: Vec<ReachEngine<u32>> = engines
+            .iter()
+            .map(|held| put(&TABLE, held).expect("a row of the heap"))
+            .collect();
+        assert_eq!(asks(0), (false, vec![1, 2, 3]));
+        for number in 1..=3 {
+            assert!(asks(number).0, "engine {number}");
+        }
+        reaches[1].clear();
+        assert_eq!(asks(2), (false, vec![1, 3]), "the closed one is not asked");
+        for held in &engines {
+            assert_eq!(Shared::holders(held), 1, "each count was given back");
+        }
+        for reach in &reaches {
+            reach.clear();
+        }
+    }
+
+    /// A close that leaves its engine in the row ends every reach of it, while the table's one
+    /// question still finds it and no open takes the row, until it is vacated; a holder of an earlier
+    /// session of the row vacates nothing of a later one.
+    /// Turned red by a leave that takes the engine out or keeps its reaches, or by a vacate that leaves
+    /// it there or takes out another's.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    #[test]
+    fn an_engine_left_in_its_row_is_asked_and_not_reached_until_it_is_vacated() {
+        static TABLE: EngineRows<1, false> = EngineRows::new();
+        // SAFETY: every engine put in this table is a `u32`.
+        let asked = || unsafe { TABLE.any(|_: &u32| true) };
+        let (first, second) = (engine(), engine());
+        let left = put(&TABLE, &first).expect("the one row");
+        left.leave(Some(7));
+        assert!(left.reach().is_none(), "no reach of it is left");
+        assert!(!left.is_current());
+        assert!(asked(), "it is still asked");
+        assert!(TABLE.claim().is_none(), "and its row is not taken");
+        left.vacate(Shared::as_ptr(&first));
+        assert!(!asked(), "vacated, it is asked no more");
+        let claim = TABLE.claim().expect("the row it vacated");
+        assert_eq!(claim.floor(), 7, "at the floor its close left");
+        // SAFETY: cleared below, before its engine goes.
+        let later = unsafe { claim.fill(Shared::as_ptr(&second)) };
+        left.vacate(Shared::as_ptr(&first));
+        assert!(later.reach().is_some(), "the later session keeps its row");
+        later.clear();
     }
 
     /// A row whose close reaches its last generation is retired: no open takes it again, so its

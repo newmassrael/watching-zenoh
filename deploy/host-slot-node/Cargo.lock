@@ -1043,7 +1043,6 @@ name = "wz-open-plan"
 version = "0.1.0"
 dependencies = [
  "wz-codecs",
- "wz-node-time",
  "wz-router-core",
  "wz-session-core",
 ]

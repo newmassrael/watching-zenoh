@@ -1,0 +1,14 @@
+title = "a plain way is made with no level read"
+design = "docs/size/steps/decl-receive.md"
+section = "57"
+status = "branch"
+branch = "drx-plain-word-1228"
+change = "I477e187651425067de90799ef79ca08e8804c9f6"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-63"]
+estimate = [-240, 0]
+# DRX-60 to DRX-64 together, at a6d260ba69e against 400fc1c579b: owed at the replacement's finish.
+measured = ["nostd=+480", "pdef=+260", "api=+196", "ship=+52"]
+deletes = ["the levels unpacked and packed again to make a filter's plain way"]

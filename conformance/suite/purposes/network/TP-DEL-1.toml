@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-DEL-1", words = ["and the extensions when Z is set: ... each with M = 0."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b whose Del has a source info extension (id 0x1) and after it an attachment extension (id 0x2), each with M clear."
+then = "The UT indicates the sample of the Push: a delete, with the attachment of the LT."

@@ -286,6 +286,61 @@ fn a_start_the_close_overtook_is_refused_as_closed() {
     });
 }
 
+/// A start of the read task on a closed session is refused as closed and makes no thread. The
+/// CONTROL is the same start on the open session, which asks the system for one. Turned red by a
+/// start that answers a closed session as started.
+#[cfg(feature = "threads")]
+#[test]
+fn a_start_of_the_read_task_on_a_closed_session_is_refused_as_closed() {
+    use wz_capi_port::ReadTaskStartRefused;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim);
+        assert_eq!(
+            engine.start_reader(false, |_| Err(ReadTaskStartRefused::NoThread)),
+            Err(ReadTaskStartRefused::NoThread),
+            "CONTROL: seed {seed:#x}: the open session asks for a thread"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            engine.start_reader(false, |_| Err(ReadTaskStartRefused::NoThread)),
+            Err(ReadTaskStartRefused::Closed),
+            "seed {seed:#x}: the closed session asks for none"
+        );
+        assert!(!SessionDrive::read_task_is_running(&*engine));
+    });
+}
+
+/// A read task the program armed on a session that ended before its run began runs nothing and says
+/// so, whatever ended it: the end of its links leaves the run of the read tasks where it was. The
+/// CONTROL is that the task was still the program's to run, as one run already is not armed.
+/// Turned red by a run that asks for the run alone and not for the session (`Session::runs_in` in
+/// `Session::run_program_reader`).
+#[cfg(feature = "threads")]
+#[test]
+fn a_read_task_run_on_a_session_that_ended_since_its_arm_is_refused() {
+    use crate::ProgramTaskRefused;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        engine.arm_program_reader().expect("no read task runs");
+        end_by_a_step(&sim, router, &engine);
+        assert_eq!(
+            engine.run_program_reader(),
+            Err(ProgramTaskRefused::Stopped),
+            "seed {seed:#x}: the session ended before the run began"
+        );
+        assert_eq!(
+            engine.run_program_reader(),
+            Err(ProgramTaskRefused::NotArmed),
+            "CONTROL: seed {seed:#x}: the refused run took the arm"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// Where a session stands in its life, as a write's door reads it once (`Session::life`): a
 /// prepared session waits for its start until the start takes it, a client its link's end ended
 /// reads closed before its close, and so does a session whose close has begun. The CONTROL is the
@@ -578,7 +633,9 @@ fn an_ended_sessions_filter_goes_with_its_key_given_back() {
                 "demo/ended/p",
                 super::filter_key(None),
                 wz_session_core::link_restriction::EntityLinks::ANY,
-                super::publisher_ask(super::levels_to(Locality::Remote), false),
+                wz_session_core::session_tables::own_key::RowAsk::WriteFilter(
+                    &mut super::publisher_ask(super::levels_to(Locality::Remote), false),
+                ),
             )
             .expect("declared");
         end_by_a_step(&sim, router, &engine);
@@ -747,7 +804,7 @@ unsafe fn owner_reply(
 
 /// An owner's get's end: its tag kept on the owner.
 #[cfg(feature = "local-queryable")]
-unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
+unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64, _end: wz_capi_port::GetOutcome) {
     // SAFETY: the owner is an `Owner` the test leaked.
     unsafe { &*owner.cast::<Owner>() }
         .ended

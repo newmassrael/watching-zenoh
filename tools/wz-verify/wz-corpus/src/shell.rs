@@ -109,8 +109,6 @@ struct Reader<'a> {
     n: usize,
     comments: Vec<(usize, usize)>,
     defs: Vec<(String, usize, usize)>,
-    /// the same of every function, one defined in another's body or in a compound command too
-    inner: Vec<(String, usize, usize)>,
     /// the name of every function, one defined in a `$( )` too
     defines: BTreeSet<String>,
     /// the words of every command, as (start, end)
@@ -125,7 +123,6 @@ impl<'a> Reader<'a> {
             n: text.len(),
             comments: Vec::new(),
             defs: Vec::new(),
-            inner: Vec::new(),
             defines: BTreeSet::new(),
             calls: Vec::new(),
         }
@@ -372,9 +369,6 @@ impl<'a> Reader<'a> {
                     ..
                 }) = stack.pop()
                 {
-                    if !nested {
-                        self.inner.push((name.clone(), first, i));
-                    }
                     if stack.is_empty() && !nested {
                         self.defs.push((name, first, i));
                     }
@@ -628,17 +622,6 @@ pub fn parse_shell(text: &str) -> R<ShellDefs> {
     Ok(ShellDefs { funcs, top })
 }
 
-/// `inner_defs`: every function an executed shell text defines, at any depth (in another's body,
-/// in an `if`), as (name, start, the index after its closing brace) in order of start; None for a
-/// text the reader cannot split.
-pub fn inner_defs(body: &str) -> Option<Vec<(String, usize, usize)>> {
-    let mut reader = Reader::new(body);
-    reader.run(0, false).ok()?;
-    let mut defs = reader.inner;
-    defs.sort_by_key(|d| (d.1, std::cmp::Reverse(d.2)));
-    Some(defs)
-}
-
 /// Every function `text` defines and every command it runs, see [`ShellCalls`].
 pub fn shell_calls(text: &str) -> R<ShellCalls> {
     let mut reader = Reader::new(text);
@@ -661,13 +644,6 @@ pub fn shell_calls(text: &str) -> R<ShellCalls> {
     })
 }
 
-/// `defined_name`: the function a text is the definition of, as [`parse_shell`] cuts one; None
-/// for other code.
-pub fn defined_name(text: &str) -> Option<String> {
-    let m = header_re().match_(text)?;
-    Some(m.get(1).or(m.get(2)).unwrap_or("").to_string())
-}
-
 /// The lines of a shell or python text that are not whole-line comments, a continuation joined
 /// first as the shell joins it.
 pub fn executed(text: &str) -> String {
@@ -683,18 +659,6 @@ pub fn executed(text: &str) -> String {
 fn function_word_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     RE.get_or_init(|| Re::new(r"(?<![\w:.-])[A-Za-z_][\w:.-]*", pyre::NONE))
-}
-
-/// What lists the functions or runs a computed command: `eval`, `compgen`, and `declare` or
-/// `typeset` with `-f` or `-F` and no name after it.
-fn computed_call_re() -> &'static Re {
-    static RE: OnceLock<Re> = OnceLock::new();
-    RE.get_or_init(|| {
-        Re::new(
-            r"(?<![\w./-])(?:eval|compgen)(?![\w./-])|(?<![\w./-])(?:declare|typeset)[ \t]+-[A-Za-z]*[fF][A-Za-z]*(?=[ \t]*(?:$|[;&|)<>]))",
-            pyre::M,
-        )
-    })
 }
 
 /// The name characters a word holds right before an expansion (a quote between them is no break).
@@ -719,24 +683,10 @@ pub fn spelled(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// `computed_calls`: the constructs of a shell text that can call a function by any name, each
-/// as it is written (`eval`, `compgen`, a `declare -f`/`-F` with no name after it).
-/// `function_closure` reads names, so a lane whose texts hold one is keyed by the whole script. A
-/// word that glues an expansion onto the start of a name calls only a function that starts with it
-/// ([`called`]), and is not this.
-pub fn computed_calls(text: &str) -> Vec<String> {
-    let body = executed(text);
-    computed_call_re()
-        .finditer(&body)
-        .iter()
-        .map(|m| py::split_ws(m.whole()).join(" "))
-        .collect()
-}
-
 /// `glued_prefixes`: the name text each word of a shell text glues an expansion onto
 /// (`"netns_net_${n}"` gives `netns_net_`): the word, run as a command, calls a function whose
 /// name starts with it.
-pub fn glued_prefixes(text: &str) -> BTreeSet<String> {
+fn glued_prefixes(text: &str) -> BTreeSet<String> {
     glued_re()
         .finditer(&executed(text))
         .iter()
@@ -916,7 +866,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_spelled_names_and_computed_calls() {
+    fn shell_closure_follows_each_name_a_text_spells() {
         // Red if spelled reads only identifiers: a call of a function whose name holds a - would
         // leave the closure.
         let funcs: IndexMap<String, String> = [("a", "a() { a-b x; }"), ("a-b", "a-b() { :; }")]
@@ -927,12 +877,7 @@ mod tests {
             function_closure(&funcs, ["a"]).contains(&"a-b".to_string()),
             "a function whose name holds a - is followed"
         );
-        // Red if a word glued onto the start of function names counts as a call by any name, or
-        // reaches none of the functions it starts.
-        assert_eq!(
-            computed_calls("eval \"$c\"\ndeclare  -F\ndeclare -f name\ncompgen -A function\n\"layer_${k}\"\necho \"log_${n}s\"\n# eval x\n"),
-            ["eval", "declare -F", "compgen"]
-        );
+        // Red if a word glued onto the start of function names reaches none of the functions it starts.
         let glued: IndexMap<String, String> = [
             ("a", "a() { \"b_t${kind}\"; }"),
             ("b_tool", "b_tool() { c; }"),

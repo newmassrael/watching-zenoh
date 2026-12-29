@@ -92,7 +92,8 @@ pub trait Tap: Send + Sync {
     }
 }
 
-/// The reads or writes of one link that one message crossed as.
+/// The reads or writes of one link that one message crossed as. Messages that a `join-next-write` had
+/// leave together name one write.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TapSpan {
     /// The system port of the link ([`TappedLink::port`]).

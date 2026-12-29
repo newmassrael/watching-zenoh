@@ -344,6 +344,8 @@ fn endpoint(
     let storage = Storage {
         messages: (0..2).map(|_| None).collect::<Vec<_>>().leak(),
         receivers: (0..2).map(|_| None).collect::<Vec<_>>().leak(),
+        last_words: (0..2).map(|_| None).collect::<Vec<_>>().leak(),
+        listeners: &mut [],
         places: (0..places)
             .map(|_| PlaceSlot::default())
             .collect::<Vec<_>>()

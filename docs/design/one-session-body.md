@@ -161,7 +161,7 @@ same case, and the verdict. The reference is `vendor/zenoh-pico` at its pin.
 | the gets asked over a lost link ended at once | `lose_face_link` marking them, `end_gets` | a get ends at its deadline (`src/session/query.c:57`) or as the session is cleared (`src/session/utils.c:203`, its dropper called at `src/session/query.c:31`); a dropped peer ends none | policy, after a test that a get over a lost link still ends at its deadline |
 | the write filters of a lost peer dropped (matching) | the matching read after the loss | `src/net/filtering.c:217` | parity, stays |
 | the declarations sent to a peer that comes up | `replay_face`'s first turn | `src/transport/unicast/accept.c:149`, `src/transport/manager.c:245` | parity, stays |
-| the replay paced over turns | `replay_face` past its first turn, `replays_under_way` | all in one call (`src/session/interest.c:194`) | policy |
+| the replay paced over turns | `replay_face` past its first turn, `replay_turn` | all in one call (`src/session/interest.c:194`) | policy |
 | a second link to a node judged, crossing links settled | `LinkSupervisor::read_node` | each link a peer of its own, pushed with no look at its zid (`src/transport/peer.c:200`): none judged | policy |
 | the dial role standing by for a node another face holds, and dialling it again | `stood_by`, the life's stand-by | a dialled peer is marked done once added and not dialled again (`src/transport/manager.c:320`) | policy |
 | the node of the dial looked up by a scout | `lookup_turn` | scouted in the open (`src/net/session.c:72`, in `_z_open` at `src/net/session.c:510`) | parity, stays; where it runs (the open) is the open's step |

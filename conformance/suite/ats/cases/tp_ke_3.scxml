@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-KE-3 (purposes/network.toml): a Push on what is no key expression gives no sample.
+  TP-KE-3 (purposes/network): a Push on what is no key expression gives no sample.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

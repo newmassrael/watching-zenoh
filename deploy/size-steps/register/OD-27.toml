@@ -1,0 +1,16 @@
+title = "the room of heard events is left as the state lies"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "branch"
+branch = "clock-made-in-place-1228"
+change = "I1612068538b899b61d5c0dfc83fe24d3114a2d76"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# Four lines of a first open, three of data and one of code, read in a trace of an earlier tree and
+# not measured on this one; the images are not measured either.
+estimate = [-200, 50]
+deletes = [
+  "HeardRoom::init_at, which wrote each empty event over zeros",
+]
+after = ["OD-25"]

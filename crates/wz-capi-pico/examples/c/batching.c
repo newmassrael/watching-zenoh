@@ -18,7 +18,7 @@
  * fell inside the burst, so the program prints how many had arrived before each flush and
  * checks only what the contract promises: every put arrives, in order, once the window is
  * flushed or stopped. A session with no transport answers the three calls with
- * _Z_ERR_TRANSPORT_NOT_AVAILABLE; a NULL session, with _Z_ERR_SESSION_CLOSED.
+ * _Z_ERR_TRANSPORT_NOT_AVAILABLE; a NULL session, with _Z_ERR_NULL.
  */
 
 #define EXAMPLE_NAME "example-batching"
@@ -83,9 +83,9 @@ int main(void) {
           "z_declare_subscriber");
 
     /* The calls on a session the program does not hold: refused, and nothing is sent. */
-    CHECK(zp_batch_start(NULL) == _Z_ERR_SESSION_CLOSED, "zp_batch_start(NULL)");
-    CHECK(zp_batch_flush(NULL) == _Z_ERR_SESSION_CLOSED, "zp_batch_flush(NULL)");
-    CHECK(zp_batch_stop(NULL) == _Z_ERR_SESSION_CLOSED, "zp_batch_stop(NULL)");
+    CHECK(zp_batch_start(NULL) == _Z_ERR_NULL, "zp_batch_start(NULL)");
+    CHECK(zp_batch_flush(NULL) == _Z_ERR_NULL, "zp_batch_flush(NULL)");
+    CHECK(zp_batch_stop(NULL) == _Z_ERR_NULL, "zp_batch_stop(NULL)");
 
     z_owned_session_t dialer;
     rc = ex_open_dialer(&dialer, locator);

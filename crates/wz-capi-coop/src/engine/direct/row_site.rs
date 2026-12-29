@@ -36,7 +36,10 @@ impl<'h> PlaceKey<'h> {
     }
 
     /// A form whose places are taken with the session's lock held or not.
-    #[cfg(all(not(wz_one_lock), any(feature = "group", all(test, feature = "std"))))]
+    #[cfg(all(
+        not(wz_one_lock),
+        any(feature = "group", wz_lends_actions, all(test, feature = "std"))
+    ))]
     #[inline(always)]
     pub(in crate::engine) fn unlocked() -> Self {
         Self(PhantomData)
@@ -142,8 +145,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         self.0.try_lend(f)
     }
 
+    /// [`FaceSite::lend`], what `f` left owed on the link told to the place as it lets go.
+    #[cfg(wz_lends_actions)]
+    #[inline(always)]
+    pub(super) fn lend_told_under<U>(
+        &self,
+        _key: PlaceKey<'_>,
+        f: impl FnOnce(&mut DirectParts<L, C, Abi>) -> U,
+    ) -> Option<U> {
+        let site = &self.0;
+        site.lend(|parts| {
+            #[cfg(wz_runtime_link_owes)]
+            let mark = site.facts().write_mark();
+            let lent = f(parts);
+            #[cfg(wz_runtime_link_owes)]
+            site.tell_written(mark, parts);
+            lent
+        })
+    }
+
     /// [`FaceSite::hold_send`], the send let go of before the hold `_key` names ends.
-    #[cfg(any(feature = "group", all(wz_owes_answers, not(wz_place_waits))))]
+    #[cfg(any(
+        feature = "group",
+        wz_replies_in_line,
+        all(wz_owes_answers, any(not(wz_place_waits), feature = "replay-cache"))
+    ))]
     #[inline(always)]
     pub(super) fn hold_send_under<'h>(
         &'h self,
@@ -237,7 +263,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     Session<L, C, Abi>
 {
     /// Take what a face's send place is taken after, to send through it ([`PlaceTurn`]).
-    #[cfg(any(feature = "group", all(wz_owes_answers, not(wz_place_waits))))]
+    #[cfg(any(
+        feature = "group",
+        wz_replies_wait,
+        all(wz_owes_answers, any(not(wz_place_waits), feature = "replay-cache"))
+    ))]
     pub(in crate::engine) fn place_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
         self.turn_of(
             #[cfg(wz_send_lock)]
@@ -329,7 +359,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<impl DerefMut<Target = Confined<EngineState<L, C, Abi>>> + '_> {
         #[cfg(wz_one_lock)]
         {
-            (!self.engine.closed.load(Ordering::Acquire)).then_some(&mut *self.core)
+            (self.engine.shut().is_none()).then_some(&mut *self.core)
         }
         #[cfg(not(wz_one_lock))]
         self.engine.live()

@@ -1,0 +1,11 @@
+asks = [
+    { of = "B-SN-1", words = ["and 0 after the largest. The agreed resolution gives the largest:", "2^14 - 1 for 16 bits,"] },
+    { of = "B-SN-2", words = ["where b comes after a", "modulo that many."] },
+    { of = "B-INIT-8", words = ["and the session runs at the value the InitAck states."] },
+    { of = "B-OPEN-6", words = ["and it is the sequence number ... on each channel."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is opened whose InitAck states sequence numbers of 16 bits, or of the 8 bits the InitSyn states where it states those, and whose OpenAck states the largest of them as the initial sequence number, and the UT has declared a subscriber on a/b."
+when = "The LT sends a reliable Frame of the largest number with a Push on a/b, then a Frame of the same channel of the sequence number 0 with another Push."
+then = "The initial sequence number of the OpenSyn is no larger than the largest, and the UT indicates both samples, the first Frame's first."

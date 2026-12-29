@@ -15,7 +15,7 @@ trust-class flavours of section 2.4 and the `io_uring` path of section 4 are not
 implementation for `platform.os: linux`. Drives one of two reactor
 configurations: (i) `tokio` baseline over `mio` epoll (Phase D.1
 entry default), (ii) `tokio_uring` opt-in over `io_uring` registered
-fixed buffers (Phase D.1 opt-in, kernel ≥ 5.10). Both share the
+fixed buffers (not built; kernel ≥ 5.10). Both share the
 same trait; the difference is the per-driver adapter selecting the
 OS primitive. AP-Rust intrinsics (`sce_intrinsics_runtime_rust`)
 are a sibling concern documented at
@@ -237,7 +237,7 @@ Three driver values for the linux runtime:
 |---|---|---|---|
 | `tokio_udp` | mio epoll | `bytes::BytesMut` heap arena | D.1 (entry default) |
 | `tokio_tcp` | mio epoll | `bytes::BytesMut` heap arena | D.1 |
-| `tokio_uring` | `io_uring` | kernel-registered fixed buffers | D.1 (opt-in, kernel ≥ 5.10) |
+| `tokio_uring` | `io_uring` | kernel-registered fixed buffers | not built (kernel ≥ 5.10) |
 
 Each driver corresponds to one `LinkDriver` impl in the runtime
 crate. Codegen wires `<sce:link><sce:link-class>udp</sce:link-class>`
@@ -264,10 +264,11 @@ version requirement.
 
 ---
 
-## 4. `io_uring` fixed-buffer opt-in (Phase D.1)
+## 4. `io_uring` fixed-buffer opt-in (not built)
 
-ARCHITECTURE §9.5 row 3 documents the `io_uring + fixed buffers`
-substrate as a Phase D.1 opt-in. The trait surface of §2 covers it
+No engine of wz reads a link through `io_uring`; a build that names the
+feature `runtime-tokio-uring` is refused. ARCHITECTURE §9.5 row 3 holds
+the `io_uring + fixed buffers` substrate as a design. The trait surface of §2 covers it
 *without changes* — only the edge actions on the §5.E pool
 lifecycle FSM transitions differ. This section documents the
 mechanical mapping.

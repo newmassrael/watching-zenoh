@@ -3,8 +3,8 @@
 
 //! What a door states of an entity it declares past its key: the ask of an entity whose row
 //! keeps a callback ([`ListenerAsk`], of the callbacks [`OrderCallback`] names), the write filter of a publisher or a querier
-//! ([`FilterOrder`]), and what a declaration refused answers ([`DeclareRefusal`]). The key step
-//! both are declared with is the session's tables' own
+//! ([`FilterOrder`]). The key step both are declared with, and what a declaration refused answers
+//! ([`crate::DeclareRefusal`]), are the session's tables' own
 //! (`wz_session_core::session_tables::own_key`).
 
 use wz_session_core::callbacks::AbiCallbacks;
@@ -12,7 +12,7 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::row_callback::EntityCallback;
 
-use crate::{EngineCallbacks, FilterPlane, PortCallbacks, Refusal, WireKey};
+use crate::{EngineCallbacks, FilterPlane, PortCallbacks, WireKey};
 
 pub use wz_session_core::session_tables::own_key::{non_wild_prefix, HeldDeclaration, OwnPrefix};
 pub use wz_session_core::session_tables::ListenerAsk;
@@ -58,26 +58,6 @@ pub type OrderCallback<A = PortCallbacks> = EntityCallback<
     <A as OrderCallbacks>::Token,
     <A as OrderCallbacks>::Queryable,
 >;
-
-/// Why an entity's declaration on its own key declared nothing, by the step that refused: an ABI
-/// answers a refused declaration of the key at the key's own door, and a refused entity at the
-/// entity's. Either way nothing is held and nothing stays declared.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeclareRefusal {
-    /// The declaration of the entity's own key: a key longer than a row of the session holds
-    /// ([`Refusal::KeyTooLong`]), or one the session refused to declare.
-    Key(Refusal),
-    /// The entity itself, its key's declaration given back.
-    Entity(Refusal),
-    /// The entity's own id, which an entity numbered apart from its row takes between its key
-    /// and its write filter: the session has handed out every one. Its key's declaration given
-    /// back.
-    Id,
-    /// The session's links, before anything is declared: they were lost and the session refuses a
-    /// write to them, and the declaration is one its ABI fails with its first send
-    /// (`KeyStated::needs_link`).
-    Unlinked,
-}
 
 /// The write filter [`crate::SessionApi::declare_write_filter_on_link_set`] declares, as
 /// [`crate::SessionApi::declare_write_filter`]'s arguments name it: what it counts, its key, the

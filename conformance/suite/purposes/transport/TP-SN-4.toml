@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-SN-2", words = ["A receiver discards a Frame", "whose sequence number ... modulo that many."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states sequence numbers of 8 bits, and the UT has declared a subscriber on a/b."
+when = "The LT sends Frames of the reliable channel, each with a Push on a/b, of a sequence number, of the one 63 after it, of the one 64 after that, of the one before the second, and of the one after the second."
+then = "The UT indicates the samples of the first, the second and the last Frame, and no other."

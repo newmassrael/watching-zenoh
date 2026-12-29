@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-DECL-1", words = ["Declare: header flags", "and one declaration."] },
+    { of = "B-DECL-2", words = ["A declaration starts ... its low five bits its id", "subscriber 0x02"] },
+    { of = "B-DECL-4", words = ["A subscriber", "declaration: flags N ... the wire expression"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "A session is established."
+when = "The UT declares a subscriber on a/*."
+then = "The LT reads a Declare holding one subscriber declaration whose wire expression stands for a/*."

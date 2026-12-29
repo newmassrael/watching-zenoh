@@ -49,7 +49,6 @@ use hashbrown::HashMap;
 #[cfg(feature = "alloc")]
 use crate::bounded::{BoundedVec, Static};
 use crate::bounded::{CapacityFull, KeyMaker, KeyUnkept, Profile, Storage};
-use crate::caps;
 #[cfg(feature = "alloc")]
 use crate::row_pool::RowList;
 use crate::session_tables::{Presence, Present};
@@ -962,6 +961,56 @@ impl<'a, V: 'a, T: PeerIds<V, H> + 'a, H: 'a> IdRead<'a, V> for PairedIds<'a, T,
     }
 }
 
+/// How many ids from the first of a range [`least_bound`] looks up before it reads every row: an
+/// application counts its ids up, its entities of every kind in one count, so the next id of a kind
+/// is a few past the last.
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "alloc",
+    feature = "codec-declare",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+const NEAR_IDS: usize = 64;
+
+/// The least id of `ids` that `rows` binds. A walk that takes a table's ids in ascending order asks
+/// it once for each, so the ids next to the range's first are looked up, and every row is read only
+/// where none of them is bound: a walk of ids that count up reads each row once, not once for each id.
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "alloc",
+    feature = "codec-declare",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+pub(crate) fn least_bound<'a, V: 'a>(
+    rows: impl IdRead<'a, V>,
+    ids: core::ops::RangeInclusive<u64>,
+) -> Option<u64> {
+    if let Some(near) = ids
+        .clone()
+        .take(NEAR_IDS)
+        .find(|&id| rows.find(id).is_some())
+    {
+        return Some(near);
+    }
+    #[cfg(test)]
+    crate::slot_map::finds::one();
+    // Not `Iterator::min`, which lays the walk of the table out twice: once to the first id, once
+    // past it.
+    let mut least = None;
+    for (id, _) in rows.into_entries() {
+        if ids.contains(&id) && least.is_none_or(|least| id < least) {
+            least = Some(id);
+        }
+    }
+    least
+}
+
 /// The bound a bind of a pooled table of at most `N` ids takes a row for a NEW id under: `N` where
 /// `admits` admits one more than the `held` ids, none otherwise. A held id is rebound whatever the
 /// count. The quota is a count's alone, so it is asked before the one walk that finds the id or a
@@ -993,6 +1042,7 @@ fn tallied<T, V>(
             Ok(bound)
         }
         Err(back) => {
+            core::hint::cold_path();
             *refused = refused.saturating_add(1);
             Err(back)
         }
@@ -1216,11 +1266,11 @@ impl<V> IdMap<V> for GrowableIdMap<V> {
 }
 
 /// A keyexpr as a peer's table holds it, in the storage policy `P` ([`Storage::Key`]): a
-/// `String` on the growable policy, a buffer of [`caps::MAX_KEYEXPR_BYTES`] bytes on the
+/// `String` on the growable policy, a buffer of [`crate::caps::MAX_KEYEXPR_BYTES`] bytes on the
 /// static one, and the place of a block of the session's key arena on the lent one.
 pub type KeyText<P = Profile> = <P as Storage>::Key;
 
-/// A keyexpr the peer named is longer than [`caps::MAX_KEYEXPR_BYTES`], which a
+/// A keyexpr the peer named is longer than [`crate::caps::MAX_KEYEXPR_BYTES`], which a
 /// table of the static policy cannot hold ([`key_text`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyexprTooLong;
@@ -1254,9 +1304,8 @@ pub fn key_text(literal: &str) -> Result<KeyText, KeyexprTooLong> {
 }
 
 /// The peer's keyexpr aliases: `DeclKexpr.id -> keyexpr`, at most
-/// [`caps::MAX_PEER_KEYEXPR_ALIASES`] where the policy enforces a capacity.
-pub type PeerAliases<P = Profile> =
-    <P as Storage>::Ids<PeerAliasRow<P>, { caps::MAX_PEER_KEYEXPR_ALIASES }>;
+/// [`crate::caps::MAX_PEER_KEYEXPR_ALIASES`] where the policy enforces a capacity.
+pub type PeerAliases<P = Profile> = <P as Storage>::KeyIds<PeerAliasRow<P>>;
 
 /// A row of the peer's keyexpr aliases of the policy `P`: its key's text in the policy's form, and
 /// the key's plan where the policy keeps one.
@@ -1310,9 +1359,8 @@ pub struct PeerDeclaration<P: Storage = Profile> {
 }
 
 /// The subscribers, the queryables or the tokens the peer declared: `id -> (keyexpr,
-/// complete)`, at most [`caps::MAX_REMOTE_DECLS`] where the policy enforces a capacity.
-pub type PeerDeclarations<P = Profile> =
-    <P as Storage>::Ids<PeerDeclaration<P>, { caps::MAX_REMOTE_DECLS }>;
+/// complete)`, at most [`crate::caps::MAX_REMOTE_DECLS`] where the policy enforces a capacity.
+pub type PeerDeclarations<P = Profile> = <P as Storage>::DeclIds<PeerDeclaration<P>>;
 
 /// The declarations of one peer that name a keyexpr the peer had already declared:
 /// `{id -> the id the application was told the keyexpr under}`. A handful at most (a peer says
@@ -1321,7 +1369,7 @@ pub type PeerDeclarations<P = Profile> =
 /// build that holds a registry more than it saves, which is measured (`capability_cost_gate.py`).
 ///
 /// Every alias is an id the peer's table of declarations holds, so a policy that bounds that
-/// table at [`caps::MAX_REMOTE_DECLS`] bounds this one there too. The rows are the policy's
+/// table at [`crate::caps::MAX_REMOTE_DECLS`] bounds this one there too. The rows are the policy's
 /// (`Storage::Aliases`): its sequence of a peer's rows, inline on the static policy, and on the
 /// lent policy whose peers' rows lie in pools the session's faces share a table of a peer's ids in
 /// such a pool, found and rebound by the walk the peer's declarations already take rather than by
@@ -1566,7 +1614,7 @@ impl<S: crate::row_pool::PeerSeq<(u64, u64), H>, H> AliasTable<H> for SeqAliases
 /// such a pool take, so its table adds no searches of its own to the build.
 #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
 #[derive(Default)]
-pub struct IdAliases(PooledIdMap<u64, { caps::MAX_REMOTE_DECLS }>);
+pub struct IdAliases(PooledIdMap<u64, { crate::caps::MAX_REMOTE_DECLS }>);
 
 #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
 impl AliasTable<crate::key_arena::LentKeys> for IdAliases {
@@ -1646,13 +1694,13 @@ mod tests {
     use crate::caps;
 
     /// The aliases of the static policy are inline, as many as the peer's declarations hold:
-    /// each of `MAX_REMOTE_DECLS` is kept, a repeat rebinds its row, and an id is forgotten by
+    /// each of `INLINE_REMOTE_DECLS` is kept, a repeat rebinds its row, and an id is forgotten by
     /// itself.
     #[cfg(feature = "alloc")]
     #[test]
     fn static_aliases_hold_as_many_as_the_declarations() {
         use crate::row_pool::PeerSlot;
-        let ids = caps::MAX_REMOTE_DECLS as u64;
+        let ids = caps::INLINE_REMOTE_DECLS as u64;
         let mut table = DeclaredAliases::<Static>::new_static();
         let keys = crate::bounded::InlineKeys;
         let slot = PeerSlot::Repeats;

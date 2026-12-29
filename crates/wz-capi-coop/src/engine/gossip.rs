@@ -36,7 +36,9 @@ use wz_router_core::gossip::GossipPolicy;
 use wz_router_core::heard_again::HeardAgain;
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps;
-use wz_session_core::driver_loop::{InPlaceRecord, LentDeclare};
+use wz_session_core::driver_loop::InPlaceRecord;
+#[cfg(feature = "declare")]
+use wz_session_core::driver_loop::LentDeclare;
 use wz_session_core::extbound::Bound;
 use wz_session_core::locator_directory::LocatorText;
 
@@ -517,6 +519,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
     /// `declare`, a Declare the face `face` read, handed to the session's gossip: whether it is the
     /// Final of the question the face was asked behind what the session declares, which numbers its
     /// next entity `next`.
+    #[cfg(feature = "declare")]
     pub(super) fn hear_gateway(
         &mut self,
         face: FaceId,
@@ -528,17 +531,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
             gossip.table.declared(face, declare.view(), declared)
         })
     }
+}
 
-    /// Whether the session's gossip has anything for the session's turn to carry out: a node to
-    /// dial, and, where nothing is kept of what a face is owed, a list to send, or a question to a
-    /// face once it was told what the session declares.
-    pub(super) fn gossip_owes(&self) -> bool {
-        self.gossip.as_ref().is_some_and(|gossip| {
-            gossip.owes_dials()
-                || (cfg!(wz_told_at_once)
-                    && (gossip.owes_lists() || (gossip.asks() && self.replays_under_way.none())))
-        })
-    }
+/// Whether the session's gossip has anything for the session's turn to carry out: a node to dial,
+/// and, where nothing is kept of what a face is owed, a list to send, or a question to a face once
+/// every face was told what the session declares.
+pub(super) fn gossip_owes<L, C, Abi>(core: &EngineState<L, C, Abi>) -> bool
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+{
+    core.engine.gossip.as_ref().is_some_and(|gossip| {
+        gossip.owes_dials()
+            || (cfg!(wz_told_at_once)
+                && (gossip.owes_lists()
+                    || (gossip.asks() && core.faces.faces().all(|face| face.replay.finished()))))
+    })
 }
 
 /// Whether the session, which numbers its next entity `next`, numbered one after the question

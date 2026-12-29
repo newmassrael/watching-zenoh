@@ -247,6 +247,14 @@ pub(crate) struct RankedGuard<G> {
     _rank: RankHeld,
 }
 
+#[cfg(feature = "group")]
+impl<G> RankedGuard<G> {
+    /// End the hold here: the lock is let go of, or, where the value is lent under the caller's own
+    /// guard, the lend is over, which takes nothing.
+    #[inline(always)]
+    pub(crate) fn end(self) {}
+}
+
 impl<G: Deref> Deref for RankedGuard<G> {
     type Target = G::Target;
 

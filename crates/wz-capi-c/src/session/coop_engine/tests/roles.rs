@@ -194,11 +194,9 @@ const NO_INTERFACE: &str = "\"no-such-interface\"";
 /// so does a peer, whether it states its south or not, as zenoh's holds every client in a region of
 /// its south (`zenoh/src/net/runtime/region.rs` @ `fn compute_auto_region`) whose broker routes to
 /// each face of it (`zenoh/src/net/routing/hat/broker/pubsub.rs` @
-/// `for ctx in self.owned_face_contexts(&mres) {`). The CONTROL is a peer that answers no Interest,
-/// which the router would answer (`SessionPolicy::kept_from_node`): it hands on neither's. A build
-/// that leaves the answer out has no such policy to state, and its peer that states no south is the
-/// CONTROL. Turned red by a peer that becomes no node, or by one that becomes one under a policy its
-/// router does not do.
+/// `for ctx in self.owned_face_contexts(&mres) {`). A peer that answers no Interest routes as well,
+/// telling its clients unasked, which is every peer of a build that leaves the answer out. Turned
+/// red by a peer that becomes no node, whichever way it tells its clients.
 #[cfg(feature = "router-node")]
 #[test]
 fn a_router_hands_what_one_client_puts_to_the_other() {
@@ -210,11 +208,7 @@ fn a_router_hands_what_one_client_puts_to_the_other() {
             vec![("gateway", south.to_owned())],
             1,
         ),
-        (
-            "a peer that states no south",
-            vec![],
-            usize::from(cfg!(feature = "interest-answer")),
-        ),
+        ("a peer that states no south", vec![], 1),
         #[cfg(feature = "interest-answer")]
         (
             "a peer that answers no Interest",
@@ -222,7 +216,7 @@ fn a_router_hands_what_one_client_puts_to_the_other() {
                 "zext",
                 r#"{ policies: { "interest-answer": "off" } }"#.to_owned(),
             )],
-            0,
+            1,
         ),
     ] {
         let (world, node, [one, other]) = two_clients_of(&at_node);

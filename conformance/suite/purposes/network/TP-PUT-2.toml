@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-ENC-3", words = ["A receiver refuses ... does not fit."] },
+    { of = "B-PUT-1", words = ["and the payload as <u8;z32>."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b and indicated the sample of a first Push."
+when = "The LT sends a Push on a/b whose Put says that its payload is of 2^32 + 7 bytes and has seven, and in the next Frame a Push on a/b of a payload of its length."
+then = "The UT indicates no sample of the Push that is to be refused: that of the last Push, or none where the implementation ended the session."

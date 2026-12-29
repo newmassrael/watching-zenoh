@@ -18,7 +18,6 @@ use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -29,7 +28,7 @@ use crate::cancel::Cancel;
 use crate::clock::Clock;
 use crate::fault::HostError;
 use crate::pixit::Group;
-use crate::stream_link::{Arrival, Heard, LinkEvent, Split, Tapping, WriteRefused};
+use crate::stream_link::{Handing, Heard, HeardBy, LinkEvent, Split, Tapping, WriteRefused};
 use crate::tap::{Carrier, Direction, LinkTap};
 
 /// How long a read waits on the host before it looks whether the link is still held. No host lets
@@ -49,13 +48,12 @@ pub struct GroupLink {
 }
 
 impl GroupLink {
-    /// A member of `group`, whose arrivals go to `events` tagged `key`, timed by `clock`, and
-    /// whose datagrams `tap` is told of. It reads nothing more once `cancel` is given.
+    /// A member of `group`, whose arrivals go `to` who hears it, timed by `clock`, and whose
+    /// datagrams `tap` is told of. It reads nothing more once `cancel` is given.
     pub fn joined(
         group: &Group,
         clock: Arc<dyn Clock>,
-        key: usize,
-        events: Sender<Heard>,
+        to: HeardBy,
         tap: Option<LinkTap>,
         cancel: &Cancel,
     ) -> io::Result<Self> {
@@ -63,19 +61,18 @@ impl GroupLink {
         member.set_read_timeout(Some(READ_STEP))?;
         let writer = writer_to(group)?;
         let own = writer.local_addr()?;
-        let to = group.address();
+        let address = group.address();
         let tapping = tap
             .clone()
-            .map(|tap| Tapping::on(tap, Carrier::Udp, (own, to), key, events.clone()));
+            .map(|tap| Tapping::on(tap, Carrier::Udp, (own, address), &to));
         let dropped = Arc::new(AtomicBool::new(false));
         let reading = Reading {
             member,
             own,
-            group: to,
+            group: address,
             clock: Arc::clone(&clock),
             tap,
-            key,
-            events,
+            handing: Handing::to(to),
             dropped: Arc::clone(&dropped),
             cancel: cancel.clone(),
         };
@@ -130,15 +127,14 @@ struct Reading {
     group: SocketAddr,
     clock: Arc<dyn Clock>,
     tap: Option<LinkTap>,
-    key: usize,
-    events: Sender<Heard>,
+    handing: Handing,
     dropped: Arc<AtomicBool>,
     cancel: Cancel,
 }
 
 impl Reading {
     /// Read datagrams into the events until the link is dropped or cancelled.
-    fn read(self) {
+    fn read(mut self) {
         let mut buffer = vec![0u8; usize::from(u16::MAX)];
         let mut pieces = 0;
         while !self.dropped.load(Ordering::Relaxed) && !self.cancel.is_cancelled() {
@@ -146,9 +142,9 @@ impl Reading {
                 Ok(read) => read,
                 Err(error) if waits_on(&error) => continue,
                 Err(error) => {
-                    let _ = self
-                        .events
-                        .send(Heard::Unread(self.key, HostError::from(error)));
+                    let to = &self.handing.to;
+                    let unread = Heard::Unread(to.key, HostError::from(error));
+                    let _ = to.events.send(unread);
                     return;
                 }
             };
@@ -160,22 +156,17 @@ impl Reading {
             let octets = &buffer[..length];
             if let Some(tap) = self.tap.clone() {
                 let ends = (self.group, from);
-                let events = self.events.clone();
-                Tapping::on(tap, Carrier::Udp, ends, self.key, events).hand(
+                Tapping::on(tap, Carrier::Udp, ends, &self.handing.to).hand(
                     Direction::FromImplementation,
                     at,
                     octets,
                 );
             }
-            let arrival = Arrival {
-                key: self.key,
-                at,
-                event: LinkEvent::Message {
-                    octets: octets.to_vec(),
-                    pieces: pieces..=pieces,
-                },
+            let message = LinkEvent::Message {
+                octets: octets.to_vec(),
+                pieces: pieces..=pieces,
             };
-            if self.events.send(Heard::Link(arrival)).is_err() {
+            if !self.handing.hand(at, message) {
                 return;
             }
             pieces += 1;

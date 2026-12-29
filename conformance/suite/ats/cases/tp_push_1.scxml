@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-PUSH-1 (purposes/network.toml): the Push of a put carries the key expression the put names and
+  TP-PUSH-1 (purposes/network): the Push of a put carries the key expression the put names and
   its payload.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

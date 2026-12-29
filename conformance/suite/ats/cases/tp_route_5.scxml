@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-ROUTE-5 (purposes/transport.toml): a router ends a Request once both faces it sent it to have ended it.
+  TP-ROUTE-5 (purposes/transport): a router ends a Request once both faces it sent it to have ended it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

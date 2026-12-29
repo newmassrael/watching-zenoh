@@ -58,12 +58,37 @@ fn the_next_config_of_the_place_knows_the_document() {
                 );
                 let (again, read) = (&again.state().policies, &read.state().policies);
                 assert_eq!(again.document_owned_address(), Some([192, 0, 2, 7]));
-                assert_eq!(again.document.transport, read.document.transport);
+                assert_eq!(again.document.said.transport, read.document.said.transport);
                 assert!(!again.document.limits.is_empty());
             }
             known
         }
     ));
+}
+
+/// What a document states of the session's gossip.
+#[cfg(feature = "gossip")]
+mod gossip {
+    use super::*;
+
+    /// A document that states how its session gossips is known with that. Turned red by a value of its
+    /// own a document states and is not kept with.
+    #[test]
+    fn a_document_is_known_with_how_its_session_gossips() {
+        let text = "{ scouting: { gossip: { multihop: true } } /* kept with it */ }";
+        assert!(after(
+            text,
+            |_| {},
+            |again| {
+                let known = kept::in_place(again.state_mut(), text.as_bytes());
+                if known {
+                    let gossip = again.state().policies.document_gossip();
+                    assert_eq!(gossip.multihop, Some(true));
+                }
+                known
+            }
+        ));
+    }
 }
 
 /// A text one letter apart is read, where the kept one is known. Turned red by a document known by

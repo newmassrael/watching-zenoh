@@ -181,11 +181,12 @@ struct Answers {
 
 /// No get ends as answered while a reply its queryable was answered `Ok` for is missing: the
 /// stream takes nothing while the first answers are made, each a message its whole wait lets go of,
-/// and takes all again before the rest, whose Final then leaves. Each answer its link let go of is
+/// and takes all again before the rest, whose Final then leaves behind an Err that says the answer was
+/// cut. Each answer its link let go of is
 /// refused to the callback in the call that makes it, a reply, an Err and a reply cut after its
 /// first fragment alike, and each after it is heard, though the numbers of the lost are never seen.
 /// CONTROL: an answer was lost. Turned red by an answer its link let go of answered `Ok` with the
-/// Final sent behind it.
+/// Final sent behind it, or by a Final read as the end of the whole.
 #[test]
 fn no_final_follows_a_lost_reply_answered_as_sent() {
     let long = 2 * usize::from(super::client_config().batch_size) + 100;
@@ -264,13 +265,17 @@ fn answered_through_a_loss(case: &Answers) {
             let of = |kind: &str| s.answers.iter().filter(|a| **a == kind).count();
             (of("reply"), of("final"))
         });
-        assert!(heard < replies, "CONTROL: an answer was lost");
         let told = made.iter().filter(|answer| answer.is_ok()).count();
+        assert!(told < replies, "CONTROL: an answer was lost");
         assert_eq!(
             (heard, finals),
-            (told, 1),
-            "{replies} answers of {lens:?} B: the answers told as sent, and the Final"
+            (told + 1, 1),
+            "{replies} answers of {lens:?} B: the answers told as sent, an Err that says the \
+             answer was cut, and the Final"
         );
+        let last = router.seen(|s| s.responses.last().cloned().flatten());
+        let cut = wz_session_core::reply_stage::ReplyParts::CUT_PAYLOAD;
+        assert_eq!(last.as_deref(), Some(cut), "the Err last");
         let lost = Err(ReplyError::NoRoom);
         assert!(
             made.iter().take(room_at).all(|answer| *answer == lost),
@@ -295,14 +300,15 @@ enum Loses {
 }
 
 /// Where the replies of an answer are held for its Final, a held frame its link let go of carried
-/// replies already told as sent: the query is then ended with no Final, so its requester never takes
-/// a short answer for a whole one, and each reply after the loss is refused, one made later of a kept
+/// replies already told as sent: the query then ends with an Err before its Final, or with neither
+/// where the link took nothing as it ended, so its requester never takes a short answer for a whole
+/// one, and each reply after the loss is refused, one made later of a kept
 /// query among them. The query after it is answered whole. CONTROL: an answer that loses nothing is
-/// heard whole, its Final after it. Turned red by a Final sent behind a lost frame, by a reply
+/// heard whole, its Final after it. Turned red by a Final sent behind a lost frame with nothing said, by a reply
 /// taken after one, or by a mark that outlives the query.
 #[cfg(feature = "query-replies-with-final")]
 #[test]
-fn no_final_follows_a_held_reply_that_was_lost() {
+fn an_error_precedes_the_final_of_a_held_reply_that_was_lost() {
     for (loses, keeps_query) in [
         (Loses::Nothing, false),
         (Loses::Nothing, true),
@@ -377,30 +383,25 @@ fn held_through_a_loss(loses: Loses, keeps_query: bool) {
     }
     sim.rest(&client);
     assert!(!SessionDrive::is_closed(&*client), "the session is kept");
-    let heard = |of: u32| {
-        router.seen(|s| {
-            let count = |kind: &str| {
-                s.answers
-                    .iter()
-                    .zip(&s.answer_ids)
-                    .filter(|(answer, id)| **answer == kind && **id == of)
-                    .count()
-            };
-            (count("reply"), count("final"))
-        })
-    };
+    let heard = |of: u32| super::queryable::heard_of(&router, of);
     let made = made.lock().unwrap().clone();
     let told = made.iter().filter(|answer| answer.is_ok()).count();
     let what = format!("{loses:?}, kept: {keeps_query}: {made:?}");
     if loses == Loses::Nothing {
         assert_eq!(told, made.len(), "CONTROL: {what}");
-        assert_eq!(heard(70), (told, 1), "CONTROL: {what}");
+        assert_eq!(heard(70), (told, 0, 1), "CONTROL: {what}");
     } else {
         assert!(
             heard(70).0 < told,
             "CONTROL: a reply told as sent was lost: {what}"
         );
-        assert_eq!(heard(70).1, 0, "no Final: {what}");
+        // Ended while the link took nothing: neither found room.
+        let ends = usize::from(loses != Loses::AtTheEnd || keeps_query);
+        assert_eq!(
+            (heard(70).1, heard(70).2),
+            (ends, ends),
+            "an Err first: {what}"
+        );
         let lost = Err(ReplyError::NoRoom);
         let last = made.last().copied();
         if loses == Loses::AtTheEnd && !keeps_query {
@@ -418,7 +419,7 @@ fn held_through_a_loss(loses: Loses, keeps_query: bool) {
         sim.rest(&client);
     }
     assert!(router.seen(|s| s.answers.len()) > before, "{what}");
-    assert_eq!(heard(71), (replies, 1), "the query after it: {what}");
+    assert_eq!(heard(71), (replies, 0, 1), "the query after it: {what}");
 }
 
 /// While a program's blocking put waits for its link's room, the session's own lock is free, so
@@ -624,6 +625,71 @@ fn a_peer_that_reads_nothing_leaves_the_sessions_other_peer_its_keep_alives() {
     });
 }
 
+/// The read waits for no room to send the KeepAlive a link owes: with one peer's stream full from the
+/// start, each step of two keep-alive intervals spends no time, the other peer is spoken to within
+/// them, and the full link's own KeepAlive stays owed and goes once its stream has room. CONTROL:
+/// nothing went on the full stream before. Turned red by a KeepAlive that waits for its link's room
+/// (`SessionLinkActions::send_owed_keep_alive`).
+#[cfg(all(feature = "listen", not(wz_runtime_link_owes)))]
+#[test]
+fn a_keep_alive_a_full_link_owes_holds_the_read_of_no_other() {
+    use super::sim::SESSION_HOST;
+    /// The peer beside the one at [`STAND_IN_AT`], whose stream has room.
+    const BESIDE_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+        7447,
+    );
+    /// How far the clock moves between two steps.
+    const STEP_MS: u64 = 100;
+    let config = super::client_config();
+    let interval_ms = config.keep_alive.interval_ms(config.lease_ms);
+    assert!(3 * interval_ms <= config.lease_ms, "CONTROL");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(SESSION_HOST);
+        let _full = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let _beside = sim.tcp_stand_in(BESIDE_AT, 0xc8, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc2),
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    dial_set: crate::DialSet::Every,
+                    ..config
+                })
+                .dial([STAND_IN_AT, BESIDE_AT].map(|at| format!("tcp/{at}"))),
+        );
+        sim.steps_until(&engine, 0, "both links to be up", || engine.faces_up() == 2);
+        sim.rest(&engine);
+        let written = || -> Vec<usize> { sim.recorded_writes().iter().map(Vec::len).collect() };
+        let before = written();
+        sim.withhold_room(STAND_IN_AT);
+        // One step more than two intervals, so each link's tick ends within them.
+        for _ in 0..=2 * interval_ms / STEP_MS {
+            sim.advance_ms(STEP_MS);
+            let from_us = sim.clock().now_us();
+            SessionDrive::step_once(&*engine, 0).expect("the session steps");
+            assert_eq!(
+                sim.clock().now_us(),
+                from_us,
+                "the read waited (seed {seed:#x})"
+            );
+            sim.turn();
+        }
+        let now = written();
+        assert_eq!(now[0], before[0], "CONTROL: the full stream took nothing");
+        assert!(
+            now[1] > before[1],
+            "the other peer was spoken to (seed {seed:#x})"
+        );
+        room_again(STAND_IN_AT);
+        sim.steps_with_time(&engine, 100, "the KeepAlive the full link owed", || {
+            written()[0] > before[0]
+        });
+        assert_eq!(engine.faces_up(), 2, "each link stands (seed {seed:#x})");
+    });
+}
+
 /// Two sessions, each handed to the world, whose gets fill the stream between them
 /// ([`fill_each_other`]).
 #[cfg(all(feature = "listen", feature = "query"))]
@@ -698,12 +764,12 @@ fn fill_each_other(sim: &Sim, opts: &wz_session_core::query_options::QueryOption
 
 /// Two sessions that fill each other's stream ([`fill_each_other`]): the cycle ends once a wait
 /// is spent, by the expiry policy that closes the link. No get is left waiting: each ends with its
-/// link, as a build that names the faces each get's Finals are owed by ends a face's legs with it
-/// (`get-legs-by-face`). CONTROL: each callback answers, and the clock stood until a wait was
-/// spent. Turned red by a wait with no bound, or by a get whose link went unsaid.
-/// `reader-never-waits` is the build in which both finish
+/// link, which takes the legs of its face. CONTROL: each callback answers, and the clock stood until
+/// a wait was spent. Turned red by a wait with no bound, or by a get whose link went unsaid. A link
+/// that keeps no rest ends at a reply its stream took in part, which its session finds at its next
+/// keep-alive's tick where nothing wakes it. `reader-never-waits` is the build in which both finish
 /// (`two_sessions_that_fill_each_others_stream_with_answers_both_finish`).
-#[cfg(all(feature = "listen", feature = "query", feature = "get-legs-by-face"))]
+#[cfg(all(feature = "listen", feature = "query"))]
 #[test]
 fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
     use super::get::remote_get;
@@ -713,9 +779,15 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
         let opts = remote_get().with_consolidation(ConsolidationMode::None);
         let Filling { a, b, legs, made } = fill_each_other(&sim, &opts);
         let before = sim.clock().now_us();
-        sim.turns_until("every get to end", || {
-            legs.iter().all(|leg| leg.lock().unwrap().ended)
-        });
+        let ended = || legs.iter().all(|leg| leg.lock().unwrap().ended);
+        let mut unseen_us = 0;
+        if cfg!(wz_runtime_link_owes) {
+            sim.turns_until("every get to end", ended);
+        } else {
+            // A keep-alive's interval, which the drain's bound is as well.
+            unseen_us = drain_us();
+            sim.turns_with_time(10, "every get to end", ended);
+        }
         let spent = sim.clock().now_us() - before;
         assert_eq!((a.faces_up(), b.faces_up()), (0, 0), "the link is closed");
         assert!(
@@ -723,73 +795,9 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
             "CONTROL: a callback answers"
         );
         assert!(
-            (WAIT_US..=2 * WAIT_US + drain_us()).contains(&spent),
-            "one wait of each session at most ends it, and the close's drain: {spent} us (seed \
-             {seed:#x})"
-        );
-    });
-}
-
-/// Two sessions that fill each other's stream ([`fill_each_other`]) in a build that counts each
-/// get's Finals, as zenoh-pico's pending query counts them: the bound ends the cycle and closes the
-/// link as it does where a get's legs name their faces, and a get the link left unanswered, whose
-/// count names no face, stands past the loss until its deadline ends it. CONTROL: each callback
-/// answers, the link closes within one wait of each session and the close's drain, and a get
-/// stands once it closed. Turned red by a wait with no bound, by a loss that ends a counted get,
-/// or by a get that outlives its deadline. A link that keeps no rest ends at a reply its stream
-/// took in part, which its session finds at its next keep-alive's tick where nothing wakes it.
-#[cfg(all(
-    feature = "listen",
-    feature = "query",
-    not(feature = "get-legs-by-face")
-))]
-#[test]
-fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound_and_their_gets_by_the_deadline()
-{
-    use super::get::remote_get;
-    use wz_session_core::query_mode::ConsolidationMode;
-    /// Each get's deadline, past the bound and the close's drain.
-    const DEADLINE_MS: u32 = 10_000;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let mut opts = remote_get().with_consolidation(ConsolidationMode::None);
-        opts.timeout_ms = DEADLINE_MS;
-        assert!(
-            2 * WAIT_US + drain_us() < u64::from(DEADLINE_MS) * 1_000,
-            "CONTROL: the deadline lies past the bound"
-        );
-        let asked = sim.clock().now_us();
-        let Filling { a, b, legs, made } = fill_each_other(&sim, &opts);
-        let closed = || a.faces_up() == 0 && b.faces_up() == 0;
-        let mut unseen_us = 0;
-        if cfg!(wz_runtime_link_owes) {
-            sim.turns_until("the link to close", closed);
-        } else {
-            // A keep-alive's interval, which the drain's bound is as well.
-            unseen_us = drain_us();
-            sim.turns_with_time(10, "the link to close", closed);
-        }
-        let spent = sim.clock().now_us() - asked;
-        assert!(
             (WAIT_US..=2 * WAIT_US + drain_us() + unseen_us).contains(&spent),
             "one wait of each session at most ends it, and the close's drain: {spent} us (seed \
              {seed:#x})"
-        );
-        assert!(
-            made.iter().any(|made| *made.lock().unwrap() > 0),
-            "CONTROL: a callback answers"
-        );
-        assert!(
-            legs.iter().any(|leg| !leg.lock().unwrap().ended),
-            "CONTROL: a get stands once the link closed (seed {seed:#x})"
-        );
-        sim.turns_with_time(10, "every get to end", || {
-            legs.iter().all(|leg| leg.lock().unwrap().ended)
-        });
-        let lived = sim.clock().now_us() - asked;
-        assert!(
-            lived >= u64::from(DEADLINE_MS) * 1_000,
-            "a get ended by its deadline, not by the loss: {lived} us (seed {seed:#x})"
         );
     });
 }

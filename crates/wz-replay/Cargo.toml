@@ -40,6 +40,9 @@ path = "src/main.rs"
 default = ["live"]
 live = ["dep:zenoh", "dep:log"]
 
+[lints]
+workspace = true
+
 [dependencies]
 # The SOURCE of a replay: `samples` pairs a keyexpr with the payload underneath
 # it, using the same walk the field layer uses. A second extraction here would

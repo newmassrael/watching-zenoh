@@ -20,6 +20,7 @@
 //! joined links is listed a row for each, read off the face's actions under the session's lock.
 
 use super::*;
+#[cfg(not(any(feature = "told-link-facts", feature = "link-accessors")))]
 use wz_runtime_coop::faces::LinkWire;
 #[cfg(feature = "link-facts")]
 use wz_runtime_coop::faces::{LinkCounts, LinkLoss};
@@ -64,8 +65,9 @@ impl RowTexts for FaceTexts<'_> {
 /// The row a reader of the session's faces asks their walk for ([`Telling::read_row`]).
 #[derive(Clone, Copy)]
 pub(super) enum AskedRow {
-    /// The row at this cursor of those that stand, in the order [`Telling::standing_faces`] lists
-    /// them: a face that holds joined links counts a row for each.
+    /// The row at this cursor of those the session lists, in the order
+    /// [`Telling::standing_faces`] lists them: a face that holds joined links counts a row for
+    /// each.
     Standing(usize),
     /// The row at this cursor of the faces as the changes taken out announced them, asked while a
     /// history holds the hand-out, so no change is taken out between two rows.
@@ -97,7 +99,7 @@ const PLACE_CELLS: usize = if cfg!(wz_face_joins) { 2 } else { 1 };
 
 /// The cells of the rows of the members of the groups a session joins, as the build fixes them.
 #[cfg(feature = "group")]
-const MEMBER_CELLS: usize = crate::arena::GROUP_FACES * group::GROUP_MEMBERS;
+const MEMBER_CELLS: usize = crate::arena::GROUP_FACES * crate::arena::GROUP_MEMBERS;
 /// See the form of a build that joins groups.
 #[cfg(not(feature = "group"))]
 const MEMBER_CELLS: usize = 0;
@@ -122,7 +124,7 @@ const MEMBER_SEAT: u32 = 1 << 31;
 // member's seat keeps its group's place in, and the fixed rows of a member table below its bits.
 const _: () = assert!(crate::arena::MAX_FACE_SETS <= 1 << (31 - MEMBER_ROW_BITS));
 #[cfg(feature = "group")]
-const _: () = assert!(group::GROUP_MEMBERS <= 1 << MEMBER_ROW_BITS);
+const _: () = assert!(crate::arena::GROUP_MEMBERS <= 1 << MEMBER_ROW_BITS);
 // The seats lent are as many as the queue holds at most.
 const _: () = assert!(FACE_SEATS <= wz_session_core::face_plane::MOST_SEATS);
 
@@ -187,20 +189,22 @@ impl RowAt {
     }
 }
 
-/// The row of the face whose row is `face`, as it was `announced` or as it stands: `None` for a
-/// face that does not stand so.
+/// The row of the face whose row is `face`, as it was `announced` or as the session lists it
+/// (`FaceRec::listed`): `None` for a face that does neither.
 fn face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     face: &FaceLocked<C, L, Abi>,
     announced: bool,
 ) -> Option<&FaceLinkRow> {
-    if announced {
+    let facts = if announced {
         match face.told.untold.announced() {
             Announced::Absent => return None,
             Announced::As(row) => return Some(row),
-            Announced::AsItStands => {}
+            Announced::AsItStands => FaceRec::facts(face),
         }
-    }
-    FaceRec::facts(face)?.standing_row()
+    } else {
+        FaceRec::listed(face)
+    };
+    facts?.standing_row()
 }
 
 /// What a link said beyond its row, where its place keeps it: none of a group's member and of a
@@ -267,7 +271,7 @@ fn counted<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engine
     at: usize,
     face: &FaceLocked<C, L, Abi>,
 ) -> Option<CountedFace> {
-    let facts = FaceRec::facts(face)?;
+    let facts = FaceRec::listed(face)?;
     facts.standing_row()?;
     #[cfg(wz_face_joins)]
     let (links, loss) = match joined_losses(direct, at) {
@@ -425,14 +429,21 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 
     /// The faces that stand (`wz_capi_port::SessionApi::face_snapshots`): each face's as its link said it
     /// came up, then each member of a group the session joined, a transport of its own as both
-    /// upstreams report it, read from its peer row of the group's face (`group`).
-    fn standing_faces(&self, direct: &direct::DirectRows<L, C, Abi>) -> Vec<FaceSnapshot>;
+    /// upstreams report it, read from its peer row of the group's face (`group`). With `listed`, a
+    /// face whose link is about to answer its peer's open too (`FaceRec::listed`): a watcher's
+    /// history leaves it out, as the watcher is told of it as it comes up.
+    fn standing_faces(
+        &self,
+        direct: &direct::DirectRows<L, C, Abi>,
+        listed: bool,
+    ) -> Vec<FaceSnapshot>;
 
     /// [`Self::standing_faces`], each face of a link beside what `read` reads off the facts its
     /// link came up with, and each member of a group beside `None`, which came up by no link.
     fn standing_faces_with<'a, X>(
         &'a self,
         direct: &'a direct::DirectRows<L, C, Abi>,
+        listed: bool,
         read: impl Fn(&UpFacts) -> X + 'a,
     ) -> impl Iterator<Item = (FaceSnapshot, Option<X>)> + 'a;
 
@@ -528,7 +539,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     UntoldChange::Came(_) => FaceEventKind::Up,
                                     UntoldChange::Went(()) => FaceEventKind::Down,
                                 };
-                                let row = self.member_row(group.row(), &facts);
+                                let row = self.member_row(group.nth().row(), &facts);
                                 break 'found (at, kind, Some(row), Said::default());
                             }
                         }
@@ -576,7 +587,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         };
                         let Some(rest) = left.checked_sub(1) else {
                             let at = RowAt::Member(at, row);
-                            let row = self.member_row(group.row(), &facts);
+                            let row = self.member_row(group.nth().row(), &facts);
                             break 'found (at, FaceEventKind::Up, Some(row), Said::default());
                         };
                         left = rest;
@@ -643,7 +654,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let loss = joined_loss_at(direct, at, told.row.link).or_else(|| own_loss(face));
                 #[cfg(not(wz_face_joins))]
                 let loss = own_loss(face);
-                face_facts(at, face, FaceRec::facts(face)?, loss)
+                face_facts(at, face, FaceRec::listed(face)?, loss)
             }
             // A standing row is a face's or a member's: the change of one link of a face is untold.
             #[cfg(wz_face_joins)]
@@ -736,8 +747,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }))
     }
 
-    fn standing_faces(&self, direct: &direct::DirectRows<L, C, Abi>) -> Vec<FaceSnapshot> {
-        self.standing_faces_with(direct, |_| ())
+    fn standing_faces(
+        &self,
+        direct: &direct::DirectRows<L, C, Abi>,
+        listed: bool,
+    ) -> Vec<FaceSnapshot> {
+        self.standing_faces_with(direct, listed, |_| ())
             .map(|(face, _)| face)
             .collect()
     }
@@ -745,6 +760,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn standing_faces_with<'a, X>(
         &'a self,
         direct: &'a direct::DirectRows<L, C, Abi>,
+        listed: bool,
         read: impl Fn(&UpFacts) -> X + 'a,
     ) -> impl Iterator<Item = (FaceSnapshot, Option<X>)> + 'a {
         #[cfg(feature = "group")]
@@ -752,9 +768,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let rows = &self.faces;
         let faces = rows.placed().filter_map(move |(index, place)| {
             let face = place;
-            // What the link says beyond its row is read off it here, with the snapshot that
-            // takes the heap anyway: kept in the facts, its names would take the heap when
-            // the link comes up, after the open.
+            // What the link said beyond its row as it came up, which nothing changes while it
+            // lives: read where the face keeps it, as its watchers are told it, and not off the
+            // link, whose place a send on another thread may hold now.
+            #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
+            let link = place.told.said.as_ref().cloned().unwrap_or_default();
+            // A build whose faces keep none reads it off the link, and one held now says nothing
+            // beyond its row.
+            #[cfg(not(any(feature = "told-link-facts", feature = "link-accessors")))]
             let link = match face.link.wire().map(|wire| {
                 wire.try_session(|session| SnapshotFacts::of_actions(&*session.actions))
             }) {
@@ -766,7 +787,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 groups,
             };
-            let facts = FaceRec::facts(face)?;
+            let facts = if listed {
+                FaceRec::listed(face)
+            } else {
+                FaceRec::facts(face)
+            }?;
             let snapshot = facts.snapshot(&link, &texts)?;
             #[cfg(wz_face_joins)]
             let snapshot = with_joined_links(direct, index, snapshot);
@@ -782,7 +807,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 groups,
             };
             group.members().map(move |(_, facts)| {
-                let row = self.member_row(group.row(), &facts);
+                let row = self.member_row(group.nth().row(), &facts);
                 let mut face = FaceSnapshot::of_face_row(&row);
                 if let Some(link) = LinkSnapshot::of_row(&row, &texts) {
                     face.links = wz_session_core::face::FaceLinks::one(link);
@@ -1201,7 +1226,7 @@ mod seat_tests {
                     #[cfg(feature = "group")]
                     RowAt::Member(place, 0),
                     #[cfg(feature = "group")]
-                    RowAt::Member(place, group::GROUP_MEMBERS + 7),
+                    RowAt::Member(place, crate::arena::GROUP_MEMBERS + 7),
                 ]
             })
             .collect();

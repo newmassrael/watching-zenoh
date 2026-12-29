@@ -26,11 +26,10 @@ The second line registers, under the name `.gitattributes` gives each
 (`wz-<name>`), every merge driver a `[land.merge.<name>]` of `bx.toml`
 declares: the row tables, the tokio exit ratchet, the red lanes, the size
 ledger, the derived files, the notes' row tables and the build profiles.
-Each is the declared command followed by
-`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`, which
-gives a branch whose copy of the program predates its arguments git's text
-merge; %L keeps the conflicts of git's inner merge of two merge bases inside
-the outer one. Run it again when a landing changes a declaration. A clone
+Each is the declared command followed by the second half `merge_drivers.py`
+states: where the branch's copy of the program predates its arguments, it
+writes git's text merge into the file and leaves the path unmerged, so the
+merge stops there and a person reads it. Run it again when a landing changes a declaration. A clone
 without a driver falls back to git's text merge of its paths, silently, so
 `merge_drivers.py --check --clone` refuses it by the driver's name in the
 land preflight and in pre-push gate 0d. The landing queue's integrator does
@@ -59,7 +58,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   `MNEMOSYNE_REV` and `MNEMOSYNE_MAX_SCHEMA` together, in their own
   commit. (4) `mnemosyne-cli validate-workspace` -- blocks any commit
   that introduces a new T1 orphan or a resolved-but-still-ledgered
-  entry (drift catch).
+  entry (drift catch). A commit that stages no file the validator reads
+  is not asked for (`scripts/lib/validate_once.py --commit`).
 - **commit-msg** -- enforces `COMMIT_FORMAT.md` (subject and body
   <=72 bytes per line, no multi-line bullet wraps, no
   Co-Authored-By / "Generated with Claude Code" / emoji).
@@ -86,9 +86,11 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   about 90 minutes. Historical warm timings are not a current runtime budget.
 
   **What a landing changes compiles before it** (owner, 2026-12-26; gate 1p):
-  the library that ships, where what it is built by moved, and the packages that
-  changed, each `cargo check` in its default form, and the session core's
-  library with every feature on, in the fleet (`scripts/lib/land_compiles.py`). The integrator starts it beside the derive
+  the library that ships, with the features of each release profile, where what it
+  is built by moved, the packages that changed, each `cargo check` in its default
+  form, and the session core's library with every feature on and with all but what
+  raises a bound, in the fleet (`scripts/lib/land_compiles.py`). An item judged
+  alone, whose pass by itself lands nothing, is asked for no build. The integrator starts it beside the derive
   and the hook (`[land.ahead]` of `bx.toml`), and the hook waits for what is
   left and says for how many seconds. A build that fails returns the item. No
   test, lint or other form is asked before a landing.

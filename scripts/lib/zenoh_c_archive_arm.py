@@ -383,14 +383,13 @@ CAPABILITY_FEATURES = frozenset({
     "multicast-loopback",
     "group-join-retry",
     "group-answer-resume",
-    # Behaviours of a link and of a get, each on in the default as zenoh-c's session runs it: a
-    # client's open held on the endpoint it retries, a keep-alive paced after the last send, a
-    # key expression told to a node once it asked, a get's legs ended by the face that owed them.
+    # Behaviours of a link, each on in the default as zenoh-c's session runs it: a client's open
+    # held on the endpoint it retries, a keep-alive paced after the last send, a key expression
+    # told to a node once it asked.
     # No door and no type of the ABI, so none moves an axis.
     "connect-holds-endpoint",
     "keep-alive-after-send",
     "keyexpr-declare-on-interest",
-    "get-legs-by-face",
     # A listen locator tried once behind the open, and a connection past the handshakes closed at
     # once, each on in the default as zenoh-c's session does them: behaviours of the session, no
     # door and no type, so neither moves an axis.

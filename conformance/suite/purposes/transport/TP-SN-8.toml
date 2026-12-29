@@ -1,0 +1,11 @@
+asks = [
+    { of = "B-FRAME-2", words = ["The QoS extension of a Frame", "is id 0x1, a 64-bit integer, M = 1.", "Its value's bits 2 to 0 are the priority", "A Frame or a Fragment without it is of priority 5 (data)."] },
+    { of = "B-SN-1", words = ["A channel is one reliability and one priority."] },
+    { of = "B-SN-2", words = ["A receiver discards a Frame", "whose sequence number ... on the same channel,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and the UT has declared a subscriber on a/b."
+when = "The LT sends reliable Frames, each with a Push on a/b: one of the priority 2 and one with no QoS extension, both of the initial sequence number, then one of the priority 5 and that number, and one of the priority 5 and the next."
+then = "The UT indicates the samples of the first, the second and the last Frame, and not that of the third."

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-ROUTE-4 (purposes/transport.toml): a router sends a Push on to each of two faces that declared a
+  TP-ROUTE-4 (purposes/transport): a router sends a Push on to each of two faces that declared a
   subscriber it matches, once.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -404,3 +404,151 @@ in its lock and its socket's write (`vendor/zenoh-pico/src/transport/common/tx.c
 What a send does is unchanged. The sizes are not measured yet. The split of the send into the half
 that hands over and the half that answers (TL-2) is built on this step, and so are the link's rare
 states as one word (S2W-2).
+
+## 12. TL-2: a send is answered by one body and written by one
+
+A send's one body judged the message, wrote it, handed the batch to the link and answered it, all in
+one frame, which stood under the stream's write. The first form of the split (one body that wrote or
+answered, told by a type which) kept two of everything a send reads: the band and the drop were read
+in both bodies, the group's mark was set on the route in both, and a build that aggregates links
+answered in the body that wrote. The send is now two bodies with one part each:
+
+| body | what it does | what stands on its frame |
+|---|---|---|
+| `dispatch_network_message_in` | the deferral, the gate, the link chosen, the Control barrier; then the filled batch's hand-over and the answer | the link's own write |
+| `push_message` | the conduit's lock, the room, the number and the frame (`TxRoute::push`) | the message's encoder, and nothing of the link |
+
+Where the session's senders hold it across a send whole (`SessionRuntime::SENDS_UNDER_ONE_HOLD`), the
+writing body has a frame of its own, gone before the batch leaves. Where each conduit has a lock of
+its own, the batch leaves under that lock as it did, and the writing body lies in the answering one.
+What a send does is unchanged.
+
+| deleted | what stands for it |
+|---|---|
+| `Written` | the push's own answer (`Pushed`) |
+| `SENDS_BEHIND`, `dispatch_whole`, `dispatch_behind` | the one body, in every form |
+| the band and the drop read by the answer | the answering body's, handed on |
+| the group's mark set twice on the route | `message_route` |
+| the tail that told the link's writer in a session whose links have none | `SessionRuntime::LINKS_HEAR_STAGED` |
+
+The split did not stand (section 14): the writing body's frame was as deep as the one it left, and the
+two bodies cost every message 69 instructions.
+
+## 13. TL-3, taken back (TL-3b): a put's decision is gone before its legs
+
+Taken back: it deepened what it was to lower. Read on the machine at 7e78ed868962, one thread, default
+settings (the deepest call of a session, bytes):
+
+| scene, session | before | with the step |
+|---|--:|--:|
+| fan, 1 | 3,320 | 5,176 |
+| main, 1 | 3,272 | 4,520 |
+| second, 1 | 3,096 | 4,520 |
+| pair, 2 | 3,720 | 4,520 |
+
+`put_on_faces` stood at 1,120 bytes and came to 2,192, with `take_for_faces` 1,344 below it while a put
+is decided or its plan kept. The take handed its record and the faces it reached back by value: the
+answer's place and the places they were moved to both lie on the frame of the body that sends the
+legs, and the take's own copy under them. The interval of a put of 8 bytes whose plan
+stands reads 1,016 with the step as without it. The frame of 600 bytes it was built
+on was a sum of slots on paper and was read on no image. A step that parts these bodies writes what
+the take leaves into one place its caller lends, and is judged by frames read off the built images
+before it is handed in.
+
+What the step said follows.
+
+The deepest put of a session with one thread goes to its faces through `Session::put_on_faces`,
+which took the session, decided the put and sent its legs in one frame of 1,120 bytes. What lay in it
+while the link was written, each size read by the compiler in a build of one thread with a place for
+each face, reports, node lists and groups beside the links:
+
+| what the frame held | bytes | who reads it once the session is let go of |
+|---|---|---|
+| the decision (`PutGoes`): the put's record 144, its reach 88 | 240 | the record alone |
+| the faces it reached (`DroppedOn`) | 144 | every pass of the legs |
+| the groups it reached | 144 | the groups' legs, where groups lie beside the links |
+| the places a report is kept by | 136 | the legs of a put that states a report |
+| the leg | 64 | every leg |
+| the put as its group is sent it, the wait, the take's arguments and saved registers | the rest | the wait |
+
+The take is a body of its own, `take_for_faces`, whose frame is gone before the first leg:
+
+| body | what lies on its frame |
+|---|---|
+| `take_for_faces` | the decision, the reach, the answer of `decide_put`, what a plan is kept by |
+| `put_on_faces` | what the take left (`TakenPut`: the record, the key's name, the faces), the leg, the wait |
+| `put_on_faces_told` | the places of a report, for a put that states one |
+
+| deleted | what stands for it |
+|---|---|
+| the reach and the decision under the legs | `TakenPut`, the record alone |
+| the groups' places under the legs of a session whose groups are no leg of a face | `TakenTo::Groups` |
+| a report's places under a put that states none | `put_on_faces_told` |
+| a leg made in the take where each face has a place | `named_of`, which names the key alone |
+
+What a put does is unchanged. The frame and the bytes go in row TL-3 once measured; the put's chain
+stands at 3,160 bytes and is to stand below 2,984.
+
+## 14. TL-4: a send in one body, its chain of fragments out of it
+
+Section 12's split left 144 bytes under the link's write and put 448 under the message's encoder, and
+the encoder is the deeper of the two wherever a put brings an encoding. What a message ran, d9's count
+at 6223d1bba190 against 545bf673f81, one put of 8 bytes:
+
+| body | before the split | after |
+|---|--:|--:|
+| `dispatch_network_message_in` | 294 | 128 |
+| the writing body | - | 235 |
+| both | 294 | 363 |
+
+The 69 are what a second body costs and nothing the message needs:
+
+| what is done twice | how |
+|---|---|
+| a frame entered and left | the six saved registers, the reservation, the call |
+| the route made | the group's mark, the link, the session's transmit state |
+| the message's band, channel and ride read | off the message, in each body |
+| the answer | packed as the write returns, unpacked, and packed again once the batch left |
+
+What lay on the writing body's frame, read off its code in the image of one thread and one link (320
+bytes):
+
+| slots | bytes | who reads them |
+|---|--:|---|
+| the chain of fragments: its plan, its span, its bounds, its own copy of the deadline | about 130 | a message that does not fit one frame |
+| the answers of the two encoder calls | 48 | every message, one of them |
+| the deadline | 32 | a message that waits for room |
+| the route, the body, what the registers do not hold | the rest | every message |
+
+So the chain is a body of its own, `PlaceState::chain`, with its plan and its bounds on its frame, and
+the send is one body again. A chain kept for its sender is the same body, gone on with from what the
+place keeps.
+
+| deleted | what stands for it |
+|---|---|
+| `push_message_apart`, `SessionRuntime::SENDS_UNDER_ONE_HOLD`, `PushOn::behind` | the one body |
+| `Pushed::Filled`, `TxRoute::send_filled`, `SendPlace::write_riding`, `filled`, `send_filled`, the place's `waits` | the batch sent where it is filled |
+| `chain_from` beside `chain`, the deadline copied into each | `chain`, which spends the sender's own |
+
+The step is judged by three numbers: what a message runs no more than before the split, the send's one
+frame below 336 bytes, and no image larger. Frames read off the built images, in bytes with the
+return address:
+
+| image | a message, before | with the step | a chain of fragments, before | with the step |
+|---|--:|--:|--:|--:|
+| one thread, no std | 384 | 208 | 384 | 464 |
+| default | 464 | 272 | 464 | 528 |
+
+The images grew (row TL-4): 16 bytes in the one of one thread, 320 to 384 in the others. Read on the
+default image, call site by call site, there are two causes:
+
+- The send and its chain are 2,958 bytes in two bodies, where the two bodies before were 2,831: the
+  chain lends, releases and refuses for itself.
+- Each body that sends grew by 1 to 37 bytes, some 200 together, though it is written as it was. A
+  session's handle is two pointers, its core and its link. While the send handed the handle on to its
+  second body it took the handle's address; now it only reads the two pointers, so the compiler has
+  every caller load both and pass them, and the callers of those callers too.
+
+The second is paid by a handle of one pointer in a build whose session has one link, its core and its
+link in one place, not by keeping the compiler from passing the two. What a message runs is not
+measured yet.

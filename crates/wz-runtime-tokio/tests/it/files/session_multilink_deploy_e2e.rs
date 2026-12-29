@@ -602,7 +602,7 @@ async fn deploy_active_dial_side_aggregates_through_the_loop() {
 /// (`initiate_and_open_session_with_multilink` — the same one the loop's dial path
 /// uses) + `select_link` over real TCP, proving distinct-priority Puts SEGREGATE
 /// onto two distinct physical links. It does NOT prove (a) the specific band->link
-/// mapping (the y217 recording-driver unit, `multilink.rs`), nor (b) the production
+/// mapping (the session core's `handshake::joined_links` tests), nor (b) the production
 /// loop's PER-ID auto-assignment (`multilink_priority_range` at the dial sites)
 /// driving a ROUTING decision — A is a manual generator
 /// passing EXPLICIT bands, so those helpers are proven here only by the accept_loop

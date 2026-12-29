@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-ZENC-1", words = ["An encoding is a variable-length integer whose bit 0 is the flag S and whose other bits are the encoding id, then, when S is set, a schema as <u8;z8>."] },
+    { of = "B-PUT-1", words = ["E (bit 6, an encoding follows)", "when E is set, the encoding (B-ZENC-1);"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established, the UT has declared a subscriber on fence, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts on a/b with the encoding text/plain;utf-8, and the LT sends on fence a Put of the encoding id and the schema it read; then the same with the encoding application/json."
+then = "The first Put the LT reads carries an encoding with a schema and the second one an encoding, each before the payload whole, and the UT indicates each sample on fence with the encoding it put with."

@@ -8,9 +8,9 @@
 
 use crate::network_message::NetworkMessage;
 use crate::qos::Priority;
-#[cfg(wz_data_send)]
 #[cfg(all(wz_data_send, feature = "codec-frame"))]
 use crate::transport_tx::LossAnswer;
+#[cfg(wz_data_send)]
 use crate::transport_tx::{size_hint, OutboundMessage};
 
 /// An owned network message a transport sends, with how it is sent: the channel it rides and, for

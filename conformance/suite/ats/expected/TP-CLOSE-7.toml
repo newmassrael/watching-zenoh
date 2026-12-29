@@ -5,20 +5,9 @@ format_version = 1
 zenoh-pico = "excluded"
 wz-pico = "excluded"
 zenoh = "pass"
-wz-zenoh = "fail"
+wz-zenoh = "pass"
 zenoh-c = "pass"
-wz-zenoh-c = "fail"
-
-[[why]]
-libraries = ["wz-zenoh", "wz-zenoh-c"]
-text = '''
-wz's router ends the session, and takes the queryables of its peer out of its tables, and tells the
-faces that asked for them of the tokens alone (`FaceRouter::deregister`): lt1 reads the undeclaration
-of the token, and none of the queryable. zenoh takes both back from its other faces.
-'''
-sources = [
-    '`zenoh/src/net/routing/dispatcher/face.rs` @ `hat.unpropagate_queryable(ctx.reborrow(), res.clone());`',
-]
+wz-zenoh-c = "pass"
 
 [faults]
 NamesWhole = "pass"

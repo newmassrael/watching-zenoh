@@ -283,6 +283,8 @@ def append(paths: list[Path], first: int | None, say: Callable[[str], None], sto
             refused.append(f"the store's inventory cannot be read: {err!r}")
     asked: list[str] = []
     citing: dict[str, list[Path]] = {}
+    #: The text each file was judged by. The checkout may have moved off it by the time a gate has answered.
+    judged = {edit.path: edit.text for edit in edits}
     with tempfile.TemporaryDirectory() as tmp:
         #: Where each text file of `tmp` comes from, by its name there: the file, the key and the line of
         #: its table (0 of a round's).
@@ -292,7 +294,8 @@ def append(paths: list[Path], first: int | None, say: Callable[[str], None], sto
             outdir = Path(tmp) / str(at)
             try:
                 impact = emit(path, outdir)
-            except NotARound as err:
+                judged[path] = path.read_text(encoding="utf-8")
+            except (NotARound, OSError) as err:
                 refused.append(str(err))
                 continue
             for section in dict.fromkeys(i.removeprefix("§") for i in impact.split(",")):
@@ -312,7 +315,7 @@ def append(paths: list[Path], first: int | None, say: Callable[[str], None], sto
                 asked += ["--reason-file", str(Path(tmp) / name)]
 
         def at_line(path: Path, key: str, nth: int = 1, table: int = 0) -> str:
-            return f"{path}:{line_of(path.read_text(encoding='utf-8'), key, nth, table)}"
+            return f"{path}:{line_of(judged[path], key, nth, table)}"
 
         def named(m: re.Match[str]) -> str:
             path, key, table = texts[m[1]]
@@ -978,6 +981,20 @@ def _selftest_append(root: Path) -> tuple[int, int]:
     ok, said, rows, told, _ = give([three[0], cited], 7)
     arm("a citation of a new reason that does not hold is refused by its line", not ok and said[-1] == (
         f"  {cited}:11 (reason_new line 2): refused by tree_citation_gate") and at.read_text(encoding="utf-8") == held, said)
+    moving = [descriptor("moving"), edit("moves", change("debt-a", "two", "2\nSee tree_citation_gate."))]
+
+    def leaves_it(args: list[str], heard: Callable[[str], None]) -> int:
+        for path in moving:
+            path.unlink()
+        for file in (args[args.index("--decision-file") + 1], args[args.index("--reason-file") + 1]):
+            heard(f"{file}:1: does not hold")
+        return 1
+
+    said = []
+    ok = append(moving, None, said.append, at, leaves_it)
+    # Red when a refusal is worded by the checkout, which a landing by commit has not on that commit.
+    arm("a refusal is said by its line where the checkout has left the commit", not ok and said[-2:] == [
+        f"  {moving[0]}:3 (decision line 1): does not hold", f"  {moving[1]}:5 (reason_new line 1): does not hold"], said)
     apart = edit("apart", new("debt-b").replace("c/d", "c/e"))
     ok, said, *_ = give([apart], None)
     arm("a section the store lacks is refused of an edit", not ok

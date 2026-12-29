@@ -13,7 +13,10 @@
 //! again, whether its queryable was undeclared or a link that was lost stood up again, which no
 //! one tells the subscriber as a going: what it sent in between reached no one. One declared
 //! again while its query is in flight, which may have gone out over the link that was lost, is
-//! asked once more as that query ends. At most
+//! asked once more as that query ends. A watch that lost some of what it was to tell is told from
+//! its start again ([`ReplaySubscriber::read_again`]): a publisher it tells of under the declaration
+//! the table holds did not appear again, one the loss hid did, and one it does not tell of may have
+//! left. At most
 //! `quota` queries are in flight at once, a limit's [`Quota`] (the querier's own bound,
 //! `QUERIER_MAX_PENDING_QUERIES`, or a tighter one the caller states, [`Quota::tighter`]); a
 //! publisher that appears while the quota is used waits, and is asked as a query ends.
@@ -23,7 +26,7 @@
 //! The queries of the publishers that appear together make a ROUND, the `replay_round` machine
 //! (`sources/session/replay_round.scxml`): Idle until a publisher is asked, Asking, Answering once
 //! a reply came, then Live once every query of the round has ended, or Abandoned when a deadline
-//! passes first. Both deadlines are the caller's data: the PROGRESS deadline is counted again from
+//! passes first, or once every query ended where one of them ended with an error. Both deadlines are the caller's data: the PROGRESS deadline is counted again from
 //! every reply, the ROUND deadline from the round's start (and, before any publisher was asked,
 //! from the subscriber's creation). A reply of an abandoned round's query is LATE: it is not
 //! judged. A publisher asked once the subscriber is live starts a round of its own.
@@ -134,6 +137,9 @@ const ABANDONED: u8 = 1 << 0;
 const GONE: u8 = 1 << 1;
 /// It was declared again while its query was in flight: it is asked once more as that query ends.
 const AGAIN: u8 = 1 << 2;
+/// The watch that told of it is read again from its start, and has not told of it yet
+/// ([`ReplaySubscriber::read_again`]).
+const UNTOLD: u8 = 1 << 3;
 
 /// The two deadlines of a round, in ticks, each 1 to [`MAX_TIMEOUT_TICKS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,7 +202,7 @@ pub struct Counts {
     pub held: u64,
     /// Publishers not taken because every row was in use.
     pub table_full: u64,
-    /// Rounds abandoned.
+    /// Rounds abandoned: a deadline passed, the hold was full, or a query ended with an error.
     pub abandoned: u64,
 }
 
@@ -285,6 +291,9 @@ pub struct ReplaySubscriber<'a> {
     live: LiveBeforeAnswer,
     /// The first round is over: nothing is held any more.
     released: bool,
+    /// A query of the round was answered with an error, so the round brings a part at most
+    /// ([`Self::reply_failed`]).
+    short: bool,
     counts: Counts,
     engine: ReplayRoundMachine<RoundBinding>,
 }
@@ -353,6 +362,7 @@ impl<'a> ReplaySubscriber<'a> {
             round,
             live,
             released: false,
+            short: false,
             counts: Counts::default(),
             engine,
         })
@@ -363,6 +373,7 @@ impl<'a> ReplaySubscriber<'a> {
         self.engine.process_event(event);
         let duties: Duties = self.engine.policy().actions().duties.take();
         if duties.has(RoundBinding::BEGIN_ROUND) {
+            self.short = false;
             self.progress.arm(now);
             self.round.arm(now);
         }
@@ -446,7 +457,7 @@ impl<'a> ReplaySubscriber<'a> {
                     return Ok(None);
                 };
                 row.declaration = declaration;
-                row.flags &= !GONE;
+                row.flags &= !(GONE | UNTOLD);
                 match row.state {
                     ANSWERED => row.state = WAITING,
                     ASKED => {
@@ -457,11 +468,15 @@ impl<'a> ReplaySubscriber<'a> {
                 }
             }
             None => {
-                // A free row, or the row of a publisher that was answered and has left.
+                // A free row, or the row of a publisher that was answered and has left; failing
+                // those, of one that may have: answered, and not told of again yet.
                 let reusable = |row: &PublisherSlot| {
                     row.state == FREE || (row.state == ANSWERED && row.flags & GONE != 0)
                 };
-                let Some(index) = self.slots.iter().position(reusable) else {
+                let doubtful =
+                    |row: &PublisherSlot| row.state == ANSWERED && row.flags & UNTOLD != 0;
+                let reused = self.slots.iter().position(reusable);
+                let Some(index) = reused.or_else(|| self.slots.iter().position(doubtful)) else {
                     self.counts.table_full = self.counts.table_full.saturating_add(1);
                     return Err(AppearRefused::Full);
                 };
@@ -505,6 +520,50 @@ impl<'a> ReplaySubscriber<'a> {
         }
     }
 
+    /// The watch of the publishers lost some of what they declared and retracted, and is about to
+    /// tell from its start what stands: each publisher it tells of so is [`Self::found`]. One it no
+    /// longer tells of has left, which no event says, and as what comes meanwhile is told among the
+    /// rest nothing says when all were told either: until it is told of, an answered publisher
+    /// gives its row to another that has none, and one still to be asked is asked, by a query that
+    /// finds no one if it left.
+    pub fn read_again(&mut self) {
+        for row in self.slots.iter_mut().filter(|row| row.state != FREE) {
+            row.flags |= UNTOLD;
+        }
+    }
+
+    /// The watch tells nothing from its start after all: the publishers stand as they did before
+    /// [`Self::read_again`].
+    pub fn not_read_again(&mut self) {
+        for row in self.slots.iter_mut() {
+            row.flags &= !UNTOLD;
+        }
+    }
+
+    /// The watch told, from its start, of the replay queryable the node `zid` holds under
+    /// `declaration`: [`Self::appeared`], but for a publisher the table holds under that
+    /// declaration, which did not leave and is not asked again.
+    pub fn found(
+        &mut self,
+        zid: &[u8],
+        declaration: u64,
+        now: Option<u32>,
+    ) -> Result<Option<usize>, AppearRefused> {
+        let stands = self.slots.iter_mut().find(|row| {
+            row.state != FREE
+                && row.flags & GONE == 0
+                && row.declaration == declaration
+                && row.zid() == zid
+        });
+        match stands {
+            Some(row) => {
+                row.flags &= !UNTOLD;
+                Ok(None)
+            }
+            None => self.appeared(zid, declaration, now),
+        }
+    }
+
     /// The next row to ask, if the quota has room and a publisher waits; it is in flight from
     /// here. A publisher asked while no round is open starts one.
     pub fn next_ask(&mut self, now: Option<u32>) -> Option<usize> {
@@ -540,6 +599,18 @@ impl<'a> ReplaySubscriber<'a> {
         ReplyFate::Judge
     }
 
+    /// The query of row `slot` was answered with an error: what it brought is a part at most, so its
+    /// round is abandoned once every query of it ended. Its publisher is asked again when it appears
+    /// again alone. One of an abandoned round, or of no row in flight, changes nothing.
+    pub fn reply_failed(&mut self, slot: usize) {
+        let Some(row) = self.slots.get(slot) else {
+            return;
+        };
+        if row.state == ASKED && row.flags & ABANDONED == 0 {
+            self.short = true;
+        }
+    }
+
     /// The query of row `slot` ended at `now`: its final came, it timed out, its session closed,
     /// or it was never sent. Gives the next row to ask, as [`ReplaySubscriber::next_ask`] does.
     /// A row not in flight changes nothing but may still be given a waiting publisher's room.
@@ -567,7 +638,12 @@ impl<'a> ReplaySubscriber<'a> {
             .iter()
             .any(|row| row.state == WAITING || (row.state == ASKED && row.flags & ABANDONED == 0));
         if !open {
-            self.drive(ReplayRoundEvent::QueriesDone, now);
+            let done = if self.short {
+                ReplayRoundEvent::QueriesShort
+            } else {
+                ReplayRoundEvent::QueriesDone
+            };
+            self.drive(done, now);
         }
     }
 
@@ -959,6 +1035,63 @@ mod tests {
         assert_eq!(sub.zid(0), B);
     }
 
+    /// A watch that lost declarations and tells of the publishers from its start again: one asked
+    /// under the declaration told is not asked again, whether its query runs or ended, one the loss
+    /// hid is asked, and one declared anew under another id is asked again. Turned red by a publisher
+    /// found that is asked as one that appeared.
+    #[test]
+    fn a_watch_read_again_asks_whom_it_missed_and_no_other() {
+        let mut store = Store::new(2, 0, 0);
+        let mut sub = store.subscriber(0, Quota::at_most(2), LiveBeforeAnswer::Deliver);
+        assert_eq!(sub.found(A, 1, Some(0)), Ok(Some(0)), "told of at first");
+        sub.read_again();
+        assert_eq!(sub.found(A, 1, Some(1)), Ok(None), "while it is asked");
+        assert_eq!(sub.query_ended(0, Some(2)), None, "and not once more");
+
+        sub.read_again();
+        assert_eq!(sub.found(A, 1, Some(3)), Ok(None));
+        assert_eq!(sub.found(B, 7, Some(3)), Ok(Some(1)), "the loss hid it");
+        assert_eq!(sub.query_ended(1, Some(4)), None);
+        assert_eq!(sub.phase(), Phase::Live);
+
+        sub.read_again();
+        assert_eq!(sub.found(B, 8, Some(5)), Ok(Some(1)), "declared anew");
+        assert_eq!(sub.query_ended(1, Some(6)), None);
+        sub.gone(A, 1, Some(7));
+        assert_eq!(sub.found(A, 1, Some(8)), Ok(Some(0)), "it left between");
+    }
+
+    /// While the watch is read again a publisher that has no free row takes that of an answered one not
+    /// told of yet, never of one that was told of nor of one that is asked, and once the watch is not
+    /// read after all none gives its row. Turned red by a publisher refused for the row one that left
+    /// unheard holds, or by one that stands losing its row.
+    #[test]
+    fn a_publisher_found_takes_the_row_of_one_not_told_of_yet() {
+        const C: &[u8] = &[0xc1, 0x0c];
+        const E: &[u8] = &[0xc1, 0x0e];
+        let mut store = Store::new(2, 0, 0);
+        let mut sub = store.subscriber(0, Quota::at_most(1), LiveBeforeAnswer::Deliver);
+        assert_eq!(sub.found(A, 1, Some(0)), Ok(Some(0)));
+        assert_eq!(sub.query_ended(0, Some(1)), None);
+        assert_eq!(sub.found(B, 2, Some(1)), Ok(Some(1)));
+        sub.read_again();
+        assert_eq!(sub.query_ended(1, Some(2)), None);
+        sub.not_read_again();
+        assert_eq!(sub.found(C, 3, Some(3)), Err(AppearRefused::Full));
+
+        sub.read_again();
+        assert_eq!(sub.found(A, 1, Some(4)), Ok(None));
+        assert_eq!(sub.appeared(C, 3, Some(4)), Ok(Some(1)), "B's row, not A's");
+        assert_eq!(sub.query_ended(1, Some(5)), None);
+        assert_eq!(sub.found(C, 3, Some(5)), Ok(None), "it appeared since");
+        assert_eq!(
+            sub.found(E, 4, Some(6)),
+            Err(AppearRefused::Full),
+            "both were told of"
+        );
+        assert_eq!(sub.counts().table_full, 2);
+    }
+
     #[test]
     fn the_quota_bounds_the_queries_in_flight_and_a_waiting_publisher_is_asked_as_one_ends() {
         let mut store = Store::new(3, 0, 0);
@@ -1019,6 +1152,55 @@ mod tests {
         assert_eq!(sub.query_ended(0, Some(192)), None);
         assert_eq!(sub.in_flight(), 0);
         assert_eq!(sub.phase(), Phase::Abandoned);
+    }
+
+    /// A round one of whose queries was answered with an error is abandoned, once and as its last query
+    /// ends: until then the other publishers' replies are judged and the live samples held. The next
+    /// round is its own. The CONTROL is that next round, whole. Turned red by an error read as the end
+    /// of a whole answer, by one that ends the round over the others' heads, or by one the next round
+    /// remembers.
+    #[test]
+    fn a_round_with_an_error_is_abandoned_once_its_last_query_ended() {
+        let mut store = Store::new(2, 2, 4);
+        let mut sub = store.subscriber(4, Quota::at_most(2), LiveBeforeAnswer::HoldBack);
+        assert_eq!(sub.appeared(A, 1, Some(0)), Ok(Some(0)));
+        assert_eq!(sub.appeared(B, 2, Some(0)), Ok(Some(1)));
+        assert_eq!(sub.reply(0, Some(1)), ReplyFate::Judge);
+        sub.reply_failed(0);
+        assert_eq!(
+            sub.query_ended(0, Some(2)),
+            None,
+            "not asked again by itself"
+        );
+        assert_eq!(sub.phase(), Phase::Answering, "B answers yet");
+        assert_eq!(sub.live(b"live"), LiveFate::Held);
+        assert_eq!(sub.reply(1, Some(3)), ReplyFate::Judge);
+        assert_eq!(sub.query_ended(1, Some(4)), None);
+        assert_eq!(sub.phase(), Phase::Abandoned);
+        assert_eq!(sub.counts().abandoned, 1);
+        assert_eq!(released(&mut sub), [b"live"]);
+        assert_eq!(sub.appeared(A, 1, Some(5)), Ok(Some(0)), "A came back");
+        assert_eq!(sub.reply(0, Some(6)), ReplyFate::Judge);
+        assert_eq!(sub.query_ended(0, Some(7)), None);
+        assert_eq!(sub.phase(), Phase::Live, "CONTROL: whole");
+        assert_eq!(sub.counts().abandoned, 1);
+    }
+
+    /// An error of a query whose round was abandoned already, or of no query in flight, is counted by
+    /// neither round. Turned red by a late error that abandons the round after it.
+    #[test]
+    fn a_late_error_abandons_no_other_round() {
+        let mut store = Store::new(2, 0, 0);
+        let mut sub = store.subscriber(0, Quota::at_most(2), LiveBeforeAnswer::Deliver);
+        assert_eq!(sub.appeared(A, 1, Some(0)), Ok(Some(0)));
+        assert!(sub.poll(Some(50)), "no reply within the progress deadline");
+        assert_eq!(sub.appeared(B, 2, Some(60)), Ok(Some(1)));
+        sub.reply_failed(0);
+        sub.reply_failed(7);
+        assert_eq!(sub.query_ended(0, Some(61)), None);
+        assert_eq!(sub.query_ended(1, Some(62)), None);
+        assert_eq!(sub.phase(), Phase::Live);
+        assert_eq!(sub.counts().abandoned, 1, "the deadline's alone");
     }
 
     #[test]

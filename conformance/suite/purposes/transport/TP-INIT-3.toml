@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-INIT-8", words = ["The node that opened the link ... (0x02)."] },
+    { of = "B-CLOSE-2", words = ["invalid 0x02"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle, and the LT is made to answer with resolutions larger than the implementation states."
+when = "The UT opens a client session, and the LT answers its InitSyn with an InitAck whose frame sequence number resolution is one step wider than the InitSyn's."
+then = "The implementation sends a Close of reason invalid (0x02) and no OpenSyn, and the UT's open is confirmed with a result other than ok."

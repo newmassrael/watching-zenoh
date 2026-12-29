@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-ENC-5", words = ["The role field of an Init", "0b11 is reserved, and a receiver refuses the message that holds it."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn whose role field is 0b11."
+then = "The implementation sends no InitAck, and no message of a session follows on the link: a Close at most."

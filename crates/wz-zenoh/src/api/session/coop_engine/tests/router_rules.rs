@@ -212,3 +212,67 @@ fn a_router_that_allows_another_nic_alone_hands_on_no_put() {
     let elsewhere = allowing(r#"interfaces: ["wz-no-such-nic"]"#);
     assert!(!hands_on_a_put(&between(&elsewhere, ["", ""])));
 }
+
+/// A node that denies `secret/**` tells a client of it of the token another holds on an allowed key,
+/// by its liveliness get and its subscriber's history alike, and of none on a denied one, in either
+/// role. Turned red by a peer whose rules keep it
+/// from routing for its clients (`open_plan::opens_as_node`), or by a node that hands a denied token on.
+#[test]
+fn a_node_that_denies_a_key_tells_of_the_tokens_on_the_others() {
+    const TOKENS: &str =
+        r#""liveliness_token", "declare_liveliness_subscriber", "liveliness_query""#;
+    let denying = format!(
+        r#"access_control: {{
+            enabled: true,
+            default_permission: "allow",
+            rules: [{{ id: "denied", permission: "deny", flows: [{BOTH}],
+                      messages: [{TOKENS}], key_exprs: ["secret/**"] }}],
+            subjects: [{{ id: "anyone" }}],
+            policies: [{{ rules: ["denied"], subjects: ["anyone"] }}],
+        }}"#
+    );
+    for mode in ["router", "peer"] {
+        let world = World::new();
+        let at = World::locator(0);
+        let stated = router(&at, &denying).replacen("router", mode, 1);
+        let _node = world.opened(&stated, "the node opens");
+        let [holder, asker] =
+            ["the holder", "the asker"].map(|named| world.opened(&client(&at, ""), named));
+        world.turns_to_rest();
+        let _tokens = ["secret/alive", "public/alive"].map(|key| {
+            holder
+                .liveliness()
+                .declare_token(key)
+                .wait()
+                .expect("declares")
+        });
+        world.turns_to_rest();
+        let (told, heard) = heard();
+        let _subscriber = asker
+            .liveliness()
+            .declare_subscriber("**")
+            .history(true)
+            .callback(told)
+            .wait()
+            .expect("subscribes");
+        let replies = asker.liveliness().get("**").wait().expect("asks");
+        world.turns_to_rest();
+        let answered: Vec<String> = replies
+            .try_iter()
+            .map(|reply| {
+                let sample = reply.into_result().expect("a token");
+                sample.key_expr().to_string()
+            })
+            .collect();
+        assert_eq!(
+            answered,
+            ["public/alive"],
+            "the get of a client of a {mode}"
+        );
+        assert_eq!(
+            heard.try_iter().collect::<Vec<_>>(),
+            ["public/alive Put "],
+            "the subscriber of a client of a {mode}"
+        );
+    }
+}

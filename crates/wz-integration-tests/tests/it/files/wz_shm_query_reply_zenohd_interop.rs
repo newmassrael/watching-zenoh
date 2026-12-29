@@ -72,6 +72,8 @@ use zenoh::shm::{
 };
 use zenoh::{Config, Session, Wait};
 
+use super::router_events::{until_ended, until_queryable};
+
 /// What `z_queryable_shm` replies with by default, at the front of a 1024-byte
 /// shared-memory buffer whose remainder is zeros.
 const QUERYABLE_PAYLOAD: &str = "Queryable from Rust SHM!";
@@ -626,24 +628,22 @@ struct QueryableRun {
     values_in_shm: usize,
     /// How many data segments the wz session mapped.
     data_segment_maps: usize,
-    /// Everything the last getter printed.
+    /// Everything the getter printed.
     getter_log: String,
     /// Everything the router printed.
     router_log: String,
 }
 
 /// Run a shared-memory `zenohd`, connect a wz queryable to it, and run `z_get_shm`
-/// as a client of it. The getter sends its query once, right after its session
-/// opens, so the wz queryable is declared and given a moment to reach the router
-/// BEFORE the getter starts, and a getter that still saw no queryable is run again,
-/// up to four times, against the same router and the same wz session.
+/// as a client of it, once the router knows the queryable: the getter sends its one query right
+/// after its session opens.
 fn shm_get_to_wz_queryable(offer_shm: bool) -> Option<QueryableRun> {
     let (zenohd, z_get) = (zenohd_shm_binary(), zenoh_shm_example_binary("z_get_shm"));
     let port = PortReservation::pick();
     let listen_port = port.port();
     let router_log = tempfile::tempfile().expect("capture");
     let mut router_log_read = router_log.try_clone().expect("dup");
-    let _router = ChildGuard::wrap(
+    let mut router = ChildGuard::wrap(
         "zenohd (shared-memory oracle)".to_string(),
         Command::new(&zenohd)
             .args(["-l", &format!("tcp/127.0.0.1:{listen_port}")])
@@ -701,34 +701,17 @@ fn shm_get_to_wz_queryable(offer_shm: bool) -> Option<QueryableRun> {
         .wait()
         .expect("declare the queryable");
 
-    let mut getter_log = String::new();
-    for _attempt in 0..4 {
-        // Let the declaration reach the router before the getter asks.
-        std::thread::sleep(Duration::from_millis(500));
-        let (_getter, mut log) = spawn_zenoh(
-            &z_get,
-            "z_get_shm",
-            &[
-                "-m".into(),
-                "client".into(),
-                "-e".into(),
-                format!("tcp/127.0.0.1:{listen_port}"),
-            ],
-        );
-        for _ in 0..60 {
-            if queries_seen.load(Ordering::SeqCst) > 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        // Let the rest of the exchange settle: the value is read and acknowledged as
-        // the callback is reached, not after.
-        std::thread::sleep(Duration::from_millis(300));
-        getter_log = read_captured(&mut log);
-        if queries_seen.load(Ordering::SeqCst) > 0 {
-            break;
-        }
-    }
+    // The getter asks once, as its session opens: the router routes on the key before it is started.
+    let endpoint = format!("tcp/127.0.0.1:{listen_port}");
+    until_queryable(&endpoint, "demo/example/**", &mut [&mut router]);
+    let (mut getter, mut log) = spawn_zenoh(
+        &z_get,
+        "z_get_shm",
+        &["-m".into(), "client".into(), "-e".into(), endpoint],
+    );
+    // It ends once its query did, which is after the callback or the loss of the wz link.
+    until_ended(&mut getter);
+    let getter_log = read_captured(&mut log);
     // A session that lost its link under the scenario is a RESULT, not a harness fault:
     // it is what the query-value leg below exists to rule out, and the run says so.
     let link_lost = session.info().transports().wait().next().is_none();

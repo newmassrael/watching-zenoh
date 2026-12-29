@@ -8,6 +8,9 @@
 //! subscriber hears it.
 
 mod becomes;
+// What the session's links counted, read while another thread sends on one of them.
+#[cfg(all(feature = "transport-stats", feature = "model", debug_assertions))]
+mod counts;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -20,7 +23,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 #[cfg(feature = "publish-target")]
-use wz_session_core::session_tables::own_key::{Asking, RowAsk};
+use wz_session_core::session_tables::own_key::RowAsk;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -1467,16 +1470,10 @@ fn the_routing_sessions_put_addressed_to_one_node_reaches_that_nodes_face_alone(
             heard(&at_b).len() == 2 && heard(&at_c).len() == 2
         });
         let filter = |id: u8| {
-            let ask = RowAsk::WriteFilter {
-                plane: wz_session_core::session_tables::Plane::Subscribers,
-                word: super::levels_to(Locality::Remote).to_bits(),
-                timeout_ms: 0,
-                node: Some(node(id)),
-                aggregate: false,
-                asks: Asking::Always,
-                schema: None,
-                plain: false,
-            };
+            let mut ask = super::publisher_ask(super::levels_to(Locality::Remote), false);
+            ask.node = Some(node(id));
+            ask.aggregate = false;
+            let ask = RowAsk::WriteFilter(&mut ask);
             let every = wz_session_core::link_restriction::EntityLinks::ANY;
             hub.declare_row(KEY, super::filter_key(None), every, ask)
                 .expect("the hub declares the filter")
@@ -1653,7 +1650,10 @@ fn joined_at_the_hub(
 
 /// `from` puts `payload` on `key` until `at` holds it: the world turns between the puts, so the
 /// hub's router holds what each end declared by the time one is heard.
-#[cfg(all(wz_face_joins, feature = "connectivity"))]
+#[cfg(any(
+    all(wz_face_joins, feature = "connectivity"),
+    all(feature = "transport-stats", feature = "model", debug_assertions)
+))]
 fn put_until_heard(sim: &Sim, from: &IpEngine, key: &str, at: &Heard, payload: &[u8]) {
     sim.turns_until("the put to be heard", || {
         put(from, key, payload);
@@ -3384,7 +3384,7 @@ mod routed_tokens {
     #[test]
     fn the_routing_sessions_liveliness_get_is_answered_by_the_router() {
         use wz_capi_port::ReplyCallback;
-        use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+        use wz_session_core::reply_sink::ReplyRef;
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let (hub, hub_at) = hub(&sim);
@@ -3411,7 +3411,7 @@ mod routed_tokens {
                     &wz_capi_port::GetOrder::plain(
                         pattern,
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::tokens(60_000, DeadlineTold::Reply),
+                        wz_capi_port::GetOf::tokens(60_000),
                     ),
                     None,
                     ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
@@ -5343,7 +5343,7 @@ mod node_shared_key_ids {
     /// found by scouting or named by gossip is dialled on, is read as its key: the link of a
     /// face dialled apart from the config is given its key ids as it is made, before the router
     /// holds the face. Turned red by a link made on that path with no key ids
-    /// (`LinkMaking::tell_made` not told a form for it, `TransportState::key_form_of`), or a
+    /// (`LinkMaking::tell_made` not told a form for it, `SessionKeyIds::form_of`), or a
     /// router that registers the face before its link is made (`FaceRuntime::new` reads none):
     /// the node hears the mark alone.
     #[test]
@@ -6001,7 +6001,7 @@ mod node_interest_timeout {
     use std::time::Duration;
 
     use wz_capi_port::{GetOf, ReplyCallback};
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    use wz_session_core::reply_sink::ReplyRef;
 
     use super::*;
     use crate::tests::{CatchAll, Command};
@@ -6035,7 +6035,7 @@ mod node_interest_timeout {
                 &wz_capi_port::GetOrder::plain(
                     "demo/**",
                     &WireKey::literal(),
-                    GetOf::tokens(60_000, DeadlineTold::Reply),
+                    GetOf::tokens(60_000),
                 ),
                 None,
                 ReplyCallback::shared(move |_: &ReplyRef<'_>| {
@@ -6098,8 +6098,8 @@ mod node_interest_timeout {
         stood_ms
     }
 
-    /// A node ends a client's Interest its gateway never answers once the bound it states has
-    /// passed, and not before. The CONTROLs are a gateway that answers, which ends it at once, and
+    /// A node ends a client's Interest its gateway never answers once the bound it states (the
+    /// document's `routing/interests/timeout`) has passed, and not before. The CONTROLs are a gateway that answers, which ends it at once, and
     /// a node that states none, which waits the router's own bound. Turned red by a router made
     /// without the bound its node states (`Session::router_of`).
     #[test]

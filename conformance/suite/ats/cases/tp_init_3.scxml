@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-3 (purposes/transport.toml): a client refuses an InitAck whose resolution is wider than
+  TP-INIT-3 (purposes/transport): a client refuses an InitAck whose resolution is wider than
   its InitSyn's with a Close of reason invalid, and its open fails.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

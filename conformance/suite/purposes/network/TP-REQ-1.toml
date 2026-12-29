@@ -1,0 +1,16 @@
+asks = [
+    { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
+    { of = "B-RESP-1", words = ["Response: header flags ... the wire expression", "and the body."] },
+    { of = "B-RESP-2", words = ["ResponseFinal: header flag Z", "Then the request id it ends"] },
+    { of = "B-REQ-1", words = ["Request: header flags N (bit 5)", "Then the request id ... the wire expression", "and the body."] },
+    { of = "B-NET-1", words = ["ResponseFinal 0x1a, Response 0x1b, Request 0x1c"] },
+    { of = "B-QUERY-1", words = ["Query: header flags"] },
+    { of = "B-REPLY-1", words = ["Reply: header flags", "and one Put"] },
+    { of = "B-BODY-1", words = ["and so is the body of a Reply. ... one Reply (id 0x04)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b with request id 5; the UT replies once to the query it is indicated, then ends it."
+then = "The LT reads one Response of request id 5, then one ResponseFinal of request id 5, and nothing more for that id."

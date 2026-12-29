@@ -13,7 +13,7 @@ use sce_rust_runtime::test::Crossing;
 use wz_conformance_lt::adapter::Environment;
 use wz_conformance_lt::cancel::Cancel;
 use wz_conformance_lt::clock::Clock;
-use wz_conformance_lt::stream_link::{Framing, Heard, StreamLink};
+use wz_conformance_lt::stream_link::{Framing, Heard, HeardBy, StreamLink};
 use wz_conformance_lt::tap::{Direction, LinkTap, Tap, TappedLink};
 use wz_host_test_support::stall::until;
 
@@ -63,8 +63,11 @@ pub fn linked(tap: Arc<dyn Tap>, cancel: &Cancel) -> (StreamLink, Receiver<Heard
         lower,
         Framing::Batch,
         Arc::new(Still),
-        KEY,
-        events,
+        HeardBy {
+            key: KEY,
+            events,
+            most: usize::MAX,
+        },
         Some(tap),
         cancel,
     );

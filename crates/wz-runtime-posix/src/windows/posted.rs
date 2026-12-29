@@ -118,8 +118,8 @@ const _: () = assert!(size_of::<Slot>().is_multiple_of(core::mem::align_of::<Run
 #[cfg(feature = "owner-ports")]
 const OWNER_PORTS: usize = 64;
 
-/// The owners' ports, each made the first time a set takes its place and kept for the process's
-/// life, so a socket moved to one never names a port that went, whichever set holds the place now.
+/// The owners' ports, each made the first time a set takes its place and kept until the image is
+/// unloaded ([`let_go_of_ports`]), so a socket moved to one never names a port that went, whichever set holds the place now.
 #[cfg(feature = "owner-ports")]
 static OWNERS: [wz_host_sync::OnceLock<Arc<Port>>; OWNER_PORTS] =
     [const { wz_host_sync::OnceLock::new() }; OWNER_PORTS];
@@ -195,8 +195,8 @@ struct Run {
 }
 
 impl Run {
-    /// A run of `count` free slots, the run's head after them, on pages of their own kept for the
-    /// process's life; the bytes asked for where the system maps none. Pages, not the heap: a page
+    /// A run of `count` free slots, the run's head after them, on pages of their own kept until the
+    /// image is unloaded; the bytes asked for where the system maps none. Pages, not the heap: a page
     /// already lies on the slot's alignment, which the process's allocator would otherwise have to
     /// honour, past its own, at every allocation it makes.
     fn made(count: usize) -> Result<&'static Self, LinksRefused> {
@@ -207,7 +207,10 @@ impl Run {
             return Err(LinksRefused::NoMemory { bytes: usize::MAX });
         };
         let head_at = bytes - size_of::<Run>();
-        let base = wz_host_sync::pages::reserve(bytes).ok_or(LinksRefused::NoMemory { bytes })?;
+        let base = bytes
+            .checked_add(wz_host_sync::pages::KEPT_NOTE)
+            .and_then(wz_host_sync::pages::reserve_kept)
+            .ok_or(LinksRefused::NoMemory { bytes })?;
         let first = base.as_ptr().cast::<Slot>();
         for place in 0..count {
             // SAFETY: the block holds `count` slots from its start, which lies on a page and so on
@@ -292,6 +295,41 @@ impl Run {
             .store(vacant.first.cast_mut(), Ordering::Relaxed);
         vacant.first = self;
     }
+}
+
+/// Every run made.
+fn runs() -> impl Iterator<Item = &'static Run> {
+    let mut next = RUNS.load(Ordering::Acquire).cast_const();
+    core::iter::from_fn(move || {
+        // SAFETY: a run is never given back but as the image is unloaded, after which none is read.
+        let run: &'static Run = unsafe { next.as_ref() }?;
+        next = run.next_made.load(Ordering::Relaxed);
+        Some(run)
+    })
+}
+
+/// Whether a session of the process is open: its port holds a run of slots, whose standing
+/// operations name the session's memory, which the system may write until they end.
+pub fn any_session() -> bool {
+    runs().any(|run| !run.port.load(Ordering::Acquire).is_null())
+}
+
+/// Let go of the owners' ports as the image is unloaded, each with its handles, what is still queued
+/// on it paid first: whether no slot of any run owes a packet after it, so the system writes none of
+/// the pages the sessions kept and they may go too (`wz_host_sync::image::let_go_of_kept_pages`).
+/// Nothing here waits.
+///
+/// # Safety
+/// The image is being unloaded, no session is open ([`any_session`]) and every owner's set was
+/// dropped: nothing names a port after.
+pub unsafe fn let_go_of_ports() -> bool {
+    #[cfg(feature = "owner-ports")]
+    for port in OWNERS.iter().filter_map(wz_host_sync::OnceLock::get) {
+        // SAFETY: the count [`OWNERS`] holds of the port, let go of once: nothing reads the place
+        // after (the caller's contract).
+        unsafe { Arc::decrement_strong_count(Arc::as_ptr(port)) };
+    }
+    runs().all(|run| run.busy.load(Ordering::Relaxed) == 0)
 }
 
 /// A slot no socket holds.
@@ -944,15 +982,7 @@ fn find_in(slots: &Vacant, socket: usize) -> Option<&'static Slot> {
     if socket == ws::INVALID_SOCKET {
         return None;
     }
-    let mut next = RUNS.load(Ordering::Acquire);
-    // SAFETY: a run is never given back.
-    while let Some(run) = unsafe { next.as_ref() } {
-        if let Some(slot) = run.holding(slots, socket) {
-            return Some(slot);
-        }
-        next = run.next_made.load(Ordering::Relaxed);
-    }
-    None
+    runs().find_map(|run| run.holding(slots, socket))
 }
 
 /// The slot `socket` holds, where a session's port associated it and its value has not gone. A

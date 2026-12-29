@@ -40,28 +40,6 @@
 /// both need it and only this module is in every build.
 pub const DEFAULT_MULTICAST_BATCH_SIZE: u16 = 8192;
 
-/// What an opening session does with an InitAck whose batch size is larger
-/// than the one its InitSyn advertised: the second rule wz's presets differ by
-/// on a link's batch. An acceptor of either original answers with no larger a
-/// batch than it was offered, so only a peer that does not follow its own
-/// original sends one.
-///
-/// The resolutions are not part of this choice: both originals refuse an
-/// InitAck that enlarges the sequence-number or request-id resolution, with
-/// the close reason INVALID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WiderInitAckBatch {
-    /// zenoh's: keep the session and use the smaller batch of the two, as for
-    /// any InitAck
-    /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
-    /// `state.transport.batch_size = state.transport.batch_size.min(init_ack.batch_size);`).
-    Adopt,
-    /// zenoh-pico's: refuse the session as it refuses an enlarged resolution
-    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-    /// `if (iam._body._init._batch_size <= param->_batch_size) {`).
-    Refuse,
-}
-
 /// Peer-advertised resolution + batch-size capabilities decoded from an
 /// INIT body — the InitSyn and InitAck share the wire layout
 /// (`wz_codecs::init_body`), so the Accepting side decodes the peer's
@@ -89,45 +67,49 @@ const DEFAULT_SN_RES: u8 = 2 | (2 << 2);
 /// zenoh-pico transport.c:196-197) and the `batch_size`, the pair the one
 /// S flag carries, with the S-bit-clear defaults applied (`_Z_DEFAULT_RESOLUTION_SIZE = 2`,
 /// `_Z_DEFAULT_UNICAST_BATCH_SIZE = 65535`). Returns
-/// `(seq_num_res, req_id_res, batch_size)` exactly as the peer put them
-/// on the wire: [`PeerInitCaps::from_init_body`] layers the defensive
-/// 0-normalization on top, and [`init_ack_exceeds_advertisement`]
-/// validates against the unprojected values (a wire 0 must compare as
-/// 0, not as the normalized 65535 ceiling).
+/// `(seq_num_res, req_id_res, batch_size)` as the peer put them on the wire.
+///
+/// The S flag alone says whether a size was stated: a clear one takes the
+/// defaults, and a stated 0 is a batch of no bytes, never "not stated". Both
+/// upstreams take the stated size as it is
+/// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+/// `.min(init_syn.batch_size)`, `vendor/zenoh-pico/src/transport/unicast/transport.c`
+/// @ `iam._body._init._batch_size = tmsg._body._init._batch_size;`). A session
+/// refuses such a peer at its Init, as no batch of it holds a session
+/// (`SessionLinkActions::peer_batch_holds_session`).
 fn decode_wire_caps(s: Option<(u8, u16)>) -> (u8, u8, u16) {
     let (sn_res, batch_size) = s.unwrap_or((DEFAULT_SN_RES, 65535));
-    (sn_res & 0x03, (sn_res >> 2) & 0x03, batch_size)
+    let (seq_num_res, req_id_res) = resolutions(sn_res);
+    (seq_num_res, req_id_res, batch_size)
 }
 
-/// R311kc — initiator-side InitAck params validation predicate, the
-/// zenoh-pico `_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION` rejection condition
-/// (unicast/transport.c:123-140): every InitAck size parameter must be
-/// **less than or equal to** the value the initiator advertised in its
-/// InitSyn ("Any of the size parameters in the InitAck must be less or
-/// equal than the one in the InitSyn"). A peer that ENLARGES
-/// `seq_num_res` or `req_id_res` returns `true` here and the dispatcher
-/// rejects the session instead of adopting the value, as both originals do.
-/// An enlarged `batch_size` returns `true` only under
-/// [`WiderInitAckBatch::Refuse`], zenoh-pico's rule; under zenoh's
-/// [`WiderInitAckBatch::Adopt`] the session keeps it and the `min()`
-/// negotiation uses the smaller batch.
+/// The two resolutions the `sn_res` byte of an INIT packs: the sequence numbers' and the request
+/// ids'.
+const fn resolutions(sn_res: u8) -> (u8, u8) {
+    (sn_res & 0x03, (sn_res >> 2) & 0x03)
+}
+
+/// Whether the InitAck of the `sn_res` byte (`None` with its S flag clear) takes a wider
+/// resolution than the InitSyn offered, which ends the attempt with INVALID in both originals
+/// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+/// `"Invalid FrameSN resolution on {}: {:?} > {:?}",`,
+/// `vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
 ///
-/// Compares the RAW wire advertisement (S-bit-clear defaults applied via
-/// `decode_wire_caps`), not the projection `PeerInitCaps::
-/// from_init_body` stores: its defensive 0-normalization turns a wire 0
-/// into the 65535 ceiling, which would falsify exactly the comparison
-/// this predicate exists to make (a non-conforming peer's literal 0
-/// conforms to any advertisement; a normalized 65535 rarely does).
+/// The batch size is no part of it: the session uses the smaller of the two, as zenoh does
+/// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+/// `state.transport.batch_size = state.transport.batch_size.min(init_ack.batch_size);`). zenoh-pico
+/// refuses a larger one, and so refuses the acceptor of its own whose build's batch is the wire's
+/// default: that one takes its batch back to the InitSyn's after it judged that its InitAck need
+/// not state one (`vendor/zenoh-pico/src/protocol/definitions/transport.c` @
+/// `if ((msg._body._init._batch_size != _Z_DEFAULT_UNICAST_BATCH_SIZE) ||`), and is read as 65535.
 pub fn init_ack_exceeds_advertisement(
     own_seq_num_res: u8,
     own_req_id_res: u8,
-    own_batch_size: u16,
-    wider_batch: WiderInitAckBatch,
-    s: Option<(u8, u16)>,
+    sn_res: Option<u8>,
 ) -> bool {
-    let (peer_seq, peer_req, peer_batch) = decode_wire_caps(s);
-    let batch_refused = wider_batch == WiderInitAckBatch::Refuse && peer_batch > own_batch_size;
-    peer_seq > own_seq_num_res || peer_req > own_req_id_res || batch_refused
+    let (peer_seq, peer_req) = resolutions(sn_res.unwrap_or(DEFAULT_SN_RES));
+    peer_seq > own_seq_num_res || peer_req > own_req_id_res
 }
 
 impl PeerInitCaps {
@@ -141,6 +123,15 @@ impl PeerInitCaps {
         }
     }
 
+    /// The request id size both ends keep to: the smaller of this node's own and the peer's
+    /// advertisement, this node's own while no advertisement has arrived.
+    pub const fn negotiated_req_id_res(own: u8, peer: Option<Self>) -> u8 {
+        match peer {
+            Some(p) if p.req_id_res < own => p.req_id_res,
+            _ => own,
+        }
+    }
+
     /// Decode the INIT-body pair of the `sn_res` byte and the `batch_size`
     /// per the init_body codec (parent.S=1 carries both,
     /// parent.S=0 falls back to defaults; the layout is shared by
@@ -148,20 +139,7 @@ impl PeerInitCaps {
     /// `(seq_num_res & 0x03) | ((req_id_res & 0x03) << 2)`
     /// per zenoh-pico transport.c:196-197.
     pub fn from_init_body(s: Option<(u8, u16)>) -> Self {
-        // R311kj — ONE wire decoder: the raw triple comes from
-        // [`decode_wire_caps`] (S-clear defaults applied), and this
-        // constructor layers ONE projection on top: a wire 0
-        // normalizes to the 65535 ceiling defensively. wz itself never
-        // emits 0 any more (`SessionInitParams::effective_batch_size`
-        // is the advertisement SSOT), so a 0 here is a pre-R311kj wz
-        // or a non-conforming peer, and "unset" beats a zero TX
-        // budget. R311kl — the honoring itself is unconditional (core
-        // transport, pico parity); see the module doc.
-        let (seq_num_res, req_id_res, wire_batch) = decode_wire_caps(s);
-        let batch_size = match wire_batch {
-            0 => 65535,
-            n => n,
-        };
+        let (seq_num_res, req_id_res, batch_size) = decode_wire_caps(s);
         Self {
             seq_num_res,
             req_id_res,
@@ -178,7 +156,6 @@ impl PeerInitCaps {
     /// pico's from `_Z_DEFAULT_MULTICAST_BATCH_SIZE`. A JOIN states these rather
     /// than negotiating them: a receiver whose own differ ignores the JOIN
     /// (`io/zenoh-transport/src/multicast/rx.rs` @ `if join.resolution != self.manager.config.resolution {`).
-    /// A wire batch size of 0 is normalized as [`Self::from_init_body`] does.
     pub fn from_join_body(s: Option<(u8, u16)>) -> Self {
         Self::from_init_body(Some(
             s.unwrap_or((DEFAULT_SN_RES, DEFAULT_MULTICAST_BATCH_SIZE)),
@@ -197,8 +174,7 @@ impl PeerInitCaps {
     /// happens to store.
     ///
     /// ⚠ NOT A ROUND TRIP THROUGH [`PeerInitCaps::from_init_body`] IN
-    /// GENERAL, and saying so is the point: that constructor normalizes a
-    /// wire `batch_size` of 0 to 65535 on purpose, and it substitutes the
+    /// GENERAL, and saying so is the point: that constructor substitutes the
     /// S-clear defaults for an ABSENT byte. This re-packs only what the two
     /// resolution fields hold, which for any byte the wire actually carried
     /// is that byte back — `the_packed_byte_round_trips_every_wire_value`
@@ -215,122 +191,34 @@ mod init_ack_validation_tests {
     use super::*;
 
     /// Equal-to-advertisement InitAck passes — the conforming acceptor
-    /// echoes capped values, and `min()` adoption proceeds.
+    /// echoes capped values.
     #[test]
     fn init_ack_equal_caps_pass() {
-        // own seq=1 req=2 batch=1024; peer echoes exactly that.
-        let s = Some((0x09, 1024)); // seq 1 | (req 2 << 2)
-        assert!(!init_ack_exceeds_advertisement(
-            1,
-            2,
-            1024,
-            WiderInitAckBatch::Refuse,
-            s
-        ));
+        // own seq=1 req=2; peer echoes exactly that: seq 1 | (req 2 << 2).
+        assert!(!init_ack_exceeds_advertisement(1, 2, Some(0x09)));
         // strictly smaller also passes (acceptor capped further down).
-        assert!(!init_ack_exceeds_advertisement(
-            1,
-            2,
-            1024,
-            WiderInitAckBatch::Refuse,
-            Some((0x04, 512))
-        ));
+        assert!(!init_ack_exceeds_advertisement(1, 2, Some(0x04)));
     }
 
-    /// Each field independently triggers the rejection — pico checks the
-    /// three parameters separately (unicast/transport.c:123-140).
+    /// Each resolution independently triggers the rejection, as both originals
+    /// check the two apart.
     #[test]
     fn init_ack_each_enlarged_field_rejects() {
         // seq_num_res enlarged: peer seq 2 > own 1.
-        assert!(init_ack_exceeds_advertisement(
-            1,
-            2,
-            1024,
-            WiderInitAckBatch::Refuse,
-            Some((0x0A, 1024))
-        ));
+        assert!(init_ack_exceeds_advertisement(1, 2, Some(0x0A)));
         // req_id_res enlarged: peer req 3 > own 2.
-        assert!(init_ack_exceeds_advertisement(
-            1,
-            2,
-            1024,
-            WiderInitAckBatch::Refuse,
-            Some((0x0D, 1024))
-        ));
-        // batch_size enlarged: peer 2048 > own 1024.
-        assert!(init_ack_exceeds_advertisement(
-            1,
-            2,
-            1024,
-            WiderInitAckBatch::Refuse,
-            Some((0x09, 2048))
-        ));
+        assert!(init_ack_exceeds_advertisement(1, 2, Some(0x0D)));
     }
 
-    /// zenoh's rule keeps a session whose InitAck names the larger batch, and
-    /// still refuses an enlarged resolution: only the batch is the choice.
-    #[test]
-    fn init_ack_wider_batch_is_adopted_under_zenohs_rule() {
-        let adopt = WiderInitAckBatch::Adopt;
-        // batch_size enlarged: peer 2048 > own 1024, kept.
-        assert!(!init_ack_exceeds_advertisement(
-            1,
-            2,
-            1024,
-            adopt,
-            Some((0x09, 2048))
-        ));
-        // S-clear: the default 65535 > own 1024, kept.
-        assert!(!init_ack_exceeds_advertisement(2, 2, 1024, adopt, None));
-        // seq_num_res enlarged: peer seq 2 > own 1, refused under either rule.
-        assert!(init_ack_exceeds_advertisement(
-            1,
-            2,
-            1024,
-            adopt,
-            Some((0x0A, 1024))
-        ));
-        // req_id_res enlarged: peer req 3 > own 2, refused under either rule.
-        assert!(init_ack_exceeds_advertisement(
-            1,
-            2,
-            1024,
-            adopt,
-            Some((0x0D, 1024))
-        ));
-    }
-
-    /// S-bit-clear InitAck decodes to the pico defaults (2 / 2 / 65535)
+    /// S-bit-clear InitAck decodes to the default resolutions (2 / 2)
     /// before the comparison — exactly the values `_z_t_msg_decode` falls
     /// back to, so a defaults-vs-defaults handshake passes and a
     /// smaller-than-default advertisement rejects the silent fallback.
     #[test]
     fn init_ack_s_clear_defaults_compared() {
-        // own advertised the defaults: peer's S-clear reply conforms.
-        assert!(!init_ack_exceeds_advertisement(
-            2,
-            2,
-            65535,
-            WiderInitAckBatch::Refuse,
-            None
-        ));
-        // own advertised seq_num_res=1: an S-clear reply means the peer
-        // adopted the DEFAULT 2 > 1 — non-conforming, reject.
-        assert!(init_ack_exceeds_advertisement(
-            1,
-            2,
-            65535,
-            WiderInitAckBatch::Refuse,
-            None
-        ));
-        // own advertised batch 1024: S-clear default 65535 > 1024, reject.
-        assert!(init_ack_exceeds_advertisement(
-            2,
-            2,
-            1024,
-            WiderInitAckBatch::Refuse,
-            None
-        ));
+        assert!(!init_ack_exceeds_advertisement(2, 2, None));
+        assert!(init_ack_exceeds_advertisement(1, 2, None));
+        assert!(init_ack_exceeds_advertisement(2, 1, None));
     }
 }
 
@@ -362,12 +250,13 @@ mod tests {
         );
     }
 
+    /// A stated batch of 0 is 0, and one not stated is the default. Turned red by a 0 read as a
+    /// size the peer left out.
     #[test]
-    fn wire_zero_batch_size_normalizes_to_ceiling() {
-        // R311kj defensive projection survives the R311kl ungate: a
-        // non-conforming wire 0 must not become a zero TX budget.
-        let caps = PeerInitCaps::from_init_body(Some((0x09, 0)));
-        assert_eq!(caps.batch_size, 65535, "wire 0 = unset, not a 0 budget");
+    fn a_stated_batch_of_zero_is_not_one_left_out() {
+        let stated = |s| PeerInitCaps::from_init_body(s).batch_size;
+        assert_eq!(stated(Some((0x09, 0))), 0);
+        assert_eq!(stated(None), 65535);
     }
 
     /// R2769 — every byte the wire can carry survives decode and re-pack.

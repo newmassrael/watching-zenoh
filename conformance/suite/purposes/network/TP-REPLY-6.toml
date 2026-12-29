@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-RESP-4", words = ["A Response or a ResponseFinal is of the query whose Request had its id"] },
+    { of = "B-REPLY-1", words = ["and one Put"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b; the LT answers the Request it reads with one Response whose Put is of 2000 bytes, and one ResponseFinal of its id."
+then = "The UT indicates one reply of the 2000 bytes, and then the end of the get."

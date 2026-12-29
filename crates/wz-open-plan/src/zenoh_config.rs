@@ -12576,9 +12576,14 @@ mod tests {
                 }
             })
             .collect();
+        // Upstream writes a zid's bytes last first.
         assert_eq!(
-            zids.len(),
-            2,
+            zids,
+            [
+                Zid::from_slice(&[0x2b, 0x1a]),
+                Zid::from_slice(&[0x4d, 0x3c])
+            ]
+            .into(),
             "BOTH named peers reach a rule — an expansion that kept only the \
              first zid would still produce four rules"
         );
@@ -12622,7 +12627,9 @@ mod tests {
                  rules: [ { id: "r1", key_exprs: ["demo/**"],
                             messages: ["put"], flows: ["ingress"], permission: "allow" },
                           { id: "r2", key_exprs: ["demo/one"],
-                            messages: ["query"], permission: "deny" } ],
+                            messages: ["query"], permission: "deny" },
+                          { id: "r3", key_exprs: ["demo/two"],
+                            messages: ["put"], permission: "deny" } ],
                  subjects: [ { id: "s1", zids: ["1a2b", "3c4d"] }, { id: "s2" } ],
                  policies: [ { id: "p1", rules: ["r1"], subjects: ["s1"] },
                              { rules: ["r2"], subjects: ["s2"] } ] } }"#,
@@ -12631,7 +12638,8 @@ mod tests {
         let compiled = acl_config_with_origins(&ok.config.access_control)
             .expect("a consistent subtree compiles")
             .expect("`enabled: true` installs a policy");
-        // r1 x s1: 2 zids x 1 flow; r2 x s2: 1 wildcard x 2 flows.
+        // r1 x s1: 2 zids x 1 flow; r2 x s2: 1 wildcard x 2 flows; no policy names r3, so it
+        // governs nobody.
         assert_eq!(compiled.config.rules.len(), 4);
         assert_eq!(compiled.origins.len(), compiled.config.rules.len());
         let p1 = AclRuleOrigin {

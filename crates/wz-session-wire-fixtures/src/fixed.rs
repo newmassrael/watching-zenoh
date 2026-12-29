@@ -14,8 +14,8 @@
 //! change touches both and the test names the one left behind.
 
 use crate::{
-    FIXTURE_PEER_ZID, FLAG_T_FRAGMENT_M, FLAG_T_FRAGMENT_R, FLAG_T_FRAME_R, FLAG_T_INIT_S,
-    PROTOCOL_VERSION, T_MID_FRAGMENT, T_MID_FRAME, T_MID_INIT, T_MID_OPEN,
+    FIXTURE_BATCH_SIZE, FIXTURE_PEER_ZID, FLAG_T_FRAGMENT_M, FLAG_T_FRAGMENT_R, FLAG_T_FRAME_R,
+    FLAG_T_INIT_S, PROTOCOL_VERSION, T_MID_FRAGMENT, T_MID_FRAME, T_MID_INIT, T_MID_OPEN,
 };
 
 /// The bytes of one crafted frame, in an array of `N` that the frame must fit: a
@@ -77,10 +77,8 @@ pub fn initsyn() -> Wire<INITSYN_BYTES> {
     wire.push(PROTOCOL_VERSION);
     wire.push(0x31); // cbyte: whatami=Peer wire(0x01), zid_len=4 (high nibble = 3)
     wire.extend_from_slice(&FIXTURE_PEER_ZID);
-    wire.extend_from_slice(&[
-        0x00, // sn_res (seq=0, req=0)
-        0x00, 0x00, // batch_size LE u16 = 0
-    ]);
+    wire.push(0x00); // sn_res (seq=0, req=0)
+    wire.extend_from_slice(&FIXTURE_BATCH_SIZE.to_le_bytes());
     wire
 }
 

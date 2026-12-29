@@ -720,15 +720,17 @@ fn a_puts_attachment_and_a_dels_each_ride_their_reply() {
     );
 }
 
-/// A reply its link has no room for goes to nobody, and each of the three reply doors answers it as
+/// A reply its link has no room for is not heard, and each of the three reply doors answers it as
 /// zenoh-pico answers the send that failed (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`),
 /// having consumed every value moved into it as one that went does: the payload, the attachment
 /// and the encoding. The replies are made to a kept query outside its callback, on the link of a
 /// program that takes nothing. The CONTROL is each reply before the first refused, answered `Z_OK`
-/// and heard by the get once the program takes bytes again, no refused one among them. Turned red
-/// by a reply that went to nobody answered `Z_OK` (`reply_code`, or an engine that tells it of
-/// none), or by a refused door that leaves the caller holding what it moved.
+/// and heard by the get once the program takes bytes again, no refused one among them. Behind them
+/// the get hears one error, however many were refused, which says that the answer was cut. Turned
+/// red by a cut answer that ends as a whole one, by a reply that went to nobody answered `Z_OK`
+/// (`reply_code`, or an engine that tells it of none), or by a refused door that leaves the caller
+/// holding what it moved.
 ///
 /// Not where each face sends under a place of its own: the reply then waits in its call for room, on
 /// the world's time, which only the calling thread would move (`StillClock::read_ns`).
@@ -824,15 +826,20 @@ fn a_reply_its_link_has_no_room_for_answers_the_failed_send_at_every_door() {
             "an err"
         );
 
-        answering.world.cap_sends(usize::MAX);
+        answering.world.take_sends_whole();
         answering.world.turns_to_rest();
         z_query_drop(z_query_move(&mut kept));
         answering
             .world
             .turns_until("the get to end", || answering.state.ended.get());
         let heard = answering.state.heard.take();
-        assert_eq!(heard.len(), taken, "CONTROL: the replies answered sent");
-        assert!(heard.iter().all(|heard| heard.form == "put"));
+        let mut forms = vec!["put"; taken];
+        forms.push("err");
+        assert_eq!(
+            heard.iter().map(|heard| heard.form).collect::<Vec<_>>(),
+            forms,
+            "the replies answered sent, and behind them the error of a cut answer"
+        );
     }
     answering.end();
 }
@@ -1067,9 +1074,10 @@ fn a_query_taken_inside_its_callback_outlives_the_call() {
     answering.end();
 }
 
-/// A null owned query lends an empty cell, which names no query, and a copy or a take of it is
-/// `Z_OK` with the destination left null, as zenoh-pico copies an empty value. Turned red by a
-/// reader that reads the empty cell's null handle as a marshal, or a copy that refuses it.
+/// A null owned query lends an empty cell, which names no query: a copy of it is refused, as there
+/// is no query to hold once more, and a take of it is `Z_OK`, each with the destination left null.
+/// Turned red by a reader that reads the empty cell's null handle as a marshal, or a copy that
+/// answers as if a query were kept.
 #[test]
 fn a_null_query_lends_an_empty_one() {
     // SAFETY: owned queries of this frame, nulled before a door reads them.
@@ -1080,8 +1088,12 @@ fn a_null_query_lends_an_empty_one() {
         assert!(!loaned.is_null(), "a null query lends its cell");
         assert!(z_query_keyexpr(loaned).is_null());
         let mut copy: z_owned_query_t = core::mem::zeroed();
-        assert_eq!(z_query_clone(&mut copy, loaned), Z_OK);
+        assert_eq!(z_query_clone(&mut copy, loaned), crate::result::Z_EINVAL);
         assert!(!z_internal_query_check(&copy));
+        assert_eq!(
+            z_query_clone(&mut copy, core::ptr::null()),
+            crate::result::Z_ERR_NULL
+        );
         assert_eq!(
             z_query_take_from_loaned(&mut copy, z_query_loan_mut(&mut empty)),
             Z_OK

@@ -21,15 +21,14 @@ use core::ptr::NonNull;
 
 use wz_capi_port::ScoutAsk;
 use wz_runtime_coop::udp_link::ReadDatagram;
-#[cfg(feature = "scout-datagram")]
 use wz_runtime_coop::ClockSource;
 use wz_session_core::policy::MulticastLoopback;
 #[cfg(feature = "scout-datagram")]
-use wz_session_core::scouting_host::hello_table::HelloTable;
-use wz_session_core::scouting_host::hello_table::Marks;
+use wz_session_core::scouting_host::held_hello::HeldHello;
+use wz_session_core::scouting_host::held_hello::HelloMarks;
+use wz_session_core::scouting_host::window::ScoutWindow;
 #[cfg(feature = "scout-datagram")]
 use wz_session_core::scouting_host::window::IDLE_WAIT_MS;
-use wz_session_core::scouting_host::window::{HelloRecord, ScoutWindow};
 use wz_session_core::scouting_host::ScoutParams;
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
@@ -225,7 +224,8 @@ impl PortPlace {
         self.call(PortCall::Drain(buffer, taker));
     }
 
-    fn gone(&self) -> bool {
+    /// Whether no socket is left to read ([`LookupSockets::gone`]).
+    pub(crate) fn gone(&self) -> bool {
         self.call(PortCall::Gone)
     }
 
@@ -266,14 +266,22 @@ pub(crate) struct Scouting {
     again: bool,
     #[cfg(feature = "scout-survey")]
     until_ms: u64,
+    /// Whether one of its Scouts left a socket ([`Self::asked`]).
+    #[cfg(feature = "lookup-walk")]
+    asked: bool,
 }
 
 impl Scouting {
-    /// Begin a scout of `ask` over the sockets `at` opens as `sockets` states, at `now_us`, its
-    /// Scouts naming `asker` and its windows asked as `windows` says: the first Scout sent.
-    /// `None` where no socket opens: a scout nobody answers.
+    /// Begin a scout of `ask` over the sockets `at` opens as `sockets` states, its Scouts naming
+    /// `asker` and its windows asked as `windows` says: the first Scout sent. `None` where no
+    /// socket opens: a scout nobody answers.
     ///
-    /// Out of line, as [`Self::step`] and the window it opens are: the lookup's walk and the
+    /// `clock` is read once the Scout left, so none of the budget goes to the walk of the
+    /// interfaces or to the sockets' opening, however long the host holds them: zenoh-pico's scout
+    /// starts its clock there too (`vendor/zenoh-pico/src/session/scout.c` @
+    /// `z_clock_t start = z_clock_now();`).
+    ///
+    /// Out of line, as [`Self::read_one`], [`Self::turn`] and the window it opens are: the lookup's walk and the
     /// scout's own loop each call them.
     #[inline(never)]
     pub(crate) fn begin(
@@ -282,13 +290,11 @@ impl Scouting {
         sockets: &AskSockets<'_>,
         asker: Option<SessionZid>,
         windows: Windows,
-        now_us: u64,
+        clock: &dyn ClockSource,
     ) -> Option<Self> {
         if !at.open(ask, sockets) {
             return None;
         }
-        // Read rounded up, as a window reads its start, so the budget is the least time it runs.
-        let now_ms = now_us.div_ceil(1000);
         #[cfg(feature = "scout-survey")]
         let period_ms = if windows.again {
             SCOUT_INITIAL_PERIOD_MS.min(ask.budget_ms)
@@ -307,52 +313,67 @@ impl Scouting {
             timeout_ms: period_ms,
             exit_on_first: windows.exit_on_first,
         };
+        let (mut window, sent) = Self::ask(at, params, ask.rx_verdicts);
+        // Read rounded up, as a window reads its start, so the budget is the least time it runs.
+        let now_ms = clock.now_us().div_ceil(1000);
+        window.sent(now_ms, sent);
         Some(Self {
-            window: Self::window(at, params, ask.rx_verdicts, now_ms),
+            window,
             #[cfg(feature = "scout-survey")]
             again: windows.again,
             #[cfg(feature = "scout-survey")]
             until_ms: now_ms.saturating_add(ask.budget_ms),
+            #[cfg(feature = "lookup-walk")]
+            asked: sent,
         })
     }
 
-    /// A window of `params` from `now_ms`, its Scout sent from the sockets at `at`.
+    /// A window of `params` whose Scout was handed to the sockets at `at`, and whether one sent it:
+    /// what its start is told with ([`ScoutWindow::sent`]).
     #[cfg_attr(feature = "scout-survey", inline(never))]
-    fn window(at: &PortPlace, params: ScoutParams, verdicts: bool, now_ms: u64) -> ScoutWindow {
+    fn ask(at: &PortPlace, params: ScoutParams, verdicts: bool) -> (ScoutWindow, bool) {
         let mut window = ScoutWindow::new(params);
         window.read_verdicts(verdicts);
         let sent = window.open().is_some_and(|scout| at.send(scout.as_slice()));
-        window.sent(now_ms, sent);
-        window
+        (window, sent)
     }
 
-    /// Read what the sockets at `at` hold, each datagram into `bytes` past the Hellos `takes`
-    /// keeps there (`HelloRecord::read_from`) and each Hello the window takes into `takes`, and
-    /// the clock at `now_us`: whether the scout goes on. It ends when its budget has passed, its
-    /// sockets are gone, or a window that ends at the first Hello took one.
+    /// Whether a Scout of the scout left a socket: one that ends with no Hello was answered by no
+    /// node only where one did.
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) fn asked(&self) -> bool {
+        self.asked
+    }
+
+    /// Read one datagram the sockets at `at` hold into `bytes`, over whatever lay there, a Hello
+    /// the window takes marked in `takes`: whether there may be another to read, which there is not
+    /// once none was there or a window that ends at the first Hello took it.
+    ///
+    /// One a call, as the bytes of a Hello taken are its reader's before the next is read into
+    /// them.
     // Out of line: the lookup's walk and the scout's own loop each call it.
     #[inline(never)]
-    pub(crate) fn step(
+    pub(crate) fn read_one(
         &mut self,
         at: &PortPlace,
-        takes: &mut Marks<'_>,
+        takes: &mut HelloMarks,
         bytes: &mut [u8],
-        now_us: u64,
     ) -> bool {
-        // One datagram a drain: a Hello the record keeps holds the bytes it was read into, so the
-        // next is read past it.
-        loop {
-            let room = bytes.get_mut(takes.read_from()..).unwrap_or_default();
-            let mut taker = Taker {
-                window: &mut self.window,
-                takes: takes.lend(),
-                read: false,
-            };
-            at.drain(room, &mut taker);
-            if !taker.read || self.answered() {
-                break;
-            }
-        }
+        let mut taker = Taker {
+            window: &mut self.window,
+            takes,
+            read: false,
+        };
+        at.drain(bytes, &mut taker);
+        taker.read && !self.answered()
+    }
+
+    /// Read the clock at `now_us`, every datagram that was waiting read before it
+    /// ([`Self::read_one`]): whether the scout goes on. It ends when its budget has passed, its
+    /// sockets are gone, or a window that ends at the first Hello took one.
+    // Out of line, as `Self::read_one` is.
+    #[inline(never)]
+    pub(crate) fn turn(&mut self, at: &PortPlace, now_us: u64) -> bool {
         let now_ms = now_us / 1000;
         self.window.tick(now_ms);
         if at.gone() {
@@ -413,7 +434,15 @@ impl Scouting {
             timeout_ms: period_ms.min(left_ms),
             ..last.clone()
         };
-        self.window = Self::window(at, params, self.window.reads_verdicts(), starts_ms);
+        let (mut window, sent) = Self::ask(at, params, self.window.reads_verdicts());
+        // The step's own reading: a Hello is taken in whichever window it is read, so only the
+        // budget, counted from the first Scout, says when none came.
+        window.sent(starts_ms, sent);
+        self.window = window;
+        #[cfg(feature = "lookup-walk")]
+        {
+            self.asked |= sent;
+        }
         true
     }
 
@@ -432,11 +461,11 @@ impl Scouting {
 }
 
 /// What a drain hands each datagram it reads to ([`LookupSockets::drain`]): the window it is
-/// read for and the record each Hello the window takes goes to. A type rather than a closure, so
+/// read for and the marks of the Hello it takes. A type rather than a closure, so
 /// the one body of [`Taker::take`] is what every drain calls.
 pub struct Taker<'a> {
     window: &'a mut ScoutWindow,
-    takes: Marks<'a>,
+    takes: &'a mut HelloMarks,
     /// Whether a datagram was handed over.
     read: bool,
 }
@@ -450,8 +479,8 @@ impl Taker<'_> {
         // A datagram read after the window ended is no answer to it.
         if !self.window.resolved() {
             match datagram {
-                ReadDatagram::Whole(bytes) => self.window.datagram(&mut self.takes, bytes),
-                ReadDatagram::Cut(head) => self.window.cut(&mut self.takes, head),
+                ReadDatagram::Whole(bytes) => self.window.datagram(self.takes, bytes),
+                ReadDatagram::Cut(head) => self.window.cut(head),
             }
         }
         false
@@ -459,23 +488,31 @@ impl Taker<'_> {
 }
 
 /// One window of `ask`'s whole budget over sockets of `T` held on this call's frame, as
-/// `sockets` states, each datagram read into the bytes of `table` after the Hellos it keeps and
-/// each Hello the window takes kept there, run on the calling thread to the end of the budget on `clock`, as zenoh-pico's
-/// scout runs `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @
-/// `while (z_clock_elapsed_ms(&start) < timeout) {`). Sockets that do not open are a window
-/// nobody answers: nothing sent, nothing recorded, no wait. Whether they opened.
+/// `sockets` states, run on the calling thread to the end of the budget on `clock`, as
+/// zenoh-pico's scout runs `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @
+/// `while (z_clock_elapsed_ms(&start) < timeout) {`). Each datagram is read into the first
+/// `longest` of `bytes`, and each Hello the window takes handed to `on_hello` before the next is
+/// read, with the bytes past it, which are `on_hello`'s for the call: every node that answers is
+/// told of, however many they are. Sockets that do not open are a window nobody answers: nothing
+/// sent, nothing handed over, no wait. Whether they opened.
+///
+/// Nothing is locked while `on_hello` runs, so it may scout or open a session itself. The time it
+/// takes is the window's own: what arrived meanwhile waits in the sockets and is read before the
+/// clock ends the window.
 #[cfg(feature = "scout-datagram")]
 pub(crate) fn scout_once<T: LookupSockets>(
     clock: &dyn ClockSource,
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
-    table: &mut HelloTable<'_>,
+    bytes: &mut [u8],
+    longest: usize,
+    on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
 ) -> bool {
     let mut place = MaybeUninit::<Option<T>>::uninit();
     // SAFETY: the place is this frame's, laid out as the port's sockets are, holds no value, and
     // outlives the port's place, which alone reaches it.
     let at = unsafe { PortPlace::over(LookupPort::of::<T>(), NonNull::from(&mut place).cast()) };
-    run_on(&at, clock, ask, sockets, table)
+    run_on(&at, clock, ask, sockets, bytes, longest, on_hello)
 }
 
 /// [`scout_once`] over the sockets at `at`: one body for every type of sockets.
@@ -485,21 +522,37 @@ fn run_on(
     clock: &dyn ClockSource,
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
-    table: &mut HelloTable<'_>,
+    bytes: &mut [u8],
+    longest: usize,
+    mut on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
 ) -> bool {
     let windows = Windows {
         exit_on_first: false,
         again: false,
     };
-    let Some(mut scouting) = Scouting::begin(at, ask, sockets, ask.zid, windows, clock.now_us())
-    else {
+    let Some(mut scouting) = Scouting::begin(at, ask, sockets, ask.zid, windows, clock) else {
         return false;
     };
-    let (mut takes, bytes) = table.reading();
-    while scouting.step(at, &mut takes, bytes, clock.now_us()) {
+    let longest = longest.min(bytes.len());
+    let mut takes = HelloMarks::new();
+    // The Hello's chain is read, as the window's other datagrams are, by the session's policies.
+    takes.read_chains_by(ask.chains);
+    loop {
+        loop {
+            let room = bytes.get_mut(..longest).unwrap_or_default();
+            let more = scouting.read_one(at, &mut takes, room);
+            if let Some((hello, past)) = takes.take(bytes) {
+                on_hello(hello, past);
+            }
+            if !more {
+                break;
+            }
+        }
+        if !scouting.turn(at, clock.now_us()) {
+            return true;
+        }
         at.wait(IDLE_WAIT_MS);
     }
-    true
 }
 
 #[cfg(all(test, feature = "std", feature = "scout-datagram"))]

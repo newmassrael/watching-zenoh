@@ -32,7 +32,6 @@ use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::{Behind, FlowKind, Reading, StreamFlow};
-use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{
     AnySide, Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault,
 };
@@ -322,6 +321,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.datagram().is_some()
     }
 
+    /// Whether what either end sends over the link may be lost untold
+    /// (`SessionDatagramLink::loses_untold`): a datagram socket's.
+    pub(crate) fn loses_untold(&self) -> bool {
+        self.is_datagram()
+    }
+
     /// The peer every send goes to, once one is known; none for a stream's link.
     pub fn peer(&self) -> Option<SocketAddr> {
         self.datagram().and_then(|peer| peer.binding.peer())
@@ -439,10 +444,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    /// The receive's failure `fault`, kept as the socket's first failure for the link to report
-    /// and to read its end from (`StreamFlow::lost`); the link writes nothing more.
+    /// The socket failed a receive with `fault`: kept where it ends the link, for the link to
+    /// report and to read its end from (`StreamFlow::lost`). One the link outlives is not: kept
+    /// first, it would hide the failure that ends the link later.
     pub(super) fn receive_failed(&self, fault: SocketFault) {
-        self.error.set(fault);
+        if fault.lost.is_some() {
+            self.error.set(fault);
+        }
     }
 
     /// The next unit of a link whose socket lends each datagram where it queued it
@@ -612,29 +620,34 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Whether a datagram waits for the next receive: one held ahead, one the socket took off the
     /// stack already or the program queued, which a link whose pool is dry does not read, or one
-    /// a receive posted completed with.
+    /// a receive posted completed with; and whether the link has ended, which the next receive
+    /// finds and no wait on its socket need.
     pub(super) fn datagram_held(&self) -> bool {
         let socket = self.datagram_socket();
         matches!(self.rx.behind.get(), Behind::Whole)
             || (socket.holds_datagram() && !self.starved())
             || (socket.completes_into_buffer() && socket.posted_read() == PostedRead::Done)
+            || self.lost().is_some()
     }
 
     /// The socket's send of `bytes` to the peer, as the outcome the session counts: a send with no
     /// peer yet, or one the stack refuses, is REPORTED (R2371's rule for the lwIP driver), not
-    /// swallowed.
+    /// swallowed. The writer is gone only where the link has ended with it: the failure is kept,
+    /// and the session's next read finds the link lost (`StreamFlow::lost`).
     pub(super) fn send_datagram(&self, peer: &DatagramPeer, bytes: &[u8]) -> LinkSendOutcome {
         let Some(to) = peer.binding.peer() else {
-            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+            return LinkSendOutcome::Dropped(LinkDropCause::Refused);
         };
-        match self.datagram_socket().send_to(to, bytes) {
-            Ok(()) => LinkSendOutcome::Sent,
-            Err(fault) => LinkSendOutcome::Dropped(
-                fault
-                    .lost_datagram
-                    .map_or(LinkDropCause::WriterGone, DatagramLoss::drop_cause),
-            ),
-        }
+        let Err(fault) = self.datagram_socket().send_to(to, bytes) else {
+            return LinkSendOutcome::Sent;
+        };
+        LinkSendOutcome::Dropped(match fault.lost_datagram {
+            Some(loss) => loss.drop_cause(),
+            None => {
+                self.error.set(fault);
+                LinkDropCause::WriterGone
+            }
+        })
     }
 
     /// A frame lent to the session for a datagram: the socket writes the datagram's own headers,
@@ -721,7 +734,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     ///
     /// Whatever its storage, a frame is one datagram, so it is held to what one carries, UDP's link
     /// MTU as zenoh-pico's is: storage sized to the batch (65,535 bytes at zenoh-pico's host value) would
-    /// let a full batch past what the socket sends, and a refused send ends the link's writer.
+    /// let a full batch past what the socket sends, and each would be refused and lost.
     pub(super) fn datagram_mtu(&self) -> usize {
         let storage = if self.tx.lends() {
             self.tx.slot_len()
@@ -827,11 +840,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.lend_datagram(want, priority)
     }
 
-    // The room is the reservation itself where the ring has one now; where the session's own lends
-    // fill it, the room is still there, and the frame is lent once the session settles them. A link
-    // whose session accepts nothing and that paces nothing shares no pool of slots another link
-    // could hold, and the session's lock of the conduit keeps its own from being taken in between:
-    // the room alone.
+    // The room is the reservation itself: where the session's own lends fill the ring there is none
+    // until the session settles them. A link whose session accepts nothing and that paces nothing
+    // shares no pool of slots another link could hold, and the session's lock of the conduit keeps
+    // its own from being taken in between: the room alone.
+    // Out of line: a stream's send, which asks its link by the same entry, holds none of it.
+    #[inline(never)]
     pub(super) fn datagram_room_lent(
         &self,
         peer: &DatagramPeer,
@@ -843,12 +857,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return (answer, None);
         }
         #[cfg(any(feature = "session-unicast-accept", feature = "fragment-pacing"))]
-        let lent = self.lend_datagram_unpromised(usize::MAX, priority);
+        {
+            let lent = self.lend_datagram_unpromised(usize::MAX, priority);
+            let room = if lent.is_some() {
+                LinkRoom::Free
+            } else {
+                LinkRoom::Congested
+            };
+            (RoomAnswer { room, ..answer }, lent)
+        }
         #[cfg(not(any(feature = "session-unicast-accept", feature = "fragment-pacing")))]
-        let lent = {
+        {
             let _ = priority;
-            None
-        };
-        (answer, lent)
+            (answer, None)
+        }
     }
 }

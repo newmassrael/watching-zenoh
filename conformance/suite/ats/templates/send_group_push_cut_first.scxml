@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The Fragment of send_group_push_cut, which says that it is the first of its message (B-FRAG-2). Only
+  a sender and a receiver that both stated a patch have the marker (B-FRAG-3).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_group_push_cut_first"
+       sce:type="record:Batch">
+  <sce:import kind="codec" src="../../codecs/wire/batch.scxml" as="Batch"/>
+  <datamodel>
+    <data id="sn" sce:type="uint64" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:list-match field="messages">
+      <sce:record-match>
+        <sce:union-match field="arm" variant="fragment">
+          <sce:record-match>
+            <sce:specific field="header_r" value="true"/>
+            <sce:specific field="header_m" value="true"/>
+            <sce:specific field="sn" param="sn"/>
+            <sce:list-match field="extensions">
+              <sce:record-match>
+                <sce:specific field="header_ext_id" value="2"/>
+                <sce:specific field="header_m" value="false"/>
+                <sce:specific field="header_enc" value="0"/>
+                <sce:record-match field="body">
+                  <sce:union-match field="arm" variant="body_unit">
+                    <sce:record-match/>
+                  </sce:union-match>
+                </sce:record-match>
+              </sce:record-match>
+            </sce:list-match>
+            <sce:specific field="payload" value="3d0003612f620110"/>
+          </sce:record-match>
+        </sce:union-match>
+      </sce:record-match>
+    </sce:list-match>
+  </sce:record-match>
+</scxml>

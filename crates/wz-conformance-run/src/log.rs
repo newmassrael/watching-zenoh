@@ -63,7 +63,8 @@ pub(crate) fn head(
 /// The most octets the lines of one run's log hold together, its first line aside.
 ///
 /// What a run keeps grows with its log: the lines its caller has not taken yet, the runtime's own
-/// log and the record. An implementation that sends without end would have them take the memory of
+/// log and the record. It is also the most the run is handed of one link, which bounds what
+/// arrived and the run has not taken yet. An implementation that sends without end would have them take the memory of
 /// the test system. The bound is of what a run writes and not of what waits for the caller, so a
 /// caller that takes its lines slowly changes no outcome.
 pub const MOST_LOG_OCTETS: usize = 64 * 1024 * 1024;

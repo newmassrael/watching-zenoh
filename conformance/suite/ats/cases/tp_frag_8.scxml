@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-8 (purposes/transport.toml): a receiver does nothing a marker of a Fragment asks on a session
+  TP-FRAG-8 (purposes/transport): a receiver does nothing a marker of a Fragment asks on a session
   whose InitAck states no patch.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

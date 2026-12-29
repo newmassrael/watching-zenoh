@@ -63,8 +63,8 @@ fn publish_with_lowlatency_through(
     let z_sub = zenoh_pico_cli_binary("z_sub");
     let endpoint = format!("tcp/127.0.0.1:{port}");
 
-    // pico z_sub: a UNIVERSAL client of zenohd, subscribed and ready (retried
-    // past any transient one-shot open failure). Its declared subscription is
+    // pico z_sub: a UNIVERSAL client of zenohd, subscribed and ready.
+    // Its declared subscription is
     // the route zenohd uses to forward wz's Put.
     let (mut z_sub_child, mut z_sub_stdout_reader) =
         spawn_subscribed_zsub(&z_sub, "demo/**", &endpoint, "zenohd", || {
@@ -133,8 +133,8 @@ fn wz_lowlatency_negotiates_and_publishes_through_zenohd_to_pico_zsub() {
     });
     drop(port_res);
 
-    // pico z_sub: a UNIVERSAL client of zenohd, subscribed and ready (retried
-    // past any transient one-shot open failure). Its declared subscription is the
+    // pico z_sub: a UNIVERSAL client of zenohd, subscribed and ready.
+    // Its declared subscription is the
     // route zenohd uses to forward wz's Put.
     let (mut z_sub_child, mut z_sub_stdout_reader) =
         spawn_subscribed_zsub(&z_sub, sub_key, &endpoint, "zenohd", || {

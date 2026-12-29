@@ -5,15 +5,19 @@
 //! more: the one table of every stack a datagram link runs over, which each stack's datagram
 //! socket reads its refused send against (`DatagramSocket::lost_datagram`).
 //!
-//! A stack of BSD sockets refuses a datagram longer than it sends in one (`EMSGSIZE`,
-//! `WSAEMSGSIZE`) alone, and a shorter one goes; one with no buffer for a datagram now
-//! (`EAGAIN`, `ENOBUFS`; `WSAEWOULDBLOCK`, `WSAENOBUFS`) loses it alone and takes the next
-//! once it has room ([`socket_rows`]). lwIP's raw UDP API has no code of its own for a datagram
+//! A refusal loses its own datagram and no more, whatever its code, as zenoh-pico's UDP send
+//! loses it: a filter of the host's, a route that is not there now or a peer's host that answered
+//! an earlier datagram says nothing of the next one. The rows name the codes that say more: one
+//! too long (`EMSGSIZE`, `WSAEMSGSIZE`), of which a shorter one goes, one with no buffer for it
+//! now (`EAGAIN`, `ENOBUFS`; `WSAEWOULDBLOCK`, `WSAENOBUFS`), which the socket takes once it has
+//! room, and the codes of a socket that has ended, by their names, after which nothing it is
+//! handed is sent ([`socket_rows`]). lwIP's raw UDP API has no code of its own for a datagram
 //! too long: `udp_sendto` answers `ERR_MEM` both for a datagram too long to take UDP's header and
 //! for no pbuf to put that header in (`vendor/lwip/src/core/udp.c` @ `packet too large to add a
 //! UDP header`), so its rows lose the datagram alone as one with no room; a datagram longer than
 //! the socket sends is the socket's own refusal by length, and its row is the one too long
-//! ([`lwip_rows`]). Any other code is a socket that sends no more, and ends the link's writer.
+//! ([`lwip_rows`]). No code of its raw UDP API
+//! says a socket ended: a control block sends until its owner lets go of it.
 //!
 //! The rows name each code by what it says; the numbers are the stack's own (`EMSGSIZE` is 90 on
 //! Linux and 122 on Zephyr), so a stack passes its own for the names, read from its own headers.
@@ -28,6 +32,9 @@ pub enum DatagramLoss {
     NoRoom,
     /// It is longer than the socket sends in one datagram; a shorter one goes.
     Oversize,
+    /// The stack refused it for a reason of its own (a filter, a route), which waiting for room
+    /// does not answer and the next datagram may not meet.
+    Refused,
 }
 
 impl DatagramLoss {
@@ -37,35 +44,56 @@ impl DatagramLoss {
         match self {
             Self::NoRoom => LinkDropCause::NoRoom,
             Self::Oversize => LinkDropCause::Oversize,
+            Self::Refused => LinkDropCause::Refused,
         }
     }
 }
 
-/// One stack's codes that lose a refused datagram alone, each with the loss it is. A code not
-/// among them is a socket that sends no more.
+/// One stack's codes that say more of a refused datagram than that it is lost: the `N` that say
+/// why it alone is, and the `E` of a socket that has ended and sends no more. Any other code lost
+/// the datagram alone ([`DatagramLoss::Refused`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LossRows<C, const N: usize>([(C, DatagramLoss); N]);
+pub struct LossRows<C, const N: usize, const E: usize> {
+    lost: [(C, DatagramLoss); N],
+    ended: [C; E],
+}
 
-impl<C: PartialEq, const N: usize> LossRows<C, N> {
+impl<C: PartialEq, const N: usize, const E: usize> LossRows<C, N, E> {
     /// What a send refused with `code` lost: the datagram alone and why, or `None` for a socket
     /// that sends no more.
     pub fn lost(&self, code: C) -> Option<DatagramLoss> {
-        self.0
-            .iter()
-            .find(|(row, _)| *row == code)
-            .map(|&(_, loss)| loss)
+        if self.ended.contains(&code) {
+            return None;
+        }
+        Some(
+            self.lost
+                .iter()
+                .find(|(row, _)| *row == code)
+                .map_or(DatagramLoss::Refused, |&(_, loss)| loss),
+        )
     }
 }
 
 /// The rows of a stack of BSD sockets, given its numbers for the names: every POSIX host and
 /// Zephyr's socket layer by `errno` (`EMSGSIZE`, `EAGAIN`, which is `EWOULDBLOCK` on each,
-/// `ENOBUFS`), and Winsock by its own codes (`WSAEMSGSIZE`, `WSAEWOULDBLOCK`, `WSAENOBUFS`).
-pub const fn socket_rows<C>(too_long: C, would_block: C, no_buffers: C) -> LossRows<C, 3> {
-    LossRows([
-        (too_long, DatagramLoss::Oversize),
-        (would_block, DatagramLoss::NoRoom),
-        (no_buffers, DatagramLoss::NoRoom),
-    ])
+/// `ENOBUFS`), and Winsock by its own codes (`WSAEMSGSIZE`, `WSAEWOULDBLOCK`, `WSAENOBUFS`). `ended`
+/// is the stack's codes of a socket that sends no more: a descriptor that is not open or no
+/// socket, one shut down for its sends, and, on a stack that names it, one whose interface is no
+/// longer the host's, which an interface of the same name that comes back is not.
+pub const fn socket_rows<C, const E: usize>(
+    too_long: C,
+    would_block: C,
+    no_buffers: C,
+    ended: [C; E],
+) -> LossRows<C, 3, E> {
+    LossRows {
+        lost: [
+            (too_long, DatagramLoss::Oversize),
+            (would_block, DatagramLoss::NoRoom),
+            (no_buffers, DatagramLoss::NoRoom),
+        ],
+        ended,
+    }
 }
 
 /// The rows of lwIP's raw UDP API, given the refusal its caller makes of a datagram longer than
@@ -76,54 +104,66 @@ pub const fn socket_rows<C>(too_long: C, would_block: C, no_buffers: C) -> LossR
 /// header (`vendor/lwip/src/core/udp.c` @ `could not allocate header`); `ERR_BUF` is IP's output
 /// for a pbuf with no room for IP's header (`vendor/lwip/src/core/ipv4/ip4.c` @ `not enough room
 /// for IP header in pbuf`).
-pub const fn lwip_rows<C>(too_long: C, err_mem: C, err_buf: C, no_pbuf: C) -> LossRows<C, 4> {
-    LossRows([
-        (too_long, DatagramLoss::Oversize),
-        (err_mem, DatagramLoss::NoRoom),
-        (err_buf, DatagramLoss::NoRoom),
-        (no_pbuf, DatagramLoss::NoRoom),
-    ])
+pub const fn lwip_rows<C>(too_long: C, err_mem: C, err_buf: C, no_pbuf: C) -> LossRows<C, 4, 0> {
+    LossRows {
+        lost: [
+            (too_long, DatagramLoss::Oversize),
+            (err_mem, DatagramLoss::NoRoom),
+            (err_buf, DatagramLoss::NoRoom),
+            (no_pbuf, DatagramLoss::NoRoom),
+        ],
+        ended: [],
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A stack's numbers land in the rows of their names, and a code of a socket that sends no
-    /// more is none of them (the CONTROL). Turned red by a row that reads a datagram too long as
-    /// no room, or a code outside the rows as a lost datagram.
+    /// A stack's numbers land in the rows of their names, a code of a socket that has ended loses
+    /// no datagram alone, and every other code does. Turned red by a row that reads a datagram too
+    /// long as no room, by a code outside the rows read as the socket's end, and by an ended code
+    /// read as a lost datagram.
     #[test]
-    fn a_socket_stack_loses_the_datagram_alone_only_for_the_codes_of_its_names() {
-        // Linux's numbers: EMSGSIZE, EAGAIN, ENOBUFS; EBADF is the CONTROL.
-        let rows = socket_rows(90, 11, 105);
+    fn a_refused_datagram_is_lost_alone_unless_its_code_names_an_ended_socket() {
+        // Linux's numbers: EMSGSIZE, EAGAIN, ENOBUFS; EBADF and EPIPE of an ended socket.
+        let rows = socket_rows(90, 11, 105, [9, 32]);
         assert_eq!(rows.lost(90), Some(DatagramLoss::Oversize));
         assert_eq!(rows.lost(11), Some(DatagramLoss::NoRoom));
         assert_eq!(rows.lost(105), Some(DatagramLoss::NoRoom));
-        assert_eq!(rows.lost(9), None, "CONTROL: the socket is gone");
+        // EPERM, ENETDOWN, ENETUNREACH, ECONNREFUSED, EHOSTUNREACH.
+        for code in [1, 100, 101, 111, 113] {
+            assert_eq!(rows.lost(code), Some(DatagramLoss::Refused), "{code}");
+        }
+        for code in [9, 32] {
+            assert_eq!(rows.lost(code), None, "{code}: the socket has ended");
+        }
     }
 
-    /// lwIP's codes of no room lose the datagram alone, a datagram the caller refused by its
-    /// length is lost alone as one too long, and a routing failure ends the writer (the CONTROL).
+    /// lwIP's codes of no room lose the datagram for want of it, a datagram the caller refused by
+    /// its length is one too long, and any other refusal of `udp_sendto`, no route among them,
+    /// loses the datagram alone. Turned red by a code outside the rows read as the socket's end.
     #[test]
-    fn lwip_loses_the_datagram_alone_only_for_its_codes_of_no_room_or_length() {
-        // A caller's code for too long, ERR_MEM, ERR_BUF and a caller's code for no pbuf;
-        // ERR_RTE is the CONTROL.
+    fn lwip_loses_the_datagram_alone_whatever_it_refuses_it_for() {
+        // A caller's code for too long, ERR_MEM, ERR_BUF and a caller's code for no pbuf.
         let rows = lwip_rows(i8::MAX, -1i8, -2, i8::MIN);
         assert_eq!(rows.lost(i8::MAX), Some(DatagramLoss::Oversize));
         assert_eq!(rows.lost(-1), Some(DatagramLoss::NoRoom));
         assert_eq!(rows.lost(-2), Some(DatagramLoss::NoRoom));
         assert_eq!(rows.lost(i8::MIN), Some(DatagramLoss::NoRoom));
-        assert_eq!(rows.lost(-4), None, "CONTROL: no route");
+        assert_eq!(rows.lost(-4), Some(DatagramLoss::Refused), "ERR_RTE");
     }
 
     /// Each loss is a drop that leaves the send gate open.
     #[test]
     fn a_lost_datagram_is_never_the_writers_end() {
-        assert_eq!(DatagramLoss::NoRoom.drop_cause(), LinkDropCause::NoRoom);
-        assert_eq!(DatagramLoss::Oversize.drop_cause(), LinkDropCause::Oversize);
-        assert_ne!(
-            DatagramLoss::Oversize.drop_cause(),
-            LinkDropCause::WriterGone
-        );
+        for (loss, cause) in [
+            (DatagramLoss::NoRoom, LinkDropCause::NoRoom),
+            (DatagramLoss::Oversize, LinkDropCause::Oversize),
+            (DatagramLoss::Refused, LinkDropCause::Refused),
+        ] {
+            assert_eq!(loss.drop_cause(), cause);
+            assert_ne!(loss.drop_cause(), LinkDropCause::WriterGone);
+        }
     }
 }

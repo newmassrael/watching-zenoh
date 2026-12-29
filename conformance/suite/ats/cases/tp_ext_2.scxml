@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-EXT-2 (purposes/transport.toml): a client refuses an InitAck that carries an extension it
+  TP-EXT-2 (purposes/transport): a client refuses an InitAck that carries an extension it
   does not know whose M is set, and sends no OpenSyn for it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

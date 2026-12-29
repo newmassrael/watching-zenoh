@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-14 (purposes/transport.toml): a Fragment that comes twice is discarded the second time, and
+  TP-FRAG-14 (purposes/transport): a Fragment that comes twice is discarded the second time, and
   the message is read whole.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

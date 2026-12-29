@@ -827,9 +827,17 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         Self::held_unless_droppable(relay.qos())
     }
 
-    /// The data lane for a message whose QoS may not drop it; `None` for one it may.
+    /// The data lane for a message whose QoS may not drop it; `None` for one it may, and for a
+    /// block-first one where its destination's link keeps it for its room
+    /// ([`wz_session_core::session_actions::KEEPS_FIRSTS`]): its send leaves the face that is read
+    /// going on, as upstream's leaves the task that receives it.
     fn held_unless_droppable(qos: wz_session_core::sample::QosLevel) -> Option<Lane> {
-        (qos.congestion() != CongestionControl::Drop).then_some(Lane::Data)
+        let keeps_its_send = match qos.congestion() {
+            CongestionControl::Drop => true,
+            CongestionControl::BlockFirst => wz_session_core::session_actions::KEEPS_FIRSTS,
+            CongestionControl::Block => false,
+        };
+        (!keeps_its_send).then_some(Lane::Data)
     }
 
     /// A request is held as a Push is (phase 5b): routed on behalf of a face that can be gated,

@@ -115,6 +115,11 @@ pub unsafe extern "C" fn zext_session_get_state(
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
+        // Whether the session owes its program is read under its lock, which the frames below a call
+        // of its own transport may hold.
+        if handle.drive.engine_ref().is_in_program_call() {
+            return crate::result::Z_ERR_TRANSPORT_TX_FAILED;
+        }
         // The phase first: a session closed between the two readings reads closed and settled,
         // never open and settled for a close that ended what it owed.
         let phase = handle.drive.phase();
@@ -124,7 +129,7 @@ pub unsafe extern "C" fn zext_session_get_state(
             .drive
             .opening_failed()
             .filter(|_| phase == SessionPhase::Closed)
-            .map_or(Z_OK, |refused| handle.open_refusal(&refused));
+            .map_or(Z_OK, |refused| crate::session::coop_open_refusal(&refused));
         out.put(&zext_session_state_t::of(phase, settled, open_failure));
         Z_OK
     })

@@ -12,7 +12,7 @@ use wz_session_core::key_gate::Refusal as KeyRefusal;
 use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{KeySet, SessionPolicy};
-use wz_session_core::session_tables::own_key::{Asking, KeyStated, RowAsk};
+use wz_session_core::session_tables::own_key::{KeyStated, RowAsk};
 use wz_session_core::session_tables::{ListenerAsk, Plane};
 use wz_session_core::sink::SampleRef;
 
@@ -106,17 +106,9 @@ fn declared_by<T>(
         } else {
             Plane::Subscribers
         };
-        let ask = RowAsk::WriteFilter {
-            plane,
-            word: super::levels_to(Locality::Remote).to_bits(),
-            timeout_ms: 0,
-            node: None,
-            aggregate: true,
-            asks: Asking::Always,
-            schema: None,
-            plain: false,
-        };
-        declare(super::filter_key(None), ask)
+        let mut ask = super::publisher_ask(super::levels_to(Locality::Remote), false);
+        ask.plane = plane;
+        declare(super::filter_key(None), RowAsk::WriteFilter(&mut ask))
     };
     declared.map(drop).map_err(crate::engine::declined)
 }
@@ -261,7 +253,10 @@ fn a_prepared_session_asks_its_gate_as_an_opened_one_does() {
         let before = asks.map(|(key, kind)| {
             declared_by(kind, |stated, ask| {
                 // SAFETY: the session is prepared, its engine not made, and nothing else reaches it.
-                unsafe { SimEngine::declare_prepared(&engine, key, stated, EntityLinks::ANY, ask) }
+                unsafe {
+                    let rules = SimEngine::prepared_rules(&engine);
+                    SimEngine::declare_prepared(&engine, rules, key, stated, EntityLinks::ANY, ask)
+                }
             })
         });
         // SAFETY: what this session answered, handed once.

@@ -210,6 +210,7 @@ carries-keep-alive-after-send = ["transport-keepalive"]
 carries-listen-in-background = []
 carries-accept-pending-close = []
 carries-concurrent-reads = []
+carries-lease-beside-read = []
 carries-interest-future = []
 # A link told a key expression only as its peer asks for it (`key-declaration-demand`).
 carries-keyexpr-declare-on-interest = []
@@ -274,11 +275,11 @@ handshake-regions = []
 lease-expiry-close = []
 
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
-# (contract switch C33, `ext_body_rules`): an entry of the reserved encoding refused, a timestamp
-# stack read, a zid held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255
-# bytes, and the bytes a body's fields leave over refused. The first five are zenoh's readers'; the
-# last is wz's own. Without it a chain is read as zenoh-pico's reader reads it (`ext_admit`), the
-# refusals it does not make are not made. On by default; the pico ABI turns it on through its
+# (contract switch C33, `ext_body_rules`): a timestamp stack read, a zid held to an id, an
+# undeclaration's suffix to UTF-8, a Query's schema to 255 bytes, and the bytes a body's fields
+# leave over refused. The first four are zenoh's readers'; the last is wz's own. Without it a chain
+# is read as zenoh-pico's reader reads it but for the reserved encoding, which every build refuses
+# (`ext_admit`). On by default; the pico ABI turns it on through its
 # capability of the same name (deploy/wz-config.toml), which the zenoh-pico preset leaves off.
 ext-body-rules = []
 
@@ -1049,9 +1050,9 @@ link-settings = ["alloc", "codec-open-body"]
 # for its first link, and the keep-alives a group sends in a lease. Without it a statement has none
 # of them and each is the session's.
 link-times = ["link-settings"]
-# The two buffers of a stream socket (`so_sndbuf`, `so_rcvbuf`) as keys of an endpoint's
+# The two buffers of a link's socket (`so_sndbuf`, `so_rcvbuf`) as keys of an endpoint's
 # `#config` the reading of a link takes (`locator_grammar`'s table of keys): an engine that sizes
-# its stream sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
+# its stream and `udp/` sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
 # the two are keys no link of the build reads, and no byte of the image names them.
 stream-socket-buffers = []
 # Where the socket of a link is bound and how its packets are marked (`iface`, `bind`, `dscp`) as
@@ -2051,12 +2052,12 @@ link-dtls = []
 # link that it did not write (`transport_tx::LinkTx::lost_frames`): each write its driver answered
 # dropped, whatever the cause, and each frame a lend-only send gave up after it was encoded for the
 # link. A send the session refused before it handed a frame over is its sender's error and the
-# transport's refusal count, not a loss of the link's. Beside it, the network messages the session
-# accepted for the link that did not reach the wire in the link's current life
+# transport's refusal count, not a loss of the link's. Beside it, the network messages sent for the
+# link that did not reach the wire in the link's current life
 # (`transport_tx::LinkTx::messages_lost_this_life`): those of a batch its send place gave up, a
-# chain of fragments once, and one answered as sent that found no room. Two words per link, which
-# zenoh-pico's link keeps no room for: off by default, named by the engines that tell a program a
-# link's facts (the pico ABI's `link-facts`).
+# chain of fragments once, and one that found no room, whatever its sender was told. Two words per
+# link, which zenoh-pico's link keeps no room for: off by default, named by the engines that tell a
+# program a link's facts (the pico ABI's `link-facts`).
 link-loss-count = []
 # `link-loss-detail`: of those messages, the data messages a frame had taken
 # (`transport_tx::LinkTx::framed_data_lost_this_life`): each data message of a batch the send place
@@ -2483,6 +2484,7 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+carries-lease-beside-read = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
 link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: A node that listens on several addresses gives one of them a budget of handshakes of its own, so that a burst on one address leaves the others theirs."

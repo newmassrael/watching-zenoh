@@ -88,10 +88,11 @@ fn over_tcp() -> super::Stated {
 /// found in the seat, waits for that reader for the time it was given and no longer, and returns
 /// with the link held still: a reader in a callback of the program's bounds nothing. The reader,
 /// once it stands up, ends the link with no wait for the peer, whose time is spent. The close is
-/// made on the reader's own thread, which waits for no reader, and its wait is made after it on
-/// another, given 30 ms. CONTROL: the close left the link held. Turned red by a close that reads
+/// made on the reader's own thread, which waits for no reader, and its wait is made on another,
+/// given 30 ms, where a close makes it: past the session's release and before the close's end
+/// (`Takes::close_window`). CONTROL: the close left the link held. Turned red by a close that reads
 /// the link beside the reader or waits past its time (`Session::let_go_link_by`), or by a reader
-/// that waits for a peer whose time is spent (`CloseMark::expire`, `Session::let_go_links`).
+/// that waits for a peer whose time is spent (`Standing::EXPIRED`, `Session::let_go_links`).
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
@@ -100,15 +101,32 @@ fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
     let engine = sim.open_ip(over_tcp());
     sim.turns_to_rest();
     sim.break_every_stream();
-    let mut waited = 0;
+    let waited = sim.waits_on_one_stream();
+    let held = Arc::new(std::sync::OnceLock::new());
+    let into = held.clone();
+    engine
+        .takes
+        .close_window
+        .set(Box::new(move |session: &dyn std::any::Any| {
+            let session = session
+                .downcast_ref::<super::sim::IpEngine>()
+                .expect("the sim's session");
+            let before = session.links_held();
+            std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    session.let_go_link_by(30_000, &mut crate::engine::HoldersWait::new());
+                });
+            });
+            into.set((before, session.links_held())).expect("one close");
+        }));
     engine.sit_as_reader(|| {
         wz_capi_port::SessionDrive::close(&*engine);
-        assert_eq!(engine.links_held(), 1, "CONTROL: the close left the link");
-        waited = sim.waits_on_one_stream();
-        std::thread::scope(|threads| {
-            threads.spawn(|| engine.let_go_link_by(30_000));
-        });
-        assert_eq!(engine.links_held(), 1, "nothing is freed under the reader");
+        assert_eq!(
+            held.get(),
+            Some(&(1, 1)),
+            "CONTROL: the link was held as the wait began, and nothing was freed under the reader"
+        );
+        assert_eq!(engine.links_held(), 1, "the close left the link");
         assert_eq!(
             sim.waits_on_one_stream(),
             waited,

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-CLOSE-3 (purposes/transport.toml): an implementation that reads a Close of the session ends the
+  TP-CLOSE-3 (purposes/transport): an implementation that reads a Close of the session ends the
   link, and speaks no more on it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

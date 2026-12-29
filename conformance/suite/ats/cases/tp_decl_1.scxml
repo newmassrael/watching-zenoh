@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-DECL-1 (purposes/network.toml): a subscriber declared by the user is declared on the link, on
+  TP-DECL-1 (purposes/network): a subscriber declared by the user is declared on the link, on
   the key expression the user names.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

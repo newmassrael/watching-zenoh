@@ -14,9 +14,7 @@
 //! sent and nothing waits.
 
 use crate::connectivity::{facts_of_link, z_loaned_link_t};
-use crate::result::{
-    ZResult, ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
-};
+use crate::result::{ZResult, ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_OK};
 use crate::session::{engine_ref, session_handle, z_loaned_session_t, PicoSessionHandle};
 use crate::sized::{Out, SizedOut};
 pub use wz_capi_port::SessionLinkCounts;
@@ -66,10 +64,10 @@ pub struct zext_link_facts_t {
     /// The frames the session handed the link that it did not write, counted since the link
     /// came up; `ZEXT_LINK_LOST_FRAMES_UNREAD` for a link whose count the session does not keep.
     pub lost_frames: u64,
-    /// The network messages the session accepted for the link and did not put on the wire in the
-    /// link's current life, for any cause on its own side: every message of a frame the link did
-    /// not write or a batch given up, one dropped for want of room, and one sent in fragments once.
-    /// A group's member reports its group's link's. `ZEXT_LINK_LOST_MESSAGES_UNREAD` for a link
+    /// The network messages sent for the link that the session did not put on the wire in the
+    /// link's current life, for any cause on its own side and whatever the calls that sent them
+    /// answered: every message of a frame the link did not write or a batch given up, one dropped
+    /// for want of room, and one sent in fragments once. A group's member reports its group's link's. `ZEXT_LINK_LOST_MESSAGES_UNREAD` for a link
     /// whose count the session does not keep.
     pub messages_lost_this_life: u64,
     /// The samples the dispatch lane of the link's path lost since the session opened: refused,
@@ -221,10 +219,10 @@ unsafe fn open_session<'a>(
     session: *const z_loaned_session_t,
 ) -> Result<&'a PicoSessionHandle, ZResult> {
     let handle = session_handle(session).ok_or(Z_ERR_NULL)?;
-    if handle.is_closed() {
-        return Err(Z_ERR_SESSION_CLOSED);
+    match crate::session::shut_code(handle.drive.engine_ref()) {
+        Some(code) => Err(code),
+        None => Ok(handle),
     }
-    Ok(handle)
 }
 
 /// Write what `session` says of `link` into `out`, as the link stands now: which end opened
@@ -661,6 +659,7 @@ mod world_tests {
     use crate::connectivity::{
         z_closure_link, z_closure_link_move, z_info_links, z_owned_closure_link_t, ConnValue,
     };
+    use crate::result::Z_ERR_SESSION_CLOSED;
     use crate::sim_world::{Node, World};
     use crate::{z_owned_session_t, z_session_loan};
 

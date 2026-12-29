@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-REQ-2", words = ["The target of a Request is 0 best matching", "a Request without the target extension is best matching"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b with no extension, and then one with the target extension of the value 0."
+then = "The UT indicates one query on a/b for each."

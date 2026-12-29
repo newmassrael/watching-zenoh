@@ -17,9 +17,9 @@
 //! takes it: the value of the session's mode is written, the document's `mode`, else the mode the
 //! config holds, else `client`, pico's default.
 //!
-//! The same table holds the members of `zext`, wz's own, and `scouting/gossip`, which no key of
-//! zenoh-pico's spells: each is read into the rows of the document by its form
-//! ([`ReadsRows`], `crate::config_policy`'s reader of each). One loop ([`Walk::read`]) reads the
+//! The same table holds the members of `zext`, wz's own, `scouting/gossip` and the waits of
+//! `transport/link/tx/queue/congestion_control`, which no key of zenoh-pico's spells: each is read
+//! into the rows of the document by its form ([`ReadsRows`], `crate::config_policy`'s reader of each). One loop ([`Walk::read`]) reads the
 //! members of every object the table holds, the objects of ids the build's own tables name among
 //! them, and hands a member of one word or number on as it read it, so one walk reads the whole
 //! document, a member stated twice and a name the table does not hold refused alike wherever they
@@ -35,6 +35,7 @@
 
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps;
+use wz_session_core::group_locator::{parse_group_locator, read_udp_endpoint};
 use wz_session_core::id_order::{place_of, IdAt};
 use wz_session_core::json5::number_as_u64;
 use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer, TextRoom};
@@ -45,12 +46,15 @@ use wz_session_core::json5_rows::{after_member, open_object, read_whole, Refused
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "listen-set")]
 use wz_session_core::listen_shares::{ListenShare, ListenShares};
+use wz_session_core::locator_directory::LocatorText;
+use wz_session_core::locator_grammar::PairRule;
 use wz_session_core::policy_document::EXT_MEMBER;
 use wz_session_core::WhatAmI;
 
 use crate::config::{
     ValueText, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_DEFAULT, Z_CONFIG_MODE_KEY,
 };
+use crate::endpoint::Side;
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
 
 use crate::config::{MULTICAST_LOCATOR_KEY, MULTICAST_SCOUTING_KEY, SCOUTING_TIMEOUT_KEY};
@@ -95,6 +99,7 @@ enum Leaf {
     /// A word or a whole number, handed to the document's rows ([`ReadsRows::take`]).
     Value(ValueForm),
     /// A value read into the document's rows by its form ([`ReadsRows::read_rows`]).
+    #[cfg(wz_document_rows)]
     Rows(RowsForm),
     /// `zext/listen-entries`: the listener entries of the listen list, kept as the document's
     /// text beside its keys and resolved with the listen list they name
@@ -135,6 +140,23 @@ pub(crate) enum ValueForm {
     Policies,
     /// `zext/limits`, of a limit's id and its value.
     Limits,
+    /// `transport/link/tx/queue/congestion_control/drop/wait_before_drop`, in microseconds.
+    WaitBeforeDrop,
+    /// `transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments`, in
+    /// microseconds.
+    MaxWaitBeforeDropFragments,
+    /// `transport/link/tx/queue/congestion_control/block/wait_before_close`, in microseconds.
+    WaitBeforeClose,
+}
+
+impl ValueForm {
+    /// Whether the member is a stretch of time zenoh's config holds as an `i64` of microseconds.
+    const fn is_micros(self) -> bool {
+        matches!(
+            self,
+            Self::WaitBeforeDrop | Self::MaxWaitBeforeDropFragments | Self::WaitBeforeClose
+        )
+    }
 }
 
 /// The value of such a member, as the document writes it.
@@ -148,6 +170,7 @@ pub(crate) enum OneValue<'a> {
 
 /// A member with a grammar of its own read into the rows of the document, which no key of a
 /// config holds: what each form is, and what it refuses, is `crate::config_policy`'s reader's.
+#[cfg(wz_document_rows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowsForm {
     /// `zext/key-ids`.
@@ -175,7 +198,17 @@ pub(crate) trait ReadsRows<'t> {
     fn take(&mut self, form: ValueForm, id: &str, value: OneValue<'_>) -> Result<(), Refused>;
 
     /// The value of a member of `form`, next in `lex`.
+    #[cfg(wz_document_rows)]
     fn read_rows(&mut self, form: RowsForm, lex: &mut Lexer<'t>) -> Result<(), Refused>;
+}
+
+/// The list a locator of a document stands in, which tells what an open asks it for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Listed {
+    /// The endpoints to connect to.
+    Connect,
+    /// The endpoints to listen on.
+    Listen,
 }
 
 /// The form of a mapped value and how it is written.
@@ -184,7 +217,7 @@ enum Form {
     /// `client` or `peer`; pico has no router role.
     Mode,
     /// An array of locators.
-    Endpoints,
+    Endpoints(Listed),
     /// A whole number an `int32_t` holds, as pico reads the timeouts, written in decimal.
     Int32,
     /// A whole number of milliseconds, written in decimal.
@@ -264,7 +297,7 @@ const TOP: &[Member] = &[
     member("routing", OVER),
     member("aggregation", OVER),
     member("qos", OVER),
-    member("transport", OVER),
+    member("transport", object(TRANSPORT)),
     member("adminspace", OVER),
     member("namespace", Node::Unset(None)),
     member("downsampling", OVER),
@@ -279,7 +312,7 @@ const CONNECT: &[Member] = &[
     member("timeout_ms", key(CONNECT_TIMEOUT_KEY, Form::Int32, true)),
     member(
         "endpoints",
-        key(Z_CONFIG_CONNECT_KEY, Form::Endpoints, true),
+        key(Z_CONFIG_CONNECT_KEY, Form::Endpoints(Listed::Connect), true),
     ),
     member(
         "exit_on_failure",
@@ -290,7 +323,10 @@ const CONNECT: &[Member] = &[
 
 const LISTEN: &[Member] = &[
     member("timeout_ms", key(LISTEN_TIMEOUT_KEY, Form::Int32, true)),
-    member("endpoints", key(Z_CONFIG_LISTEN_KEY, Form::Endpoints, true)),
+    member(
+        "endpoints",
+        key(Z_CONFIG_LISTEN_KEY, Form::Endpoints(Listed::Listen), true),
+    ),
     member(
         "exit_on_failure",
         key(LISTEN_EXIT_ON_FAILURE_KEY, Form::Bool, true),
@@ -324,6 +360,58 @@ const TIMESTAMPING: &[Member] = &[
     member("enabled", key(ADD_TIMESTAMP_KEY, Form::Bool, true)),
     member("drop_future_timestamp", OVER),
 ];
+
+const TRANSPORT: &[Member] = &[
+    member("unicast", OVER),
+    member("multicast", OVER),
+    member("link", object(LINK)),
+    member("shared_memory", OVER),
+    member("auth", OVER),
+];
+
+const LINK: &[Member] = &[
+    member("protocols", OVER),
+    member("tx", object(TX)),
+    member("rx", OVER),
+    member("tls", OVER),
+    member("tcp", OVER),
+    member("unixpipe", OVER),
+];
+
+const TX: &[Member] = &[
+    member("sequence_number_resolution", OVER),
+    member("lease", OVER),
+    member("keep_alive", OVER),
+    member("batch_size", OVER),
+    member("queue", object(QUEUE)),
+    member("threads", OVER),
+];
+
+const QUEUE: &[Member] = &[
+    member("size", OVER),
+    member("congestion_control", object(CONGESTION_CONTROL)),
+    member("batching", OVER),
+    member("allocation", OVER),
+];
+
+const CONGESTION_CONTROL: &[Member] =
+    &[member("drop", object(DROP)), member("block", object(BLOCK))];
+
+const DROP: &[Member] = &[
+    member(
+        "wait_before_drop",
+        Node::Leaf(Leaf::Value(ValueForm::WaitBeforeDrop)),
+    ),
+    member(
+        "max_wait_before_drop_fragments",
+        Node::Leaf(Leaf::Value(ValueForm::MaxWaitBeforeDropFragments)),
+    ),
+];
+
+const BLOCK: &[Member] = &[member(
+    "wait_before_close",
+    Node::Leaf(Leaf::Value(ValueForm::WaitBeforeClose)),
+)];
 
 /// What a table takes for members and for every object below them.
 struct Room {
@@ -750,6 +838,12 @@ impl<'t> Written<'t> {
         Ok(())
     }
 
+    /// Whether the document writes the listen key, whose whole value its list then is.
+    #[cfg(any(feature = "session-groups", feature = "listen-set"))]
+    pub(crate) fn writes_listen(&self) -> bool {
+        self.rows.iter().any(|(key, _)| *key == Z_CONFIG_LISTEN_KEY)
+    }
+
     /// The group locators of the listen list beside the one the listen key takes, in the list's
     /// order: none when the list names one locator or none.
     #[cfg(feature = "session-groups")]
@@ -776,7 +870,7 @@ impl<'t> Written<'t> {
     /// from the session's. None where the document leaves the key as the config holds it.
     #[cfg(feature = "listen-set")]
     pub(crate) fn listen_shares(&self) -> Option<ListenShares> {
-        if !self.rows.iter().any(|(key, _)| *key == Z_CONFIG_LISTEN_KEY) {
+        if !self.writes_listen() {
             return None;
         }
         let mut shares = [ListenShare::default(); caps::MAX_LISTENS];
@@ -862,7 +956,9 @@ impl<'t> DocumentKeys<'t> {
                     1 => {
                         lex.consume(b'[', "[ opening a list of locators")?;
                         binds = Some(lex.clone());
-                        while next_locator(lex)?.is_some() {}
+                        while let Some(bind) = next_locator(lex)? {
+                            judge_locator(Listed::Listen, bind)?;
+                        }
                     }
                     2 => {
                         accept_pending = u16::try_from(read_whole(lex)?)
@@ -1223,6 +1319,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                     keys.read_key(key, form, per_mode, lex, depth)?;
                 }
                 Read::Leaf(Leaf::Value(form)) => self.read_one(form, id, lex)?,
+                #[cfg(wz_document_rows)]
                 Read::Leaf(Leaf::Rows(form)) => self.rows.read_rows(form, lex)?,
                 #[cfg(feature = "listen-set")]
                 Read::Leaf(Leaf::ListenEntries) => {
@@ -1251,11 +1348,75 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
         };
         let value = if lex.at_string() {
             OneValue::Word(lex.string()?.text_in(&mut word_room).ok_or(Refused)?)
+        } else if form.is_micros() {
+            OneValue::Whole(read_micros(lex)?)
         } else {
             OneValue::Whole(read_whole(lex)?)
         };
         self.rows.take(form, id, value)
     }
+}
+
+/// A stretch of time that no session outlives, in microseconds: the most an `i64` holds.
+const NO_END_US: u64 = i64::MAX as u64;
+
+/// The number next, as zenoh reads a stretch of time its config holds as an `i64` of microseconds:
+/// cut toward zero to a whole number, one past the `i64` as the most it holds, and a negative one as
+/// a wait with no end (`io/zenoh-transport/src/manager.rs` @ `fn duration_from_i64us(`).
+fn read_micros(lex: &mut Lexer<'_>) -> Result<u64, Refused> {
+    if !lex.at_number() {
+        return Err(Refused);
+    }
+    micros_of(lex.number()?).ok_or(Refused)
+}
+
+/// [`read_micros`] of the text of a number; `None` for one zenoh's reader refuses: a hexadecimal one
+/// that has a sign or more than 32 bits, and one a double does not hold.
+fn micros_of(text: &str) -> Option<u64> {
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        return u32::from_str_radix(hex, 16).ok().map(u64::from);
+    }
+    let (negative, size) = match text.strip_prefix('-') {
+        Some(size) => (true, size),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let micros = match size {
+        "NaN" => 0,
+        "Infinity" => NO_END_US,
+        _ => whole_part(size)?.min(NO_END_US),
+    };
+    Some(if negative && micros != 0 {
+        NO_END_US
+    } else {
+        micros
+    })
+}
+
+/// The whole part of the decimal number `size`, which has no sign, the most a `u64` holds for one
+/// past it; `None` for one of more digits than a double has places.
+fn whole_part(size: &str) -> Option<u64> {
+    const MOST_PLACES: usize = 309;
+    let (digits, exponent) = size.split_once(['e', 'E']).unwrap_or((size, "0"));
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let places =
+        i64::from(exponent.parse::<i32>().ok()?).saturating_add_unsigned(whole.len() as u64);
+    let mut digits = whole.chars().chain(fraction.chars());
+    let (mut value, mut held) = (0u64, 0usize);
+    for _ in 0..places {
+        let digit = match digits.next() {
+            Some(digit) => digit.to_digit(10)?,
+            None if value == 0 => break,
+            None => 0,
+        };
+        value = value.saturating_mul(10).saturating_add(u64::from(digit));
+        if value != 0 {
+            held = held.saturating_add(1);
+        }
+        if held > MOST_PLACES {
+            return None;
+        }
+    }
+    Some(value)
 }
 
 /// `null`, zenoh's spelling of a value left unset, read: `true`; `false`, with nothing read, for
@@ -1328,6 +1489,11 @@ fn read_stated<'t>(
     depth: usize,
 ) -> Result<Stated<'t>, Refused> {
     if !per_mode || lex.peek() != Some(b'{') {
+        // zenoh takes `null` for a value left unset, and for a mode's list of endpoints, but not
+        // for the list of every mode, which it holds with no word for one it was not given.
+        if matches!(form, Form::Endpoints(_)) && at_keyword(lex) {
+            return Err(Refused);
+        }
         return Ok(Stated::One(read_value(form, lex, depth)?));
     }
     let inner = depth.checked_sub(1).ok_or(Refused)?;
@@ -1366,7 +1532,7 @@ fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value
                 .map(Value::Literal)
                 .ok_or(Refused)
         }
-        Form::Endpoints if depth > 0 && lex.peek() == Some(b'[') => read_endpoints(lex),
+        Form::Endpoints(list) if depth > 0 && lex.peek() == Some(b'[') => read_endpoints(list, lex),
         Form::Int32 if lex.at_number() => {
             let number = signed_of(lex.number()?).ok_or(Refused)?;
             i32::try_from(number).map_err(|_| Refused)?;
@@ -1375,18 +1541,88 @@ fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value
         Form::Millis => i64::try_from(read_whole(lex)?)
             .map(Value::Number)
             .map_err(|_| Refused),
-        Form::GroupAddress if lex.at_string() => Ok(Value::Group(lex.string()?)),
+        Form::GroupAddress if lex.at_string() => {
+            let group = Value::Group(lex.string()?);
+            judge_group_address(group)?;
+            Ok(group)
+        }
         _ => Err(Refused),
     }
 }
 
-/// An array of locators, each a string: its text and how many it names. A list of none states
-/// nothing.
-fn read_endpoints<'t>(lex: &mut Lexer<'t>) -> Result<Value<'t>, Refused> {
+/// Whether `group`, the address of a scouting group as its key takes it, is one a scout asks, by
+/// the one reading a scout and an open's lookup read the key by (`crate::scout`).
+fn judge_group_address(group: Value<'_>) -> Result<(), Refused> {
+    let mut text = LocatorText::new();
+    group.write_text(&mut text).map_err(|_| Refused)?;
+    read_udp_endpoint(&text, PairRule::OF_THE_BUILD)
+        .map(|_| ())
+        .map_err(|_| Refused)
+}
+
+/// Whether `locator` is an endpoint of `list` some open of this build takes, by the open's own
+/// judgement of it: a group's endpoint by the reading its join is made of, and every other by the
+/// one judgement of an open's endpoints (`crate::endpoint::checked`), which refuses the open for a
+/// text it refuses. What only the session tells (its role, `listen-port-zero`, whether its transport
+/// carries datagrams) stays the open's to refuse. A `?` or a `#` with nothing after it is
+/// taken, as the open reads it as none written; one that writes a value the open would read as none
+/// or as another's ([`loses_no_value`]) is refused.
+fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
+    let mut decoded = alloc::string::String::new();
+    let text = match locator.plain() {
+        Some(text) => text,
+        None => {
+            locator.decode_into(&mut decoded).map_err(|_| Refused)?;
+            &decoded
+        }
+    };
+    if !loses_no_value(text) {
+        return Err(Refused);
+    }
+    if crate::session::is_group_endpoint(text) {
+        return parse_group_locator(text, PairRule::OF_THE_BUILD)
+            .map(|_| ())
+            .map_err(|_| Refused);
+    }
+    let takes = |side| crate::endpoint::checked(text, side).is_ok();
+    let taken = match list {
+        Listed::Connect => takes(Side::Dial) || takes(Side::Peer),
+        Listed::Listen => takes(Side::Listen {
+            port_zero: true,
+            udp: true,
+        }),
+    };
+    taken.then_some(()).ok_or(Refused)
+}
+
+/// Whether each value the metadata and the config of `endpoint` write is under a name and in its own
+/// span. A pair of no name is one no link reads, which pico's reading ends at
+/// (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`). A `?` after the `#` opens
+/// no metadata: here it would be of the value before it, and pico reads the whole into the address
+/// (`vendor/zenoh-pico/src/link/endpoint.c` @
+/// `const char *p_end = (char *)memchr(p_start, (int)LOCATOR_METADATA_SEPARATOR, curr_len);`),
+/// whose port it then refuses. zenoh takes neither.
+fn loses_no_value(endpoint: &str) -> bool {
+    let nameless = |span: &str| {
+        span.as_bytes()
+            .split(|byte| *byte == b';')
+            .any(|pair| pair.first() == Some(&b'='))
+    };
+    let (before, config) = endpoint.split_once('#').unwrap_or((endpoint, ""));
+    let metadata = before.split_once('?').map(|(_, metadata)| metadata);
+    !nameless(metadata.unwrap_or_default())
+        && !nameless(config)
+        && (metadata.is_some() || !config.contains('?'))
+}
+
+/// An array of locators, each a string the open reads ([`judge_locator`]): its text and how many
+/// it names. A list of none states nothing.
+fn read_endpoints<'t>(list: Listed, lex: &mut Lexer<'t>) -> Result<Value<'t>, Refused> {
     lex.consume(b'[', "[ opening a list of locators")?;
     let from = lex.clone();
     let mut count = 0usize;
-    while next_locator(lex)?.is_some() {
+    while let Some(locator) = next_locator(lex)? {
+        judge_locator(list, locator)?;
         count = count.saturating_add(1);
     }
     if count == 0 {
@@ -1431,7 +1667,7 @@ mod tests {
     use super::*;
 
     /// Every object the reader walks.
-    fn objects() -> [(&'static str, &'static [Member]); 7] {
+    fn objects() -> [(&'static str, &'static [Member]); 14] {
         [
             ("", TOP),
             ("zext", ZEXT),
@@ -1440,6 +1676,13 @@ mod tests {
             ("scouting", SCOUTING),
             ("scouting/multicast", MULTICAST),
             ("timestamping", TIMESTAMPING),
+            ("transport", TRANSPORT),
+            ("transport/link", LINK),
+            ("transport/link/tx", TX),
+            ("transport/link/tx/queue", QUEUE),
+            ("congestion_control", CONGESTION_CONTROL),
+            ("congestion_control/drop", DROP),
+            ("congestion_control/block", BLOCK),
         ]
     }
 
@@ -1562,6 +1805,7 @@ mod tests {
         /// A whole number, as a word is.
         Whole(ValueForm, alloc::string::String, u64),
         /// A member of a grammar of its own, stepped over.
+        #[cfg(wz_document_rows)]
         Rows(RowsForm),
     }
 
@@ -1578,6 +1822,7 @@ mod tests {
             Ok(())
         }
 
+        #[cfg(wz_document_rows)]
         fn read_rows(&mut self, form: RowsForm, lex: &mut Lexer<'t>) -> Result<(), Refused> {
             self.0.push(Handed::Rows(form));
             Ok(lex.skip_value(MEMBER_DEPTH)?)
@@ -1693,6 +1938,13 @@ mod tests {
             let member = ZEXT.iter().find(|member| member.name == name)?;
             Some(member.node)
         };
+        // The forms of the rows `zext` holds: `scouting/gossip` is a row of its own place.
+        #[cfg(any(
+            feature = "key-wire-forms",
+            feature = "entity-link-table",
+            feature = "session-groups",
+            feature = "config-e2e"
+        ))]
         let form = |name: &str| match node(name)? {
             Node::Leaf(Leaf::Rows(form)) => Some(form),
             _ => panic!("{name} is a member of zext not read into rows"),
@@ -1717,29 +1969,143 @@ mod tests {
         #[cfg(feature = "key-wire-forms")]
         assert_eq!(form("key-ids"), Some(RowsForm::KeyIds));
         #[cfg(not(feature = "key-wire-forms"))]
-        assert_eq!(form("key-ids"), None);
+        assert!(node("key-ids").is_none());
         #[cfg(feature = "entity-link-table")]
         assert_eq!(form("link-sets"), Some(RowsForm::LinkSets));
         #[cfg(not(feature = "entity-link-table"))]
-        assert_eq!(form("link-sets"), None);
-        assert_eq!(form("entity-links"), None);
+        assert!(node("link-sets").is_none());
+        assert!(node("entity-links").is_none());
         #[cfg(feature = "session-groups")]
         assert_eq!(form("groups"), Some(RowsForm::Groups));
         #[cfg(not(feature = "session-groups"))]
-        assert_eq!(form("groups"), None);
+        assert!(node("groups").is_none());
         #[cfg(feature = "config-e2e")]
         assert_eq!(form("e2e"), Some(RowsForm::E2e));
         #[cfg(not(feature = "config-e2e"))]
-        assert_eq!(form("e2e"), None);
+        assert!(node("e2e").is_none());
         #[cfg(not(feature = "listen-set"))]
-        assert_eq!(form("listen-entries"), None);
+        assert!(node("listen-entries").is_none());
         assert!(ZEXT.iter().all(|member| match member.node {
             Node::Object(names, _) => matches!(names, Names::Ids(_)),
-            Node::Leaf(Leaf::Value(_) | Leaf::Rows(_)) => true,
+            Node::Leaf(Leaf::Value(_)) => true,
+            #[cfg(wz_document_rows)]
+            Node::Leaf(Leaf::Rows(_)) => true,
             #[cfg(feature = "listen-set")]
             Node::Leaf(Leaf::ListenEntries) => member.name == "listen-entries",
             _ => false,
         }));
+    }
+
+    /// The waits of `transport/link/tx/queue/congestion_control` are handed on as whole numbers,
+    /// and every other member zenoh has on the way to them, whole objects among them, is stepped
+    /// over; a name zenoh does not have there, a wait stated twice, or by a word, a truth value or
+    /// `null`, is refused. A runtime's document steps over `transport` whole. Turned red by a
+    /// `transport` stepped over whole, which takes a wait and says nothing, or by a member of
+    /// zenoh's left out of the table.
+    #[test]
+    fn the_waits_of_a_congested_queue_are_read_from_the_transport_member() {
+        let queue = |congestion: &str| {
+            alloc::format!(
+                "{{ transport: {{ unicast: {{ max_links: 1 }}, multicast: {{}}, auth: {{}},
+                    shared_memory: {{ enabled: false }}, link: {{ protocols: ['tcp'], rx: {{}},
+                    tls: {{}}, tcp: {{}}, unixpipe: {{}}, tx: {{ lease: 1000, keep_alive: 4,
+                    sequence_number_resolution: '32bit', batch_size: 65535, threads: 3,
+                    queue: {{ size: {{ data: 2 }}, batching: {{}}, allocation: {{ mode: 'lazy' }},
+                    congestion_control: {{ {congestion} }} }} }} }} }} }}"
+            )
+        };
+        let whole = |form, value| Handed::Whole(form, "".into(), value);
+        let both = queue(
+            "drop: { wait_before_drop: 500000, max_wait_before_drop_fragments: 1 },
+             block: { wait_before_close: 700000 }",
+        );
+        assert_eq!(
+            config_walk(&both),
+            Some((
+                vec![
+                    whole(ValueForm::WaitBeforeDrop, 500_000),
+                    whole(ValueForm::MaxWaitBeforeDropFragments, 1),
+                    whole(ValueForm::WaitBeforeClose, 700_000)
+                ],
+                0
+            ))
+        );
+        assert_eq!(runtime_walk(&both), Some(vec![]));
+        assert_eq!(config_walk(&queue("")), Some((vec![], 0)), "states no wait");
+        for refused in [
+            "drop: { wait_before_drop: 1, wait_before_drop: 1 }",
+            "drop: { wait_before_drop: null }",
+            "drop: { max_wait_before_drop_fragments: true }",
+            "block: { wait_before_close: 1e999 }",
+            "block: null",
+            "drop: { wait_before_dorp: 1 }",
+            "block: { wait_before_drop: 1 }",
+            "drops: {}",
+        ] {
+            assert_eq!(config_walk(&queue(refused)), None, "{refused}");
+        }
+        assert_eq!(config_walk("{ transport: { links: {} } }"), None);
+        let waits = |text: &str| {
+            let wait = config_walk(&queue(&alloc::format!(
+                "block: {{ wait_before_close: {text} }}"
+            )));
+            assert_eq!(
+                wait,
+                micros_of(text).map(|us| (vec![whole(ValueForm::WaitBeforeClose, us)], 0)),
+                "{text}"
+            );
+        };
+        for text in [
+            "0",
+            "500000",
+            "5e5",
+            "-1",
+            "1.5",
+            "0x10",
+            "9223372036854775808",
+        ] {
+            waits(text);
+        }
+    }
+
+    /// A stretch of time is read as zenoh reads an `i64` of microseconds: cut toward zero, whatever
+    /// its form, one past the `i64` as the most it holds and a negative one as no end. Turned red by a
+    /// fraction or an exponent refused or rounded, a negative one read as its size, or a zero of
+    /// either sign read as no end.
+    #[test]
+    fn a_wait_in_microseconds_is_read_as_zenoh_reads_it() {
+        for (text, read) in [
+            ("0", Some(0)),
+            ("-0", Some(0)),
+            ("500000", Some(500_000)),
+            ("+500000", Some(500_000)),
+            ("5e5", Some(500_000)),
+            ("5E+5", Some(500_000)),
+            (".5e6", Some(500_000)),
+            ("5000000e-1", Some(500_000)),
+            ("500000.9", Some(500_000)),
+            ("500000.", Some(500_000)),
+            ("0.9", Some(0)),
+            ("-0.9", Some(0)),
+            ("-1", Some(NO_END_US)),
+            ("-1e-1", Some(0)),
+            ("0x7a120", Some(500_000)),
+            ("0XFFFFFFFF", Some(0xffff_ffff)),
+            ("0x100000000", None),
+            ("-0x1", None),
+            ("9223372036854775807", Some(NO_END_US)),
+            ("9223372036854775808", Some(NO_END_US)),
+            ("99999999999999999999999", Some(NO_END_US)),
+            ("1e300", Some(NO_END_US)),
+            ("1e999", None),
+            ("0e999", Some(0)),
+            ("1e-999", Some(0)),
+            ("Infinity", Some(NO_END_US)),
+            ("-Infinity", Some(NO_END_US)),
+            ("NaN", Some(0)),
+        ] {
+            assert_eq!(micros_of(text), read, "{text}");
+        }
     }
 
     /// One walk reads a config's document: the keys into the keys, the members of `zext` into the
@@ -1791,6 +2157,64 @@ mod tests {
         );
     }
 
+    /// A config's document is taken in every form of JSON5, and refused where zenoh refuses it, but
+    /// for an endpoint pico opens that loses no value by it, which is taken. Turned red by a form of
+    /// JSON5 refused, by a `?` or a `#` with nothing after it refused, by an endpoint taken that
+    /// writes a value nothing reads, or by `null` for the endpoints of every mode.
+    #[test]
+    fn a_document_is_taken_unless_it_states_what_nothing_reads() {
+        for (text, taken) in [
+            (r"{mode:'\x70eer'}", true),
+            (r"{mode:'\peer'}", true),
+            ("{mode:'pe\\\u{2028}er'}", true),
+            (r"{\u006dode:'peer'}", true),
+            (r"{metadata:{x:'\v'}}", true),
+            ("{metadata:{\u{e9}:1}}", true),
+            ("{metadata:{x:[Infinity,-NaN]}}", true),
+            ("{// a comment\rmode:'peer'}", true),
+            ("\u{b}{\u{a0}mode:'peer'\u{3000}}", true),
+            ("{scouting:{timeout:Infinity}}", false),
+            ("{connect:{timeout_ms:-Infinity}}", false),
+            ("{connect:{timeout_ms:NaN}}", false),
+            (r"{mode:'\1'}", false),
+            ("{\u{e9}:1}", false),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#iface=lo']}}", true),
+            // Nothing after the separator: pico reads no pair and opens, and no value is written.
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?rel=1#']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?#iface=lo']}}", true),
+            ("{listen:{endpoints:['tcp/127.0.0.1:1#']}}", true),
+            // A pair with no `=`, an empty one among them: pico refuses the open.
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#;']}}", false),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?;']}}", false),
+            // A value under no name: pico opens and drops it.
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#=lo']}}", false),
+            (
+                "{connect:{endpoints:['tcp/127.0.0.1:1#iface=lo;=1']}}",
+                false,
+            ),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?=1']}}", false),
+            (
+                "{connect:{endpoints:['tcp/127.0.0.1:1?rel=1#iface=lo']}}",
+                true,
+            ),
+            // Metadata after the config: pico finds no port in the address and refuses the open.
+            (
+                "{connect:{endpoints:['tcp/127.0.0.1:1#iface=lo?rel=1']}}",
+                false,
+            ),
+            ("{connect:{endpoints:[]}}", true),
+            ("{connect:{endpoints:null}}", false),
+            ("{listen:{endpoints:null}}", false),
+            ("{connect:{endpoints:{peer:null}}}", true),
+            ("{connect:{timeout_ms:null}}", true),
+        ] {
+            assert_eq!(config_walk(text).is_some(), taken, "{text:?}");
+        }
+    }
+
     /// A runtime's document is walked for its `zext` member alone: every other member is a
     /// session's, stepped over and still checked, a name the table does not hold among them, and
     /// `zext` is held to what a config's is. Turned red by a runtime's walk that reads
@@ -1831,6 +2255,7 @@ mod tests {
                 Err(Refused)
             }
 
+            #[cfg(wz_document_rows)]
             fn read_rows(&mut self, _: RowsForm, _: &mut Lexer<'t>) -> Result<(), Refused> {
                 Err(Refused)
             }

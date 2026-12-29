@@ -2063,8 +2063,8 @@ fn pico_zpubthr_source_on_wz_capi_batches_to_a_real_pico_zsub() {
 ///   `pico_zquerier_source_on_wz_capi_gets_a_reply_from_real_pico_zqueryable` and
 ///   `pico_zqueryable_source_on_wz_capi_answers_real_pico_zget`;
 /// - gets asked one after another are each answered, by `a_queryable_answers_past_the_last_name_of_a_row`;
-/// - an open holds what its peer declared behind its answer, by
-///   `an_open_reads_what_its_peer_declared_behind_its_answer`;
+/// - what a peer sent behind its answer is handed out by the reads after the open, by
+///   `an_open_leaves_what_its_peer_sent_behind_its_answer_to_the_reads_after_it`;
 /// - a queryable declared before its peer came is told to it with nothing asked, by
 ///   `a_queryable_declared_before_its_peers_join_is_told_to_each_as_it_joins`, the last three of
 ///   `wz-capi-coop`.

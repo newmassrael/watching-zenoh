@@ -110,18 +110,6 @@ const DECLARED: &[(&str, &str, &str, &str)] = &[
         "the multi-peer legs, then the routing-routes build and every leg after it",
     ),
     (
-        "layer_e6f_adminspace_metrics",
-        "wz-ap-demo",
-        "staged",
-        "metrics, transport-stats and resource-snapshot builds, each with the legs after it",
-    ),
-    (
-        "layer_e6g_adminspace_read",
-        "wz-ap-demo",
-        "staged",
-        "the read-deny leg, then the config-file leg on the zenoh-config build",
-    ),
-    (
         "layer_e6h_adminspace_config_hotreload",
         "wz-ap-demo",
         "staged",

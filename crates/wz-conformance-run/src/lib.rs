@@ -20,8 +20,8 @@
 //! - [`Outcome::TestSystem`]: the test system failed, and nothing is said of the
 //!   implementation: the upper tester was not reached or its channel ended, a test link could
 //!   not be opened, the case sent on a link the implementation had not dialled, the tap refused
-//!   octets, the log was to hold more than [`MOST_LOG_OCTETS`], or a record is not one of this
-//!   test case.
+//!   octets, a link brought or the log was to hold more than [`MOST_LOG_OCTETS`], or a record is
+//!   not one of this test case.
 //! - [`Outcome::Cancelled`]: the test system cancelled the run.
 //!
 //! An implementation that closes the test link, or that a message no longer reaches, is no

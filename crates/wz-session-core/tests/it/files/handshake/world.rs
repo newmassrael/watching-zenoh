@@ -268,18 +268,26 @@ impl TimeSource for SetClock {
 #[derive(Default)]
 pub(super) struct LifecycleRecordingDriver {
     sends: Mutex<Vec<(Vec<u8>, Reliability)>>,
+    opens: AtomicU32,
+    closes: AtomicU32,
 }
 
 /// What a [`LifecycleRecordingDriver`] was handed by the time it was asked.
 pub(super) struct LifecycleSnapshot {
     /// Every frame, in the order it was sent.
     pub(super) sends: Vec<(Vec<u8>, Reliability)>,
+    /// How many times the session opened the link.
+    pub(super) opens: u32,
+    /// How many times the session closed the link.
+    pub(super) closes: u32,
 }
 
 impl LifecycleRecordingDriver {
     pub(super) fn snapshot(&self) -> LifecycleSnapshot {
         LifecycleSnapshot {
             sends: held(&self.sends).clone(),
+            opens: self.opens.load(Ordering::Relaxed),
+            closes: self.closes.load(Ordering::Relaxed),
         }
     }
 }
@@ -290,9 +298,13 @@ impl BoxedLinkDriver for LifecycleRecordingDriver {
         LinkSendOutcome::Sent
     }
 
-    fn open_blocking(&self) {}
+    fn open_blocking(&self) {
+        self.opens.fetch_add(1, Ordering::Relaxed);
+    }
 
-    fn close(&self, _: CloseWait) {}
+    fn close(&self, _: CloseWait) {
+        self.closes.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// What a link reads, in order; a link that read it all is closed by its peer.
@@ -368,6 +380,17 @@ pub(super) fn new_session_actions(
     clock: SetClock,
 ) -> Result<Arc<SessionLinkActions>, HeapRefused> {
     SessionLinkActions::new_generic(driver, params, clock)
+}
+
+/// A session of `params` over `driver` at a clock that reads zero, and its machine at `Init`.
+pub(super) fn new_session(
+    driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
+    params: SessionInitParams,
+) -> (Arc<SessionLinkActions>, TestEngine) {
+    let actions = new_session_actions(driver, params, SetClock::new()).expect("the heap has room");
+    let mut engine = new_session_engine(&actions);
+    engine.initialize().unwrap_or_else(|never| match never {});
+    (actions, engine)
 }
 
 /// The machine of `actions`, its nonces drawn from [`Counting`].

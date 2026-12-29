@@ -175,10 +175,7 @@ fn apfull_preset_acceptor_round_trips_with_a_real_pico_z_put() {
 /// inverting the tree-forward target predicate in `forward_push` left this leg
 /// GREEN, while inverting the `id == inbound` self-exclusion in
 /// `deliver_to_client_subscribers` reds it. Recorded because the first wording of
-/// this comment said "mesh data plane", which the damage refuted — a two-hop
-/// mesh transit to a pico client is `wz_peer_transit_push_pico_interop.rs`'s
-/// property, not this one's, and claiming it here would bind the claim to code
-/// the leg never executes.
+/// this comment said "mesh data plane", which the damage refuted.
 // wz-proves: routing-peer pico->wz partial
 // wz-proves: declare-subscriber pico->wz partial
 #[test]

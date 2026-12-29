@@ -9,6 +9,7 @@ describe what was built.
                   [--profile ID | --profile-file PATH] [--capability ID...]
                   [--node ID | --node-file PATH]
                   [--first-link DIR | --run-text LIST --run-text-record FILE]
+                  [--profile-record RECORD]
     wz_package.py --verify DIR
     wz_package.py --sdk-bundle-check ID
     wz_package.py --write-fixtures | --check-fixtures | --record-measured DIR
@@ -104,6 +105,17 @@ otherwise: which one was packaged, the list's digest and why are written to the 
 DIR and FILE lie outside the package. `--first-link` and `--run-text` are each refused for an artifact
 that is no C library, and on a platform whose package form lays out no code.
 
+## A C library compiled by a record of its runs
+
+`--profile-record RECORD` has the pico C library compiled by RECORD (docs/design/release-profile.md), whose key
+is held to the library this build is of before anything is compiled (`capi_library_build.record_config`): a
+record of another library is refused by what moved. The package carries the record's key
+(`record/<name>.json`, the manifest's `inputs`), which names the record by its digest and the library by what
+the compiler read, so a package says what its library was compiled by; one that carries none was compiled by
+no record. Every build that is measured is of that kind. It is refused with `--cargo-profile debug`, for an
+artifact that is no pico C library, and with `--print-cargo-argv`, since its configuration is a file the build
+writes.
+
 ## A capability turned on over the build
 
 `--capability ID` turns one capability on over the build each library is resolved to (its ABI's
@@ -162,6 +174,7 @@ if sys.pycache_prefix is None and os.path.isabs(_ROOT_SPELLED):
     sys.pycache_prefix = os.path.join(os.path.normpath(_ROOT_SPELLED), ".pycache")
 import build_normalization  # noqa: E402  (the packaging rule of a packaged C library)
 import capi_library_build  # noqa: E402  (how a C library's build names its target)
+import decl_toml  # noqa: E402
 import elf_facts  # noqa: E402
 import instrumentation  # noqa: E402  (what an image shows of a build that is no product)
 import pico_windows_package  # noqa: E402  (zenoh-pico's headers and a build's config.h, one render for both packages)
@@ -171,6 +184,7 @@ import shipped_names  # noqa: E402  (the check of what a packaged C library hold
 import unwind_debug_frame  # noqa: E402  (the frame descriptions a release-form C library's debug file keeps)
 import wz_config  # noqa: E402
 import wz_node  # noqa: E402
+import library_profile  # noqa: E402  (the record a release is compiled by)
 from artifact_root import ENV as ARTIFACT_ROOT_ENV  # noqa: E402  (the one rule of where products are)
 from artifact_root import artifact, artifact_dir, root_set  # noqa: E402
 
@@ -206,11 +220,12 @@ INCLUDE_DIR = "include"
 CONFIG_H = f"{INCLUDE_DIR}/zenoh-pico/config.h"
 REQUIRED_HEADERS = (f"{INCLUDE_DIR}/zenoh-pico.h", CONFIG_H, f"{INCLUDE_DIR}/zext.h")
 BUNDLED_KEYS = ["soname", "path", "sha256", "size", "elf"]
-# An input the package carries beside what was built from it: a node declaration, under `node/`, and
-# a profile kept outside this tree, under `profile/`, so the package says what it was made from in
-# bytes a reader can hold the built file to with no tree.
+# An input the package carries beside what was built from it: a node declaration, under `node/`, a
+# profile kept outside this tree, under `profile/`, and the key of the record a C library was compiled
+# by, under `record/`, so the package says what it was made from in bytes a reader can hold the built
+# file to with no tree.
 INPUT_KEYS = ["kind", "id", "path", "sha256", "size"]
-NODE_INPUT, PROFILE_INPUT = "node-declaration", "profile"
+NODE_INPUT, PROFILE_INPUT, RECORD_INPUT = "node-declaration", "profile", "compile-record"
 # `features` is the feature list each ABI's library is built with under the profile, on that ABI's
 # engine; an ABI whose build the profile refuses has no entry.
 PROFILE_KEYS = ["id", "base", "capabilities", "features", "limits"]
@@ -262,8 +277,36 @@ def profile_entry(profile: profile_input.Profile) -> dict:
             "sha256": profile.sha256, "size": len(profile.source)}
 
 
+def record_path(name: str) -> str:
+    """Where the key of the record a C library was compiled by lies in the package: under `record`, by
+    the record's name."""
+    return f"record/{name}.json"
+
+
+def record_findings(key: bytes, name: str, manifest: dict, decl: dict) -> list[str]:
+    """What of the key `key` of the record `name` a package carries does not say what a library of the
+    package `manifest` was compiled by."""
+    try:
+        stated = library_profile.read_key(key.decode("utf-8"), record_path(name))
+    except (UnicodeDecodeError, library_profile.Refusal) as err:
+        return [str(err)]
+    out = []
+    if stated["target"] != manifest["platform"]["triple"]:
+        out.append(f"it is of a {stated['target']} library, and the package is for {manifest['platform']['triple']}")
+    compiled = {row["id"] for row in decl["artifacts"] if takes_record(row)}
+    if not compiled & {art["id"] for art in manifest["artifacts"]}:
+        out.append("the package carries it and nothing in it is compiled by a record")
+    return out
+
+
+def record_entry(name: str, key: bytes) -> dict:
+    """The manifest's entry for the key `key` of the record `name` a C library was compiled by."""
+    return {"kind": RECORD_INPUT, "id": name, "path": record_path(name),
+            "sha256": hashlib.sha256(key).hexdigest(), "size": len(key)}
+
+
 #: Where each kind of input lies in the package, from its id.
-INPUT_PATHS = {NODE_INPUT: declaration_path, PROFILE_INPUT: profile_path}
+INPUT_PATHS = {NODE_INPUT: declaration_path, PROFILE_INPUT: profile_path, RECORD_INPUT: record_path}
 
 
 def bundled_path(soname: str) -> str:
@@ -1081,6 +1124,9 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
                 except Refusal as err:
                     findings.append(f"{who}: {err}")
                 continue
+            if item["kind"] == RECORD_INPUT:
+                findings += [f"{who}: {why}" for why in record_findings(blob, item["id"], manifest, decl)]
+                continue
             try:
                 view = wz_node.resolve_file(file, decl, pathlib.Path(work))
             except (ValueError, OSError) as err:
@@ -1090,7 +1136,7 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
     built_from = {sha for art in manifest["artifacts"] for role in art.get("provides", [])
                   if isinstance(role, dict) for sha in role.get("declaration_sha256", [])}
     for item in manifest["inputs"]:
-        if item.get("kind") != PROFILE_INPUT and item.get("sha256") not in built_from:
+        if item.get("kind") == NODE_INPUT and item.get("sha256") not in built_from:
             findings.append(f"input {item.get('id')!r}: the package carries it and nothing in it was built from it")
     for art in manifest["artifacts"]:
         who = f"artifact {art['id']!r}"
@@ -1675,6 +1721,49 @@ class Layout:
         return self.first is not None or self.run_text_list is not None
 
 
+def takes_record(row: dict) -> bool:
+    """Whether the artifact `row` is a library a record of its runs compiles: the pico C library, whose
+    scenes are run against it (`profile_scenes.py`)."""
+    return row.get("cargo_profile") is not None and row.get("abi") == "pico"
+
+
+def record_refusal(record: pathlib.Path | None, rows: list[dict], cargo_profile: str) -> str:
+    """Why `record` compiles none of the artifacts `rows` in a `cargo_profile` build, or an empty text.
+    What library it is of is asked where the build is known (`record_of`)."""
+    if record is None:
+        return ""
+    if cargo_profile != "release":
+        return f"a record compiles a release, and this package is a {cargo_profile} one"
+    if not any(takes_record(row) for row in rows):
+        return "a record compiles the pico C library, and no artifact named is it"
+    return ""
+
+
+def library_graph(platform: dict, row: dict, args: list[str]) -> tuple[capi_library_build.LibraryCrate, list, str]:
+    """The crate of the C library `row` for `platform`, the graph of its build with the feature arguments
+    `args`, and the compiler (`rustc -vV`): what a record's key is computed from."""
+    lib = capi_library_build.library_crate(ROOT / "Cargo.toml", build_package(row), platform["triple"], row["file"])
+    return (lib, capi_library_build.graph_refusal(lib, platform["triple"], through_dependency(row, args)),
+            capi_library_build.run(["rustc", "-vV"], ROOT))
+
+
+def record_of(platform: dict, row: dict, build: tuple[list[str], dict[str, str]], record: pathlib.Path,
+              reads=library_graph, holds=capi_library_build.record_config) -> pathlib.Path:
+    """The configuration that has the C library `row` for `platform` compiled by `record`, once the record's
+    key is held to the library of `build` (`holds`), whose crate, graph and compiler `reads` gives."""
+    where = library_target_dir(row, platform)
+    if where is None:
+        raise Refusal(f"{row['id']} is built in no form a record compiles on {platform['triple']}")
+    args, env = build
+    named = [name for name in library_form(platform) if name in capi_library_build.EXTRA_CONFIGS]
+    try:
+        lib, graph, rustc = reads(platform, row, args)
+        return holds(lib, platform["triple"], graph, args, [f"{name}={value}" for name, value in env.items()],
+                     named, record, where / "record", rustc)
+    except capi_library_build.Refusal as why:
+        raise Refusal(str(why)) from None
+
+
 def layout_refusal(layout: Layout, platform: dict, rows: list[dict], out: pathlib.Path | None = None) -> str:
     """Why `layout` cannot build the artifacts `rows` for `platform` into `out`, or an empty text: a list of
     its own lays out a C library alone, on a platform whose package form lays code out by a list, and the link
@@ -1766,7 +1855,7 @@ def checkout_write_refusal(named: dict[str, pathlib.Path | None], env: Mapping[s
 
 def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
                extra_args: list[str] | None = None, node: dict | None = None,
-               ship_config: pathlib.Path | None = None, *,
+               rendered: tuple[pathlib.Path, ...] = (), *,
                laid_out: tuple[str, ...] = (), env: Mapping[str, str] | None = None) -> list[str]:
     """The cargo command that builds one artifact. A platform whose `std` is `build-std` has no
     prebuilt standard library, so the command builds it (`-Z` needs a nightly cargo, which is the
@@ -1800,10 +1889,11 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
         for name in library_form(platform):
             if name in capi_library_build.EXTRA_CONFIGS:
                 argv += ["--config", str(ROOT / "crates" / ".cargo" / f"{name}.toml")]
-        # The packaging rule's configuration (`build_normalization.ship_remap`), which names the
-        # target's table and so reaches the library's crates alone, the target being named below.
-        if ship_config is not None:
-            argv += ["--config", str(ship_config)]
+        # The configurations the build writes: the packaging rule's (`build_normalization.ship_remap`)
+        # and the record's (`library_profile.Record.config`), each of which names the target's table and
+        # so reaches the library's crates alone, the target being named below.
+        for config in rendered:
+            argv += ["--config", str(config)]
     elif cargo_profile == "release":
         argv += ["--release"] if row.get("input") == "node" else ["--profile", SHIP_PROFILE]
     placed = build_target_dir(row, platform, env)
@@ -1818,12 +1908,12 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
 
 def cargo_invocation(platform: dict, cross: bool, row: dict, cargo_profile: str,
                      extra_args: list[str] | None = None, extra_env: dict[str, str] | None = None,
-                     node: dict | None = None, ship_config: pathlib.Path | None = None, *,
+                     node: dict | None = None, rendered: tuple[pathlib.Path, ...] = (), *,
                      laid_out: tuple[str, ...] = ()
                      ) -> tuple[list[str], dict[str, str], pathlib.Path]:
     """The command that builds one artifact (`cargo_build`), the environment it adds to the
     caller's, and the directory it runs in."""
-    argv = cargo_argv(platform, cross, row, cargo_profile, extra_args, node, ship_config, laid_out=laid_out)
+    argv = cargo_argv(platform, cross, row, cargo_profile, extra_args, node, rendered, laid_out=laid_out)
     env = dict(extra_env or {})
     if cargo_profile == "release":
         env.update(ship_debug_env("release" if row.get("input") == "node"
@@ -1879,7 +1969,7 @@ def planned_commands(decl: dict, platform_id: str, artifact_ids: list[str], carg
 
 
 def link_by_list(platform: dict, cross: bool, row: dict, cargo_profile: str,
-                 build: tuple[list[str], dict[str, str]] | None, ship_config: pathlib.Path | None,
+                 build: tuple[list[str], dict[str, str]] | None, rendered: tuple[pathlib.Path, ...],
                  first: pathlib.Path, run_text_list: pathlib.Path, fallback: bool = True
                  ) -> tuple[pathlib.Path, list[str], dict[str, list[str]], dict]:
     """The C library `row` linked again by `run_text_list` from the compilation of its first link
@@ -1900,7 +1990,7 @@ def link_by_list(platform: dict, cross: bool, row: dict, cargo_profile: str,
     except capi_library_build.Refusal as why:
         raise Refusal(str(why)) from None
     second, features, resolved = cargo_build(platform, cross, row, cargo_profile, build[0] if build else None,
-                                             build[1] if build else None, None, ship_config, laid_out=laid)
+                                             build[1] if build else None, None, rendered, laid_out=laid)
     why = laid_out_refusal(run_text.same(kept, second), run_text.check(second, run_text_list))
     if why and not fallback:
         raise RuntimeError(f"{row['id']} is not laid out by the plan of its own build {run_text_list}: {why}")
@@ -1917,7 +2007,8 @@ def own_plan_of(decl: dict, platform: dict, cross: bool, row: dict, cargo_profil
     """The plan the C library `row` for `platform` is laid out by: a first link run against wz's cells under the
     tracer (`capi_library_build.own_plan`), its probe compiled against that build's own headers. The trace runs on
     the host, so for another triple it is the same build's first link for the host's platform, built here; for the
-    host it is `first`, whose features are `features`. The plan is kept by its key under the workspace's target
+    host it is `first`, whose features are `features`; a record is of one target, so the host's is compiled
+    by none. The plan is kept by its key under the workspace's target
     directory, so a build of the same first link again is not traced again."""
     traced, traced_features = platform, features
     if cross:
@@ -1928,7 +2019,7 @@ def own_plan_of(decl: dict, platform: dict, cross: bool, row: dict, cargo_profil
                           "which is no declared platform whose form lays code out")
         ship = library_ship_rule(traced, False, row) if cargo_profile == "release" else None
         first, traced_features, _ = cargo_build(traced, False, row, cargo_profile, build[0] if build else None,
-                                                build[1] if build else None, None, ship[0] if ship else None)
+                                                build[1] if build else None, None, (ship[0],) if ship else ())
     include = work / "plan" / row["id"] / "include"
     stage_headers(include, library_config_h(decl, traced["id"], traced_features, build[1] if build else {}))
     where = library_target_dir(row, platform)
@@ -1943,7 +2034,7 @@ def own_plan_of(decl: dict, platform: dict, cross: bool, row: dict, cargo_profil
 
 def cargo_build(platform: dict, cross: bool, row: dict, cargo_profile: str,
                 extra_args: list[str] | None = None, extra_env: dict[str, str] | None = None,
-                node: dict | None = None, ship_config: pathlib.Path | None = None, *,
+                node: dict | None = None, rendered: tuple[pathlib.Path, ...] = (), *,
                 laid_out: tuple[str, ...] = ()
                 ) -> tuple[pathlib.Path, list[str], dict[str, list[str]]]:
     """Build one artifact; the file, the features cargo enabled in the artifact's package, and the
@@ -1955,7 +2046,7 @@ def cargo_build(platform: dict, cross: bool, row: dict, cargo_profile: str,
     cargo config there (the image's budgets) applies and the declaration's override it.
     """
     argv, added, cwd = cargo_invocation(platform, cross, row, cargo_profile, extra_args, extra_env, node,
-                                        ship_config, laid_out=laid_out)
+                                        rendered, laid_out=laid_out)
     run = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, text=True, check=False,
                          env={**os.environ, **added})
     if run.returncode != 0:
@@ -2148,20 +2239,23 @@ def node_input(decl: dict, rows: list[dict], node_id: str | None, node_file: pat
 def package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib.Path, cargo_profile: str,
             profile_named: tuple[str, str] | None = None, node_id: str | None = None,
             node_file: pathlib.Path | None = None, capabilities: list[str] | None = None,
-            layout: Layout = Layout()) -> int:
+            layout: Layout = Layout(), record: pathlib.Path | None = None) -> int:
     """Build, describe and verify; a declaration given as a file is generated into a directory of
     the build's own, which is gone when the build is. `profile_named` is the option that names the
-    profile and its value (`profile_input.given`). `layout` lays the C library's code out."""
+    profile and its value (`profile_input.given`). `layout` lays the C library's code out, and `record`
+    compiles it (`record_of`)."""
     with tempfile.TemporaryDirectory(prefix="wz-package-node-") as work:
         return _package(decl, platform_id, artifact_ids, out, cargo_profile, profile_named, node_id, node_file,
-                        pathlib.Path(work), capabilities or [], layout)
+                        pathlib.Path(work), capabilities or [], layout, record)
 
 
 def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib.Path, cargo_profile: str,
              profile_named: tuple[str, str] | None, node_id: str | None, node_file: pathlib.Path | None,
-             work: pathlib.Path, capabilities: list[str], layout: Layout = Layout()) -> int:
+             work: pathlib.Path, capabilities: list[str], layout: Layout = Layout(),
+             record: pathlib.Path | None = None) -> int:
     platform, rows = preflight(decl, platform_id, artifact_ids)
-    refused = layout_refusal(layout, platform, rows, out) or checkout_write_refusal(
+    refused = layout_refusal(layout, platform, rows, out) or record_refusal(
+        record, rows, cargo_profile) or checkout_write_refusal(
         {"--out": out, "--first-link": layout.first, "--run-text-record": layout.record})
     if refused:
         raise Refusal(refused)
@@ -2187,6 +2281,8 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
         unpacked = packed_relocs_refusal(platform)
         print(f"  wz-package: {platform['id']}: the C library's relative relocations are "
               + (f"unpacked: {unpacked}" if unpacked else "packed (DT_RELR)"), flush=True)
+    compiled_by = {} if record is None else {
+        row["id"]: record_of(platform, row, builds[row["id"]], record) for row in rows if takes_record(row)}
     objcopy = toolchain_objcopy() if cargo_profile == "release" else None
     if out.exists() and any(out.iterdir()):
         raise Refusal(f"{out} exists and is not empty; the entry does not overwrite")
@@ -2202,24 +2298,25 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             # check of what it may hold (docs/design/capi-library-build.md section 3).
             ship = (library_ship_rule(platform, cross, row)
                     if row.get("cargo_profile") is not None and cargo_profile == "release" else None)
+            rendered = ((ship[0],) if ship else ()) + (
+                (compiled_by[row["id"]],) if row["id"] in compiled_by else ())
             laying = lays_out(platform, row)
             built, features, resolved = cargo_build(
                 platform, cross, row, cargo_profile,
                 build[0] if build else None,
                 build[1] if build else None,
                 node if row.get("input") == "node" else None,
-                ship[0] if ship else None)
+                rendered)
             if laying and layout.first is not None:
                 layout.first.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(built, layout.first / built.name)
             elif laying and layout.run_text_list is not None:
                 built, features, resolved, shipped[row["id"]] = link_by_list(
-                    platform, cross, row, cargo_profile, build, ship[0] if ship else None, built,
-                    layout.run_text_list)
+                    platform, cross, row, cargo_profile, build, rendered, built, layout.run_text_list)
             elif laying:
                 plan = own_plan_of(decl, platform, cross, row, cargo_profile, build, built, features, work)
                 built, features, resolved, _ = link_by_list(platform, cross, row, cargo_profile, build,
-                                                            ship[0] if ship else None, built, plan, fallback=False)
+                                                            rendered, built, plan, fallback=False)
             want = f"lib{row['file']}.so" if row["kind"] == "shared-library" else row["file"]
             if built.name != want:
                 raise RuntimeError(f"cargo built {built.name} for {row['id']}, the declaration says {want}")
@@ -2277,6 +2374,12 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             (out / "profile").mkdir(exist_ok=True)
             (out / profile_path(profile.id)).write_bytes(profile.source)
             inputs.append(profile_entry(profile))
+        if record is not None:
+            # The key alone travels: it names the record by its digest, and the record is read by a build.
+            key = record.with_suffix(".json").read_bytes()
+            (out / "record").mkdir(exist_ok=True)
+            (out / record_path(record.stem)).write_bytes(key)
+            inputs.append(record_entry(record.stem, key))
         shipped_headers = header_entries({p.relative_to(out).as_posix(): p.read_bytes()
                                           for p in (out / INCLUDE_DIR).rglob("*") if p.is_file()})
         manifest = assemble(decl, platform, git_state(), toolchain, entries, view, bundled, inputs, shipped_headers)
@@ -3138,6 +3241,9 @@ def _selftest_cases() -> int:
     refuses("--print-cargo-argv of a node given as a file", "a word not given",
             lambda: planned_commands(decl, host, ["declared-node"], "release", None, None,
                                      pathlib.Path("x.toml"), []))
+    expect("--print-cargo-argv of a build by a record is refused",
+           by_words(["--platform", host, "--artifact", "capi-pico", "--out", "x", "--profile-record", "r.profdata",
+                     PRINT_CARGO_ARGV]) == 2)
     expect("--print-cargo-argv of a mode that builds nothing prints nothing",
            by_words(["--verify", "x", PRINT_CARGO_ARGV]) == 0)
 
@@ -3291,6 +3397,31 @@ def _selftest_cases() -> int:
                any("is the name of a registered profile" in f for f in carrying(
                    {**entry, "id": release, "path": profile_path(release)}, kept.source,
                    profile={**view, "id": release})))
+        # The key of the record a library was compiled by travels too, and is held to the package.
+        key = {**dict.fromkeys(library_profile.FIELDS, ""), **{field: {} for field in library_profile.NAMED}}
+        name = f"{platform['triple']}-mt"
+
+        def compiled_by(change: dict | None = None, blob: bytes | None = None, **changed) -> list[str]:
+            shutil.rmtree(pdir / "record", ignore_errors=True)
+            (pdir / "record").mkdir()
+            text = library_profile.key_text({**key, "target": platform["triple"], **(change or {})}).encode()
+            (pdir / record_path(name)).write_bytes(text if blob is None else blob)
+            (pdir / MANIFEST_NAME).write_text(render({**pmanifest, "inputs": [record_entry(
+                name, text if blob is None else blob)], **changed}), encoding="utf-8")
+            return verify_dir(pdir, decl, same)
+
+        shutil.rmtree(pdir / "profile", ignore_errors=True)
+        plain = [f for f in verify_dir(pdir, decl, same) if "record" in f]
+        expect("a package that carries the key of the record its library was compiled by verifies",
+               compiled_by() == [] and plain == [])
+        expect("a carried key of a library for another target is a finding",
+               any("is of a other library" in f for f in compiled_by({"target": "other"})))
+        expect("a carried file that is no key is a finding",
+               any("is no key" in f for f in compiled_by(blob=b"{}x")))
+        expect("a carried key in a package with no library a record compiles is a finding",
+               any("nothing in it is compiled by a record" in f for f in compiled_by(
+                   artifacts=[{**pmanifest["artifacts"][0], "id": "ap-demo"}])))
+        shutil.rmtree(pdir / "record")
         if wz_config.kconfiglib_module() is not None:
             asked = resolve_profile(decl, kept)
             built = artifact_entry(decl, platform, pico, "lib/libwz_capi_pico.so", pico_blob,
@@ -3452,7 +3583,7 @@ def _selftest_cases() -> int:
                and "--release" not in lib
                and lib[-3:] == ["--no-default-features", "--features", "abi/os-host,abi/peer"])
     shipped_lib = cargo_argv(host_plat, False, pico_row, "release", ["--features", "os-host"], None,
-                             pathlib.Path("/t/ship.toml"))
+                             (pathlib.Path("/t/ship.toml"),))
 
     def configs_of(argv: list[str]) -> list[str]:
         return [argv[at + 1] for at, word in enumerate(argv) if word == "--config"]
@@ -3497,9 +3628,16 @@ def _selftest_cases() -> int:
     # is that compilation's, by `cargo rustc` with the plan to the library alone.
     laid = ("-C", "link-arg=-Wl,-T,/t/run-text-0.ld")
     first = cargo_argv(host_plat, False, pico_row, "release", ["--features", "os-host"], None,
-                       pathlib.Path("/t/ship.toml"))
+                       (pathlib.Path("/t/ship.toml"),))
     second = cargo_argv(host_plat, False, pico_row, "release", ["--features", "os-host"], None,
-                        pathlib.Path("/t/ship.toml"), laid_out=laid)
+                        (pathlib.Path("/t/ship.toml"),), laid_out=laid)
+    by_record = [cargo_argv(host_plat, False, pico_row, "release", ["--features", "os-host"], None,
+                            (pathlib.Path("/t/ship.toml"), pathlib.Path("/t/record.toml")), laid_out=how)
+                 for how in ((), laid)]
+    expect("a library compiled by a record names the record's configuration after the packaging rule's, in its "
+           "first link and in the link by a plan alike",
+           [configs_of(argv)[len(configs_of(first)):] for argv in by_record]
+           == [[str(pathlib.Path("/t/record.toml"))]] * 2)
     expect("a first link names no list, and the link by a plan is that link's compilation with the plan "
            "handed to the library alone",
            first == shipped_lib and not any("run-text" in word for word in first)
@@ -3507,6 +3645,31 @@ def _selftest_cases() -> int:
            and second[-4:] == ["--lib", "--", *laid]
            and lays_out(host_plat, pico_row) and lays_out(aarch64, pico_row)
            and not lays_out(android, pico_row) and not lays_out(host_plat, demo_row))
+    held_by: list[tuple] = []
+    configured = record_of(host_plat, pico_row, (["--features", "os-host"], {"WZ_LIMIT_A": "1"}),
+                           pathlib.Path("/t/r.profdata"), lambda *_: ("lib", ["graph"], "rustc 1"),
+                           lambda *asked: held_by.append(asked) or pathlib.Path("/t/record.toml"))
+    expect("a record is held to the library this package builds: its features, its limits and the configurations "
+           "of its form, before the build that names it",
+           configured == pathlib.Path("/t/record.toml") and held_by == [
+               ("lib", host_plat["triple"], ["graph"], ["--features", "os-host"], ["WZ_LIMIT_A=1"],
+                [capi_library_build.DISCARD_UNWIND, capi_library_build.SORT_SECTIONS, capi_library_build.BIND_NOW],
+                pathlib.Path("/t/r.profdata"), library_target_dir(pico_row, host_plat) / "record", "rustc 1")])
+
+    def of_another(*_args):
+        raise capi_library_build.Refusal("the record is of another library")
+
+    refuses("a record of another library", "of another library", lambda: record_of(
+        host_plat, pico_row, ([], {}), pathlib.Path("/t/r.profdata"), lambda *_: ("lib", [], ""), of_another))
+    refuses("a record on a platform whose form compiles no library by one", "in no form a record compiles",
+            lambda: record_of(android, pico_row, ([], {}), pathlib.Path("/t/r.profdata"), of_another, of_another))
+    capi_c_row = next(a for a in decl["artifacts"] if a["id"] == "capi-c")
+    expect("a record compiles a release of the pico C library and nothing else",
+           [record_refusal(None, [demo_row], "debug") == "",
+            record_refusal(pathlib.Path("r"), [demo_row, pico_row], "release") == "",
+            "a debug one" in record_refusal(pathlib.Path("r"), [pico_row], "debug"),
+            "no artifact named is it" in record_refusal(pathlib.Path("r"), [demo_row, capi_c_row], "release")]
+           == [True] * 4)
     refused_laid = []
     for lay_row, lay_plat in ((demo_row, host_plat), (pico_row, android)):
         try:
@@ -3680,6 +3843,7 @@ def _selftest_cases() -> int:
     _selftest_loaders(decl, expect)
     _selftest_needed_exports(decl, expect)
     _selftest_packed_relocs(decl, expect)
+    _selftest_record_actions(decl, expect)
 
     _selftest_bundle(decl, expect, refuses)
 
@@ -4148,6 +4312,41 @@ def _selftest_packed_relocs(decl: dict, expect) -> None:
                "without the need" not in said and "links for" not in said)
 
 
+def _selftest_record_actions(decl: dict, expect) -> None:
+    """Each action of bx.toml that makes a record makes it of the library this entry packages, so the record's
+    key is that build's: the crate, the target, the features and limits of the profile, and the form."""
+    actions = {name: action for name, action in decl_toml.read_decl_toml(
+        (ROOT / "bx.toml").read_text(encoding="utf-8"))["actions"].items() if name.startswith("library-profile-")}
+    row = next(a for a in decl["artifacts"] if a["id"] == "capi-pico")
+    platforms = {p["triple"]: p for p in decl["platforms"] if p["libc"] == "glibc" and p["lane"] == "none"}
+    expect("CONTROL: both threading arms have a record's action",
+           {name.rsplit("-", 1)[1] for name in actions} == {"mt", "st"})
+    for name, action in actions.items():
+        words = shlex.split(action["run"])
+        tree = pathlib.PurePosixPath(action["sources"][0]["at"])
+
+        def given(option: str) -> str:
+            return words[words.index(option) + 1]
+
+        record, preset = pathlib.PurePosixPath(given("--record-profile")), pathlib.PurePosixPath(words[-1])
+        target = given("--target")
+        platform = platforms[target]
+        expect(f"{name} is named by its record, which lies in its product",
+               library_profile.action(record.name) == name and record.stem.startswith(f"{target}-")
+               and action["products"] == [str(record.parent)])
+        expect(f"{name} runs the recorder of the tree it records, on that tree's library, scenes and profile",
+               words[:3] == ["python3", "-I", str(tree / "scripts/lib/capi_library_build.py")]
+               and given("--manifest-path") == str(tree / "Cargo.toml")
+               and given("--scenes") == str(tree / "deploy/profiles" / library_profile.SCENES)
+               and preset.is_relative_to(tree) and (ROOT / preset.relative_to(tree)).is_file())
+        without = [words[at + 1] for at, word in enumerate(words) if word == "--without"]
+        profile = profile_input.registered(preset.stem)
+        expect(f"{name} records the library this entry packages under {profile.id}, in the form it is linked in",
+               given("--crate") == build_package(row) and "--release-form" in words
+               and capi_library_build.form_items(target, without) == library_form(platform)
+               and profile.path.resolve() == (ROOT / preset.relative_to(tree)).resolve())
+
+
 def _selftest_bundle(decl: dict, expect, refuses) -> None:
     """Bundling (T5): a library a platform bundles is copied from a stand-in SDK, measured, closed
     over what it needs in turn, and re-measured by `--verify`; each defect has a file or a manifest
@@ -4451,6 +4650,7 @@ def by_words(argv: list[str]) -> int:
     first_link: pathlib.Path | None = None
     run_text_list: pathlib.Path | None = None
     run_text_record: pathlib.Path | None = None
+    profile_record: pathlib.Path | None = None
     it = iter(argv)
     for arg in it:
         if arg == "--platform":
@@ -4479,6 +4679,8 @@ def by_words(argv: list[str]) -> int:
             run_text_list = pathlib.Path(next(it, "")).resolve()
         elif arg == "--run-text-record":
             run_text_record = pathlib.Path(next(it, "")).resolve()
+        elif arg == "--profile-record":
+            profile_record = pathlib.Path(next(it, "")).resolve()
         else:
             print(f"wz-package: unknown argument {arg}", file=sys.stderr)
             return 2
@@ -4488,6 +4690,8 @@ def by_words(argv: list[str]) -> int:
     layout = Layout(first_link, run_text_list, run_text_record)
     if printing:
         try:
+            if profile_record is not None:
+                raise Refusal("a build by a record is not printed: its configuration is a file the build writes")
             commands = planned_commands(decl, platform_id, artifact_ids, cargo_profile, profile_named, node_id,
                                         node_file, capabilities, layout)
         except Refusal as err:
@@ -4498,7 +4702,7 @@ def by_words(argv: list[str]) -> int:
         return 0
     try:
         return package(decl, platform_id, artifact_ids, pathlib.Path(out), cargo_profile, profile_named, node_id,
-                       node_file, capabilities, layout)
+                       node_file, capabilities, layout, profile_record)
     except Refusal as err:
         print(f"wz-package: REFUSED -- {err}", file=sys.stderr)
         return 2

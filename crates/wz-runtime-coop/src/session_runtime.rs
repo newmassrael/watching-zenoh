@@ -272,6 +272,8 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
     // says one thread runs one link, nothing runs beside the send, and the link waits in place.
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
     const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
+    // A cooperative link is written by the calls of its session's engine and keeps no writer.
+    const LINKS_HEAR_STAGED: bool = false;
     const KEYS_GO_BESIDE: bool = K::KEYS_GO_BESIDE;
 }
 
@@ -486,7 +488,7 @@ impl<S: EntropySource + Send> DrawsEntropy for wz_host_sync::in_place::Mutex<S> 
     }
 }
 
-/// A source as its handles draw from it ([`DrawsEntropy::try_draw`]), first in its cell: the call a
+/// A source as its handles draw from it (`DrawsEntropy::try_draw`), first in its cell: the call a
 /// handle makes on a source whose type it does not name, made where the cell is, so a library
 /// loaded at any address holds no table of it that the loader writes. Made and read in this module
 /// alone, and never copied: one outside a cell has no source to draw from.
@@ -1160,6 +1162,12 @@ mod cookie_nonce_draw_tests {
             [true, true, false, false],
             "each kind answers whether its sends end in their call as it was told"
         );
+        const {
+            assert!(
+                !<Of<crate::sync::Shared> as SessionRuntime>::LINKS_HEAR_STAGED,
+                "no cooperative link keeps a writer to tell of a frame left open"
+            );
+        }
         assert_eq!(
             [
                 <Of<OneLinkKind> as SessionRuntime>::KEYS_GO_BESIDE,

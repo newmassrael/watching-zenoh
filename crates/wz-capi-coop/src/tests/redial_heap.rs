@@ -220,6 +220,27 @@ pub(crate) fn counted(f: impl FnOnce()) -> u64 {
     ALLOCATIONS.with(Cell::get)
 }
 
+/// The blocks of the heap a link takes for the first message it sends once it is up: none where the
+/// session's open made its buffers, and one where they are its pipeline's (`link-pipeline`,
+/// docs/design/link-buffer-supply.md section 4), whose queue makes a batch when it is first wanted
+/// and lends it again from then on.
+#[cfg(any(
+    all(feature = "push", feature = "listen"),
+    wz_promises,
+    all(
+        feature = "shared-key-ids",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    )
+))]
+pub(super) const FIRST_MESSAGE_BLOCKS: u64 = if cfg!(feature = "link-pipeline") {
+    1
+} else {
+    0
+};
+
 /// The longest block of the heap this thread takes while `f` runs, 0 where it takes none.
 #[cfg(all(
     wz_links_lent,
@@ -1009,7 +1030,7 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
 /// An open whose paths' tasks the heap has no room for is refused as the heap's, whichever path's
 /// lane it was, with nothing dialled and every byte it took given back. The CONTROL is the open
 /// the heap refuses nothing, which goes on to its dial. Turned red by an open that answers
-/// another refusal for `PathTasks::of`'s, or that keeps what it took before it.
+/// another refusal for `PathTaskTable::of`'s, or that keeps what it took before it.
 #[cfg(all(feature = "link-dispatch", wz_owners))]
 #[test]
 fn an_open_the_heap_refuses_a_paths_lane_takes_nothing_and_dials_nothing() {
@@ -1207,4 +1228,65 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
         "CONTROL: the ring's last number goes on to the dial: {refused:?}"
     );
     assert!(dials > 0, "CONTROL: the endpoint was dialled");
+}
+
+/// An endpoint that states two keepalives in a lease is refused at the open of a session paced by
+/// `tick`, whose link they would leave silent for the whole lease, before anything is dialled. The
+/// CONTROL is three, which go on to the dial. Turned red by an open that judges a statement under
+/// another pace than the session's (`outer_layer_of`), or leaves its count unjudged.
+#[cfg(feature = "link-settings")]
+#[test]
+fn an_endpoints_keepalives_a_tick_spends_the_lease_with_are_refused_before_a_dial() {
+    use wz_session_core::link_settings::{LinkSettings, LinkSettingsRefused, LinkStatements};
+    use wz_session_core::policy::KeepAlivePace;
+
+    let open = |per_lease: u32| {
+        let mut link_settings = LinkStatements::new();
+        link_settings
+            .state(
+                ONE[0],
+                LinkSettings::default().with_keep_alive(Some(per_lease)),
+            )
+            .expect("a count is judged at the open");
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_keep_alive_pace(KeepAlivePace::Tick)
+            .expect("every build holds the tick");
+        let dials = Arc::new(AtomicUsize::new(0));
+        let refused = Session::<_, _>::open_made_in(
+            Refusals {
+                inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+                dials: dials.clone(),
+                waits_taken: Arc::new(AtomicUsize::new(0)),
+                keeps: Arc::new(Keeps::default()),
+            },
+            host::Clock,
+            host::Entropy,
+            client_config()
+                .dial(ONE.iter().copied())
+                .stating(link_settings),
+            policy,
+            OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: AnyMemory::of(&AllocatorMemory),
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )
+        .err();
+        (refused, dials.load(Ordering::SeqCst))
+    };
+    assert_eq!(
+        open(2),
+        (
+            Some(OpenError::LinkSettings(
+                LinkSettingsRefused::LeaseSpentSilent { per_lease: 2 }
+            )),
+            0
+        )
+    );
+    let (refused, dials) = open(3);
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(_))) && dials > 0,
+        "CONTROL: three go on to the dial: {refused:?}, {dials} dials"
+    );
 }

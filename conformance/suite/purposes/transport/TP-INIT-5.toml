@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-INIT-8", words = ["For each ... than the InitSyn did"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn whose two resolutions are 8 bits."
+then = "The InitAck states 8 bits for both."

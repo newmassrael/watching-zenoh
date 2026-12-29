@@ -1,0 +1,13 @@
+title = "a declaration reads only the spaces it names"
+design = "docs/size/steps/decl-receive.md"
+section = "51"
+status = "branch"
+branch = "drx-one-walk-1227"
+change = "I04a13f28375409637caa6b6d73901e935455cc82"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-57"]
+# A step for instructions: answers read once, and a cold arm for a key named by an id.
+estimate = [-256, 128]
+deletes = ["LentDeclare::reads_own_space", "LentDeclare::declares_under_an_id", "the pair of spaces lent to planes that read none"]

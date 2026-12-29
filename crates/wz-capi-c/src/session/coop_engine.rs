@@ -416,6 +416,19 @@ type SessionClock = wz_capi_coop::session_time::SessionClock<host::Clock>;
 /// and the arena it lies in stand while the entity does.
 pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 
+/// `code`, what the engine's refusal of a door reads as, or `Z_EGENERIC` where the engine refused
+/// the door as closed because its thread is inside a call of the session's own transport
+/// ([`wz_capi_coop::Shut`]): that session is not closed, and zenoh-c names no call of that kind.
+#[cfg(any(feature = "liveliness", feature = "query"))]
+#[inline(always)]
+pub(crate) fn shut_or(engine: &Engine, code: ZResult) -> ZResult {
+    if engine.is_in_program_call() && code == crate::result::Z_ESESSION_CLOSED {
+        crate::result::Z_EGENERIC
+    } else {
+        code
+    }
+}
+
 /// The longest the read task waits for a link to have something to read before it steps the
 /// session, in milliseconds: it returns as soon as something is there, so the bound paces only
 /// the steps of a session with nothing to read. zenoh-c states no such wait (its runtime is
@@ -492,19 +505,22 @@ impl SessionHandle {
     /// what it did and left (`wz_capi_c_session_step`), or the code it was refused with.
     #[cfg(feature = "session-step")]
     pub(crate) fn step(&self, timeout_ms: u32) -> Result<crate::session_step::Stepped, ZResult> {
-        let step = || self.drive.engine_ref().step_reported(timeout_ms);
+        let step = |by| self.drive.engine_ref().step_reported_by(timeout_ms, by);
         #[cfg(feature = "config-drive")]
         let (stepped, sends_not_made) = match self.drive_thread.as_ref() {
             Some(drive_thread) => {
                 if let Some(code) = drive_thread.refuses_step() {
                     return Err(code);
                 }
-                (drive_thread.step(step), drive_thread.take_sends_not_made())
+                (
+                    drive_thread.step(|| step(drive_thread.thread_word())),
+                    drive_thread.take_sends_not_made(),
+                )
             }
-            None => (step(), 0),
+            None => (step(None), 0),
         };
         #[cfg(not(feature = "config-drive"))]
-        let (stepped, sends_not_made) = (step(), 0);
+        let (stepped, sends_not_made) = (step(None), 0);
         stepped
             .map(|done| crate::session_step::Stepped {
                 next_due_ms: done.next_due_ms,
@@ -512,7 +528,15 @@ impl SessionHandle {
                 writes_not_sent: done.writes_not_sent,
                 sends_not_made,
             })
-            .map_err(|refused| crate::session_step::result_of(Err(refused)))
+            .map_err(|refused| {
+                // The step a session with no drive thread is refused inside its transport's call,
+                // which `DriveThread::refuses_step` answers for one with a drive thread.
+                if self.engine_ref().is_in_program_call() {
+                    crate::result::WZ_CAPI_C_E_STEP_REENTERED
+                } else {
+                    crate::session_step::result_of(Err(refused))
+                }
+            })
     }
 
     /// A count of the session's engine, which every declaration of an entity goes through and
@@ -870,7 +894,8 @@ impl NotOpened {
                 PlanNotOpened::Arena(_)
                 | PlanNotOpened::NotInBuild(_)
                 | PlanNotOpened::NotOnNode(_)
-                | PlanNotOpened::EndpointKey(_),
+                | PlanNotOpened::EndpointKey(_)
+                | PlanNotOpened::EndpointKeyUnread,
             ) => Z_EINVAL,
             Self::Engine(
                 OpenError::NoEndpoint
@@ -926,7 +951,7 @@ impl NotOpened {
 }
 
 /// Declare the admin space of the session `engine` holds, opened as `whatami` under `statement`:
-/// its queryable, incomplete as upstream's runtime declares it, answering each query with what the
+/// its queryables (`AdminSpace::queryables`), answering each query with what the
 /// session stands on as it is asked, under what the configuration states at that query; and the
 /// subscriber of its `config/**`, whose writes change that configuration, as upstream's runtime
 /// declares it beside the queryable (`zenoh/src/net/runtime/adminspace.rs` @
@@ -938,6 +963,7 @@ fn declare_admin_space(
     zid: [u8; 16],
     whatami: wz_session_core::WhatAmI,
     statement: wz_open_plan::open_plan::AdminSpaceStatement,
+    limits: &wz_session_core::limits::RuntimeLimits,
 ) -> Result<(), NotOpened> {
     use std::sync::Arc;
     use wz_capi_coop::admin_space::config::AdminConfig;
@@ -957,36 +983,34 @@ fn declare_admin_space(
         statement.read,
         statement.metadata_json.as_str(),
         statement.config_json.as_str(),
+        limits,
     );
     let config = Arc::new(Mutex::new(AdminConfig::new(&space, statement)));
-    let key = space.queryable_key();
+    let queryables = space.queryables();
     let writes_key = config.lock().subscription_key().to_owned();
     let session = <EngineHold as EngineHolder>::downgrade(engine);
     let answered = Arc::clone(&config);
-    let sink = QueryableSink::shared(
-        move |query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
-            // A session that is gone answers nothing.
-            if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
-                // Taken apart from the configuration, so a write that arrives while the answer is
-                // sent waits for no reply.
-                let stated = answered.lock().statement();
-                let _ = space.answer_stated(&*engine, query, row, AdminStated::of(&stated));
-            }
-        },
-    );
-    engine
-        .declare_entity_on_wire(
-            &key,
-            WireKey::literal(),
-            None,
-            ListenerAsk::queryable(
-                Locality::Any,
-                wz_capi_coop::admin_space::COMPLETE,
-                false,
-                sink,
-            ),
-        )
-        .map_err(|_| NotOpened::AdminSpace)?;
+    let answer = move |query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+        // A session that is gone answers nothing.
+        if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
+            // Taken apart from the configuration, so a write that arrives while the answer is
+            // sent waits for no reply.
+            let stated = answered.lock().statement();
+            let _ = space.answer_stated(&*engine, query, row, AdminStated::of(&stated));
+        }
+    };
+    let answers = std::iter::repeat_n(answer, queryables.len());
+    for ((key, complete), answer) in queryables.into_iter().zip(answers) {
+        let sink = QueryableSink::shared(answer);
+        engine
+            .declare_entity_on_wire(
+                &key,
+                WireKey::literal(),
+                None,
+                ListenerAsk::queryable(Locality::Any, complete, false, sink),
+            )
+            .map_err(|_| NotOpened::AdminSpace)?;
+    }
     let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
         let _ = config.lock().write_sample(sample);
     });
@@ -1543,6 +1567,8 @@ fn open_planned(
     let dial_texts = wz_capi_coop::open_plan::engine_texts(&plan.connect);
     let listen_texts = wz_capi_coop::open_plan::engine_texts(&plan.listen);
     let groups = plan.groups.clone();
+    #[cfg(feature = "queryable")]
+    let runtime_limits = plan.runtime_limits;
     let PlannedOpen {
         config,
         limits,
@@ -1650,6 +1676,7 @@ fn open_planned(
                         .as_ref()
                         .map_or_else(|| tls.clone(), |material| material.tls.clone().into_owned()),
                     endpoints: own_tls,
+                    ..Default::default()
                 },
                 #[cfg(feature = "transport_tls")]
                 accept_ms: config.timeouts.accepting_inactivity_ms,
@@ -1700,7 +1727,8 @@ fn open_planned(
     #[cfg(not(feature = "config-drive"))]
     let reads = true;
     if reads {
-        drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;
+        wz_capi_port::ReadTaskStartRefused::of_an_open(drive.start_read_task())
+            .map_err(|_| NotOpened::ReadTask)?;
     }
     // A session the application drives was refused a scout, and holds no start window on the
     // host's clock: what it finds is what its steps bring up.
@@ -1723,7 +1751,13 @@ fn open_planned(
         .transpose()?;
     #[cfg(feature = "queryable")]
     if let Some(statement) = admin_space {
-        declare_admin_space(drive.engine_hold(), drive.zid(), whatami, statement)?;
+        declare_admin_space(
+            drive.engine_hold(),
+            drive.zid(),
+            whatami,
+            statement,
+            &runtime_limits,
+        )?;
     }
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     declare_session_admin(drive.engine_hold(), &drive.zid());
@@ -1955,6 +1989,15 @@ mod tests {
         feature = "session-step"
     ))]
     mod pair;
+    #[cfg(all(
+        feature = "peer",
+        feature = "query",
+        feature = "queryable",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod program_calls;
     #[cfg(all(
         feature = "peer",
         feature = "time-base",
@@ -2554,6 +2597,10 @@ mod tests {
         );
         assert_eq!(
             NotOpened::Planned(PlanNotOpened::EndpointKey("iface")).code(),
+            Z_EINVAL
+        );
+        assert_eq!(
+            NotOpened::Planned(PlanNotOpened::EndpointKeyUnread).code(),
             Z_EINVAL
         );
     }

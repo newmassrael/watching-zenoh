@@ -40,15 +40,15 @@ use wz_session_core::shared_key_ids::{form_in_domain, key_wire_form_named, KeyId
 
 #[cfg(feature = "key-wire-forms")]
 use crate::abi::z_loaned_config_t;
-use crate::config::ConfigState;
 #[cfg(feature = "key-wire-forms")]
-use crate::ffi::guarded;
+use crate::config::stating;
+use crate::config::ConfigState;
 #[cfg(feature = "shared-key-ids")]
 use crate::prelude::*;
 use crate::result::ZResult;
 use crate::result::ZEXT_ERR_UNSUPPORTED;
 #[cfg(feature = "key-wire-forms")]
-use crate::result::{ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::result::{ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL};
 #[cfg(feature = "shared-key-ids")]
 use crate::result::{Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 
@@ -62,18 +62,6 @@ pub(crate) const DICTIONARY_DOOR: Option<wz_session_core::shared_key_ids::BlockD
     let door = None;
     door
 };
-
-/// The config behind a loaned handle, or `None` for a null one.
-///
-/// # Safety
-/// `config` must be null or a live loaned config.
-#[cfg(feature = "key-wire-forms")]
-unsafe fn state_of<'c>(config: *mut z_loaned_config_t) -> Option<&'c mut ConfigState> {
-    if config.is_null() || (*config).handle.is_null() {
-        return None;
-    }
-    Some(&mut *((*config).handle as *mut ConfigState))
-}
 
 /// Hand `config` the key ids every node of the deployment shares: `count` entries, entry `i` the
 /// id `ids[i]` and the key expression `keys[i]`, a NUL-terminated UTF-8 string. The session
@@ -101,39 +89,32 @@ pub unsafe extern "C" fn zext_config_set_key_ids(
     keys: *const *const c_char,
     count: usize,
 ) -> ZResult {
-    guarded(|| {
-        let Some(state) = state_of(config) else {
-            return Z_ERR_NULL;
-        };
+    stating(config, |state| {
         if count == 0 {
             if state.beside().is_some() {
                 state.beside_mut().key_ids.ids = None;
             }
-            return Z_OK;
+            return Ok(());
         }
         if ids.is_null() || keys.is_null() {
-            return Z_ERR_NULL;
+            return Err(Z_ERR_NULL);
         }
         let ids = core::slice::from_raw_parts(ids, count);
         let keys = core::slice::from_raw_parts(keys, count);
         let mut entries = Vec::with_capacity(count);
         for (id, key) in ids.iter().zip(keys) {
             if key.is_null() {
-                return Z_ERR_NULL;
+                return Err(Z_ERR_NULL);
             }
-            let Ok(text) = CStr::from_ptr(*key).to_str() else {
-                return Z_EINVAL;
-            };
+            let text = CStr::from_ptr(*key).to_str().map_err(|_| Z_EINVAL)?;
             entries.push((*id, text));
         }
-        match KeyIds::new(entries) {
-            Ok(dictionary) => {
-                state.beside_mut().key_ids.ids = Some(dictionary);
-                Z_OK
-            }
-            Err(KeyIdsRefused::NoRoom) => Z_ERR_SYSTEM_OUT_OF_MEMORY,
-            Err(_) => Z_EINVAL,
-        }
+        let dictionary = KeyIds::new(entries).map_err(|refused| match refused {
+            KeyIdsRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            _ => Z_EINVAL,
+        })?;
+        state.beside_mut().key_ids.ids = Some(dictionary);
+        Ok(())
     })
 }
 
@@ -161,30 +142,21 @@ pub unsafe extern "C" fn zext_config_set_key_wire_form(
     locator: *const c_char,
     form: *const c_char,
 ) -> ZResult {
-    guarded(|| {
+    stating(config, |state| {
         if locator.is_null() || form.is_null() {
-            return Z_ERR_NULL;
+            return Err(Z_ERR_NULL);
         }
-        let Some(state) = state_of(config) else {
-            return Z_ERR_NULL;
-        };
-        let (Ok(locator), Ok(form)) = (
-            CStr::from_ptr(locator).to_str(),
-            CStr::from_ptr(form).to_str(),
-        ) else {
-            return Z_EINVAL;
-        };
+        let text = |text| CStr::from_ptr(text).to_str().map_err(|_| Z_EINVAL);
+        let (locator, form) = (text(locator)?, text(form)?);
         if locator.is_empty() {
-            return Z_EINVAL;
+            return Err(Z_EINVAL);
         }
-        let Some(form) = key_wire_form_named(form) else {
-            return Z_EINVAL;
-        };
+        let form = key_wire_form_named(form).ok_or(Z_EINVAL)?;
         if !form_in_domain(form) {
-            return ZEXT_ERR_POLICY_OFF;
+            return Err(ZEXT_ERR_POLICY_OFF);
         }
         state.beside_mut().key_ids.set_link(locator, form);
-        Z_OK
+        Ok(())
     })
 }
 
@@ -275,6 +247,7 @@ mod tests {
     use crate::prelude::*;
     #[cfg(feature = "config-document")]
     use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
+    use crate::result::Z_OK;
     use wz_session_core::limit_binding::Quota;
     use wz_session_core::policy::KeyWireForm;
 
@@ -663,6 +636,7 @@ mod forms_tests {
     use super::*;
     #[allow(unused_imports)]
     use crate::prelude::*;
+    use crate::result::Z_OK;
     use wz_session_core::policy::KeyWireForm;
 
     /// The key ids the doors stated of `state`.

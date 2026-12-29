@@ -74,7 +74,7 @@ use super::pinned::{FirstPin, Walk};
 #[cfg(feature = "liveliness")]
 use wz_router_core::local_face::HeardTokens;
 #[cfg(feature = "queryable")]
-use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedReply, RoutedTo};
+use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedTo};
 use wz_router_core::local_face::{HandOut, LocalFace, MatchAnswer, MatchAnswers};
 use wz_router_core::router_forward::{LocalFaceEvent, MatchPlane};
 #[cfg(feature = "queryable")]
@@ -497,7 +497,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Coo
 
     /// `f` on the actions of the face's link, the place waited for; `None` while it holds none.
     fn read<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
-        self.face().lend_actions(f)
+        self.face().lend_actions(direct::PlaceKey::unlocked(), f)
     }
 }
 
@@ -539,6 +539,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
 
     fn verified_peer_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
         self.read(|actions| actions.verified_peer_zid()).flatten()
+    }
+
+    // A face with no link up is sent no query.
+    fn request_id_bits(&self) -> wz_session_core::wire_id::RequestIdBits {
+        self.read(|actions| actions.request_id_bits())
+            .unwrap_or(wz_session_core::wire_id::RequestIdBits::Wide)
     }
 
     fn peer_remote_bound(&self) -> Option<Bound> {
@@ -608,6 +614,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             .unwrap_or(Err(UnsentShared::Failed(
                 SendWireError::TransportUnavailable,
             )))
+    }
+
+    fn hold_replies(&self) -> bool {
+        self.read(|actions| actions.hold_replies()).unwrap_or(false)
+    }
+
+    // A reply the link lost of those held is lost as one sent alone is: the router ends the query.
+    fn release_replies(&self) {
+        let _ = self.read(|actions| actions.release_replies(true));
     }
 
     // A link of this engine tells no watcher of its room: the read that wrote what the link owed
@@ -824,7 +839,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|core| core.0.engine.transport.shm.clone())
             .expect("the session offers shared memory");
         self.turned()
-            .filter_map(|face| face.lend_actions(|actions| actions.link.tx.shm_handoff()))
+            .filter_map(|face| {
+                face.lend_actions(direct::PlaceKey::unlocked(), |actions| {
+                    actions.link.tx.shm_handoff()
+                })
+            })
             .map(|handoff| {
                 handoff.map_or(0, |handoff| {
                     let ids = handoff.counters();
@@ -872,9 +891,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A node holds one group (`admit_node_groups`), so the router's one group link is its.
         let subject = self.live().and_then(|held| {
             self.direct.group_rows().find_map(|(at, _)| {
-                let row = super::group::group_row(at)?;
+                let nth = super::group::NthGroup::at_place(at)?;
                 groups_of(&held.0.faces)
-                    .slot(row)?
+                    .slot(nth.row())?
                     .governed()
                     .and_then(|cells| cells.link_subject().cloned())
             })
@@ -976,11 +995,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn group_reads_shm(&self, at: usize) -> bool {
         #[cfg(feature = "transport-shm")]
         {
-            let Some(row) = super::group::group_row(at) else {
+            let Some(nth) = super::group::NthGroup::at_place(at) else {
                 return false;
             };
             self.live()
-                .is_some_and(|held| held.0.group_shm(row).is_some())
+                .is_some_and(|held| held.0.group_shm(nth.row()).is_some())
         }
         #[cfg(not(feature = "transport-shm"))]
         {
@@ -1062,6 +1081,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .with_drop_future_timestamp(node.drop_future_timestamp)
             .with_limits(&engine.limits)
             .with_south_partition(node.south.clone());
+        // A closed session handed no set takes no key, as the router it was made does.
+        #[cfg(feature = "key-set-closed")]
+        let router = match engine.key_set {
+            Some(set) => router.with_key_set(set),
+            None => router,
+        };
         // A node's namespace is its session's face's, which its router decorates; its links
         // carry none (`CoopConfig::link_namespace`), so the keys the router forwards for the
         // other nodes are not moved into it.
@@ -1341,11 +1366,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 #[cfg(feature = "link-history-gate")]
                                 link: held.read_asker(|face| direct::link_generation(face.face())),
                             };
-                            let reply: RoutedReply =
-                                Arc::new(move |answer: &mut dyn FnMut(&mut dyn ReplyOut)| {
-                                    held.reply(answer);
-                                });
-                            local.hand_query(RoutedQuery::of(to, rid, query, reply));
+                            local.hand_query(RoutedQuery::of(to, rid, query, Arc::new(held)));
                             owed.rouse();
                         },
                     );
@@ -1936,10 +1957,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let reply =
             wz_session_core::declare::liveliness_get::token_reply(u64::from(interest_id), keyexpr);
-        let call = held
-            .0
-            .hand()
-            .admit_token(get, registry::ROUTER_PLACE, &reply);
+        let call = held.0.hand().admit_token(
+            get,
+            registry::ROUTER_PLACE,
+            &reply,
+            #[cfg(wz_leaves_answers)]
+            &mut None,
+        );
         drop(held);
         if let Some(call) = call {
             self.call_get(GetHand::Reply(&reply, call));
@@ -1985,11 +2009,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The query is answered while the call runs and while the program keeps it
     /// (`Self::keep_routed`), its replies written through the router's hold
     /// (`Self::reply_routed`). A row undeclared since answers nothing: the router's hold is let
-    /// go of, and the router sends the query's Final.
+    /// go of, and the router sends the query's Final. The replies written while the call runs leave
+    /// with that Final where the session of the link that asked holds them for it
+    /// (`query-replies-with-final`), and by themselves where the program keeps the query.
     #[cfg(feature = "queryable")]
     fn hand_routed_query(&self, role: &RouterRole<L, C, Abi>, query: RoutedQuery) {
-        role.local
-            .begin_answer(query.rid(), Arc::clone(query.reply()));
+        let reply = Arc::clone(query.reply());
+        let held = reply.hold_replies();
+        role.local.begin_answer(query.rid(), Arc::clone(&reply));
         let call = self.live().and_then(|held| {
             let handle =
                 wz_session_core::session_tables::SubscriberHandle::from_bits(query.to().row.row)?;
@@ -2011,6 +2038,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
             }
             None => self.release_routed(query.rid(), super::query::Release::Hold),
+        }
+        if held {
+            drop(query);
+            reply.end_with_replies();
         }
     }
 
@@ -2069,7 +2100,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut staged = Ok(());
         // Out of the list's lock: the reply is routed, which takes the router's tables.
-        reply(&mut |out: &mut dyn ReplyOut| staged = answer.write_as(from, out));
+        reply.reply(&mut |out: &mut dyn ReplyOut| staged = answer.write_as(from, out));
         staged
     }
 
@@ -2469,8 +2500,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// holds a link to that peer.
     #[cfg(test)]
     pub(crate) fn with_place_of_peer(&self, zid: &[u8], f: impl FnOnce() + Send) -> bool {
-        self.face_of_peer(zid)
-            .is_some_and(|face| face.lend_actions(|_| f()).is_some())
+        self.face_of_peer(zid).is_some_and(|face| {
+            face.lend_actions(direct::PlaceKey::unlocked(), |_| f())
+                .is_some()
+        })
     }
 
     /// Whether the link to the peer `zid` took a put of `value` on `keyexpr` from the router's

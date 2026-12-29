@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-BATCH-3 (purposes/transport.toml): every transport message of a batch is read, whichever one is
+  TP-BATCH-3 (purposes/transport): every transport message of a batch is read, whichever one is
   before it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

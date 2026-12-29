@@ -734,10 +734,10 @@ still told of a unit and asked for the next at once (`unit_after`), and still as
 | the sink told of a run by each take | the walk, once for a run (`FaceRx::runs`) |
 | `FaceRead::walk_beside_through` and the walk run whole inside `walk_read` | `WalkBeside`, stepped by the row's turn |
 
-A record a take leaves for the program is handed past the walk's frame. A walk that ends at one says so
-(`WalkBeside::leaves_record`), the row's turn has it handed (`WalkBeside::hand_left`) and steps the walk
-on from there (`Left`, the units counted and what the walk began by): a Query's callback answers inside the hand, the deepest a read goes, and the
-frame of the walk with the take in it (480 B with one thread, 560 B with more) is not under it.
+A record a take leaves for the program is handed past the walk's frame. A walk that ends at one is
+stopped there (`StoppedAt`, the units counted and what the walk began by), the row's turn has the record
+handed and a walk goes on from there: a Query's callback answers inside the hand, the deepest a read
+goes, and the frame of the walk with the take in it is not under it.
 
 A session that ended at a unit is asked after each unit now and not after a run of them: nothing behind
 the peer's Close is read, where a take read on to what the link held behind it.
@@ -745,10 +745,38 @@ the peer's Close is read, where a take read on to what the link held behind it.
 **5i2** takes back what 5i cost a unit. A step of a walk (`WalkBeside::step`) takes the receive and gives
 it back where it ends at a record alone, so the unit it holds and the marks beside it are its own frame's
 and not written through its caller's for each unit. A walk that only serves its face is the read's walk
-with no unit taken (`run_rx`), where it had a body beside it (`serve_rx`, `through_rx`). A build that
-leaves no record for the program has the hand and the walk in one frame (`Session::walk_link`).
+with no unit taken (`run_rx`), where it had a body beside it (`serve_rx`, `through_rx`).
 
-The four images hold neither the look nor its marks, so 5e to 5i owe them what 5a and 5d left from
+**5i3** makes the hand and the walk in the frame that walks, in every build. 5i made them in the caller's,
+so that a record for the program is handed over none of the walk. Now a walk that ends at such a record
+alone leaves a note (`WalkStop`), and the record is handed by a hand of its own (`Session::hand_left`).
+The note says what the row does not: the unit held and what the walk had counted. The record lies in the
+row's room, and the place it is handed from is made of that room again (`AskPlace::left_in`). Most such
+records are the last of what their link holds, and the hand says so once its record is handed
+(`Session::hand_left`): the step that goes on counts the walk's units and makes no walk to find it.
+Whether the session stands is asked before a walk's units and past a record: a take that read the unit
+the session left establishment by says so itself (`TakeEnd::Last`). Measured, the hand's cost moved with
+it and did not go: the walk hands it on by reference, so each of its fields is written wherever it is
+made. A message alone costs 21 instructions more with threads and 7 fewer with one, a hundred gathered
+in one unit about a hundred fewer.
+
+**5i4** makes the step of a link's row and its walk one body in every form (`Session::row_step`), out of
+line, where a build with threads had two and a build of one thread had the step in the pump and the walk
+beside it. The program is called on none of it: a step that finds the Requests kept while the link owed,
+or ends at a record for the program, leaves what it goes on by (`StepStop`) and returns, and the row's turn
+(`Session::row_turn`) hands it and makes the step again. A group's row is told apart in the turn, over none
+of a link's step.
+
+| deleted by 5i3 and 5i4 | what does its work |
+|---|---|
+| the hand and the walk's state in the frame of the walk's caller | `Session::walk_read`'s own, in the step |
+| `Session::walk_link`, the walk of a build that leaves no record | the one walk |
+| `WalkBeside::leaves_record`, `WalkBeside::hand_left` | `WalkBeside::stopped` and the note |
+| the session's word asked after each unit | the take's own end |
+| the call from the step to the walk, and the step inside a one-thread pump | `Session::row_step` |
+| the Requests kept handed inside the step | the row's turn |
+
+The four images hold neither the look nor its marks, so 5e to 5i4 owe them what 5a and 5d left from
 `row_step`, `walk_read` and the take alone.
 
 ## 7. Risks

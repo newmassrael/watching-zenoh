@@ -162,7 +162,8 @@ fn assert_refused(answers: &Answers, told: FanoutError, arrived: &[Vec<u8>], who
 /// stand-in, whose link then takes nothing more, and is handed [`COUNT`] samples in one frame,
 /// each answered by its callback with a put under `congestion`: the session is kept and its reader
 /// waits for nothing. Once the peer reads again the session rests, and what reached the peer is
-/// exactly the puts answered as sent, every other told as `told`.
+/// exactly the puts answered as sent, every other told as `told` and lost on the link once, a
+/// callback's droppable one as the program's own put after them.
 fn callbacks_on_a_full_link(
     seed: u64,
     keeps: bool,
@@ -202,6 +203,23 @@ fn callbacks_on_a_full_link(
         took_us < CLOSE_WAIT_US,
         "the reader waited {took_us} us for room (keeps {keeps})"
     );
+    #[cfg(feature = "link-facts")]
+    {
+        let lost =
+            || wz_capi_port::SessionApi::session_link_counts(&*publisher).messages_lost_this_life;
+        let by_callbacks = answers.lock().unwrap().refused.len() as u64;
+        assert_eq!(lost(), by_callbacks, "each callback's refused put, once");
+        if congestion == CongestionControl::Drop {
+            let own = publisher.publish_on_wire_all(
+                "demo/own",
+                &WireKey::literal(),
+                &[0],
+                &put(congestion),
+            );
+            assert_eq!(own, Err(told), "CONTROL: the program's own put finds none");
+            assert_eq!(lost(), by_callbacks + 1, "the program's own put, once");
+        }
+    }
     sim.give_room(STAND_IN_AT);
     sim.rest(&publisher);
     let arrived: Vec<Vec<u8>> = peer.seen(|seen| {
@@ -237,7 +255,7 @@ fn a_callbacks_blocking_put_on_a_full_link_is_refused_for_room_and_the_session_k
 
 /// A callback's droppable put that finds its link with no room is dropped at once and its caller
 /// told, as pico's queue tells of a drop, and every put answered as sent arrives. Turned red by a
-/// drop on the session's reader answered as sent.
+/// drop on the session's reader answered as sent, or by one its link does not count lost.
 #[test]
 fn a_callbacks_droppable_put_on_a_full_link_is_dropped_and_told_at_once() {
     each_seed(|seed| {
@@ -391,7 +409,6 @@ fn two_sessions_whose_readers_fill_each_others_links_are_each_refused_for_room()
 #[cfg(wz_behind_waiters)]
 #[test]
 fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
-    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -422,8 +439,6 @@ fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
         });
         sim.rest(&publisher);
         let ahead = publisher.waits_in_line(0);
-        let passes = || publisher.takes.passed_behind.load(Ordering::SeqCst);
-        let before = passes();
         let app = {
             let behind = EngineHold::clone(&publisher);
             std::thread::spawn(move || {
@@ -431,10 +446,16 @@ fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
             })
         };
         let bound = Instant::now() + Duration::from_secs(30);
-        // Its second pass follows its first wait, which counts it in the line.
-        while !app.is_finished() && passes() < before + 2 && Instant::now() < bound {
+        // Passed over on its one face, it sleeps for what is left of its wait and not for a look.
+        let sleep_us = || publisher.last_sleep_us();
+        while !app.is_finished() && sleep_us() <= 1_000_000 && Instant::now() < bound {
             std::thread::yield_now();
         }
+        assert!(
+            sleep_us() > 1_000_000,
+            "a send passed over sleeps until the line moves, not {} us",
+            sleep_us()
+        );
         assert_eq!(
             publisher.line_of(0),
             (1, 1, false),
@@ -997,6 +1018,130 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
              (seed {seed:#x})"
         );
         assert!(!SessionDrive::is_closed(&*session), "the session is kept");
+    });
+}
+
+/// A link whose replay is not paced, full while the session declares, gets room in the middle of
+/// a read: the peer's Interest that read comes to next is answered after every declaration the peer
+/// is owed, so the entity declared last, which the Interest asks for and a callback of the same read
+/// takes back, has its end told. Of each kind an Interest asks for. CONTROL: the peer is told that
+/// entity, the subscribers declared before it and the end of the answer. Turned red by an answer
+/// written while the face is owed declarations (`DirectSink::tell_before_answer`): the tables hold
+/// the entity told to nobody, so the peer keeps it for as long as the link stands.
+#[cfg(all(
+    feature = "listen",
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn a_short_answer_passes_no_declaration_its_link_had_no_room_for() {
+    use super::link_interest::AskedKind;
+    /// The Interest read once the link has room again.
+    const ASKED: u64 = 71;
+    /// Subscribers on long keys: their declarations are past what the link keeps.
+    const SUBSCRIBERS: usize = 24;
+    let asked_as_room_comes = |seed: u64, kind: AskedKind| {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in_announcing(
+            STAND_IN_AT,
+            ROUTER_ZID,
+            wz_session_core::WhatAmI::Peer,
+            CatchAll::None,
+        );
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                whatami: wz_session_core::WhatAmI::Peer,
+                zid: config_zid(0xc6),
+                tx_queue: queue(true),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+            .expect("a build carrying interest-answer admits it on");
+        let session = sim
+            .open_ip_keyed(
+                super::sim::SESSION_HOST,
+                config,
+                policy,
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the session opens");
+        // What the callback takes back at the second sample it hears; at the first the link gets
+        // its room.
+        let held: Arc<Mutex<Option<wz_capi_port::EntityRow>>> = Arc::default();
+        let into_held = held.clone();
+        let heard = Arc::new(Mutex::new(0u8));
+        let into_heard = heard.clone();
+        let weak = EngineHold::downgrade(&session);
+        session
+            .declare_entity_on_wire(
+                "demo/step",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let mut heard = into_heard.lock().unwrap();
+                        *heard += 1;
+                        if *heard == 1 {
+                            super::sim::room_again(STAND_IN_AT);
+                        } else if let (Some(engine), Some(row)) =
+                            (weak.upgrade(), into_held.lock().unwrap().take())
+                        {
+                            let _ = engine.undeclare_entity(row);
+                        }
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.rest(&session);
+        sim.withhold_room(STAND_IN_AT);
+        let long = "k".repeat(200);
+        for n in 0..SUBSCRIBERS {
+            let _ = silent_subscriber(&session, &format!("demo/owed/{n:02}/{long}"));
+        }
+        let last = kind.declare(&session, "live/a");
+        let last_id = u64::from(session.entity_id_of(last).expect("the row stands"));
+        *held.lock().unwrap() = Some(last);
+        peer.send(Command::Push("demo/step", b"room"));
+        peer.send(Command::Ask(ASKED, kind.ask(), "live/*"));
+        peer.send(Command::Push("demo/step", b"take back"));
+        sim.reads_until(&session, "both samples heard", || {
+            *heard.lock().unwrap() == 2
+        });
+        sim.rest(&session);
+        let owed = AskedKind::Subscriber
+            .told(&peer)
+            .into_iter()
+            .filter(|(_, id)| *id != last_id)
+            .count();
+        assert_eq!(
+            (
+                owed,
+                peer.seen(|seen| seen.interest_finals.contains(&ASKED))
+            ),
+            (SUBSCRIBERS + 1, true),
+            "CONTROL: the declarations and the answer's end reach the peer (seed {seed:#x})"
+        );
+        assert!(
+            kind.told(&peer).iter().any(|(_, id)| *id == last_id),
+            "CONTROL: the {kind:?} declared last is named to the peer (seed {seed:#x})"
+        );
+        assert_eq!(
+            kind.gone(&peer),
+            [last_id],
+            "the peer hears the end of a {kind:?} it was told of (seed {seed:#x})"
+        );
+        assert!(!SessionDrive::is_closed(&*session), "the session is kept");
+    };
+    each_seed(|seed| {
+        for kind in AskedKind::EACH {
+            asked_as_room_comes(seed, kind);
+        }
     });
 }
 

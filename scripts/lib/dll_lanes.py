@@ -220,8 +220,11 @@ WORKFLOW_PATH = ".github/workflows/" + WORKFLOW
 #: This file, as a tree holds it.
 SELF = "scripts/lib/dll_lanes.py"
 #: The tables a reader reads of the checkout it runs from and never of the tree it plans (`lane_units.py`): the reader's
-#: as its modules are, though they stand outside `scripts`.
-READER_TABLES = ("tools/wz-verify/wz-plan/lane_units.toml",)
+#: as its modules are.
+READER_TABLES = ("scripts/lib/lane_units.toml",)
+#: Where the reader of an older commit keeps such a table outside its `scripts`: a commit is read by its own reader
+#: (`own_digests`), which fails without it.
+TABLES_APART = ("tools/wz-verify/wz-plan/lane_units.toml",)
 #: The mode of a receipt `--judge` keeps (`gate_ledger.record`).
 JUDGE_MODE = "dll-judge"
 #: The lock, in a worktree's own git directory, that one judging moving that worktree holds
@@ -961,13 +964,13 @@ def own_standings(root: Path, commit: str, pairs: list[tuple[str, str]]) -> dict
 
 
 def tables_at(root: Path, commit: str) -> dict[str, str]:
-    """Of `READER_TABLES`, those `commit` holds, each with its blob."""
-    rows = (row.split() for row in git(root, "ls-tree", "--full-tree", commit, "--", *READER_TABLES).splitlines())
+    """Of `TABLES_APART`, those `commit` holds, each with its blob."""
+    rows = (row.split() for row in git(root, "ls-tree", "--full-tree", commit, "--", *TABLES_APART).splitlines())
     return {path: oid for _mode, _kind, oid, path in rows}
 
 
 def unpack_reader(root: Path, commit: str, into: Path) -> None:
-    """The reader a commit holds, written into `into`: its `scripts` and its tables (`tables_at`)."""
+    """The reader a commit holds, written into `into`: its `scripts` and its tables apart (`tables_at`)."""
     unpack(root, commit, into, paths=("scripts", *tables_at(root, commit)))
 
 
@@ -985,7 +988,7 @@ def running_reader() -> str | None:
     where it has changes of its own or is no checkout (a derivation's unpacked tree)."""
     top = running_lib().parents[1]
     try:
-        if git(top, "status", "--porcelain", "--untracked-files=all", "--", "scripts", *READER_TABLES):
+        if git(top, "status", "--porcelain", "--untracked-files=all", "--", "scripts"):
             return None
         return reader_tree(top, "HEAD")
     except Refusal:
@@ -2593,12 +2596,12 @@ def _selftest() -> int:
                own_digests(fx.root, first, ["L", "X"]) == {"L": f"old-L-{first[:7]}", "X": {"error": "no X here"}}
                and own_digests(fx.root, second, ["L"]) == {"L": f"new-L-{second[:7]}"}
                and own_digests(fx.root, broken, []) == {})
-        # Red if the reader a commit holds is run without the table it reads of its own checkout, or is named alike when that
-        # table alone moved.
-        reads_table = ("import pathlib\n\nTABLE = pathlib.Path('" + READER_TABLES[0] + "').read_text()\n\n\n"
+        # Red if the reader a commit holds is run without the table it reads of its own checkout outside `scripts`, or is
+        # named alike when that table alone moved.
+        reads_table = ("import pathlib\n\nTABLE = pathlib.Path('" + TABLES_APART[0] + "').read_text()\n\n\n"
                        "def digest(root, rev, unit):\n    return TABLE.strip() + '-' + unit\n")
-        tabled = fx.commit({"scripts/lib/lane_digest.py": reads_table, READER_TABLES[0]: "one\n"})
-        retabled = fx.commit({READER_TABLES[0]: "two\n"})
+        tabled = fx.commit({"scripts/lib/lane_digest.py": reads_table, TABLES_APART[0]: "one\n"})
+        retabled = fx.commit({TABLES_APART[0]: "two\n"})
         expect("a commit's own reader is run beside its own table, and one of another table is another reader",
                own_digests(fx.root, tabled, ["L"]) == {"L": "one-L"} and own_digests(fx.root, retabled, ["L"]) == {"L": "two-L"}
                and len({reader_tree(fx.root, c) for c in (first, tabled, retabled)}) == 3)

@@ -1524,6 +1524,14 @@ where = "local"
 mem_mb = 192
 where = "local"
 
+[tool."profile_scenes.py"]
+mem_mb = 128
+where = "local"
+
+[tool."profile_scenes.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."prose_dep_graph_gate.py"]
 mem_mb = 512
 where = "local"
@@ -1552,11 +1560,7 @@ where = "local"
 mem_mb = 512
 where = "local"
 
-[tool."python_tool.py"]
-mem_mb = 512
-where = "local"
-
-[tool."python_tool.py --selftest"]
+[tool."python_floor_lint.py --selftest"]
 mem_mb = 128
 where = "local"
 
@@ -1913,6 +1917,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."stale_base_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."stale_base_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."stalled_run_watch.py"]
 mem_mb = 512
 where = "local"
@@ -2178,7 +2190,7 @@ mem_mb = 512
 where = "local"
 
 [tool."wz_config.py --selftest"]
-mem_mb = 192
+mem_mb = 256
 where = "local"
 
 [tool."wz_key_set.py"]

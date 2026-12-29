@@ -42,6 +42,9 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
     /// The peer's zid when the key of the face's link proved it, `None` for a zid it only claims.
     fn verified_peer_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]>;
 
+    /// The size of a request id the face's link agreed on.
+    fn request_id_bits(&self) -> wz_session_core::wire_id::RequestIdBits;
+
     /// The bound the peer announced in its Open, if any.
     fn peer_remote_bound(&self) -> Option<Bound>;
 
@@ -93,6 +96,14 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
         express: bool,
         priority: Priority,
     ) -> Result<(), UnsentShared>;
+
+    /// Holds the answers sent on the face from here to [`Self::release_replies`], where its session
+    /// sends the replies of a queryable with their `Final`
+    /// (`SessionLinkActions::hold_replies`), and says whether this call raised the hold. Nothing else sent on the face waits for them.
+    fn hold_replies(&self) -> bool;
+
+    /// Ends the hold [`Self::hold_replies`] raised on the face, and sends what it held.
+    fn release_replies(&self);
 
     /// Asks the face's link to call `waker` when it has room again (`None` stops asking).
     fn watch_link_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>);

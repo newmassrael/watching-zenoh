@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-KA-2", words = ["A node sends ... its lease."] },
+    { of = "B-KA-1", words = ["KeepAlive: the header byte alone"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established, and the UT requests nothing more."
+when = "The LT sends a KeepAlive for each batch it reads and nothing else, for three of the implementation's leases."
+then = "The implementation sends KeepAlives, each no later than the lease divided by the PICS's T-KA-PER-LEASE after its last message, within the PIXIT's X-TIMER-TOLERANCE-MS."

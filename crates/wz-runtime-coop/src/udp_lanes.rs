@@ -300,6 +300,18 @@ where
         }
     }
 
+    // As its device: a lane's datagrams come out of the buffers its port's socket was given.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn size_buffers(
+        &self,
+        buffers: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> Option<Result<(), S::Error>> {
+        match self {
+            Self::Own(socket) => socket.size_buffers(buffers),
+            Self::Lane { .. } => Some(Ok(())),
+        }
+    }
+
     // As its device: a lane's packets carry the mark its port's socket was given.
     #[cfg(feature = "link-socket-place")]
     fn mark_packets(&self, class: u32) -> Option<Result<bool, S::Error>> {
@@ -507,12 +519,24 @@ where
         }
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn may_hold_unread(&self, starved: bool) -> bool {
+        match self {
+            Self::Own(socket) => socket.may_hold_unread(starved),
+            Self::Lane { .. } => starved,
+        }
+    }
+
     fn refuses_address(error: &S::Error) -> bool {
         S::refuses_address(error)
     }
 
     fn address_in_use(error: &S::Error) -> bool {
         S::address_in_use(error)
+    }
+
+    fn error_code(error: &S::Error) -> Option<i32> {
+        S::error_code(error)
     }
 
     fn resolve(name: &crate::locator_text::NamedHost<'_>, found: &mut [SocketAddr]) -> usize {

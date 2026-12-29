@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-ENC-5", words = ["The role field of an Init or a Join is two bits", "0b01 peer"] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle, and the LT is a member of the group."
+when = "The UT opens a peer session that joins the group."
+then = "The role field of the Join the implementation sends on the group is 0b01."

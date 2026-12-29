@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REPLY-2 (purposes/network.toml): a reply with a value and an attachment
+  TP-REPLY-2 (purposes/network): a reply with a value and an attachment
   carries both in its Put.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

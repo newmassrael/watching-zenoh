@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials, and a session is established in which the LT stated a lease of 2000 milliseconds."
+when = "The LT sends nothing more."
+then = "The implementation closes the link once 2000 milliseconds have passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS."

@@ -90,11 +90,11 @@ pub unsafe extern "C" fn zext_session_get_counts(
         // The engine of this build keeps the counts, so it answers none only for a session
         // closed, before this call or during it.
         match wz_capi_port::SessionApi::session_counts(engine_ref(handle)) {
-            Some(counts) if !handle.is_closed() => {
+            Some(counts) if !handle.drive.is_closed() => {
                 out.put(&zext_session_counts_t::of(counts));
                 Z_OK
             }
-            _ => Z_ERR_SESSION_CLOSED,
+            _ => crate::session::shut_or(engine_ref(handle), Z_ERR_SESSION_CLOSED),
         }
     })
 }

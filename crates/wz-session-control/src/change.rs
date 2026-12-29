@@ -78,14 +78,15 @@ impl<T: Copy> Interest<T> {
 }
 
 impl<T: Copy, K: Copy> Change<T, K> {
-    /// The same change with its write filter's Interest naming its key whole, by no declaration:
-    /// what a link whose peer holds none of the key is asked. What the groups are asked stays.
-    pub fn asking_whole(mut self) -> Self {
+    /// Have the change's write filter's Interest name its key whole, by no declaration: what a link
+    /// whose peer holds none of the key is asked. What the groups are asked stays. Written where the
+    /// change lies, so its sender holds one of it.
+    pub fn ask_whole(&mut self) {
         let whole = |interest: &mut Interest<T>| {
             interest.mapping_id = 0;
             interest.suffix = Some(interest.key);
         };
-        match &mut self {
+        match self {
             #[cfg(not(feature = "group"))]
             Self::Interest(interest) => whole(interest),
             #[cfg(feature = "group")]
@@ -95,7 +96,6 @@ impl<T: Copy, K: Copy> Change<T, K> {
             } => whole(interest),
             _ => {}
         }
-        self
     }
 }
 

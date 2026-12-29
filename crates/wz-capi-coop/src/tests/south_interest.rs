@@ -186,7 +186,7 @@ fn a_write_filter_asks_no_client_nor_tells_it_the_end() {
 fn a_liveliness_snapshot_asks_no_client() {
     use std::sync::Arc;
     use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    use wz_session_core::reply_sink::ReplyRef;
 
     /// Ask a snapshot of the tokens on `lab/alive/**`: the legs it issued, and what its callback
     /// holds, which is let go of once the snapshot is over.
@@ -197,7 +197,7 @@ fn a_liveliness_snapshot_asks_no_client() {
             &wz_capi_port::GetOrder::plain(
                 "lab/alive/**",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
+                wz_capi_port::GetOf::tokens(0),
             ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {
@@ -469,7 +469,7 @@ fn a_snapshot_whose_token_closes_the_session_is_answered_closed() {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{Refusal, ReplyCallback, SessionDrive};
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    use wz_session_core::reply_sink::ReplyRef;
 
     use super::Command;
     use crate::EngineHold;
@@ -488,7 +488,7 @@ fn a_snapshot_whose_token_closes_the_session_is_answered_closed() {
                 &wz_capi_port::GetOrder::plain(
                     "lab/alive/**",
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
+                    wz_capi_port::GetOf::tokens(0),
                 ),
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {

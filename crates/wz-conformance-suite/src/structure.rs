@@ -27,9 +27,10 @@ pub const PURPOSES_FORMAT: &str = "wz-conformance-purposes";
 pub const ASP_FORMAT: &str = "wz-conformance-asp";
 pub const TMP_FORMAT: &str = "wz-conformance-tmp";
 
-/// The version of the purposes' format this module reads. Its second version has a purpose quote
-/// what it asks of each requirement, where the first named the requirement alone.
-pub const PURPOSES_FORMAT_VERSION: u32 = 2;
+/// The version of the purposes' format this module reads. Since its second version a purpose quotes
+/// what it asks of each requirement, where the first named the requirement alone; since its third
+/// each purpose is a file of its own.
+pub const PURPOSES_FORMAT_VERSION: u32 = 3;
 
 /// The version of the primitives' and the protocol's formats this module reads. Their second
 /// version names a parameter and a field and keys neither: the protocol's records are keyed by
@@ -40,17 +41,11 @@ pub const TMP_FORMAT_VERSION: u32 = 2;
 /// The committed configurations, `conformance/suite/configurations.toml`.
 pub const CONFIGURATIONS: &str = include_str!("../../../conformance/suite/configurations.toml");
 
-/// The committed purpose files, by their path under `conformance/suite/`.
-pub const PURPOSE_FILES: &[(&str, &str)] = &[
-    (
-        "purposes/transport.toml",
-        include_str!("../../../conformance/suite/purposes/transport.toml"),
-    ),
-    (
-        "purposes/network.toml",
-        include_str!("../../../conformance/suite/purposes/network.toml"),
-    ),
-];
+/// The committed `conformance/suite/purposes.toml`.
+pub const PURPOSES: &str = include_str!("../../../conformance/suite/purposes.toml");
+
+/// The committed purposes, by their path under `conformance/suite/`, in the order of the paths.
+pub const PURPOSE_FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/purposes.rs"));
 
 /// The committed primitives, `conformance/suite/asp.toml`.
 pub const ASP: &str = include_str!("../../../conformance/suite/asp.toml");
@@ -149,11 +144,16 @@ pub enum FailSays {
     RecommendationNotFollowed,
 }
 
-/// One test purpose.
+/// One test purpose, which is a file of its own.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Purpose {
+    /// The name of its file.
+    #[serde(skip)]
     pub id: String,
+    /// The part of the purposes it is of: the directory of its file.
+    #[serde(skip)]
+    pub part: String,
     pub asks: Vec<Ask>,
     pub configuration: String,
     pub selection: Option<String>,
@@ -164,6 +164,31 @@ pub struct Purpose {
 }
 
 impl Purpose {
+    /// The purpose the file at `path`, `purposes/<part>/<id>.toml`, holds as `text`.
+    fn read(path: &str, text: &str) -> Result<Purpose, String> {
+        let named = path
+            .strip_prefix("purposes/")
+            .and_then(|path| path.strip_suffix(".toml"))
+            .and_then(|path| path.split_once('/'))
+            .filter(|(_, id)| !id.contains('/'));
+        let Some((part, id)) = named else {
+            return Err(format!("{path}: is not purposes/<part>/<id>.toml"));
+        };
+        let purpose: Purpose = toml::from_str(text).map_err(|e| format!("{path}: {e}"))?;
+        Ok(Purpose {
+            id: id.to_string(),
+            part: part.to_string(),
+            ..purpose
+        })
+    }
+
+    /// Where the purpose stands among those of its part: by the name before its number, and then
+    /// by the number.
+    fn place(&self) -> (String, u32) {
+        let (name, number) = self.id.rsplit_once('-').unwrap_or((&self.id, ""));
+        (name.to_string(), number.parse().unwrap_or(u32::MAX))
+    }
+
     /// What the verdict `fail` of its test case says, by the strength of what it asks of
     /// `suite`. [`check_structure`] refuses a purpose of which it would say either.
     pub fn fail_says(&self, suite: &Suite) -> FailSays {
@@ -204,15 +229,14 @@ impl Purpose {
     }
 }
 
-/// One file of test purposes.
+/// What holds for every purpose, `purposes.toml`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PurposeFile {
+pub struct PurposesFile {
     pub format: String,
     pub format_version: u32,
-    pub part: String,
-    #[serde(rename = "purpose")]
-    pub purposes: Vec<Purpose>,
+    /// The parts of the purposes, in the suite's order.
+    pub parts: Vec<String>,
 }
 
 /// Whether a primitive is asked of the upper tester or reported by it.
@@ -375,7 +399,10 @@ pub struct TmpFile {
 #[derive(Debug, Clone)]
 pub struct Structure {
     pub configurations: ConfigurationFile,
-    pub purposes: Vec<(String, PurposeFile)>,
+    pub parts: PurposesFile,
+    /// The purposes in the suite's order: part by part, and in a part by the name before their
+    /// number and then by the number.
+    pub purposes: Vec<Purpose>,
     pub asp: AspFile,
     pub tmp: TmpFile,
 }
@@ -385,18 +412,25 @@ impl Structure {
     /// refused with the file's name.
     pub fn parse(
         configurations: &str,
+        parts: &str,
         purpose_files: &[(&str, &str)],
         asp: &str,
         tmp: &str,
     ) -> Result<Structure, String> {
-        let mut purposes = Vec::new();
-        for (name, text) in purpose_files {
-            let file: PurposeFile = toml::from_str(text).map_err(|e| format!("{name}: {e}"))?;
-            purposes.push(((*name).to_string(), file));
-        }
+        let parts: PurposesFile =
+            toml::from_str(parts).map_err(|e| format!("purposes.toml: {e}"))?;
+        let purposes = purpose_files
+            .iter()
+            .map(|(path, text)| Purpose::read(path, text));
+        let mut purposes = purposes.collect::<Result<Vec<_>, _>>()?;
+        purposes.sort_by_cached_key(|purpose| {
+            let part = parts.parts.iter().position(|part| *part == purpose.part);
+            (part.unwrap_or(usize::MAX), purpose.place())
+        });
         Ok(Structure {
             configurations: toml::from_str(configurations)
                 .map_err(|e| format!("configurations.toml: {e}"))?,
+            parts,
             purposes,
             asp: toml::from_str(asp).map_err(|e| format!("asp.toml: {e}"))?,
             tmp: toml::from_str(tmp).map_err(|e| format!("tmp.toml: {e}"))?,
@@ -405,12 +439,12 @@ impl Structure {
 
     /// The structure as committed in `conformance/suite/`.
     pub fn committed() -> Result<Structure, String> {
-        Structure::parse(CONFIGURATIONS, PURPOSE_FILES, ASP, TMP)
+        Structure::parse(CONFIGURATIONS, PURPOSES, PURPOSE_FILES, ASP, TMP)
     }
 
-    /// Every purpose of every file, in file order.
-    pub fn all_purposes(&self) -> impl Iterator<Item = &Purpose> {
-        self.purposes.iter().flat_map(|(_, f)| f.purposes.iter())
+    /// The purpose `id`.
+    pub fn purpose(&self, id: &str) -> Option<&Purpose> {
+        self.purposes.iter().find(|purpose| purpose.id == id)
     }
 }
 
@@ -565,70 +599,85 @@ pub fn check_structure(suite: &Suite, structure: &Structure) -> Vec<String> {
 
     let requirements: Vec<&Requirement> = suite.all_requirements().collect();
     let mut seen = BTreeSet::new();
-    for (name, file) in &structure.purposes {
-        format_check(
-            &mut out,
-            name,
-            (&file.format, file.format_version),
-            (PURPOSES_FORMAT, PURPOSES_FORMAT_VERSION),
-        );
-        for tp in &file.purposes {
-            let at = format!("{name}: {}", tp.id);
-            id_check(&mut out, &at, &tp.id, &mut seen);
-            if tp.asks.is_empty() {
-                out.push(format!("{at}: asks nothing of any requirement"));
-            }
-            let mut asked = BTreeSet::new();
-            for ask in &tp.asks {
-                let id = &ask.of;
-                if !asked.insert(id.as_str()) {
-                    out.push(format!("{at}: says twice what it asks of {id}"));
-                    continue;
-                }
-                if ask.words.is_empty() {
-                    out.push(format!("{at}: quotes no words of {id}"));
-                }
-                match requirements.iter().find(|r| r.id == *id) {
-                    Some(requirement) => {
-                        let (_, violations) = tp.asked_of(requirement);
-                        out.extend(violations.iter().map(|of| format!("{name}: {of}")));
-                    }
-                    None => out.push(format!("{at}: names {id}, which is no requirement")),
-                }
-            }
-            // The form of the messages goes with any procedure; a second procedure is a second
-            // thing a fail could be of.
-            if tp.fail_says(suite) == FailSays::RecommendationNotFollowed {
-                let binding = requirements.iter().filter(|r| {
-                    r.strength == Strength::Must
-                        && r.aspect == Aspect::Procedure
-                        && asked.contains(r.id.as_str())
-                });
-                out.extend(binding.map(|r| {
-                    format!(
-                        "{at}: asks a recommendation and the procedure {}: a fail would not say which",
-                        r.id
-                    )
-                }));
-            }
-            if !configuration_ids.contains(tp.configuration.as_str()) {
-                out.push(format!(
-                    "{at}: runs in {}, which is no configuration",
-                    tp.configuration
-                ));
-            }
-            if let Some(selection) = &tp.selection {
-                selection_check(&mut out, &at, selection, suite);
-            }
-            for id in &tp.primitives {
-                if !primitive_ids.contains(id.as_str()) {
-                    out.push(format!("{at}: uses {id}, which is no primitive"));
-                }
-            }
-            nonempty(&mut out, &at, "with", &tp.with);
-            nonempty(&mut out, &at, "when", &tp.when);
-            nonempty(&mut out, &at, "then", &tp.then);
+    let parts = &structure.parts;
+    format_check(
+        &mut out,
+        "purposes.toml",
+        (&parts.format, parts.format_version),
+        (PURPOSES_FORMAT, PURPOSES_FORMAT_VERSION),
+    );
+    let mut named = BTreeSet::new();
+    for part in &parts.parts {
+        if !named.insert(part.as_str()) {
+            out.push(format!("purposes.toml: names the part {part} twice"));
         }
+        if structure.purposes.iter().all(|tp| tp.part != *part) {
+            out.push(format!("purposes.toml: no purpose is of the part {part}"));
+        }
+    }
+    for tp in &structure.purposes {
+        let at = format!("purposes/{}/{}", tp.part, tp.id);
+        id_check(&mut out, &at, &tp.id, &mut seen);
+        if !named.contains(tp.part.as_str()) {
+            out.push(format!("{at}: purposes.toml does not name its part"));
+        }
+        if tp.asks.is_empty() {
+            out.push(format!("{at}: asks nothing of any requirement"));
+        }
+        let mut asked = BTreeSet::new();
+        for ask in &tp.asks {
+            let id = &ask.of;
+            if !asked.insert(id.as_str()) {
+                out.push(format!("{at}: says twice what it asks of {id}"));
+                continue;
+            }
+            if ask.words.is_empty() {
+                out.push(format!("{at}: quotes no words of {id}"));
+            }
+            match requirements.iter().find(|r| r.id == *id) {
+                Some(requirement) => {
+                    let (_, violations) = tp.asked_of(requirement);
+                    out.extend(
+                        violations
+                            .iter()
+                            .map(|of| format!("purposes/{}/{of}", tp.part)),
+                    );
+                }
+                None => out.push(format!("{at}: names {id}, which is no requirement")),
+            }
+        }
+        // The form of the messages goes with any procedure; a second procedure is a second
+        // thing a fail could be of.
+        if tp.fail_says(suite) == FailSays::RecommendationNotFollowed {
+            let binding = requirements.iter().filter(|r| {
+                r.strength == Strength::Must
+                    && r.aspect == Aspect::Procedure
+                    && asked.contains(r.id.as_str())
+            });
+            out.extend(binding.map(|r| {
+                format!(
+                    "{at}: asks a recommendation and the procedure {}: a fail would not say which",
+                    r.id
+                )
+            }));
+        }
+        if !configuration_ids.contains(tp.configuration.as_str()) {
+            out.push(format!(
+                "{at}: runs in {}, which is no configuration",
+                tp.configuration
+            ));
+        }
+        if let Some(selection) = &tp.selection {
+            selection_check(&mut out, &at, selection, suite);
+        }
+        for id in &tp.primitives {
+            if !primitive_ids.contains(id.as_str()) {
+                out.push(format!("{at}: uses {id}, which is no primitive"));
+            }
+        }
+        nonempty(&mut out, &at, "with", &tp.with);
+        nonempty(&mut out, &at, "when", &tp.when);
+        nonempty(&mut out, &at, "then", &tp.then);
     }
 
     let tmp = &structure.tmp;
@@ -713,20 +762,43 @@ mod tests {
         base.replacen(from, to, 1)
     }
 
-    fn violations(configurations: &str, purposes: &str, asp: &str, tmp: &str) -> Vec<String> {
+    const FIRST: &str = "purposes/transport/TP-INIT-1.toml";
+
+    /// What is refused of the committed files with `FIRST` as `purpose`, and of the others as they
+    /// are given.
+    fn violations(configurations: &str, purpose: &str, asp: &str, tmp: &str) -> Vec<String> {
+        let files = [
+            (FIRST, purpose),
+            ("purposes/network/TP-PUSH-1.toml", push()),
+        ];
+        violations_of(configurations, PURPOSES, &files, asp, tmp)
+    }
+
+    fn violations_of(
+        configurations: &str,
+        parts: &str,
+        files: &[(&str, &str)],
+        asp: &str,
+        tmp: &str,
+    ) -> Vec<String> {
         let suite = Suite::committed().unwrap();
-        let structure = Structure::parse(
-            configurations,
-            &[("purposes/transport.toml", purposes)],
-            asp,
-            tmp,
-        )
-        .expect("the edited files read");
+        let structure = Structure::parse(configurations, parts, files, asp, tmp)
+            .expect("the edited files read");
         check_structure(&suite, &structure)
     }
 
+    /// The committed purpose at `path`.
+    fn text(path: &str) -> &'static str {
+        let mut files = PURPOSE_FILES.iter();
+        files.find(|(at, _)| *at == path).expect("a purpose").1
+    }
+
     fn transport() -> &'static str {
-        PURPOSE_FILES[0].1
+        text(FIRST)
+    }
+
+    fn push() -> &'static str {
+        text("purposes/network/TP-PUSH-1.toml")
     }
 
     fn refused(found: &[String], needle: &str) {
@@ -742,7 +814,68 @@ mod tests {
         let structure = Structure::committed().unwrap();
         let found = check_structure(&suite, &structure);
         assert!(found.is_empty(), "{found:#?}");
-        assert!(structure.all_purposes().next().is_some());
+        assert_eq!(structure.purposes.len(), PURPOSE_FILES.len());
+    }
+
+    /// Turned red by the order of the paths kept as the suite's.
+    #[test]
+    fn the_purposes_go_part_by_part_and_by_their_number() {
+        let files = [
+            ("purposes/network/TP-PUSH-1.toml", push()),
+            ("purposes/transport/TP-INIT-10.toml", transport()),
+            ("purposes/transport/TP-INIT-2.toml", transport()),
+            ("purposes/transport/TP-CLOSE-3.toml", transport()),
+        ];
+        let structure = Structure::parse(CONFIGURATIONS, PURPOSES, &files, ASP, TMP).unwrap();
+        let read = structure.purposes.iter();
+        let read: Vec<(&str, &str)> = read.map(|p| (p.part.as_str(), p.id.as_str())).collect();
+        assert_eq!(
+            read,
+            [
+                ("transport", "TP-CLOSE-3"),
+                ("transport", "TP-INIT-2"),
+                ("transport", "TP-INIT-10"),
+                ("network", "TP-PUSH-1"),
+            ]
+        );
+        let found = structure.purpose("TP-PUSH-1").map(|p| p.part.as_str());
+        assert_eq!(found, Some("network"));
+        assert!(structure.purpose("TP-PUSH-2").is_none());
+    }
+
+    #[test]
+    fn a_purpose_is_of_a_part_and_named_by_its_file_alone() {
+        let read = |path: &str, text: &str| {
+            Structure::parse(CONFIGURATIONS, PURPOSES, &[(path, text)], ASP, TMP).unwrap_err()
+        };
+        for path in [
+            "purposes/TP-INIT-1.toml",
+            "purposes/transport/more/TP-INIT-1.toml",
+            "purposes/transport/TP-INIT-1",
+        ] {
+            let why = format!("{path}: is not purposes/<part>/<id>.toml");
+            assert_eq!(read(path, transport()), why);
+        }
+        let stated = format!("id = \"TP-INIT-1\"\n{}", transport());
+        let refusal = read(FIRST, &stated);
+        assert!(refusal.starts_with(FIRST), "{refusal}");
+        assert!(refusal.contains("unknown field `id`"), "{refusal}");
+
+        let of = |parts: &str, files: &[(&str, &str)]| {
+            violations_of(CONFIGURATIONS, parts, files, ASP, TMP)
+        };
+        let both = r#"["transport", "network"]"#;
+        let first = [(FIRST, transport())];
+        refused(&of(PURPOSES, &first), "no purpose is of the part network");
+        let one = edit(PURPOSES, both, r#"["network"]"#);
+        refused(
+            &of(&one, &first),
+            "purposes/transport/TP-INIT-1: purposes.toml does not name its part",
+        );
+        let twice = edit(PURPOSES, both, r#"["transport", "transport"]"#);
+        refused(&of(&twice, &first), "names the part transport twice");
+        let alone = edit(PURPOSES, both, r#"["transport"]"#);
+        assert!(of(&alone, &first).is_empty());
     }
 
     #[test]
@@ -773,9 +906,12 @@ mod tests {
             "uses SESSION-JUMP, which is no primitive",
         );
 
-        let p = edit(transport(), "id = \"TP-INIT-2\"", "id = \"TP-INIT-1\"");
+        let in_both = [
+            (FIRST, transport()),
+            ("purposes/network/TP-INIT-1.toml", transport()),
+        ];
         refused(
-            &violations(CONFIGURATIONS, &p, ASP, TMP),
+            &violations_of(CONFIGURATIONS, PURPOSES, &in_both, ASP, TMP),
             "TP-INIT-1: the id is stated twice",
         );
     }
@@ -805,11 +941,13 @@ mod tests {
             refused(&violations(CONFIGURATIONS, &p, ASP, TMP), why);
         }
         let mut structure = Structure::committed().unwrap();
-        structure.purposes[0].1.purposes[0].asks.clear();
-        structure.purposes[0].1.format_version = 1;
+        let mut purposes = structure.purposes.iter_mut();
+        let first = purposes.find(|purpose| purpose.id == "TP-INIT-1").unwrap();
+        first.asks.clear();
+        structure.parts.format_version = 1;
         let found = check_structure(&Suite::committed().unwrap(), &structure);
         refused(&found, "TP-INIT-1: asks nothing of any requirement");
-        refused(&found, "version 1, not wz-conformance-purposes version 2");
+        refused(&found, "version 1, not wz-conformance-purposes version 3");
     }
 
     /// The purposes that ask a recommendation, whose fail says no more than that it is not followed.
@@ -819,7 +957,8 @@ mod tests {
         let suite = Suite::committed().unwrap();
         let structure = Structure::committed().unwrap();
         let recommended = structure
-            .all_purposes()
+            .purposes
+            .iter()
             .filter(|purpose| purpose.fail_says(&suite) == FailSays::RecommendationNotFollowed);
         let recommended: Vec<&str> = recommended.map(|purpose| purpose.id.as_str()).collect();
         assert_eq!(recommended, ["TP-KA-1", "TP-INT-7"]);
@@ -828,13 +967,14 @@ mod tests {
     /// Turned red by a purpose let to ask a recommendation beside a procedure that binds.
     #[test]
     fn a_purpose_of_a_recommendation_asks_no_procedure_that_binds() {
+        let path = "purposes/transport/TP-KA-1.toml";
         let p = edit(
-            transport(),
+            text(path),
             "{ of = \"B-KA-1\", words = [\"KeepAlive: the header byte alone\"] }",
             "{ of = \"B-LEASE-1\", words = [\"A node ... closes it.\"] }",
         );
         refused(
-            &violations(CONFIGURATIONS, &p, ASP, TMP),
+            &violations_of(CONFIGURATIONS, PURPOSES, &[(path, &p)], ASP, TMP),
             "TP-KA-1: asks a recommendation and the procedure B-LEASE-1",
         );
     }
@@ -986,7 +1126,7 @@ mod tests {
     #[test]
     fn an_unknown_field_does_not_read() {
         let t = edit(TMP, "encoding = \"cbor\"", "encodng = \"cbor\"");
-        let err = Structure::parse(CONFIGURATIONS, PURPOSE_FILES, ASP, &t).unwrap_err();
+        let err = Structure::parse(CONFIGURATIONS, PURPOSES, PURPOSE_FILES, ASP, &t).unwrap_err();
         assert!(err.starts_with("tmp.toml:"), "{err}");
     }
 }

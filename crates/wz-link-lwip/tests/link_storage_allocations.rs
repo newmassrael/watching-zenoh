@@ -33,8 +33,7 @@
 //! refuses (a port in use) gives its cell back too. An interface is never removed,
 //! so its cell is never returned, which the last test pins.
 //!
-//! The count is ATTRIBUTED to the measurement's own thread, as the AP datagram
-//! suites attribute theirs (`datagram_rx_pool_allocations`): a measurement owns a
+//! The count is ATTRIBUTED to the measurement's own thread: a measurement owns a
 //! tally, its thread works for it, and an allocation counts only when the thread
 //! that makes it works for a measurement whose window is open. libtest starts,
 //! reports and fails tests on threads of its own, and none of those works for a

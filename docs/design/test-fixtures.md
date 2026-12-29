@@ -308,7 +308,7 @@ not kept by hand.
 - its environment;
 - every input the dispatch analysis attributes to the lane.
 
-`wz-plan` is the Rust port of that planner, and `wz-plan parity` holds the two equal. The smallest
+The smallest
 thing judged is a lane, so a change that one test reads runs every test of its lane.
 
 ### The finer unit
@@ -384,7 +384,7 @@ Built so far:
   and a `data` call whose argument is not one literal naming a file (a directory for `data_dir`)
   of the tree; a path inside a submodule is held by its gitlink. At its commit it found 31 sites;
   the commits after it move each to a declaration.
-- **The reader.** `lane_graph.py` and `wz-plan`'s `rust_items` list the literal of each
+- **The reader.** `lane_graph.py` lists the literal of each
   `data("..")` and `data_dir("..")` call (not a method of the same name), and `named_reach`
   follows it from the tree's root, so a lane's key holds the file a declaration names; a
   dependency's test-only declaration counts only where its tests are built.
@@ -475,8 +475,7 @@ prefix also covers F's descendants, which may name F's private items through `su
 run-time read declared with `data("..")` in F, and a fixture asked for in F (K above), belong to
 F's tests when no other file of the closure names them, and to the whole target when another
 file does. A file that is not private, or a change of anything else the leg reads, falls back
-to the whole leg. The scanner is `lane_graph.rust_scan`; it gains the `pub`-form and macro reads,
-and its Rust port in `wz-plan` gains them too.
+to the whole leg. The scanner is `lane_graph.rust_scan`; it gains the `pub`-form and macro reads.
 
 **What a plan returns.** The selection is unchanged: `select` and `plan_for_diff` return the
 moved units as today, keyed by the same digests, so every reader of today's units keeps working
@@ -516,7 +515,7 @@ listed has a test-case pass at its own key. The second form is what lets a narro
 for the part. A test the listing gains since that run has no receipt, so the part runs whole.
 
 **Order of work.**
-1. Privacy reading in `rust_scan` and `wz-plan`, red first on each rule.
+1. Privacy reading in `rust_scan`, red first on each rule.
 2. The filters (`narrow`, `--tests`), with the existing part digest unchanged.
 3. The filters in the unit's argv and `WZ_<LANE>_PART_TESTS` in `_runci_guarded_test` and
    `test_legs`. `verify-once.sh --plan` shows them. A leg that already passes libtest a filter
@@ -547,7 +546,7 @@ wherever a receipt is read (`receipts`, `line_verdict`); with no pass there it r
 unmeasured, with why, and a chain that returns to a digest it left stands on nothing. A narrowed
 failure is a failure. `verify-once.sh --narrow` records the receipts with `record --narrow-base`
 and pends no test record, since a narrowed leg prints no names for its layer's.
-Steps 1 and 2 touch `lane_graph`, `lane_digest` and `wz-plan`. Steps 3 and 5 touch
+Steps 1 and 2 touch `lane_graph` and `lane_digest`. Steps 3 and 5 touch
 `runci_plan`, `test_legs`, `guarded-test.sh`, `verify-once.sh` and `gate_ledger`.
 
 **A form leg is a unit.** A leg of the non-default table (`scripts/lib/nondefault_test_legs.toml`,
@@ -574,7 +573,7 @@ so compile once: 1,225 legs were 990 builds on 2026-12-27. It is named by the fi
 (`row_table.leg_part`): the package and twelve hex digits of the SHA-256 of the leg's
 name, which stays when the leg's rows change. `nondefault_legs.py parts` lists them and
 `--only-part` plans the legs of one; run-ci.sh hands the part key to the gate as `WZ_LEGS_PART`,
-which refuses it with shards. `lane_digest._leg_narrow` (and `Digester::leg_narrow` in wz-plan)
+which refuses it with shards. `lane_digest._leg_narrow`
 keys a part by the leg's name and row in place of the table's blob (`LEG_ROWS`), so a row of one
 leg moves that leg alone, and by what the leg's build reads (`_leg_reach`): the packages its
 form compiles (`feature_closure`, which drops the optional dependencies the form does not turn
@@ -603,7 +602,6 @@ selection the night sweep holds, as the C1bzr part's is.
   <name> --exact`, one call per target, all moved names together, inside the lane's form. A
   lane's setup (its fixtures, its demo builds) runs once for its moved units. `--only-red` becomes
   "the units whose latest verdict at their digest is a failure".
-- **wz-plan.** It ports the same split, and parity covers the unit list and T(u, t).
 
 The dep-info closure is an over-approximation of what a test reads, which is safe: it can run a
 test that did not need to run, never skip one that did. The one under-approximation is the

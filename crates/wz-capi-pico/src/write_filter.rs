@@ -45,11 +45,12 @@
 use core::ptr::NonNull;
 
 use wz_capi_port::{EntityRow, FilterId, Refusal};
-use wz_session_core::session_tables::own_key::Asking;
+use wz_session_core::session_tables::own_key::{Asking, FilterAsk};
 use wz_session_core::session_tables::{FilterFacts, Plane, KEY_LOAN_WORDS};
 use wz_session_core::WhatAmI;
 
 use crate::abi::z_loaned_keyexpr_t;
+use crate::door::FilterPlace;
 use crate::entity_handle::{handle_at, BlockWord, EntityHandle};
 // A build of one engine calls the engine through its own type; the reads of a filter's links are
 // the port's trait's alone, which is in scope for them.
@@ -129,31 +130,30 @@ impl<'a> PicoSession<'a> {
 /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_create`), the timeout every get of
 /// a querier is asked with, the one node its writes are addressed to (`None` for every node), the
 /// schema of its encoding, and whether a write that brings nothing of its own may go the plain way
-/// (`plain`). Its Interest is asked by pico's rule of the session's role, see the module doc: a
+/// (`plain`), written into `place`. Its Interest is asked by pico's rule of the session's role, see the module doc: a
 /// client always, aggregated; a peer only while a router is among its peers.
-pub(crate) fn filter_ask<'k>(
+pub(crate) fn filter_ask<'k, 's>(
     mode: WhatAmI,
     plane: Plane,
     (word, timeout_ms): (u32, u32),
     node: Option<wz_session_core::session_zid::SessionZid>,
     schema: Option<&'k [u8]>,
     plain: bool,
-) -> RowAsk<'k, 'static> {
+    place: FilterPlace<'k, 's>,
+) -> RowAsk<'k, 's> {
     let client = mode == WhatAmI::Client;
-    RowAsk::WriteFilter {
-        plane,
-        word,
-        timeout_ms,
-        node,
-        aggregate: client,
-        asks: if client {
-            Asking::Always
-        } else {
-            Asking::WhileRouterPeer
-        },
-        schema,
-        plain,
-    }
+    let asks = if client {
+        Asking::Always
+    } else {
+        Asking::WhileRouterPeer
+    };
+    let ask = place.write(FilterAsk::new(plane, word, asks));
+    ask.timeout_ms = timeout_ms;
+    ask.node = node;
+    ask.aggregate = client;
+    ask.schema = schema;
+    ask.plain = plain;
+    RowAsk::WriteFilter(ask)
 }
 
 #[cfg(test)]
@@ -357,8 +357,9 @@ impl WriteFilter {
         engine.declare_filter_matching_listener(self.id(), sink)
     }
 
-    /// pico `_z_write_filter_active`: `true` when nothing has said it matches,
-    /// which is when the entity must send nothing.
+    /// pico `_z_write_filter_active`: `true` when nothing has said it matches, which is what a
+    /// matching status reports. Whether a write is held back is [`Self::holds_back`]'s, which a peer
+    /// that has not told all it holds keeps open.
     pub(crate) fn active(&self, engine: &EngineHold) -> bool {
         engine.write_filter_active(self.id())
     }
@@ -484,7 +485,6 @@ impl WriteFilter {
     /// uses the filter no more.
     #[cfg(any(
         feature = "advanced",
-        feature = "publisher-metadata",
         all(test, feature = "peer", feature = "link-tcp")
     ))]
     pub(crate) fn retract(&self, engine: &crate::session::Engine) {
@@ -569,11 +569,13 @@ mod tests {
     /// read the other way round.
     #[test]
     fn a_clients_filter_asks_aggregated_and_a_peers_while_a_router_is_a_peer() {
-        let asked = |mode| match filter_ask(mode, Plane::Subscribers, (0, 0), None, None, false) {
-            RowAsk::WriteFilter {
-                aggregate, asks, ..
-            } => (aggregate, asks),
-            RowAsk::Listener(_) => panic!("a write filter is asked"),
+        let asked = |mode| {
+            let mut place = core::mem::MaybeUninit::uninit();
+            let publishers = Plane::Subscribers;
+            match filter_ask(mode, publishers, (0, 0), None, None, false, &mut place) {
+                RowAsk::WriteFilter(ask) => (ask.aggregate, ask.asks),
+                RowAsk::Listener(_) => panic!("a write filter is asked"),
+            }
         };
         assert_eq!(asked(WhatAmI::Client), (true, Asking::Always));
         assert_eq!(asked(WhatAmI::Peer), (false, Asking::WhileRouterPeer));

@@ -69,9 +69,11 @@ where
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
-    core.faces
-        .face(at)
-        .is_some_and(|place| passes_by(core, place.id, |_, other| core.reaches_face(reach, other)))
+    core.faces.face(at).is_some_and(|place| {
+        passes_by(core, place.id, |at, other| {
+            core.reaches_face(reach, at, other)
+        })
+    })
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>

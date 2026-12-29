@@ -21,6 +21,8 @@
 //! multi-threaded arm, held for the drive thread's next step.
 
 #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+use core::hint::cold_path;
+#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
 use core::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "app-transport")]
@@ -29,15 +31,13 @@ use wz_session_core::app_transport::{AppTransport, DriveRefused, TransportHold};
 #[cfg(feature = "config-drive")]
 use crate::abi::z_loaned_config_t;
 #[cfg(feature = "config-drive")]
-use crate::config::ConfigState;
-#[cfg(feature = "config-drive")]
-use crate::ffi::guarded;
+use crate::config::stating;
 use crate::result::ZResult;
 use crate::result::ZEXT_ERR_NOT_DRIVE_THREAD;
 #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
 use crate::result::ZEXT_ERR_STEP_REENTERED;
 #[cfg(feature = "config-drive")]
-use crate::result::{Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::result::Z_EINVAL;
 
 /// How a session is driven (`zext_config_set_drive`).
 pub type zext_drive_t = u8;
@@ -82,18 +82,9 @@ pub unsafe extern "C" fn zext_config_set_drive(
     config: *mut z_loaned_config_t,
     drive: zext_drive_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() {
-            return Z_ERR_NULL;
-        }
-        let Some(drive) = Drive::of(drive) else {
-            return Z_EINVAL;
-        };
-        {
-            let state = &mut *((*config).handle as *mut ConfigState);
-            state.drive = drive;
-            Z_OK
-        }
+    stating(config, |state| {
+        state.drive = Drive::of(drive).ok_or(Z_EINVAL)?;
+        Ok(())
     })
 }
 
@@ -153,9 +144,11 @@ impl DriveThread {
         // Read once for the step: the drive thread's word and the transport's are of one reader.
         let word = wz_platform::os::current_word();
         if word != self.word {
+            cold_path();
             return Some(ZEXT_ERR_NOT_DRIVE_THREAD);
         }
         if self.stepping.load(Ordering::Acquire) {
+            cold_path();
             return Some(ZEXT_ERR_STEP_REENTERED);
         }
         #[cfg(feature = "app-transport")]
@@ -164,9 +157,18 @@ impl DriveThread {
             .as_ref()
             .is_some_and(|transport| transport.in_program_call(word))
         {
+            cold_path();
             return Some(ZEXT_ERR_STEP_REENTERED);
         }
         None
+    }
+
+    /// The drive thread's word, for a step this thread was not refused ([`Self::refuses_step`]): the
+    /// calling thread's own then, which the engine need not read again.
+    #[cfg(feature = "session-step")]
+    #[inline(always)]
+    pub(crate) fn thread_word(&self) -> Option<core::num::NonZeroUsize> {
+        core::num::NonZeroUsize::new(self.word)
     }
 
     /// The datagrams not sent since the last take, made off the drive thread over the program's
@@ -279,6 +281,7 @@ pub(crate) fn refuses_library_drive(transport: &AppTransport) -> Option<ZResult>
 #[cfg(all(test, feature = "config-drive"))]
 mod tests {
     use super::*;
+    use crate::result::{Z_ERR_NULL, Z_OK};
     use crate::{
         z_config_default, z_config_drop, z_config_loan_mut, z_config_move, z_owned_config_t,
     };
@@ -389,7 +392,9 @@ mod world_tests {
     use crate::qos::{
         z_congestion_control_t, Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP,
     };
-    use crate::result::{ZEXT_ERR_APP_DRIVEN, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED};
+    use crate::result::{
+        ZEXT_ERR_APP_DRIVEN, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    };
     use crate::session::{engine_held, session_handle};
     use crate::session_step::{zext_session_step, zext_session_step_report_t};
     use crate::sim_world::{Node, World, OPENED_BATCH, OPENED_FRAME};
@@ -805,23 +810,34 @@ mod world_tests {
     /// `} else if (!_z_transport_peer_unicast_slist_is_empty(zn->_tp._transport._unicast._peers)) {`),
     /// the transport it sends on being the session's whatever its peers
     /// (`vendor/zenoh-pico/src/transport/transport.c` @
-    /// `_z_transport_common_t *_z_transport_get_common(_z_transport_t *zt) {`). The CONTROL is
-    /// the put while the listener is under way: no transport stands, so it is refused and counted.
-    /// Turned red by a write judged by the faces up alone (`Session::write_unlinked` reading
-    /// `faces_up` for `has_transport`), and by a write refused that is not counted.
+    /// `_z_transport_common_t *_z_transport_get_common(_z_transport_t *zt) {`). It takes one
+    /// while its listener is under way too, as no peer reached it on either side of that moment.
+    /// The CONTROL is the put of a session whose dial is under way: no transport stands, so it is
+    /// refused and counted. Turned red by a write judged by the faces up alone or by the port
+    /// that listens (`transport_under` without `LinksSoFar::PortsAlone`), and by a write refused
+    /// that is not counted.
     #[test]
-    fn a_listener_with_no_face_takes_a_write_once_it_listens() {
+    fn a_listener_with_no_face_takes_a_write_before_and_after_it_listens() {
+        let unlinked = World::new();
+        let dialling = unlinked.driven_dial_late();
+        assert_eq!(
+            put(&dialling),
+            Z_ERR_TRANSPORT_TX_FAILED,
+            "CONTROL: a put with the dial under way"
+        );
+        assert_eq!(
+            writes_not_sent(&dialling),
+            1,
+            "the write refused is counted"
+        );
+        unlinked.end([dialling]);
         for world in worlds() {
             let listening = world.listening_late();
-            assert_eq!(
-                put(&listening),
-                Z_ERR_TRANSPORT_TX_FAILED,
-                "CONTROL: a put with the listener under way"
-            );
+            assert_eq!(put(&listening), Z_OK, "a put with the listener under way");
             assert_eq!(
                 writes_not_sent(&listening),
-                1,
-                "the write refused is counted"
+                0,
+                "a write taken is not counted"
             );
             world.report_listen(true);
             assert_eq!(step(&listening), Z_OK);
@@ -840,16 +856,55 @@ mod world_tests {
         }
     }
 
+    /// Have the next session `world` opens state that its endpoints are dialled once
+    /// (`Z_CONFIG_CONNECT_TIMEOUT_KEY`).
+    #[cfg(feature = "unstable-api")]
+    fn dials_once_next_open(world: &World) {
+        world.configure_next_open(|config| {
+            // SAFETY: the config the open is about to consume, loaned, and a C string.
+            let told = unsafe {
+                crate::zp_config_insert(
+                    config,
+                    crate::config::Z_CONFIG_CONNECT_TIMEOUT_KEY,
+                    c"0".as_ptr(),
+                )
+            };
+            assert_eq!(told, Z_OK);
+        });
+    }
+
+    /// An application-driven client or peer that states no connect key, whose dial the program
+    /// answers as under way and then reports refused, dials again and holds its link: its open
+    /// returned before the dial could fail it. Turned red by such a session given the one dial of an
+    /// open that waits (`waits_for_links`), which the refusal ends.
+    #[test]
+    fn a_dial_reported_refused_after_the_open_is_made_again_where_no_key_is_stated() {
+        for peer in [false, true] {
+            let world = World::new();
+            let listening = world.listening();
+            if peer {
+                world.peer_next_open();
+            }
+            let driven = world.driven_dial_late();
+            world.report_dial_refused();
+            assert_eq!(step(&driven), Z_OK, "peer {peer}: the refusal is heard");
+            world.turns_until("the link of the dial made again", || faces_up(&driven) == 1);
+            world.end([driven, listening]);
+        }
+    }
+
     /// An application-driven client whose dial the program answers as under way and then reports
-    /// refused (`zext_transport_failed`): the open required its endpoints to dial (a client's
-    /// default, `Z_CONFIG_CONNECT_EXIT_ON_FAILURE`) and tries none again, so the step that hears
+    /// refused (`zext_transport_failed`), and that states its endpoints are dialled once
+    /// (`Z_CONFIG_CONNECT_TIMEOUT_KEY`): the open tries none again, so the step that hears
     /// the refusal ends the session and answers zenoh-pico's code for a closed session, as every
     /// step after it does, and the program opens again. The CONTROL is the step before the
     /// report. Turned red by a refused dial no step judges, which leaves the session stepping
     /// with no link and every put refused.
+    #[cfg(feature = "unstable-api")]
     #[test]
     fn a_dial_the_program_reports_refused_after_the_open_ends_the_session() {
         let world = World::new();
+        dials_once_next_open(&world);
         let driven = world.driven_dial_late();
         assert_eq!(
             step(&driven),
@@ -868,8 +923,8 @@ mod world_tests {
 
     /// An application-driven peer that dials and listens on nothing, whose one dial the program
     /// answers as under way and then reports refused, after as many steps of the session as each
-    /// round names: the peer's open does not require its endpoints to dial
-    /// (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_PEER_DEFAULT`), but with the dial refused it holds no
+    /// round names, where it states its endpoints are dialled once: the peer's open does not require
+    /// them (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_PEER_DEFAULT`), but with the dial refused it holds no
     /// transport, as zenoh-pico's open of such a peer fails
     /// (`vendor/zenoh-pico/src/net/session.c` @
     /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`), so the
@@ -877,11 +932,13 @@ mod world_tests {
     /// session, and the program opens again. The CONTROL is each step before the report. Turned
     /// red by a refusal heard at one step and not another, which leaves the session stepping with
     /// nothing due, no link and no dial again.
+    #[cfg(feature = "unstable-api")]
     #[test]
     fn a_peers_one_dial_refused_after_any_number_of_steps_ends_the_session() {
         for steps in 0..4 {
             let world = World::new();
             world.peer_next_open();
+            dials_once_next_open(&world);
             let driven = world.driven_dial_late();
             for at in 0..steps {
                 assert_eq!(
@@ -1133,7 +1190,7 @@ mod world_tests {
                 "under {congestion:?} {taken} puts taken by a program that takes nothing: the \
                  ring was passed with no refusal"
             );
-            world.cap_sends(usize::MAX);
+            world.take_sends_whole();
             world.turns_until("the puts taken heard", || {
                 heard.load(Ordering::SeqCst) >= taken
             });
@@ -1605,6 +1662,7 @@ mod one_thread_world_tests {
 
     use super::*;
     use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
+    use crate::result::Z_OK;
     use crate::session::{engine_held, session_handle};
     use crate::session_step::zext_session_step;
     use crate::sim_world::{Node, World};

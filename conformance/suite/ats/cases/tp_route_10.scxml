@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-ROUTE-10 (purposes/network.toml): a router declares to a face the queryables and the tokens of its
+  TP-ROUTE-10 (purposes/network): a router declares to a face the queryables and the tokens of its
   other faces that match the Interest the face sent.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

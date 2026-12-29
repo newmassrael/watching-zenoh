@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-JOIN-1 (purposes/transport.toml): the Join of a member of a group states the parameters of the
+  TP-JOIN-1 (purposes/transport): the Join of a member of a group states the parameters of the
   PICS and sequence numbers that fit them.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

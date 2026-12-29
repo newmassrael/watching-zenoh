@@ -469,6 +469,29 @@ fn a_router_reports_the_band_and_the_class_a_dialling_side_stated() {
     assert_eq!(band_of(&unnamed), [(Some((0, 7)), reliable)]);
 }
 
+/// The band of the endpoint a node listens on is no band of a link it takes: a dialler that states a
+/// wider one is taken, and its band is the link's at both ends. CONTROL: a dialler that states none
+/// is taken with every priority. Turned red by a link taken that offers its listener's band, which
+/// refuses the first and narrows the second.
+#[test]
+fn a_listeners_band_is_no_band_of_the_links_it_takes() {
+    for (stated, band) in [("?prio=1-6", (1, 6)), ("", (0, 7))] {
+        let world = World::new();
+        let at = World::locator(0);
+        let peer = |list: &str, endpoint: String| {
+            let config = format!(r#"{{ mode: "peer", {list}: {{ endpoints: [{endpoint:?}] }} }}"#);
+            world.opened(&config, "peer")
+        };
+        let listening = peer("listen", format!("{at}?prio=3-4"));
+        let dialling = peer("connect", format!("{at}{stated}"));
+        world.turns_to_rest();
+        for end in [&listening, &dialling] {
+            let bands: Vec<_> = end.info().links().wait().map(|l| l.priorities()).collect();
+            assert_eq!(bands, [Some(band)], "{stated}");
+        }
+    }
+}
+
 /// A router that dialled another before it listened holds it once it does, and what a client of the
 /// one puts reaches a client of the other over the two. Turned red by a router that dials one it did
 /// not find no more.

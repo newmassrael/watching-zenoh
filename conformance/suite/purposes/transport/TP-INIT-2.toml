@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-INIT-2", words = ["A resolution is two bits ... a batch size of 65535 bytes."] },
+    { of = "B-INIT-1", words = ["S (bit 6, size parameters follow)", "When S is set: ... two bytes, little-endian."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle."
+when = "The UT opens a client session that dials the LT."
+then = "The InitSyn either carries S with the resolutions and batch size the PICS states (T-FSN-RES, T-RID-RES, T-BATCH-UNICAST), or leaves S clear and the PICS states the defaults (32, 32, 65535)."

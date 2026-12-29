@@ -433,6 +433,7 @@ fn gated_reply_encoding(
     #[cfg(feature = "pubsub-encoding")]
     {
         encoding
+            .filter(|e| !e.view().is_default())
             .map(|e| {
                 e.to_codec()
                     .and_then(|e| e.try_into_owned_in::<crate::wire::WireStorage>())
@@ -1208,7 +1209,11 @@ impl ResponseErrBuilder {
     /// because the literal path requires an inline keyexpr suffix.
     pub fn build(self) -> Result<ResponseOwned, CodecError> {
         let mut err = err_owned(&self.payload)?;
-        if let Some((id, schema)) = self.encoding {
+        // The default encoding, id 0 with no schema, is carried by no message.
+        let encoding = self
+            .encoding
+            .filter(|(id, schema)| *id != 0 || schema.is_some());
+        if let Some((id, schema)) = encoding {
             err.header |= 0x40; // _Z_FLAG_Z_E (Err encoding present)
             let has_schema = schema.is_some();
             let packed = (id << 1) | if has_schema { 1 } else { 0 };
