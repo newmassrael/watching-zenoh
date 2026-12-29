@@ -107,6 +107,11 @@ fn a_nodes_put_its_client_has_no_room_for_is_answered_as_it_rides() {
             &[
                 ("mode", "\"peer\"".to_owned()),
                 ("listen/endpoints", endpoint.clone()),
+                // Well within a lease, so that the wait ends before the client's link does.
+                (
+                    "transport/link/tx/queue/congestion_control/block/wait_before_close",
+                    "20000".to_owned(),
+                ),
                 (
                     "zext",
                     r#"{ policies: { "tx-expiry-keeps-session": "on" } }"#.to_owned(),
