@@ -18360,6 +18360,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             (ways, entropy)
         };
+        // The key the replies refused to their makers are known under, the last drawn of the session's
+        // one source here.
+        #[cfg(feature = "queryable")]
+        let (reply_key, entropy) = {
+            let mut entropy = entropy;
+            let key = wz_session_core::reply_stage::ReplyKey::draw(&mut entropy);
+            (key, entropy)
+        };
         // The clock's bound alone: the clock is built where the engine keeps it, as the engine is
         // (`Self::engine_of`).
         #[cfg(feature = "node-clock")]
@@ -18413,6 +18421,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let engine_at = claim.value();
         // SAFETY: `engine_at` is the engine's place, aligned for it.
         let at = unsafe { Self::state_place(engine_at) }.as_ptr();
+        // SAFETY: the reserve made the plane whole at its place in the engine's state, which nothing
+        // else reaches until the engine is handed out.
+        #[cfg(feature = "queryable")]
+        unsafe { &*addr_of_mut!((*at).plane) }.with_holds(|holds| holds.print_under(reply_key));
         // The links answer the shape the plan was laid out for.
         debug_assert_eq!(
             // SAFETY: the reserve made the links whole at their place in the engine's transport,
@@ -26271,9 +26283,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn refused_reply_lost(&self, answer: &query::Answer, parts: &ReplyParts<'_>, unsaid: bool) {
         let unsaid = unsaid && !self.comes_back();
         let (generation, rid) = (answer.generation, answer.rid);
+        let print = self.reply_print(parts);
         let lost = self
             .plane
-            .with_holds(|holds| holds.say_refused(generation, rid, parts.digest(), unsaid));
+            .with_holds(|holds| holds.say_refused(generation, rid, print, unsaid));
         if lost {
             // A place past what a count of places holds is none.
             let place = u32::try_from(answer.at).unwrap_or(u32::MAX);
@@ -26303,7 +26316,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let (generation, rid) = (answer.generation, answer.rid);
         let print = match told {
-            Ok(()) | Err(ReplyError::NoRoom) => Some(parts.digest()),
+            Ok(()) | Err(ReplyError::NoRoom) => Some(self.reply_print(parts)),
             Err(ReplyError::PayloadTooLarge | ReplyError::Unwritable) => None,
             Err(_) => return,
         };
@@ -26311,6 +26324,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (Ok(()), Some(print)) => holds.reply_went(generation, rid, print),
             _ => holds.refuse_reply(generation, rid, print),
         });
+    }
+
+    /// What the row of its query knows the reply `parts` by, taken with nothing held: a reply is as long
+    /// as its program makes it.
+    #[cfg(feature = "queryable")]
+    fn reply_print(&self, parts: &ReplyParts<'_>) -> wz_session_core::reply_stage::ReplyPrint {
+        parts.print(self.plane.with_holds(|holds| holds.reply_key()))
     }
 
     /// Whether the payload and the attachment of the reply `parts` describe are within the session's
