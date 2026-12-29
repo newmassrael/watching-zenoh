@@ -1431,12 +1431,25 @@ pub struct PortPeerRow {
     /// Whether the link answered its peer's Open, whose cookie it took: the peer reads at the address.
     /// It lies in the row's padding.
     open: bool,
+    /// Whether the peer's Close was sorted for the link ([`Self::given_up`]). It lies in the row's
+    /// padding.
+    closed: bool,
     /// Where the datagram that opened the link was sent, where the socket told it: what the link's
     /// share takes as its own end ([`PortPeer::own`]).
     reached: Option<IpAddr>,
     /// What the port had read ([`UdpPort::read`]) as the lease of the peer's link was first put off
     /// ([`PeerStage::PutOff`]).
     put_off_at: u32,
+}
+
+#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+impl PortPeerRow {
+    /// Whether the peer closed the link before it opened: nothing more of the peer's is the link's,
+    /// nor does the link answer it. A source the listener has not taken holds what it says last alone
+    /// ([`PortRows::queue_at`]), and is closed as its link reads so.
+    fn given_up(&self) -> bool {
+        self.closed && !self.open && self.stage != PeerStage::Fresh
+    }
 }
 
 /// Where a port stands with one of its peers.
@@ -1552,10 +1565,15 @@ impl<H> PortRows<H> {
     /// link reads neither. The `OpenSyn` that carries the new link's cookie is what tells the two
     /// apart: the link answers it, and the old one is over ([`Self::opened`]). Everything else is the
     /// old link's until then. An `InitSyn` from the address of a link not open yet is that link's,
-    /// as a network that carries a datagram twice hands the port one.
+    /// as a network that carries a datagram twice hands the port one; but behind the peer's Close it
+    /// opens another, since a dial given up and the next may come from one address, and the link that
+    /// reads the Close ends with whatever waits behind it ([`PortPeerRow::given_up`]).
     fn route(&self, port: u32, peer: SocketAddr, got: Message) -> Route {
         let mut own = self.peers.iter().enumerate().filter(|(_, row)| {
-            row.port == port && row.peer == peer && row.stage != PeerStage::Replaced
+            row.port == port
+                && row.peer == peer
+                && row.stage != PeerStage::Replaced
+                && !row.given_up()
         });
         let stands = own.next();
         let row = match got {
@@ -1586,6 +1604,7 @@ impl<H> PortRows<H> {
                 return false;
             };
             queue.retain(|queued| queued.share != share);
+            row.closed = false;
             row.queued = 0;
             let queued = queue.push(QueuedDatagram { share, held }).is_ok();
             row.queued = u8::from(queued);
@@ -1603,6 +1622,13 @@ impl<H> PortRows<H> {
                 }
                 queued
             })
+    }
+
+    /// The datagram just queued for the row at `at` is its peer's Close.
+    fn closes(&mut self, at: usize) {
+        if let Some(row) = self.peers.get_mut(at) {
+            row.closed = true;
+        }
     }
 
     /// What wakes the reader of the link of the row at `at`, where the datagram just queued for it
@@ -1645,6 +1671,7 @@ impl<H> PortRows<H> {
             stage: PeerStage::Fresh,
             queued: 1,
             open: false,
+            closed: false,
             reached,
             put_off_at: 0,
         };
@@ -1713,7 +1740,7 @@ impl<H> PortRows<H> {
         let Some(own) = self.row(share) else {
             return Goes::Gone;
         };
-        if own.stage == PeerStage::Replaced {
+        if own.stage == PeerStage::Replaced || own.given_up() {
             return Goes::Gone;
         }
         let beside = !own.open
@@ -2359,6 +2386,9 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
                 Route::Row(at) => {
                     if !rows.queue_at(at, what == Message::InitSyn, || rx.keep(len, next)) {
                         return Some(LINK_HOLDS_ITS_MOST);
+                    }
+                    if what == Message::Close {
+                        rows.closes(at);
                     }
                     let share = rows.peers.get(at).map(|row| row.share);
                     if reader == share {
@@ -3690,6 +3720,37 @@ mod tests {
         assert!(rows.holds_for(new), "its reader is told that it stands");
         assert!(!rows.looked(new) && !rows.holds_for(new));
         assert!(!rows.in_turn(0));
+        assert_eq!(rows.forget(new).0, Some(PEER));
+    }
+
+    /// An `InitSyn` behind the Close of a dial its peer gave up is the next dial's, from the same
+    /// address: it opens a link beside the one that has not read the Close, which gets nothing more of
+    /// the peer's and answers it nothing. A source its listener has not taken holds the last alone.
+    /// Turned red by a `PortRows::route` that hands it to the closed link.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn an_init_syn_behind_its_peers_close_opens_another_link() {
+        let mut rows = lent_rows(3, 8);
+        let old = rows.take(0, PEER, None, b"syn".to_vec()).expect("a row");
+        assert!(rows.queue_at(0, false, || Some(b"close".to_vec())));
+        rows.closes(0);
+        assert_eq!(rows.route(0, PEER, Message::InitSyn), Route::Row(0));
+        assert!(rows.queue_at(0, true, || Some(b"again".to_vec())));
+        assert!(rows.take_fresh(old).is_some());
+        assert_eq!(rows.take_for(old), Some((PEER, b"again".to_vec())));
+        assert_eq!(rows.take_for(old), None, "what it said before went");
+        assert_eq!(rows.goes(old, Message::InitAck), Goes::On);
+
+        assert!(rows.queue_at(0, false, || Some(b"close".to_vec())));
+        rows.closes(0);
+        assert_eq!(rows.route(0, PEER, Message::InitSyn), Route::Opens);
+        assert_eq!(rows.goes(old, Message::InitAck), Goes::Gone);
+        let new = rows.take(0, PEER, None, b"next".to_vec()).expect("a row");
+        for got in [Message::InitSyn, Message::OpenSyn, Message::Data] {
+            assert_eq!(rows.route(0, PEER, got), Route::Row(1), "{got:?}");
+        }
+        assert!(rows.holds_for(old), "it reads the Close");
+        assert_eq!(rows.forget(old).0, None, "another link stands there");
         assert_eq!(rows.forget(new).0, Some(PEER));
     }
 
