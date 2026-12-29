@@ -1820,6 +1820,10 @@ const READ_REFUSED_ANSWER: u32 = 1 << 16;
 /// The bit of a read's word that is a node that would answer a second dial otherwise
 /// ([`ReadFacts::answers_anew`]).
 const READ_ANSWERS_ANEW: u32 = 1 << 17;
+/// The bit of a read's word that says its link was brought up ahead of the message its peer's open
+/// returns by ([`SiteFacts::tell_ahead`]): the read's own word of the link never holds it, so the
+/// first one told after moves the link ([`ReadTurn::moves_link`]).
+const READ_AHEAD: u32 = 1 << 18;
 /// The bits of a read's word that owe its link a step, or a wait on more than its input.
 #[cfg(any(feature = "listen", feature = "group"))]
 const READ_UNREST: u32 = READ_HOLDS_INPUT
@@ -1927,10 +1931,13 @@ impl ReadTurn {
     }
 
     /// Whether the link's session moved: it was established, or staged a Close, or its peer's
-    /// came, or one of them went.
+    /// came, or one of them went. The first step told of a link that was told up ahead of it
+    /// ([`SiteFacts::tell_ahead`]) moved it.
     pub fn moves_link(self) -> bool {
-        const LINK: u32 =
-            READ_ESTABLISHED | READ_PEER_CLOSED | (READ_CLOSE_MASK as u32) << READ_CLOSE_SHIFT;
+        const LINK: u32 = READ_ESTABLISHED
+            | READ_PEER_CLOSED
+            | READ_AHEAD
+            | (READ_CLOSE_MASK as u32) << READ_CLOSE_SHIFT;
         (self.was ^ self.now) & LINK != 0
     }
 
@@ -2210,6 +2217,18 @@ impl SiteFacts {
             let _one = self.one_teller();
             self.read.store(step.now, Ordering::Release);
         }
+    }
+
+    /// Tell the link established before the step that establishes it: by the holder of the face's
+    /// read, which holds the place the link's sends are made under until that step was made, in the
+    /// hold of the session that brings the face up. So whoever finds the face up finds its link
+    /// standing, and a send to it goes behind the step's. What the step came to is what the read
+    /// tells next, a move of the link either way.
+    #[cfg(feature = "listen")]
+    pub fn tell_ahead(&self) {
+        let _one = self.one_teller();
+        self.read
+            .fetch_or(READ_ESTABLISHED | READ_AHEAD, Ordering::AcqRel);
     }
 
     /// A receive buffer came back, given by another face's read or found by this one's after it
@@ -5846,6 +5865,23 @@ impl<
             input,
             closed_by_peer,
         }
+    }
+
+    /// What the handshake of the link of the face at `at` comes to for its life as it completes,
+    /// read as [`Self::read_face`] reads one that did: [`LinkInput::Established`] where the link
+    /// comes up, and what its node refuses it for otherwise. [`LinkInput::Tick`], and nothing
+    /// judged, of a face whose life awaits no handshake.
+    #[cfg(feature = "listen")]
+    pub fn read_handshake<P: FacePlaces<K, N>>(&mut self, faces: &P, at: usize) -> LinkInput {
+        let Some(place) = faces.face(at).filter(|place| place.life.awaits_handshake()) else {
+            return LinkInput::Tick;
+        };
+        let read = LinkRead {
+            input: LinkInput::Established,
+            over: false,
+        };
+        let (id, phase) = (place.id, place.life.phase());
+        self.read_node(faces, at, id, faces.role_at(at), phase, read)
     }
 
     /// What the dial role's face, whose number is `id`, reads of the node it stands by for:
@@ -11895,6 +11931,56 @@ mod tests {
         assert!(!ReadTurn::default().moves_link(), "no link");
     }
 
+    /// A link told up ahead of the step that establishes it reads established at once, and the
+    /// first step told after it moves the link whatever that step came to: established, with
+    /// nothing else to say, or not. No step after that one does. CONTROL: the same steps of a link
+    /// told up by its read move it once, as it is established. Turned red by a word told ahead that
+    /// reads as the read's own (`SiteFacts::tells_standing`), after which no look would follow the
+    /// step.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_link_told_up_ahead_is_moved_by_the_step_after() {
+        for came_up in [true, false] {
+            let after = ReadFacts {
+                established: came_up,
+                ..ReadFacts::default()
+            };
+            let facts = SiteFacts::new();
+            facts.tell_ahead();
+            assert!(facts.read().established, "told before the step");
+            assert!(!facts.tells_standing(), "and not by the read");
+            let step = facts.step(after);
+            assert!(step.is_change() && step.moves_link(), "{came_up}");
+            assert!(!step.establishes(), "it was told established");
+            facts.tell_step(step);
+            assert_eq!(facts.read(), after);
+            assert_eq!(facts.tells_standing(), came_up);
+            assert!(!facts.step(after).is_change(), "CONTROL: told once");
+        }
+    }
+
+    /// A link told up ahead keeps what its placing said of its stack's timer, and does not rest
+    /// until the step after is told: its entry is asked for the timer where the stack keeps one and
+    /// only there. Turned red by a tell ahead that writes the wait's words anew
+    /// (`SiteFacts::write_wait`), or by one that reads as rest (`SiteFacts::stands_at_rest`).
+    #[cfg(all(wz_link_steps, feature = "listen"))]
+    #[test]
+    fn a_link_told_up_ahead_keeps_the_word_of_its_stacks_timer() {
+        for timed in [true, false] {
+            let facts = SiteFacts::new();
+            facts.tell_wait(Some(crate::session_drive::WaitOn::Socket(3)));
+            if !timed {
+                facts.tell_untimed();
+            }
+            facts.tell_ahead();
+            assert_eq!(facts.keeps_timer(), timed);
+            assert!(!facts.stands_at_rest(), "the step after is owed");
+            facts.tell(ReadFacts::STANDING);
+            assert_eq!(facts.keeps_timer(), timed);
+            assert_eq!(facts.stands_at_rest(), !timed);
+        }
+    }
+
     /// Every fact a read tells is read back as it was told, each Close by the session's own word
     /// of it and read as the reason that word names, and a word told over another replaces it
     /// whole. The one word that says a link stands says it of no other facts. Turned red by a word
@@ -13702,12 +13788,13 @@ mod tests {
         // A dial whose link the memory had no room for ends the retry of the open that dialled
         // it; one refused for a stack out of sockets leaves it (the CONTROL).
         use wz_session_core::link_life::OpenRetry as Retry;
-        for (refused, left) in [
-            (LinkOpenError::Exhausted, Retry::Endless),
-            (LinkOpenError::NoMemory, Retry::Once),
+        for (refused, goes_on) in [
+            (LinkOpenError::Exhausted, true),
+            (LinkOpenError::NoMemory, false),
         ] {
             let face = faces.face_mut(0).expect("the dial role's face");
             face.life = FaceLife::from(life_as(LinkRole::Dial, Retry::Endless, &[LinkInput::Open]));
+            let left = face.life.open_left();
             faces.put_dial(0, dialing(Some(Err(refused))));
             assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::DialRefused);
             assert_eq!(
@@ -13718,7 +13805,7 @@ mod tests {
                 ))
             );
             let face = faces.face_mut(0).expect("the dial role's face");
-            assert_eq!(face.life.retry_left(0), left, "{refused:?}");
+            assert_eq!(face.life.open_left() == left, goes_on, "{refused:?}");
         }
         faces.face_mut(0).expect("the dial role's face").life = FaceLife::from(idle_life());
 
@@ -14868,6 +14955,36 @@ mod tests {
             LinkInput::HandshakeBegun,
             LinkInput::Established,
         ])
+    }
+
+    /// The handshake of a link is judged for a life that awaits it alone, and changes nothing of
+    /// the life or of the links by itself: a link to a node no other face holds comes up, and
+    /// asked again before the life was told it reads the same. A face at rest, one that is up and
+    /// a place that holds none read as nothing come. Turned red by a judging of a life in another
+    /// phase (`LinkSupervisor::read_handshake`), which would bring a link up twice.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_completing_handshake_is_judged_for_a_life_that_awaits_it() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let handshaking = life_in(&[
+            LinkInput::Open,
+            LinkInput::DialMade,
+            LinkInput::HandshakeBegun,
+        ]);
+        let first = dialled(session(false, Some(&[7u8, 1])));
+        let mut faces = supervisor(Link::Placed(wire(&local, first, false, true)), 2);
+        let read = |faces: &mut Supervised<Net>, at| {
+            let Supervised { links, table, .. } = faces;
+            links.read_handshake(&*table, at)
+        };
+        assert_eq!(read(&mut faces, 0), LinkInput::Tick, "at rest");
+        set_life(&mut faces, handshaking);
+        assert_eq!(read(&mut faces, 0), LinkInput::Established);
+        assert_eq!(read(&mut faces, 0), LinkInput::Established, "nothing moved");
+        set_life(&mut faces, up_life());
+        assert_eq!(read(&mut faces, 0), LinkInput::Tick, "up");
+        assert_eq!(read(&mut faces, 1), LinkInput::Tick, "a place with no face");
     }
 
     /// With the link admission, a link that comes up at a node the session holds a link up to is
