@@ -304,12 +304,23 @@ would end at once. Its own time is served as a face whose input is held back is
 (`ThroughInput::Serve`), so its lease, by what the stack counts of the peer (section 4, "The expiry"),
 and its wait for room are judged.
 
-The store is one per session, fixed when it opens: the batch, and room past it for one Request of
-the most bytes the session reads (a head, the longest key, `caps::MAX_KEYEXPR_BYTES`, and the
-longer of a batch and a message rejoined from its fragments, `caps::PICO_FRAG_MAX_BYTES`). The read
-is asked whether it takes another after every record it hands, so the one Request one read is let on
-to past the batch always fits. Several threads may read several links at once
-(`concurrent-reads`), each let on by the same bytes, so the room of a Request is taken for it
+The store is one per session, fixed when it opens: the batch, and past it a head, a key of the
+session's own bound, `caps::MAX_KEYEXPR_BYTES`, and the longer of a batch and a message rejoined
+from its fragments, `caps::PICO_FRAG_MAX_BYTES`. A key that lies in the Request's own bytes, as one
+written whole does, takes none beside them, whatever its length. One composed of a key the peer
+declared and what the Request says after it takes its own, up to `caps::PEER_KEYEXPR_BYTES`, so a
+Request's room is taken for a key that long, not known before the Request is read. The read is
+asked whether it takes another after every record it hands, so the one Request of a batch one read
+is let on to past the batch fits; a longer one, rejoined beside others kept, may find no room.
+
+A Request read behind others kept is never handed before them: it is kept, or left where its link
+holds it, or, its key past the longest the session composes, refused with an Err and never asked
+of a queryable. The order is of the Requests that name a key: one that names an alias its peer never
+declared is that peer's fault, asks no queryable, and has its Final at once, before what the kept
+ones are answered. The test is
+`tests::queryable::queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length`.
+
+Several threads may read several links at once (`concurrent-reads`), each let on by the same bytes, so the room of a Request is taken for it
 before it is read, in the one hold of the store's lock that says there is some
 (`EventSink::leaves_request`, asked with the most bytes the Request takes): it is kept in that
 room, or the room is given back. One with no room beside what another read took stays where its
