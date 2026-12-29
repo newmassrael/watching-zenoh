@@ -82,6 +82,36 @@ fn a_give_joins_the_free_block_after_before_and_both() {
     );
 }
 
+/// A block gives back what it has past the bytes its holder keeps, joined with what is free beside it, and
+/// keeps its holder's bits and bytes; all of it stays where what is past them is no block. Turned red by a
+/// part left out of the lists, or a word whose bits go with the length.
+#[test]
+fn a_block_trimmed_keeps_its_front_and_gives_the_rest() {
+    let (_memory, at) = span(4096);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { laid::<3, 0>(at, 4096) }.expect("an allocator");
+    let area = tlsf.area_bytes();
+    let holder = 1 << (usize::BITS - HOLDER_BITS);
+    let (a, _) = tlsf.take_holding(128, holder).expect("a block");
+    let (b, _) = tlsf.take(64).expect("a block");
+    // SAFETY: blocks this allocator handed out; the words and bytes are their holder's to read.
+    unsafe {
+        let word = |block: NonNull<u8>| block.add(SIZE_WORD_AT).cast::<usize>().read();
+        a.add(48).write_bytes(7, 16);
+        assert!(!tlsf.trim(a, 112), "a granule is no block");
+        assert_eq!((tlsf.bytes_of(a), tlsf.free_bytes()), (128, area - 192));
+        assert!(tlsf.trim(a, 60));
+        assert_eq!((tlsf.bytes_of(a), bytes_in(word(a))), (64, 64));
+        assert_eq!(word(a), word_of(64) | holder);
+        assert_eq!(a.add(48).cast::<[u8; 16]>().read(), [7; 16]);
+        assert_eq!(free_blocks(&tlsf), [(64, 64), (192, area - 192)]);
+        assert!(tlsf.trim(b, 32));
+        assert_eq!(free_blocks(&tlsf), [(64, 64), (160, area - 160)]);
+        assert!(tlsf.give(a).is_some() && tlsf.give(b).is_some());
+    }
+    assert_eq!(free_blocks(&tlsf), [(0, area)]);
+}
+
 /// Turned red by a walk that skips a block, or says a held one is free.
 #[test]
 fn every_block_is_walked_in_the_order_they_lie() {
@@ -105,15 +135,18 @@ fn every_block_is_walked_in_the_order_they_lie() {
             (rest, area - 64 - 48 - 96, true)
         ]
     );
+    // SAFETY: each a block's start, as the walk answered it.
+    let of_each = [a, b, c].map(|block| unsafe { tlsf.bytes_of(block) });
+    assert_eq!(of_each, [64, 48, 96]);
 }
 
-/// The blocks that move lie one after another with their bytes and their holder's bits, the ones
-/// that stay where they lay, and the free bytes between two that stay are one block, which a take
-/// and the gives of every block after it find whole. Turned red by a block moved without its
-/// bytes, a free block left on the list of where it lay, a size word that says the block before is
-/// free, or a move told before the arena is whole.
+/// Each block slid down over the free one before it lies there with its bytes and its holder's bits,
+/// the arena whole after each, so those that slide lie one after another, the ones that stay where they
+/// lay, and the free bytes between two that stay are one block, which a take and the gives of every
+/// block after it find whole. Turned red by a block moved without its bytes, a free block left on the
+/// list of where it lay, a size word that says the block before is free, or a walk that misses one.
 #[test]
-fn gathering_leaves_one_free_block_between_the_blocks_that_stay() {
+fn blocks_slid_down_leave_one_free_block_between_those_that_stay() {
     let (_memory, at) = span(1024);
     // SAFETY: as above.
     let mut tlsf = unsafe { laid::<2, 1>(at, 1024) }.expect("an allocator");
@@ -138,19 +171,36 @@ fn gathering_leaves_one_free_block_between_the_blocks_that_stay() {
     let mut places = blocks;
     let free = tlsf.free_bytes();
     // SAFETY: the blocks are the test's alone, reached after it where they were told to lie.
-    let any = unsafe {
-        tlsf.gather(
-            |block| block != stays,
-            |tlsf, from, to| {
+    let mut slide = |tlsf: &mut Tlsf<2, 1>| unsafe {
+        let (mut at, mut slid) = (tlsf.area(), 0);
+        while let Some((bytes, free)) = tlsf.block_at(at) {
+            let past = at.add(bytes);
+            let held = tlsf.block_at(past);
+            if free && past != stays && held.is_some() {
+                assert_eq!(tlsf.free_before(past), at);
+                let moved = places.iter().position(|&place| place == past);
+                places[moved.expect("a held block")] = at;
+                at = at.add(tlsf.slide(at));
                 let mut walked = 0;
                 tlsf.each_block(&mut |_, bytes, _| walked += bytes);
                 assert_eq!(walked, area, "the arena is whole");
-                let moved = places.iter().position(|&place| place == from);
-                places[moved.expect("a held block")] = to;
-            },
-        )
+                slid += 1;
+            } else {
+                at = past;
+            }
+        }
+        slid
     };
-    assert!(any);
+    assert_eq!(
+        slide(&mut tlsf),
+        2,
+        "one after each hole but where a block stays"
+    );
+    assert_eq!(
+        slide(&mut tlsf),
+        0,
+        "nothing is free before a block that slides now"
+    );
     let start = tlsf.area_start();
     let offsets = [1, 3, 4, 6].map(|n| places[n].as_ptr() as usize - start);
     assert_eq!(offsets, [0, 208, 240, 320]);
@@ -164,8 +214,8 @@ fn gathering_leaves_one_free_block_between_the_blocks_that_stay() {
     }
     assert_eq!(tlsf.free_bytes(), free, "no byte is lost");
     assert_eq!(free_blocks(&tlsf), [(48, 160), (384, area - 384)]);
-    // SAFETY: nothing is free before a block that moves now.
-    assert!(!unsafe { tlsf.gather(|block| block != stays, |_, _, _| unreachable!()) });
+    let long = tlsf.long_free().expect("the bytes between");
+    assert_eq!(long.as_ptr() as usize - start, 48, "not the untouched tail");
     let (found, _) = tlsf.take(160).expect("the bytes between lie together");
     // SAFETY: as above.
     unsafe {

@@ -1061,7 +1061,7 @@ def given_sites(texts: Iterable[str], name: str,
                 seen: frozenset[str] = frozenset()) -> tuple[list[list[str]] | None, bool]:
     """The words each call of function `name` in `texts` gives it (`call_sites`), a call that
     forwards the words of the function that holds it (`f "$@"`) read as each call of that
-    function; and whether a forward reaches a wrapper of cargo itself, whose calls are read where
+    function, as is one that hands on a parameter of it (`f "$1" x`); and whether a forward reaches a wrapper of cargo itself, whose calls are read where
     they stand. None where a call's words are not read: they do not split, or forward words no
     call of a function gives (the script's own, or part of a function's)."""
     texts = tuple(texts)
@@ -1072,7 +1072,14 @@ def given_sites(texts: Iterable[str], name: str,
     covered = False
     for holder, words in sites:
         if not any(re.search(r"\$\{?[@*]", w) for w in words):
-            out.append(words)
+            hands_on = [_POSITIONAL.fullmatch(w) for w in words]
+            handed = None
+            if holder is not None and holder != name and holder not in seen and any(hands_on):
+                handed, _ = given_sites(texts, holder, seen | {name})
+            # Where no call of the holder is read, its parameter stays the word it is.
+            for given in handed or [[]]:
+                places = [int(m.group(1) or m.group(2)) if m else 0 for m in hands_on]
+                out.append([given[k - 1] if 0 < k <= len(given) else w for k, w in zip(places, words)])
             continue
         if len(words) != 1 or not _FORWARDED.fullmatch(words[0]) or holder is None:
             return None, False
@@ -14323,7 +14330,7 @@ def selftest() -> int:
         wrapper = 'w() {\n    (cd crates && cargo "$@")\n}'
         # Red if a call's words are not read, a literal word is not put in place of its parameter or
         # a computed one is, a name handed to a command that runs it is not read as a call, words
-        # that do not split are read, a forward is not read as its function's calls or one into
+        # that do not split are read, a forward or a parameter handed on is not read as its function's calls, or one into
         # cargo's own wrapper is, forwarded words are not put in place, or a definition that moves
         # its parameters is read with its calls' words, or a call in a substitution a string holds
         # is not read while a mention in the string itself is.
@@ -14332,6 +14339,9 @@ def selftest() -> int:
                and given_sites(["retry b leaf"], "b") == ([["leaf"]], False)
                and given_sites(['b "leaf'], "b") == (None, False)
                and given_sites(['g() {\n    b "$@"\n}\ng core'], "b") == ([["core"]], False)
+               and given_sites(['g() {\n    b "$2" "$x"\n}\ng o core\ng leaf'], "b")
+               == ([["core", "$x"], ["$2", "$x"]], False)
+               and given_sites(['g() {\n    b "$1"\n}'], "b") == ([["$1"]], False)
                and given_sites(['cargo() {\n    command cargo "$@"\n    b "$@"\n}'], "b") == ([], True)
                and given_sites(['out="$(b leaf 2>&1)"\necho "b core"\nx="$(echo "$(b deep)")"'], "b")
                == ([["leaf"], ["deep"]], False)

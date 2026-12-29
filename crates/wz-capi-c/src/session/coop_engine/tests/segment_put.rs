@@ -283,3 +283,160 @@ fn a_piece_one_peer_missed_does_not_stop_the_message() {
     let [one, other] = peers;
     world.end([one, other, node]);
 }
+
+/// The first match of a publisher, told to the channel its context is the sender of.
+unsafe extern "C" fn matched(
+    status: *const crate::matching::z_matching_status_t,
+    context: *mut c_void,
+) {
+    // SAFETY: the status is the door's for the call; the context is a leaked sender of the test's.
+    unsafe {
+        if (*status).matching {
+            let _ = (*context.cast::<std::sync::mpsc::Sender<()>>()).send(());
+        }
+    }
+}
+
+/// A sample heard, told to the channel its context is the sender of.
+unsafe extern "C" fn tell_heard(_: *const z_loaned_sample_t, context: *mut c_void) {
+    // SAFETY: the context is a leaked sender of the test's.
+    let _ = unsafe { (*context.cast::<std::sync::mpsc::Sender<()>>()).send(()) };
+}
+
+/// A message put in pieces by a session the library drives, whose puts wait for room, while the
+/// program of one of two peers reads nothing: the put waits for that peer once, however many pieces
+/// it misses, and the other peer has every one.
+#[cfg(feature = "time-base")]
+#[test]
+fn a_message_in_pieces_waits_once_for_a_peer_that_reads_nothing() {
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    const KEY: &str = "wz/segment-sender/once";
+    // Whole within the reading peer's queue: the wide streams are for a world one thread turns.
+    const CHUNK: usize = 60_000;
+    const PIECES: usize = 4;
+    /// How long a put waits for a link with no room.
+    const WAIT_MS: u64 = 400;
+    let told = || {
+        let (sender, heard): (Sender<()>, Receiver<()>) = channel();
+        (Box::into_raw(Box::new(sender)).cast::<c_void>(), heard)
+    };
+    let world = crate::sim_world::World::timed_by_looks(1);
+    let endpoint = format!("[\"{}\"]", crate::sim_world::World::locator(0));
+    let (code, node) = world.open_threaded(&[
+        ("mode", "\"peer\"".to_owned()),
+        ("listen/endpoints", endpoint.clone()),
+        (
+            "transport/link/tx/queue/congestion_control/block/wait_before_close",
+            (WAIT_MS * 1_000).to_string(),
+        ),
+        (
+            "zext",
+            r#"{ policies: { "tx-expiry-keeps-session": "on" } }"#.to_owned(),
+        ),
+    ]);
+    assert_eq!(code, Z_OK);
+    let mut kept = Vec::new();
+    let mut peers = Vec::new();
+    let mut heard = Vec::new();
+    for at in 0..2 {
+        let (code, peer) = world.open_threaded(&[
+            ("mode", "\"peer\"".to_owned()),
+            ("listen/endpoints", "[]".to_owned()),
+            ("connect/endpoints", endpoint.clone()),
+        ]);
+        assert_eq!(code, Z_OK);
+        // The node learns the peer's subscriptions in their order: that of the mark tells that it
+        // has the one of the message.
+        let mark = format!("{KEY}/mark/{at}");
+        let marked = publisher_of(&node, &mark);
+        let (context, learnt) = told();
+        // SAFETY: the closure is a local handed on; its context is leaked.
+        unsafe {
+            let mut closure: crate::matching::z_owned_closure_matching_status_t =
+                std::mem::zeroed();
+            crate::matching::z_closure_matching_status(&mut closure, Some(matched), None, context);
+            assert_eq!(
+                crate::matching::z_publisher_declare_background_matching_listener(
+                    z_publisher_loan(&marked),
+                    std::ptr::from_mut(&mut closure).cast(),
+                ),
+                Z_OK
+            );
+        }
+        let (context, pieces) = told();
+        for key in [KEY, mark.as_str()] {
+            kept.push(on_key(key, |ke| {
+                // SAFETY: the closure and the subscriber are locals handed on; the context is
+                // leaked.
+                unsafe {
+                    let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+                    crate::sub::z_closure_sample(&mut closure, Some(tell_heard), None, context);
+                    let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+                    assert_eq!(
+                        crate::sub::z_declare_subscriber(
+                            z_session_loan(&*peer),
+                            &mut subscriber,
+                            ke,
+                            std::ptr::from_mut(&mut closure).cast::<z_moved_closure_sample_t>(),
+                            std::ptr::null_mut(),
+                        ),
+                        Z_OK
+                    );
+                    subscriber
+                }
+            }));
+        }
+        assert!(learnt.recv().is_ok(), "the node learns the subscription");
+        undeclare_publisher(marked);
+        heard.push(pieces);
+        peers.push(peer);
+    }
+    // SAFETY: a local the default assigns whole.
+    let mut options = unsafe {
+        let mut options = std::mem::MaybeUninit::uninit();
+        crate::publisher::z_publisher_options_default(options.as_mut_ptr());
+        options.assume_init()
+    };
+    options.congestion_control = crate::publisher::Z_CONGESTION_CONTROL_BLOCK;
+    let publisher = super::pair::publisher_under(&node, KEY, &mut options);
+
+    world.stop_reading(&peers[0]);
+    let putting = sender();
+    let message = vec![7_u8; PIECES * CHUNK];
+    let mut result = wz_capi_c_segment_result_t {
+        transfer: 0,
+        pieces: 0,
+        sent: 0,
+    };
+    let from = world.now_ms();
+    // SAFETY: every handle is a local of the test's, live for the call, as are the message and the
+    // result.
+    let code = unsafe {
+        wz_capi_c_segment_sender_put(
+            wz_capi_c_segment_sender_loan(&putting),
+            z_publisher_loan(&publisher),
+            message.as_ptr(),
+            message.len(),
+            CHUNK,
+            std::ptr::null(),
+            &mut result,
+            std::ptr::null_mut(),
+        )
+    };
+    let stood = world.now_ms() - from;
+    assert_eq!(code, crate::result::Z_EGENERIC);
+    assert_eq!((result.pieces, result.sent), (PIECES, PIECES));
+    for at in 0..PIECES {
+        assert!(heard[1].recv().is_ok(), "piece {at} is heard");
+    }
+    assert!(heard[0].try_recv().is_err(), "CONTROL: one peer reads none");
+    assert!(stood >= WAIT_MS, "CONTROL: the put stood {stood} ms");
+    assert!(stood < 2 * WAIT_MS, "the put stood {stood} ms");
+    let_go(putting);
+    undeclare_publisher(publisher);
+    for subscriber in kept {
+        undeclare_subscriber(subscriber);
+    }
+    peers.push(node);
+    world.end(peers);
+}

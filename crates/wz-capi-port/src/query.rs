@@ -394,8 +394,7 @@ pub struct CReplyCallback {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum GetOutcome {
-    /// Every leg of it is over, its Final come or the link it was asked on gone, or it reached
-    /// nobody.
+    /// Every leg of it is over with its Final, or it reached nobody.
     Answered = 0,
     /// Its deadline passed before its legs were over.
     TimedOut = 1,
@@ -406,6 +405,9 @@ pub enum GetOutcome {
     /// The call that asked it answered an error: it was refused, whatever became of a row the
     /// engine had begun for it ([`ReplyCallback::refuse`]).
     Refused = 4,
+    /// No leg of it is left, and one went without its Final: its link ended or never took the
+    /// request, or a reply of it was lost. What it was handed may not be all there is.
+    Cut = 5,
 }
 
 impl GetOutcome {
@@ -417,6 +419,7 @@ impl GetOutcome {
             2 => Self::Cancelled,
             3 => Self::Closed,
             4 => Self::Refused,
+            5 => Self::Cut,
             _ => return None,
         })
     }
@@ -426,13 +429,17 @@ impl GetOutcome {
 /// functions are called with, and the caller's tag, which the get's row keeps and its end hands
 /// back. The owner, which a cancellation of every get it asked finds the get by
 /// ([`crate::SessionApi::cancel_gets_of`]), is the query's to state (`QueryAsk::owner`).
-#[derive(Clone, Copy)]
 pub struct OwnedReplyCallback {
     call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
     context: *mut core::ffi::c_void,
     tag: u64,
-    end: unsafe fn(context: *mut core::ffi::c_void, tag: u64),
+    end: OwnerEnd,
+    state: ToldState,
 }
+
+/// The end of an owner's get ([`ReplyCallback::of_owner`]): the owner's context, the tag the get's
+/// row kept, and how the get ended ([`ToldState::told`]).
+pub type OwnerEnd = unsafe fn(context: *mut core::ffi::c_void, tag: u64, end: GetOutcome);
 
 // SAFETY: as `SubscriberSink`'s: a raw callback is made only by `ReplyCallback::raw`, and an
 // owner's only by `ReplyCallback::of_owner`, whose callers promise what the marker traits ask of
@@ -509,8 +516,8 @@ impl ReplyCallback {
         })
     }
 
-    /// A get of an owner: `call` with `context` for each reply, and `end` with `context` and
-    /// `tag` once, at the get's end, which hands back the tag its row kept. The query it is asked
+    /// A get of an owner: `call` with `context` for each reply, and `end` with `context`,
+    /// `tag` and how the get ended once, at the get's end, which hands back the tag its row kept. The query it is asked
     /// with states the owner (`QueryAsk::owner`), every get of which is ended at once by
     /// [`crate::SessionApi::cancel_gets_of`].
     ///
@@ -520,13 +527,14 @@ impl ReplyCallback {
         call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         context: *mut core::ffi::c_void,
         tag: u64,
-        end: unsafe fn(context: *mut core::ffi::c_void, tag: u64),
+        end: OwnerEnd,
     ) -> Self {
         Self::Owned(OwnedReplyCallback {
             call,
             context,
             tag,
             end,
+            state: ToldState::new(),
         })
     }
 
@@ -574,7 +582,8 @@ impl ReplyCallback {
                 told: Some(_),
                 state,
                 ..
-            }) => Some(state),
+            })
+            | Self::Owned(OwnedReplyCallback { state, .. }) => Some(state),
             _ => None,
         }
     }
@@ -663,7 +672,7 @@ pub trait MadeReply: PortReply + Sized {
         call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         context: *mut core::ffi::c_void,
         tag: u64,
-        end: unsafe fn(context: *mut core::ffi::c_void, tag: u64),
+        end: OwnerEnd,
     ) -> Self;
 }
 
@@ -672,7 +681,7 @@ impl MadeReply for ReplyCallback {
         call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         context: *mut core::ffi::c_void,
         tag: u64,
-        end: unsafe fn(context: *mut core::ffi::c_void, tag: u64),
+        end: OwnerEnd,
     ) -> Self {
         // SAFETY: the caller's, which is this constructor's.
         unsafe { ReplyCallback::of_owner(call, context, tag, end) }
@@ -699,10 +708,14 @@ impl Drop for ReplyCallback {
             // callback is; nothing reads them after.
             Self::C(c) => unsafe { ManuallyDrop::drop(c) },
             Self::Owned(OwnedReplyCallback {
-                context, tag, end, ..
+                context,
+                tag,
+                end,
+                state,
+                ..
             }) => {
                 // SAFETY: `Self::of_owner`'s contract: this is its one end, with the tag it kept.
-                unsafe { end(*context, *tag) };
+                unsafe { end(*context, *tag, state.told()) };
             }
             // SAFETY: the count is held in no other place and let go of here alone, once, as the
             // callback is; nothing reads it after.
@@ -1119,7 +1132,8 @@ mod tests {
         assert_eq!(Arc::strong_count(&held), 1, "the get's closure let go");
 
         unsafe fn no_reply(_context: *mut c_void, _reply: &ReplyRef<'_>) {}
-        unsafe fn ended(owner: *mut c_void, tag: u64) {
+        unsafe fn ended(owner: *mut c_void, tag: u64, end: GetOutcome) {
+            assert_eq!(end, GetOutcome::Cut, "the end its engine noted");
             (*(owner as *const Counts))
                 .drops
                 .fetch_add(usize::try_from(tag).unwrap_or(0), Ordering::SeqCst);
@@ -1137,6 +1151,8 @@ mod tests {
         );
         drop(raw);
         assert_eq!(counts.drops.load(Ordering::SeqCst), 1, "the raw drop, once");
+        owned.accept();
+        owned.note_end(GetOutcome::Cut);
         drop(owned);
         assert_eq!(
             counts.drops.load(Ordering::SeqCst),
@@ -1155,7 +1171,7 @@ mod tests {
                 .calls
                 .fetch_add(1, Ordering::SeqCst);
         }
-        unsafe fn no_end(_context: *mut c_void, _tag: u64) {}
+        unsafe fn no_end(_context: *mut c_void, _tag: u64, _end: GetOutcome) {}
         let counts = Counts::default();
         let context = &counts as *const Counts as *mut c_void;
         // SAFETY: `counts` outlives the callback, and its counters may be touched from anywhere.

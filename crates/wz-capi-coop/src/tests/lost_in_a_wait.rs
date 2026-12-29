@@ -1,25 +1,32 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A send that waits for its link's room as the link's peer leaves, by a Close whose sockets stay
-//! open and full, by the end of its stream or by its reset: the call returns then, and says that
-//! nothing of the message left. Its deadline is a live link's. Where the session's read runs beside
-//! the call it takes the link apart inside the wait; where the call is the session's one thread, the
-//! wait itself is what learns that the peer left. A get that was taken tells the rest by its callback.
+//! A send that waits for its link's room, and what the link's peer does in that wait. As the peer
+//! leaves, by a Close whose sockets stay open and full, by the end of its stream or by its reset,
+//! the call returns then, and says that nothing of the message left: its deadline is a live link's.
+//! Where the session's read runs beside the call it takes the link apart inside the wait; where the
+//! call is the session's one thread, the wait itself reads the link to learn that the peer left, and
+//! what it read of a peer that stays is the program's at the session's next steps. A get that was
+//! taken tells the rest by its callback.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{FanoutError, WireKey};
+use wz_capi_port::{BatchStep, FanoutError, ListenerAsk, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SendWithoutLink;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, leave_stream_beside, IpEngine, Leaves, Sim, StandIn, STAND_IN_AT};
+use super::sim::{
+    beside_the_next_withheld_room, each_seed, leave_stream_beside, room_again, turn_beside,
+    IpEngine, Leaves, Sim, StandIn, STAND_IN_AT,
+};
 use super::{CatchAll, Command, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
@@ -44,6 +51,13 @@ const FILL: usize = 64;
 enum Call {
     Blocking,
     Droppable,
+    /// A put with a report of its one send, told as one its session answers wrongly where the
+    /// report says that its link had no room.
+    #[cfg(wz_write_reports)]
+    Reported(CongestionControl),
+    /// A put to the set of the peer's node alone.
+    #[cfg(all(feature = "publish-targets", wz_promises))]
+    Nodes(CongestionControl),
     #[cfg(feature = "query")]
     Get,
     #[cfg(all(feature = "query", feature = "liveliness-get"))]
@@ -54,6 +68,14 @@ enum Call {
 const CALLS: &[Call] = &[
     Call::Blocking,
     Call::Droppable,
+    #[cfg(wz_write_reports)]
+    Call::Reported(CongestionControl::Block),
+    #[cfg(wz_write_reports)]
+    Call::Reported(CongestionControl::Drop),
+    #[cfg(all(feature = "publish-targets", wz_promises))]
+    Call::Nodes(CongestionControl::Block),
+    #[cfg(all(feature = "publish-targets", wz_promises))]
+    Call::Nodes(CongestionControl::Drop),
     #[cfg(feature = "query")]
     Call::Get,
     #[cfg(all(feature = "query", feature = "liveliness-get"))]
@@ -79,10 +101,17 @@ type Heard = core::convert::Infallible;
 impl Call {
     /// Whether the call asks, and its callback tells its caller that nobody answers.
     fn asks(self) -> bool {
-        #[cfg(feature = "query")]
-        return !matches!(self, Self::Blocking | Self::Droppable);
-        #[cfg(not(feature = "query"))]
-        false
+        match self {
+            Self::Blocking | Self::Droppable => false,
+            #[cfg(wz_write_reports)]
+            Self::Reported(_) => false,
+            #[cfg(all(feature = "publish-targets", wz_promises))]
+            Self::Nodes(_) => false,
+            #[cfg(feature = "query")]
+            Self::Get => true,
+            #[cfg(all(feature = "query", feature = "liveliness-get"))]
+            Self::Snapshot => true,
+        }
     }
 
     /// What a get that answered `issued` told.
@@ -98,19 +127,47 @@ impl Call {
 
     /// Make the call on `engine`: what it told, and a get's callback.
     fn make(self, engine: &IpEngine) -> (Told, Option<Heard>) {
-        let put = |congestion| {
-            let options = PublishOptions::put()
+        let options = |congestion| {
+            PublishOptions::put()
                 .with_locality(Locality::Remote)
-                .with_congestion_control(congestion);
-            match engine.publish_on_wire_all(KEY, &WireKey::literal(), b"left", &options) {
-                Ok(_) => Told::Sent,
-                Err(FanoutError::LinkLost) => Told::Unsent,
-                Err(_) => Told::Other,
+                .with_congestion_control(congestion)
+        };
+        let put = |options: &PublishOptions<'_>| match engine.publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            b"left",
+            options,
+        ) {
+            Ok(_) => Told::Sent,
+            Err(FanoutError::LinkLost) => Told::Unsent,
+            // No failure to its caller, as the put a session accepts with no link is none.
+            #[cfg(all(feature = "publish-targets", wz_promises))]
+            Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => {
+                Told::Sent
             }
+            Err(_) => Told::Other,
         };
         match self {
-            Self::Blocking => (put(CongestionControl::Block), None),
-            Self::Droppable => (put(CongestionControl::Drop), None),
+            Self::Blocking => (put(&options(CongestionControl::Block)), None),
+            Self::Droppable => (put(&options(CongestionControl::Drop)), None),
+            #[cfg(wz_write_reports)]
+            Self::Reported(congestion) => {
+                use wz_session_core::link_report::LinkOutcome;
+                let report = crate::tests::Reported::with_room(2);
+                let told = put(&options(congestion).with_link_report(&report));
+                let full = (report.entries().iter()).any(|entry| entry.2 == LinkOutcome::Dropped);
+                (if full { Told::Other } else { told }, None)
+            }
+            #[cfg(all(feature = "publish-targets", wz_promises))]
+            Self::Nodes(congestion) => {
+                let zid = super::config_zid(ROUTER_ZID).expect("the peer's id");
+                let mut node = [0; wz_session_core::peer_target::MAX_PEER_ID_BYTES];
+                node[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
+                let nodes = [node];
+                let set = wz_session_core::peer_target::TargetNodes::new(&nodes)
+                    .expect("a set of one node");
+                (put(&options(congestion).with_target_nodes(set)), None)
+            }
             #[cfg(feature = "query")]
             Self::Get => {
                 let options = wz_session_core::query_options::QueryOptions::get();
@@ -208,6 +265,41 @@ fn told_as_the_peer_leaves(
 ) -> (Told, u64, bool) {
     let sim = Sim::new(seed);
     let (_router, engine) = session_of(&sim, session, unsent);
+    let left_at = leaves_in_the_next_wait(&sim, &engine, leaves);
+    let (told, heard) = (0..FILL)
+        .map(|_| call.make(&engine))
+        .find(|_| left_at.get().is_some())
+        .expect("CONTROL: a call waits for room");
+    let after_us = since(&sim, &left_at);
+    // A session its program reads finds its link's end by the next read, or in the call by the
+    // write that failed, and tells a get's callback of it by a read of the program either way; one
+    // read beside the call found and told it there.
+    #[cfg(any(not(feature = "threads"), wz_in_place))]
+    if told == Told::Sent {
+        sim.reads_until(&engine, "the program's read to tell the link's end", || {
+            engine.faces_up() == 0 && heard.as_ref().is_none_or(has_ended)
+        });
+    }
+    (
+        told,
+        after_us,
+        heard.is_none_or(|heard| says_the_rest(told, &heard)),
+    )
+}
+
+/// How long ago, in microseconds, the peer left as `left_at` says ([`leaves_in_the_next_wait`]).
+fn since(sim: &Sim, left_at: &Cell<Option<u64>>) -> u64 {
+    let left_at = left_at.get().expect("CONTROL: the peer left in that wait");
+    sim.clock().now_us().saturating_sub(left_at)
+}
+
+/// Withhold the room of the link of `engine` from here on, its peer leaving by `leaves` inside the
+/// next wait for it, some way into that wait: when it left, once it did.
+fn leaves_in_the_next_wait(
+    sim: &Sim,
+    engine: &EngineHold<IpEngine>,
+    leaves: Leaves,
+) -> Rc<Cell<Option<u64>>> {
     sim.withhold_room(STAND_IN_AT);
     let left_at = Rc::new(Cell::new(None));
     let (mark, clock) = (Rc::clone(&left_at), sim.clock());
@@ -224,26 +316,9 @@ fn told_as_the_peer_leaves(
             let _ = wz_capi_port::SessionDrive::read(&*beside, false);
         }
     });
-    let (told, heard) = (0..FILL)
-        .map(|_| call.make(&engine))
-        .find(|_| left_at.get().is_some())
-        .expect("CONTROL: a call waits for room");
-    let left_at = left_at.get().expect("the peer left in that call");
-    let after_us = sim.clock().now_us().saturating_sub(left_at);
-    // A session its program reads finds its link's end by the next read, or in the call by the
-    // write that failed, and tells a get's callback of it by a read of the program either way; one
-    // read beside the call found and told it there.
-    #[cfg(any(not(feature = "threads"), wz_in_place))]
-    if told == Told::Sent {
-        sim.reads_until(&engine, "the program's read to tell the link's end", || {
-            engine.faces_up() == 0 && heard.as_ref().is_none_or(has_ended)
-        });
-    }
-    (
-        told,
-        after_us,
-        heard.is_none_or(|heard| says_the_rest(told, &heard)),
-    )
+    #[cfg(not(all(feature = "threads", not(wz_in_place))))]
+    let _ = engine;
+    left_at
 }
 
 /// Whether the callback `heard` is of has ended.
@@ -274,24 +349,14 @@ fn says_the_rest(_told: Told, heard: &Heard) -> bool {
     match *heard {}
 }
 
-/// Whether a call that waits as its link's peer leaves by `leaves` is held to its answer in this build.
-/// The wait of a build of one thread whose read waits for no room (`reader-never-waits`) reads
-/// nothing of the peer: it ends as the stream does, and a Close whose stream stands is found by the
-/// program's next read, past the message's own deadline; and a peer's put lost so is answered as
-/// one made after. Of that build only a client whose stream ended is held.
-fn is_held(session: Session, leaves: Leaves) -> bool {
-    cfg!(any(feature = "threads", wz_in_place))
-        || (matches!(session, Session::Client | Session::EndingClient)
-            && !matches!(leaves, Leaves::Close))
-}
-
 /// Every call that waits as its link's peer leaves, however the peer leaves and whatever the
 /// session is once its link is gone, returns as the peer leaves and tells its caller that nothing
 /// was sent, or, in a session that accepts a message no link sent, that it was accepted. A peer's
 /// get is taken, whatever the session accepts, as zenoh-pico's peer's is
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). A get that was taken is told
-/// by its callback that its link ended, once, and one refused by its call alone. Turned red
+/// by its callback that its link ended, once, and one refused by its call alone. A put's report
+/// names no link for want of room. Turned red
 /// by a wait that runs to the message's deadline on a link whose peer left, by a session's Close
 /// that waits for room of such a link before the wait ends, by a message that waited and left
 /// nowhere answered as sent, and by a taken get that ends with the drop of its callback alone.
@@ -321,10 +386,7 @@ fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent()
                     Leaves::CloseThenEnd,
                     Leaves::End,
                     Leaves::Reset,
-                ]
-                .into_iter()
-                .filter(|&leaves| is_held(session, leaves))
-                {
+                ] {
                     let seen = Cell::new(None);
                     each_seed(|seed| {
                         let (told, after_us, whole) =
@@ -388,6 +450,28 @@ fn a_get_whose_deadline_passes_in_its_wait_is_told_by_its_callback_alone() {
     });
 }
 
+/// A put that failed on the client's one link, whose peer left as `leaves` says, names that link and
+/// what ended it, whether the put met the end or came after one that did; and one answered as sent
+/// names none.
+#[cfg(feature = "call-cause")]
+fn noted_as_told(told: Told, leaves: Leaves) {
+    use wz_session_core::link::LinkCauseKind;
+    use wz_session_core::link_restriction::LinkSlot;
+    let noted = wz_session_core::write_failure::take();
+    if told != Told::Unsent {
+        assert_eq!(noted, None, "{leaves:?}: {told:?}");
+        return;
+    }
+    let noted = noted.unwrap_or_else(|| panic!("{leaves:?}: a put that failed names its link"));
+    let slot = LinkSlot::dial(0)
+        .filter(|_| cfg!(feature = "link-sets"))
+        .map(LinkSlot::get);
+    assert_eq!((noted.links, noted.slot), (1, slot), "{leaves:?}");
+    if leaves == Leaves::Reset {
+        assert_eq!(noted.cause.kind, LinkCauseKind::Reset, "{leaves:?}");
+    }
+}
+
 /// A put made as its session's one link had just ended, which waits for nothing, is answered as
 /// the next one is, made once the session knows of the end: a peer's as sent, its transport
 /// standing without the link, and a client's that goes nowhere as not sent, its link being its
@@ -398,7 +482,12 @@ fn a_get_whose_deadline_passes_in_its_wait_is_told_by_its_callback_alone() {
 fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
     let wrong = core::cell::RefCell::new(Vec::new());
     for session in [Session::Client, Session::Peer] {
-        for call in [Call::Blocking, Call::Droppable] {
+        for call in [
+            Call::Blocking,
+            Call::Droppable,
+            #[cfg(wz_write_reports)]
+            Call::Reported(CongestionControl::Block),
+        ] {
             for leaves in [
                 Leaves::Close,
                 Leaves::CloseThenEnd,
@@ -411,7 +500,14 @@ fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
                     router.freeze();
                     let began_us = sim.clock().now_us();
                     leave_stream_beside(STAND_IN_AT, leaves);
-                    let at_the_end = [(); 3].map(|()| call.make(&engine).0);
+                    let at_the_end = [(); 3].map(|()| {
+                        #[cfg(feature = "call-cause")]
+                        wz_session_core::write_failure::forget();
+                        let told = call.make(&engine).0;
+                        #[cfg(feature = "call-cause")]
+                        noted_as_told(told, leaves);
+                        told
+                    });
                     assert_eq!(sim.clock().now_us(), began_us, "CONTROL: no put waited");
                     sim.reads_until(&engine, "the session to know of the end", || {
                         engine.faces_up() == 0
@@ -435,4 +531,284 @@ fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
     }
     let wrong = wrong.into_inner();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Every way a peer leaves.
+const LEAVES: [Leaves; 4] = [
+    Leaves::Close,
+    Leaves::CloseThenEnd,
+    Leaves::End,
+    Leaves::Reset,
+];
+
+/// A client's flush that waits for its link to write the window returns as the link's peer leaves,
+/// however it leaves, and answers its puts unwritten. A session that accepts a message no link sent
+/// answers them written while the failed link stands, and unwritten where its read took the link
+/// apart beside the flush, as a flush of a session with no transport is. CONTROL: the flush waited. Turned red by a flush that waits for the room of a link
+/// whose peer left to the end of its wait (`Session::batch_written`).
+#[test]
+fn a_flush_whose_peer_leaves_in_its_wait_returns_then() {
+    let stands = !cfg!(all(feature = "threads", not(wz_in_place)));
+    let wrong = core::cell::RefCell::new(Vec::new());
+    for (unsent, answer) in [
+        (SendWithoutLink::Refuse, Some(false)),
+        (SendWithoutLink::Accept, Some(stands)),
+    ] {
+        for leaves in LEAVES {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (_router, engine) = session_of(&sim, Session::Client, unsent);
+                assert_eq!(engine.batch_door(BatchStep::Start), Some(true));
+                assert_eq!(Call::Blocking.make(&engine).0, Told::Sent, "in the window");
+                let left_at = leaves_in_the_next_wait(&sim, &engine, leaves);
+                let wrote = engine.batch_door(BatchStep::Flush);
+                let after_us = since(&sim, &left_at);
+                if wrote != answer || after_us > ANSWERS_US {
+                    wrong.borrow_mut().push(format!(
+                        "{unsent:?} {leaves:?}: {wrote:?} after {after_us} us (seed {seed:#x})"
+                    ));
+                }
+            });
+        }
+    }
+    let wrong = wrong.into_inner();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Declare subscribers on `engine` until one waits for room and the peer leaves in that wait.
+#[cfg(wz_told_at_once)]
+fn declares_until(engine: &IpEngine, left_at: &Cell<Option<u64>>) {
+    let _waited = (0..FILL)
+        .map(|one| {
+            engine.declare_entity_on_wire(
+                &format!("demo/own/{one}"),
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(Locality::Any, SubscriberSink::shared(|_| {})),
+            )
+        })
+        .find(|_| left_at.get().is_some())
+        .expect("CONTROL: a declaration waits for room");
+}
+
+/// A peer's put made after another call lost the session's one link in its wait is answered as one
+/// made after the link's end: that wait was the other call's, and its end is not the put's. CONTROL:
+/// the other call waited. Turned red by a wait's end left for the next put to read
+/// (`SessionLinkActions::ended_a_wait`).
+#[cfg(any(wz_told_at_once, feature = "query"))]
+#[test]
+fn a_put_after_a_call_that_lost_the_link_in_its_wait_is_answered_as_one_made_after() {
+    type Waits = fn(&IpEngine, &Cell<Option<u64>>);
+    #[cfg(feature = "query")]
+    fn asks_until(engine: &IpEngine, left_at: &Cell<Option<u64>>) {
+        let _waited = (0..FILL)
+            .map(|_| Call::Get.make(engine))
+            .find(|_| left_at.get().is_some())
+            .expect("CONTROL: a get waits for room");
+    }
+    let others: &[(&str, Waits)] = &[
+        #[cfg(wz_told_at_once)]
+        ("declaration", declares_until),
+        #[cfg(feature = "query")]
+        ("get", asks_until),
+    ];
+    let wrong = core::cell::RefCell::new(Vec::new());
+    for &(other, waits) in others {
+        for leaves in LEAVES {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (_router, engine) = session_of(&sim, Session::Peer, SendWithoutLink::Refuse);
+                let left_at = leaves_in_the_next_wait(&sim, &engine, leaves);
+                waits(&engine, &left_at);
+                let (told, _) = Call::Blocking.make(&engine);
+                if told != Told::Sent {
+                    let told = format!("{other} {leaves:?}: {told:?} (seed {seed:#x})");
+                    wrong.borrow_mut().push(told);
+                }
+            });
+        }
+    }
+    let wrong = wrong.into_inner();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A declaration that waits for its link's room, in a session that tells its peer of each as it is
+/// made, returns as the link's peer leaves. CONTROL: one of them waited. Turned red by a change that
+/// waits for the room of a link whose peer left to the end of its wait (`replay::at_once`).
+#[cfg(wz_told_at_once)]
+#[test]
+fn a_declaration_whose_peer_leaves_in_its_wait_returns_then() {
+    let wrong = core::cell::RefCell::new(Vec::new());
+    for leaves in LEAVES {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_router, engine) = session_of(&sim, Session::Client, SendWithoutLink::Refuse);
+            let left_at = leaves_in_the_next_wait(&sim, &engine, leaves);
+            declares_until(&engine, &left_at);
+            let after_us = since(&sim, &left_at);
+            if after_us > ANSWERS_US {
+                let late = format!("{leaves:?}: after {after_us} us (seed {seed:#x})");
+                wrong.borrow_mut().push(late);
+            }
+        });
+    }
+    let wrong = wrong.into_inner();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The key the peer sends the session's own subscriber.
+const IN: &str = "demo/in";
+
+/// How many samples the peer sends while a call waits.
+const SAMPLES: usize = 12;
+
+/// The samples the peer sends: small ones, and ones each in a batch of its own, which no receive
+/// buffer holds together.
+static SMALL: [[u8; 1]; SAMPLES] = numbered();
+static LARGE: [[u8; 900]; SAMPLES] = numbered();
+
+/// `SAMPLES` payloads, each led by its number.
+const fn numbered<const N: usize>() -> [[u8; N]; SAMPLES] {
+    let mut made = [[0; N]; SAMPLES];
+    let mut at = 0;
+    while at < SAMPLES {
+        made[at][0] = at as u8;
+        at += 1;
+    }
+    made
+}
+
+/// Inside a wait of a call for room, the peer sends the first `each` of `left`, and the rest so
+/// inside the next waits of the same call; the room is given back in the wait after the last.
+fn send_beside(router: Rc<StandIn>, left: &'static [&'static [u8]], each: usize) {
+    if left.is_empty() {
+        return room_again(STAND_IN_AT);
+    }
+    let (now, rest) = left.split_at(each.min(left.len()));
+    for one in now {
+        router.send(Command::Push(IN, one));
+    }
+    turn_beside();
+    beside_the_next_withheld_room(move || send_beside(router, rest, each));
+}
+
+/// What the peer sends while a call waits for its link's room is the program's after the call:
+/// each sample whole, once and in its order, at steps that wait for nothing, however much of it the
+/// wait read and whether or not it outgrows what the link holds. Turned red by a wait that reads
+/// its link and tells its session of nothing held, and by one that reads past what it was handed.
+#[test]
+fn what_a_peer_sends_in_a_calls_wait_is_handed_over_after_it_whole_and_in_order() {
+    let small: Vec<&'static [u8]> = SMALL.iter().map(|one| one.as_slice()).collect();
+    let large: Vec<&'static [u8]> = LARGE.iter().map(|one| one.as_slice()).collect();
+    // The large ones fill what the link holds, after which the call waits for room alone and none
+    // of the peer's further messages ends a wait: it sends them all in one.
+    let bursts: [(&'static [&'static [u8]], usize); 2] =
+        [(small.leak(), 1), (large.leak(), SAMPLES)];
+    for (sent, each) in bursts {
+        for call in [Call::Blocking, Call::Droppable] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (router, engine) = session_of(&sim, Session::Client, SendWithoutLink::Refuse);
+                let router = Rc::new(router);
+                let received: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+                let into = Arc::clone(&received);
+                engine
+                    .declare_entity_on_wire(
+                        IN,
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                                into.lock().unwrap().push(sample.payload.to_vec());
+                            }),
+                        ),
+                    )
+                    .expect("the session declares the subscriber");
+                sim.rest(&engine);
+                sim.withhold_room(STAND_IN_AT);
+                let begun = Rc::new(Cell::new(false));
+                let (mark, beside) = (Rc::clone(&begun), Rc::clone(&router));
+                sim.beside_withheld_room(move || {
+                    mark.set(true);
+                    send_beside(beside, sent, each);
+                });
+                let (told, _) = (0..FILL)
+                    .map(|_| call.make(&engine))
+                    .find(|_| begun.get())
+                    .expect("CONTROL: a call waits for room");
+                assert_eq!(
+                    told,
+                    Told::Sent,
+                    "the room came back in the wait (seed {seed:#x})"
+                );
+                assert!(
+                    received.lock().unwrap().is_empty(),
+                    "no callback runs inside a call (seed {seed:#x})"
+                );
+                sim.rest(&engine);
+                let received = received.lock().unwrap();
+                assert!(
+                    received.iter().map(Vec::as_slice).eq(sent.iter().copied()),
+                    "{call:?} handed {:?} of {SAMPLES} (seed {seed:#x})",
+                    received.iter().map(|one| one.first()).collect::<Vec<_>>()
+                );
+            });
+        }
+    }
+}
+
+/// A put that waited as its link's peer left, and left nowhere, is counted once among the messages
+/// the session's links lost, whatever its call answered and however the peer left. So is each before
+/// it, which its link had taken and held for a stream with no room. Turned red by a link that ends
+/// with what it holds unwritten and counts none of it (`LinkTx::count_unwritten`), by a wait that
+/// ends on a link that is gone and counts nothing (`Session::count_lost_waiting`), by one that
+/// counts again what the link it asked counted (`SendWait::met`), or by a send gate that counts
+/// nothing of a put its caller is told of (`SessionLinkActions::dispatch_network_message_at`).
+#[cfg(feature = "session-counts")]
+#[test]
+fn a_put_whose_link_goes_in_its_wait_is_counted_lost_once() {
+    for session in [Session::Client, Session::Peer] {
+        for unsent in [SendWithoutLink::Refuse, SendWithoutLink::Accept] {
+            for call in [Call::Blocking, Call::Droppable] {
+                for leaves in LEAVES {
+                    each_seed(|seed| {
+                        let sim = Sim::new(seed);
+                        let (router, engine) = session_of(&sim, session, unsent);
+                        router.freeze();
+                        sim.withhold_room(STAND_IN_AT);
+                        let left = Rc::new(Cell::new(false));
+                        let (mark, clock) = (Rc::clone(&left), sim.clock());
+                        #[cfg(all(feature = "threads", not(wz_in_place)))]
+                        let beside = engine.clone();
+                        sim.beside_withheld_room(move || {
+                            clock.advance_ms(LEAVES_MS);
+                            mark.set(true);
+                            leave_stream_beside(STAND_IN_AT, leaves);
+                            #[cfg(all(feature = "threads", not(wz_in_place)))]
+                            while beside.faces_up() > 0 {
+                                let _ = wz_capi_port::SessionDrive::read(&*beside, false);
+                            }
+                        });
+                        let puts = (1..=FILL)
+                            .find(|_| {
+                                let _ = call.make(&engine);
+                                left.get()
+                            })
+                            .expect("CONTROL: a call waits for room");
+                        assert!(puts > 1, "CONTROL: the link took one before it");
+                        sim.reads_until(&engine, "the session to know of the end", || {
+                            engine.faces_up() == 0
+                        });
+                        let counts = wz_capi_port::SessionApi::session_counts(&*engine)
+                            .expect("an open session reads its counts");
+                        assert_eq!(
+                            counts.messages_lost, puts as u64,
+                            "seed {seed:#x}: {session:?} {unsent:?} {call:?} {leaves:?}"
+                        );
+                    });
+                }
+            }
+        }
+    }
 }

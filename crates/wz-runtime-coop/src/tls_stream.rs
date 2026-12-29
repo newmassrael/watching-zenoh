@@ -28,6 +28,7 @@ use core::fmt::Debug;
 use core::net::{IpAddr, SocketAddr};
 
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
+use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::read_right::ReadRight;
@@ -104,6 +105,12 @@ pub trait ChannelError: Copy + Debug {
     /// table is, a policy that cannot make a session is permanent, anything else is the other end
     /// not taking the link.
     fn link_open(self) -> LinkOpenError;
+
+    /// The channel's own number for the failure, told beside its kind; 0 where it has none, the
+    /// provided answer.
+    fn code(self) -> i32 {
+        0
+    }
 }
 
 /// One session of a secure channel, which moves its records through the stream below: each call
@@ -435,13 +442,12 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     type Error = TlsStreamError<S::Error, C::Error>;
     type Carried = crate::erased_socket::Present;
 
-    /// The stream under the channel tells its own number; the channel's failure has none.
+    /// The stream under the channel tells its own number, and the channel its own.
     fn lost_cause_of(error: &Self::Error) -> wz_session_core::link::LostCause {
         match error {
             TlsStreamError::Transport(below) => S::lost_cause_of(below),
-            TlsStreamError::Tls(_) | TlsStreamError::Overlong => {
-                wz_session_core::link::LostCause::OsError(0)
-            }
+            TlsStreamError::Tls(why) => wz_session_core::link::LostCause::of_channel(why.code()),
+            TlsStreamError::Overlong => wz_session_core::link::LostCause::OsError(0),
         }
     }
 
@@ -568,9 +574,16 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     }
 
     // The channel's own reason where it has one: a memory with no room is worth a later try, a
-    // policy that makes no session is not.
+    // policy that makes no session is not. A connection the stream below did not make is told as
+    // that stream tells it.
     fn open_refused(why: Self::Error) -> LinkOpenError {
-        tls_error(why).link_open()
+        match why {
+            TlsStreamError::Transport(below) => S::open_refused(below),
+            TlsStreamError::Tls(why) => why
+                .link_open()
+                .told_by(|| LinkCause::new(LinkCauseKind::Secure, why.code())),
+            TlsStreamError::Overlong => tls_error(why).link_open(),
+        }
     }
 
     // A wait for the peer's records tells no time, so it is counted whole.
@@ -895,8 +908,13 @@ where
 
         // The port the channel listens over is its dial's, sized by the endpoint as that dial
         // sizes one.
-        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Self::Listener, LinkOpenError> {
-            self.listen_counted_for(at, endpoint)
+        fn listen_for(
+            &self,
+            at: SocketAddr,
+            endpoint: &str,
+            row: Option<usize>,
+        ) -> Result<Self::Listener, LinkOpenError> {
+            self.listen_counted_for(at, endpoint, row)
         }
     }
 }
@@ -917,7 +935,7 @@ where
         &self,
         at: SocketAddr,
     ) -> Result<CountedTlsListener<D::Listener, P, A>, LinkOpenError> {
-        self.listen_counted_for(at, "")
+        self.listen_counted_for(at, "", None)
     }
 
     /// [`Self::listen_counted`] for `endpoint`, the port listened over handed it
@@ -926,12 +944,13 @@ where
         &self,
         at: SocketAddr,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<CountedTlsListener<D::Listener, P, A>, LinkOpenError> {
         // Checked before the port is bound, so a dial that cannot accept does not take the port.
         if self.accept.is_none() {
             return Err(LinkOpenError::Unsupported);
         }
-        let inner = self.inner.listen_for(at, endpoint)?;
+        let inner = self.inner.listen_for(at, endpoint, row)?;
         self.listener(inner)
     }
 }
@@ -1499,7 +1518,11 @@ mod tests {
         let fails = Turns(Cell::new(&[WAITS_READ, WAITS_ROOM, Err(NoRoom)]));
         let asked = Asked::default();
         let dial = TlsDial::new(asked.clone(), fails).with_budget(budget);
-        assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Exhausted));
+        // Each end told by its kind, in a build that keeps one (`call-cause`).
+        let no_room = LinkOpenError::Exhausted.told_by(|| LinkCause::UNSTATED);
+        let unanswered =
+            LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::Timeout, 0));
+        assert_eq!(dial.dial(to).err(), Some(no_room));
         assert_eq!(asked.0.get(), (100, 100), "a wait for each want");
 
         let mut begun = dial.dial_started(to).expect("the dial begins");
@@ -1507,14 +1530,11 @@ mod tests {
         assert_eq!(begun.connected(), Ok(false));
         assert_eq!(begun.connected(), Ok(false));
         let why = begun.connected().expect_err("the handshake failed");
-        assert_eq!(
-            TlsStream::<Waited, Turns>::open_refused(why),
-            LinkOpenError::Exhausted
-        );
+        assert_eq!(TlsStream::<Waited, Turns>::open_refused(why), no_room);
 
         let quiet = Asked::default();
         let dial = TlsDial::new(quiet.clone(), Turns(Cell::new(&[WAITS_READ]))).with_budget(budget);
-        assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Refused));
+        assert_eq!(dial.dial(to).err(), Some(unanswered));
         assert_eq!(quiet.0.get(), (300, 0), "the budget's waits and no more");
     }
 

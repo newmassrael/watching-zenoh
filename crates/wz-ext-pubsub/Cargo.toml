@@ -58,6 +58,11 @@ host-sync = [
 # ABI's. On by default; the zenoh-pico ABI, whose sessions keep that memory, leaves it off and keeps
 # each cache's samples there or in bytes a program lends (`CacheMemory`).
 cache-heap = []
+# What is left of an answer a cache's queryable gave no further for want of its link's room, kept in
+# the cache's memory until the host is told of room and goes on with it. For
+# a host whose engine tells it so (`SessionApi::after_answer`); off, a sample refused is warned about and
+# the answer goes on to the next, as upstream's does.
+owed-answers = ["wz-session-core/replay-cache"]
 # Which upstream's advanced rules an image links (`docs/design/advanced-bytes-by-part.md`,
 # D-S9-1): each door crate turns on the contract it hands (`AdvancedContract`), zenoh's for the
 # Rust and zenoh-c hosts and zenoh-pico's for the zenoh-pico C ABI. With one alone on, every rule
@@ -263,3 +268,6 @@ workspace = true
 when = ["advanced-publisher", "advanced-subscriber"]
 one-of = ["std", "host-sync"]
 says = "the advanced publisher and subscriber take a lock"
+
+[package.metadata.wz.basis]
+owed-answers = "use: A subscriber on a slow link is given the whole of what a cache keeps for it, the answer going on as its link has room."

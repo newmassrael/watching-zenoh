@@ -28,6 +28,27 @@ fn at(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
 }
 
+/// A datagram its stack refused alone is told as no room to send where that is why, whatever number
+/// the stack said it by, and as the number is read for any other loss; one with no number is told
+/// as such. Turned red by a want of room told by the number alone, which no table reads as one.
+#[cfg(feature = "call-cause")]
+#[test]
+fn a_datagram_refused_alone_is_told_by_its_loss_and_its_number() {
+    use wz_session_core::link::LinkCause;
+    let room = |native| LinkCause::new(LinkCauseKind::SendRoom, native);
+    assert_eq!(refused_for(DatagramLoss::NoRoom, Some(105)), room(105));
+    assert_eq!(refused_for(DatagramLoss::NoRoom, None), room(0));
+    for loss in [DatagramLoss::Oversize, DatagramLoss::Refused] {
+        for code in [90, 101, 113] {
+            assert_eq!(refused_for(loss, Some(code)), LinkCause::of_os_error(code));
+        }
+        assert_eq!(
+            refused_for(loss, None),
+            LinkCause::new(LinkCauseKind::Other, 0)
+        );
+    }
+}
+
 /// A stream socket that writes down every call it is asked and how often it is dropped, and
 /// answers each read with its own mark.
 struct Probe {
@@ -124,7 +145,11 @@ impl StreamSocket for Probe {
     }
 
     fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
-        Some(crate::session_drive::PeerCounts { acked: 7, came: 9 })
+        Some(crate::session_drive::PeerCounts {
+            acked: 7,
+            came: 9,
+            held: 5,
+        })
     }
 }
 
@@ -398,7 +423,11 @@ fn each_call_reaches_the_socket_it_was_made_for() {
     assert_eq!(
         (a.peer_counts(), p.peer_counts()),
         (
-            Some(crate::session_drive::PeerCounts { acked: 7, came: 9 }),
+            Some(crate::session_drive::PeerCounts {
+                acked: 7,
+                came: 9,
+                held: 5
+            }),
             None
         ),
         "a stream says what its stack counts of its peer as its type says"

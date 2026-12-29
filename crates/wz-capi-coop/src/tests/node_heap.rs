@@ -26,13 +26,6 @@ const ANSWERS: &[InterestAnswer] = if cfg!(feature = "interest-answer") {
     &[InterestAnswer::Off]
 };
 
-/// The blocks of the heap a node that answers no Interest takes for its first client: two for
-/// each kind of declaration it tells the client unasked (the client's entry among the faces told
-/// so, and the first leaf of them), and one for the interest in every key it is held as having.
-/// They are made as the client comes, since the tables of what faces ask for have no room made
-/// with the router (`docs/design/node-on-first-client.md`, section 10).
-const TOLD_UNASKED: u64 = if cfg!(feature = "liveliness") { 7 } else { 5 };
-
 /// The host `10.0.0.{last}` of the world.
 fn host(last: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
@@ -137,10 +130,10 @@ fn a_peer_becomes_a_node_with_the_router_of_its_open() {
 
 /// What a listening peer takes of the heap as its first client comes, beside each of [`FACES`]
 /// peers it holds: printed, over what the same client costs a peer that becomes no node, and no
-/// more than that where it holds no peer and answers its faces' Interests. One that answers none
-/// takes [`TOLD_UNASKED`] more. The CONTROL is that it is a node by then. Turned red by a place of
-/// the first face, or a list of the faces taken over, that is made as the client comes, and by one
-/// more block for what the client is told unasked.
+/// more than that where it holds no peer, whether it answers its faces' Interests or tells its
+/// client all it holds unasked. The CONTROL is that it is a node by then. Turned red by a place of
+/// the first face, or a list of the faces taken over, that is made as the client comes, and by an
+/// entry of its own for a client told unasked (`RouterFaceState::told_unasked`).
 #[test]
 fn what_a_first_client_takes_of_the_heap_by_the_peers_beside_it() {
     for &answer in ANSWERS {
@@ -172,12 +165,8 @@ fn what_a_first_client_takes_of_the_heap_by_the_peers_beside_it() {
                 "first client beside {faces} peer(s), answer {answer:?}: {node:?} blocks and bytes, \
                  {none:?} of no node"
             );
-            let unasked = match answer {
-                InterestAnswer::Off => TOLD_UNASKED,
-                InterestAnswer::On => 0,
-            };
             assert!(
-                faces > 0 || node.0 == none.0 + unasked,
+                faces > 0 || node.0 == none.0,
                 "answer {answer:?}: {node:?} against {none:?}"
             );
         }

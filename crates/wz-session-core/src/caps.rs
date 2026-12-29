@@ -120,6 +120,22 @@ const fn limit(stated: Option<&str>, default: usize) -> usize {
 /// rather than silently truncated.
 pub const MAX_KEYEXPR_BYTES: usize = generated::MAX_KEYEXPR_BYTES;
 
+/// The longest key, in bytes, a session reads of a peer that names it by an id: the key the peer
+/// declared under the id, and that key with what a message says after the id. Four times
+/// [`MAX_KEYEXPR_BYTES`] in a host's build, which keeps the first in its key arena at its own length
+/// and composes the second in a frame no shorter key enters; [`MAX_KEYEXPR_BYTES`] itself in an
+/// image with no operating system and on the fixed backing, whose rows are that long.
+pub const PEER_KEYEXPR_BYTES: usize = if cfg!(any(target_os = "none", feature = "bounded-heapless"))
+{
+    MAX_KEYEXPR_BYTES
+} else {
+    MAX_KEYEXPR_BYTES.saturating_mul(4)
+};
+
+/// Whether this build reads a peer's key longer than its own keys are: false where one row holds
+/// either, which then asks nothing of the longer bound.
+pub const PEER_KEYS_RUN_LONGER: bool = PEER_KEYEXPR_BYTES > MAX_KEYEXPR_BYTES;
+
 /// The integer a row that keeps a key's length beside it keeps it in: the narrowest that holds
 /// [`MAX_KEYEXPR_BYTES`], chosen when the build is made, so a build of the default bound keeps a
 /// declaration's row head as small as its fields allow and one whose bound was raised past
@@ -256,11 +272,6 @@ pub const QUERY_ATTACHMENT_MAX_BYTES: usize = generated::QUERY_ATTACHMENT_MAX_BY
 /// (`RegisterError::TableFull`) rather than growing the table.
 pub const MAX_PENDING_QUERIES: usize = generated::MAX_PENDING_QUERIES;
 
-/// The pending queries a session opens with room for where nothing states a number: the build's
-/// [`MAX_PENDING_QUERIES`] but in a zenoh preset's build, which lets a session state more than it
-/// opens with.
-pub const MAX_PENDING_QUERIES_UNRAISED: usize = generated::MAX_PENDING_QUERIES_UNRAISED;
-
 /// How many queries a peer sent over one link the link remembers the key form of at once
 /// (`crate::shared_key_ids::LinkKeys`), so that a reply names its key as the query did. The
 /// queries are the peer's, not this node's, so the count is not [`MAX_PENDING_QUERIES`]: a query
@@ -330,11 +341,6 @@ pub const MAX_DECLARED_KEYEXPRS: usize = generated::MAX_DECLARED_KEYEXPRS;
 /// The sessions a program holds through the C ABI open at once: the slots of the process's pool of
 /// sessions, reserved at the library's first object when the program reserved none.
 pub const HELD_SESSIONS: usize = generated::HELD_SESSIONS;
-
-/// How many threads may be inside the program's callbacks at once in a C ABI library without
-/// `std` and with threads: the entries of the table that marks each one, which has no
-/// thread-local storage to do it. A callback a thread past it would run is not run, and counted.
-pub const CALLBACK_THREADS: usize = generated::CALLBACK_THREADS;
 
 /// The sessions open at once in a process on the fixed storage policy: the rows of the one table a
 /// reach of a session's engine names it by (the cooperative engine's `reach`), which lie in static
@@ -456,21 +462,20 @@ const _: () = assert!(
 /// session (`net/filtering.c` `_z_write_filter_create` emits exactly one
 /// Interest per declared publisher), retired on that publisher's
 /// `Interest(Final)`. A peer with more concurrently-declared publishers than
-/// this does not get the surplus ones registered: a link's is told every subscriber by the
-/// subscriber's own key from then on, which opens no aggregated filter on another key. The table
+/// this does not get the surplus ones registered: a link's is told on their keys that a subscriber
+/// stands, so their filters stay open. The table
 /// is a linear scan on every inbound Interest and every local declare.
 pub const MAX_INBOUND_SUB_INTERESTS: usize = generated::MAX_INBOUND_SUB_INTERESTS;
 
 /// The interests of a table that lays its rows out in itself, on a policy with no pool and no
 /// allocator behind it: [`MAX_INBOUND_SUB_INTERESTS`], but 16 where a host's build bounds a peer by
-/// more than 1,024, as [`INLINE_REMOTE_DECLS`] is held.
-pub const INLINE_SUB_INTERESTS: usize = if MAX_INBOUND_SUB_INTERESTS > 1024
-    && !cfg!(any(target_os = "none", feature = "bounded-heapless"))
-{
-    16
-} else {
-    MAX_INBOUND_SUB_INTERESTS
-};
+/// more than 1,024, and no more than [`SESSION_MAX_INBOUND_SUB_INTERESTS`], as
+/// [`INLINE_REMOTE_DECLS`] is held.
+pub const INLINE_SUB_INTERESTS: usize = inline_rows(
+    MAX_INBOUND_SUB_INTERESTS,
+    16,
+    SESSION_MAX_INBOUND_SUB_INTERESTS,
+);
 
 /// Maximum number of a peer's Interests in key expressions one link keeps under the
 /// `south-on-interest` value of `key-declaration-demand`
@@ -498,14 +503,29 @@ pub const MAX_PEER_KEYEXPR_ALIASES: usize = generated::MAX_PEER_KEYEXPR_ALIASES;
 /// The aliases of a table that lays its rows out in itself, on a policy with no pool and no
 /// allocator behind it: [`MAX_PEER_KEYEXPR_ALIASES`], but the 16 of a microcontroller's image where
 /// a host's build bounds a peer by more than 1,024, whose rows are addresses in a pool and would be
-/// memory of every face here.
-pub const INLINE_KEY_ALIASES: usize = if MAX_PEER_KEYEXPR_ALIASES > 1024
-    && !cfg!(any(target_os = "none", feature = "bounded-heapless"))
-{
-    16
-} else {
-    MAX_PEER_KEYEXPR_ALIASES
-};
+/// memory of every face here; and no more than a session holds of all its peers
+/// ([`SESSION_MAX_PEER_KEYEXPR_ALIASES`]), which no pool counts there.
+pub const INLINE_KEY_ALIASES: usize = inline_rows(
+    MAX_PEER_KEYEXPR_ALIASES,
+    16,
+    SESSION_MAX_PEER_KEYEXPR_ALIASES,
+);
+
+/// The rows a table that lays them out in itself has for one peer: `peer`, a peer's bound, but
+/// `few` where a host's build bounds a peer by more than 1,024; and never more than `session`, the
+/// bound of all the session's peers together, as no pool counts them for such a table.
+const fn inline_rows(peer: usize, few: usize, session: usize) -> usize {
+    let rows = if peer > 1024 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
+        few
+    } else {
+        peer
+    };
+    if rows < session {
+        rows
+    } else {
+        session
+    }
+}
 
 /// Maximum number of entries of the key-id dictionary every node of a deployment shares
 /// (`shared-key-ids`, the `shared_key_ids` module): a dictionary of more is refused when it is
@@ -532,13 +552,8 @@ pub const MAX_REMOTE_DECLS: usize = generated::MAX_REMOTE_DECLS;
 
 /// The declarations of one kind of a table that lays its rows out in itself, on a policy with no pool
 /// and no allocator behind it: [`MAX_REMOTE_DECLS`], but 256 where a host's build bounds a peer by
-/// more than 1,024, as [`INLINE_KEY_ALIASES`] is held.
-pub const INLINE_REMOTE_DECLS: usize =
-    if MAX_REMOTE_DECLS > 1024 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
-        256
-    } else {
-        MAX_REMOTE_DECLS
-    };
+/// more than 1,024, and no more than [`SESSION_MAX_REMOTE_DECLS`], as [`INLINE_KEY_ALIASES`] is held.
+pub const INLINE_REMOTE_DECLS: usize = inline_rows(MAX_REMOTE_DECLS, 256, SESSION_MAX_REMOTE_DECLS);
 
 /// Maximum number of replies ONE session's consolidating gets hold back, the latest
 /// of each key until the get's `Final` (the deploy `limits` key `pending_replies`):
@@ -878,6 +893,13 @@ pub const TX_NO_PROGRESS_WINDOW_US: usize = generated::TX_NO_PROGRESS_WINDOW_US;
 #[cfg(feature = "tx-expiry-run")]
 pub const TX_EXPIRY_CLOSE_AFTER: usize = generated::TX_EXPIRY_CLOSE_AFTER;
 
+/// How long, in milliseconds, a stream link may owe its peer bytes of which it takes none before
+/// the session ends it as one whose lease ran out (`crate::transport_timers`). `0`, the default,
+/// never ends one for it. Only a build with `reader-never-waits` has it. A time and not a table
+/// size: it sizes no memory.
+#[cfg(feature = "reader-never-waits")]
+pub const LINK_TX_NO_PROGRESS_MS: usize = generated::LINK_TX_NO_PROGRESS_MS;
+
 /// How long, in microseconds, a stream link's close waits for its peer once its own sending half
 /// has ended behind the last byte, for the peer's stack to have every byte or, over a stack that
 /// cannot tell, for the peer to end its own stream; never less than the keep-alive interval, which
@@ -887,6 +909,18 @@ pub const TX_EXPIRY_CLOSE_AFTER: usize = generated::TX_EXPIRY_CLOSE_AFTER;
 /// constant of its build
 /// (`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `static ref TCP_LINGER_TIMEOUT: i32 = 10;`).
 pub const LINK_CLOSE_LINGER_US: usize = generated::LINK_CLOSE_LINGER_US;
+
+/// How long, in microseconds, a message that may be dropped waits in all for room on the links of its
+/// peers where nothing of its session states a wait
+/// (`crate::session_init_params::WAIT_BEFORE_DROP_US`); `0` waits for nothing. A time and not a
+/// table size: it sizes no memory.
+pub const WAIT_BEFORE_DROP_US: usize = generated::WAIT_BEFORE_DROP_US;
+
+/// How long, in microseconds, a message that may not be dropped waits for a peer that takes nothing
+/// where nothing of its session states a wait
+/// (`crate::session_init_params::WAIT_BEFORE_CLOSE_US`); `0` waits for nothing. A time and not a
+/// table size: it sizes no memory.
+pub const WAIT_BEFORE_CLOSE_US: usize = generated::WAIT_BEFORE_CLOSE_US;
 
 /// How many bytes of a peer's cookie a session keeps on the `session-slot` profile
 /// (`crate::session_init_params::COOKIE_MAX`): each buffer that holds one is this long. The default
@@ -1097,13 +1131,6 @@ pub const PICO_CONNECT_TIMEOUT_MS: usize = generated::PICO_CONNECT_TIMEOUT_MS;
 /// `if ((_z_wbuf_len(dbuf) + msg->_payload.len) > Z_FRAG_MAX_SIZE) {`), so it is the
 /// `LinkRxConf` those sessions are given.
 pub const PICO_FRAG_MAX_BYTES: usize = generated::PICO_FRAG_MAX_BYTES;
-
-/// Whether a link may rejoin a message longer than a store sized by the build's bounds keeps, its
-/// length in 16 bits: one whose chains grow to the session's own bound (`growing-chains`), or a
-/// build that rejoins more than those bits count. A host that keeps such a Request nowhere leaves
-/// it unread instead ([`crate::driver_loop::EventSink::leaves_long_request`]).
-pub const REJOINS_PAST_A_STORE: bool =
-    cfg!(feature = "growing-chains") || PICO_FRAG_MAX_BYTES > u16::MAX as usize;
 
 /// How long, in milliseconds, a session that dials a lost endpoint again waits between rounds of
 /// dials, and before the first under the reconnect policy fixed-interval: zenoh-pico's reopen,

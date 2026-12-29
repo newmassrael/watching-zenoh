@@ -71,8 +71,7 @@ typedef uint8_t zext_replay_live_t;
 /* ================================================ the replay cache
  *
  * What each publisher of a message last sent, for a subscriber that arrives
- * later. Part of the unstable surface, and present only in a build with the
- * replay-cache capability.
+ * later. Requires: replay-cache. Stable.
  *
  * THE PUBLISHER keeps a ring of depth frames per instance of the message, in
  * the program's storage, each frame exactly as it was sent (a protection
@@ -101,9 +100,13 @@ typedef uint8_t zext_replay_live_t;
  * An answer longer than its link takes at once goes on past the query's
  * callback, each time the session has room again. Up to 32 go on side by side,
  * each at the pace of its own link: a peer that stops reading holds up its own
- * answers and no other's. A final says that every frame of the answer went
+ * answers and no other's. A query that comes while 32 of a publisher's go on
+ * waits until one of them is over, behind those that wait already, and is
+ * answered as one that comes then: what is put meanwhile goes out live and is in
+ * its answer. A final says that every frame of the answer went
  * before it, but behind an error reply, which ends an answer that cannot be
- * finished: the cache was dropped, the query came past those 32, or the program
+ * finished: the cache was dropped, the session had no memory left to keep the
+ * query in, or the program
  * recorded so much since the answer began that the storage, which keeps the
  * frames an answer has yet to send, had no place for one more; the answer
  * furthest behind is cut then. An answer waits for its link for as long as that
@@ -119,8 +122,11 @@ typedef uint8_t zext_replay_live_t;
  * link was lost appears again as the link comes back, and is asked again for
  * what it sent meanwhile. The link to it is told the subscriber first, at
  * whatever pace the session tells its declarations, so what the publisher
- * puts after its answer reaches the subscriber. The replies enter the
- * receive path of the live samples: one receiving judge, which the
+ * puts after its answer reaches the subscriber. A publisher that only a
+ * multicast group reaches never appears, as the members of a group are not
+ * listened to (zext/routing.h): its live samples are heard, but no query is
+ * made for what it sent before, which needs a unicast link to it. The replies
+ * enter the receive path of the live samples: one receiving judge, which the
  * subscriber takes, judges both, and a reply that repeats the judge's baseline
  * frame, or is behind it by less than depth, is dropped. A round ends when
  * every query ended, or is abandoned when the progress deadline (from the last
@@ -166,9 +172,10 @@ typedef struct zext_replay_publisher_counts_t {
   uint64_t deferred_overwritten; /* events a link was to have behind its answer
                                     and has not, one for each link: too many
                                     were held, or the link was lost. This one
-                                    and the next may fall again by a frame
-                                    counted while it was being sent that then
-                                    went */
+                                    and the next count a frame held for every
+                                    link once, however many links there are,
+                                    and may fall again by a frame counted while
+                                    it was being sent that then went */
   uint64_t periodic_replaced; /* periodic frames a link was to have so and has
                                  not: replaced by a later one, or so lost */
   uint64_t answers;
@@ -365,8 +372,10 @@ typedef struct zext_replay_subscriber_counts_t {
   uint64_t declarations_lost; /* since revision
                                  @abi-revision(replay-declarations-lost):
                                  declarations of the publishers' queryables
-                                 the watch lost (ZEXT_DECLARATION_LOST); not
-                                 zero, the rounds may miss a publisher or wait
+                                 the watch lost (ZEXT_DECLARATION_LOST). The
+                                 subscriber then reads what each peer holds from
+                                 the start and asks a publisher it missed; until
+                                 it has, the rounds may miss a publisher or wait
                                  on one that went */
 } zext_replay_subscriber_counts_t;
 
@@ -410,7 +419,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_new(
     zext_moved_closure_replay_sample_t *callback,
     const zext_replay_subscriber_options_t *options);
 
-/* Judge the deadlines now and hand on what an ended round released. */
+/* Judge the deadlines now and hand on what an ended round released, and read
+ * what each peer holds again where the watch lost declarations and the session
+ * had no listener to spare then (declarations_lost). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_replay_subscriber_poll(const zext_loaned_replay_subscriber_t *this_);
 /* ZEXT_REPLAY_ROUND_*, or ZEXT_REPLAY_NO_SUBSCRIBER. */

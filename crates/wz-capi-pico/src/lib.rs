@@ -760,8 +760,30 @@ mod last_timestamp;
     )
 ))]
 pub(crate) use wz_capi_port::lent;
-#[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
+#[cfg(any(
+    feature = "app-transport",
+    feature = "link-event-cause",
+    feature = "call-cause"
+))]
 pub mod link_cause;
+// Why the last call that failed on a thread failed: a record each thread has of its own, which a
+// kernel gives an image no place for.
+// A wz door (`zext.h`) of the unstable surface reads it.
+#[cfg(feature = "call-cause")]
+pub mod call_cause;
+// What came of one endpoint of a session, tried and not up among them: a wz door (`zext.h`) of the
+// unstable surface, of the same table of causes.
+#[cfg(feature = "call-cause")]
+pub mod session_endpoint;
+#[cfg(all(
+    feature = "call-cause",
+    feature = "multi-thread",
+    not(any(unix, windows))
+))]
+compile_error!(
+    "`call-cause` keeps a record for each thread, which this target gives a library no place for: \
+     build it without `multi-thread`, or leave `call-cause` out"
+);
 // Which end opened each link of a session and whether its declarations are synced: wz doors
 // (`zext.h`) of the unstable surface, read beside pico's link through the session.
 #[cfg(feature = "link-facts")]
@@ -962,7 +984,6 @@ pub mod session;
 mod callbacks;
 mod session_ext;
 // The value of this ABI's a session keeps, which an entity reaches through its engine.
-#[cfg(wz_session_value)]
 mod session_value;
 // One session in several groups, each a row of the config: wz doors (`zext.h`) of the unstable
 // surface.
@@ -1032,7 +1053,6 @@ mod sim_world;
     feature = "connectivity",
     feature = "time-base",
     feature = "config-policy",
-    feature = "config-limits",
     any(
         all(
             feature = "multi-thread",
@@ -1045,7 +1065,8 @@ mod sim_world;
             feature = "segment-sender",
             feature = "transfer-sender",
             feature = "replay-cache",
-            feature = "link-facts"
+            feature = "link-facts",
+            feature = "config-limits"
         )
     )
 ))]
@@ -1059,7 +1080,36 @@ mod scout_world;
 #[cfg(all(test, feature = "time-base"))]
 #[cfg_attr(not(any(feature = "scout", feature = "scout-mcu")), allow(dead_code))]
 mod world_time;
+// The answers of the library's caches to a peer that stops reading, over the simulated world.
+#[cfg(all(
+    test,
+    not(wz_additional_apart),
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "config-policy",
+    feature = "advanced",
+    feature = "query",
+    feature = "replay-cache"
+))]
+mod cache_answer_world;
 // Sessions of the simulated world whose stream the program's stack loses, and the dial again.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+// The one-thread arm leaves out the tests of a write's plan, and with them what they alone call.
+#[cfg_attr(not(feature = "multi-thread"), allow(dead_code))]
+mod redial_world;
+// What a session told to stamp its writes is heard with, in the simulated world.
 #[cfg(all(
     test,
     feature = "app-transport",
@@ -1068,9 +1118,15 @@ mod world_time;
     feature = "config-drive",
     feature = "multi-thread",
     feature = "connectivity",
-    feature = "time-base"
+    feature = "time-base",
+    any(
+        feature = "config-limits",
+        feature = "config-policy",
+        feature = "entropy-source",
+        feature = "link-tasks"
+    )
 ))]
-mod redial_world;
+mod stamped_writes;
 // A session of the simulated world whose own lease is shorter than its peer's keep-alive period,
 // held for the peer's lease.
 #[cfg(all(
@@ -1429,6 +1485,10 @@ mod layout_pins {
             "z_owned_encoding_t" => size_of::<crate::encoding::z_owned_encoding_t>(),
             // What the layer writes of an owned sample is its cell; the block's padding is inert.
             "z_owned_sample_t" => size_of::<crate::pubsub::SampleCell>(),
+            // Of a query and a reply, the handle and the word behind it.
+            "z_owned_query_t" | "z_owned_reply_t" => {
+                crate::handlers::channel_element_bytes(size_of::<crate::abi::Cell<()>>())
+            }
             "z_owned_closure_query_t" => size_of::<crate::query::z_owned_closure_query_t>(),
             "z_owned_queryable_t" => size_of::<crate::query::z_owned_queryable_t>(),
             "z_owned_querier_t" => size_of::<crate::querier::z_owned_querier_t>(),
@@ -1474,7 +1534,7 @@ mod layout_pins {
         assert_eq!(unnamed, absent, "the types this build does not declare");
         assert_eq!(
             checked + unnamed.len(),
-            13,
+            15,
             "every pin of the file was read"
         );
     }
@@ -1482,10 +1542,7 @@ mod layout_pins {
     #[test]
     fn an_element_pinned_by_its_handle_holds_the_handle_first() {
         let named: Vec<&str> = pins("WZ_PIN_HANDLE(").map(|(name, _)| name).collect();
-        assert_eq!(
-            named,
-            ["z_owned_query_t", "z_owned_reply_t", "z_owned_reply_err_t"]
-        );
+        assert_eq!(named, ["z_owned_reply_err_t"]);
         assert_eq!(offset_of!(crate::pubsub::z_owned_sample_t, handle), 0);
         assert_eq!(offset_of!(crate::query::z_owned_query_t, handle), 0);
         assert_eq!(offset_of!(crate::get::z_owned_reply_t, handle), 0);

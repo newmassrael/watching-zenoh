@@ -3827,13 +3827,13 @@ layer_c0_test_discipline() {
     # the census two lines down; the hosted lanes run ubuntu-22.04 / python
     # 3.10, so C0 died in `import` on the first hosted run and hid the 29 steps
     # behind it, while staying green on the 3.12 workstation that verified the
-    # round. Two arms: `ast.parse(feature_version=)` for grammar (no table --
-    # CPython's parser knows when each construct arrived) and a short
-    # self-checking table for stdlib modules newer than the floor. The floor is
-    # DERIVED from `runs-on:` rather than written down, so bumping the image
-    # moves it. Enforcement MEASURED on four arms: the y605 import verbatim, a
-    # PEP 695 alias, an unrecorded runner image, and a misspelt table entry.
-    _runci_leg python_floor_lint -- python3 scripts/lib/python_floor_lint.py
+    # round. Its verdict is the floor's own on every interpreter: the floor's
+    # grammar, and the names its stdlib holds as the floor listed them
+    # (scripts/lib/python_floor_names.txt), which a run on the floor, this
+    # lane's hosted one, holds to that python. The floor is DERIVED from
+    # `runs-on:` rather than written down, so bumping the image moves it.
+    _runci_leg python_floor_lint.selftest -- python3 scripts/lib/python_floor_lint.py --selftest
+    _runci_leg python_floor_lint --after python_floor_lint.selftest -- python3 scripts/lib/python_floor_lint.py --check
     # A module of scripts/lib that imports a sibling puts its own directory on sys.path
     # first: `python3 -I` (the hooks' spelling) leaves the script's directory off it, so
     # a module that leaned on it ran when called one way and failed the other. An ast read.
@@ -6987,8 +6987,9 @@ layer_c1mq_model_checked_doors() {
 # model's clock, every schedule within a preemption bound and runs drawn by PCT's priorities from a
 # fixed seed, a deadlock a failure rather than a hang. Each verdict is a function of the sources.
 # The reply channel's waits (`src/placed_channel.rs`, its deadline, a put and a close from another
-# thread) and the session's time given to threads at once (`src/last_timestamp.rs`, `src/pubsub.rs`)
-# run under it too, as unit tests of the library behind the same feature.
+# thread), a full fifo's push beside its handler's end (`src/handlers.rs`) and the session's time
+# given to threads at once (`src/last_timestamp.rs`, `src/pubsub.rs`) run under it too, as unit tests
+# of the library behind the same feature.
 #
 # `hub-close` is the engine's own: the close of a routing hub beside a step that sends on its face
 # and its own read, in every schedule of one preemption, most of an hour in one test and the bound of
@@ -7015,15 +7016,15 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg matching-reenter -- _runci_guarded_test "C1mc matching-reenter" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_matching_callback_that_reenters_its_session_returns_in_every_schedule --test-threads=1
     _runci_leg matching-listener-release -- _runci_guarded_test "C1mc matching-listener-release" \
-        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop models::two_stops_of_the_read_task_both_wait_for_its_running_callback models::a_callback_is_refused_the_stop_two_other_threads_wait_on models::a_start_beside_a_stop_waits_for_the_stopped_tasks_callback models::a_callback_is_refused_the_start_of_the_task_being_stopped models::an_arm_beside_a_stop_waits_for_nothing models::two_closes_both_wait_for_the_read_tasks_running_callback --test-threads=1
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop models::two_stops_of_the_read_task_both_wait_for_its_running_callback models::a_callback_is_refused_the_stop_two_other_threads_wait_on models::a_start_beside_a_stop_waits_for_the_stopped_tasks_callback models::a_callback_is_refused_the_start_of_the_task_being_stopped models::an_arm_beside_a_stop_waits_for_nothing models::a_listener_lists_a_peer_whose_open_returned models::two_closes_both_wait_for_the_read_tasks_running_callback --test-threads=1
     _runci_leg stop-deadline -- _runci_guarded_test "C1mc stop-deadline" \
-        cargo test -p wz-capi-pico --features "$features,task-deadlines" --test model_sessions -- models::a_stop_beside_another_gives_up_at_its_own_deadline models::two_stops_of_the_read_task_both_wait_for_its_running_callback models::a_callback_is_refused_the_stop_two_other_threads_wait_on models::a_start_beside_a_stop_waits_for_the_stopped_tasks_callback models::a_callback_is_refused_the_start_of_the_task_being_stopped models::an_arm_beside_a_stop_waits_for_nothing --test-threads=1
+        cargo test -p wz-capi-pico --features "$features,task-deadlines,connectivity" --test model_sessions -- models::a_stop_beside_another_gives_up_at_its_own_deadline models::two_stops_of_the_read_task_both_wait_for_its_running_callback models::a_callback_is_refused_the_stop_two_other_threads_wait_on models::a_start_beside_a_stop_waits_for_the_stopped_tasks_callback models::a_callback_is_refused_the_start_of_the_task_being_stopped models::an_arm_beside_a_stop_waits_for_nothing models::a_listener_lists_a_peer_whose_open_returned models::a_watcher_declared_as_an_open_returns_hears_the_peer_once --test-threads=1
     _runci_leg publisher-drop -- _runci_guarded_test "C1mc publisher-drop" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop --test-threads=1
     _runci_leg close-burst -- _runci_guarded_test "C1mc close-burst" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_burst_of_small_puts_before_a_close_is_not_left_in_the_open_frame --test-threads=1
     _runci_leg round-trips -- _runci_guarded_test "C1mc round-trips" \
-        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- round_trip --test-threads=1
+        cargo test -p wz-capi-pico --features "$features,config-limits" --test model_sessions -- round_trip --test-threads=1
     _runci_leg close-refuses-writes -- _runci_guarded_test "C1mc close-refuses-writes" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session --test-threads=1
     _runci_leg teardown -- _runci_guarded_test "C1mc teardown" \
@@ -7035,9 +7036,9 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg blocking-past-lease -- _runci_guarded_test "C1mc blocking-past-lease" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read --test-threads=1
     _runci_leg quick -- _runci_guarded_test "C1mc quick" \
-        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::an_idle_close_returns_without_waiting_on_the_clock models::an_open_its_peer_never_answers_fails_as_its_time_passes models::a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout models::a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery models::a_session_opened_without_its_read_task_is_stepped_by_the_program --test-threads=1
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::an_idle_close_returns_without_waiting_on_the_clock models::an_open_its_peer_never_answers_fails_as_its_time_passes models::a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout models::a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery models::a_session_opened_without_its_read_task_is_stepped_by_the_program models::an_undeclare_returns_once_the_handler_of_its_full_channel_is_let_go --test-threads=1
     _runci_leg channel-waits -- _runci_guarded_test "C1mc channel-waits" \
-        cargo test -p wz-capi-pico --features "$features" --lib -- placed_channel::tests::replies::a_receive_waits_until_its_deadline placed_channel::tests::replies::a_waiting_receive_takes_what_another_thread_puts placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close --exact --test-threads=1
+        cargo test -p wz-capi-pico --features "$features" --lib -- placed_channel::tests::replies::a_receive_waits_until_its_deadline placed_channel::tests::replies::a_waiting_receive_takes_what_another_thread_puts placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close handlers::tests::a_callback_at_a_full_fifo_ends_beside_its_handlers_end_in_every_schedule --exact --test-threads=1
     _runci_leg session-time -- _runci_guarded_test "C1mc session-time" \
         cargo test -p wz-capi-pico --features "$features,advanced-node-clock" --lib -- last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times pubsub::one_session_time_tests::a_history_clock_set_beside_a_stamping_program_keeps_one_order --exact --test-threads=1
     _runci_leg supervision-doors -- _runci_guarded_test "C1mc supervision-doors" \
@@ -17178,7 +17179,7 @@ layer_c1bs_live_capture() {
             echo "  C1bs FAIL: could not locate the built test binary" >&2
             return 1
         fi
-        bin="$WZ_ARTIFACTS/crates/$bin"
+        bin="$WZ_ARTIFACTS/$bin"
     }
         # Three ways to hold CAP_NET_RAW, tried in this order: the process already
         # has it, non-interactive sudo (a hosted runner), or the namespace sandbox of
@@ -22013,11 +22014,11 @@ layer_p_throughput_differential() {
 # `WZ_STABILITY_CYCLES` pairs in sequence. With none of them set it is bounded at a few minutes.
 # What it covers and how to read a red: docs/capi-pico-stability.md.
 #
-# Two legs over the stress executable of wz-capi-pico (`tests/stability.rs`, whose four tests are
+# Two legs over the stress executable of wz-capi-pico (`tests/stability.rs`, whose tests are
 # `#[ignore]`d so that no default sweep runs them), the memory legs and the link legs:
 #
-#   1. The four tests in a debug build: the three storms, and the reading of a storm's refusals
-#      by their cause, which is held with the storms it judges. Worker threads put, get and declare while a chaos thread
+#   1. Its tests in a debug build: the three storms, and those of how a storm reads a refusal by
+#      its cause, which are held with the storms they judge. Worker threads put, get and declare while a chaos thread
 #      closes and reopens the sessions under them, over a transport the program supplies that
 #      blocks, splits, loses and cuts what it is handed (seeded). A watchdog aborts the run with
 #      every thread's state when one stops; the runtime's lock-order checker stops a thread that
@@ -22030,6 +22031,8 @@ layer_p_throughput_differential() {
 #      (measured on one build host, at main and at the fourth PoC landing alike: +4 allocations
 #      a pair for seven pairs, then flat, then fewer as idle threads end; six pairs read
 #      [140, 144, 148, 152, 152, 156] and failed the bound of 8 with nothing leaked).
+#      `WZ_TEST_ALONE` says to the test that this process is its own (wz_host_test_support,
+#      `ran_alone`): it would otherwise run in a child, which valgrind does not follow.
 #
 # The seed is printed; `WZ_STABILITY_SEED` set to it runs the same mix again. With none set the lane
 # takes one from the clock, so successive runs explore different mixes.
@@ -22078,7 +22081,8 @@ print(found[0])')" || [[ -z "$bin" ]]; then
             return 1
         fi
         if ! _runci_guarded_test "Layer S (the sequential sessions under valgrind)" \
-            env WZ_STABILITY_CYCLES="${WZ_STABILITY_VALGRIND_CYCLES:-16}" WZ_STABILITY_TIME_SCALE=20 \
+            env WZ_TEST_ALONE=1 \
+            WZ_STABILITY_CYCLES="${WZ_STABILITY_VALGRIND_CYCLES:-16}" WZ_STABILITY_TIME_SCALE=20 \
             valgrind --error-exitcode=97 --leak-check=full --errors-for-leak-kinds=definite \
             --show-leak-kinds=definite "$bin" --ignored --nocapture --test-threads=1 --exact \
             sessions_opened_and_closed_in_sequence_leave_no_allocation_behind; then
@@ -27679,6 +27683,11 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_stale_frame_amid_fragments_ends_the_message_on_zenoh_pico_alone_on_wz_and_on_the_original" \
         "${WZ_TEST_PREFIX}a_message_is_joined_across_a_frame_on_zenoh_pico_alone_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests fragment_rx_twice_and_diff
+    _runci_leg an-extension-of-the-reserved-encoding --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc an extension of the reserved encoding is read past on zenoh-pico alone" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}an_extension_of_the_reserved_encoding_is_read_past_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests reply_ext_chain_twice_and_diff
     _runci_leg a-reply-carrying-an-extension-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a Reply carrying an extension is refused by zenoh-pico alone" \
         cargo test -p wz-integration-tests \

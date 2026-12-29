@@ -78,6 +78,27 @@ void wz_tls_arena_peak_reset(void);
  */
 void wz_tls_key_store(size_t *slots, size_t *keys);
 
+/** The longest object identifier of an algorithm `wz_tls_unread` holds. */
+#define WZ_TLS_OID_MAX 16
+
+/** A certificate refused for an algorithm this library is built without. */
+struct wz_tls_unread {
+	/** Which certificate, 1 for the first, or 0: none was refused for that. */
+	unsigned certificate;
+	/** Whether it is the certificate's own key's, or 0: its signature's. */
+	int of_key;
+	/** The algorithm's object identifier, DER without its tag and length, or the curve's for a
+	 * key on one; `oid_len` is 0 for one longer than the place. */
+	unsigned char oid[WZ_TLS_OID_MAX];
+	size_t oid_len;
+};
+
+/**
+ * Which certificate of `pem` (its NUL counted in `len`) this library reads no algorithm of, the
+ * first, for a chain or roots it refused. `WZ_TLS_ARENA` only, as is `wz_tls_session_refused`.
+ */
+void wz_tls_pem_unread(const unsigned char *pem, size_t len, struct wz_tls_unread *out);
+
 struct wz_tls_identity;
 
 /**
@@ -167,6 +188,12 @@ struct wz_tls_psk {
 	size_t key_len;
 	const unsigned char *identity;
 	size_t identity_len;
+#if defined(WZ_TLS_PSK_LEGACY)
+	/** Of a stream session: whether it takes TLS 1.2 and TLS_PSK_WITH_AES_128_GCM_SHA256
+	 * (RFC 4279, RFC 5487) with a peer that speaks no TLS 1.3. Two ends that speak TLS 1.3 run
+	 * it whatever either states here (RFC 8446 section 4.1.3). 0 runs TLS 1.3 alone. */
+	int tls12;
+#endif
 };
 #endif
 
@@ -235,8 +262,10 @@ int wz_tls_dtls_payload_max(const struct wz_tls_session *s);
 #define WZ_TLS_BY_CHAIN 1
 /** One pre-shared key both ends prove, `psk`, and no certificate: over a stream TLS 1.3's
  * external key (RFC 8446 section 2.2) with the ephemeral exchange beside it, its one mode
- * (`psk_dhe_ke`), on the suite TLS_AES_128_GCM_SHA256; over datagrams DTLS 1.2 and the suite
- * TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487), as the library carries no DTLS 1.3. The key and the identity a
+ * (`psk_dhe_ke`), on the suite TLS_AES_128_GCM_SHA256, or, where the key asks for it (`tls12`)
+ * and the peer speaks no TLS 1.3, TLS 1.2 and the suite of a datagram session; over datagrams
+ * DTLS 1.2 and the suite TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487), as the library
+ * carries no DTLS 1.3. The key and the identity a
  * client sends for it and a server requires are copied by the open; a key or an identity of no
  * bytes is WZ_TLS_E_NO_TRUST, a key longer than the library holds
  * MBEDTLS_ERR_SSL_BAD_INPUT_DATA. A peer that proves another key, or names another identity,
@@ -291,6 +320,22 @@ void wz_tls_session_set_io_ctx(struct wz_tls_session *s, void *ctx);
 
 /** Advance the handshake: 0 when done, WZ_TLS_WANT_READ/WRITE to call again, or an error. */
 int wz_tls_session_handshake(struct wz_tls_session *s);
+
+/** What a session whose handshake failed was reading, for a log to say why. */
+struct wz_tls_refused {
+	/** The fatal alert the peer ended the handshake by, or -1. */
+	int alert;
+	/** The type of the handshake message read last (RFC 8446 section 4), or -1. */
+	int message;
+	/** What the peer's chain was refused for (`MBEDTLS_X509_BADCERT_*`), once it was verified. */
+	uint32_t verdict;
+	/** The first of the peer's certificates this library reads no algorithm of, where that
+	 * message was its Certificate. */
+	struct wz_tls_unread unread;
+};
+
+/** Say in `out` what `s`, whose handshake just failed, was reading. */
+void wz_tls_session_refused(const struct wz_tls_session *s, struct wz_tls_refused *out);
 
 /** The zid of the key the peer's certificate carries, once the handshake is done. */
 int wz_tls_session_peer_zid(const struct wz_tls_session *s, uint8_t zid[WZ_TLS_ZID_BYTES]);

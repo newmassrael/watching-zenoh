@@ -55,14 +55,16 @@ names, and every node, before anything is bound or dialled.
 |---|---|---|
 | `handshake_ms` | a link | how long a dialled link's dial and handshake, or a taken link's handshake, may take; the session's `open_timeout` and `accept_timeout` where unstated |
 | `crossing` | a link | `keep-each` or `tie-by-zid` for a link and one that went the other way to the same node: the session's `crossing-links` where unstated; the order two zids are tied by stays the session's `link-tie-order`, which both ends must read alike |
-| `send_ms` | a link, a group | how long a message that may not be dropped waits for room on it, at most the lease the link advertises; the session's wait where unstated. A reply a program's thread makes outside the callback, in a build of several threads, waits instead for as long as the link's peer acknowledges what it is sent, and is refused one to two of those waits after the last byte acknowledged. A message sent on several links waits on each for that link's own |
+| `send_ms` | a link, a group | how long a message that may not be dropped waits for room on it, at most the lease the link advertises; the session's wait where unstated. A reply a program's thread makes outside the callback waits 5 s where unstated, for as long as the link's peer acknowledges more of what it is sent within each wait, and is refused one to two of those waits after the last byte acknowledged. A peer whose receive buffer filled acknowledges more only once about all of it was read, so one that reads slowly needs a wait longer than that buffer divided by the rate it reads at. A message sent on several links waits on each for that link's own |
 | `retry` | a link, a group | the first and the longest of the waits between two tries of the endpoint, each twice the last: a lost link's dial, a port that could not be taken, a group that could not be joined; the build's pace where unstated |
 | `init_phase_ms`, `open_phase_ms` | a link | how long each of the two exchanges of the handshake may take, counted from its own start; the whole handshake's bound alone where unstated |
 | `first_open_ms` | a dialled link | how long the session's open waits for its first link: the longest of the endpoints it dials, the session's wait standing for one that states none, and no wait at all where each states 0 |
 | `group_keep_alive` | a group | how many keep-alives it sends in one lease, whatever its preset; a member of its own since `keep_alive`, published before it, is refused for a group |
+| `write_filter` | a link, a group | whether a write of an entity with a write filter is held back from it by what its own peer declared (`on`) or never (`off`); as the session's `write-filter-scope` says where unstated. A group is sent every write under each. A node's statement is read over its endpoint's |
 
-The last five rows are the `link-times` capability's (section 5): a build without it holds none of
-them, and its door refuses a statement that names one.
+The five rows from `send_ms` on are the `link-times` capability's and the last the
+`link-write-filter` capability's (section 5): a build without it holds none of them, and its door
+refuses a statement that names one.
 
 A node's statement is a link's: no carrier (the stack is chosen before the node is known), no
 beacon interval, no member cap, no group's keep-alives and no wait of the open for its first
@@ -89,7 +91,8 @@ machine of a link taken on the endpoint is held to it too (`accepting_inactivity
 The buffers of a link's socket are no member: upstream states them on the endpoint itself
 (`#so_sndbuf=`, `#so_rcvbuf=`, `io/zenoh-link-commons/src/lib.rs` @
 `pub const TCP_SO_SND_BUF: &str = "so_sndbuf";`), which is already one listener's or one link's,
-and the engine sizes a `tcp/` and a `tls/` socket by them (`stream-socket-buffers`). The pico
+and the engine sizes a `tcp/` and a `tls/` socket by them (`stream-socket-buffers`), and a `udp/`
+one, which upstream leaves the system's: a datagram past a full buffer is lost. The pico
 ABI keeps the two keys on such an endpoint under `link-settings`, where pico's own reading of a
 config would leave them out.
 
@@ -165,6 +168,7 @@ five asks is one statement of the same model.
 |---|---|---|---|
 | `link-settings` | off | every statement and path above but what the rows below add, their judgement at the open | refuses each door by its key (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-times` | off | a link's and a group's times in the same statement: `send_ms`, `retry`, the two exchanges' bounds, `first_open_ms`, `group_keep_alive`; implies `link-settings` | refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`) |
+| `link-write-filter` | off | the statement's `write_filter`; implies `link-settings` | refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-tasks` | off | a path's `receive` task and its `lease_apart` task; implies `link-settings` and `concurrent-reads` (`read-team` in the engine) | refuses a path that asks a task (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-dispatch` | off | a path's `dispatch_bytes` and its lane's events, callbacks and overload; implies `link-tasks` | refuses a path that asks it |
 

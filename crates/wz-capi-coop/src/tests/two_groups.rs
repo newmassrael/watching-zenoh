@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::test_groups::Groups;
-use wz_capi_port::{PeerLists, SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{KnownNode, PeerLists, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::app_transport::SessionTransport;
 use wz_session_core::link_restriction::LinkSlot;
 use wz_session_core::locality::Locality;
@@ -86,8 +86,7 @@ fn started(
         .expect("the member joins its groups")
 }
 
-/// The zids `engine` lists as members of its groups, sorted, one entry per group a member is
-/// listed in.
+/// The zids `engine` lists as members of its groups, sorted, each once whatever groups hold it.
 fn members(engine: &Engine) -> Vec<Vec<u8>> {
     let mut zids = engine.group_member_zids();
     zids.sort();
@@ -188,6 +187,101 @@ fn a_session_in_two_groups_exchanges_with_each_and_carries_nothing_between_them(
 
     for engine in [&second, &first, &both] {
         SessionDrive::close(&**engine);
+    }
+}
+
+/// A group whose endpoint states a lease of a second and ten keepalives in it, beside one that states
+/// neither, is held by its member through quiet leases: nothing is sent but keepalives for five
+/// seconds, and at every turn the member of each group lists the session. The CONTROL is the
+/// session gone silent, which the member of the stated group loses within its lease and the other
+/// still lists then. Turned red by keepalives sent at the session's pace on a group that stated a
+/// shorter lease, or by the other group's member told that lease.
+#[test]
+#[cfg(feature = "link-times")]
+fn a_member_holds_a_group_that_states_its_lease_and_keepalives_while_it_is_quiet() {
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+
+    const LEASE_MS: u64 = 1_000;
+    let turns = Turns::new(SEED);
+    let groups = Arc::new(Groups::default());
+    let mut statements = LinkStatements::new();
+    let stated = LinkSettings::default()
+        .with_lease_ms(Some(LEASE_MS))
+        .with_join_interval_ms(Some(60_000))
+        .with_group_keep_alive(Some(10));
+    statements
+        .state(FIRST, stated)
+        .expect("a lease, a beacon and a count");
+    let config = member_config(1, &[FIRST, SECOND]).stating(statements);
+    let both = open_member(&turns, &groups, 1, config).expect("the session joins its groups");
+    let first = started(&turns, &groups, 2, &[FIRST]);
+    let second = started(&turns, &groups, 3, &[SECOND]);
+    let listed = || [&first, &second].map(|engine| members(engine) == [zid(1)]);
+    turns.until("each member to list the session", || listed() == [true; 2]);
+    for _ in 0..50 {
+        turns.for_ms(LEASE_MS / 10);
+        assert_eq!(
+            listed(),
+            [true; 2],
+            "a quiet session its members still hear"
+        );
+    }
+    groups.silence(1);
+    turns.until("the stated group's member to lose the session", || {
+        !listed()[0]
+    });
+    assert!(listed()[1], "CONTROL: the other group's lease stands");
+    for engine in [&second, &first, &both] {
+        SessionDrive::close(&**engine);
+    }
+}
+
+/// A node heard in both groups is one node of the session's lists, listed once while either group
+/// hears it: the group it is lost of first, the first the session joined or the second, leaves it
+/// listed by the other, and the last takes it off. It is two sessions of one zid, one in each group,
+/// so one group loses it alone; a third member stands in the second group throughout. The CONTROLs
+/// are the groups that hold the node. Turned red by a walk that reads the members of each group in
+/// turn, which lists the node twice (`wz_capi_port::SessionApi::next_group_member`).
+#[test]
+fn a_node_heard_in_two_groups_is_listed_once_until_both_lost_it() {
+    const NODE: u8 = 0xc5;
+    for lost_first in [0, 1] {
+        let turns = Turns::new(SEED);
+        let groups = Arc::new(Groups::default());
+        let both = started(&turns, &groups, 1, &[FIRST, SECOND]);
+        let halves = [(2, FIRST), (3, SECOND)].map(|(host, group)| {
+            open_member(&turns, &groups, host, member_config(NODE, &[group]))
+                .expect("the node joins the group")
+        });
+        let third = started(&turns, &groups, 4, &[SECOND]);
+        let known = || {
+            let mut nodes = Vec::new();
+            wz_capi_port::each_known_node(&*both, |node| match node {
+                KnownNode::GroupMember(zid) => nodes.push(zid.to_vec()),
+                KnownNode::Peer(peer) => panic!("no link stands: {peer:?}"),
+            });
+            nodes.sort();
+            nodes
+        };
+        turns.until(
+            "both groups to hold the node, and the second the third",
+            || both.groups_holding(&zid(NODE)) == 2 && both.groups_holding(&zid(4)) == 1,
+        );
+        assert_eq!(known(), [zid(4), zid(NODE)], "heard in both groups");
+        assert_eq!(members(&both), [zid(4), zid(NODE)], "the members alone");
+        for (lost, holding) in [(lost_first, 1), (1 - lost_first, 0)] {
+            SessionDrive::close(&*halves[lost]);
+            turns.until("a group to lose the node", || {
+                both.groups_holding(&zid(NODE)) == holding
+            });
+            let listed = match holding {
+                0 => vec![zid(4)],
+                _ => vec![zid(4), zid(NODE)],
+            };
+            assert_eq!(known(), listed, "group {lost} lost it, {holding} left");
+        }
+        SessionDrive::close(&*third);
+        SessionDrive::close(&*both);
     }
 }
 

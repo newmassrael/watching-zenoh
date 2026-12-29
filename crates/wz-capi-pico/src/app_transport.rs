@@ -38,9 +38,7 @@ use core::hint::cold_path;
 
 use wz_capi_coop::program_port::{self, PortCalls};
 use wz_session_core::app_link_table::{AppLinkKind, DatagramFacts, DatagramMeta, InboundRefusal};
-use wz_session_core::app_transport::{
-    AppTransport, TransportHold, TransportStorage, TRANSPORT_STORAGE_BYTES,
-};
+use wz_session_core::app_transport::{AppTransport, TransportHold, TransportStorage};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::stating;
@@ -168,12 +166,14 @@ unsafe impl crate::sized_in::SizedIn for zext_datagram_meta_t {
     const BASE: usize = core::mem::offset_of!(zext_datagram_meta_t, destination);
 }
 
-/// The bytes of a transport's storage, which the program gives `zext_transport_new`.
-pub const ZEXT_TRANSPORT_STORAGE_SIZE: usize = TRANSPORT_STORAGE_BYTES;
+/// The bytes of a transport's storage, which the program gives `zext_transport_new`: this ABI's own
+/// number, past what a transport takes, since a program is compiled with it and the door is told no
+/// size. A transport that outgrows it does not build (`StorageHold::place`).
+pub const ZEXT_TRANSPORT_STORAGE_SIZE: usize = 256;
 
 /// Where a transport lies: the program's, which it keeps where it is and uses for nothing else
 /// until the transport's `drop(context)` ran; from that call on it is the program's again.
-pub type zext_transport_storage_t = TransportStorage;
+pub type zext_transport_storage_t = TransportStorage<{ ZEXT_TRANSPORT_STORAGE_SIZE / 8 }>;
 
 /// An owned transport: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -770,6 +770,47 @@ mod tests {
             1,
             "the last reference let it go"
         );
+    }
+
+    /// The storage is 256 bytes on every target, and the door writes no byte of it past the
+    /// transport and the count of its holds, so what it leaves is room for a transport to grow in.
+    /// Turned red by another size, which a program compiled before does not give, and by a door
+    /// that clears or marks the whole storage.
+    #[test]
+    fn a_transport_is_made_in_the_front_of_a_storage_of_256_bytes() {
+        const UNSET: u8 = 0xA5;
+        assert_eq!(core::mem::size_of::<zext_transport_storage_t>(), 256);
+        assert_eq!(
+            core::mem::align_of::<zext_transport_storage_t>(),
+            core::mem::align_of::<u64>()
+        );
+        let taken = core::mem::size_of::<AppTransport>().next_multiple_of(8) + 8;
+        assert!(taken < ZEXT_TRANSPORT_STORAGE_SIZE, "nothing is left over");
+        let drops = AtomicUsize::new(0);
+        let calls = zext_transport_t {
+            struct_size: core::mem::size_of::<zext_transport_t>(),
+            context: &drops as *const AtomicUsize as *mut c_void,
+            open: Some(refuse_open),
+            send: Some(refuse_send),
+            close: Some(ignore_close),
+            drained: None,
+            drop: Some(count_drop),
+            datagram_facts: 0,
+            reserved: 0,
+        };
+        let storage = storage();
+        let bytes = storage.cast::<u8>();
+        let mut this = zext_owned_transport_t::null_value();
+        // SAFETY: the storage is the test's own and writable whole; the transport is made in it and
+        // dropped once, before its last bytes are read.
+        let left = unsafe {
+            bytes.write_bytes(UNSET, ZEXT_TRANSPORT_STORAGE_SIZE);
+            assert_eq!(zext_transport_new(&mut this, storage, &calls), Z_OK);
+            zext_transport_drop(zext_transport_move(&mut this));
+            core::slice::from_raw_parts(bytes.add(taken), ZEXT_TRANSPORT_STORAGE_SIZE - taken)
+        };
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(left.iter().all(|&byte| byte == UNSET), "{left:x?}");
     }
 
     /// The program's table is read no further than its `struct_size`: this build's table whole, a

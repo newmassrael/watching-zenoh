@@ -62,6 +62,9 @@ pub(in crate::engine) struct ReserveAsks<'a, C> {
     pub(in crate::engine) config: &'a CoopConfig,
     /// The session limits the tables are held to.
     pub(in crate::engine) limits: &'a SessionLimits,
+    /// What counts the ABI's places, which the memory may commit as they are first used.
+    #[cfg(wz_rows_late)]
+    pub(in crate::engine) kinds: &'a wz_capi_port::KindRows,
     /// The texts of the endpoints, counted against the rows the plan laid out for them.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
     /// What judging the texts found before the open's frame was entered, answered where the rows
@@ -126,6 +129,10 @@ pub(in crate::engine) struct Lent<
     /// own.
     #[cfg(wz_rows_handed)]
     pub(in crate::engine) engine_rows: table_rows::EngineTableRows<Abi>,
+    /// The stores of the replies the links have no room for, one for each place a link may take, written
+    /// by nothing yet.
+    #[cfg(wz_replies_by_link)]
+    pub(in crate::engine) reply_stores: owed::LinkStores,
     /// The room of the waits the session's read makes at once, which its reader holds for the
     /// session's life (`direct::ReaderOwn`): over rows of the arena, which the image gives back
     /// with it.

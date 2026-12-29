@@ -35,7 +35,9 @@ wz_runtime_coop::with_heap_link_seams! {
 use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::locator_text::NamedHost;
 use wz_runtime_coop::stream_link::WriteWake;
-use wz_runtime_coop::udp_link::{DatagramSocket, ReceiveRoom, Received, SERVICE_WAIT_MS};
+use wz_runtime_coop::udp_link::{
+    DatagramSocket, Destination, ReceiveRoom, Received, SERVICE_WAIT_MS,
+};
 use wz_runtime_coop::ClockSource;
 
 // A unicast socket's calls as a group's member, and as a scouting window's.
@@ -668,6 +670,24 @@ unsafe fn set_option_bytes(
     }
 }
 
+/// The bytes the kernel says the buffer `name` (`SO_SNDBUF`, `SO_RCVBUF`) of `fd` holds; `None` where it
+/// refuses to say.
+pub(crate) fn buffer_held(fd: c_int, name: c_int) -> Option<c_int> {
+    let mut bytes: c_int = 0;
+    let mut len = size_of::<c_int>() as libc::socklen_t;
+    // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`' size.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            name,
+            (&mut bytes as *mut c_int).cast(),
+            &mut len,
+        )
+    };
+    (rc == 0).then_some(bytes)
+}
+
 /// Switch the boolean socket option `name` of `level` on for `fd`. Out of line: every socket a
 /// stack opens sets its flags here, one body for the call and the read of `errno`.
 #[inline(never)]
@@ -1186,7 +1206,8 @@ impl PosixUdpSocket {
     /// or was interrupted by a signal, any other failure as an error. A datagram longer than `buf`
     /// is the buffer's length, told cut by the `MSG_TRUNC` the kernel sets in the header's flags,
     /// in the same call. A datagram whose source the kernel names in a family other than the
-    /// socket's two is an error too: there is no end to judge it by.
+    /// socket's two is an error too: there is no end to judge it by. Where the datagram was sent is
+    /// told of a socket that asked ([`DatagramSocket::tell_destinations`]).
     // Out of line: both receives call it, and a copy inlined in each is larger than the call.
     #[inline(never)]
     fn receive(&self, buf: &mut [u8], flags: c_int) -> Result<Option<Received>, PosixNetError> {
@@ -1201,8 +1222,21 @@ impl PosixUdpSocket {
         msg.msg_namelen = *src.size_mut();
         msg.msg_iov = &mut iov;
         msg.msg_iovlen = 1;
-        // SAFETY: `buf` and `src`, the only buffers `msg` names, are live and writable for the
-        // lengths it gives.
+        #[cfg(all(
+            feature = "host-multicast",
+            any(target_os = "linux", target_os = "android", target_os = "macos")
+        ))]
+        let mut control = [0u64; DESTINATION_WORDS];
+        #[cfg(all(
+            feature = "host-multicast",
+            any(target_os = "linux", target_os = "android", target_os = "macos")
+        ))]
+        if Destination::KEPT {
+            msg.msg_control = control.as_mut_ptr().cast();
+            msg.msg_controllen = core::mem::size_of_val(&control) as _;
+        }
+        // SAFETY: `buf`, `src` and `control`, the only buffers `msg` names, are live and writable
+        // for the lengths it gives.
         let got = unsafe { libc::recvmsg(self.fd, &mut msg, flags) };
         if got < 0 {
             return match errno() {
@@ -1218,13 +1252,41 @@ impl PosixUdpSocket {
             .to_socket_addr()
             .ok_or(PosixNetError::Recv(libc::EAFNOSUPPORT))?;
         let len = got as usize;
-        Ok(Some(if msg.msg_flags & libc::MSG_TRUNC != 0 {
+        #[cfg(all(
+            feature = "host-multicast",
+            any(target_os = "linux", target_os = "android", target_os = "macos")
+        ))]
+        let to = if Destination::KEPT {
+            // SAFETY: the kernel filled `msg`, whose control buffer is live.
+            Destination::told(unsafe { wz_dgram_dest::destination_told(&msg) }.0)
+        } else {
+            Destination::UNTOLD
+        };
+        #[cfg(not(all(
+            feature = "host-multicast",
+            any(target_os = "linux", target_os = "android", target_os = "macos")
+        )))]
+        let to = Destination::UNTOLD;
+        let got = if msg.msg_flags & libc::MSG_TRUNC != 0 {
             Received::cut_to(len, from)
         } else {
             Received::whole(len, from)
-        }))
+        };
+        Ok(Some(got.sent_to(to)))
     }
 }
+
+/// The words of the control buffer a receive gives the kernel: the destination's in the builds that
+/// keep one ([`Destination::KEPT`]), none in any other.
+#[cfg(all(
+    feature = "host-multicast",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
+const DESTINATION_WORDS: usize = if Destination::KEPT {
+    wz_dgram_dest::DESTINATION_WORDS
+} else {
+    0
+};
 
 /// What a datagram of a burst ([`Rooms::take`]) is read with beside its header, which names both:
 /// the slot of the caller's buffer it is read into and the room its source is written to.
@@ -1392,6 +1454,14 @@ impl DatagramSocket for PosixUdpSocket {
         bind_device(self.fd, iface)
     }
 
+    #[cfg(feature = "stream-socket-buffers")]
+    fn size_buffers(
+        &self,
+        buffers: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> Option<Result<(), PosixNetError>> {
+        Some(crate::stream::size_buffers(self.fd, buffers))
+    }
+
     #[cfg(feature = "link-socket-place")]
     fn mark_packets(&self, class: u32) -> Option<Result<bool, PosixNetError>> {
         Some(set_traffic_class(
@@ -1419,6 +1489,17 @@ impl DatagramSocket for PosixUdpSocket {
 
     fn connect(&self, peer: SocketAddr) -> Result<(), PosixNetError> {
         call_at(self.fd, peer, libc::connect).map_err(PosixNetError::Connect)
+    }
+
+    // A kernel that refuses tells no destination, which the caller reads as untold.
+    #[cfg(all(
+        feature = "host-multicast",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn tell_destinations(&self) {
+        if Destination::KEPT {
+            let _ = wz_dgram_dest::ask_destination(self.fd, bound_at(self.fd).is_ipv6());
+        }
     }
 
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
@@ -1541,20 +1622,9 @@ impl DatagramSocket for PosixUdpSocket {
     // 576 at least, those of the packet (`struct sk_buff`, `struct skb_shared_info`) and none of the
     // headers. Another host charges the bytes and the source's address.
     fn receive_room(&self) -> ReceiveRoom {
-        let mut bytes: c_int = 0;
-        let mut len = size_of::<c_int>() as libc::socklen_t;
-        // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`' size.
-        let rc = unsafe {
-            libc::getsockopt(
-                self.fd,
-                libc::SOL_SOCKET,
-                libc::SO_RCVBUF,
-                (&mut bytes as *mut c_int).cast(),
-                &mut len,
-            )
-        };
+        let bytes = buffer_held(self.fd, libc::SO_RCVBUF).unwrap_or(0);
         match u32::try_from(bytes) {
-            Ok(bytes) if rc == 0 && bytes > 0 => ReceiveRoom {
+            Ok(bytes) if bytes > 0 => ReceiveRoom {
                 bytes,
                 beside: if cfg!(any(target_os = "linux", target_os = "android")) {
                     576

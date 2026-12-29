@@ -13,14 +13,13 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::net::SocketAddr;
 
 use wz_link_quic::{QuicMaterial, QuicTuning};
-use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionTls, TlsRole};
+use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionDial, SessionTls, TlsRole};
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_tls_rustls::{MaterialError, Roots, RustlsError, RustlsTrust, SharedIdentity, WALL_CLOCK};
 
-use crate::tls::{EndpointDial, HostChannel, HostTlsError, LinkRefused, ListenedAt, RustlsTls};
+use crate::tls::{EndpointOwn, HostChannel, HostTlsError, LinkRefused, RustlsTls};
 
 pub use wz_link_quic::{QuicConnection, QuicHost, QuicTls};
 pub use wz_runtime_coop::quic_link::QuicLinks;
@@ -47,14 +46,13 @@ pub fn with_quic<S, U: DatagramSocket + 'static>(
 type QuicRefused = HostTlsError<RustlsError, MaterialError>;
 
 /// The TLS of a host's `quic/` links: the session's, and that of each `quic/` endpoint whose text
-/// stated material of its own, as `crate::tls::HostTls` holds a `tls/` endpoint's. A dial finds its
-/// endpoint's by the row of the session's that holds it and its text, a listener by the address or
-/// the host its endpoint names.
+/// stated material of its own, as `crate::tls::HostTls` holds a `tls/` endpoint's: a dial and a
+/// listener each find their endpoint's by the row of the session's that holds it and its text.
 #[derive(Clone)]
 pub struct HostQuic {
     session: QuicTls,
-    dials: Vec<EndpointDial<QuicTls>>,
-    listens: Vec<(ListenedAt, QuicTls)>,
+    dials: Vec<EndpointOwn<Option<QuicTls>>>,
+    listens: Vec<EndpointOwn<QuicTls>>,
 }
 
 /// The links of a session no endpoint of which stated material of its own.
@@ -69,11 +67,11 @@ impl From<QuicTls> for HostQuic {
 }
 
 impl HostQuic {
-    /// The TLS `tls` makes: the session's as [`quic_tls`] makes it, and each `quic/` endpoint's own
+    /// The TLS `tls` makes: the session's as [`quic_tls_of_session`] makes it, and each `quic/` endpoint's own
     /// the same way, for the half its role uses. Material that cannot make a half refuses the
     /// value.
     pub fn from_session(tls: &SessionTls) -> Result<Self, QuicRefused> {
-        Self::from(quic_tls(&tls.session)?)
+        Self::from(quic_tls_of_session(tls)?)
             .with_endpoints(&tls.endpoints, false)
             .map_err(|refused| refused.refused)
     }
@@ -106,18 +104,14 @@ impl HostQuic {
                         Err(_) if at_link => None,
                         made => made.map_err(LinkRefused::session)?,
                     };
-                    self.dials.push(EndpointDial::of(own, tls));
+                    self.dials.push(EndpointOwn::of(own, tls));
                 }
                 TlsRole::Listen => {
-                    // A text that names nothing this engine listens on is never asked for.
-                    let Some(at) = ListenedAt::of(&own.endpoint) else {
-                        continue;
-                    };
                     let tls = own_listen(&own.tls).map_err(|refused| LinkRefused {
                         listener: Some(own.row),
                         refused,
                     })?;
-                    self.listens.push((at, tls));
+                    self.listens.push(EndpointOwn::of(own, tls));
                 }
             }
         }
@@ -127,15 +121,14 @@ impl HostQuic {
 
 impl QuicMaterial for HostQuic {
     fn of_dial(&self, peer: DialPeer<'_>) -> Option<&QuicTls> {
-        match self.dials.iter().find(|own| own.is_of(peer)) {
-            Some(own) => own.dial.as_ref(),
+        match EndpointOwn::find(&self.dials, peer.endpoint(), peer.row()) {
+            Some(own) => own.as_ref(),
             None => Some(&self.session),
         }
     }
 
-    fn of_listen(&self, at: SocketAddr, endpoint: &str) -> Option<&QuicTls> {
-        let own = self.listens.iter().find(|(own, _)| own.names(at, endpoint));
-        Some(own.map_or(&self.session, |(_, tls)| tls))
+    fn of_listen(&self, endpoint: &str, row: Option<usize>) -> Option<&QuicTls> {
+        Some(EndpointOwn::find(&self.listens, endpoint, row).unwrap_or(&self.session))
     }
 }
 
@@ -178,6 +171,17 @@ pub fn quic_tls(
     let dial = dial_trust(config)?;
     let listen = listen_trust(config)?;
     Ok(closing_at_expiry(QuicTls::of_roles(dial, listen)?, config))
+}
+
+/// The TLS of the session's own material in `tls`: [`quic_tls`]'s, but that a dial only a found
+/// node takes refuses that dial alone ([`SessionTls::dial`]).
+pub fn quic_tls_of_session(
+    tls: &SessionTls,
+) -> Result<QuicTls, HostTlsError<RustlsError, MaterialError>> {
+    match tls.dial {
+        SessionDial::Stated => quic_tls(&tls.session),
+        found => quic_tls_at_link(&tls.session, found == SessionDial::Found),
+    }
 }
 
 /// [`quic_tls`] for links that read their material where each is made, as

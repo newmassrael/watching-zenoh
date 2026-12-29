@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::group_peers::{members, pico_join};
-use crate::program_transports::ProgramTransports;
+use crate::program_transports::{ProgramTransports, TransportPlace};
 use crate::streams::Streams;
 use crate::world::{Node, World};
 use wz_capi_pico::app_transport::{
@@ -71,6 +71,8 @@ const ROW_BATCH: u16 = 1024;
 #[derive(Default)]
 struct Net {
     transports: ProgramTransports,
+    /// Where the transport lies, given back in its `drop`.
+    place: Mutex<Option<TransportPlace>>,
     /// Each group link the session opened, with its locator.
     groups: Mutex<Vec<(zext_link_t, String)>>,
     /// Each datagram the session sent, with its link.
@@ -153,11 +155,18 @@ unsafe extern "C" fn on_drained(_context: *mut c_void, _link: zext_link_t) {}
 
 unsafe extern "C" fn on_drop(context: *mut c_void) {
     let net = Arc::from_raw(context as *const Net);
+    drop(net.place.lock().unwrap().take());
     net.drops.fetch_add(1, Ordering::SeqCst);
 }
 
 /// The program's transport over `net`, owned at a stable address, its table stating `facts`.
 fn make_transport(net: &Arc<Net>, facts: zext_datagram_facts_t) -> *mut zext_owned_transport_t {
+    let place = TransportPlace::new();
+    let storage = place.storage();
+    assert!(
+        net.place.lock().unwrap().replace(place).is_none(),
+        "one transport over a net"
+    );
     let calls = zext_transport_t {
         struct_size: core::mem::size_of::<zext_transport_t>(),
         context: Arc::into_raw(Arc::clone(net)) as *mut c_void,
@@ -169,7 +178,7 @@ fn make_transport(net: &Arc<Net>, facts: zext_datagram_facts_t) -> *mut zext_own
         datagram_facts: facts,
         reserved: 0,
     };
-    let owned = net.transports.make(0, &calls);
+    let owned = net.transports.make(0, &calls, storage);
     assert!(unsafe { zext_internal_transport_check(owned) });
     owned
 }
@@ -529,8 +538,28 @@ fn a_session_holds_the_links_it_dials_beside_the_groups_of_its_rows() {
     }
 }
 
+/// A session that listens on a group and states a locator to dial holds the two, with a row's group
+/// beside them or none: the values of the session and of each end cross both. Turned red by an open
+/// that joins the group its listen key names and dials nothing.
+#[test]
+#[cfg(all(feature = "link-udp", feature = "link-tcp"))]
+fn a_session_holds_the_link_it_dials_beside_the_group_it_listens_on() {
+    let _program = crate::programs::admit_sessions(4);
+    let stated = [
+        (Z_CONFIG_MODE_KEY, c"peer"),
+        (Z_CONFIG_LISTEN_KEY, KEY_GROUP),
+        (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
+    ];
+    let ends = [Streams::LOCATOR, KEY_GROUP, ROW_GROUP].map(|at| (Z_CONFIG_LISTEN_KEY, at));
+    for rows in [&[][..], &[ROW_GROUP]] {
+        // SAFETY: each handle is made and let go of once in the call.
+        unsafe { heard_by_every_end(&stated, rows, &ends[..2 + rows.len()]) };
+    }
+}
+
 /// What a dialler of [`dialled_in_turn`] ended with: what its last step answered, and its put
 /// after it.
+#[cfg(all(feature = "link-udp", feature = "link-tcp", feature = "config-limits"))]
 type Answered = (ZResult, ZResult);
 
 /// Have four clients dial, one after another, a listener that admits two links beside the groups

@@ -131,6 +131,9 @@ impl BoxedLinkDriver for Feed {
     fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
+/// The lease each end states, in milliseconds.
+const LEASE_MS: u32 = 10_000;
+
 fn params() -> SessionInitParams {
     SessionInitParams {
         whatami: WhatAmI::Peer,
@@ -138,7 +141,7 @@ fn params() -> SessionInitParams {
         seq_num_res: wz_session_core::policy::SnResolution::Bits32,
         req_id_res: 2,
         batch_size: BATCH,
-        lease_ms: 10_000,
+        lease_ms: LEASE_MS.into(),
         keep_alive: KeepAliveConf::PICO,
         initial_sn: 0,
         cookie: vec![0u8; 16],
@@ -199,7 +202,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let established = || held.with(|actions| actions.is_established()) == Some(true);
 
-    for reply in handshake_replies() {
+    for reply in handshake_replies(LEASE_MS) {
         pump.link().push(reply);
     }
     for _ in 0..HANDSHAKE_STEPS {

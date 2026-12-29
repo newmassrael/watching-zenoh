@@ -217,6 +217,7 @@ fn a_retractions_rest_is_read_off_the_key_beside_it() {
                 mapping: 3,
                 suffix: "/x",
             },
+            complete: true,
         }),
         #[cfg(feature = "interest-answer")]
         key: Some("demo/g/x"),
@@ -240,6 +241,7 @@ fn a_retractions_rest_is_read_off_the_key_beside_it() {
                 (3, "/x"),
                 "the form the peers were told it by"
             );
+            assert!(group.complete, "what its declaration said of it");
             assert_eq!(names, Some((3, "/x")), "the rest the links are told");
         }
         _ => panic!("a retraction reads back as one"),

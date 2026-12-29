@@ -134,14 +134,17 @@ unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     // The dialer holds four publishers on four keys, past what a session opens with.
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            ZEXT_CONFIG_LIMITS_KEY,
-            c"MAX_PUBLISHERS=4,MAX_DECLARED_KEYEXPRS=4".as_ptr()
-        ),
-        Z_OK
-    );
+    // A build that does not read the key gives every session the build's bound.
+    if cfg!(feature = "config-limits") {
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                ZEXT_CONFIG_LIMITS_KEY,
+                c"MAX_PUBLISHERS=4,MAX_DECLARED_KEYEXPRS=4".as_ptr()
+            ),
+            Z_OK
+        );
+    }
     cfg
 }
 

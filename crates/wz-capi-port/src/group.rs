@@ -85,8 +85,9 @@ pub enum GroupDeclarations {
     /// group is up, and each subscriber, queryable and liveliness token with its entity id on
     /// the key it was declared to the peers by, retracted naming its own key. And what the
     /// session asks: the members' keyexprs once, when the group comes up, and the members'
-    /// subscribers or queryables for each write filter, whose answer then holds a put back on
-    /// the group as on a unicast face. zenoh-pico with `Z_FEATURE_MULTICAST_DECLARATIONS`
+    /// subscribers or queryables for each write filter, whose matching status counts them. No
+    /// answer holds a put back on the group, whose members' declarations may be lost unseen, where
+    /// zenoh-pico's does. zenoh-pico with `Z_FEATURE_MULTICAST_DECLARATIONS`
     /// (`vendor/zenoh-pico/src/session/keyexpr.c` @ `#if Z_FEATURE_MULTICAST_DECLARATIONS == 0`,
     /// `vendor/zenoh-pico/src/api/api.c` @ `session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||`).
     #[cfg(feature = "group-dialects")]
@@ -100,9 +101,9 @@ impl GroupDeclarations {
         self == Self::Entities || self.declares_keyexprs()
     }
 
-    /// Whether a write filter asks the group, and so whether its answer holds a put back there:
-    /// only with [`Self::Mapped`]. On any other group zenoh-pico sends whatever the filter says,
-    /// and zenoh routes a group's data whatever its members declared.
+    /// Whether a write filter asks the group what its members declared: only with [`Self::Mapped`].
+    /// A write is sent on every group whatever the filter says, as zenoh routes a group's data
+    /// whatever its members declared.
     pub fn asks_for_filters(self) -> bool {
         self.declares_keyexprs()
     }

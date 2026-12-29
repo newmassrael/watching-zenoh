@@ -61,6 +61,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("unstable-api", &["core", "pico"]),
     ("connectivity", &["core", "pico"]),
     ("link-event-cause", &["core", "pico"]),
+    ("call-cause", &["core", "pico"]),
     ("log-sink", &["core", "pico"]),
     ("link-facts", &["core", "pico"]),
     ("session-counts", &["core", "pico"]),
@@ -155,6 +156,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-times", &["core", "pico"]),
     ("link-tasks", &["core", "pico"]),
     ("link-dispatch", &["core", "pico"]),
+    ("link-write-filter", &["core", "pico"]),
+    ("link-capacity", &["core", "pico"]),
     ("task-attributes", &["core", "pico"]),
     ("task-deadlines", &["core", "pico"]),
     ("rx-callback-offload", &["core", "c"]),
@@ -202,6 +205,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-loopback", &["core", "pico", "c"]),
     ("multicast-beside-unicast", &["core", "pico"]),
     ("connect-joins-group", &["core", "pico"]),
+    ("group-link-once", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("session-groups", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
@@ -268,7 +272,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_MAX_HISTORY_QUERYABLES",
         0,
     ),
-    ("MAX_PENDING_QUERIES", "WZ_LIMIT_MAX_PENDING_QUERIES", 24),
+    ("MAX_PENDING_QUERIES", "WZ_LIMIT_MAX_PENDING_QUERIES", 1024),
     ("LINK_NOTED_REQUESTS", "WZ_LIMIT_LINK_NOTED_REQUESTS", 16),
     ("MAX_DECL_OBSERVERS", "WZ_LIMIT_MAX_DECL_OBSERVERS", 8),
     (
@@ -277,7 +281,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         100,
     ),
     ("MAX_LOCAL_TOKENS", "WZ_LIMIT_MAX_LOCAL_TOKENS", 100),
-    ("MAX_PUBLISHERS", "WZ_LIMIT_MAX_PUBLISHERS", 100),
+    ("MAX_PUBLISHERS", "WZ_LIMIT_MAX_PUBLISHERS", 1000),
     ("MAX_QUERIERS", "WZ_LIMIT_MAX_QUERIERS", 16),
     (
         "MAX_MATCHING_LISTENERS",
@@ -299,10 +303,9 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_DECLARED_KEYEXPRS",
         "WZ_LIMIT_MAX_DECLARED_KEYEXPRS",
-        516,
+        4096,
     ),
     ("HELD_SESSIONS", "WZ_LIMIT_HELD_SESSIONS", 4),
-    ("CALLBACK_THREADS", "WZ_LIMIT_CALLBACK_THREADS", 8),
     ("ENGINE_ROWS", "WZ_LIMIT_ENGINE_ROWS", 256),
     (
         "HELD_COMMITTED_SLOTS",
@@ -387,12 +390,12 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_ADVANCED_PUBLISHERS",
         "WZ_LIMIT_MAX_ADVANCED_PUBLISHERS",
-        8,
+        100,
     ),
     (
         "MAX_ADVANCED_SUBSCRIBERS",
         "WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS",
-        8,
+        100,
     ),
     (
         "MAX_SAMPLE_MISS_LISTENERS",
@@ -476,12 +479,23 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES",
         0,
     ),
+    ("WAIT_BEFORE_DROP_US", "WZ_LIMIT_WAIT_BEFORE_DROP_US", 1000),
+    (
+        "WAIT_BEFORE_CLOSE_US",
+        "WZ_LIMIT_WAIT_BEFORE_CLOSE_US",
+        5000000,
+    ),
     (
         "TX_NO_PROGRESS_WINDOW_US",
         "WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US",
         5000000,
     ),
     ("TX_EXPIRY_CLOSE_AFTER", "WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER", 0),
+    (
+        "LINK_TX_NO_PROGRESS_MS",
+        "WZ_LIMIT_LINK_TX_NO_PROGRESS_MS",
+        0,
+    ),
     (
         "DATAGRAM_FRAGMENT_BURST",
         "WZ_LIMIT_DATAGRAM_FRAGMENT_BURST",
@@ -662,7 +676,6 @@ pub const ZENOH_LIMITS_STATED_BY: &str = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH";
 /// Each limit whose default is zenoh's own in a session core built for a zenoh preset: its
 /// environment name and that value.
 pub const ZENOH_LIMITS: &[(&str, u64)] = &[
-    ("WZ_LIMIT_MAX_PENDING_QUERIES", 1024),
     ("WZ_LIMIT_DECLARATION_SYNC_FINAL_TIMEOUT_MS", 10000),
     ("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535),
 ];
@@ -676,6 +689,7 @@ pub const PICO_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_MAX_TASKS", 11),
     ("WZ_LIMIT_MAX_FACES", 10),
     ("WZ_LIMIT_MAX_ACCEPT_PENDING", 1),
+    ("WZ_LIMIT_WAIT_BEFORE_DROP_US", 100000),
     ("WZ_LIMIT_APP_LINK_QUEUE_BYTES", 2050),
     ("WZ_LIMIT_UDP_PORT_SLOTS", 10),
 ];
@@ -696,8 +710,10 @@ pub const LIMIT_FLOORS: &[(&str, &[&str], u64, u64)] = &[(
 /// as the session core compiles it on such a target: its environment name and that value.
 pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_KEY_ARENA_BYTES", 11984),
+    ("WZ_LIMIT_MAX_PENDING_QUERIES", 24),
     ("WZ_LIMIT_MAX_LIVELINESS_SUBSCRIPTIONS", 8),
     ("WZ_LIMIT_MAX_LOCAL_TOKENS", 8),
+    ("WZ_LIMIT_MAX_PUBLISHERS", 100),
     ("WZ_LIMIT_MAX_DECLARED_KEYEXPRS", 332),
     ("WZ_LIMIT_HELD_SAMPLES", 18),
     ("WZ_LIMIT_HELD_REPLIES", 18),
@@ -709,6 +725,8 @@ pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_MAX_PENDING_REPLIES", 8),
     ("WZ_LIMIT_MAX_PENDING_FINALS", 8),
     ("WZ_LIMIT_ADVANCED_CACHE_BYTES", 1632),
+    ("WZ_LIMIT_MAX_ADVANCED_PUBLISHERS", 8),
+    ("WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS", 8),
     ("WZ_LIMIT_MAX_ADVANCED_SOURCES", 16),
     ("WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES", 1632),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", 64),
@@ -720,8 +738,17 @@ pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS", 16016),
 ];
 
+/// The name Cargo states the width of the target's addresses by, in bits.
+pub const TARGET_WIDTH_STATED_BY: &str = "CARGO_CFG_TARGET_POINTER_WIDTH";
+/// Each limit whose default is its own in a build for a target of narrower addresses than 64
+/// bits, as the session core compiles it there: its environment name and that value.
+pub const NARROW_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_MAX_ADVANCED_PUBLISHERS", 32),
+    ("WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS", 32),
+];
+
 /// Each policy, the environment name a build states it by, the values it may take (`off`
-/// and `on` for a bool), and its declared default, zenoh-pico's own value.
+/// and `on` for a bool), and its declared default.
 pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "multicast-loopback",
@@ -997,7 +1024,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "held-publish-drop",
         "WZ_POLICY_HELD_PUBLISH_DROP",
         &["held-faces", "every-face"],
-        "every-face",
+        "held-faces",
     ),
     (
         "write-filter-scope",
@@ -1093,7 +1120,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "tx-held-wait",
         "WZ_POLICY_TX_HELD_WAIT",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "dial-address-reader",
@@ -1207,6 +1234,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "connect-joins-group",
         "WZ_POLICY_CONNECT_JOINS_GROUP",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "group-link-once",
+        "WZ_POLICY_GROUP_LINK_ONCE",
         &["off", "on"],
         "off",
     ),
@@ -1430,13 +1463,13 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "keep-alive-pace",
         "WZ_POLICY_KEEP_ALIVE_PACE",
         &["tick", "after-last-send"],
-        "tick",
+        "after-last-send",
     ),
     (
         "lease-beside-read",
         "WZ_POLICY_LEASE_BESIDE_READ",
         &["off", "on"],
-        "off",
+        "on",
     ),
 ];
 
@@ -1493,6 +1526,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
     ("WZ_POLICY_GROUP_TX_COALESCE", "group-tx-coalesce"),
     ("WZ_POLICY_CONNECT_JOINS_GROUP", "connect-joins-group"),
+    ("WZ_POLICY_GROUP_LINK_ONCE", "group-link-once"),
     ("WZ_POLICY_GOVERN_MULTICAST", "access-acl-multicast"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_LINK_TAKEOVER", "link-takeover"),
@@ -1557,8 +1591,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
         "zenoh",
         "south-on-interest",
     ),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-c", "held-faces"),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh", "held-faces"),
     ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh-c", "peer-told"),
     ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh", "peer-told"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),
@@ -1639,8 +1671,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_PEER_ASKS_PEERS_ENTITIES", "zenoh", "never"),
     ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh-c", "never"),
     ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh", "never"),
-    ("WZ_POLICY_KEEP_ALIVE_PACE", "zenoh-c", "after-last-send"),
-    ("WZ_POLICY_KEEP_ALIVE_PACE", "zenoh", "after-last-send"),
+    ("WZ_POLICY_LEASE_BESIDE_READ", "zenoh-c", "off"),
+    ("WZ_POLICY_LEASE_BESIDE_READ", "zenoh", "off"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

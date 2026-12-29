@@ -336,8 +336,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     wz_runtime_coop::reading_out::ReadsOut for Session<L, C, Abi>
 {
-    fn read_out(&self, waited_us: u64, waits: bool) -> bool {
-        self.read_out_standing(waited_us, waits)
+    fn read_out(&self, waits: bool) -> bool {
+        self.read_out_standing(waits)
+    }
+
+    fn is_node(&self, node: &[u8]) -> bool {
+        self.zid.as_slice() == node
     }
 }
 

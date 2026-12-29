@@ -1544,7 +1544,7 @@ impl fmt::Display for KeyIdsReason<'_> {
             ),
             Self::UnknownMember { member } => write!(
                 f,
-                "states `{KEY_IDS}/{member}`, which wz does not read (it reads `dictionary` and \
+                "states `{KEY_IDS}/{member}`, which this build does not read (it reads `dictionary` and \
                  `links`)"
             ),
             Self::NotAnArray { member } => {
@@ -1694,7 +1694,7 @@ impl fmt::Display for Refusal<'_> {
             }
             Reason::UnknownMember { member } => write!(
                 f,
-                "{layer} states `{EXT_MEMBER}/{member}`, which wz does not read (it reads \
+                "{layer} states `{EXT_MEMBER}/{member}`, which this build does not read (it reads \
                  `{EXT_MEMBER}/version`, `{EXT_MEMBER}/profile`, `{EXT_MEMBER}/policies`, \
                  `{EXT_MEMBER}/limits`, `{EXT_MEMBER}/key-ids`, `{EXT_MEMBER}/owned-address` \
                  and `{EXT_MEMBER}/transport`)"
@@ -3052,7 +3052,7 @@ mod tests {
     use super::*;
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::limits::MaxSubscriptions;
-    use crate::policy::{EventRingFull, KeySet, SubscriberOverload};
+    use crate::policy::{EventRingFull, HeldPublishDrop, KeySet, SubscriberOverload};
     use crate::policy_binding::{
         Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope,
         SelectError, Wire,
@@ -4248,6 +4248,26 @@ mod tests {
         assert_eq!(resolved.limits.session, SessionLimits::defaults());
     }
 
+    /// A build that watches no peer's initial declarations reads
+    /// `DECLARATION_SYNC_RX_NO_PROGRESS_MS` nowhere, and refuses a statement of it by name, its
+    /// own value among them. Turned red by the declaration's `read_by_feature` of the limit
+    /// dropped, which takes the statement and waits no such time.
+    #[cfg(not(feature = "declaration-sync-watch"))]
+    #[test]
+    fn a_build_without_the_declaration_watch_refuses_its_window() {
+        let limit = "DECLARATION_SYNC_RX_NO_PROGRESS_MS";
+        for window_ms in [0, 3_000] {
+            let stated = [LimitStatement::new(limit, LimitValue::Integer(window_ms))];
+            let refusals =
+                resolve_under(SessionPolicy::defaults(), limits_alone(&stated)).unwrap_err();
+            assert_eq!(
+                only(&refusals).reason,
+                Reason::LimitNotRead { limit },
+                "{window_ms}"
+            );
+        }
+    }
+
     /// A build that counts no run of expiries has no `TX_EXPIRY_CLOSE_AFTER`, and refuses a
     /// statement of it by name, whatever its value: its sessions keep themselves through every
     /// expiry, as zenoh-pico's do. Turned red by the limit in this build's table: the
@@ -4261,6 +4281,25 @@ mod tests {
             LimitValue::Integer(3),
             LimitValue::Unbounded,
         ] {
+            let stated = [LimitStatement::new(limit, value)];
+            let refusals =
+                resolve_under(SessionPolicy::defaults(), limits_alone(&stated)).unwrap_err();
+            assert_eq!(
+                only(&refusals).reason,
+                Reason::UnknownLimit { limit },
+                "{value:?}"
+            );
+        }
+    }
+
+    /// A build whose links owe nothing between two sends has no `LINK_TX_NO_PROGRESS_MS`, and
+    /// refuses a statement of it by name, whatever its value. Turned red by the limit in this
+    /// build's table: the declaration's `capability` of the limit dropped.
+    #[cfg(not(feature = "reader-never-waits"))]
+    #[test]
+    fn a_build_whose_links_keep_nothing_refuses_the_bound_on_a_peer_that_takes_nothing() {
+        let limit = "LINK_TX_NO_PROGRESS_MS";
+        for value in [LimitValue::Integer(0), LimitValue::Integer(3_000)] {
             let stated = [LimitStatement::new(limit, value)];
             let refusals =
                 resolve_under(SessionPolicy::defaults(), limits_alone(&stated)).unwrap_err();
@@ -5152,7 +5191,7 @@ mod tests {
             assert_eq!(refusal.reason, Reason::UnknownMember { member: "colour" });
             assert_eq!(
                 format!("{refusal}"),
-                "the document states `zext/colour`, which wz does not read (it reads \
+                "the document states `zext/colour`, which this build does not read (it reads \
                  `zext/version`, `zext/profile`, `zext/policies`, `zext/limits`, `zext/key-ids`, \
                  `zext/owned-address` and `zext/transport`)"
             );
@@ -6009,7 +6048,9 @@ mod tests {
     /// whatever snapshot it starts from: the original's profile states every policy a document may
     /// state at that original's own value. A build is built at the default of each policy only the
     /// build decides, zenoh-pico's own, so it holds the profile of `zenoh-pico`; one that serves
-    /// zenoh's or zenoh-c's ABI alone is built at that original's value and holds its profile.
+    /// zenoh's or zenoh-c's ABI alone is built at that original's value and holds its profile. The
+    /// one policy whose default is not zenoh-pico's, `held-publish-drop`, is at zenoh-pico's under
+    /// its profile, where its ABI opens at the default.
     #[test]
     fn a_session_opened_under_an_originals_id_behaves_as_that_original() {
         let held = match (
@@ -6021,7 +6062,11 @@ mod tests {
             (false, false, true) => Original::Zenoh,
             _ => Original::ZenohPico,
         };
-        let own = SessionPolicy::of_original(held);
+        let mut own = SessionPolicy::of_original(held);
+        if held == Original::ZenohPico {
+            own.select_held_publish_drop(HeldPublishDrop::EveryFace)
+                .expect("a build that holds zenoh-pico's profile holds its drop");
+        }
         for base in [
             SessionPolicy::defaults(),
             SessionPolicy::of_original(Original::Zenoh),

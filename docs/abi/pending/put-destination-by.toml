@@ -1,0 +1,10 @@
+summary = '''
+A put says who chose the one node its destination names (the publication-fallback capability):
+zext_put_options_t names destination_by of the reserved bytes behind fallback, zero from every program
+built before it, with ZEXT_DESTINATION_BY_PROGRAM and ZEXT_DESTINATION_BY_LIBRARY. The second is a
+transfer endpoint's, which puts a piece again to the one node whose link had no room for it: no program
+named that node, and the session's targeted-publication policy is not asked. So the endpoint of the
+library built apart from the core does it as the endpoint of the one library does. Extension interface
+1.16. No function of a program changes.
+'''
+change = "addition"

@@ -1862,8 +1862,8 @@ fn a_buffer_given_up_is_its_own_subscribers_one_holder() {
 fn a_reach_changed_under_a_filter_moves_its_count_and_a_put_goes_by_its_own() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_delivering();
+        let _router = sim.stream_stand_in();
+        let engine = sim.open_delivering_on(super::sim::SESSION_HOST, sim.stream_config());
         let filter = engine
             .declare_write_filter(
                 FilterPlane::Subscribers,

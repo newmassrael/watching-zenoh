@@ -26,10 +26,12 @@ extern "C" {
 /* The config key (zp_config_insert) whose value states the limits of the
  * session the pico ABI's z_open opens from the config, in a build with the
  * config-limits capability. The zenoh-pico preset leaves it out: such a
- * library holds the key as zenoh-pico holds a key it does not know, the
- * insert recording it and the open reading none of it, and opens each table
- * of every session at the bound below, what a statement could have raised it
- * to. With the capability, a session opens its tables at a few, the
+ * library opens each table of every session at the bound below, what a
+ * statement could have raised it to, and refuses the open of a config that
+ * states the key with ZEXT_ERR_UNSUPPORTED, naming the key in its log, where
+ * the insert records the value; a program that runs with either asks
+ * ZEXT_FEATURE_CONFIG_LIMITS or that code. With the capability, a session
+ * opens its tables at a few, the
  * counts zenoh-pico's parity examples declare, and takes no memory after its
  * open; a program that holds more names them here before it opens, e.g.
  * "MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2": NAME=count items separated by
@@ -112,7 +114,9 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * place of the one the document names. zext_config_apply_document hands the
  * config a zenoh JSON5 document, so the document a zenoh-c program opens with
  * configures these sessions alike; a second call replaces what the first's
- * zext member stated. Since revision
+ * zext member stated, all of it, whether or not the second document has the
+ * member, and leaves every other value the first stated and the second does
+ * not. Since revision
  * @abi-revision(cfgfile-1207-document-members) its other members are read
  * too, where before every one was stepped over: its mode, the endpoints and
  * timeouts of connect and listen, its scouting and its timestamping are
@@ -121,11 +125,43 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * locator of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of
  * those the key held, dialled in the order the list names them;
  * listen/endpoints names one (several with listen-set, below). A member zenoh
- * has and a zenoh-pico session has no counterpart of is stepped over. A name zenoh's config does not have, a
- * value of a form it does not take (null for an object such as connect or
- * scouting among them), a member stated twice, mode "router", more than one
- * locator of listen/endpoints, an id or a namespace other than null and a
- * scouting interface other than "auto" answer ZEXT_ERR_CONFIG_INVALID_VALUE,
+ * has and a zenoh-pico session has no counterpart of is stepped over. The waits
+ * of transport/link/tx/queue/congestion_control, whole microseconds as zenoh
+ * reads them (a negative one is no end), are the session's: a message that may
+ * not be dropped is given up once a peer took nothing for
+ * block/wait_before_close, in place of a window the build states under
+ * tx-no-progress-deadline and beside one the session states, the shorter
+ * ending it; a link that states send_ms (zext/links.h) waits that instead. That
+ * header says how long a reply made outside its query's callback waits, and how
+ * long a wait a peer that reads slowly needs.
+ * drop/wait_before_drop and drop/max_wait_before_drop_fragments are how long
+ * one that may be dropped waits, for all of its peers together, and how much
+ * longer its fragments may have it wait. A peer waited for in vain loses that
+ * message alone, and the messages after it are dropped there at once while it
+ * has no room, until it took one message more: from then on one is waited for
+ * again, so a peer slower than its sender holds it for one wait at most for
+ * each message it takes. One wait in vain is that of every such message until
+ * the peer takes more, so the first that is refused may come back with no wait:
+ * the one before it waited the whole of it, found room at its end and answered
+ * as sent. While another thread's put waits for a peer's room,
+ * one that may be dropped may be dropped there at once, and is then counted,
+ * whatever wait is stated: only a build with tx-held-wait, under that policy,
+ * has it wait out of its own wait_before_drop. At a wait_before_drop of 0 such a
+ * message waits for nothing, not for another thread's put that is writing to
+ * the same peer either, and may be dropped behind it though the peer has room,
+ * as zenoh-pico's is in a client and on a group; a zenoh-pico peer's waits
+ * there with no bound. A program whose threads put beside one another and that
+ * does not want this states a short wait, as 10000 (10 ms). At a
+ * wait_before_close of 0 a message that may not be dropped waits for nothing: it
+ * is given up at once where the link has no room for it. A wait no document
+ * states is the session's limit, WAIT_BEFORE_DROP_US and WAIT_BEFORE_CLOSE_US:
+ * zext/limits', else the profile's, else the build's (100 ms unless the build
+ * states another, and 5 seconds).
+ * A name zenoh's config does not have, a value of a form it
+ * does not take (null for an object such as connect or scouting among them),
+ * a member stated twice, mode "router", more than one locator of
+ * listen/endpoints, an id or a namespace other than null and a scouting
+ * interface other than "auto" answer ZEXT_ERR_CONFIG_INVALID_VALUE,
  * values the config's keys have no room for ZEXT_ERR_CONFIG_FAILED_INSERT, and
  * the config is left as it was. In a build with the shared-key-ids capability
  * the member's zext/key-ids states the key ids every node shares (dictionary,

@@ -64,20 +64,23 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
 use wz_capi_port::column::{Column, ColumnLife, Entry, Job, JobOut, OwnerTurn, Side};
 use wz_capi_port::{
-    EngineHolder, EntityRow, ListenerAsk, MadeLiveliness, MadeReply, MadeSample, Refusal,
-    Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
+    EngineHolder, EntityRow, GetOutcome, ListenerAsk, MadeLiveliness, MadeReply, MadeSample,
+    NextNode, Refusal, Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::bounded::{left_empty, ZeroEmpty};
 use wz_session_core::cache_arena::CacheTable;
 use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+use wz_session_core::held_place::LateAt;
 use wz_session_core::locality::Locality;
+use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_parts::{QueryAsk, QueryParts};
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::sample::EntityGlobalId;
 use wz_session_core::sample_kind::SampleKind;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::text_out::FixedText;
 use wz_session_core::timestamp_visibility::ExposeTimestamp;
@@ -93,12 +96,13 @@ use super::plans::{
 #[cfg(any(test, feature = "cache-heap"))]
 use super::state::PendingSpan;
 use super::state::{
-    place_of, rows_of, Delivery, Drain, HoldBack, HoldFrom, HoldIn, HostOut, Miss, OnSample, Owed,
-    RecoveryRequest, RoomWord, Run, SampleMissListener, SourceKey, SourceTag, State, BLOCKS,
-    OWN_ROWS,
+    place_of, rows_of, AskedMore, Delivery, Drain, EverySilent, HoldBack, HoldFrom, HoldIn,
+    HostOut, Miss, OnSample, Owed, RecoveryRequest, RoomWord, Run, SampleMissListener, SourceKey,
+    SourceTag, State, BLOCKS, NEED_BITS, OWN_ROWS,
 };
+use crate::advanced_cache::records::late_table;
+#[cfg(any(test, feature = "cache-heap"))]
 use crate::advanced_cache::records::lent_table;
-use crate::advanced_cache::CacheMemoryAt;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
@@ -127,10 +131,6 @@ pub enum HostError {
     /// The heap had no room for what the subscriber's callbacks and jobs share, so nothing was
     /// declared.
     NoRoom,
-    /// The session's memory had no block free that holds the subscriber's whole hold-back
-    /// (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), so nothing was declared: each advanced subscriber
-    /// the session was planned for holds one until it goes.
-    HoldBackSpent,
     /// A gate of each link on its history was asked of a subscriber that asks no history, which
     /// is what the gate waits on, so nothing was declared.
     #[cfg(feature = "link-history-gate")]
@@ -159,9 +159,6 @@ impl core::fmt::Display for HostError {
             }
             Self::HistoryBoundZero { knob } => write!(f, "history {knob} must not be zero"),
             Self::NoRoom => f.write_str("the heap has no room for an advanced subscriber"),
-            Self::HoldBackSpent => f.write_str(
-                "the session has no memory free to hold an advanced subscriber's samples",
-            ),
             Self::Declined(refused) => {
                 write!(f, "the engine refused an advanced subscriber: {refused}")
             }
@@ -254,13 +251,11 @@ unsafe impl Sync for LossesAt {}
 // SAFETY: the address of no count is null.
 unsafe impl ZeroEmpty for LossesAt {}
 
-/// Where the bytes of a subscriber's share came from ([`HoldFrom`]): what lent them is what
-/// they go back to as the part goes.
+/// Where the bytes of a subscriber's share came from ([`HoldFrom`]).
 enum HoldOwner {
-    /// Bytes its host lent, which go back with the core, or nowhere, for a share of none.
-    Lent,
-    /// A memory its host keeps, which takes them back ([`give_back_hold`]).
-    Memory(CacheMemoryAt),
+    /// Bytes its host lent, which go back with the core, and where the host keeps how far they are
+    /// committed ([`keep_hold`]).
+    Lent(LateAt),
     /// A span of the heap the part keeps, freed with it.
     #[cfg(any(test, feature = "cache-heap"))]
     Heap { _span: Leaked<PendingSpan> },
@@ -363,9 +358,8 @@ impl<E: SubscriberHost> Shared<E> {
         unsafe {
             addr_of_mut!((*at).engine).write(engine);
             let (share, owner) = match from {
-                HoldFrom::Lent(span) => (lent_table(span), HoldOwner::Lent),
-                HoldFrom::Memory(memory, share) => {
-                    (share, memory.map_or(HoldOwner::Lent, HoldOwner::Memory))
+                HoldFrom::Lent(span, late) => {
+                    (late_table(span, late.read()), HoldOwner::Lent(late))
                 }
                 #[cfg(any(test, feature = "cache-heap"))]
                 HoldFrom::Heap => {
@@ -417,17 +411,22 @@ impl<E: SubscriberHost> Shared<E> {
         }
     }
 
-    /// Add `lost` to the count of the samples lost that no miss listener is told of, where the
-    /// host lent one; it stops at its greatest value.
-    // Out of line: every loss a walk, a keep and a recovery counts goes through this one body.
+    /// Take from the machine the samples it lost that no miss listener is told of, and add them to
+    /// the count its host lent, where it lent one; that stops at its greatest value.
+    ///
+    /// # Safety
+    /// As [`decide`]'s.
+    // Out of line: every step of the machine ends in this one body.
     #[inline(never)]
-    fn count_losses(&self, lost: u64) {
-        let Some(at) = self.losses.0 else {
-            return;
-        };
+    unsafe fn count_losses(&self) {
+        // SAFETY: the caller's: the state's one borrow, for this line alone.
+        let lost = unsafe { &mut *self.state.get() }.take_unattributed_losses();
         if lost == 0 {
             return;
         }
+        let Some(at) = self.losses.0 else {
+            return;
+        };
         // SAFETY: the host keeps the count until the part is dropped (`LentCore::new`).
         let count = unsafe { at.as_ref() };
         let _ = count.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
@@ -504,6 +503,9 @@ enum Finish {
     /// A source's get, of either kind: a sequenced source's recovery or late-publisher get, a
     /// timestamped late publisher's get. The tag names the row, whose key is its kind.
     Source(SourceTag),
+    /// The get that asks a node once more for every history it holds, by the source of it the tag
+    /// names.
+    Again(SourceTag),
     /// The history get of one link's node, whose end opens the gate the ticket closed
     /// ([`links::stops`]), before the machine is walked.
     #[cfg(feature = "link-history-gate")]
@@ -511,24 +513,41 @@ enum Finish {
 }
 
 /// The bits of a get's tag its finish's kind takes, below its source's tag.
-const FINISH_KIND_BITS: u32 = 1;
+const FINISH_KIND_BITS: u32 = 2;
+
+/// Those bits and the bits of the need the get was asked for ([`State::need_of`]).
+const FINISH_BITS: u32 = FINISH_KIND_BITS + NEED_BITS;
 
 const _: () = assert!(
-    SourceTag::WORD_BITS + FINISH_KIND_BITS <= u64::BITS,
-    "a finish's kind and its source's tag fit one tag"
+    SourceTag::WORD_BITS + FINISH_BITS <= u64::BITS,
+    "a finish's kind, its need and its source's tag fit one tag"
 );
 
 #[cfg(feature = "link-history-gate")]
 const _: () = assert!(
-    wz_session_core::link_gate::GateTicket::WORD_BITS + FINISH_KIND_BITS <= u64::BITS,
+    wz_session_core::link_gate::GateTicket::WORD_BITS + FINISH_BITS <= u64::BITS,
     "a finish's kind and a gate's ticket fit one tag"
 );
 
 impl Finish {
+    /// Count one more get of the finish, which asks again for what one that ran out of its time did.
+    fn count_again(self, state: &mut State) {
+        match self {
+            Self::Source(tag) => state.count_asking(tag),
+            Self::Again(tag) => state.count_node_again(tag),
+            _ => {}
+        }
+    }
+
     /// The step of the get's end, what it hands on handed by its host.
     fn run(self, state: &mut State) -> Run {
         match self {
-            Self::History => state.history_ended(),
+            Self::History | Self::Again(_) => {
+                if let Self::Again(tag) = self {
+                    state.node_answered_again(tag);
+                }
+                state.ended_beside_others()
+            }
             Self::Source(tag) => state.recovery_ended(tag),
             // Its end opened its gate before the walk reached the machine.
             #[cfg(feature = "link-history-gate")]
@@ -536,29 +555,46 @@ impl Finish {
         }
     }
 
-    /// The finish as the tag a get's row keeps and its end hands back: its kind in the low bits,
-    /// its source's tag above them. A link's get shares the history's kind, its ticket above it,
-    /// which is never zero, so the history's tag stays zero.
+    /// The source of the finish's gets, or none for a get of every publisher's history, as the machine
+    /// names whose end it is ([`State::takes_end`]).
+    fn of(self) -> Option<SourceTag> {
+        match self {
+            Self::Source(tag) => Some(tag),
+            _ => None,
+        }
+    }
+
+    /// The finish of a get asked for the need `need` as the tag its row keeps and its end hands
+    /// back: its kind in the low bits, the need above it, its source's tag above both. A link's get
+    /// shares the history's kind, its ticket in the source's place, which is never zero.
     // Out of line: a get's ask, its end and its finish write the tag through this one body.
     #[inline(never)]
-    fn tag(self) -> u64 {
-        match self {
-            Self::History => 0,
-            Self::Source(source) => 1 | (source.word() << FINISH_KIND_BITS),
+    fn tag(self, need: u8) -> u64 {
+        let (kind, of) = match self {
+            Self::History => (0, 0),
+            Self::Source(source) => (1, source.word()),
+            Self::Again(source) => (2, source.word()),
             #[cfg(feature = "link-history-gate")]
-            Self::Link(ticket) => ticket.word() << FINISH_KIND_BITS,
-        }
+            Self::Link(ticket) => (0, ticket.word()),
+        };
+        kind | (u64::from(need) << FINISH_KIND_BITS) | (of << FINISH_BITS)
+    }
+
+    /// The need [`Self::tag`] made `tag` of.
+    fn need_of_tag(tag: u64) -> u8 {
+        (tag >> FINISH_KIND_BITS) as u8 & ((1 << NEED_BITS) - 1)
     }
 
     /// The finish [`Self::tag`] made `tag` of.
     fn of_tag(tag: u64) -> Self {
+        let of = tag >> FINISH_BITS;
         match tag & ((1 << FINISH_KIND_BITS) - 1) {
-            1 => Self::Source(SourceTag::of_word(tag >> FINISH_KIND_BITS)),
+            1 => Self::Source(SourceTag::of_word(of)),
+            2 => Self::Again(SourceTag::of_word(of)),
             #[cfg(feature = "link-history-gate")]
-            _ if tag != 0 => {
-                wz_session_core::link_gate::GateTicket::of_word(tag >> FINISH_KIND_BITS)
-                    .map_or(Self::History, Self::Link)
-            }
+            _ => wz_session_core::link_gate::GateTicket::of_word(of)
+                .map_or(Self::History, Self::Link),
+            #[cfg(not(feature = "link-history-gate"))]
             _ => Self::History,
         }
     }
@@ -581,9 +617,12 @@ unsafe fn on_reply<E: SubscriberHost>(owner: *mut c_void, reply: &ReplyRef<'_>) 
 ///
 /// # Safety
 /// As [`on_reply`]'s, called once, after the get's last call.
-unsafe fn end_get<E: SubscriberHost>(owner: *mut c_void, tag: u64) {
+unsafe fn end_get<E: SubscriberHost>(owner: *mut c_void, tag: u64, end: GetOutcome) {
     // SAFETY: the caller's.
-    walk(unsafe { held::<E>(owner) }.walker(), Entry::GetEnd { tag });
+    walk(
+        unsafe { held::<E>(owner) }.walker(),
+        Entry::GetEnd { tag, end },
+    );
 }
 
 /// The subscription's callback, in the engine's raw form over the subscriber's part, which the
@@ -632,7 +671,7 @@ unsafe fn held<'a, E: SubscriberHost>(context: *mut c_void) -> &'a Shared<E> {
 unsafe fn let_go_part<E: SubscriberHost>(at: *mut c_void) {
     let part = at.cast::<Shared<E>>();
     // SAFETY: the caller's: nothing walks the column now, nor will.
-    unsafe { give_back_hold(&*part) };
+    unsafe { keep_hold(&*part) };
     // SAFETY: the caller's: read before the part is dropped, then the part dropped once, here.
     let place_back = unsafe { (*part).place_back };
     // SAFETY: as above.
@@ -658,35 +697,20 @@ fn own_hold_back() -> Result<HoldBack, HostError> {
     ))
 }
 
-/// Give the share of a memory `shared` held samples back in back to it, once it let go of every
-/// record: the part goes, and nothing reads them after. A share of bytes its host lent or its
-/// part keeps goes with them.
+/// Keep how far the bytes `shared` held samples back in are committed where their host said: the part
+/// goes with the records in them, and nothing takes a block there after.
 ///
 /// # Safety
 /// In the part's let-go, before its place goes back: no walk of the column runs, nor will.
-unsafe fn give_back_hold<E: SubscriberHost>(shared: &Shared<E>) {
-    if let HoldOwner::Memory(memory) = shared.hold_owner {
-        // SAFETY: the caller's; the share is the memory's, taken as the declaration was admitted, and
-        // every record of it is let go of.
-        unsafe {
-            if let Some(share) = take_share_back(shared) {
-                memory.get().release(share);
-            }
-        }
+#[inline(always)]
+unsafe fn keep_hold<E: SubscriberHost>(shared: &Shared<E>) {
+    // One owner alone where the build keeps no span of the heap.
+    #[allow(irrefutable_let_patterns)]
+    if let HoldOwner::Lent(late) = &shared.hold_owner {
+        // SAFETY: the caller's: the share is read here alone, and the host's word is the part's until
+        // its place goes back.
+        unsafe { late.keep(|| (*shared.share.get()).as_ref().map(CacheTable::late)) };
     }
-}
-
-/// The share `shared` held samples back in, every record its sources hold let go of first: the
-/// part is left holding no share. A record a walk hands on is let go of by that walk,
-/// which the let-go comes after.
-///
-/// # Safety
-/// As [`give_back_hold`]'s.
-unsafe fn take_share_back<E: SubscriberHost>(shared: &Shared<E>) -> Option<CacheTable> {
-    // SAFETY: the caller's: no walk holds the state, nor will.
-    unsafe { &mut *shared.state.get() }.let_go_every_held();
-    // SAFETY: as above: nothing reads the share again but its taking here.
-    unsafe { &mut *shared.share.get() }.take()
 }
 
 /// The live subscription's callback where the engine does not walk the row's column itself as it
@@ -1057,7 +1081,7 @@ impl<E: SubscriberHost> LentCore<E> {
 
     /// The core, its subscriber holding samples back in `hold_back`'s memory, with what it does
     /// with a sample it has none free for, rather than in the span the core keeps. They are read
-    /// until the core is given back, as the core is ([`HoldBack::lent`], [`HoldBack::share_of`]).
+    /// until the core is given back, as the core is ([`HoldBack::lent`], [`HoldBack::in_place`]).
     pub fn holding_back_in(self, hold_back: HoldBack) -> Self {
         Self {
             hold_back: Some(hold_back),
@@ -1302,7 +1326,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
     ) -> Result<&'p mut Self, HostError> {
         let hold_back =
             admitted(engine, keyexpr.as_ref(), options).and_then(|()| match core.hold_back {
-                Some(lent) => lent.reserved().ok_or(HostError::HoldBackSpent),
+                Some(lent) => Ok(lent),
                 None => own_hold_back(),
             });
         let hold_back = match hold_back {
@@ -1816,8 +1840,7 @@ fn asked<'a, E: SubscriberHost>(
 }
 
 /// Issue one get of `query` on `keyexpr`, feeding each reply to the machine and running `finish`
-/// when the get is over. Whether the engine refused it for want of a row and tells the machine once
-/// there is one ([`Entry::GetRoom`]). MUST be called with the state lock released.
+/// when the get is over. MUST be called with the state lock released.
 ///
 /// The get's callback is called with the subscriber's part, which the engine holds for the get
 /// its column owns, and carries `finish` as its tag ([`Finish::tag`]); the query names the part
@@ -1828,28 +1851,58 @@ fn asked<'a, E: SubscriberHost>(
 fn issue_get<E: SubscriberHost>(
     shared: &Shared<E>,
     keyexpr: &str,
-    query: &QueryAsk<'_>,
+    query: QueryAsk<'_>,
     finish: Finish,
-) -> bool {
+) -> Asked {
     let Some(engine) = E::upgrade(&shared.engine) else {
-        return false;
+        return Asked::Done;
     };
     let part = shared.place();
+    let to_one = query.target_peer.is_some();
+    let tag = tag_now(shared, finish);
     // SAFETY: the context is the part, which the engine holds for the get, its column owning it,
     // until the get's end has run; a call reads the part through a shared borrow, which it admits
     // from any thread, and takes no lock the engine holds as it calls.
-    let callback =
-        unsafe { ReplyOf::<E>::of_owner(on_reply::<E>, part, finish.tag(), end_get::<E>) };
+    let callback = unsafe { ReplyOf::<E>::of_owner(on_reply::<E>, part, tag, end_get::<E>) };
     let asked = engine.issue_get(
         &wz_capi_port::GetOrder::plain(
             keyexpr,
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(*query),
+            wz_capi_port::GetOf::Query(query),
         ),
         None,
         callback,
     );
-    engine.tells_get_room() && matches!(asked, Err(Refusal::TableFull))
+    match asked {
+        Err(Refusal::TableFull) if engine.tells_get_room() => Asked::NoRow,
+        Ok(0) | Err(Refusal::Unavailable)
+            if engine.tells_get_room() && shared.dest.allows_remote() =>
+        {
+            Asked::Nobody
+        }
+        // An engine that asks no one node by its name.
+        Err(_) if to_one => Asked::Nobody,
+        _ => Asked::Done,
+    }
+}
+
+/// The tag of a get of `finish` asked now.
+fn tag_now<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) -> u64 {
+    // SAFETY: a get is asked and finished in the column's turn, no borrow of the state standing.
+    finish.tag(unsafe { decide(shared, |state| state.need_of(finish.of())) })
+}
+
+/// What came of asking a get ([`ask`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// It is out, or over with nothing more to ask.
+    Done,
+    /// The engine had no row for it, and tells the machine once there is one ([`Entry::GetRoom`]).
+    NoRow,
+    /// It is over with no node asked, which the engine tells the machine of once one comes: none was
+    /// linked, or no link took it, as the last one's does not once it ended, before the session reads
+    /// that it did.
+    Nobody,
 }
 
 /// A get's finish, walked through the machine unless the subscriber is closing: at once for a get
@@ -1857,7 +1910,8 @@ fn issue_get<E: SubscriberHost>(
 // Out of line: a get no session sends and an owed history are ended by this one body.
 #[inline(never)]
 fn finish_get<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
-    walk(shared.walker(), Entry::GetEnd { tag: finish.tag() });
+    let (tag, end) = (tag_now(shared, finish), GetOutcome::Answered);
+    walk(shared.walker(), Entry::GetEnd { tag, end });
 }
 
 /// A key written where its holder keeps it (a subscriber's own, or one get's): as long as the
@@ -1867,17 +1921,35 @@ type FixedKey = FixedText<{ caps::MAX_KEYEXPR_BYTES }>;
 // A key is written in `key`, where its holder keeps it, and never returned: a key's room is not
 // copied on the way (R4800).
 
-/// The key of the startup get, `<base>/@adv/**`, written in `key`.
-fn history_key(key: &mut FixedKey, base: &str) {
-    key.clear();
-    crate::advanced_ke::write_history_get_ke(key, base);
-}
-
-/// The key of a get of one source's cache, `<base>/@adv/*/<zid>/<eid>/**`, the zid in
-/// `contract`'s text, written in `key`.
-fn recovery_key(key: &mut FixedKey, contract: AdvancedContract, base: &str, zid: &[u8], eid: u32) {
-    key.clear();
-    crate::advanced_ke::write_recovery_get_ke(key, contract, base, zid, eid);
+/// The key `on` names of a subscriber of `base`, its zids in `contract`'s text: written in `key`,
+/// but for a token's own, which is lent already. An error for one longer than a session stores.
+fn get_key<'k>(
+    key: &'k mut FixedKey,
+    contract: AdvancedContract,
+    base: &str,
+    on: GetOn<'k>,
+) -> Result<&'k str, wz_session_core::text_out::Overflow> {
+    use crate::advanced_ke::{write_history_get_ke, write_node_get_ke, write_recovery_get_ke};
+    // The one source whose cache is asked, by its zid and its entity id where it has one.
+    let source = match on {
+        GetOn::Token(keyexpr) => return Ok(keyexpr),
+        GetOn::Again {
+            source,
+            whole: true,
+            ..
+        } => {
+            write_node_get_ke(key, contract, base, source.node());
+            return key.finish();
+        }
+        GetOn::Source(zid, eid) => Some((zid, Some(eid))),
+        GetOn::Again { source, .. } => Some((source.node(), source.eid())),
+        GetOn::History | GetOn::Peer(_) => None,
+    };
+    match source {
+        Some((zid, eid)) => write_recovery_get_ke(key, contract, base, zid, eid),
+        None => write_history_get_ke(key, base),
+    }
+    key.finish()
 }
 
 /// Where a get of the subscriber is asked, as data: the key every get's one path writes or
@@ -1891,16 +1963,23 @@ enum GetOn<'a> {
     Source(&'a [u8], u32),
     /// A late publisher's token's own key expression, the one its cache queryable is declared on.
     Token(&'a str),
-    /// The startup get's key, asked of the node a link reaches alone ([`links::addressed`]).
-    #[cfg(feature = "link-history-gate")]
-    Peer(wz_session_core::link_gate::GateKey),
+    /// The startup get's key, asked of the node a link reaches alone.
+    Peer(SessionZid),
+    /// A source's history once more, its cache's alone where a get of its own ran out of time and
+    /// every cache of its node, `<base>/@adv/*/<zid>/**`, where one of every publisher's did
+    /// (`whole`): asked of the node alone where a link reaches it (`to`), so no node that said
+    /// nothing is asked again, and of every link where it lies behind another.
+    Again {
+        source: &'a SourceKey,
+        whole: bool,
+        to: Option<SessionZid>,
+    },
 }
 
 /// Ask one get of the subscriber: on the key `on` names, with `parameters`, running `finish` when
-/// it is over, within `timeout_ms`. The one path every get of the subscriber takes, the selector and the key as data. A
-/// key too long to write is a get no session sends, and it is over before it starts. Whether it is
-/// one to ask again once there is room, as [`issue_get`] says. MUST be called with the state lock
-/// released.
+/// it is over, within `timeout_ms`. The one path every get of the subscriber takes, the selector and
+/// the key as data. A key too long to write is a get no session sends, and it is over before it
+/// starts. MUST be called with the state lock released.
 // Out of line: the recovery, the history and the late publishers' gets call this one body.
 #[inline(never)]
 fn ask<E: SubscriberHost>(
@@ -1909,45 +1988,27 @@ fn ask<E: SubscriberHost>(
     parameters: &GetParameters,
     finish: Finish,
     timeout_ms: u32,
-) -> bool {
+) -> Asked {
     // Written where this call keeps it, for the two keys the subscriber derives.
     let mut key = FixedKey::new();
-    let keyexpr = match on {
-        GetOn::History => {
-            history_key(&mut key, shared.base());
-            key.finish()
-        }
-        #[cfg(feature = "link-history-gate")]
-        GetOn::Peer(_) => {
-            history_key(&mut key, shared.base());
-            key.finish()
-        }
-        GetOn::Source(zid, eid) => {
-            recovery_key(&mut key, shared.contract, shared.base(), zid, eid);
-            key.finish()
-        }
-        GetOn::Token(keyexpr) => Ok(keyexpr),
+    let Ok(keyexpr) = get_key(&mut key, shared.contract, shared.base(), on) else {
+        finish_get(shared, finish);
+        return Asked::Done;
     };
-    match keyexpr {
-        Ok(keyexpr) => {
-            let query = asked(shared, parameters, timeout_ms);
-            #[cfg(feature = "link-history-gate")]
-            let query = match on {
-                GetOn::Peer(peer) => links::addressed(query, peer),
-                _ => query,
-            };
-            issue_get(shared, keyexpr, &query, finish)
-        }
-        Err(_) => {
-            finish_get(shared, finish);
-            false
-        }
+    let mut query = asked(shared, parameters, timeout_ms);
+    if let GetOn::Peer(peer) | GetOn::Again { to: Some(peer), .. } = on {
+        // Of that node alone, over the link that reaches it: a node no link reaches is asked nothing,
+        // and the get ends at once.
+        query.allowed_destination = Locality::Remote;
+        query.target_peer = Some(peer);
+        query.node_fallback = NodeFallback::Nothing;
     }
+    issue_get(shared, keyexpr, query, finish)
 }
 
-/// Ask for a history on the key `on` names, under the bounds of the subscriber's history. Whether
-/// it is owed now, as the engine has no row for its get ([`State::owe_history`], `counted` its
-/// own).
+/// Ask for a history on the key `on` names, under the bounds of the subscriber's history. It is
+/// owed where the engine has no row for its get ([`Asked::NoRow`], [`State::owe_history`],
+/// `counted` its own).
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -1958,16 +2019,117 @@ unsafe fn ask_history<E: SubscriberHost>(
     on: GetOn<'_>,
     finish: Finish,
     counted: bool,
-) -> bool {
+) -> Asked {
     let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
-    let refused = ask(shared, on, &parameters, finish, shared.timeout_ms);
-    if refused {
-        // The refused get's end ran within the ask, and this walk holds the column's turn, so
-        // nothing went on between that end and this.
+    let mut timeout_ms = shared.timeout_ms;
+    let watched = match (finish, E::upgrade(&shared.engine)) {
+        (Finish::Source(_) | Finish::History | Finish::Again(_), Some(engine)) => {
+            let now = engine.now_ms();
+            let at = (now, engine.silence_ms());
+            let by = now.saturating_add(u64::from(timeout_ms));
+            // SAFETY: the caller's.
+            let by = unsafe {
+                match finish {
+                    Finish::Source(tag) => {
+                        let nodes = engine.nodes_came();
+                        decide(shared, |state| state.note_asking(tag, by, nodes, at))
+                    }
+                    _ => decide(shared, |state| state.note_asking_every(by, at)),
+                }
+            };
+            if by != now.saturating_add(u64::from(timeout_ms)) {
+                // Never the zero that names the session's own time.
+                timeout_ms = by.saturating_sub(now).max(1) as u32;
+            }
+            // SAFETY: the caller's.
+            unsafe { watch(shared, &engine, now) }
+        }
+        #[cfg(feature = "link-history-gate")]
+        (Finish::Link(_), _) => false,
+        (_, None) => false,
+    };
+    let asked = ask(shared, on, &parameters, finish, timeout_ms);
+    if watched && asked == Asked::Done {
         // SAFETY: the caller's.
-        unsafe { decide(shared, |state| state.owe_history(counted)) };
+        unsafe { decide(shared, |state| state.asked(finish.of())) };
     }
-    refused
+    // The end of a get that is not out ran within the ask, and this walk holds the column's turn, so
+    // nothing went on between that end and this.
+    match (asked, finish) {
+        // SAFETY: the caller's.
+        (Asked::NoRow, _) => unsafe { decide(shared, |state| state.owe_history(counted)) },
+        // SAFETY: the caller's.
+        (Asked::Nobody, Finish::History) => unsafe { await_next_node(shared, true) },
+        _ => {}
+    }
+    asked
+}
+
+/// Have the engine tell the column by the instant the first get that is out may fall silent at
+/// ([`Entry::GetRoom`]), as no walk may come otherwise: whether its answers fall silent.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn watch<E: SubscriberHost>(shared: &Shared<E>, engine: &E, now: u64) -> bool {
+    // SAFETY: the caller's.
+    unsafe {
+        if let Some(by_ms) = decide(shared, |state| state.told_by(now)) {
+            engine.tells_by(by_ms);
+        }
+        decide(shared, |state| state.is_watching())
+    }
+}
+
+/// Note the nodes the engine came to reach so far, before a get of every publisher's history is
+/// asked: a node that comes while it is asked is one that comes after.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn note_nodes<E: SubscriberHost>(shared: &Shared<E>, engine: &E) {
+    let nodes = engine.nodes_came();
+    // SAFETY: the caller's.
+    unsafe { decide(shared, |state| state.note_nodes(nodes)) };
+}
+
+/// A get of every publisher's history says nothing of a node it had no answer of: the history is owed
+/// to the next node that comes, and what the others answered is handed on now. One that came while
+/// the get was out may be the node that went, back again, so it is owed at once for it too. Where the
+/// node went before it answered `every` node is asked then; where the get ran out of its time a node
+/// that said nothing may be linked still, so the one that comes is asked alone
+/// ([`State::await_later`]).
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn await_next_node<E: SubscriberHost>(shared: &Shared<E>, every: bool) {
+    // SAFETY: the caller's.
+    if !unsafe { asks_nodes(shared) } {
+        return;
+    }
+    if !every {
+        // SAFETY: the caller's.
+        return unsafe {
+            decide(shared, State::await_later);
+            ask_opening(shared);
+        };
+    }
+    let Some(engine) = E::upgrade(&shared.engine) else {
+        return;
+    };
+    // SAFETY: the caller's.
+    while !engine.awaits_node_after(
+        unsafe { decide(shared, |state| state.nodes_at_ask()) },
+        None,
+    ) {
+        // SAFETY: the caller's.
+        unsafe {
+            decide(shared, |state| state.owe_history(false));
+            note_nodes(shared, &engine);
+        }
+    }
+    // SAFETY: the caller's.
+    unsafe { decide(shared, State::await_node) };
 }
 
 /// Ask for every publisher's history if it is owed and its get may go out, or, when `last`, end
@@ -1984,6 +2146,10 @@ unsafe fn pay_history<E: SubscriberHost>(shared: &Shared<E>, last: bool) {
     if !unsafe { decide(shared, State::takes_owed_history) } {
         return;
     }
+    if let Some(engine) = E::upgrade(&shared.engine) {
+        // SAFETY: the caller's.
+        unsafe { note_nodes(shared, &engine) };
+    }
     // Asked all the same, of this session's own caches where the engine asks them.
     // SAFETY: the caller's.
     if !last && unsafe { lacks_node(shared) } {
@@ -1991,20 +2157,178 @@ unsafe fn pay_history<E: SubscriberHost>(shared: &Shared<E>, last: bool) {
         unsafe { decide(shared, State::await_node) };
     }
     // SAFETY: the caller's.
-    if !last && unsafe { ask_history(shared, GetOn::History, Finish::History, true) } {
+    if !last
+        && unsafe { ask_history(shared, GetOn::History, Finish::History, true) } == Asked::NoRow
+    {
         return;
     }
     for _ in 0..1 + u8::from(last) {
         finish_get(shared, Finish::History);
     }
+    // SAFETY: the caller's.
+    unsafe { ask_opening(shared) };
 }
 
-/// Whether a get of every publisher's history has no node to ask, of one the subscriber asks nodes
-/// for: its engine tells the column once there is one ([`Entry::GetRoom`]).
+/// The get of `finish` ran out of its time. One that asked for a history ([`State::out_of_time`]) is
+/// told, and what may still come is asked for once more, before what is held back goes on: of a node
+/// that began to answer, and of one that came by a new link since or comes next
+/// ([`await_next_node`]). One that said nothing is not asked again, nor any a second time: a live
+/// sample waits two gets at the most, and the one where answers fall silent, as a node that began to
+/// answer was asked again by then ([`ask_silent`]).
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn ask_again<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
+    let recovery = match finish {
+        Finish::Source(tag) => Some(tag),
+        _ => None,
+    };
+    // SAFETY: the caller's.
+    if !unsafe { decide(shared, |state| state.out_of_time(recovery)) } {
+        return;
+    }
+    // SAFETY: the caller's.
+    let watched = unsafe { decide(shared, |state| state.is_watching()) };
+    if let Some(tag) = recovery.filter(|_| !watched) {
+        // SAFETY: the caller's.
+        unsafe {
+            if let Some(source) = decide(shared, |state| state.source_to_ask_again(tag)) {
+                if ask_begun(shared, &source, finish) != Asked::NoRow {
+                    decide(shared, |state| state.source_asked(tag));
+                }
+            }
+        }
+    }
+    let Some(engine) = E::upgrade(&shared.engine).filter(|_| finish == Finish::History) else {
+        return;
+    };
+    // SAFETY: the caller's.
+    let mut alone = unsafe { decide(shared, |state| state.ends_alone()) };
+    let own = engine.session_zid();
+    let mut from = 0;
+    // SAFETY: the caller's.
+    while let Some((tag, source)) = (!watched)
+        .then(|| unsafe {
+            decide(shared, |state| {
+                state.node_to_ask_again(&mut from, own.as_slice())
+            })
+        })
+        .flatten()
+    {
+        // SAFETY: the caller's.
+        unsafe {
+            if ask_begun(shared, &source, Finish::Again(tag)) == Asked::NoRow {
+                // The history owed is asked of every node, and all that is held back waits for it.
+                alone = false;
+                break;
+            }
+            decide(shared, |state| state.node_asked(Some(source.node())));
+        }
+    }
+    // SAFETY: the caller's.
+    unsafe {
+        await_next_node(shared, false);
+        decide(shared, |state| state.waited_whole_get(alone));
+    }
+}
+
+/// Ask once more for the history of `source` that began to come, by `finish`'s get: of its node
+/// alone, so no node that said nothing is asked again, and by its name on every link where the node
+/// lies behind another, which no link reaches.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn ask_begun<E: SubscriberHost>(
+    shared: &Shared<E>,
+    source: &SourceKey,
+    finish: Finish,
+) -> Asked {
+    let mut to = SessionZid::new(source.node()).ok();
+    loop {
+        let on = GetOn::Again {
+            source,
+            whole: matches!(finish, Finish::Again(_)),
+            to,
+        };
+        // SAFETY: the caller's.
+        let asked = unsafe {
+            decide(shared, |state| finish.count_again(state));
+            ask_history(shared, on, finish, false)
+        };
+        if asked != Asked::Nobody || to.take().is_none() {
+            return asked;
+        }
+    }
+}
+
+/// Ask its history of each node the links of the session's opening came to since the last one
+/// asked, of it alone, and note whether more may come: a subscriber declared before its session's
+/// first dials were answered then has the history of every node an open that waited for them would
+/// have had it ask, detecting late publishers or not. A node that comes once the opening is over is
+/// asked by its tokens alone, as upstream asks it, unless a history ran out of its time
+/// ([`State::await_later`]). Called before the entry of a walk is read, as
+/// [`ask_awaited`] is.
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn ask_opening<E: SubscriberHost>(shared: &Shared<E>) {
+    // SAFETY: the caller's.
+    let engine = unsafe { asks_nodes(shared) }
+        .then(|| E::upgrade(&shared.engine))
+        .flatten();
+    // SAFETY: the caller's.
+    let mut later = unsafe { decide(shared, |state| state.awaits_later()) };
+    let mut came = false;
+    let awaited = loop {
+        // SAFETY: the caller's.
+        let since = unsafe { decide(shared, |state| state.nodes_at_ask()) };
+        let Some(next) = engine
+            .as_ref()
+            .map(|engine| engine.node_after(since, later))
+        else {
+            break false;
+        };
+        let NextNode::Came { count, node } = next else {
+            if later && came {
+                later = false;
+                // SAFETY: the caller's.
+                unsafe { decide(shared, State::later_asked) };
+                continue;
+            }
+            break next == NextNode::Awaited;
+        };
+        came = true;
+        // SAFETY: the caller's.
+        unsafe {
+            decide(shared, |state| {
+                state.note_nodes(count);
+                state.open_global_history_slot();
+            });
+            let asked = ask_history(
+                shared,
+                node.map_or(GetOn::History, GetOn::Peer),
+                Finish::History,
+                false,
+            );
+            if later && asked == Asked::Done {
+                let node = node.as_ref().map(SessionZid::as_slice);
+                decide(shared, |state| state.node_asked(node));
+            }
+        }
+    };
+    // SAFETY: the caller's.
+    unsafe { decide(shared, |state| state.await_opening(awaited)) };
+}
+
+/// Whether the subscriber asks nodes for a history that may wait for one.
 ///
 /// # Safety
 /// In the column's turn, the gates borrowed for no call of this.
-unsafe fn lacks_node<E: SubscriberHost>(shared: &Shared<E>) -> bool {
+unsafe fn asks_nodes<E: SubscriberHost>(shared: &Shared<E>) -> bool {
     // The gate of each link that comes up asks its node's history.
     // SAFETY: the caller's.
     #[cfg(feature = "link-history-gate")]
@@ -2012,10 +2336,20 @@ unsafe fn lacks_node<E: SubscriberHost>(shared: &Shared<E>) -> bool {
         return false;
     }
     shared.dest.allows_remote()
-        && E::upgrade(&shared.engine).is_some_and(|engine| engine.awaits_node())
 }
 
-/// Ask for the history that found no node to ask, if there is one now. Called before the entry of a
+/// Whether a get of every publisher's history has no node to ask, of one the subscriber asks nodes
+/// for: its engine tells the column once there is one ([`Entry::GetRoom`]).
+///
+/// # Safety
+/// As [`asks_nodes`]'s.
+unsafe fn lacks_node<E: SubscriberHost>(shared: &Shared<E>) -> bool {
+    // SAFETY: the caller's.
+    let asks = unsafe { asks_nodes(shared) };
+    asks && E::upgrade(&shared.engine).is_some_and(|engine| engine.awaits_node())
+}
+
+/// Ask for the history that waits for a node, if one came since it was asked. Called before the entry of a
 /// walk is read, so the first live sample of a node is held back for the history asked of it,
 /// whichever of the two the engine tells the column of first.
 ///
@@ -2025,7 +2359,8 @@ unsafe fn lacks_node<E: SubscriberHost>(shared: &Shared<E>) -> bool {
 #[inline(never)]
 unsafe fn ask_awaited<E: SubscriberHost>(shared: &Shared<E>) {
     // SAFETY: the caller's.
-    if !unsafe { lacks_node(shared) } {
+    let since = unsafe { decide(shared, |state| state.nodes_at_ask()) };
+    if !E::upgrade(&shared.engine).is_some_and(|engine| engine.awaits_node_after(since, None)) {
         // SAFETY: the caller's.
         unsafe { decide(shared, State::node_came) };
         // SAFETY: the caller's.
@@ -2097,6 +2432,33 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
     unsafe { ask_history(shared, on, finish, false) };
 }
 
+/// Admit `sample`, a live one or a get's: what its step hands on is its caller's to hand. What
+/// its source held back of a life of its publisher that is over goes on first
+/// ([`Run::begins_again`]).
+///
+/// # Safety
+/// As [`decide`]'s.
+// Out of line: a live sample and a reply are admitted by this one body.
+#[inline(never)]
+unsafe fn step_of<E: SubscriberHost>(
+    shared: &Shared<E>,
+    sample: Delivery<'_>,
+    live: bool,
+    now: u64,
+) -> Run {
+    loop {
+        // SAFETY: the caller's.
+        let mut run = unsafe { decide(shared, |state| state.admit(sample, live, now)) };
+        if !run.begins_again() {
+            return run;
+        }
+        if let Some(mut drain) = run.first() {
+            // SAFETY: the caller's.
+            unsafe { hand_drain(shared, &mut drain) };
+        }
+    }
+}
+
 /// Admit `view`, the first live sample of a numbered source nothing was asked of. Where word of what
 /// its node declared may still be on its way, the source's publisher may have declared its token and
 /// its cache earlier than the sample, so its history is asked for here, as its token would have it
@@ -2151,8 +2513,9 @@ fn mark_alive(state: &mut State, source: &AdvPublisherSource, alive: bool) {
 
 /// Ask the recovery get `request` names, over within `timeout_ms` of `now`, with the state let go
 /// of. One the engine has no row for is owed until then ([`State::owe_recovery`]), which is the
-/// answer; any other refused, or that reaches nobody, ends within its asking, which takes its mark
-/// back, gives up the hole it was asked for and asks for the next one nobody was asked for.
+/// answer, and one that finds no node to ask waits as long for one ([`State::owe_to_node`]). Any
+/// other refused, or that reaches nobody, ends within its asking, which takes its mark back, gives up
+/// the hole it was asked for and asks for the next one nobody was asked for.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -2166,55 +2529,122 @@ unsafe fn ask_recovery<E: SubscriberHost>(
     mut timeout_ms: u32,
 ) -> bool {
     let tag = request.tag;
+    let engine = E::upgrade(&shared.engine);
     loop {
         let parameters = GetParameters::recovery(shared.contract, request.from_sn, request.to_sn);
+        let by = now.saturating_add(u64::from(timeout_ms));
+        let (nodes, silence) =
+            (engine.as_ref()).map_or((0, 0), |engine| (engine.nodes_came(), engine.silence_ms()));
         // SAFETY: the caller's.
-        unsafe { decide(shared, |state| state.count_asking(tag)) };
-        let refused = ask(
+        let by = unsafe {
+            decide(shared, |state| {
+                let by = state.first_by(tag, by);
+                state.count_asking(tag);
+                state.note_asking(tag, by, nodes, (now, silence))
+            })
+        };
+        if let Some(engine) = &engine {
+            // SAFETY: the caller's.
+            unsafe { watch(shared, engine, now) };
+        }
+        // No later than `now + timeout_ms`, and never the zero that names the session's own time.
+        let left = by.saturating_sub(now).max(1) as u32;
+        let asked = ask(
             shared,
             GetOn::Source(request.source.zid(), request.source.eid()),
             &parameters,
             Finish::Source(tag),
-            timeout_ms,
+            left,
         );
+        let refused = asked == Asked::NoRow;
         // The refused get's end ran within the ask, and this walk holds the column's turn, so
         // nothing went on between that end and this.
-        let by = now.saturating_add(u64::from(timeout_ms));
         // SAFETY: the caller's.
         if refused && unsafe { decide(shared, |state| state.owe_recovery(tag, by)) } {
             return true;
         }
+        // Its own cache may have answered with no node linked; none holds more of a source of this
+        // session's own.
         // SAFETY: the caller's.
-        match unsafe { end_recovery(shared, tag) } {
+        let short = unsafe { decide(shared, |state| state.ended_short(tag)) };
+        if let Some(engine) = engine.as_ref().filter(|engine| {
+            short
+                && shared.dest.allows_remote()
+                && engine.session_zid() != request.source.zid()
+                && (asked == Asked::Nobody || engine.awaits_node())
+        }) {
+            // SAFETY: the caller's.
+            if unsafe { decide(shared, |state| state.owe_to_node(tag, now)) } {
+                if waits_for_node(engine, nodes as u16, by) {
+                    return refused;
+                }
+                // SAFETY: the caller's.
+                if let Some(again) = unsafe { decide(shared, |state| state.take_owed(tag)) } {
+                    request = again;
+                    continue;
+                }
+            }
+        }
+        // The count of its asking is given back, and what the source holds back goes on where no
+        // other get of it is out.
+        // SAFETY: the caller's.
+        let next = unsafe {
+            let mut run = decide(shared, |state| state.recovery_ended(tag));
+            hand_rest(shared, &mut run)
+        };
+        match next {
             Some(next) => (request, timeout_ms) = (next, shared.timeout_ms),
             None => return refused,
         }
     }
 }
 
-/// Give back one count of the gets of the source `tag` names, and hand on what it holds back where
-/// none is left. The recovery its first hole nobody asked for is owed is the answer.
+/// Whether the engine tells the column of a node it comes to reach.
+fn tells_nodes<E: SubscriberHost>(shared: &Shared<E>) -> bool {
+    E::upgrade(&shared.engine).is_some_and(|engine| engine.tells_get_room())
+}
+
+/// Whether no node came past the `nodes` the engine had come to reach, by their low bits: the column
+/// is told once one does, and by `by_ms` ([`Entry::GetRoom`]).
+fn waits_for_node<E: SubscriberHost>(engine: &E, nodes: u16, by_ms: u64) -> bool {
+    let came = engine.nodes_came();
+    came as u16 == nodes && engine.awaits_node_after(came, Some(by_ms))
+}
+
+/// Ask again, over within `timeout_ms` of `now`, the get the source `tag` names was owed, a node having
+/// come for it: for what follows its last sample, or, of a source nothing of which was handed on,
+/// for its history under the subscriber's bounds. Whether the engine had no row for it.
 ///
 /// # Safety
 /// As [`decide`]'s.
-unsafe fn end_recovery<E: SubscriberHost>(
+unsafe fn ask_node<E: SubscriberHost>(
     shared: &Shared<E>,
     tag: SourceTag,
-) -> Option<RecoveryRequest> {
+    now: u64,
+    timeout_ms: u32,
+) -> bool {
     // SAFETY: the caller's.
-    let mut run = unsafe { decide(shared, |state| state.recovery_ended(tag)) };
-    if let Some(mut drain) = run.then() {
+    let Some(request) = (unsafe { decide(shared, |state| state.take_owed(tag)) }) else {
+        return false;
+    };
+    if request.from_sn.is_some() {
         // SAFETY: the caller's.
-        unsafe { hand_drain(shared, &mut drain) };
+        return unsafe { ask_recovery(shared, request, now, timeout_ms) };
     }
-    let tag = run.ask_after()?;
+    let on = GetOn::Source(request.source.zid(), request.source.eid());
     // SAFETY: the caller's.
-    unsafe { decide(shared, |state| state.recovery_after(tag)) }
+    let refused = unsafe { ask_history(shared, on, Finish::Source(tag), false) } == Asked::NoRow;
+    if !refused {
+        // SAFETY: the caller's.
+        unsafe { decide(shared, |state| state.source_asked(tag)) };
+    }
+    refused
 }
 
-/// Take up the recoveries that found no row in the engine's table of gets: where `room` came ask
-/// each until one is refused again, and give up those whose time is come, whose holes are told. Each
-/// is asked with the state let go of, so a sample that comes meanwhile is walked as any other.
+/// Take up the gets the sources are owed: where `room` came ask each that found no row in the
+/// engine's table of gets until one is refused again, ask each that waits for a node once one came,
+/// and give up those whose time is come, whose holes are told. Each is asked with the state let go
+/// of, so a sample that comes meanwhile is walked as any other.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -2236,15 +2666,119 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
                     room = RoomWord::None;
                 }
             }
-            // SAFETY: the caller's.
-            Owed::Over(tag) => {
-                if let Some(request) = unsafe { end_recovery(shared, tag) } {
-                    // SAFETY: the caller's.
-                    unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
+            Owed::Node(tag, nodes, left) => {
+                let by = now.saturating_add(u64::from(left));
+                let waits = E::upgrade(&shared.engine)
+                    .is_none_or(|engine| waits_for_node(&engine, nodes, by));
+                // SAFETY: the caller's.
+                if !waits && unsafe { ask_node(shared, tag, now, left) } {
+                    room = RoomWord::None;
                 }
             }
+            Owed::Over(tag) | Owed::Unanswered(tag) => {
+                let answered = matches!(owed, Owed::Over(_));
+                // SAFETY: the caller's.
+                let run = unsafe { decide(shared, |state| state.get_over(tag, answered)) };
+                // SAFETY: the caller's.
+                unsafe { hand_run(shared, run, None, now) };
+            }
+            // SAFETY: the caller's.
+            Owed::Silent(tag, left) => unsafe { ask_silent(shared, tag, now, left) },
         }
     }
+    // SAFETY: the caller's.
+    match unsafe { decide(shared, |state| state.silent_every(now)) } {
+        // SAFETY: the caller's.
+        Some(EverySilent::Ask) => unsafe {
+            ask_history(shared, GetOn::History, Finish::History, false);
+            // The count of its asking is given back.
+            let run = decide(shared, State::ended_beside_others);
+            hand_run(shared, run, None, now);
+        },
+        Some(EverySilent::Over) => {
+            // SAFETY: the caller's.
+            unsafe { get_ended(shared, Finish::History, GetOutcome::TimedOut, now) };
+        }
+        None => {}
+    }
+    if let Some(engine) = E::upgrade(&shared.engine) {
+        // SAFETY: the caller's.
+        unsafe { watch(shared, &engine, now) };
+    }
+}
+
+/// Ask once more for what the source `tag` names waits for, whose answer fell silent `left`
+/// milliseconds before its time: what followed its last sample by its number, or its whole history
+/// where nothing of it was handed on. The gets before it stay out, so an answer that is late and
+/// not lost is handed on in its place, and ends the wait.
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn ask_silent<E: SubscriberHost>(shared: &Shared<E>, tag: SourceTag, now: u64, left: u32) {
+    // SAFETY: the caller's.
+    unsafe {
+        match decide(shared, |state| state.asks_silent(tag)) {
+            Some(AskedMore::Hole(request)) => {
+                ask_recovery(shared, request, now, left);
+            }
+            Some(AskedMore::History(source)) => {
+                ask_begun(shared, &source, Finish::Source(tag));
+                // The count of its asking is given back.
+                let run = decide(shared, |state| state.recovery_ended(tag));
+                hand_run(shared, run, None, now);
+            }
+            None => {}
+        }
+    }
+}
+
+/// A get of `finish` ended as `end` says: its step, what it hands on, and what is asked next.
+/// Whether it is owed to the next node, below where one came.
+///
+/// # Safety
+/// As [`decide`]'s.
+// Out of line: a get's end and the silence of every publisher's history come here.
+#[inline(never)]
+unsafe fn get_ended<E: SubscriberHost>(
+    shared: &Shared<E>,
+    finish: Finish,
+    end: GetOutcome,
+    now: u64,
+) -> bool {
+    let of_every = matches!(finish, Finish::History | Finish::Again(_));
+    if of_every && matches!(end, GetOutcome::Cut) {
+        // SAFETY: the caller's.
+        unsafe { await_next_node(shared, matches!(finish, Finish::History)) };
+    }
+    if matches!(end, GetOutcome::TimedOut) {
+        // SAFETY: the caller's.
+        unsafe { ask_again(shared, finish) };
+    }
+    // One whose node went before it answered is asked of the next, below where one came.
+    let owed = match (finish, end) {
+        (Finish::Source(tag), GetOutcome::Cut) if tells_nodes(shared) => {
+            // SAFETY: the caller's.
+            unsafe { decide(shared, |state| state.owe_to_node(tag, now)) }
+        }
+        _ => false,
+    };
+    if !owed {
+        // SAFETY: the caller's.
+        let run = unsafe { decide(shared, |state| finish.run(state)) };
+        // SAFETY: the caller's.
+        unsafe { hand_run(shared, run, None, now) };
+    }
+    if of_every {
+        let mut from = 0;
+        // SAFETY: the caller's.
+        while let Some(request) = unsafe { decide(shared, |state| state.next_hole(&mut from)) } {
+            // SAFETY: the caller's.
+            unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
+        }
+    }
+    owed
 }
 
 /// The heartbeat `view` carries, walked: a publisher's last sequence number, which asks for what
@@ -2308,7 +2842,12 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         // SAFETY: as above.
         unsafe { ask_awaited(shared) };
     }
-    let room = match entry {
+    // SAFETY: as above.
+    if unsafe { decide(shared, |state| state.awaits_opening()) } {
+        // SAFETY: as above.
+        unsafe { ask_opening(shared) };
+    }
+    let mut room = match entry {
         Entry::GetRoom { last: false } => RoomWord::Came,
         Entry::GetRoom { last: true } => RoomWord::Over,
         _ => RoomWord::None,
@@ -2318,8 +2857,7 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     match entry {
         Entry::Sample(view) => {
             // SAFETY: as above.
-            let mut run =
-                unsafe { decide(shared, |state| state.admit(Delivery::of(view), true, now)) };
+            let mut run = unsafe { step_of(shared, Delivery::of(view), true, now) };
             if run.stopped_at_first() {
                 // SAFETY: as above.
                 run = unsafe { admit_first(shared, view, now) };
@@ -2342,20 +2880,13 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
                 unsafe { walk_reply(shared, reply, now) };
             }
         }
-        Entry::GetEnd { tag } => {
+        Entry::GetEnd { tag, end } => {
+            let (finish, need) = (Finish::of_tag(tag), Finish::need_of_tag(tag));
             // SAFETY: as above.
-            let run = unsafe { decide(shared, |state| Finish::of_tag(tag).run(state)) };
+            let takes = unsafe { decide(shared, |state| state.takes_end(finish.of(), need, end)) };
             // SAFETY: as above.
-            unsafe { hand_run(shared, run, None, now) };
-            if matches!(Finish::of_tag(tag), Finish::History) {
-                let mut from = 0;
-                // SAFETY: as above.
-                while let Some(request) =
-                    unsafe { decide(shared, |state| state.next_hole(&mut from)) }
-                {
-                    // SAFETY: as above.
-                    unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
-                }
+            if takes && unsafe { get_ended(shared, finish, end, now) } {
+                room = RoomWord::Came;
             }
             // One owed while this get of every history was out is asked at this end.
             // SAFETY: as above.
@@ -2405,11 +2936,7 @@ unsafe fn walk_reply<E: SubscriberHost>(shared: &Shared<E>, reply: &ReplyRef<'_>
         return;
     };
     // SAFETY: the caller's.
-    let run = unsafe {
-        decide(shared, |state| {
-            state.admit(Delivery::of(&sample), false, now)
-        })
-    };
+    let run = unsafe { step_of(shared, Delivery::of(&sample), false, now) };
     // SAFETY: the caller's.
     unsafe { hand_run(shared, run, Some(Delivery::of(&sample)), now) };
 }
@@ -2425,16 +2952,15 @@ unsafe fn decide<E: SubscriberHost, R>(
     step: impl FnOnce(&mut State) -> R,
 ) -> R {
     // SAFETY: the caller's: this is the state's one borrow, for the step alone.
-    let state = unsafe { &mut *shared.state.get() };
-    let decided = step(state);
-    let lost = state.take_unattributed_losses();
-    shared.count_losses(lost);
+    let decided = step(unsafe { &mut *shared.state.get() });
+    // SAFETY: the caller's; the step's borrow ended with it.
+    unsafe { shared.count_losses() };
     decided
 }
 
 /// Hand on what a step decided ([`Run`]), in order: the records it holds back that go first,
-/// `lent`, the sample the step was handed, when it goes, the records that follow, and then the
-/// recovery its source asks for, the state let go of before each call.
+/// `lent`, the sample the step was handed, when it goes, or word of it when it is lost, the records
+/// that follow, and then the recovery its source asks for, the state let go of before each call.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -2452,24 +2978,38 @@ unsafe fn hand_run<E: SubscriberHost>(
     }
     if let Some(sample) = lent {
         // SAFETY: the caller's.
-        if let Some(miss) = unsafe { decide(shared, |state| state.lent_goes(&run)) } {
-            if let Some(miss) = miss {
-                tell_miss(shared, miss);
-            }
+        let (miss, goes) = unsafe { decide(shared, |state| state.lent_goes(&run)) };
+        if let Some(miss) = miss {
+            tell_miss(shared, miss);
+        }
+        if goes {
             shared.hand_sample(sample);
         }
     }
+    // SAFETY: the caller's.
+    if let Some(request) = unsafe { hand_rest(shared, &mut run) } {
+        // SAFETY: the caller's.
+        unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
+    }
+}
+
+/// Hand on the records `run` lets go last, and answer the recovery its source is owed then.
+///
+/// # Safety
+/// As [`decide`]'s.
+// Out of line: a step's hand-on and a recovery that ended as it was asked end by this one body.
+#[inline(never)]
+unsafe fn hand_rest<E: SubscriberHost>(
+    shared: &Shared<E>,
+    run: &mut Run,
+) -> Option<RecoveryRequest> {
     if let Some(mut drain) = run.then() {
         // SAFETY: the caller's.
         unsafe { hand_drain(shared, &mut drain) };
     }
-    if let Some(tag) = run.ask_after() {
-        // SAFETY: the caller's.
-        if let Some(request) = unsafe { decide(shared, |state| state.recovery_after(tag)) } {
-            // SAFETY: the caller's.
-            unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
-        }
-    }
+    let tag = run.ask_after()?;
+    // SAFETY: the caller's.
+    unsafe { decide(shared, |state| state.recovery_after(tag)) }
 }
 
 /// Hand on each record `drain` takes out of its source's chain, the hole before it told first:

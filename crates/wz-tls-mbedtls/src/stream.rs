@@ -44,13 +44,15 @@ use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen};
 use wz_runtime_coop::tls_stream::{self as tls, ChannelError, ChannelPolicy, DialName, Refused};
 pub use wz_runtime_coop::tls_stream::{AcceptBudget, AcceptTimer, ClockedAccept, HandshakeBudget};
 use wz_runtime_coop::tls_stream::{SealedChannel, Transport};
+#[cfg(feature = "vendored")]
+use wz_session_core::diag::{Doublings, LINK_TARGET};
 use wz_session_core::transport_refusal::LinkOpenError;
 
-#[cfg(feature = "psk")]
-use crate::channel::Psk;
 use crate::channel::{
     Answer, AnyTransport, Identity, Lent, Role, ServerName, Session, Step, TlsError, Trust, Zid,
 };
+#[cfg(feature = "psk")]
+use crate::channel::{Psk, PskVersions};
 
 /// Why a [`TlsStream`] call failed: the stream under the channel's, or the channel's.
 pub type TlsStreamError<E> = tls::TlsStreamError<E, TlsError>;
@@ -84,6 +86,13 @@ impl ChannelError for TlsError {
             TlsError::OutOfMemory => LinkOpenError::Exhausted,
             TlsError::NoTrust => LinkOpenError::Unsupported,
             _ => LinkOpenError::Refused,
+        }
+    }
+
+    fn code(self) -> i32 {
+        match self {
+            TlsError::Code(code) => code,
+            _ => 0,
         }
     }
 }
@@ -276,6 +285,21 @@ pub struct MbedChannel<P: Keeps = Alone> {
     _presented: Option<Arc<P::In<Identity>>>,
 }
 
+#[cfg(feature = "vendored")]
+impl<P: Keeps> MbedChannel<P> {
+    /// Say in the log why the handshake that failed with `error` ended, where one end refused the
+    /// other: a stream's caller is told a refused link whatever the cause. Written once the session
+    /// is let go of, as a program's logger may take its time.
+    #[cold]
+    #[inline(never)]
+    fn tell_refusal(&self, error: TlsError) {
+        let why = self.state.with(|state| state.session.refusal(error));
+        if let Ok(Some(why)) = why {
+            wz_session_core::diag_warn!(target: LINK_TARGET, "tls handshake: {why}");
+        }
+    }
+}
+
 impl<P: Keeps> SealedChannel for MbedChannel<P> {
     type Error = TlsError;
 
@@ -283,8 +307,14 @@ impl<P: Keeps> SealedChannel for MbedChannel<P> {
     // before each step, and the step that ends the handshake sends nothing
     // (`vendor/mbedtls/library/ssl_tls.c` @ `static int ssl_prepare_handshake_step(`).
     fn handshake<T: Transport>(&self, io: &T) -> Result<Step<()>, TlsError> {
-        self.state
-            .call(|state| state.session.handshake(&Lent::of(io)))
+        let stepped = self
+            .state
+            .call(|state| state.session.handshake(&Lent::of(io)));
+        #[cfg(feature = "vendored")]
+        if let (true, Err(error)) = (Doublings::TELLS, stepped) {
+            self.tell_refusal(error);
+        }
+        stepped
     }
 
     fn write<T: Transport>(&self, io: &T, bytes: &[u8]) -> Result<usize, TlsError> {
@@ -362,7 +392,7 @@ enum Policy<P: Keeps> {
     Pinned(&'static Identity),
     Chain(ChainTrust<Hold<P, Identity>>),
     #[cfg(feature = "psk")]
-    Psk(Hold<P, Psk>),
+    Psk(Hold<P, Psk>, PskVersions),
 }
 
 // Not derived: a derive would ask `Clone` of what the values are kept in.
@@ -372,7 +402,7 @@ impl<P: Keeps> Clone for Policy<P> {
             Self::Pinned(identity) => Self::Pinned(identity),
             Self::Chain(chain) => Self::Chain(chain.clone()),
             #[cfg(feature = "psk")]
-            Self::Psk(psk) => Self::Psk(psk.clone()),
+            Self::Psk(psk, versions) => Self::Psk(psk.clone(), *versions),
         }
     }
 }
@@ -389,7 +419,7 @@ impl<P: Keeps> Policy<P> {
             #[cfg(feature = "psk")]
             // SAFETY: the session takes the key's bytes as it opens and borrows nothing of them,
             // and this policy holds the key across that call.
-            Policy::Psk(psk) => Answer::Psk(unsafe { psk.value() }),
+            Policy::Psk(psk, versions) => Answer::Psk(unsafe { psk.value() }, *versions),
             Policy::Chain(chain) => {
                 // A mutual policy missing a half is a configuration error, not a plain TLS end:
                 // silently dropping the client certificate would be a quiet downgrade.
@@ -506,10 +536,10 @@ impl MbedPolicy {
         }))
     }
 
-    /// The policy whose ends prove the pre-shared key `psk`.
+    /// The policy whose ends prove the pre-shared key `psk` on one of `versions`.
     #[cfg(feature = "psk")]
-    pub const fn psk(psk: &'static Psk) -> Self {
-        Self::of(Policy::Psk(Hold::Lent(psk)))
+    pub const fn psk(psk: &'static Psk, versions: PskVersions) -> Self {
+        Self::of(Policy::Psk(Hold::Lent(psk), versions))
     }
 }
 
@@ -533,8 +563,8 @@ impl<P: Keeps> MbedPolicy<P> {
     /// The policy whose ends prove the pre-shared key `psk` ([`MbedPolicy::psk`]), the key
     /// counted by the policy.
     #[cfg(all(feature = "psk", feature = "host-lock", feature = "alloc"))]
-    pub fn psk_counted(psk: Arc<P::In<Psk>>) -> Self {
-        Self::of(Policy::Psk(Hold::Counted(psk)))
+    pub fn psk_counted(psk: Arc<P::In<Psk>>, versions: PskVersions) -> Self {
+        Self::of(Policy::Psk(Hold::Counted(psk), versions))
     }
 }
 
@@ -569,10 +599,11 @@ impl<D> TlsDial<D> {
         Self(tls::TlsDial::new(inner, MbedPolicy::chain(trust)))
     }
 
-    /// The channel of the pre-shared key `psk` over the streams `inner` connects.
+    /// The channel of the pre-shared key `psk` over the streams `inner` connects, on one of
+    /// `versions`.
     #[cfg(feature = "psk")]
-    pub const fn psk(inner: D, psk: &'static Psk) -> Self {
-        Self(tls::TlsDial::new(inner, MbedPolicy::psk(psk)))
+    pub const fn psk(inner: D, psk: &'static Psk, versions: PskVersions) -> Self {
+        Self(tls::TlsDial::new(inner, MbedPolicy::psk(psk, versions)))
     }
 }
 
@@ -634,8 +665,13 @@ where
             self.0.listen(at)
         }
 
-        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Self::Listener, LinkOpenError> {
-            self.0.listen_for(at, endpoint)
+        fn listen_for(
+            &self,
+            at: SocketAddr,
+            endpoint: &str,
+            row: Option<usize>,
+        ) -> Result<Self::Listener, LinkOpenError> {
+            self.0.listen_for(at, endpoint, row)
         }
     }
 }
@@ -664,8 +700,9 @@ wz_runtime_coop::with_heap_link_seams! {
             &self,
             at: SocketAddr,
             endpoint: &str,
+            row: Option<usize>,
         ) -> Result<CountedTlsListener<D::Listener, A>, LinkOpenError> {
-            self.0.listen_counted_for(at, endpoint)
+            self.0.listen_counted_for(at, endpoint, row)
         }
     }
 }

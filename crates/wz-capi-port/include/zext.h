@@ -44,6 +44,17 @@
  * e.g. zext_e2e_sender_options_t o = {.struct_size = sizeof o}; so a field
  * this library does not have reads as unset. A function that takes options
  * reads them under the rule above.
+ *
+ * STABLE AND EXPERIMENTAL. A function is Stable unless its text says
+ * Experimental, and so are the types and the constants it takes: under one ABI
+ * major (zext_version_info) a later library keeps each as it is and only adds,
+ * a field at the end of a sized struct, a constant, a function. What says
+ * Experimental may change or go in any revision.
+ *
+ * NEW CONSTANTS. A later library may hand a program a constant its header does
+ * not name (a phase, an outcome, a kind). Where the text of the constant does
+ * not say how to read one, it is none of those the header names, and no
+ * success.
  */
 
 #ifndef ZEXT_H

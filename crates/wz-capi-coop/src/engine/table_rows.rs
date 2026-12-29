@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The rows of the engine's own tables that no open writes: the queries held (where the rows lie
-//! apart alone, `StatePlaces` holding them elsewhere), the answers owed, the periodic jobs, the
-//! queries waited for, the lists published, the operations' plans, the marks of the faces' owners
-//! and the slots of the prepared puts. Each table's head lies in the engine, among the fields every
+//! apart alone, `StatePlaces` holding them elsewhere), the periodic jobs, the queries waited for,
+//! the lists published, the operations' plans, the marks of the faces' owners and what the write
+//! filters keep (`FilterRowsApart`). Each table's head lies in the engine, among the fields every
 //! open writes; its rows are written as they are first used.
 //!
 //! Where the session's block is the system's pages (`wz_rows_apart`) the rows are one row of the
@@ -90,13 +90,7 @@ impl<T, const N: usize> UnmadeRows<T, N> {
     #[cfg(all(
         test,
         feature = "std",
-        any(
-            feature = "replay-cache",
-            wz_owes_answers,
-            wz_plans,
-            wz_pushes_apart,
-            wz_rows_apart
-        )
+        any(feature = "replay-cache", wz_plans, wz_pushes_apart, wz_rows_apart)
     ))]
     pub(super) fn for_a_test(fill: u8) -> Self {
         #[cfg(wz_rows_apart)]
@@ -122,9 +116,6 @@ impl<T, const N: usize> UnmadeRows<T, N> {
 
 /// The rows of every table of the engine's own, each handed to its table's maker once.
 pub(super) struct EngineTableRows<Abi: super::EngineCallbacks> {
-    /// The answers' owed whose links had no room.
-    #[cfg(wz_owes_answers)]
-    pub(super) owed: super::owed::OwedRows,
     /// The periodic jobs'.
     #[cfg(feature = "ticker")]
     pub(super) jobs: super::TickerRows,
@@ -140,9 +131,9 @@ pub(super) struct EngineTableRows<Abi: super::EngineCallbacks> {
     /// The marks of the owners of the faces past the first.
     #[cfg(wz_owners)]
     pub(super) marks: super::owners::MarkRows,
-    /// The write filters' prepared puts, which a build whose rows are its tables' holds in the puts.
-    #[cfg(all(wz_prepared_puts, wz_rows_apart))]
-    pub(super) prepared: super::PreparedSlots,
+    /// The write filters', which a build whose rows are its tables' holds in the engine.
+    #[cfg(wz_rows_apart)]
+    pub(super) filters: FilterRowsApart,
     /// The ABI whose subscribers the lists name, which a build that publishes none names nowhere.
     #[cfg(not(wz_pushes_apart))]
     pub(super) of: core::marker::PhantomData<fn() -> Abi>,
@@ -159,16 +150,90 @@ fn next_rows<T, const N: usize>(laid: &Laid, next: &mut At) -> UnmadeRows<T, N> 
     }
 }
 
-/// The slots of the prepared puts of the same row, where `next` says, which is moved past them.
-#[cfg(all(wz_prepared_puts, wz_rows_apart))]
-fn next_slots(laid: &Laid, next: &mut At) -> super::PreparedSlots {
-    let at = *next;
-    *next = at.past(super::PREPARED_SPAN);
-    let slots = laid.zeroed_span(at, super::PREPARED_SPAN).cast();
-    // SAFETY: the span was laid out for the slots alone, on an arena's alignment and zero, a value
-    // of theirs (`ZeroEmpty`); its memory is the session's block, which outlives the engine, the
+/// What the engine keeps of its write filters apart from its own fields: the words of the filters
+/// past the first ones, and the slots of the puts their plans prepared, in one value
+/// (`wz_session_core::filter_verdicts::FilterRows`) where the build prepares puts.
+#[cfg(wz_rows_apart)]
+pub(super) struct FilterRowsApart {
+    /// The verdicts'.
+    pub(super) verdicts: super::FarVerdictWords,
+    /// The plain ways'.
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    pub(super) ways: super::FarWayWords,
+    /// The prepared puts'.
+    #[cfg(wz_prepared_puts)]
+    pub(super) prepared: super::PreparedSlots,
+}
+
+/// The bytes a value every open leaves as it was taken takes in the row.
+#[cfg(wz_rows_apart)]
+const fn value_span<T: wz_session_core::bounded::ZeroEmpty>() -> usize {
+    let bytes = wz_session_core::bounded::Arena::span(core::mem::size_of::<T>());
+    assert!(
+        bytes.is_some(),
+        "what the write filters keep passes the address space"
+    );
+    match bytes {
+        Some(bytes) => bytes,
+        None => 0,
+    }
+}
+
+/// The bytes the write filters' take in the row ([`FilterRowsApart`]).
+#[cfg(all(wz_rows_apart, wz_prepared_puts))]
+const FILTERS_SPAN: usize = value_span::<super::FilterRows>();
+/// See the one of a build that prepares puts.
+#[cfg(all(wz_rows_apart, not(wz_prepared_puts)))]
+const FILTERS_SPAN: usize = {
+    use wz_session_core::filter_verdicts::FarWords;
+    if cfg!(all(wz_one_lock, any(feature = "listen", feature = "group"))) {
+        2 * value_span::<FarWords>()
+    } else {
+        value_span::<FarWords>()
+    }
+};
+
+#[cfg(wz_rows_apart)]
+impl FilterRowsApart {
+    /// Where `next` says of `laid`, which is moved past them.
+    #[cfg(wz_prepared_puts)]
+    fn laid(laid: &Laid, next: &mut At) -> Self {
+        use wz_session_core::filter_verdicts::FarVerdicts;
+        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+        use wz_session_core::filter_verdicts::FarWays;
+        let prepared: super::PreparedSlots = next_value(laid, next);
+        Self {
+            verdicts: FarVerdicts(prepared),
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            ways: FarWays(prepared),
+            prepared,
+        }
+    }
+
+    /// See the one of a build that prepares puts.
+    #[cfg(not(wz_prepared_puts))]
+    fn laid(laid: &Laid, next: &mut At) -> Self {
+        Self {
+            verdicts: next_value(laid, next),
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            ways: next_value(laid, next),
+        }
+    }
+}
+
+/// The value of the same row where `next` says, which is moved past it.
+#[cfg(wz_rows_apart)]
+fn next_value<T: wz_session_core::bounded::ZeroEmpty>(
+    laid: &Laid,
+    next: &mut At,
+) -> wz_session_core::placed::PlacedRef<T> {
+    let (at, span) = (*next, value_span::<T>());
+    *next = at.past(span);
+    let value = laid.zeroed_span(at, span).cast();
+    // SAFETY: the span was laid out for the value alone, on an arena's alignment and zero, a value
+    // of its type (`ZeroEmpty`); its memory is the session's block, which outlives the engine, the
     // one holder of the handle.
-    unsafe { wz_session_core::placed::PlacedRef::of_place(slots) }
+    unsafe { wz_session_core::placed::PlacedRef::of_place(value) }
 }
 
 /// The bytes the rows of the queries the session holds unanswered take, a constant of the build:
@@ -185,8 +250,6 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
         let spans: &[usize] = &[
             #[cfg(feature = "queryable")]
             HELD_SPAN,
-            #[cfg(wz_owes_answers)]
-            (super::owed::ReplyRows::SPAN + super::owed::ByteRows::SPAN),
             #[cfg(feature = "ticker")]
             super::TickerRows::SPAN,
             #[cfg(feature = "replay-cache")]
@@ -197,8 +260,7 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             super::plan::PlanRows::SPAN,
             #[cfg(wz_owners)]
             super::owners::LaterMarks::SPAN,
-            #[cfg(wz_prepared_puts)]
-            super::PREPARED_SPAN,
+            FILTERS_SPAN,
         ];
         let (mut bytes, mut left) = (0, spans);
         while let Some((span, rest)) = left.split_first() {
@@ -212,8 +274,8 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     /// [`Self::BYTES`] out for them: a table after another, the one a session seldom uses first.
     /// The plans lie past the lists a subscriber's declaration writes: their slots are written by a
     /// change told to a group alone; the owners' marks past them, as a session of a few faces writes
-    /// none. The prepared puts' slots lie last and are taken from their end
-    /// (`wz_session_core::filter_verdicts::PutPlaces`), so the first puts kept write beside the first
+    /// none. The write filters' lie last and are taken from their end
+    /// (`wz_session_core::filter_verdicts::FilterRows`), so the first puts kept write beside the first
     /// link's queue, which the open writes.
     /// The queries' held lie before them all, handed to their own maker
     /// ([`Self::held_finals`]).
@@ -223,11 +285,6 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
         let at = at.past(HELD_SPAN);
         let mut next = at;
         Self {
-            #[cfg(wz_owes_answers)]
-            owed: super::owed::OwedRows {
-                rows: next_rows(laid, &mut next),
-                bytes: next_rows(laid, &mut next),
-            },
             #[cfg(feature = "ticker")]
             jobs: next_rows(laid, &mut next),
             #[cfg(feature = "replay-cache")]
@@ -238,8 +295,7 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             plans: next_rows(laid, &mut next),
             #[cfg(wz_owners)]
             marks: super::owners::LaterMarks::laid(laid, &mut next),
-            #[cfg(wz_prepared_puts)]
-            prepared: next_slots(laid, &mut next),
+            filters: FilterRowsApart::laid(laid, &mut next),
             #[cfg(not(wz_pushes_apart))]
             of: core::marker::PhantomData,
         }
@@ -260,11 +316,6 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     #[cfg(not(wz_rows_apart))]
     pub(super) const fn inline() -> Self {
         Self {
-            #[cfg(wz_owes_answers)]
-            owed: super::owed::OwedRows {
-                rows: UnmadeRows::INLINE,
-                bytes: UnmadeRows::INLINE,
-            },
             #[cfg(feature = "ticker")]
             jobs: UnmadeRows::INLINE,
             #[cfg(feature = "replay-cache")]
@@ -332,10 +383,6 @@ mod tests {
                 held.as_ptr() as usize,
                 held.capacity() * core::mem::size_of::<super::super::FinalHold>(),
             ),
-            #[cfg(wz_owes_answers)]
-            span(rows.owed.rows),
-            #[cfg(wz_owes_answers)]
-            span(rows.owed.bytes),
             #[cfg(feature = "ticker")]
             span(rows.jobs),
             #[cfg(feature = "replay-cache")]
@@ -351,11 +398,16 @@ mod tests {
                 let marks = rows.marks.rows();
                 (marks.as_ptr() as usize, core::mem::size_of_val(marks))
             },
+            #[cfg(not(wz_prepared_puts))]
+            value(&rows.filters.verdicts),
+            #[cfg(all(
+                not(wz_prepared_puts),
+                wz_one_lock,
+                any(feature = "listen", feature = "group")
+            ))]
+            value(&rows.filters.ways),
             #[cfg(wz_prepared_puts)]
-            (
-                core::ptr::from_ref(&*rows.prepared) as usize,
-                core::mem::size_of_val(&*rows.prepared),
-            ),
+            value(&rows.filters.prepared),
         ];
         let mut end = base.as_ptr() as usize;
         for &(at, bytes) in spans {
@@ -363,6 +415,15 @@ mod tests {
             end = at + bytes.next_multiple_of(wz_session_core::bounded::ARENA_ALIGN);
         }
         assert_eq!(end - base.as_ptr() as usize, Rows::BYTES);
+    }
+
+    /// Where a value of the row starts, and its bytes.
+    fn value<T>(held: &wz_session_core::placed::PlacedRef<T>) -> (usize, usize) {
+        let held: &T = held;
+        (
+            core::ptr::from_ref(held) as usize,
+            core::mem::size_of::<T>(),
+        )
     }
 
     /// Where the rows of a table start, and their bytes.

@@ -15,9 +15,10 @@
  * `layout_pins` holds every count to the Rust declaration it names, so the two cannot drift.
  *
  * An owned element is a cell (`Cell` in src/abi.rs): the Rust layer's handle in its first word,
- * after it the fields of pico's element a program reads as fields, and inert padding. A query, a
- * reply and an error reply are the handle alone, so what they need of the program's storage is
- * that word. An advanced publisher and an advanced subscriber are the words of their blocks
+ * after it the fields of pico's element a program reads as fields, and inert padding. An error
+ * reply is the handle alone, so what it needs of the program's storage is that word; a query and a
+ * reply are the handle and the word a refused take leaves in an empty one for the channel it is
+ * pushed into (`RefusedTake` in src/handlers.rs). An advanced publisher and an advanced subscriber are the words of their blocks
  * (`AdvPubBlock` and `AdvBlock` in src/advanced.rs). A sample's cell also holds the payload a program reads as `sample->payload`, so it
  * needs the words up to that field's end, and the field has to sit where pico's header puts it.
  */
@@ -63,12 +64,12 @@ WZ_PIN_WORDS(ze_owned_advanced_subscriber_t, 2);
 #if Z_FEATURE_QUERYABLE == 1
 WZ_PIN_WORDS(z_owned_closure_query_t, 3);
 WZ_PIN_WORDS(z_owned_queryable_t, 4);
-WZ_PIN_HANDLE(z_owned_query_t);
+WZ_PIN_WORDS(z_owned_query_t, 2);
 #endif
 
 /* The querier is the Rust layer's only where the build asks queries. */
 #if Z_FEATURE_QUERY == 1
 WZ_PIN_WORDS(z_owned_querier_t, 23);
-WZ_PIN_HANDLE(z_owned_reply_t);
+WZ_PIN_WORDS(z_owned_reply_t, 2);
 WZ_PIN_HANDLE(z_owned_reply_err_t);
 #endif

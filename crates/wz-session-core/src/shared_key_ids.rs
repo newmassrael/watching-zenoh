@@ -1050,13 +1050,24 @@ impl LinkKeyForms {
         if links.is_empty() {
             return Ok(Self::session_only(session));
         }
+        Ok(Self::bound(session, links, rows))
+    }
+
+    /// The forms [`Self::new`] judged, each bound to its rows. Out of line: an open that states no
+    /// link apart, as most state none, stands on none of this frame.
+    #[inline(never)]
+    fn bound<'e>(
+        session: KeyWireForm,
+        links: &[(String, KeyWireForm)],
+        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
+    ) -> Self {
         let links = rows
             .filter_map(|(at, text)| {
                 let (_, form) = links.iter().find(|(stated, _)| stated == text)?;
                 Some((at, *form))
             })
             .collect();
-        Ok(Self { session, links })
+        Self { session, links }
     }
 
     /// Whether [`Self::new`] takes the same, with nothing made of it.
@@ -3245,6 +3256,9 @@ mod registry_tests {
 
 #[cfg(all(test, feature = "shared-key-ids"))]
 mod document_tests {
+    #[cfg(feature = "process-runtime")]
+    use wz_host_test_support::{child_test, ran_alone};
+
     use super::*;
     use crate::json5::parse;
     use crate::limit_binding::LimitSpec;
@@ -3972,13 +3986,14 @@ mod document_tests {
     #[cfg(feature = "process-runtime")]
     #[test]
     fn a_dictionary_named_is_the_live_one() {
+        if ran_alone(child_test(
+            "shared_key_ids::document_tests::a_dictionary_named_is_the_live_one",
+        )) {
+            return;
+        }
         let member = format!("{{ dictionary: {LIST} }}");
-        // Another test's dictionary may be named in between, so the pair is made of what is live.
-        let shared = (0..1024).any(|_| {
-            let first = placed_of(&member).named(NOTHING);
-            KeyIds::live().is_some_and(|live| live.is(&first))
-        });
-        assert!(shared);
+        let first = placed_of(&member).named(NOTHING);
+        assert!(KeyIds::live().is_some_and(|live| live.is(&first)));
     }
 
     /// A dictionary named with its document is known by the document's bytes, with what its reader
@@ -4047,16 +4062,20 @@ mod document_tests {
     #[cfg(all(feature = "process-runtime", not(feature = "heap-tables-refused")))]
     #[test]
     fn the_last_holder_of_a_dictionary_gives_back_its_block() {
+        if ran_alone(child_test(
+            "shared_key_ids::document_tests::the_last_holder_of_a_dictionary_gives_back_its_block",
+        )) {
+            return;
+        }
         let whole = block::held_bytes(3, LIST.len());
         let member = format!("{{ dictionary: {LIST} }}");
-        // Another test's reader may hold the dictionary for a moment, and lets go of it then.
-        let given_back = (0..1024).any(|_| {
-            let read = lexed(&member, 16).and_then(|read| read.ids);
-            let ((), weight) = crate::test_heap::weighed(|| drop(read));
-            assert_eq!(weight.blocks, 0, "{weight:?}");
-            (whole..=whole + whole / 8).contains(&weight.given_back)
-        });
-        assert!(given_back);
+        let read = lexed(&member, 16).and_then(|read| read.ids);
+        let ((), weight) = crate::test_heap::weighed(|| drop(read));
+        assert_eq!(weight.blocks, 0, "{weight:?}");
+        assert!(
+            (whole..=whole + whole / 8).contains(&weight.given_back),
+            "{weight:?}"
+        );
     }
 
     /// A dictionary read of a document takes one block. One that is live takes none. Turned red by
