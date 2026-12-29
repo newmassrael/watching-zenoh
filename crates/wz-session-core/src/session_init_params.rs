@@ -950,7 +950,6 @@ impl TxQueueConf {
                 allocation: self.allocation,
                 close_wait_us: keep_alive_us,
                 write_wait_us,
-                begin_wait_us: write_wait_us,
             },
         }
     }
@@ -1189,7 +1188,7 @@ mod shape_tests {
         );
         assert_eq!(
             shaped.write_wait_us, 4_321,
-            "a frame written whole waits as a message that may not be dropped does"
+            "a write in its call waits as a message that may not be dropped does"
         );
         let windowed = TxQueueConf {
             no_progress_us: Some(321),

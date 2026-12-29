@@ -2609,13 +2609,12 @@ fn an_established_links_close_waits_the_keep_alive_interval() {
     );
 }
 
-/// An established link's write waits for its stream to begin a frame as long as a blocking send
-/// waits for room: within what the lease leaves the link's KeepAlive, and no longer than a shorter
-/// `wait_before_close`. A frame begun is waited for that `wait_before_close` whole, whose end is the
-/// link's. Turned red by a wait to begin that reads no lease, or by one of a begun frame that does
+/// An established link's write waits for its stream as long as a blocking send waits for room:
+/// within what the lease leaves the link's KeepAlive, and no longer than a shorter
+/// `wait_before_close`. Turned red by a wait that reads no lease
 /// (`SessionLinkActions::tx_queue_shape`).
 #[test]
-fn an_established_links_write_waits_to_begin_within_what_the_lease_leaves() {
+fn an_established_links_write_waits_within_what_the_lease_leaves() {
     for wait_before_close_us in [crate::session_init_params::WAIT_BEFORE_CLOSE_US, 1_000] {
         let mut params = params();
         params.tx_queue.wait_before_close_us = wait_before_close_us;
@@ -2635,11 +2634,8 @@ fn an_established_links_write_waits_to_begin_within_what_the_lease_leaves() {
         );
         let pipeline = actions.tx_queue_shape().pipeline;
         assert_eq!(
-            [pipeline.begin_wait_us, pipeline.write_wait_us],
-            [
-                wait_before_close_us.min(actions.lease_left_us()),
-                wait_before_close_us
-            ]
+            pipeline.write_wait_us,
+            wait_before_close_us.min(actions.lease_left_us())
         );
     }
 }

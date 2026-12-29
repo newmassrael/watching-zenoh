@@ -387,11 +387,12 @@ fn a_full_link_is_waited_for_as_long_as_its_keep_alive_pace_leaves_of_the_lease(
     }
 }
 
-/// A blocking put its link's stream took in part waits for the rest past what the lease leaves a
-/// message to begin, within the session's `wait_before_close`: a peer that reads again four seconds
-/// later has the put whole on the link it had. CONTROL: a lease that leaves less than those four
-/// seconds, which end the wait of a put no byte of which went. Turned red by a frame begun that is
-/// given up on with the lease's share spent (`TxPipeline::write_wait_us`).
+/// A blocking put its link's stream took in part waits no longer than what the lease leaves the
+/// link's KeepAlive, and is answered sent: a peer that reads again four seconds later has the put
+/// whole on the link it had, the rest written by a KeepAlive. CONTROL: a lease that leaves less than
+/// those four seconds. Turned red by a wait that keeps the lock the session's KeepAlives are sent
+/// under past the lease's share (`TxPipeline::write_wait_us`), or by a frame begun given up on with
+/// it spent.
 #[cfg(wz_in_place)]
 #[test]
 fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_its_link_stands() {
@@ -424,10 +425,14 @@ fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_it
         );
         assert_eq!(
             sim.clock().now_us() - since,
-            READS_AGAIN_US,
-            "CONTROL: the put waited for its peer (seed {seed:#x})"
+            left_us,
+            "the put waited what the lease leaves (seed {seed:#x})"
         );
         assert_eq!(sim.cut_writes().len(), 1, "CONTROL: a part went first");
+        while sim.clock().now_us() - since < 2 * READS_AGAIN_US {
+            assert!(SessionDrive::step_once(&*client, 100).is_ok());
+            sim.advance_ms(100);
+        }
         sim.rest(&client);
         assert_eq!(client.faces_up(), 1, "the link stands (seed {seed:#x})");
         assert!(

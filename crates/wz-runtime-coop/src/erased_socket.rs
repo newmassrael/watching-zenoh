@@ -447,14 +447,6 @@ impl SocketFault {
         lost_datagram: None,
     };
 
-    /// A stream that took nothing of a frame for its link's whole wait (`stream_link::in_call`):
-    /// the link ends for it.
-    #[cfg(not(feature = "keeps-rest"))]
-    pub const TAKES_NOTHING: Self = Self {
-        lost: Some(LostCause::Timeout),
-        lost_datagram: None,
-    };
-
     /// The peer of a stream left it while a send waited for its room (`stream_link::in_call`): the
     /// link ends for it.
     #[cfg(not(feature = "keeps-rest"))]
