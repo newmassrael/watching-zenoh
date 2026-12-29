@@ -358,7 +358,9 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * get. A channel dropped before is not told. Not told either: a reply a full
  * ring drops for a newer one, as zenoh-pico does.
  * @arm(single-threaded)
- * Nor a reply that finds a fifo full, which is dropped, as zenoh-pico does.
+ * A reply that finds a fifo full is dropped, as zenoh-pico does, and told as
+ * one that memory had no room for: make a fifo for as many replies as come
+ * between two receives.
  * @arm-end
  * Drop each reply before you receive the next, or, in a build
  * with the object-pool capability, reserve the replies and the payload bytes
