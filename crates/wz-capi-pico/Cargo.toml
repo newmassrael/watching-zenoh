@@ -1707,9 +1707,10 @@ connectivity = ["unstable-api", "wz-capi-coop?/connectivity", "wz-session-core/f
 # pico's event as it is.
 link-event-cause = ["connectivity"]
 # `call-cause`: why a call failed, told apart where zenoh-pico's result code is one for several
-# reasons: the kinds of a call's cause (`ZEXT_CAUSE_*`, `src/link_cause.rs`) beside those of a link.
+# reasons: the kinds of a call's cause (`ZEXT_CAUSE_*`, `src/link_cause.rs`) beside those of a link,
+# and a link's end told by the kinds 8 to 10 and 15 where they fit (`wz-session-core`'s feature).
 # Off by default, as zenoh-pico answers its code alone, which each call answers whatever this says.
-call-cause = ["unstable-api"]
+call-cause = ["unstable-api", "wz-session-core/call-cause"]
 # `log-sink`: the library's own log handed to a sink the program sets (`zext_log_set_callback`,
 # `zext_log_set_level`), each record formatted where it is written into a ring of the process and
 # handed on where no thread holds a lock of the library (`src/log_sink.rs`). Off by default, as

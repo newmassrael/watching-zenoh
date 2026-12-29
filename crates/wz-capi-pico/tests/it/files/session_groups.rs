@@ -559,6 +559,7 @@ fn a_session_holds_the_link_it_dials_beside_the_group_it_listens_on() {
 
 /// What a dialler of [`dialled_in_turn`] ended with: what its last step answered, and its put
 /// after it.
+#[cfg(all(feature = "link-udp", feature = "link-tcp", feature = "config-limits"))]
 type Answered = (ZResult, ZResult);
 
 /// Have four clients dial, one after another, a listener that admits two links beside the groups
