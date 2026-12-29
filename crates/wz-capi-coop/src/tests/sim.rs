@@ -6666,7 +6666,8 @@ impl Sim {
                 feature = "query",
                 feature = "queryable",
                 wz_face_places
-            )
+            ),
+            feature = "link-facts"
         )
     ))]
     pub(super) fn beside_a_retry_pause(&self, beside: impl FnOnce() + 'static) {
