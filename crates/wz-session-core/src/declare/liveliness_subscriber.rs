@@ -3105,7 +3105,7 @@ mod tests {
                     0,
                 ),
                 (1, 0, DeclareCame::NOTHING, 0),
-                (2, 9, DeclareCame::NOTHING, 0),
+                (2, 9, DeclareCame::UNKNOWN_NUMBER, 0),
                 (3, 0, DeclareCame::REFUSED, 1),
             ]
             .into_iter()
