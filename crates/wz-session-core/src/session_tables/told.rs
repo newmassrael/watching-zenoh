@@ -864,8 +864,8 @@ unsafe impl ToldState for Untold {
     }
 }
 
-/// The bound a row of the tables counts under beside its table's own rows, read off the row whether it
-/// stands or went and waits on its retraction: a kind's rows are held to their kind's bound either way.
+/// The bound a row that stands counts under beside its table's own rows, read off the row. One that went
+/// and waits on its retraction counts under none.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quota {
@@ -2310,35 +2310,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             F::Told::tell(told, &faces);
             let left = told.left();
             self.told_moved(table, handle, left);
-        }
-    }
-
-    /// How many rows of `table` that went and wait on their retractions count under `quota`, each
-    /// until every face it was told to took its retraction.
-    pub(super) fn kept_under(&self, table: ToldTable, quota: Quota) -> usize {
-        if !Self::TOLD_KEPT {
-            return 0;
-        }
-        self.told
-            .gone()
-            .places_of(table)
-            .filter(|place| self.quota_at(table, *place) == Some(quota))
-            .count()
-    }
-
-    /// The bound the row the slot at `place` of `table` holds counts under beside its table's rows:
-    /// `None` for a key expression's, which counts under none.
-    fn quota_at(&self, table: ToldTable, place: usize) -> Option<Quota> {
-        match table {
-            ToldTable::Keyexprs => None,
-            ToldTable::Entities => {
-                let (_, row, _) = self.subscribers().held_at(place)?;
-                Some(Quota::of_entity(row.callback.kind(), row.stated.history))
-            }
-            ToldTable::Filters => {
-                let (_, row, _) = self.kept_write_filters()?.held_at(place)?;
-                Some(Quota::of_filter(row.plane, row.owner))
-            }
         }
     }
 

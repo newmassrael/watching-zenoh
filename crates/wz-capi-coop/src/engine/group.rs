@@ -2149,14 +2149,15 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         }
         // A cap the member table cannot hold is refused by its name before the stack is asked to
         // join, as the table built from the same config would refuse to bring the group up.
-        if MulticastConfig::of_group(params, true)
-            .cap_fits::<crate::PeerGrowth>(MADE_MEMBERS)
-            .is_err()
+        if let Err(beyond) =
+            MulticastConfig::of_group(params, true).cap_fits::<crate::PeerGrowth>(MADE_MEMBERS)
         {
             *place = None;
             return Err(TransportRefusal::Group(EndpointRefusal::new(
                 EndpointAt::Group(row),
-                Refusal::GroupCapBeyondTable,
+                Refusal::GroupCapBeyondTable {
+                    rows: beyond.rows as u32,
+                },
             )));
         }
         Ok(())
@@ -3147,9 +3148,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             droppable = message.outbound.droppable(&self.actions.params.tx_queue);
             self.push(&message)
         }) {
-            Some(PushOutcome::Pushed | PushOutcome::Lost) => {
+            // The frame the link lost may be one the message was not in: the reference stays the
+            // members', as of one sent.
+            Some(sent @ (PushOutcome::Pushed | PushOutcome::Lost)) => {
                 reservation.commit();
-                Ok(0)
+                self.dropped_put(sent, droppable)
             }
             Some(
                 sent @ (PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held),
@@ -3161,8 +3164,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// What a put the group's link was offered answers, `sent` being what its send came to: one
     /// the link dropped for want of room is told to its caller where the group's queue profile
     /// tells a drop (`HeldDrop::tells`), a `droppable` one as a drop and any other as its wait
-    /// spent, no session closed by it; and is the put's success where it does not.
+    /// spent, no session closed by it; and is the put's success where it does not. One the link
+    /// lost (a datagram longer than the socket sends) is told as a drop whatever the queue profile
+    /// says, as a put on a link that lost its frame alone is (`leg_failure_on`): a send answers a
+    /// loss only in a session that tells of one (`SessionLinkActions::fails_unsent`), and a group
+    /// whose link went with it is answered so by the caller.
     fn dropped_put(&self, sent: PushOutcome, droppable: bool) -> Result<usize, FanoutError> {
+        if matches!(sent, PushOutcome::Lost) {
+            return Err(FanoutError::HeldConduit);
+        }
         let dropped = matches!(
             sent,
             PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held
@@ -3173,6 +3183,39 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             Err(FanoutError::HeldConduit)
         } else {
             Err(FanoutError::Expired)
+        }
+    }
+
+    /// How long `message` waits where the room it needs is an all-or-none put's
+    /// (`SessionLinkActions::room_is_anothers`), some of the link's room being `promised`: the wait
+    /// of its class, as its send waits for the link's room. `None` where it need not wait.
+    #[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters))]
+    pub(super) fn behind_whole_put_us(&self, message: GroupMessage, promised: bool) -> Option<u64> {
+        let queue = &self.actions.params.tx_queue;
+        let wait_us = if message.droppable {
+            queue.wait_before_drop_us
+        } else {
+            queue.wait_before_close_us
+        };
+        (self.is_live()
+            && self
+                .actions
+                .room_is_anothers(message.reliable, message.priority, promised))
+        .then_some(wait_us)
+    }
+
+    /// What a get's message to the group rides and waits as: its query of `qos`, or the Interest of
+    /// a get of tokens, which states none.
+    #[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters, feature = "query"))]
+    pub(super) fn asked_as(&self, qos: Option<wz_session_core::sample::QosLevel>) -> GroupMessage {
+        let reliable = true;
+        let congestion = qos
+            .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT)
+            .congestion();
+        GroupMessage {
+            reliable,
+            priority: qos.map_or(Priority::Control, |qos| qos.priority()),
+            droppable: self.actions.params.tx_queue.drops(reliable, congestion),
         }
     }
 
@@ -3342,7 +3385,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// A step's own sends at its due: the group's JOIN where `join`, then the end of its link's
-    /// keep-alive tick where `end_tick`, whose rule reads the JOIN as speech.
+    /// keep-alive tick where `end_tick`, whose rule reads the JOIN as speech. What the link takes
+    /// neither of is owed the session's next step.
     // Out of line: reached through a lent closure, whose vtable's two entries would each inline it.
     #[inline(never)]
     fn own_sends(&self, join: bool, end_tick: Option<TickEnd<'_>>) {
@@ -3350,12 +3394,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             let _ = self.join_or_owe();
         }
         if let Some(end) = end_tick {
-            *end.next_ms = wz_session_core::drive::end_group_tick(
+            let tick = wz_session_core::drive::end_group_tick(
                 &self.actions,
                 end.now_ms,
                 end.interval_ms,
                 *end.next_ms,
             );
+            *end.next_ms = tick.next_ms;
+            // A program's transport refuses one behind another thread's call on the link too, whose
+            // end has the session step again: a JOIN is asked of that step, speech as a KeepAlive.
+            #[cfg(feature = "app-transport")]
+            if tick.refused {
+                self.cells().ask_join();
+            }
         }
     }
 
@@ -4570,13 +4621,7 @@ impl<
         // Nothing of an answer outlives this call where the row keeps none: it is written from
         // its first row and stops at the reply the socket refused, with no Final.
         if !KEEPS_ANSWERS {
-            let _ = super::replay::answer_member(
-                tables,
-                ask,
-                &mut AnswerProgress::start(tables),
-                self.slot.row().facts().answering,
-                MemberReplies::new(&|reply| StageReplies::of(tx).offer(reply)),
-            );
+            self.answer_unkept(tx, tables, ask);
             return;
         }
         if self.keep_member_ask(tx, tables, ask, true) {
@@ -4585,9 +4630,10 @@ impl<
     }
 
     /// Keep `ask` owed whole in the row's cells (`RowCells::owed`), the answer owed before gone
-    /// on with first where `go_on` says so: whether it was kept, one that was not counted as a
-    /// dropped reply. The one body of [`Self::answer_member`] and [`Self::put_off_member`],
-    /// inline in each.
+    /// on with first where `go_on` says so: whether it was kept. One an answer still owed left no
+    /// place is counted as a dropped reply, and one whose key is longer than the cells keep is
+    /// answered here (`Self::answer_unkept`). The one body of [`Self::answer_member`] and
+    /// [`Self::put_off_member`], inline in each.
     #[inline(always)]
     fn keep_member_ask(
         &self,
@@ -4604,10 +4650,28 @@ impl<
         // one ends before the next.
         let owed = unsafe { self.owed() };
         if !OwedAnswer::keep_member(owed, ask, AnswerProgress::start(tables)) {
-            tx.count_reply_drop();
+            core::hint::cold_path();
+            self.answer_unkept(tx, tables, ask);
             return false;
         }
         true
+    }
+
+    /// Answer `ask` from its first row as it is read, nothing of it kept: up to the reply the socket
+    /// refused, with no Final sent then.
+    fn answer_unkept(
+        &self,
+        tx: &GroupTx<K, C>,
+        tables: &super::CoopTables<Abi>,
+        ask: &MemberAsk<'_>,
+    ) {
+        let _ = super::replay::answer_member(
+            tables,
+            ask,
+            &mut AnswerProgress::start(tables),
+            self.slot.row().facts().answering,
+            MemberReplies::new(&|reply| StageReplies::of(tx).offer(reply)),
+        );
     }
 
     /// Put off the answer to `ask`, an Interest of `member` the group's read hands out, to the end
@@ -5719,6 +5783,28 @@ pub(super) fn gone_of<K: KeyBacking>(facts: &Retracting<K>) -> Gone<'_> {
         key: facts.key(),
         wire: facts.wire_form().into(),
     }
+}
+
+/// What a message to a group rides and waits as, for a sender that asks whether the room it needs
+/// is an all-or-none put's (`GroupTx::behind_whole_put_us`).
+#[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters))]
+#[derive(Clone, Copy)]
+pub(super) struct GroupMessage {
+    pub(super) reliable: bool,
+    pub(super) priority: Priority,
+    /// Whether it may be dropped for want of room (`TxQueueConf::drops`).
+    pub(super) droppable: bool,
+}
+
+#[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters, wz_plans))]
+impl GroupMessage {
+    /// What a plan's leg tells a group: declarations, retractions and Interests, on the Control
+    /// band. None of them is told again once lost, so the leg waits as one that may not be dropped.
+    pub(super) const TOLD: Self = Self {
+        reliable: true,
+        priority: Priority::Control,
+        droppable: false,
+    };
 }
 
 /// One publication the session puts on its groups.

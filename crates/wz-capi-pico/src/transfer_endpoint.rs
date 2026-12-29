@@ -115,9 +115,12 @@ use binding::zext_transfer_binding_options_t;
 ))]
 mod port {
     use alloc::boxed::Box;
+    use alloc::vec::Vec;
     use core::ffi::c_void;
 
     use wz_app_frame::transfer_endpoint::Outcome;
+
+    use super::binding::LINKS_NAMED;
 
     pub(super) use crate::abi::z_view_keyexpr_t;
     pub(super) use crate::door_reads::{Clock, TimeBaseLoan};
@@ -144,9 +147,11 @@ mod port {
     use crate::keyexpr::z_view_keyexpr_loan;
     use crate::link_peer::zext_sample_get_link_peer;
     use crate::link_report::{zext_link_outcome_t, zext_link_report_t};
+    pub(super) use crate::publication::ALONE_ASKS_NO_POLICY;
     use crate::publication::{
-        zext_put, zext_put_options_t, zext_send_outcome_t, zext_send_report_t, ZEXT_SEND_DROPPED,
-        ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_PARTIAL, ZEXT_SEND_SENT,
+        put_alone, zext_put, zext_put_options_t, zext_send_outcome_t, zext_send_report_t,
+        ZEXT_SEND_DROPPED, ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_PARTIAL,
+        ZEXT_SEND_SENT,
     };
     use crate::pubsub::{
         z_closure_sample_move, z_declare_subscriber, z_sample_payload, z_subscriber_move,
@@ -155,7 +160,11 @@ mod port {
     use crate::result::{ZResult, Z_OK};
     use crate::zid::z_id_t;
 
-    /// Declare `subscriber` on `key`, handing it `closure`.
+    /// Whether the subscribers of a binding are handed the samples of other nodes alone: a build
+    /// whose options state no locality has no word for it.
+    pub(super) const HEARS_OTHERS_ALONE: bool = cfg!(feature = "locality-options-sub");
+
+    /// Declare `subscriber` on `key`, handing it `closure` ([`HEARS_OTHERS_ALONE`]).
     ///
     /// # Safety
     /// `session` is a loaned session; `key` a view of a live key.
@@ -165,12 +174,18 @@ mod port {
         key: &z_view_keyexpr_t,
         closure: &mut z_owned_closure_sample_t,
     ) -> ZResult {
+        #[cfg(feature = "locality-options-sub")]
+        let stated = &crate::session::z_subscriber_options_t {
+            allowed_origin: crate::locality::Z_LOCALITY_REMOTE,
+        };
+        #[cfg(not(feature = "locality-options-sub"))]
+        let stated = core::ptr::null();
         z_declare_subscriber(
             session,
             subscriber,
             z_view_keyexpr_loan(key),
             z_closure_sample_move(closure),
-            core::ptr::null(),
+            stated,
         )
     }
 
@@ -245,8 +260,8 @@ mod port {
         drop(Box::from_raw(context.cast::<F>()));
     }
 
-    /// The node at the far end of the link `sample` came over; `None` for a sample of the
-    /// session's own, which came over no link.
+    /// The node at the far end of the link `sample` came over; `None` for one that came over a
+    /// group, and for a sample of the session's own, which came over no link.
     ///
     /// # Safety
     /// `sample` is a loaned sample of this ABI's.
@@ -268,13 +283,56 @@ mod port {
         Some(super::bytes_arg(data, len))
     }
 
-    /// How many links a put's report names apart. A put to one node goes on one link; one put to
-    /// the key goes on each, and a link past these is counted alone.
-    const LINKS_NAMED: usize = 4;
+    /// How many the report of a put nobody asks the links of names apart: an answer goes to one node,
+    /// or to the key, where a link past these is counted alone.
+    const LINKS_OF_ANSWER: usize = 4;
+
+    /// The links the last put went on, as its report names them. Made once, when the binding is.
+    pub(super) struct ReportedLinks {
+        entries: Vec<zext_link_outcome_t>,
+        /// The entries the last put wrote.
+        count: usize,
+        /// Its links past them, counted alone.
+        past: usize,
+    }
+
+    pub(super) use ReportedLinks as PutLinks;
+
+    impl Default for ReportedLinks {
+        fn default() -> Self {
+            // SAFETY: all-zero bytes are a valid entry, as a program lays one out.
+            let entry: zext_link_outcome_t = unsafe { core::mem::zeroed() };
+            Self {
+                entries: alloc::vec![entry; LINKS_NAMED],
+                count: 0,
+                past: 0,
+            }
+        }
+    }
+
+    impl ReportedLinks {
+        fn named(&self) -> impl Iterator<Item = &zext_link_outcome_t> + '_ {
+            self.entries.iter().take(self.count)
+        }
+
+        /// The node at the far end of each link, `None` for a group or a peer that named none, and
+        /// what came of the put on it. The ones past the entries are one link that had no room.
+        pub(super) fn each(&self) -> impl Iterator<Item = (Option<z_id_t>, Outcome)> + '_ {
+            let named = self.named().map(|link| {
+                let outcome = match link.outcome {
+                    ZEXT_SEND_DROPPED => Outcome::Later,
+                    ZEXT_SEND_SENT | ZEXT_SEND_HELD_BACK | ZEXT_SEND_PARTIAL => Outcome::Sent,
+                    _ => Outcome::Unreachable,
+                };
+                ((link.node.id != [0; 16]).then_some(link.node), outcome)
+            });
+            named.chain((self.past > 0).then_some((None, Outcome::Later)))
+        }
+    }
 
     /// What a put reported `outcome` came to ([`Outcome::of_put`]), `linked` where its links'
     /// report names one that was there and `no_room` where it names one with no room for it: one some
-    /// links took is taken, as the receivers on the others are recovered by the protocol; the
+    /// links took is taken, and [`ReportedLinks::each`] says which did not; the
     /// code of a refused put tells no lack of room from no link, nor that of one taken whether a
     /// link was there or a subscriber of the session's own alone.
     pub(super) const fn came_of(
@@ -293,7 +351,8 @@ mod port {
     }
 
     /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it
-    /// ([`came_of`]).
+    /// ([`came_of`]), and in `put_on`, where the caller asks it, what came of it on each link. The
+    /// node is the endpoint's own choice where `alone`, and no program named it.
     ///
     /// # Safety
     /// `session` is a loaned session; `key` a view of a live key.
@@ -302,7 +361,21 @@ mod port {
         key: &z_view_keyexpr_t,
         bytes: &[u8],
         node: Option<z_id_t>,
+        alone: bool,
+        put_on: Option<&mut ReportedLinks>,
     ) -> Outcome {
+        let mut few: [zext_link_outcome_t; LINKS_OF_ANSWER] = core::mem::zeroed();
+        let (entries, counts) = match put_on {
+            Some(ReportedLinks {
+                entries,
+                count,
+                past,
+            }) => {
+                (*count, *past) = (0, 0);
+                (entries.as_mut_slice(), Some((count, past)))
+            }
+            None => (few.as_mut_slice(), None),
+        };
         let mut report = zext_send_report_t {
             struct_size: core::mem::size_of::<zext_send_report_t>(),
             outcome: ZEXT_SEND_NO_ROUTE,
@@ -315,11 +388,10 @@ mod port {
         }
         // As a program lays the two out: zeroed, and stated where zero does not say it. A group's
         // entries are asked for once, which is their zero.
-        let mut named: [zext_link_outcome_t; LINKS_NAMED] = core::mem::zeroed();
         let mut links: zext_link_report_t = core::mem::zeroed();
         links.struct_size = core::mem::size_of::<zext_link_report_t>();
-        links.entries = named.as_mut_ptr();
-        links.capacity = LINKS_NAMED;
+        links.entries = entries.as_mut_ptr();
+        links.capacity = entries.len();
         let ext = zext_put_options_t {
             destination: node.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
             report: &mut report,
@@ -341,7 +413,8 @@ mod port {
         #[cfg(not(feature = "locality-options-sub"))]
         let stated = core::ptr::null();
         // What the put answers is the outcome it writes in `report`, a refusal's code said again.
-        let _ = zext_put(
+        let door = if alone { put_alone } else { zext_put };
+        let _ = door(
             session,
             z_view_keyexpr_loan(key),
             crate::bytes::z_bytes_move(&mut payload),
@@ -350,16 +423,13 @@ mod port {
         );
         // A link past the named ones may be one that had no room: the next drive puts again, and a
         // receiver that takes none for its `stall_ms` is given up.
-        let no_room = links.past_capacity > 0
-            || named
-                .iter()
-                .take(links.count)
-                .any(|link| link.outcome == ZEXT_SEND_DROPPED);
-        let linked = links.past_capacity > 0
-            || named
-                .iter()
-                .take(links.count)
-                .any(|link| link.outcome != ZEXT_SEND_NO_ROUTE);
+        if let Some((count, past)) = counts {
+            (*count, *past) = (links.count, links.past_capacity);
+        }
+        let named = entries.get(..links.count).unwrap_or_default();
+        let past = links.past_capacity > 0;
+        let no_room = past || named.iter().any(|link| link.outcome == ZEXT_SEND_DROPPED);
+        let linked = past || named.iter().any(|link| link.outcome != ZEXT_SEND_NO_ROUTE);
         came_of(report.outcome, linked, no_room)
     }
 }
@@ -1242,6 +1312,58 @@ mod tests {
             assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_RECEIVED));
             assert_eq!(bytes_arg(event.whole, event.whole_len), whole);
             dropped(&mut receiver.this);
+        }
+    }
+
+    /// The rest of a message whose silence was told as its failure is not told as a message: no
+    /// piece says that one before it is missing where they are joined as they come. The message after
+    /// it is received whole.
+    #[test]
+    fn the_rest_of_a_message_told_failed_is_not_told_received() {
+        let parts = concat!(
+            r#"{"name":"parts","transfer":{"layouts":{"part":{"record":["#,
+            r#"{"name":"id","bytes":2},{"name":"last","bytes":1}]}},"#,
+            r#""channels":{"parts":{"layout":"part","classes":{"piece":{"roles":{"#,
+            r#""id":"id","last":"last"}}}}},"pieces":{"order":"arrival"}}}"#,
+            "\0"
+        );
+        let options = options(2);
+        let mut storage = vec![0; PLACE_BYTES];
+        // SAFETY: the endpoint is the test's own over storage that outlives it, dropped below, and
+        // the rest are live locals.
+        unsafe {
+            let mut receiver =
+                made(&mut storage, &shape(0, 1), parts.as_ptr().cast(), &options).expect("made");
+            let this = zext_transfer_endpoint_loan(&receiver);
+            let hand = |last: u8, chunk: &[u8], now_ms| {
+                let bytes = [&[0, 7, last], chunk].concat();
+                let (at, len) = (bytes.as_ptr(), bytes.len());
+                let code =
+                    zext_transfer_endpoint_receive(this, 0, at, len, core::ptr::null(), now_ms);
+                assert_eq!(code, Z_OK);
+            };
+            let mut event = zext_transfer_endpoint_event_t::default();
+            let late_ms = u64::from(options.lease_ms) + 1;
+            hand(0, b"drive, ", 0);
+            assert_eq!(zext_transfer_endpoint_poll(this, late_ms), Z_OK);
+            let told = zext_transfer_endpoint_next_event(this, &mut event);
+            assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_FAILED));
+            assert_eq!(event.failure, ZEXT_TRANSFER_FAILURE_LEASE);
+            hand(1, b"ready", late_ms);
+            // Told once more, as what was passed over may have been another message.
+            let told = zext_transfer_endpoint_next_event(this, &mut event);
+            assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_FAILED));
+            assert_eq!(
+                (event.failure, event.bytes),
+                (ZEXT_TRANSFER_FAILURE_LEASE, 0)
+            );
+            let told = zext_transfer_endpoint_next_event(this, &mut event);
+            assert_ne!(told, Z_OK, "{:?}", event.kind);
+            hand(1, b"stop", late_ms);
+            let told = zext_transfer_endpoint_next_event(this, &mut event);
+            assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_RECEIVED));
+            assert_eq!(bytes_arg(event.whole, event.whole_len), b"stop");
+            dropped(&mut receiver);
         }
     }
 

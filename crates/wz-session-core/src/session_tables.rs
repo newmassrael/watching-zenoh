@@ -5961,9 +5961,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a row counted under `quota`, of which the open left `bound`, finds room: the one
-    /// reading of every kind's room, in either table. What counts under a quota, a row or a slot
-    /// kept past one, has a slot of its table, so a bound past every slot taken has room whatever
-    /// kinds took them, and no row is counted.
+    /// reading of every kind's room, in either table. A row that counts under a quota has a slot of
+    /// its table, so a bound past every slot taken has room whatever kinds took them, and no row is
+    /// counted.
     #[inline(always)]
     fn room(&self, quota: Quota, bound: usize) -> Result<(), RegisterError> {
         // Whether the table is full is read apart from the take of a slot only where a slot may be
@@ -5987,9 +5987,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// [`Self::room`] where the slots taken reach the bound, or the table is `full`: the rows that
-    /// count under the quota are fewer than the bound with the slots kept past those that went
-    /// until their retractions are told, then the table has a slot. Tables that keep no row of a
-    /// kind besides the subscribers' hold subscribers alone, under the table's own rows.
+    /// stand under the quota are fewer than the bound, then the table has a slot. A slot kept past
+    /// a row that went, until its retraction is told, counts under no quota: it holds a slot the
+    /// rows of another kind may find taken, and no row its own kind may declare. Tables that keep
+    /// no row of a kind besides the subscribers' hold subscribers alone, under the table's own rows.
     ///
     /// A history cache's queryable takes one of the share of rows kept for caches while one is free
     /// there; past it, and for an application's, the queryables of the common rows,
@@ -6010,40 +6011,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let queryable = Self::QUERYABLE_ROWS
                 && matches!(quota, Quota::Queryables | Quota::HistoryQueryables);
             let cache = queryable && quota == Quota::HistoryQueryables;
-            let (caches, kept_caches) = match queryable {
+            let caches = match queryable {
                 true => self.counted_under(table, Quota::HistoryQueryables),
-                false => (0, 0),
+                false => 0,
             };
             let common = if cache { Quota::Queryables } else { quota };
-            let (held, kept) = self.counted_under(table, common);
+            let held = self.counted_under(table, common);
             let (_, share) = self.subscriber_bounds.history();
-            let fits = |caches: usize, held: usize| {
-                (cache && caches < share)
-                    || held.saturating_add(caches.saturating_sub(share)) < bound
-            };
-            if !fits(
-                caches.saturating_add(kept_caches),
-                held.saturating_add(kept),
-            ) {
-                // Refused as waiting on the retractions where the standing rows alone leave room.
-                return Err(match fits(caches, held) {
-                    true => RegisterError::RetractionsOwed,
-                    false => RegisterError::TableFull,
-                });
+            let fits = (cache && caches < share)
+                || held.saturating_add(caches.saturating_sub(share)) < bound;
+            if !fits {
+                return Err(RegisterError::TableFull);
             }
         }
         self.table_room(table, full)
     }
 
-    /// What counts under `quota` in `table`, the entities' or the write filters': the rows that
-    /// stand, each under the quota its own facts name, and the slots kept past rows that went
-    /// until their retractions are told. The one count every kind's bound is judged by.
+    /// The rows that stand under `quota` in `table`, the entities' or the write filters', each under
+    /// the quota its own facts name: the one count every kind's bound is judged by.
     // Out of line: a quota known where it is asked would lay the walk of the whole table there again.
     #[inline(never)]
-    fn counted_under(&self, table: ToldTable, quota: Quota) -> (usize, usize) {
+    fn counted_under(&self, table: ToldTable, quota: Quota) -> usize {
         #[cfg(test)]
         quota_counts::one();
-        let held = if table == ToldTable::Filters {
+        if table == ToldTable::Filters {
             self.kept_write_filter_rows()
                 .filter(|(_, row)| Quota::of_filter(row.plane, row.owner) == quota)
                 .count()
@@ -6053,8 +6044,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     Quota::of_entity(row.callback.kind(), row.stated.history) == quota
                 })
                 .count()
-        };
-        (held, self.kept_under(table, quota))
+        }
     }
 
     /// The rows the session's open kept for the queryables of history caches, the share of them
@@ -6064,9 +6054,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         HistoryQueryables {
             reserved,
             share,
-            declared: self
-                .counted_under(ToldTable::Entities, Quota::HistoryQueryables)
-                .0,
+            declared: self.counted_under(ToldTable::Entities, Quota::HistoryQueryables),
         }
     }
 
@@ -8987,6 +8975,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// An answer to the standing get `handle` names, of the kind `answers`, that came from the face at
+    /// place `at`, and from `member` of a group there where the engine names one, was let go of before
+    /// it could be read ([`IterationEvent::AnswerOverlong`](crate::driver_loop::IterationEvent)): the
+    /// get is told a reply was lost at its end ([`GetFate::Short`]). A get that face owes nothing is
+    /// told nothing of it.
+    #[cfg(feature = "storage-profile")]
+    pub fn lose_reply(
+        &mut self,
+        handle: PendingGetHandle,
+        answers: GetKind,
+        at: usize,
+        member: Option<&[u8]>,
+    ) {
+        use crate::get_legs::LegColumn;
+        if let Some(row) = self.kept_pending_get(handle) {
+            if row.is_of(answers) && row.owed.owes(at) && row.answered_by(member) {
+                row.cut(GetFate::Short);
+            }
+        }
+    }
+
     /// Begin a call of the get `handle` names, the tables held, whether or not it still stands:
     /// what the call is made with once they are let go, `None` when no live row is named. See
     /// [`Self::begin_entity`].
@@ -11089,13 +11098,28 @@ enum FanReach {
     /// that asked for history.
     Tokens {
         historical: bool,
-        /// Whether the token is the session's own, which came over no face ([`PinnedFanOut::own`]).
+        /// What the token came over.
         #[cfg(feature = "link-sets")]
-        own: bool,
-        /// The other holders of the token's key ([`PinnedFanOut::beside`]).
+        over: TokenOver,
+        /// The other holders of the token's key ([`PinnedFanOut::beside`]), or the other links the
+        /// token goes over ([`PinnedFanOut::along`]).
         #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
         beside: crate::link_restriction::KeyHolders,
     },
+}
+
+/// What a token told to the liveliness subscribers came over, by which a row limited to a set of
+/// links hears it.
+#[cfg(feature = "link-sets")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokenOver {
+    /// The fan's one face: a row an other holder reaches is told nothing.
+    Face,
+    /// None: the token is the session's own ([`PinnedFanOut::own`]).
+    Own,
+    /// The fan's face and the other links beside it ([`PinnedFanOut::along`]): a row either
+    /// reaches is told.
+    Links,
 }
 
 impl FanReach {
@@ -11120,19 +11144,22 @@ impl FanReach {
             Self::Tokens {
                 historical,
                 #[cfg(feature = "link-sets")]
-                own,
+                over,
                 #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
                 beside,
             } => {
-                #[cfg(not(feature = "link-sets"))]
-                let own = false;
+                let through = row.links.admits(face);
                 #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
-                if beside.reach(row.links) {
-                    return false;
-                }
-                handed(row, KindRecord::Token)
-                    && (own || row.links.admits(face))
-                    && (!historical || row.stated.history)
+                let beside = beside.reach(row.links);
+                #[cfg(feature = "link-sets")]
+                let through = match over {
+                    TokenOver::Links => through || beside,
+                    TokenOver::Own => !beside,
+                    TokenOver::Face => through && !beside,
+                };
+                #[cfg(all(feature = "liveliness-by-key", not(feature = "link-sets")))]
+                let through = through && !beside;
+                handed(row, KindRecord::Token) && through && (!historical || row.stated.history)
             }
         }
     }
@@ -11295,7 +11322,7 @@ impl<'k> PinnedFanOut<'k> {
             reach: FanReach::Tokens {
                 historical,
                 #[cfg(feature = "link-sets")]
-                own: false,
+                over: TokenOver::Face,
                 #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
                 beside: crate::link_restriction::KeyHolders::default(),
             },
@@ -11335,14 +11362,25 @@ impl<'k> PinnedFanOut<'k> {
         self
     }
 
+    /// This walk, of a token its node took back by one word for every link it told it over: a row
+    /// that hears one of `links` is told of it as one that hears the walk's own face is.
+    #[cfg(feature = "link-sets")]
+    pub fn along(mut self, links: crate::link_restriction::KeyHolders) -> Self {
+        if let FanReach::Tokens { over, beside, .. } = &mut self.reach {
+            *over = TokenOver::Links;
+            *beside = links;
+        }
+        self
+    }
+
     /// This walk, of a token of the session's own: no face is asked of a row's links, as none is of
     /// a message of the session's own ([`Self::local`]).
     pub fn own(self) -> Self {
         #[cfg(feature = "link-sets")]
         {
             let mut walk = self;
-            if let FanReach::Tokens { own, .. } = &mut walk.reach {
-                *own = true;
+            if let FanReach::Tokens { over, .. } = &mut walk.reach {
+                *over = TokenOver::Own;
             }
             walk
         }

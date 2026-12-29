@@ -10,6 +10,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::ptr::NonNull;
 
 use wz_runtime_coop::udp_link::ReadDatagram;
+use wz_runtime_coop::ClockSource;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::scout_responder::{hello_datagram, ResponderIdentity};
 use wz_session_core::WhatAmI;
@@ -31,6 +32,19 @@ std::thread_local! {
     static INBOX: RefCell<VecDeque<Vec<u8>>> = const { RefCell::new(VecDeque::new()) };
     /// Whether the open socket's read has failed.
     static LOST: Cell<bool> = const { Cell::new(false) };
+    /// The clock a look begins by, in microseconds.
+    static NOW_US: Cell<u64> = const { Cell::new(0) };
+    /// What of it the opening of a socket takes.
+    static OPEN_TAKES_US: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The thread's clock.
+struct Clock;
+
+impl ClockSource for Clock {
+    fn now_us(&self) -> u64 {
+        NOW_US.with(Cell::get)
+    }
 }
 
 /// The test's socket, whose state is its thread's, aligned as a socket's handle is, so that a
@@ -40,6 +54,7 @@ struct Held;
 
 impl LookupSockets for Held {
     fn open(_ask: &ScoutAsk, _sockets: &AskSockets<'_>) -> Option<Self> {
+        NOW_US.with(|now| now.set(now.get() + OPEN_TAKES_US.with(Cell::get)));
         OPENS.with(Cell::get).then(|| {
             LIVE.with(|live| live.set(live.get() + 1));
             Self
@@ -119,6 +134,8 @@ fn reset() {
     SENT.with(|sent| sent.set(0));
     INBOX.with(|inbox| inbox.borrow_mut().clear());
     LOST.with(|lost| lost.set(false));
+    NOW_US.with(|now| now.set(0));
+    OPEN_TAKES_US.with(|takes| takes.set(0));
 }
 
 fn live() -> usize {
@@ -197,7 +214,7 @@ fn a_look_takes_the_first_node_that_answers_and_lets_its_socket_go() {
     let mut place = Place::FREE;
     let mut lookup = lookup(&mut place);
     assert_eq!(live(), 0, "no socket is open before a look");
-    assert!(lookup.begin(&ask, None, 0));
+    assert!(lookup.begin(&ask, None, &Clock));
     assert_eq!((live(), sent()), (1, 1), "one socket, one Scout");
     assert_eq!(lookup.step(1_000), LookStep::Waiting, "CONTROL");
     assert_eq!(
@@ -232,13 +249,116 @@ fn a_look_nobody_answers_ends_at_its_budget() {
     let ask = ask(50, false);
     let mut place = Place::FREE;
     let mut lookup = lookup(&mut place);
-    assert!(lookup.begin(&ask, None, 0));
+    assert!(lookup.begin(&ask, None, &Clock));
     assert_eq!(lookup.until_us(), Some(50_000));
     assert_eq!(lookup.step(49_000), LookStep::Waiting);
     assert_eq!(lookup.step(50_000), LookStep::NoneFound);
     assert_eq!((live(), sent()), (0, 1), "one Scout, its socket let go of");
     assert_eq!(lookup.until_us(), None);
     assert_eq!(lookup.found(), None);
+}
+
+/// A look's budget runs from its first Scout: sockets that took longer to open than the whole of it
+/// leave the node all of it to answer in. The CONTROL is the look whose sockets open at once. Turned
+/// red by a budget counted from before the sockets opened, whose look ends at its first step.
+#[test]
+fn a_looks_budget_is_counted_from_its_scout() {
+    for opening_us in [0, 70_000] {
+        reset();
+        OPEN_TAKES_US.with(|takes| takes.set(opening_us));
+        let ask = ask(50, false);
+        let mut place = Place::FREE;
+        let mut lookup = lookup(&mut place);
+        assert!(lookup.begin(&ask, None, &Clock));
+        assert_eq!(lookup.until_us(), Some(opening_us + 50_000));
+        assert_eq!(lookup.step(opening_us + 49_000), LookStep::Waiting);
+        answer(0x11, "tcp/10.0.0.1:7447");
+        assert_eq!(lookup.step(opening_us + 49_500), LookStep::Found);
+    }
+}
+
+/// A look that ends with no node says whether one was asked: the CONTROL is the look whose Scout
+/// left, which nobody answered. No socket that opens, no cell to open one in, and a Scout no socket
+/// sent each asked nobody. Turned red by either told as the other.
+#[test]
+fn a_look_that_asked_nobody_does_not_say_that_nobody_answered() {
+    reset();
+    let ask = ask(50, false);
+    let mut place = Place::FREE;
+    let cells = cells(&mut place);
+    let mut lookup = Lookup::new(PORT, cells).expect("the cell holds a look");
+    assert!(lookup.begin(&ask, None, &Clock));
+    assert_eq!(lookup.step(50_000), LookStep::NoneFound);
+    assert_eq!(lookup.why_none(), Refusal::NoNodeFound, "CONTROL");
+
+    SENDS.with(|sends| sends.set(false));
+    assert!(lookup.begin(&ask, None, &Clock));
+    assert_eq!(
+        lookup.step(1_000),
+        LookStep::NoneFound,
+        "nothing to wait for"
+    );
+    assert_eq!(lookup.why_none(), Refusal::ScoutNotSent, "no Scout left");
+    assert!(lookup.begin(&ask, None, &Clock));
+    assert_eq!(lookup.give_up(), Some(Refusal::ScoutNotSent));
+    SENDS.with(|sends| sends.set(true));
+
+    assert!(lookup.begin(&ask, None, &Clock));
+    assert_eq!(lookup.give_up(), Some(Refusal::NoNodeFound), "CONTROL");
+    OPENS.with(|opens| opens.set(false));
+    assert!(!lookup.begin(&ask, None, &Clock));
+    assert_eq!(lookup.why_none(), Refusal::ScoutNotSent, "no socket opened");
+    OPENS.with(|opens| opens.set(true));
+
+    let _link = cells.claim().expect("the cell is free");
+    assert!(!lookup.begin(&ask, None, &Clock));
+    assert_eq!(lookup.why_none(), Refusal::ScoutNotSent, "no cell is left");
+}
+
+/// A look whose sockets are lost after its Scout left says so, whether a step of it finds them lost
+/// or it is given up first, and not that nobody answered: the CONTROL is the look that keeps its
+/// socket. One whose Scout no socket sent asked nobody, whatever became of the socket. Turned red
+/// by a look that says of its sockets only whether they sent.
+#[test]
+fn a_look_whose_sockets_are_lost_does_not_say_that_nobody_answered() {
+    for (sends, lost, why) in [
+        (true, false, Refusal::NoNodeFound),
+        (true, true, Refusal::ScoutSocketsLost),
+        (false, true, Refusal::ScoutNotSent),
+    ] {
+        reset();
+        SENDS.with(|on| on.set(sends));
+        let ask = ask(50, false);
+        let mut place = Place::FREE;
+        let mut lookup = lookup(&mut place);
+        assert!(lookup.begin(&ask, None, &Clock));
+        LOST.with(|on| on.set(lost));
+        assert_eq!(lookup.step(50_000), LookStep::NoneFound);
+        assert_eq!(lookup.why_none(), why, "sends {sends}, lost {lost}");
+        LOST.with(|on| on.set(false));
+
+        assert!(lookup.begin(&ask, None, &Clock));
+        LOST.with(|on| on.set(lost));
+        assert_eq!(lookup.give_up(), Some(why), "sends {sends}, lost {lost}");
+    }
+}
+
+/// A look that asks again asked a node once any of its Scouts left, though the first did not. Turned
+/// red by a look judged by its first Scout alone.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_look_whose_later_scout_left_asked_a_node() {
+    reset();
+    let ask = ask(3000, true);
+    let mut place = Place::FREE;
+    let mut lookup = lookup(&mut place);
+    SENDS.with(|sends| sends.set(false));
+    assert!(lookup.begin(&ask, None, &Clock));
+    SENDS.with(|sends| sends.set(true));
+    assert_eq!(lookup.step(1_000_000), LookStep::Waiting);
+    assert_eq!(sent(), 2, "CONTROL: the second window's Scout");
+    assert_eq!(lookup.step(3_000_000), LookStep::NoneFound);
+    assert_eq!(lookup.why_none(), Refusal::NoNodeFound);
 }
 
 /// A look that asks again sends a Scout at the start of each window, each twice the last, until
@@ -257,7 +377,7 @@ fn a_look_that_asks_again_scouts_each_window_until_its_budget() {
         let ask = ask(3000, asks_again);
         let mut place = Place::FREE;
         let mut lookup = lookup(&mut place);
-        assert!(lookup.begin(&ask, None, 0));
+        assert!(lookup.begin(&ask, None, &Clock));
         assert_eq!(lookup.step(1_000_000), LookStep::Waiting);
         assert_eq!(lookup.step(2_999_000), LookStep::Waiting);
         assert_eq!(lookup.step(3_000_000), LookStep::NoneFound);
@@ -278,7 +398,7 @@ fn a_later_window_runs_its_whole_period_wherever_in_a_millisecond_it_opened() {
         let ask = ask(7000, true);
         let mut place = Place::FREE;
         let mut lookup = lookup(&mut place);
-        assert!(lookup.begin(&ask, None, 0));
+        assert!(lookup.begin(&ask, None, &Clock));
         let opened_us = 1_000_000 + place_us;
         assert_eq!(lookup.step(opened_us), LookStep::Waiting);
         assert_eq!(sent(), 2, "the second window's Scout");
@@ -300,7 +420,7 @@ fn the_last_millisecond_of_a_budget_opens_no_window() {
     let ask = ask(1001, true);
     let mut place = Place::FREE;
     let mut lookup = lookup(&mut place);
-    assert!(lookup.begin(&ask, None, 0));
+    assert!(lookup.begin(&ask, None, &Clock));
     assert_eq!(sent(), 1, "CONTROL");
     assert_eq!(lookup.step(1_000_500), LookStep::Waiting);
     assert_eq!(sent(), 1, "half a millisecond is left");
@@ -320,7 +440,7 @@ fn what_arrives_before_a_scout_is_sent_is_no_answer_to_it() {
     let mut place = Place::FREE;
     let mut lookup = lookup(&mut place);
     SENDS.with(|sends| sends.set(false));
-    assert!(lookup.begin(&ask, None, 0));
+    assert!(lookup.begin(&ask, None, &Clock));
     answer(0x11, "tcp/10.0.0.1:7447");
     answer(0x22, "tcp/10.0.0.2:7447");
     assert_eq!(lookup.step(1_000), LookStep::Waiting);
@@ -345,11 +465,11 @@ fn a_look_with_no_socket_ends_with_no_node() {
     let mut place = Place::FREE;
     let mut lookup = lookup(&mut place);
     OPENS.with(|opens| opens.set(false));
-    assert!(!lookup.begin(&ask, None, 0), "no socket opens");
+    assert!(!lookup.begin(&ask, None, &Clock), "no socket opens");
     assert_eq!(lookup.step(1_000), LookStep::Idle);
 
     OPENS.with(|opens| opens.set(true));
-    assert!(lookup.begin(&ask, None, 0), "CONTROL: a socket opens");
+    assert!(lookup.begin(&ask, None, &Clock), "CONTROL: a socket opens");
     LOST.with(|lost| lost.set(true));
     assert_eq!(lookup.step(1_000), LookStep::NoneFound);
     assert_eq!(live(), 0);
@@ -363,12 +483,12 @@ fn a_look_given_up_or_dropped_lets_its_socket_go() {
     let ask = ask(1000, false);
     let mut place = Place::FREE;
     let mut lookup = lookup(&mut place);
-    assert!(!lookup.give_up(), "no look is under way");
-    assert!(lookup.begin(&ask, None, 0));
-    assert!(lookup.give_up());
+    assert_eq!(lookup.give_up(), None, "no look is under way");
+    assert!(lookup.begin(&ask, None, &Clock));
+    assert_eq!(lookup.give_up(), Some(Refusal::NoNodeFound));
     assert_eq!(live(), 0);
     assert_eq!(lookup.step(1_000), LookStep::Idle);
-    assert!(lookup.begin(&ask, None, 0));
+    assert!(lookup.begin(&ask, None, &Clock));
     drop(lookup);
     assert_eq!(live(), 0, "the drop let the socket go");
 }
@@ -381,7 +501,7 @@ fn a_found_locator_is_read_as_the_stated_endpoints_are() {
     let ask = ask(1000, false);
     let mut place = Place::FREE;
     let mut lookup = lookup(&mut place);
-    assert!(lookup.begin(&ask, None, 0));
+    assert!(lookup.begin(&ask, None, &Clock));
     answer(0x11, "tcp/10.0.0.1:7447#other=lo");
     assert_eq!(lookup.step(1_000), LookStep::Found);
     let mut rows = Vec::new();
@@ -402,7 +522,7 @@ fn a_looks_scouts_name_the_zid_it_was_begun_with() {
         let ask = ask(1000, false);
         let mut place = Place::FREE;
         let mut lookup = lookup(&mut place);
-        assert!(lookup.begin(&ask, asker, 0));
+        assert!(lookup.begin(&ask, asker, &Clock));
         let scout = LAST_SCOUT.with(|last| last.borrow().clone());
         scout.windows(4).any(|bytes| bytes == [0x5a; 4])
     };
@@ -433,9 +553,9 @@ fn a_look_lies_in_a_cell_that_starts_unaligned() {
     );
     drop(second);
     let mut lookup = Lookup::new(PORT, cells).expect("the cell holds a look");
-    assert!(lookup.begin(&ask(50, false), None, 0));
+    assert!(lookup.begin(&ask(50, false), None, &Clock));
     assert!(cells.claim().is_none(), "the look holds the second cell");
-    assert!(lookup.give_up());
+    assert_eq!(lookup.give_up(), Some(Refusal::NoNodeFound));
     drop(first);
 }
 
@@ -470,28 +590,28 @@ fn a_look_holds_its_cell_until_its_answer_is_read() {
     let mut lookup = Lookup::new(PORT, cells).expect("the cell holds a look");
     assert_eq!(cells.in_use(), 0, "no look has begun");
 
-    assert!(lookup.begin(&ask, None, 0));
+    assert!(lookup.begin(&ask, None, &Clock));
     assert_eq!(cells.in_use(), 1);
     assert_eq!(lookup.step(50_000), LookStep::NoneFound);
     assert_eq!(cells.in_use(), 0, "nobody answered");
 
-    assert!(lookup.begin(&ask, None, 0));
-    assert!(lookup.give_up());
+    assert!(lookup.begin(&ask, None, &Clock));
+    assert_eq!(lookup.give_up(), Some(Refusal::NoNodeFound));
     assert_eq!(cells.in_use(), 0, "given up");
 
     OPENS.with(|opens| opens.set(false));
-    assert!(!lookup.begin(&ask, None, 0));
+    assert!(!lookup.begin(&ask, None, &Clock));
     assert_eq!(cells.in_use(), 0, "no socket opened");
     OPENS.with(|opens| opens.set(true));
 
-    assert!(lookup.begin(&ask, None, 0));
+    assert!(lookup.begin(&ask, None, &Clock));
     answer(0x11, "tcp/10.0.0.1:7447");
     assert_eq!(lookup.step(1_000), LookStep::Found);
     assert_eq!(cells.in_use(), 1, "CONTROL: the answer is unread");
     assert_eq!(lookup.write_rows(|_| true), 1);
     assert_eq!(cells.in_use(), 0, "the answer is read");
 
-    assert!(lookup.begin(&ask, None, 0));
+    assert!(lookup.begin(&ask, None, &Clock));
     drop(lookup);
     assert_eq!(cells.in_use(), 0, "dropped");
 }
@@ -507,11 +627,11 @@ fn a_look_with_no_cell_left_ends_with_no_node() {
     let cells = cells(&mut place);
     let mut lookup = Lookup::new(PORT, cells).expect("the cell holds a look");
     let link = cells.claim().expect("the cell is free");
-    assert!(!lookup.begin(&ask, None, 0));
+    assert!(!lookup.begin(&ask, None, &Clock));
     assert_eq!((live(), sent()), (0, 0));
     assert_eq!(lookup.step(1_000), LookStep::Idle);
     drop(link);
-    assert!(lookup.begin(&ask, None, 0), "CONTROL: a cell is left");
+    assert!(lookup.begin(&ask, None, &Clock), "CONTROL: a cell is left");
 }
 
 /// A look dials the endpoints of the Hello it keeps, held to the endpoints the node's runtime
