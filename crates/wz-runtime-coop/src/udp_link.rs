@@ -553,6 +553,15 @@ pub trait DatagramSocket: Sized {
         Ok(true)
     }
 
+    /// Why the link is not made whose making failed with `error` ([`Self::sealed`]): a failure of
+    /// the socket's own layer among them, which ends no link once it stands
+    /// ([`Self::lost_cause_of`]). The provided answer is what a link that stands is lost for, and
+    /// for an error that ends none a failure with no number.
+    #[cfg(feature = "dtls")]
+    fn unsealed_cause_of(error: &Self::Error) -> LostCause {
+        Self::lost_cause_of(error).unwrap_or(LostCause::OsError(0))
+    }
+
     /// The link over `peer` that this socket's port handed up is gone: a socket that keeps a
     /// session of each peer (a DTLS port) tells the peer the session's end and frees its place,
     /// so a peer whose link closed holds none. The provided answer keeps nothing to free.
