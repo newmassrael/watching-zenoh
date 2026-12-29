@@ -5813,7 +5813,11 @@ mod alive {
                 }
                 ids
             };
-            assert_eq!(asked(), [], "CONTROL: nothing is asked before the return");
+            assert_eq!(
+                asked(),
+                [] as [u64; 0],
+                "CONTROL: nothing is asked before the return"
+            );
             let answer = |id: u64, frames: &[u64]| {
                 let token = |of, key| {
                     fx::declare_envelope_decl_token_with_interest(
