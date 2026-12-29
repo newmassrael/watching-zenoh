@@ -20831,7 +20831,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let before = actions.room_ask();
             let spent = reply.spent.get() || before == RoomAsk::Spent;
             let kept = TxExpiry::of(&actions.params.tx_queue) == TxExpiry::Kept
-                || super::reply_lacks_room::may_be_dropped(reply.answer);
+                || super::reply_lacks_room::may_be_dropped(reply.answer, &actions.params.tx_queue);
             (if spent { RoomAsk::Spent } else { before }, spent && kept)
         };
         // One made while an answer stands in the link's line leaves after it, held here meanwhile: but
@@ -20940,7 +20940,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         actions: &LinkActions<C, SinkOf<L>>,
         reply: &super::own_msg::AnswerReply<'_, L, C, Abi>,
     ) {
-        if !super::reply_lacks_room::may_be_dropped(reply.answer) {
+        if !super::reply_lacks_room::may_be_dropped(reply.answer, &actions.params.tx_queue) {
             let _ = actions.settle_blocking_expiry();
         }
         if !reply.reads {
