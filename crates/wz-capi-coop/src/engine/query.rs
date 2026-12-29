@@ -170,8 +170,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Release {
     /// One hold of the query's Final: its callback returned. Only a query the router handed takes
-    /// one for a call (`Session::run_peer_queryable` takes none).
-    #[cfg(feature = "router")]
+    /// one for a call (`Session::run_peer_queryable` takes none), and an answer its program goes on
+    /// with (`Session::answer_kept`).
+    #[cfg(any(feature = "router", feature = "replay-cache"))]
     Hold,
     /// One keep of the query, and its hold: the program let the query go.
     Kept,

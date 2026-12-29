@@ -39,6 +39,9 @@ pub enum TlsError {
     /// A chain session lacked the identity or roots its role needs, or a PEM held no
     /// certificate or key, or a certificate chain and its key were not a pair.
     NoTrust,
+    /// An identity's certificate chain is longer than one message of the handshake this build
+    /// sends, so no session could present it.
+    ChainTooLong,
     /// Mbed TLS's or PSA's own code, negative.
     Code(i32),
 }
@@ -50,6 +53,7 @@ impl TlsError {
             ffi::E_NO_PEER_CERT => TlsError::NoPeerCertificate,
             ffi::E_STATE => TlsError::State,
             ffi::E_NO_TRUST => TlsError::NoTrust,
+            ffi::E_CHAIN_TOO_LONG => TlsError::ChainTooLong,
             ffi::PSA_ERROR_INSUFFICIENT_MEMORY => TlsError::OutOfMemory,
             other => TlsError::Code(other),
         }
@@ -63,6 +67,16 @@ fn check(rc: c_int) -> Result<c_int, TlsError> {
     } else {
         Ok(rc)
     }
+}
+
+/// The first certificate of `pem` the library reads no algorithm of (`crate::refusal::Unread`).
+#[cfg(feature = "vendored")]
+pub(crate) fn unread_in(pem: &CStr) -> ffi::Unread {
+    let pem = pem.to_bytes_with_nul();
+    let mut unread = ffi::Unread::default();
+    // SAFETY: a NUL-terminated buffer read for its length, and a place for the answer.
+    unsafe { ffi::wz_tls_pem_unread(pem.as_ptr(), pem.len(), &mut unread) };
+    unread
 }
 
 /// Start the library: every Mbed TLS allocation from here on comes from `arena`, and PSA Crypto
@@ -201,7 +215,8 @@ impl Identity {
     /// An identity a certificate authority made: `chain` is the end's own certificate and then
     /// its intermediates, `key` the end's own private key (PKCS#8 or SEC1), both PEM. A key that
     /// is not the first certificate's is [`TlsError::Code`] of Mbed TLS's refusal here, not a
-    /// failed handshake later.
+    /// failed handshake later, and so is a chain longer than this build sends, which is
+    /// [`TlsError::ChainTooLong`].
     pub fn from_pem(chain: &CStr, key: &CStr) -> Result<Self, TlsError> {
         let (chain, key) = (chain.to_bytes_with_nul(), key.to_bytes_with_nul());
         let mut raw = ptr::null_mut();
@@ -1049,6 +1064,15 @@ impl<'id, T: Handed> Session<'id, T> {
             Step::Done(_) => Step::Done(()),
             Step::Wait(want) => Step::Wait(want),
         })
+    }
+
+    /// Why the handshake that just failed with `error` ended, where one end refused the other.
+    #[cfg(feature = "vendored")]
+    pub(crate) fn refusal(&self, error: TlsError) -> Option<crate::refusal::Refusal> {
+        let mut seen = ffi::Refused::default();
+        // SAFETY: a live session, and a place for the answer.
+        unsafe { ffi::wz_tls_session_refused(self.raw.as_ptr(), &mut seen) };
+        crate::refusal::Refusal::of(error, &seen)
     }
 
     /// The zid of the key the peer's certificate carries, once the handshake is done.

@@ -1288,7 +1288,7 @@ config WZ_CAP_TX_HELD_WAIT
 	bool "tx-held-wait"
 	default n
 	help
-	  A droppable message that finds its conduit or its session held by another send waits for room out of its own wait_before_drop, under zenoh's queue profile (wz-own). Off, it is dropped at once and its sender told under every profile, as zenoh-pico's dropping send is.
+	  A droppable message that finds another send waiting for room on its conduit waits for room out of its own wait_before_drop, under zenoh's queue profile (wz-own). Off, it is dropped at once and its sender told under every profile, as zenoh-pico's dropping send is behind one that holds its transmit lock.
 	  Exported by: pico.
 
 config WZ_CAP_DIAL_ADDRESS_READER
@@ -1613,7 +1613,7 @@ config WZ_CAP_EXT_BODY_RULES
 	bool "ext-body-rules"
 	default n
 	help
-	  The rules of an extension chain zenoh-pico's reader does not have: an entry of the reserved encoding refused, a timestamp stack read, a zid held to an id and an undeclaration's suffix to UTF-8, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted. An encoding's schema is held to 255 bytes whether this is on or off: its codec reads it as zenoh does, which zenoh-pico does not.
+	  The rules of an extension chain zenoh-pico's reader does not have: a timestamp stack read, a zid held to an id and an undeclaration's suffix to UTF-8, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted. An entry of the reserved encoding is refused whether this is on or off, which zenoh-pico does not do. An encoding's schema is held to 255 bytes whether this is on or off: its codec reads it as zenoh does, which zenoh-pico does not.
 	  Exported by: pico.
 
 config WZ_CAP_SCOUTING_EXT_READ_PAST

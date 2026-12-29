@@ -1126,7 +1126,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the read sends the KeepAlives due between two of its callbacks: no lease task of the
     /// session's own runs beside it.
-    #[cfg(all(test, feature = "std", wz_keeps_between, feature = "lease-beside-read"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "push",
+        feature = "listen",
+        feature = "model",
+        wz_keeps_between,
+        feature = "lease-beside-read"
+    ))]
     pub(crate) fn keeps_between_callbacks(&self) -> bool {
         self.due.keeps_in_read()
     }
@@ -1175,6 +1183,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let live = self.live()?;
             let core = &live.0;
             lease.judge_at(core.engine.session_time.ms_at(core.now_us()));
+        }
+        #[cfg(all(wz_group_beside, feature = "lease-beside-read"))]
+        if path == EVERY_LINK {
+            lease.groups_due(self.keep_groups(lease.now_ms()));
         }
         #[cfg(test)]
         self.takes
