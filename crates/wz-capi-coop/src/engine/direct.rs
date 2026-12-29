@@ -15505,7 +15505,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The peer may be one that stands, which ends its stream in its turns alone.
                 #[cfg(wz_reads_out_beside)]
                 if wz_runtime_coop::reading_out::any() {
-                    wz_runtime_coop::reading_out::turn_each(None);
+                    wz_runtime_coop::reading_out::turn_each(false);
                 }
                 #[cfg(all(test, feature = "std"))]
                 self.takes.read_out_waits.fetch_add(1, Ordering::Relaxed);
@@ -15549,7 +15549,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A peer that stands closed on this thread reads in its turns alone.
         #[cfg(wz_reads_out_beside)]
         if wz_runtime_coop::reading_out::any() {
-            wz_runtime_coop::reading_out::turn_each(None);
+            wz_runtime_coop::reading_out::turn_each(false);
         }
         #[cfg(feature = "threads")]
         let seat = self.seat.sit_after_a_mark(self);

@@ -175,16 +175,17 @@ fn with_open<R>(f: impl FnOnce(CriticalSection<'_>, &Cell<Open>) -> R) -> R {
     cs::with(|cs| f(cs, OPEN.borrow(cs)))
 }
 
-/// The calling thread, told apart from every other that runs by where its own list lies.
-#[cfg(any(feature = "std", test))]
-fn here() -> u64 {
-    SESSIONS.with(|sessions| core::ptr::from_ref(sessions).addr() as u64)
-}
+/// A thread of the program, told apart from every other that runs by where its own list lies; no
+/// word of it where a program enters the library by one thread at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Thread(#[cfg(any(feature = "std", test))] usize);
 
-/// The one thread a program of this build enters it by at a time.
-#[cfg(not(any(feature = "std", test)))]
-const fn here() -> u64 {
-    0
+/// The calling thread.
+fn here() -> Thread {
+    Thread(
+        #[cfg(any(feature = "std", test))]
+        SESSIONS.with(|sessions| core::ptr::from_ref(sessions).addr()),
+    )
 }
 
 /// Whether `which` holds of a session the calling thread opened and none closed.
@@ -196,7 +197,7 @@ fn any_open(which: impl Fn(&ReadingOut) -> bool) -> bool {
             // SAFETY: an open session closes, which takes its row off the chain, before it goes.
             let row = unsafe { at.as_ref() };
             let words = row.row.borrow(cs).get();
-            if words.since_us == here && which(row) {
+            if words.opened_on == here && which(row) {
                 return true;
             }
             next = words.next;
@@ -322,6 +323,7 @@ impl ReadingOut {
                     open: false,
                     stands: false,
                     let_go: false,
+                    opened_on: here(),
                     clock: CloseClock::begun_at(0),
                 })),
             });
@@ -351,7 +353,7 @@ impl ReadingOut {
             }
             words.open = open;
             if open {
-                words.since_us = here;
+                words.opened_on = here;
                 words.next = all.replace(Open(Some(NonNull::from(self)))).0;
                 own.set(words);
                 return;
