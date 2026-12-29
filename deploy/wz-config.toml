@@ -6853,7 +6853,9 @@ block is free, and where none is, for a put or for a sample moved out of a place
 the cache furthest past its share lets its oldest samples go. A cache within its
 share loses no sample to another's put or to a declaration; one that has let
 its own go to keep to its share, and holds more than seven eighths of it, may let
-one more of its own go for its own put where the free bytes lie in pieces. A put
+one more of its own go for its own put where the free bytes lie in pieces, and
+the cache that keeps the most, where it holds as much of its share, for a
+declaration. A put
 its cache cannot hold even so, longer than its share while the others are within
 theirs, is sent all the same and not kept, as zenoh-pico's is. A sample a cache
 loses below its max_samples, and one never kept, are told to the log, each at the

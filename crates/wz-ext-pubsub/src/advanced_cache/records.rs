@@ -756,7 +756,7 @@ pub(crate) fn clear(table: &mut CacheTable, (from, to): (NonNull<u8>, NonNull<u8
             continue;
         }
         let shares = Shares::of(table, Asks::GivenUp(stay));
-        if apart && !shares.is_past && gather(table) {
+        if apart && !shares.may_give && gather(table) {
             continue;
         }
         let Some((queue, past)) = shares.giver else {
@@ -1172,8 +1172,9 @@ struct Shares {
     /// The cache that lets its oldest go, and how many bytes it lets go of before the shares are read
     /// again.
     giver: Option<(RecordQueue, usize)>,
-    /// Whether that cache is past its share, or the arena's one.
-    is_past: bool,
+    /// Whether that cache is so near its share, or past it, or the arena's one, that it may let one go
+    /// where the bytes free lie in pieces: for a place given up, as for its own put.
+    may_give: bool,
 }
 
 /// What the shares of an arena are read for.
@@ -1240,7 +1241,7 @@ impl Shares {
         Self {
             share,
             giver: giver.filter(|(queue, _)| queue.len(table) != 0),
-            is_past: past != 0 || caches == 1,
+            may_give: caches == 1 || most.0 + share / 8 >= share,
         }
     }
 
@@ -1779,7 +1780,7 @@ impl RecordQueue {
 
 /// Let the oldest sample of the cache furthest past its share go, as the shares are without the `stay`
 /// bytes that are to leave the place `within` answers for: which it was. A block in the place is held for
-/// nobody after. `None` where no cache is past its share, or `stay` is not said.
+/// nobody after. `None` where no cache may give one ([`Shares::may_give`]), or `stay` is not said.
 fn let_one_go(
     table: &mut CacheTable,
     within: &dyn Fn(NonNull<u8>) -> bool,
@@ -1787,7 +1788,7 @@ fn let_one_go(
 ) -> Option<NonZeroU32> {
     let stay = stay?;
     let shares = Shares::of(table, Asks::GivenUp(*stay));
-    let (queue, _) = shares.giver.filter(|_| shares.is_past)?;
+    let (queue, _) = shares.giver.filter(|_| shares.may_give)?;
     let (oldest, bytes) = queue.pop_oldest(table)?;
     let block = at(table.area(), oldest);
     // SAFETY: a kept sample's block, on no chain and read no more.

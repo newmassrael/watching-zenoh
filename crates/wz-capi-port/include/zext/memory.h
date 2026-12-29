@@ -814,7 +814,8 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * cache within its share loses no sample to another's put or to a
  * declaration. One that has let its own go to keep to its share, and holds more than
  * seven eighths of it, may let one more of its own go for its own put where
- * the free room lies in pieces. A sample longer than its cache's share, while
+ * the free room lies in pieces, and for a declaration's the cache that keeps the
+ * most may, where it holds as much of its share. A sample longer than its cache's share, while
  * the others are within theirs, is sent and not kept, and the log is told. The
  * room of a put still under way is counted in no cache's share until it ends.
  * A program can lend a cache bytes of its own instead, sized for that

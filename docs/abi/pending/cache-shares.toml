@@ -13,7 +13,7 @@ of its own samples alone, so once one had filled the memory a publisher declared
 answered a late subscriber's history with nothing. Now a cache may lose its oldest samples to another's
 put or to a subscriber's declaration, though never one within its share. One that has let its own go to keep to its share, and holds
 more than seven eighths of it, may let one more of its own go for its own put where the free room lies
-in pieces. A sample longer than its cache's share, while the others are within theirs, is sent and not
+in pieces, and for a declaration the cache that keeps the most may, where it holds as much of its share. A sample longer than its cache's share, while the others are within theirs, is sent and not
 kept, and the log is told of it apart. The room of a put under way is in no share until it ends.
 A publisher or a subscriber declared where the memory is full of samples is not refused for it. A cache a
 program lent bytes of its own is as before.
