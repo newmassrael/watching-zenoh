@@ -2278,7 +2278,9 @@ typedef uint8_t wz_capi_c_transfer_event_kind_t;
 typedef uint8_t wz_capi_c_transfer_end_t;
 /* it said it has the message */
 #define WZ_CAPI_C_TRANSFER_END_RELEASED ((wz_capi_c_transfer_end_t)0)
-/* every piece was sent, and the protocol has nothing it says to that */
+/* every piece was sent, and the protocol has nothing it says to that: the
+ * session took them for the links it has, a multicast group's among them,
+ * and what a group was given says nothing of who has it */
 #define WZ_CAPI_C_TRANSFER_END_SENT ((wz_capi_c_transfer_end_t)1)
 /* every piece was sent, and it never said it has the message */
 #define WZ_CAPI_C_TRANSFER_END_UNCONFIRMED ((wz_capi_c_transfer_end_t)2)
@@ -2584,7 +2586,10 @@ z_result_t wz_capi_c_transfer_endpoint_find_channel(
  * node from put (NULL: a node the program does not know). An offer the
  * endpoint has room for is taken; one it has none for is answered busy.
  * While the endpoint keeps as many such answers for its next puts as it has
- * room for, one more is not answered, as if the network had lost it.
+ * room for, one more is not answered, as if the network had lost it. A piece
+ * of a protocol whose order is arrival states no place in its message: a
+ * program that hands in its first sample while a message is under way is told
+ * the rest of it as whole.
  *
  * Z_OK, a message for another node among them; Z_ENULL for a NULL or
  * dropped endpoint, or a NULL payload with a length; Z_EINVAL for a channel
@@ -2794,9 +2799,13 @@ void wz_capi_c_transfer_binding_options_default(
  * it came over, a sample the session made itself left alone; a transport
  * of the session closed ends every transfer with its node; and
  * wz_capi_c_transfer_endpoint_drive puts what it owes, to one node alone
- * where the protocol says so. Its times are kept by the clock options
- * names (NULL: the defaults); the functions that hand it samples, puts or
- * a time to act on are refused on it from now on. The binding lasts until
+ * where the protocol says so. A sample that came over a multicast group,
+ * whose link names no node, is not received; a build with the log says so
+ * once, at a warning. A piece put to its key goes to the session's groups
+ * too, whose nodes bound as this one is receive none of it: each needs a
+ * unicast link to this node. Its times are kept by the clock options names
+ * (NULL: the defaults); the functions that hand it samples, puts or a time
+ * to act on are refused on it from now on. The binding lasts until
  * the endpoint is dropped. session outlives the endpoint. refusal may be
  * NULL.
  *

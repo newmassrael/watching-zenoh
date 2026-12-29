@@ -686,6 +686,15 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
     #[cfg(feature = "locality-options-sub")]
     {
         same_fn!(pubsub::z_put_options_default(_));
+        same_size!(
+            view::session::z_subscriber_options_t,
+            crate::session::z_subscriber_options_t
+        );
+        same_fields!(
+            view::session::z_subscriber_options_t,
+            crate::session::z_subscriber_options_t;
+            allowed_origin
+        );
         same_fields!(
             view::pubsub::z_put_options_t,
             crate::pubsub::z_put_options_t;
