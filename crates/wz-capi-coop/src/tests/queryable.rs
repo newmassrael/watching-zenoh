@@ -5260,9 +5260,14 @@ fn a_peer_that_reads_nothing_is_waited_for_once_by_late_replies() {
                 late_reply(&sim, &engine, rows[0]).0,
                 Err(ReplyError::NoRoom)
             );
-            sim.steps_with_time(&engine, 10, "the peer to have read", || {
-                late_reply(&sim, &engine, rows[0]).0.is_ok()
-            });
+            // The program goes on asking; no step is made, which would find the frozen peer's lease over.
+            let mut asked = 0;
+            while late_reply(&sim, &engine, rows[0]).0.is_err() {
+                asked += 1;
+                assert!(asked < 400, "the peer read again, {seed:#x}");
+                sim.advance_ms(10);
+                sim.turn();
+            }
             sent += 1;
             let mut longest_us = 0;
             for made in 0..400 {
