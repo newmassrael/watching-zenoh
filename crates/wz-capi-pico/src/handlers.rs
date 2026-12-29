@@ -61,7 +61,11 @@
 
 use core::ffi::c_void;
 use core::ptr::{addr_of_mut, NonNull};
-use core::sync::atomic::{fence, AtomicPtr, AtomicUsize, Ordering};
+#[cfg(not(all(feature = "model", feature = "os-host")))]
+use core::sync::atomic::AtomicUsize as RcCount;
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+#[cfg(all(feature = "model", feature = "os-host"))]
+use wz_host_sync::atomic::AtomicUsize as RcCount;
 
 use wz_platform::os::{condvar_in, mutex_in, Condvar, Mutex};
 use wz_platform::sync::Lock;
@@ -96,8 +100,8 @@ const RC_MAX_COUNT: usize = i32::MAX as usize;
 /// last strong releases that book-keeping weak, which is what actually frees
 /// the block when no user weak remains.
 struct RcBlock {
-    strong: AtomicUsize,
-    weak: AtomicUsize,
+    strong: RcCount,
+    weak: RcCount,
 }
 
 /// Allocate a fresh counter (pico `_z_rc_init`). `strong = weak = 1`.
@@ -108,8 +112,8 @@ pub unsafe extern "C" fn _z_rc_init(cnt: *mut *mut c_void) -> ZResult {
             return Z_ERR_NULL;
         }
         let block = match crate::bytes::try_box(RcBlock {
-            strong: AtomicUsize::new(1),
-            weak: AtomicUsize::new(1),
+            strong: RcCount::new(1),
+            weak: RcCount::new(1),
         }) {
             Ok(block) => block,
             Err(no_room) => return crate::bytes::no_room_code(no_room),
@@ -164,6 +168,10 @@ pub unsafe extern "C" fn _z_rc_increase_weak(cnt: *mut c_void) -> ZResult {
 ///
 /// Releasing the book-keeping weak here (and only here) is what pico does, and
 /// it is why this may also free the block and null `*cnt`.
+///
+/// The caller clears the value at `true`, so what every other holder did with it before its
+/// release happens before this returns, whether or not a weak keeps the block. The order is the
+/// decrement's own, not a fence's after it, which ThreadSanitizer does not read.
 #[no_mangle]
 pub unsafe extern "C" fn _z_rc_decrease_strong(cnt: *mut *mut c_void) -> bool {
     guard_val(|| {
@@ -173,7 +181,7 @@ pub unsafe extern "C" fn _z_rc_decrease_strong(cnt: *mut *mut c_void) -> bool {
         let Some(block) = rc_block(*cnt) else {
             return false;
         };
-        if block.strong.fetch_sub(1, Ordering::Release) > 1 {
+        if block.strong.fetch_sub(1, Ordering::AcqRel) > 1 {
             return false;
         }
         // Destroy the weak that `_z_rc_init` took on the strong set's behalf.
@@ -194,12 +202,10 @@ pub unsafe extern "C" fn _z_rc_decrease_weak(cnt: *mut *mut c_void) -> bool {
         let Some(block) = rc_block(raw) else {
             return false;
         };
-        if block.weak.fetch_sub(1, Ordering::Release) > 1 {
+        // The last one frees the counters, which no other holder may still be reading.
+        if block.weak.fetch_sub(1, Ordering::AcqRel) > 1 {
             return false;
         }
-        // Pair the `Release` decrements: no thread may still be reading the
-        // counters once we free them.
-        fence(Ordering::Acquire);
         drop(Box::from_raw(raw.cast::<RcBlock>()));
         *cnt = core::ptr::null_mut();
         true
@@ -1236,6 +1242,49 @@ mod tests {
             assert!(_z_rc_decrease_strong(&mut cnt));
             assert!(cnt.is_null(), "the last strong drop frees the block");
         }
+    }
+
+    /// The last strong release reads what every holder wrote before its own, in every schedule of
+    /// two holders within the model checker's bound, with a weak that keeps the block: its caller
+    /// clears the value then (pico `_rc_drop`). Turned red by a strong release whose acquire is
+    /// left to the weak's, which the last weak alone makes.
+    #[cfg(all(feature = "model", feature = "os-host", feature = "multi-thread"))]
+    #[test]
+    fn the_last_strong_release_reads_what_the_other_holder_wrote() {
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicU32;
+
+        let runs = wz_host_sync::model::check_with(wz_host_sync::model::Search::default(), || {
+            let mut cnt: *mut c_void = core::ptr::null_mut();
+            // SAFETY: a local counter, one strong for each thread and a weak that outlives both.
+            unsafe {
+                assert_eq!(_z_rc_init(&mut cnt), Z_OK);
+                assert_eq!(_z_rc_increase_strong(cnt), Z_OK);
+                assert_eq!(_z_rc_increase_weak(cnt), Z_OK);
+            }
+            let value = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+            let release = |mut held: *mut c_void, own: &AtomicU32, other: &AtomicU32| {
+                own.store(1, Ordering::Relaxed);
+                // SAFETY: the holder's own strong, let go of once.
+                if unsafe { _z_rc_decrease_strong(&mut held) } {
+                    assert_eq!(
+                        other.load(Ordering::Relaxed),
+                        1,
+                        "the last holder missed what the other wrote"
+                    );
+                }
+            };
+            let (theirs, at) = (Arc::clone(&value), cnt as usize);
+            let thread = wz_host_sync::spawn_fn(move || {
+                release(at as *mut c_void, &theirs.1, &theirs.0);
+            })
+            .expect("a thread of the model");
+            release(cnt, &value.0, &value.1);
+            thread.join();
+            // SAFETY: the weak taken above, the one hold of the block left.
+            unsafe { assert!(_z_rc_decrease_weak(&mut cnt), "the weak was the last") };
+        });
+        assert!(runs > 1, "one schedule is no search: {runs}");
     }
 
     #[test]
