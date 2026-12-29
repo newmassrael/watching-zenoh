@@ -716,6 +716,15 @@ fn began_at(tries: &Tries, at_ms: &[u64]) -> Result<(), String> {
         .ok_or_else(|| format!("tried at {tries:?} ms, not at {at_ms:?}"))
 }
 
+/// Whether no two of `tries` begin within `least_ms` of each other.
+fn apart(tries: &Tries, least_ms: u64) -> Result<(), String> {
+    let tries = tries.lock().unwrap();
+    let apart = tries.windows(2).all(|two| two[1] - two[0] >= least_ms);
+    apart
+        .then_some(())
+        .ok_or_else(|| format!("tried at {tries:?} ms, some within {least_ms} ms"))
+}
+
 /// When the tries of an open whose peer closes each begin, one behind the other.
 const TURNS_MS: [u64; 3] = [0, 1_000, 3_000];
 
@@ -750,12 +759,17 @@ fn a_close_of_one_try_over_udp_leaves_the_open_its_time() {
                             sim.spend_idle_waits();
                             sim.waits_block();
                             let refused = udp_dialling(&sim, policy, REFUSED_MS).err();
-                            refused.ok_or("it opened")?;
+                            let refused = format!("{:?}", refused.ok_or("it opened")?);
+                            if !refused.contains("ClosedByPeer") {
+                                return Err(format!("told {refused}"));
+                            }
                             let spent_ms = sim.clock().now_us() / 1_000;
                             if spent_ms > REFUSED_MS {
                                 return Err(format!("{spent_ms} ms"));
                             }
-                            return began_at(&tries, &TURNS_MS);
+                            // The last turn is waited out too.
+                            began_at(&tries, &TURNS_MS)?;
+                            return apart(&tries, 1_000);
                         }
                         let turns = &TURNS_MS[..=times];
                         opens(&sim, &listener, turns[times] + 200, || {
@@ -799,11 +813,70 @@ fn a_close_of_one_try_over_dtls_leaves_the_open_its_time() {
             assert!(opened.is_err(), "CONTROL: {cell}");
             let spent_ms = (sim.clock().now_us() - from_us) / 1_000;
             assert!(spent_ms <= REFUSED_MS, "{cell}: {spent_ms} ms");
-            if let Err(why) = began_at(&tries, &TURNS_MS) {
+            // Its link ends with the Close, so the last turn is dialled in, at waits of their own.
+            if let Err(why) = began_at(&tries, &TURNS_MS).and_then(|()| apart(&tries, 100)) {
                 panic!("{cell}: {why}, {:?} after {spent_ms} ms", opened.err());
             }
         });
     }
+}
+
+/// A node dialled again from the address of a try it still holds over `udp/` closes that one, as invalid
+/// or as expired, and answers the new InitSyn right behind that Close, as zenoh does: the open takes
+/// the answer in the try that asked for it, and is made in the turn after its last OpenSyn was lost.
+#[test]
+fn an_answer_behind_the_close_of_the_last_try_over_udp_opens() {
+    let red = Mutex::new(Vec::new());
+    for policy in policies() {
+        for (reason, lost) in [INVALID, EXPIRED]
+            .into_iter()
+            .flat_map(|reason| [1, 2].map(|lost| (reason, lost)))
+        {
+            each_seed(|seed| {
+                let cell = format!(
+                    "seed {seed:#x}, {}, reason {reason}, {lost} lost",
+                    named(&policy)
+                );
+                let sim = Sim::new(seed);
+                let listener = udp_listening(&sim, 1, 4, policy);
+                sim.relay(DIALLER, RELAY);
+                let (tries, clock) = (Tries::default(), sim.clock());
+                let begun = tries.clone();
+                let from_us = clock.now_us();
+                let mut opens_lost = 0;
+                sim.carry_by(move |from, bytes| match udp_message(from, bytes) {
+                    Message::InitSyn => {
+                        let mut begun = begun.lock().unwrap();
+                        begun.push((clock.now_us() - from_us) / 1_000);
+                        if begun.len() == 1 {
+                            Carried::Once
+                        } else {
+                            Carried::Behind([0x03, reason])
+                        }
+                    }
+                    Message::OpenSyn if opens_lost < lost => {
+                        opens_lost += 1;
+                        Carried::Lost
+                    }
+                    _ => Carried::Once,
+                });
+                let turns = &TURNS_MS[..=lost];
+                let opened = opens(&sim, &listener, turns[lost] + 200, || {
+                    udp_dialling(&sim, policy, OPEN_MS)
+                })
+                .and_then(|()| began_at(&tries, turns))
+                .and_then(|()| match tries.lock().unwrap().len() {
+                    tried if tried == turns.len() => Ok(()),
+                    tried => Err(format!("{tried} tries")),
+                });
+                if let Err(why) = opened {
+                    red.lock().unwrap().push(format!("{cell}: {why}"));
+                }
+            });
+        }
+    }
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
 }
 
 /// A peer that refuses the link for what no later try changes ends the open over `udp/` with its first
