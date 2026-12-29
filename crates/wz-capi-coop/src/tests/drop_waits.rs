@@ -47,6 +47,11 @@ struct World {
 
 impl World {
     fn new(seed: u64, wait_us: u64) -> Self {
+        Self::under(seed, wait_us, HeldDrop::WaitThenTell)
+    }
+
+    /// [`Self::new`], a put behind another send's wait answered as `held_drop`.
+    fn under(seed: u64, wait_us: u64, held_drop: HeldDrop) -> Self {
         let sim = Sim::new(seed);
         let to = SocketAddr::new(SESSION_HOST, 7447);
         let config = client_config()
@@ -55,7 +60,7 @@ impl World {
                 zid: config_zid(0xa1),
                 max_faces: 2,
                 tx_queue: TxQueueConf {
-                    held_drop: HeldDrop::WaitThenTell,
+                    held_drop,
                     wait_before_drop_us: wait_us,
                     ..config.tx_queue
                 },
@@ -287,6 +292,49 @@ fn a_put_behind_a_wait_on_a_peer_that_stopped_is_lost_there_alone_and_counted() 
         assert_eq!(world.lost(), PUTS as u64, "seed {seed:#x}");
         world.heard(&world.taking, PUTS);
         assert_eq!(world.slow.seen(|seen| seen.samples.len()), 0);
+    });
+}
+
+/// A put behind another send's wait for the room of a peer that rests for a moment and reads on is
+/// sent where it waits behind it, within its one wait, and what is put after it too. CONTROL: where it
+/// is dropped there at once its caller is not held, and it is lost on that link, counted there, and
+/// reaches the other peer. Turned red by a put dropped behind a wait whatever its queue states, or by
+/// a drop there that no link counts.
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_put_behind_a_wait_on_a_peer_that_reads_on_is_lost_only_where_it_does_not_wait() {
+    /// How long the peer rests.
+    const REST_US: u64 = 10_000;
+    /// Longer than the peer rests and then reads a lump of what its host held, which is when its
+    /// link has room again.
+    const WAIT_US: u64 = 5 * super::drop_waits::WAIT_US;
+    each_seed(|seed| {
+        for held_drop in [HeldDrop::WaitThenTell, HeldDrop::DropAtOnce] {
+            let case = format!("seed {seed:#x}, {held_drop:?}");
+            let world = World::under(seed, WAIT_US, held_drop);
+            world.sim.fill_stack_of(world.slow_at, Some(1));
+            world.sim.rest_full_stack_for(REST_US);
+            let place = (0..)
+                .find(|&at| world.engine.face_link_facts_at(at).is_some())
+                .expect("the first peer's face");
+            let ahead = world.engine.waits_in_line(place);
+            let held_us = world.held_us();
+            drop(ahead);
+            (0..PUTS).for_each(|_| world.put());
+            let lost = if held_drop.waits() {
+                assert!(
+                    (REST_US..=WAIT_US + LOOK_US).contains(&held_us),
+                    "{case}: held {held_us} us"
+                );
+                0
+            } else {
+                assert_eq!(held_us, 0, "{case}");
+                1
+            };
+            assert_eq!(world.lost(), lost as u64, "{case}");
+            world.heard(&world.taking, 1 + PUTS);
+            world.heard(&world.slow, 1 + PUTS - lost);
+        }
     });
 }
 

@@ -3608,7 +3608,8 @@ fn longer_than_a_ring() -> Vec<u8> {
 }
 
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
-/// of itself.
+/// of itself. A droppable message behind another send's wait for room is dropped at once, as
+/// zenoh-pico's is, whatever the build's `tx-held-wait`: a test of that wait states it.
 pub(crate) fn client_config() -> Stated {
     Stated::of(CoopConfig {
         endpoints: crate::open_source::Counted::default(),
@@ -3622,10 +3623,13 @@ pub(crate) fn client_config() -> Stated {
         keep_alive: KeepAliveConf::PICO,
         sn_resolution: wz_session_core::policy::SnResolution::default(),
         link_rx: LinkRxConf::default(),
-        tx_queue: TxQueueConf::pico_of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::defaults(),
-        ),
+        tx_queue: TxQueueConf {
+            held_drop: wz_session_core::session_init_params::HeldDrop::DropAtOnce,
+            ..TxQueueConf::pico_of_snapshot(
+                &wz_session_core::policy::SessionPolicy::defaults(),
+                &wz_session_core::limits::SessionLimits::defaults(),
+            )
+        },
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 5_000,
         redial_ms: None,
