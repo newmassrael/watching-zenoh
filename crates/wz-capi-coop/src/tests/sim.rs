@@ -645,9 +645,10 @@ struct NetState {
     /// (`Sim::fail_writes_of`), as a socket whose sending half the stack shut.
     failed_writes: BTreeSet<SocketAddr>,
     /// The host whose stream ends' writes are kept (`Sim::record_writes_from`), and what each of
-    /// its streams carried away from it, by the stream end's handle, write by write.
+    /// its streams carried away from it, by the stream end's handle, write by write, each with when
+    /// it was made, in microseconds of the world's clock.
     recorded_from: Option<IpAddr>,
-    recorded: Vec<(usize, Vec<u8>)>,
+    recorded: Vec<(usize, u64, Vec<u8>)>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -1311,7 +1312,7 @@ impl NetState {
     #[cfg(all(feature = "listen", feature = "push"))]
     fn recorded_streams(&self) -> Vec<Vec<u8>> {
         let mut streams = BTreeMap::<usize, Vec<u8>>::new();
-        for (id, bytes) in &self.recorded {
+        for (id, _, bytes) in &self.recorded {
             streams.entry(*id).or_default().extend_from_slice(bytes);
         }
         streams.into_values().collect()
@@ -1384,7 +1385,8 @@ impl NetState {
         }
         if let Some(end) = self.streams.get(&id) {
             if self.recorded_from == Some(end.local.ip()) {
-                self.recorded.push((id, bytes.to_vec()));
+                self.recorded
+                    .push((id, self.clock.now_us(), bytes.to_vec()));
             }
         }
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
@@ -6192,6 +6194,15 @@ impl Sim {
         self.net.state().streams.len()
     }
 
+    /// How late a KeepAlive may come of a wait that looks for the time of the next: a look, and the unit
+    /// that time is held in.
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        any(not(feature = "threads"), wz_peer_progress)
+    ))]
+    pub(super) const KEEP_LATE_US: u64 = 3_000;
+
     /// From now on keep what each stream end of `host` writes, stream by stream
     /// ([`Self::recorded_writes`]).
     #[cfg(all(feature = "listen", feature = "push"))]
@@ -6204,6 +6215,31 @@ impl Sim {
     #[cfg(all(feature = "listen", feature = "push"))]
     pub(super) fn recorded_writes(&self) -> Vec<Vec<u8>> {
         self.net.state().recorded_streams()
+    }
+
+    /// The longest time from `from_us` to now, in microseconds, in which the stream at place `stream`
+    /// of [`Self::recorded_writes`] told its peer nothing between one KeepAlive and the next, or before
+    /// the first or after the last: what the peer counts against the session's lease. The CONTROL is
+    /// that nothing else was written on it meanwhile, which the KeepAlives would be counted from.
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        any(not(feature = "threads"), wz_peer_progress)
+    ))]
+    pub(super) fn longest_silence_us(&self, stream: usize, from_us: u64) -> u64 {
+        const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
+        let state = self.net.state();
+        let streams: BTreeSet<usize> = state.recorded.iter().map(|(id, ..)| *id).collect();
+        let id = streams.iter().nth(stream).expect("a stream recorded");
+        let (mut last_us, mut longest_us) = (from_us, 0);
+        for (of, at_us, bytes) in &state.recorded {
+            if of == id && *at_us > from_us {
+                assert_eq!(bytes[..], KEEP_ALIVE, "CONTROL: a KeepAlive alone");
+                longest_us = longest_us.max(at_us - last_us);
+                last_us = *at_us;
+            }
+        }
+        longest_us.max(state.clock.now_us() - last_us)
     }
 
     /// Each write the streams of the host [`Self::record_writes_from`] names carried away since, in
@@ -6219,11 +6255,11 @@ impl Sim {
     ))]
     pub(super) fn recorded_in_order(&self) -> Vec<(usize, Vec<u8>)> {
         let state = self.net.state();
-        let streams: BTreeSet<usize> = state.recorded.iter().map(|(id, _)| *id).collect();
+        let streams: BTreeSet<usize> = state.recorded.iter().map(|(id, ..)| *id).collect();
         state
             .recorded
             .iter()
-            .map(|(id, bytes)| (streams.range(..*id).count(), bytes.clone()))
+            .map(|(id, _, bytes)| (streams.range(..*id).count(), bytes.clone()))
             .collect()
     }
 

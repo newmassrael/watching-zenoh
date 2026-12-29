@@ -100,7 +100,7 @@ use wz_session_core::session_actions::RoomAsk;
 #[cfg(wz_plans)]
 use wz_session_core::session_tables::told::Owed;
 
-#[cfg(any(wz_plans, wz_transmit_hold, wz_keeps_between, wz_replies_wait))]
+#[cfg(any(wz_plans, wz_transmit_hold, wz_keeps_between, wz_peer_progress))]
 use wz_runtime_coop::faces::hold_written;
 #[cfg(any(wz_face_places, wz_send_lock))]
 use wz_runtime_coop::faces::lend_written;
@@ -20055,13 +20055,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // none to write again; a writer that waits for room comes back with it, and its caller is
         // told so where it does not.
         if !actions.take_room_refused() {
-            // Of a link whose stack counts nothing of its peer, a reply it took is its progress.
-            #[cfg(wz_replies_wait)]
-            if let Some(stopped) = words.map(|words| &words.replies_stopped) {
-                if stopped.load(Ordering::Relaxed) == UNCOUNTED {
-                    stopped.store(0, Ordering::Relaxed);
-                }
-            }
             return Ok(());
         }
         #[cfg(wz_replies_wait)]
@@ -22415,8 +22408,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// lives. It is a call of the system under the link's send place, so it is read where the wait
     /// `asks` it, first as the wait `begins` and then a few times in a bound (`RESTS_READ`), and as the
     /// bound is reached. A peer whose acknowledgements lie further apart than the bound is
-    /// taken for one that rests. Asked with nothing of the session held. A link that went is none
-    /// that rests: the send's next pass finds it gone.
+    /// taken for one that rests. Asked with nothing of the session held. `None` of a link that went,
+    /// where it is read: the send's next pass finds it gone.
     #[cfg(wz_peer_progress)]
     pub(super) fn progress_left_us(
         &self,
@@ -22424,24 +22417,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         limit_us: u64,
         now_us: u64,
         (asks, begins): (bool, bool),
-    ) -> u64 {
-        let Some(face) = self.direct.get(at) else {
-            return limit_us;
-        };
+    ) -> Option<u64> {
+        let face = self.direct.get(at)?;
         let progress = &face.words.progress;
         if !asks {
             let left_us = progress.left_us(limit_us, now_us);
             if left_us != 0 {
-                return left_us;
+                return Some(left_us);
             }
         }
+        #[cfg(wz_replies_wait)]
+        let _turn = self.place_turn();
         let Lend::Lent(mut held) = hold_written(face, true) else {
-            return limit_us;
+            return None;
         };
-        let acked = held
-            .link()
-            .and_then(|link| link.facts.fact_peer_counts())
-            .map(|counts| counts.acked);
+        let _link = held.link()?;
+        #[cfg(wz_runtime_link_owes)]
+        let acked = _link.facts.fact_peer_counts().map(|counts| counts.acked);
+        #[cfg(not(wz_runtime_link_owes))]
+        let acked: Option<u32> = None;
         let took = acked.or_else(|| {
             held.tx()
                 .and_then(|send| send.wire())
@@ -22452,7 +22446,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         progress.stands_at(took.unwrap_or_default(), now_us);
         // Read once the place is held: another send may have found the peer moved meanwhile.
-        progress.left_us(limit_us, now_us)
+        Some(progress.left_us(limit_us, now_us))
     }
 
     /// The reader of the link at place `at` waited in a callback and read nothing of it, a read its peer
