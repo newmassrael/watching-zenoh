@@ -172,11 +172,15 @@ pub enum HandshakeLoss {
     /// This end refused a message only a standing session sends (a Frame, a Fragment, a KeepAlive),
     /// read where the OpenAck was due: the far end opened, and its OpenAck was lost on the way.
     OpenAckLost = 6,
+    /// This end refused such a message read where the InitAck was due over a link that carries
+    /// datagrams: the far end holds a session with the address this end dials from, opened by a node
+    /// that is gone, and passed over the InitSyn. This end's Close ended that session.
+    SessionHeld = 7,
 }
 
 impl HandshakeLoss {
     /// Whether this end refused what the far end answered: the same node would answer a second
-    /// dial the same, save where its answer was lost ([`Self::OpenAckLost`]), and the end is told
+    /// dial the same, save where it would answer anew ([`Self::answers_anew`]), and the end is told
     /// as this and not by the reason its Close carries.
     pub const fn is_refusal(self) -> bool {
         matches!(
@@ -185,6 +189,16 @@ impl HandshakeLoss {
                 | HandshakeLoss::MessageRefused
                 | HandshakeLoss::PatchRefused
                 | HandshakeLoss::OpenAckLost
+                | HandshakeLoss::SessionHeld
+        )
+    }
+
+    /// Whether what was refused was no answer to this dial, so that the same node would answer a
+    /// second one otherwise: its answer was lost, or a session before this one was in its way.
+    pub const fn answers_anew(self) -> bool {
+        matches!(
+            self,
+            HandshakeLoss::OpenAckLost | HandshakeLoss::SessionHeld
         )
     }
 
@@ -219,6 +233,7 @@ impl Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused) => "handshake_message_refused",
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused) => "handshake_patch_refused",
             Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => "handshake_open_ack_lost",
+            Refusal::HandshakeEnded(HandshakeLoss::SessionHeld) => "handshake_session_held",
             Refusal::HandshakeEnded(HandshakeLoss::LinkLost) => "handshake_link_lost",
             Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => "handshake_closed_by_peer",
             Refusal::HandshakeEnded(HandshakeLoss::Unanswered) => "handshake_unanswered",
@@ -413,6 +428,9 @@ impl core::fmt::Display for Refusal {
             ),
             Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => {
                 f.write_str("the peer opened and its last answer to the handshake did not come")
+            }
+            Refusal::HandshakeEnded(HandshakeLoss::SessionHeld) => {
+                f.write_str("the peer held an earlier session with this node's address")
             }
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
@@ -788,6 +806,7 @@ mod tests {
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::MessageRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::PatchRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost).retries());
+        assert!(!Refusal::HandshakeEnded(HandshakeLoss::SessionHeld).retries());
         for why in [
             Refusal::HandshakeClosed(CloseReason::Generic),
             Refusal::Link(LinkOpenError::Exhausted),
@@ -817,6 +836,7 @@ mod tests {
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused),
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
             Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost),
+            Refusal::HandshakeEnded(HandshakeLoss::SessionHeld),
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
             Refusal::ScoutNotSent,
