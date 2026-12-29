@@ -894,7 +894,7 @@ fn a_get_while_an_endpoint_is_still_dialled_is_told_so_at_its_end() {
                 &super::get::remote_get().with_target_peer([super::ROUTER_ZID; 4]),
                 "the get of the node that is up"
             ),
-            [reply.clone()],
+            core::slice::from_ref(&reply),
             "CONTROL: seed {seed:#x}"
         );
         assert!(engine.opens_by_steps(), "seed {seed:#x}: and still is");
