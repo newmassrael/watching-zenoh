@@ -22,7 +22,7 @@ use super::world::{
 };
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::link::{BoxedLinkDriver, CloseWait, LinkEvent, LinkSendOutcome, RxFrame};
-use wz_session_core::policy::{HandshakeCookie, HandshakeStrayMessage, PolicyValue};
+use wz_session_core::policy::{HandshakeCookie, HandshakeStrayMessage};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
@@ -283,9 +283,15 @@ fn an_init_syn_that_came_again_is_answered_by_the_same_init_ack() {
         (&other, false, false),
         (&first, true, false),
     ];
-    for (cookie, (again, over_a_stream, answered)) in HandshakeCookie::ALL
-        .iter()
-        .flat_map(|cookie| cases.map(|case| (*cookie, case)))
+    let cookies = [
+        HandshakeCookie::Stateless,
+        HandshakeCookie::Fixed,
+        HandshakeCookie::Unchecked,
+        HandshakeCookie::Drawn,
+    ];
+    for (cookie, (again, over_a_stream, answered)) in cookies
+        .into_iter()
+        .flat_map(|cookie| cases.map(|case| (cookie, case)))
     {
         let mut params = fixture_session_init_params();
         if params.policy.select_handshake_cookie(cookie).is_err() {
