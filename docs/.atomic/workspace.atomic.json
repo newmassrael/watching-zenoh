@@ -5402,6 +5402,38 @@
         "the queue holds about 60 answers of small numbers, and 7 of the longest there are",
         "a sender not answered asks again at its answer_ms, up to its offers (1,000 ms and 3 by default); one told to offer once ends unanswered. An end not answered is asked for again up to ends. An abort_answer lost is asked for by no one and changes nothing; an abort of a transfer no place names, lost, leaves the other side to its lease"
       ]
+    },
+    "Round 8535": {
+      "decision_summary": "A declaration listener is told what a peer declares while its callback runs\n\nA program that listens for the peers' declarations is called with one event at a time,\nand the session holds two events beside a call. A third was counted as lost. So a\nsession whose links came up together lost declarations whenever the callback was slow:\na replay subscriber then asked no history of a publisher it was never told of.\n\nThe read of a link now asks for a place before each Declare. With none it leaves the\nDeclare where the link received it, and the caller of the call that frees a place reads\nthat link on. The link stands meanwhile, nothing is copied, and unread input counts as\nheard, so its lease goes on. A session with no such listener pays one load for each\nDeclare.\n\nA listener that comes later is told first what the peers hold, by a walk of their\ntables. What a peer changed behind that walk was told to nobody and not counted: a\ndeclaration on a link the walk went past, and the retraction of one the listener had\nbeen told. Now a change behind the walk is told as it is heard, and one ahead by the\nwalk. A listener of tokens, which has no such walk, hears from its declaration on.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct/left.rs and engine/decl_watch.rs: a Declare the listeners' room has no place for is left in its link, and the end of a call reads the links left.",
+        "crates/wz-capi-coop/src/engine/decl_watch.rs: Watch::hears says whether a change is behind the catch-up; a listener that goes takes its row off the events held.",
+        "crates/wz-session-core/src/network_message.rs, drive.rs and decl_watch/heard.rs: a sink is asked of every Declare, and the room says whether it has a place.",
+        "crates/wz-capi-port/include/zext/routing.h: the retraction of a declaration told already may come among those the peer held.",
+        "scripts/lib/nondefault_test_legs.toml: a leg for the listeners' tests under the model checker.",
+        "docs/design/reader-stops-for-room.md, section 9: how a link waits behind the call."
+      ],
+      "verification_bullets": [
+        "On e71a7092b0c, cargo test -p wz-capi-coop --lib, filter decl_watch with the two tests of tests::listen_host: 44 passed with a team of readers, 43 with the values' locks off; decl_watch alone: 42 under the model checker, 41 in the leg 6863d900; 0 failed.",
+        "Among them: 3, 6 and 8 peers declaring beside slow calls; an older link's peer declaring, and retracting, during the walk; both kinds of change in every schedule searched, over one link and over two.",
+        "With both rules taken out (54333be41d5, the tests as they stood before their last edits): the two tests of a slow call and the two searched ones fail, and so does the one of the rule.",
+        "On 7291e006cee, whose product code is the tip's: cargo check --release of wz-capi-pico in the features of the shipped builds, of many threads and of one: exit 0, with the default limits, not the profiles' own.",
+        "On 89c9be9c8e3: cargo check of wz-capi-pico-ext in the split form with warnings denied, of many threads and of one: exit 0.",
+        "On 7291e006cee, cargo test -p wz-session-core --lib with tx-lend-only: 5 passed of the room and of the walk that leaves a record; on 76f015bd2e1 the left fragments' 1 passed.",
+        "cargo clippy --all-targets -- -D warnings: exit 0 for wz-session-core in its default form on 7291e006cee, and for wz-capi-coop in its default form and with the model checker on e71a7092b0c.",
+        "The landing's preflight of 1e0e660e487 onto 4ddaea43148: exit 0. It differs from e71a7092b0c by a leg's name.",
+        "Not run: the images' sizes, the room a session takes, three links under the model checker, and the listener's tests of wz-capi-pico over loopback."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "While a callback runs, all that lies behind a Declare left in its link waits with it, samples too.",
+        "A build without queries, and one of a single thread whose callback steps the session, count a third event as lost, as before.",
+        "With declarations-synced-event, a listener declared as a peer ends its first declarations may not be told so where its walk has not come past that link; it was so before, and the shipped builds have no such event.",
+        "The members of a multicast group are not listened to, as before.",
+        "A session may take some 16 bytes more for the face an event came from; it was not measured."
+      ]
     }
   },
   "inventory_entries": {
