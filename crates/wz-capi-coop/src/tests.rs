@@ -594,7 +594,14 @@ enum Command {
     /// frame is one past the number its peer expects after a frame, a jump of the channel.
     #[cfg(any(
         feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
+        feature = "declarations-synced-event",
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
     ))]
     SkipReliable,
     /// Close the session and stop, as a router that goes away does.
@@ -2869,7 +2876,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(any(
                 feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
+                feature = "declarations-synced-event",
+                all(
+                    feature = "push",
+                    feature = "udp-listen",
+                    feature = "query",
+                    feature = "queryable",
+                    feature = "connectivity"
+                )
             ))]
             Command::SkipReliable => {
                 let _ = self.actions.next_outbound_frame_sn(

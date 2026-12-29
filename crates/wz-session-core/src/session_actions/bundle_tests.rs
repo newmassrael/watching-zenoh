@@ -22679,27 +22679,28 @@ mod retraction_naming {
     }
 }
 
-/// The peer's initial declarations are watched on a link this node accepted and on one it dialled
-/// to a peer, or to a node that said nothing of its role yet, until the peer's final; a link it
-/// dialled to a router or a client is settled from its start, so a jump of its reliable channel
-/// ends nothing under `reliable-gap-reconnect`. Turned red by a settle that reads no role of the
-/// peer (`SessionLinkActions::peer_declarations_settled`), or one that exempts an accepted link.
+/// The initial declarations of a peer, or of a node that said nothing of its role yet, are watched
+/// until its final, whichever side dialled; a link to a router or a client, which sends no final,
+/// is settled from its start, so a jump of its reliable channel ends nothing under
+/// `reliable-gap-reconnect`. Turned red by a settle that reads no role of the peer
+/// (`SessionLinkActions::peer_declarations_settled`), or one that reads which side dialled.
 #[cfg(all(
     feature = "alloc",
     feature = "codec-init-body",
     any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 #[test]
-fn only_an_accepted_link_and_one_dialled_to_a_peer_wait_for_the_peers_declarations() {
+fn only_a_link_to_a_peer_waits_for_the_peers_declarations() {
     use crate::WhatAmI;
     for (accepted, role, watched) in [
         (false, Some(WhatAmI::Router), false),
         (false, Some(WhatAmI::Client), false),
         (false, Some(WhatAmI::Peer), true),
         (false, None, true),
-        (true, Some(WhatAmI::Router), true),
-        (true, Some(WhatAmI::Client), true),
+        (true, Some(WhatAmI::Router), false),
+        (true, Some(WhatAmI::Client), false),
         (true, Some(WhatAmI::Peer), true),
+        (true, None, true),
     ] {
         let (actions, _link) = bundle();
         actions.note_link_role(accepted);
