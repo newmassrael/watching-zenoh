@@ -26,11 +26,13 @@ use alloc::vec::Vec;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use super::SESSION_TX_SLOTS;
+#[cfg(feature = "link-loss-count")]
+use super::{Carried, Unwritten};
 use super::{TxLent, TxSlot, TxSlotGrant};
 use crate::bounded::{At, CellsAt, Laid};
 use crate::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
 use crate::qos::Priority;
-use crate::tx_ring::{Clear, Reservation, RingBroken, Through, TxRing};
+use crate::tx_ring::{Clear, Marked, Reservation, RingBroken, Through, TxRing};
 
 #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
 use super::lanes::TxLanes;
@@ -387,7 +389,7 @@ impl<F: CellFlag> TxRegion<F> {
         slot: TxSlot,
         start: usize,
         len: usize,
-        mark: u8,
+        mark: impl Into<Marked>,
         seal: impl FnOnce(&mut [u8], usize, usize, bool) -> Option<(usize, usize)>,
         write: impl FnOnce(&[u8]) -> usize,
     ) -> Option<Through> {
@@ -427,7 +429,7 @@ impl<F: CellFlag> TxRegion<F> {
         slot: TxSlot,
         start: usize,
         len: usize,
-        mark: u8,
+        mark: impl Into<Marked>,
         seal: impl FnOnce(&mut [u8], usize, usize, bool) -> Option<(usize, usize)>,
     ) -> Option<bool> {
         self.publish(slot, start, len, mark, seal, |_| 0)?;
@@ -571,8 +573,30 @@ impl<F: CellFlag> TxRegion<F> {
             lanes.discard();
             return;
         }
-        // A record that does not lie in the ring is let go as it is reached, as every other is.
-        while self.ring.take_record_part(<[u8]>::len) != Ok(0) {}
+        self.ring.discard();
+    }
+
+    /// The published frame named `slot` carries `carried` from here on ([`TxRing::carries`]).
+    #[cfg(feature = "link-loss-count")]
+    pub fn carries(&self, slot: TxSlot, carried: Carried) {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            lanes.carries(slot, carried);
+            return;
+        }
+        if let Ok(index) = usize::try_from(slot.0) {
+            self.ring.carries(index, carried);
+        }
+    }
+
+    /// The published frames dropped unwritten since this was last asked, and what they carried.
+    #[cfg(feature = "link-loss-count")]
+    pub fn take_unwritten(&self) -> Unwritten {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.take_unwritten();
+        }
+        self.ring.take_unwritten()
     }
 }
 

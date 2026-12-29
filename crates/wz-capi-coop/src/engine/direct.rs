@@ -6835,6 +6835,11 @@ fn drop_receive<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     // now among them, before anything of the link goes.
     let (rx, records) = read.parts_mut();
     if let Some(placed) = rx.placed.take() {
+        // What the link never wrote is asked of it, and once it is retired none is left to ask.
+        #[cfg(feature = "link-facts")]
+        if let Some(records) = records.link() {
+            records.actions.link.tx.count_unwritten();
+        }
         placed.retire();
     }
     if records.link().is_some() {

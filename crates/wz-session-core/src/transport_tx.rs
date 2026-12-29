@@ -448,7 +448,9 @@ impl<R: SessionRuntime> TransportTx<R> {
             // The slot the frame was encoded into goes to the link as it is: a send place's
             // batch where the link can begin it now, any other frame to wait in the link.
             #[cfg(wz_link_keeps)]
-            Some(slot) if hand == Handover::Offered => slot.offer(reliability, priority)?,
+            Some(slot) if matches!(hand, Handover::Offered(_)) => {
+                slot.offer(reliability, priority)?
+            }
             Some(slot) => slot.hand_over(reliability, priority),
             // Resolved per send: a link retired under the half answers as one whose writer is
             // gone, which the disposal below takes as it takes a driver's own.
@@ -1188,21 +1190,24 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// The frames the session handed this link that it did not write: each write the driver
     /// answered dropped, whatever the cause (a writer gone, a frame past what one write holds, no
     /// buffer to write it in), and each frame a lend-only send gave up after it was encoded for
-    /// the link. Kept across a reconnect's placement, as the link's place is. A word wide, so it
-    /// does not wrap in any life a link has.
+    /// the link; and each it answered sent and dropped unwritten, as a link that ends holding what
+    /// its wire had not taken does (`Self::count_unwritten`). Kept across a reconnect's placement,
+    /// as the link's place is. A word wide, so it does not wrap in any life a link has.
     #[cfg(feature = "link-loss-count")]
     pub fn lost_frames(&self) -> u64 {
+        self.count_unwritten();
         crate::runtime_cell::WordCell::load(&self.lost, core::sync::atomic::Ordering::Relaxed)
     }
 
     /// The network messages sent for this link that did not reach the wire in the link's current
     /// life, whatever their senders were told: every message of a batch its send place gave up (a
-    /// frame the link did not write among them), the one message of a chain of fragments once any
-    /// of them was lost, and a message dropped for want of room before it entered a frame. Unlike
+    /// frame the link did not write among them) or its link answered sent and dropped unwritten, the
+    /// one message of a chain of fragments once any of them was lost, and a message dropped for want of room before it entered a frame. Unlike
     /// [`Self::lost_frames`] it starts again at zero where a reconnect places the next link in
     /// this half's place (`Self::begin_life`).
     #[cfg(feature = "link-loss-count")]
     pub fn messages_lost_this_life(&self) -> u64 {
+        self.count_unwritten();
         crate::runtime_cell::WordCell::load(
             &self.lost_messages,
             core::sync::atomic::Ordering::Relaxed,
@@ -1211,12 +1216,13 @@ impl<R: SessionRuntime> LinkTx<R> {
 
     /// The data messages (a publication, a query, a reply, the final of a query's replies) lost in
     /// the link's current life after a frame had taken them: every data message of a batch its
-    /// send place gave up, and the one message of a chain of fragments once any of them was lost,
+    /// send place gave up or its link dropped unwritten, and the one message of a chain of fragments once any of them was lost,
     /// or once the chain was cut with some of it gone. Of [`Self::messages_lost_this_life`]'s it
     /// leaves out what was dropped for want of room, before a frame took any of it or with its own
     /// datagram given up, and every control message (a declaration, an interest).
     #[cfg(feature = "link-loss-detail")]
     pub fn framed_data_lost_this_life(&self) -> u64 {
+        self.count_unwritten();
         crate::runtime_cell::WordCell::load(
             &self.framed_data_lost,
             core::sync::atomic::Ordering::Relaxed,
@@ -1242,6 +1248,33 @@ impl<R: SessionRuntime> LinkTx<R> {
             &self.lost_messages,
             messages,
             core::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// Count lost what the link answered sent and dropped unwritten since this was last asked
+    /// ([`BoxedLinkDriver::take_unwritten`](crate::link::BoxedLinkDriver::take_unwritten)): a link
+    /// that ended with frames its wire had not taken, the messages of a put answered as sent among
+    /// them. Asked by every read of the counts, and before the link is retired under this half,
+    /// after which nothing is left to ask.
+    #[cfg(feature = "link-loss-count")]
+    pub fn count_unwritten(&self) {
+        use crate::runtime_cell::WordCell;
+        use core::sync::atomic::Ordering::Relaxed;
+
+        let Some(driver) = self.hold() else {
+            return;
+        };
+        let unwritten = crate::link::BoxedLinkDriver::take_unwritten(&*driver);
+        if unwritten == crate::link::Unwritten::NONE {
+            return;
+        }
+        WordCell::fetch_add(&self.lost, u64::from(unwritten.frames), Relaxed);
+        WordCell::fetch_add(&self.lost_messages, u64::from(unwritten.messages), Relaxed);
+        #[cfg(feature = "link-loss-detail")]
+        WordCell::fetch_add(
+            &self.framed_data_lost,
+            u64::from(unwritten.framed_data),
+            Relaxed,
         );
     }
 
@@ -5325,9 +5358,9 @@ pub(crate) enum Handover {
     /// Only where the link can begin it now, its sender keeping it otherwise
     /// ([`BoxedLinkDriver::tx_offer`](crate::link::BoxedLinkDriver::tx_offer) of a lent slot,
     /// [`BoxedLinkDriver::tx_offer_copied`](crate::link::BoxedLinkDriver::tx_offer_copied) of
-    /// bytes).
+    /// bytes, told what they carry, as the lent slot's lease is).
     #[cfg(wz_link_keeps)]
-    Offered,
+    Offered(crate::link::Carried),
     /// As the link's last write, a Close
     /// ([`BoxedLinkDriver::tx_last`](crate::link::BoxedLinkDriver::tx_last)).
     #[cfg(all(feature = "session-unicast", feature = "codec-close"))]
@@ -5377,7 +5410,9 @@ impl Handover {
                 })
             }
             #[cfg(wz_link_keeps)]
-            Self::Offered => BoxedLinkDriver::tx_offer_copied(driver, bytes, reliability, priority),
+            Self::Offered(carried) => {
+                BoxedLinkDriver::tx_offer_copied(driver, bytes, reliability, priority, carried)
+            }
             #[cfg(all(feature = "session-unicast", feature = "codec-close"))]
             Self::Last => Some(BoxedLinkDriver::tx_last(driver, bytes, reliability, false)),
             #[cfg(all(

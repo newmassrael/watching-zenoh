@@ -12,7 +12,10 @@
 //! make. No image form is that build (the tokio, cooperative and no-heap images all lend), so
 //! the copy is accepted there rather than given a writer of its own.
 
-#[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+#[cfg(any(
+    feature = "link-loss-count",
+    all(feature = "alloc", feature = "transport-fragmentation")
+))]
 use core::cell::Cell;
 
 use crate::link::{BoxedLinkDriver, LinkRoom, RoomAnswer, RoomWait, SessionRuntime};
@@ -55,6 +58,9 @@ pub struct LinkWire<'r, 'a, R: SessionRuntime> {
     /// fragments and asked for a chain its lane cannot hold whole.
     #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
     put_down: Cell<bool>,
+    /// What the batch offered next carries ([`PlaceWire::carries`]).
+    #[cfg(feature = "link-loss-count")]
+    pub(super) carried: Cell<crate::link::Carried>,
 }
 
 impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
@@ -64,6 +70,21 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
             route,
             #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
             put_down: Cell::new(false),
+            #[cfg(feature = "link-loss-count")]
+            carried: Cell::new(crate::link::Carried::NONE),
+        }
+    }
+
+    /// What the batch offered now carries, for the link that is handed it.
+    #[cfg(wz_link_keeps)]
+    fn carried(&self) -> crate::link::Carried {
+        #[cfg(feature = "link-loss-count")]
+        {
+            self.carried.get()
+        }
+        #[cfg(not(feature = "link-loss-count"))]
+        {
+            crate::link::Carried::NONE
         }
     }
 
@@ -99,7 +120,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         #[cfg(not(feature = "tx-lend-only"))]
         {
             #[cfg(wz_link_keeps)]
-            let hand = super::Handover::Offered;
+            let hand = super::Handover::Offered(self.carried());
             #[cfg(not(wz_link_keeps))]
             let hand = super::Handover::Queued;
             let sent = self
@@ -141,6 +162,16 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     #[cfg(wz_bands_share_ring)]
     fn filled(&self, priority: Priority) {
         let _ = self.route.send_batches_before(priority, false);
+    }
+
+    /// Told the link with the batch, which counts them where it answers the batch sent and drops it
+    /// unwritten ([`BoxedLinkDriver::take_unwritten`]).
+    #[cfg(feature = "link-loss-count")]
+    fn carries(&self, messages: crate::send_place::LostMessages) {
+        let carried = crate::link::Carried::messages(messages.all);
+        #[cfg(feature = "link-loss-detail")]
+        let carried = carried.of_data(messages.framed_data);
+        self.carried.set(carried);
     }
 
     /// Counted on the link the conduit routes to, the one its frames were handed to.
@@ -1034,13 +1065,15 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             // send or abort of a conduit's slot clears the record first, under the conduit's one
             // sender, which the caller is.
             let mut lease = unsafe { crate::tx_lease::TxLease::pick_up(&*driver, open) };
+            #[cfg(feature = "link-loss-count")]
+            lease.carries(self.carried.get());
             if self.route.conduit_routes_to(link, reliability, priority) {
                 #[cfg(feature = "fragment-pacing")]
                 self.route.tell_time(link, &*driver);
                 // Offered where the place keeps what the link cannot begin yet, and handed over to
                 // wait in the link otherwise, its room asked before it was written.
                 #[cfg(wz_link_keeps)]
-                let hand = super::Handover::Offered;
+                let hand = super::Handover::Offered(self.carried());
                 #[cfg(not(wz_link_keeps))]
                 let hand = super::Handover::Queued;
                 let sent = self.route.emit(
@@ -1148,6 +1181,8 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             Err(error) => return WholeFrame::Refused(error),
         };
         lease.advance(len);
+        #[cfg(feature = "link-loss-count")]
+        lease.carries(self.carried.get());
         let sent = self.route.emit(
             link,
             &[],

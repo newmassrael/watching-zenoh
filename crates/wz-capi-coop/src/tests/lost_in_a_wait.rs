@@ -730,9 +730,10 @@ fn what_a_peer_sends_in_a_calls_wait_is_handed_over_after_it_whole_and_in_order(
 }
 
 /// A put that waited as its link's peer left, and left nowhere, is counted once among the messages
-/// the session's links lost, whatever its call answered and however the peer left. Those before it
-/// are not: their link had taken them, and held them for a stream with no room. Turned red by a wait
-/// that ends on a link that is gone and counts nothing (`Session::count_lost_waiting`), by one that
+/// the session's links lost, whatever its call answered and however the peer left. So is each before
+/// it, which its link had taken and held for a stream with no room. Turned red by a link that ends
+/// with what it holds unwritten and counts none of it (`LinkTx::count_unwritten`), by a wait that
+/// ends on a link that is gone and counts nothing (`Session::count_lost_waiting`), by one that
 /// counts again what the link it asked counted (`SendWait::met`), or by a send gate that counts
 /// nothing of a put its caller is told of (`SessionLinkActions::dispatch_network_message_at`).
 #[cfg(feature = "session-counts")]
@@ -760,19 +761,20 @@ fn a_put_whose_link_goes_in_its_wait_is_counted_lost_once() {
                                 let _ = wz_capi_port::SessionDrive::read(&*beside, false);
                             }
                         });
-                        (0..FILL)
+                        let puts = (1..=FILL)
                             .find(|_| {
                                 let _ = call.make(&engine);
                                 left.get()
                             })
                             .expect("CONTROL: a call waits for room");
+                        assert!(puts > 1, "CONTROL: the link took one before it");
                         sim.reads_until(&engine, "the session to know of the end", || {
                             engine.faces_up() == 0
                         });
                         let counts = wz_capi_port::SessionApi::session_counts(&*engine)
                             .expect("an open session reads its counts");
                         assert_eq!(
-                            counts.messages_lost, 1,
+                            counts.messages_lost, puts as u64,
                             "seed {seed:#x}: {session:?} {unsent:?} {call:?} {leaves:?}"
                         );
                     });
