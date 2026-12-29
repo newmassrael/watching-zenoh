@@ -202,6 +202,9 @@ where
     /// Whether the last write of it found no room, and no place to hold it (`Self::lacked`).
     #[cfg(wz_owes_answers)]
     pub(super) lacks: Cell<bool>,
+    /// Whether its link's own send refused it, and says what became of it.
+    #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+    pub(super) counted: Cell<bool>,
     /// Whether its maker waits for the room, and comes back with it (`Session::reply_lacks_room`).
     #[cfg(wz_replies_wait)]
     pub(super) waits: Cell<bool>,
@@ -307,6 +310,8 @@ where
         if !raised.get() {
             raised.set(actions.hold_replies());
         }
+        #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+        self.counted.set(false);
         #[cfg(wz_owes_answers)]
         let went = {
             let to = self.query();

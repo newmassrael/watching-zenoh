@@ -128,7 +128,12 @@
                                       had room for it on any pass. And a
                                       declaration: the session has room for it
                                       once a peer is told that an entity
-                                      undeclared before it went */
+                                      undeclared before it went, which it
+                                      waits for only where more entities were
+                                      undeclared, beside a link that takes
+                                      nothing, than its tables had places
+                                      idle; nothing is lost, and the same
+                                      call is taken later */
 #define ZEXT_ERR_SESSION_CLOSING (-13) /* zext_close with
                                       ZEXT_CLOSE_STAY_CLOSING and a
                                       timeout_ms: the session's threads and
