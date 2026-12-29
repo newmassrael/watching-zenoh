@@ -685,7 +685,7 @@ fn a_history_out_of_time_is_asked_of_the_node_that_comes_next() {
 /// A subscriber declared while its session's first dials are out is handed what the node at the end
 /// of each keeps, whichever of the endpoints answers last and detecting late publishers or not: what
 /// an open that waited for its links would have had the declaration ask. Turned red by a history
-/// asked of the links that stand alone (`Session::opening_node_after` answering that none comes).
+/// asked of the links that stand alone (`Session::node_after` answering that none comes).
 #[test]
 fn a_subscriber_declared_while_its_node_dials_is_handed_each_nodes_cache() {
     let mut forms = Vec::new();
