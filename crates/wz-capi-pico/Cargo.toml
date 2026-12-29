@@ -868,6 +868,8 @@ replay-cache = [
     "wz-session-core/replay-cache",
     "wz-capi-port/replay-cache",
     "wz-capi-coop?/replay-cache",
+    # An advanced publisher's cache goes on with a long answer by the same runs.
+    "wz-ext-pubsub?/owed-answers",
 ]
 # `e2e-sender-demux`: the receiving judge keeps one stream per sender, chosen by the sender
 # identity the frame's header carries, in at most `E2E_SENDER_SLOTS` slots.

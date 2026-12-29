@@ -801,6 +801,11 @@ mod held_sends;
 #[cfg(feature = "link-tcp")]
 mod long_answer;
 
+// An answer of an advanced publisher's cache longer than its link takes at once, which goes on by the
+// same runs.
+#[cfg(all(feature = "link-tcp", feature = "advanced"))]
+mod advanced_answer;
+
 // What a subscriber tells of an answer that ends with an error.
 #[cfg(feature = "link-tcp")]
 mod failed_answer;

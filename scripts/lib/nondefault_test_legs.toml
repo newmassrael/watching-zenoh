@@ -8310,6 +8310,11 @@
 "wz-ext-pubsub:group::aggregate::tests:::0a118d86 group-membership" = ""
 "wz-ext-pubsub:group::aggregate::tests:::0a118d86 pubsub-qos" = ""
 
+# An answer of an advanced cache its query's link takes a part of at a time (`owed-answers`): what is
+# left of it kept in the cache's arena, gone on with and let go of.
+"wz-ext-pubsub:owed:::c01eb6b6" = "wz-ext-pubsub|hook|owed::|"
+"wz-ext-pubsub:owed:::c01eb6b6 owed-answers" = ""
+
 # The advanced plane of an image with zenoh's contract alone (`contract-zenoh`), its number read
 # after the time and its periodic jobs one a source: each refuses the form the image lacks.
 "wz-ext-pubsub:tests:::062771fc" = "wz-ext-pubsub|hook|tests::|"
