@@ -308,6 +308,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             _reliability,
             _priority,
             message.count,
+            asked: false,
             lane_held: false,
             of_group: false,
             droppable: true,
