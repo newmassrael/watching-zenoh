@@ -3878,9 +3878,10 @@ mod asked {
     }
 
     /// A node alone to join has the get and the liveliness get it asks a turn later answered however
-    /// lately the member that serves them said its beacon, which holds back no answer. Turned red by a
-    /// beacon held for an answer (`multicast_dispatch::JoinDebt::left`). Run under each seed of
-    /// `SEEDS`.
+    /// lately the member that serves them said its beacon. Turned red by an arrival answered with
+    /// nothing (`DirectSink::answer_arrival`). Here the beacon leaves beside the group's step
+    /// (`GroupTx::keep_beside`); that one of the step holds back no answer is
+    /// `group_step`'s to hold. Run under each seed of `SEEDS`.
     #[test]
     fn a_node_that_joins_right_behind_a_beacon_has_its_first_get_answered() {
         each_seed(|seed| {
