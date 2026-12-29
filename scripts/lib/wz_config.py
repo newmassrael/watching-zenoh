@@ -5391,13 +5391,14 @@ def pico_config_header(decl: dict, enabled: set[str], env: dict[str, str],
     The capability such a switch names is stated by its own `ZEXT_FEATURE_*` macro
     (`wz_own_header_features`), so the header still reads back as the build (`read_config`).
     Every limit's value in the build is stated beside them (`with_wz_limits`), as a library for
-    `platform` has it (`platform_width_env`).
+    `platform` has it (`platform_width_env`), and what this library adds to the word on a key
+    beside it (`with_wz_notes`).
     With no platform the switches are the declaration's, less those no wz header states."""
     import upstream_switch_map as usm
 
     template = (source / "include" / "zenoh-pico" / "config.h.in").read_text(encoding="utf-8")
     defaults = usm.cmake_defaults(usm.pico_cmake_text(source))
-    rendered = render_pico_config(template, pico_config_values(decl, enabled, defaults, env, platform))
+    rendered = with_wz_notes(render_pico_config(template, pico_config_values(decl, enabled, defaults, env, platform)))
     return with_wz_limits(decl, {**env, **platform_width_env(decl, platform)},
                           with_wz_features(decl, enabled, rendered, platform))
 
@@ -5994,6 +5995,29 @@ def inside_guard(rendered: str, block: list[str]) -> str:
     if last is None:
         raise ValueError("the pico config template has no #endif to state wz's capabilities before")
     return "".join(lines[:last] + block + ["\n"] + lines[last:])
+
+
+#: What this library adds to zenoh-pico's word on a key of its `config.h`: the line of the key's comment
+#: it stands before, once in that header, and the lines.
+PICO_KEY_NOTES = (
+    (" * In client mode, this applies to the initial connection attempt and\n",
+     (" * A locator that does not answer is waited for up to the time stated, so an\n",
+      " * open of n locators waits at most n times it, and one that refuses at once\n",
+      " * takes none of it.\n",
+      " *\n")),
+)
+
+
+def with_wz_notes(rendered: str) -> str:
+    """`rendered` (a pico `config.h`) with what this library adds to the comments of its keys
+    (`PICO_KEY_NOTES`). A header that holds the line a note stands before other than once is a
+    `ValueError`: the template changed, and the note would be lost or said of another key."""
+    for before, note in PICO_KEY_NOTES:
+        if rendered.count(before) != 1:
+            raise ValueError(f"the pico config template has {before.strip(' *')!r} {rendered.count(before)} times, "
+                             "not once, to say what this library adds before")
+        rendered = rendered.replace(before, "".join(note) + before)
+    return rendered
 
 
 def with_wz_features(decl: dict, enabled: set[str], rendered: str, platform: str | None = None) -> str:
@@ -12326,6 +12350,15 @@ def cmd_selftest() -> int:
            "message-payload" in own and "query" not in own and "liveliness-get" not in own
            and not set(own) & pico_header_features(decl)
            and all("pico" in caps[cid]["abis"] for cid in own))
+    noted = with_wz_notes("a\n" + PICO_KEY_NOTES[0][0] + "b\n")
+    expect("what this library says of a key stands before its line",
+           noted == "a\n" + "".join(PICO_KEY_NOTES[0][1]) + PICO_KEY_NOTES[0][0] + "b\n")
+    for held in ("a\n", 2 * PICO_KEY_NOTES[0][0]):
+        try:
+            with_wz_notes(held)
+            expect("a template that holds a noted line other than once is refused", False)
+        except ValueError:
+            pass
     guarded = with_wz_features(decl, {"message-catalog"}, "#ifndef G\n#define G\n#endif /* G */\n")
     expect("the capabilities of wz's own are stated inside the guard, each as the build has it",
            "#define ZEXT_FEATURE_MESSAGE_CATALOG 1\n" in guarded
