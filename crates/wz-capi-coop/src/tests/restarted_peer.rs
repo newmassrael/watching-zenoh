@@ -24,22 +24,37 @@ const PEER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 const PEER_ZID: u8 = 0xc1;
 const KEY: &str = "demo/restarted";
 
-/// A session listening on [`LISTENER`], what its program took on [`KEY`], and how many links it was
-/// told it lost.
+/// What the program was told of a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Told {
+    Up,
+    Gone,
+}
+
+/// A session listening on a port, what its program took on [`KEY`], how many links it was told it
+/// lost, and what it was told of its links in the order it was told.
 struct Listening {
     engine: EngineHold<IpEngine>,
     taken: Arc<Mutex<Vec<u8>>>,
     lost: Arc<Mutex<usize>>,
+    told: Arc<Mutex<Vec<Told>>>,
 }
 
 impl Listening {
     fn on(sim: &Sim) -> Self {
+        Self::over(sim, "udp", |config| config)
+    }
+
+    /// Listening over `scheme` with the config `stated` makes of the test's.
+    fn over(sim: &Sim, scheme: &str, stated: fn(CoopConfig) -> CoopConfig) -> Self {
         let config = super::client_config()
-            .with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
-                ..config
+            .with(|config| {
+                stated(CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
             })
-            .listen(vec![format!("udp/{LISTENER}")]);
+            .listen(vec![format!("{scheme}/{LISTENER}")]);
         let policy = crate::engine::resolve_policy(&config);
         let engine = sim
             .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
@@ -60,11 +75,18 @@ impl Listening {
             )
             .expect("the session declares the subscriber");
         let lost: Arc<Mutex<usize>> = Arc::default();
-        let into = Arc::clone(&lost);
+        let told: Arc<Mutex<Vec<Told>>> = Arc::default();
+        let (into, order) = (Arc::clone(&lost), Arc::clone(&told));
         SessionApi::watch_faces(
             &*engine,
             FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
-                if kind.of_face() && !kind.is_arrival() {
+                if !kind.of_face() {
+                    return;
+                }
+                if kind.is_arrival() {
+                    order.lock().unwrap().push(Told::Up);
+                } else {
+                    order.lock().unwrap().push(Told::Gone);
                     *into.lock().unwrap() += 1;
                 }
             })),
@@ -74,6 +96,7 @@ impl Listening {
             engine,
             taken,
             lost,
+            told,
         }
     }
 
@@ -143,6 +166,11 @@ fn a_peer_restarted_at_its_address_is_linked_at_once() {
         );
         assert_eq!(*listening.lost.lock().unwrap(), 1, "seed {seed:#x}");
         assert_eq!(listening.engine.faces_up(), 1, "seed {seed:#x}");
+        assert_eq!(
+            *listening.told.lock().unwrap(),
+            [Told::Up, Told::Gone, Told::Up],
+            "the old link's end is told before the new one is up (seed {seed:#x})"
+        );
         listening.takes(&sim, &new, &[2]);
         assert_eq!(*listening.lost.lock().unwrap(), 1, "seed {seed:#x}");
     });
