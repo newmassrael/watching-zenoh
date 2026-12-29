@@ -2192,6 +2192,10 @@ impl<E> SessionLinks<crate::LinkCount> for SimLinks<E> {
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
 
+    fn groups_apart(&self) -> wz_runtime_coop::group_transport::GroupsApart {
+        wz_runtime_coop::group_transport::GroupsApart::ByNothing
+    }
+
         fn waits(&self) -> SimWaits {
             SimWaits {
                 net: self.net.clone(),
@@ -3625,6 +3629,10 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
 
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
+
+    fn groups_apart(&self) -> wz_runtime_coop::group_transport::GroupsApart {
+        wz_runtime_coop::group_transport::GroupsApart::ByNothing
+    }
 
         fn waits(&self) -> SimWaits {
             self.links.waits()

@@ -337,6 +337,11 @@ impl SessionLinks for NoLinks {
     type Listener = crate::session_drive::NoListener<crate::session_drive::HeapBody>;
     type Waits = NoWaits;
 
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        // Not what a stack that joins no group says, so that who answered is told.
+        crate::group_transport::GroupsApart::ByAddress
+    }
+
     fn waits(&self) -> NoWaits {
         NoWaits
     }
@@ -386,6 +391,16 @@ fn quic(streams: QuicStreams) -> Locator {
 
 fn links(open: &TestOpen) -> QuicLinks<NoLinks, TestOpen> {
     QuicLinks::new(NoLinks::default(), open.clone())
+}
+
+/// The links tell groups apart by what the stack beside them does. Turned red by links that answer
+/// for themselves.
+#[test]
+fn the_links_tell_groups_apart_as_the_stack_beside_does() {
+    assert_eq!(
+        links(&TestOpen::default()).groups_apart(),
+        crate::group_transport::GroupsApart::ByAddress
+    );
 }
 
 /// The text a link reports as the end it writes to.
