@@ -188,9 +188,7 @@ impl Member {
         took.iter()
             .skip(from)
             .filter_map(|bytes| match parse_inbound(bytes) {
-                Ok(InboundFrame::Frame { sn, .. } | InboundFrame::Fragment { sn, .. }) => {
-                    Some(u64::from(sn))
-                }
+                Ok(InboundFrame::Frame { sn, .. } | InboundFrame::Fragment { sn, .. }) => Some(sn),
                 _ => None,
             })
             .collect()
