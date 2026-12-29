@@ -20897,7 +20897,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// owed say it as well as the frames the link took, which are read under the link's send place, where
     /// each send numbers them, and not while another thread holds it. A link a node stands for, and one for
     /// whose room the maker of an answer waits to go on with it, waits for as long as it lives
-    /// (`answered::Answered::stands_at`, `answered::Answered::awaits_room`).
+    /// (`answered::Answered::stands_at`, `answered::Answered::awaits_room`), one that waits past the
+    /// session's table among them, which the ask for the room tells of alone.
     /// Where not `begins` and no wait stands, none begins and the link is due at once.
     #[cfg(wz_owes_answers)]
     fn owed_until(
@@ -20910,6 +20911,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "replay-cache")]
         if self.answered.stands_at(face.words.row, face.generation())
             || self.answered.awaits_room(face.generation(), None)
+            || face.words.owes.asks_room()
         {
             face.end_owed_wait();
             return u64::MAX;
@@ -21172,7 +21174,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the link keeps the chain of the reply its program comes back with: nothing else leaves
         // before that one.
         #[cfg(feature = "replay-cache")]
-        let room = self.answers_owed.take_room(&face.words.owes) && ask != RoomAsk::Spent;
+        let asked = self.answers_owed.take_room(&face.words.owes);
+        #[cfg(feature = "replay-cache")]
+        let room = asked && ask != RoomAsk::Spent;
         #[cfg(feature = "replay-cache")]
         let goes_on = core::cell::Cell::new(false);
         let left = |all: bool| {
@@ -21198,6 +21202,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "replay-cache")]
             if !all && room {
                 self.answers_owed.ask_room(&face.words.owes);
+            } else if asked {
+                self.answered.room_looked();
             }
         };
         let Some(RowSend { part }) = send.as_mut().and_then(|send| send.tx()) else {
