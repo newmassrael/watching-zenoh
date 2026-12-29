@@ -316,6 +316,20 @@ impl BlockAsk {
     }
 }
 
+/// Wait for the sessions whose links are still read to their peers' ends, which hold their blocks
+/// until then: whether any let one go.
+#[inline(always)]
+fn others_let_go() -> bool {
+    #[cfg(wz_reads_out_beside)]
+    {
+        wz_runtime_coop::reading_out::wait_for_all()
+    }
+    #[cfg(not(wz_reads_out_beside))]
+    {
+        false
+    }
+}
+
 /// The block `ask` asks of `memory`, reserved: its head zero, but for the count of one holder written
 /// at its start, which is the caller's to hand on. A memory that gives its blocks zero
 /// ([`ArenaMemory::reserves_zeroed`](crate::arena::ArenaMemory::reserves_zeroed)) has nothing but the count written, so its pages are written
@@ -337,23 +351,19 @@ fn reserve_block(
     let refused = ArenaRefused::NoMemory { bytes: ask.bytes };
     // The head holds the count, so the layout is never of no bytes, which the memory's contract
     // asks.
-    let reserve = || {
+    let mut asked_again = false;
+    let reserved = loop {
         #[cfg(not(wz_rows_late))]
-        {
-            memory.reserve(ask.layout)
-        }
+        let reserved = memory.reserve(ask.layout);
         #[cfg(wz_rows_late)]
-        match waits {
+        let reserved = match waits {
             Some(_) => memory.reserve_late(ask.layout),
             None => memory.reserve(ask.layout).map(|base| (base, None)),
+        };
+        if reserved.is_some() || asked_again || !others_let_go() {
+            break reserved;
         }
-    };
-    let reserved = reserve();
-    // The sessions whose links are still read to their peers' ends hold theirs until then.
-    #[cfg(wz_reads_out_beside)]
-    let reserved = match reserved {
-        None if wz_runtime_coop::reading_out::wait_for_all() => reserve(),
-        reserved => reserved,
+        asked_again = true;
     };
     #[cfg(not(wz_rows_late))]
     let base = reserved.ok_or(refused)?;
