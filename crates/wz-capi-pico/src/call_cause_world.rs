@@ -34,15 +34,15 @@ use crate::pubsub::{
     z_delete, z_delete_options_default, z_delete_options_t, z_publisher_options_default,
     z_publisher_options_t, z_put_options_default, z_put_options_t,
 };
-use crate::pubsub::{z_publisher_loan, z_publisher_put};
+use crate::pubsub::{z_publisher_loan, z_publisher_put, z_undeclare_publisher};
 use crate::querier::{z_declare_querier, z_owned_querier_t, z_querier_drop, z_querier_move};
 use crate::query::{
     z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
     z_owned_queryable_t, z_queryable_drop, z_queryable_move,
 };
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_TX_FAILED,
-    Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::sim_world::{Fault, World};
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
@@ -362,6 +362,7 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
                             z_put_options_default(&mut options);
                             options.congestion_control = congestion;
                             let mut stated: zext_put_options_t = zeroed();
+                            stated.struct_size = size_of::<zext_put_options_t>();
                             zext_put_options_default(&mut stated);
                             let payload = z_bytes_move(&mut payload);
                             zext_put(zs, &on, payload, &options, &stated)
@@ -485,13 +486,12 @@ fn a_call_on_what_is_gone_or_full_tells_which() {
         };
         let mut publisher: z_owned_publisher_t = zeroed();
         assert_eq!(z_declare_publisher(zs, &mut publisher, &on, null()), Z_OK);
-        let kept = core::mem::ManuallyDrop::new(core::ptr::read(&publisher));
+        let mut kept = core::mem::ManuallyDrop::new(core::ptr::read(&publisher));
         z_publisher_drop(z_publisher_move(&mut publisher));
         assert_eq!(z_declare_publisher(zs, &mut publisher, &on, null()), Z_OK);
         let before = fail_for_a_key();
-        let mut bytes = payload();
-        let code = z_publisher_put(z_publisher_loan(&*kept), z_bytes_move(&mut bytes), null());
-        assert!(code < 0, "CONTROL: the old handle is refused");
+        let code = z_undeclare_publisher(z_publisher_move(&mut kept));
+        assert_eq!(code, Z_ERR_ENTITY_UNKNOWN, "CONTROL: the old handle");
         told(before, code, LinkCauseKind::StaleHandle, "an old handle");
         let mut bytes = payload();
         let from = z_publisher_loan(&publisher);
