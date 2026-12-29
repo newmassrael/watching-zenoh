@@ -33,6 +33,8 @@ use wz_heap::Block;
 #[cfg(feature = "push")]
 use wz_session_core::delivery_lane::copied::Admission;
 use wz_session_core::delivery_lane::copied::{CopiedLane, LaneBounds, LaneSample};
+#[cfg(all(feature = "push", wz_two_ways))]
+use wz_session_core::driver_loop::InPlaceRecord;
 use wz_session_core::key_gate::ClassId;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::FaceLink;
@@ -55,35 +57,12 @@ pub(super) const DISPATCH_TASK: &str = "dispatch";
 /// What a sample's fan-out reads of the face it came over, kept beside it in the lane: the key
 /// gate's class of the face's peer and the face's link.
 #[derive(Clone, Copy)]
-pub(in super::super) struct Came {
+pub(super) struct Came {
     class: Option<ClassId>,
     link: FaceLink,
     /// The place of the face a Push of a number came on, and how it came.
     #[cfg(wz_two_ways)]
     way: Option<(usize, super::super::two_ways::Way)>,
-}
-
-impl Came {
-    /// A sample of a face whose peer's class is `class`, over the link `link`.
-    #[cfg(feature = "push")]
-    pub(in super::super) const fn new(class: Option<ClassId>, link: FaceLink) -> Self {
-        Self {
-            class,
-            link,
-            #[cfg(wz_two_ways)]
-            way: None,
-        }
-    }
-
-    /// It, of a Push that came on the face at a place as a way says, judged as it is handed: one the
-    /// lane loses was handed to nobody.
-    #[cfg(wz_two_ways)]
-    pub(in super::super) fn numbered(
-        self,
-        way: Option<(usize, super::super::two_ways::Way)>,
-    ) -> Self {
-        Self { way, ..self }
-    }
 }
 
 /// What a path's dispatch task holds under its lock.
@@ -174,14 +153,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Copy `sample`, which came as `came` says, into the lane of the dispatch task `task`,
     /// for the task to hand: `false`, with nothing done, where no body of the task takes from
-    /// the lane, the caller then handing it itself.
+    /// the lane, the caller then handing it itself. A Push of a number, `way` where the place of the
+    /// face it came on is `at`, is judged as it is handed: one the lane loses was handed to nobody.
+    // Out of line: what the copy works with is in no frame of a callback the caller runs itself.
     #[cfg(feature = "push")]
+    #[inline(never)]
     pub(in super::super) fn dispatch_sample(
         &self,
         task: &PathTask,
         sample: &SampleRef<'_>,
-        came: Came,
+        &(_, class, link): &super::super::registry::PushCame,
+        #[cfg(wz_two_ways)] (at, record): (usize, &InPlaceRecord<'_, '_>),
     ) -> bool {
+        let came = Came {
+            class,
+            link,
+            #[cfg(wz_two_ways)]
+            way: super::super::two_ways::Way::of(record).map(|way| (at, way)),
+        };
         let mut held = lock(&task.held);
         let Some(dispatch) = held.dispatch.as_mut().filter(|dispatch| dispatch.live) else {
             return false;
@@ -270,7 +259,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _runs;
                 #[cfg(wz_two_ways)]
                 if let Some(way) = came.way {
-                    (fan, _runs) = self.handed_once(&mut held, fan, way);
+                    _runs = self.handed_once(&mut held, &mut fan, way);
                 }
                 let reached = self.pin_and_call(held, Walk::Sample(&record, &mut fan), false);
                 #[cfg(all(test, feature = "push"))]
