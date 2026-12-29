@@ -5606,7 +5606,7 @@ impl PlanShape {
     pub fn of(config: &CoopConfig, groups: &[wz_capi_port::group::GroupJoin<&str>]) -> Self {
         #[cfg(not(feature = "group"))]
         let _ = groups;
-        let mut shape = Self {
+        Self {
             dials: crate::engine::dial_rows(config),
             listens: config.listen.count,
             #[cfg(feature = "udp-listen")]
@@ -5641,39 +5641,25 @@ impl PlanShape {
             streams: false,
             #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
             handshake: handshake_of(config),
-        };
-        // Written in its place: another shape would lie beside this one on the open's stack.
-        shape.streams = shape.opens_streams(config.endpoints, config.listen);
-        shape
+        }
+        .opening(config.endpoints, config.listen)
     }
 
-    /// This session, whose endpoints to dial are `dials` and to listen on `listens`
-    /// ([`Self::streams`]).
+    /// This session, whose endpoints to dial are `dials` and to listen on `listens`: whether it may
+    /// open a stream link ([`Self::streams`]). It does over an endpoint that is not `udp/`, and where
+    /// it learns its locators as it runs, by a lookup of its node or by gossip, which may name any
+    /// scheme.
     pub const fn opening(
         self,
         dials: crate::open_source::Counted,
         listens: crate::open_source::Counted,
     ) -> Self {
-        Self {
-            streams: self.opens_streams(dials, listens),
-            ..self
-        }
-    }
-
-    /// Whether the session may open a stream link over the endpoints counted: it does over one that is
-    /// not `udp/`, and where it learns its locators as it runs, by a lookup of its node or by gossip,
-    /// which may name any scheme.
-    const fn opens_streams(
-        &self,
-        dials: crate::open_source::Counted,
-        listens: crate::open_source::Counted,
-    ) -> bool {
         let streams = dials.udp < dials.count || listens.udp < listens.count;
         #[cfg(feature = "lookup-walk")]
         let streams = streams || self.looks_up;
         #[cfg(wz_gossip_rows)]
         let streams = streams || self.gossips;
-        streams
+        Self { streams, ..self }
     }
 
     /// The groups whose faces hold `GROUP_FACE_ALIASES`: as many of [`Self::member_keyexprs`] as
