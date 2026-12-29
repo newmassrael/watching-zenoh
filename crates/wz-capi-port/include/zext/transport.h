@@ -21,7 +21,8 @@ extern "C" {
 
 /* ================================================ constants */
 
-/* The kind of link the session asks the program's open for. */
+/* The kind of link the session asks the program's open for. A later library may
+ * ask for a kind this header does not name: answer it ZEXT_LINK_FAILED. */
 typedef uint8_t zext_link_kind_t;
 #define ZEXT_LINK_STREAM_DIAL ((zext_link_kind_t)0)
 #define ZEXT_LINK_STREAM_LISTEN ((zext_link_kind_t)1)
@@ -363,9 +364,13 @@ typedef struct zext_transport_t {
 
 /* Where a transport lies: storage of the program's, which it gives
  * zext_transport_new and keeps until the transport's drop(context) ran
- * (WHERE IT LIES). Its bytes are the library's to write; it needs no
- * initial value. The same size on every target. */
-#define ZEXT_TRANSPORT_STORAGE_SIZE 200
+ * (WHERE IT LIES). Its bytes are the library's to write, those this library
+ * leaves unused too; it needs no initial value. The same size on every target,
+ * and it stays this size: a transport takes less, so one may grow in it. Since
+ * revision @abi-revision(transport-storage-256), before which it was 200
+ * bytes: zext_transport_new is not told the size, so it refuses no storage for
+ * it, and a program compiled with 200 is to be compiled again. */
+#define ZEXT_TRANSPORT_STORAGE_SIZE 256
 typedef struct zext_transport_storage_t {
   uint64_t _opaque[ZEXT_TRANSPORT_STORAGE_SIZE / 8];
 } zext_transport_storage_t;
@@ -412,7 +417,7 @@ typedef struct zext_datagram_meta_t {
  * library's table is zero: a call the program sets and the library does not
  * have is refused rather than left uncalled.
  * Requires: app-transport (every function of the program's transport).
- * Experimental. */
+ * Stable. */
 #if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_transport_new(zext_owned_transport_t *this_,
@@ -423,7 +428,7 @@ zext_transport_new(zext_owned_transport_t *this_,
  * and listen locators name; a second call replaces the first. The config
  * holds a reference of its own. Z_OK; ZEXT_ERR_NULL for a NULL config, a NULL
  * transport or the null state.
- * Requires: app-transport. Experimental. */
+ * Requires: app-transport. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_transport(z_loaned_config_t *config,
                           const zext_loaned_transport_t *transport);
