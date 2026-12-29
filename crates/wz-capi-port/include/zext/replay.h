@@ -157,7 +157,18 @@ typedef uint8_t zext_replay_live_t;
 typedef struct zext_replay_shape_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t frame_max;   /* the longest frame kept, at least 1 */
-  uint32_t depth;     /* frames per instance, 1 to REPLAY_DEPTH_MAX */
+  uint32_t depth;     /* frames per instance, 1 to REPLAY_DEPTH_MAX. It bounds
+                         what waits for a link behind its answer as well: a
+                         put that finds its instance's depth full, and no
+                         room for one more in storage lent past what
+                         zext_replay_publisher_storage_size says, gives up
+                         the oldest frame that such a link alone waits for;
+                         under replay-serve-holds-sends on, an event past the
+                         last max(1, depth/2) gives up that link's oldest.
+                         The put does not wait for that link, whatever the
+                         congestion control of the publisher,
+                         Z_CONGESTION_CONTROL_BLOCK too, and answers no error
+                         for it: the counts tell what was given up */
   uint32_t instances; /* at least 1 */
 } zext_replay_shape_t;
 
@@ -171,7 +182,11 @@ typedef struct zext_replay_publisher_counts_t {
   uint64_t recorded;
   uint64_t deferred_overwritten; /* events a link was to have behind its answer
                                     and has not, one for each link: too many
-                                    were held, or the link was lost. This one
+                                    were held (depth of the shape says how
+                                    many), or the link was lost. The put that
+                                    gave one up did not wait for the link,
+                                    under Z_CONGESTION_CONTROL_BLOCK either,
+                                    and answered no error for it. This one
                                     and the next count a frame held for every
                                     link once, however many links there are,
                                     and may fall again by a frame counted while
