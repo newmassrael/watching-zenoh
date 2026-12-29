@@ -2539,6 +2539,13 @@ impl<R: SessionRuntime> LinkState<R> {
 const HANDSHAKE_LOSS_SHIFT: u32 = 40;
 /// The bits of an end cause word the loss is held in.
 const HANDSHAKE_LOSS_MASK: u64 = 0b111 << HANDSHAKE_LOSS_SHIFT;
+/// Where the same word holds the reason the peer's Close of the handshake named, above the loss:
+/// its byte, then a bit that tells a reason of zero from none.
+#[cfg(feature = "call-cause")]
+const PEER_CLOSE_SHIFT: u32 = 48;
+/// The bit that says a reason is held.
+#[cfg(feature = "call-cause")]
+const PEER_CLOSE_HELD: u64 = 1 << (PEER_CLOSE_SHIFT + 8);
 
 /// R311il / R311y205 — the runtime-agnostic session action bundle one logical
 /// FSM instance drives. Consumers hold it as
@@ -12248,10 +12255,42 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         cause: crate::link::LinkCause,
         how: crate::transport_refusal::HandshakeLoss,
     ) {
+        self.note_end_word(cause, u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT);
+    }
+
+    /// The peer closed the handshake for `reason`, as its Close named it: the end the machine is
+    /// told of next, noted here with the reason, which its event does not carry.
+    #[cfg(all(feature = "call-cause", feature = "codec-close", wz_frame_admission))]
+    pub(crate) fn note_peer_close(&self, reason: u8) {
+        use crate::link::{LinkCause, LinkCauseKind};
+        let how = crate::transport_refusal::HandshakeLoss::ClosedByPeer;
+        self.note_end_word(
+            LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+            (u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT)
+                | (u64::from(reason) << PEER_CLOSE_SHIFT)
+                | PEER_CLOSE_HELD,
+        );
+    }
+
+    /// What the session's link was told of the end of its handshake: why it ended, and the reason
+    /// the peer's Close named (`Self::note_peer_close`).
+    #[cfg(feature = "call-cause")]
+    pub fn handshake_told(&self) -> crate::transport_refusal::HandshakeTold {
+        let word = self.end_cause.load(Ordering::Acquire);
+        crate::transport_refusal::HandshakeTold {
+            end: self.end_cause(),
+            peer_close: (word & PEER_CLOSE_HELD != 0).then_some((word >> PEER_CLOSE_SHIFT) as u8),
+        }
+    }
+
+    /// Keep `cause` as why the link ended with `beside`, what the word holds above the cause's own
+    /// bits, unless an end was told already.
+    #[inline(always)]
+    fn note_end_word(&self, cause: crate::link::LinkCause, beside: u64) {
         use crate::link::LinkCauseKind;
         let first = self.end_cause.compare_exchange(
             0,
-            cause.to_bits() | (u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT),
+            cause.to_bits() | beside,
             Ordering::AcqRel,
             Ordering::Acquire,
         );
