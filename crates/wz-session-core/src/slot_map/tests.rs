@@ -1067,7 +1067,7 @@ fn the_core_takes_again_the_slot_freed_longest_ago() {
 }
 
 /// A slot freed at the last generation its handle's half names apart from its floor's is spent:
-/// off the free list for good, counted as holding no row, and a table that adds slots adds another,
+/// off the free list, counted as holding no row, and a table that adds slots adds another,
 /// at the floor, for the next row. The slot one generation short of it is freed as any other (the
 /// CONTROL). The floor's half sits near its own wrap, so the half wrapping on its way is no end of
 /// the slot's. Turned red by a free that measures the slot's generations from zero, or from
@@ -1116,12 +1116,12 @@ fn a_slot_freed_past_the_generations_its_handle_names_apart_is_spent() {
 
 /// A slot that served every generation its handle's half names apart within its table's session
 /// is spent before the half wraps: a handle of its first row, kept by its 16 bits alone, names no
-/// later row, and the table of that one slot answers the next insert as full. The CONTROL is the
+/// later row, and the table gives the next insert its other slot. The CONTROL is the
 /// slot's last row, which its handle names. Turned red by a free that wraps the handle's half
 /// (`Core::next_generation`), so the first row's handle would name a later one.
 #[test]
 fn a_slot_is_spent_before_its_handles_half_names_a_generation_again() {
-    let mut map = Map::<1>::new();
+    let mut map = Map::<2>::new();
     assert!(map.seed_generations(0xABCD_0007));
     let first = map.insert(0).expect("a slot");
     let first_word = first.to_word();
@@ -1132,13 +1132,86 @@ fn a_slot_is_spent_before_its_handles_half_names_a_generation_again() {
     }
     assert_eq!(map.get(last), Some(&u32::from(u16::MAX)), "CONTROL");
     assert!(map.remove(last).is_some());
-    assert!(map.insert(7).is_err(), "the table's one slot is spent");
-    assert_eq!(map.len(), 0);
+    let next = map.insert(7).expect("the table's other slot");
+    assert_eq!(
+        (next.place(), next.generation()),
+        (1, 7),
+        "the first is spent"
+    );
     let reread = NonZeroU32::new(first_word as u32).and_then(Handle::<Test>::from_bits);
     assert_eq!(
         reread.and_then(|handle| map.get(handle)),
         None,
         "the first row's word names no row"
+    );
+}
+
+/// A table that gave every slot it may hold until the handle's half came round goes on taking rows:
+/// the slots spent are put back once none is free and none is left to add, each past the
+/// generations it served, so no word of a whole generation names two rows. Every insert of a table
+/// with a row to spare is served, whether the table keeps its rows or its set lends it them, and a
+/// table at its bound still refuses. Turned red by a table that leaves its spent slots off its free
+/// list for good (`Core::revive`), which refuses every row past the 65536th of each slot, or one
+/// that puts them back while a slot is left to add.
+#[test]
+fn a_table_whose_slots_are_all_spent_takes_rows_again() {
+    const SERVED: u32 = 1 << 16;
+    macro_rules! serves {
+        ($map:expr, $whole:expr) => {{
+            let mut map = $map;
+            let whole = $whole;
+            for value in 0..SERVED * 2 {
+                let row = map.insert(value).expect("a slot not spent yet");
+                assert_eq!(row.place(), (value / SERVED) as usize, "{value}");
+                assert!(map.remove(row).is_some());
+            }
+            assert!(!map.is_full(), "an insert is still served");
+            // Both slots spent: each serves as many rows again, by turns.
+            for value in 0..SERVED * 2 + 2 {
+                let row = map.insert(value).expect("a spent slot put back");
+                assert_eq!(row.place(), (value % 2) as usize, "{value}");
+                assert_eq!(map.get(row), Some(&value));
+                if value < SERVED * 2 {
+                    assert_eq!(whole(&map, row.place()), Some(SERVED + value / 2));
+                }
+                assert!(map.remove(row).is_some());
+            }
+            let held = [map.insert(1), map.insert(2)].map(|row| row.expect("both slots serve"));
+            assert!(map.is_full(), "at its bound");
+            assert!(map.insert(3).is_err());
+            assert_eq!(held.map(|row| map.get(row).copied()), [Some(1), Some(2)]);
+        }};
+    }
+    serves!(Map::<2>::new(), |map: &Map<2>, at| map
+        .slots()
+        .live_generation(at));
+    serves!(placed::<u32, 2>(), |map: &RegionMap<u32, 2>, at| map
+        .read()
+        .slots()
+        .live_generation(at));
+}
+
+/// A slot at the end of its 32 bits stays spent when the others are put back, and the table's next
+/// floor is read past every generation it gave. Turned red by a `Core::revive` that wraps the whole
+/// generation, or one that leaves the highest reached behind.
+#[test]
+fn a_slot_at_the_end_of_its_generations_is_not_put_back() {
+    let mut meta = BoundedVec::<Meta, 4, Static>::default();
+    let mut slots = Core::new(4);
+    for generation in [u32::MAX, u32::from(u16::MAX)] {
+        let mut spent = Meta::FREED;
+        spent.state = State::Spent;
+        spent.generation = generation;
+        assert!(meta.push(spent).is_ok());
+    }
+    assert!(slots.revive(marks_of(&mut meta)));
+    assert_eq!(slots.high, 1 << 16);
+    assert_eq!(slots.take_free(marks_of(&mut meta)), Some((1, 0)));
+    assert!(slots.take_free(marks_of(&mut meta)).is_none());
+    assert_eq!(meta.first().map(|slot| slot.state), Some(State::Spent));
+    assert!(
+        !slots.revive(marks_of(&mut meta)),
+        "nothing is left to put back"
     );
 }
 
