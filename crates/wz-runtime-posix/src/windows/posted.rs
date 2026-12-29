@@ -308,19 +308,21 @@ fn runs() -> impl Iterator<Item = &'static Run> {
     })
 }
 
-/// Whether a session's port holds a run of slots: a session is open, whose sockets the system may
-/// write to its memory for.
-pub(super) fn any_session() -> bool {
+/// Whether a session of the process is open: its port holds a run of slots, whose standing
+/// operations name the session's memory, which the system may write until they end.
+pub fn any_session() -> bool {
     runs().any(|run| !run.port.load(Ordering::Acquire).is_null())
 }
 
-/// Let go of the owners' ports, each with its handles, what is still queued on it paid first:
-/// whether no slot of any run owes a packet after it, so the system writes no page of theirs.
+/// Let go of the owners' ports as the image is unloaded, each with its handles, what is still queued
+/// on it paid first: whether no slot of any run owes a packet after it, so the system writes none of
+/// the pages the sessions kept and they may go too (`wz_host_sync::image::let_go_of_kept_pages`).
+/// Nothing here waits.
 ///
 /// # Safety
 /// The image is being unloaded, no session is open ([`any_session`]) and every owner's set was
 /// dropped: nothing names a port after.
-pub(super) unsafe fn let_go_of_ports() -> bool {
+pub unsafe fn let_go_of_ports() -> bool {
     #[cfg(feature = "owner-ports")]
     for port in OWNERS.iter().filter_map(wz_host_sync::OnceLock::get) {
         // SAFETY: the count [`OWNERS`] holds of the port, let go of once: nothing reads the place
