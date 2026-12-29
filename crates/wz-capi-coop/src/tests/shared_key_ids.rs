@@ -1571,6 +1571,8 @@ fn an_interests_answer_names_its_keys_as_the_links_form_says() {
                 sim.turns_until("the listener to hold the peer's face", || {
                     listener.faces_up() == 1
                 });
+                // The peer sends nothing before it has read the listener's OpenAck.
+                sim.turns_to_rest();
                 let aggregate = wz_session_core::session_actions::InterestAsk {
                     aggregate: true,
                     ..kind.ask()
