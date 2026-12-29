@@ -1162,6 +1162,7 @@ mod tests {
             (Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, OWN_B64),
             (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, NO_FILE),
             (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, OWN_B64),
+            (Z_CONFIG_LISTEN_KEY, "tls/127.0.0.1:7447"),
         ]))
         .expect("the base64 forms are read and the paths are not");
         assert_eq!(
@@ -1173,7 +1174,11 @@ mod tests {
             Some(b"OWN".as_slice())
         );
         assert_eq!(
-            session_tls(&config(&[(Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, NO_FILE)])).err(),
+            session_tls(&config(&[
+                (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, NO_FILE),
+                (Z_CONFIG_LISTEN_KEY, "tls/127.0.0.1:7447"),
+            ]))
+            .err(),
             Some(Z_EINVAL),
             "a path alone is read, and one that names no file refuses"
         );
@@ -1186,10 +1191,10 @@ mod tests {
     #[test]
     fn a_base64_value_is_read_as_the_channels_library_reads_it() {
         let read = |value: &str| {
-            session_tls(&config(&[(
-                Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
-                value,
-            )]))
+            session_tls(&config(&[
+                (Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, value),
+                (Z_CONFIG_LISTEN_KEY, "tls/127.0.0.1:7447"),
+            ]))
             .map(|tls| tls.session.listen_cert_pem)
         };
         assert_eq!(read(SESSION_B64), Ok(Some(b"SESSION".to_vec())), "CONTROL");
@@ -1427,7 +1432,8 @@ mod tests {
     }
 
     /// The files the open reads are the session's and each locator's, each once, and not a path
-    /// whose base64 form wins. Turned red by a list that leaves out a locator's file.
+    /// whose base64 form wins, nor a chain's of a listener where nothing listens on it. Turned red
+    /// by a list that leaves out a locator's file, or one that names a file of the other end.
     #[cfg(feature = "device-requires")]
     #[test]
     fn the_files_named_are_the_sessions_and_each_locators() {
@@ -1441,7 +1447,18 @@ mod tests {
             (Z_CONFIG_CONNECT_KEY, "tls/127.0.0.1:7448"),
             (Z_CONFIG_CONNECT_KEY, endpoint),
         ]);
-        assert_eq!(files_named(&cfg), ["/a/ca.pem", "/a/c.pem", "/b/ca.pem"]);
+        assert_eq!(files_named(&cfg), ["/a/ca.pem", "/b/ca.pem"]);
+        let cfg = config(&[
+            (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, "/a/ca.pem"),
+            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, "/a/c.pem"),
+            (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, "/a/k.pem"),
+            (Z_CONFIG_CONNECT_KEY, endpoint),
+            (Z_CONFIG_LISTEN_KEY, "tls/127.0.0.1:7449"),
+        ]);
+        assert_eq!(
+            files_named(&cfg),
+            ["/a/ca.pem", "/a/c.pem", "/a/k.pem", "/b/ca.pem"]
+        );
     }
 
     /// Where every `tls/` endpoint states keys of its own, the files named are those its own
@@ -1451,15 +1468,21 @@ mod tests {
     #[cfg(feature = "device-requires")]
     #[test]
     fn a_session_file_every_endpoint_states_over_is_not_named() {
-        let cfg = config(&[
-            (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, "/a/ca.pem"),
-            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, "/a/c.pem"),
-            (
-                Z_CONFIG_CONNECT_KEY,
-                "tls/127.0.0.1:7447#root_ca_certificate=/b/ca.pem",
-            ),
-        ]);
-        assert_eq!(files_named(&cfg), ["/b/ca.pem", "/a/c.pem"]);
+        for (key, files) in [
+            (Z_CONFIG_CONNECT_KEY, &["/b/ca.pem"][..]),
+            (Z_CONFIG_LISTEN_KEY, &["/b/ca.pem", "/a/c.pem"][..]),
+        ] {
+            // A listener is a peer, which reads the session's roots where the build gossips.
+            if cfg!(feature = "gossip") && key == Z_CONFIG_LISTEN_KEY {
+                continue;
+            }
+            let cfg = config(&[
+                (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, "/a/ca.pem"),
+                (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, "/a/c.pem"),
+                (key, "tls/127.0.0.1:7447#root_ca_certificate=/b/ca.pem"),
+            ]);
+            assert_eq!(files_named(&cfg), files, "{key:#x}");
+        }
     }
 
     #[cfg(feature = "device-requires")]
@@ -1520,12 +1543,12 @@ mod tests {
 
     /// One endpoint that leans on the session's unreadable material refuses the open, whatever
     /// the others state: one that states no key, and one that states all but the key that is
-    /// unreadable. Turned red by [`reads_session`] asking whether some endpoint states its own, or
+    /// unreadable. Turned red by [`session_ends`] asking whether some endpoint states its own, or
     /// by an endpoint's material made without the session's key it leaves out.
     #[test]
     fn an_endpoint_that_leans_on_an_unreadable_session_file_refuses_the_open() {
         let whole = format!("tls/127.0.0.1:7447#{OWN_KEYS}");
-        let leaning = "tls/127.0.0.1:7448#root_ca_certificate_base64=T1dO;\
+        let leaning = "tls/127.0.0.1:7448#listen_certificate_base64=T1dO;\
                        listen_private_key_base64=T1dO";
         for other in ["tls/127.0.0.1:7448", leaning] {
             for (first, last) in [(whole.as_str(), other), (other, whole.as_str())] {
@@ -1539,10 +1562,95 @@ mod tests {
                 );
             }
         }
+        for unread in [
+            "tls/127.0.0.1:7448",
+            "tls/127.0.0.1:7448#root_ca_certificate_base64=T1dO;listen_private_key_base64=T1dO",
+            "tls/127.0.0.1:7448#root_ca_certificate_base64=T1dO;listen_certificate_base64=T1dO",
+        ] {
+            let mut keys = UNREADABLE.to_vec();
+            keys.push((Z_CONFIG_LISTEN_KEY, unread));
+            assert_eq!(
+                session_tls(&config(&keys)).err(),
+                Some(Z_EINVAL),
+                "{unread}"
+            );
+        }
+    }
+
+    /// What an end of a link reads of the session's keys is what that end is made of, as each of
+    /// pico's two opens loads its own (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+    /// `ret = _z_tls_load_listen_cert(sock->_tls_ctx, config);` of the listen,
+    /// `z_result_t ret_client = _z_tls_load_client_cert(sock->_tls_ctx, config);` of the dial): a
+    /// dial opens past a listener's chain and key that cannot be read, a listener under mutual TLS
+    /// past a client's, whether the endpoint states a key of its own or none. The CONTROLs are the
+    /// same files at the other end, which refuse. Turned red by [`resolve`] reading a pair whichever
+    /// end the link is.
+    #[test]
+    fn an_end_reads_no_file_of_the_other_end() {
+        let listeners = [
+            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, NO_FILE),
+            (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, NO_FILE),
+        ];
+        let clients = [
+            (Z_CONFIG_TLS_ENABLE_MTLS_KEY, "true"),
+            (Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY, NO_FILE),
+            (Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY, NO_FILE),
+        ];
+        let (dial, listen) = (Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY);
+        for endpoint in [
+            "tls/127.0.0.1:7447",
+            "tls/127.0.0.1:7447#root_ca_certificate_base64=T1dO",
+        ] {
+            let opened = |unread: &[(u8, &str)], end| {
+                let mut keys = vec![(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64)];
+                keys.extend(unread);
+                keys.push((end, endpoint));
+                session_tls(&config(&keys))
+            };
+            for (unread, end, other) in
+                [(&listeners[..], dial, listen), (&clients[..], listen, dial)]
+            {
+                // A listener is a peer, which may dial what it is told of where the build gossips.
+                if !(cfg!(feature = "gossip") && end == listen) {
+                    let tls = opened(unread, end).expect("a file of the other end");
+                    let own = tls.endpoints.first().map_or(&tls.session, |own| &own.tls);
+                    assert!(own.root_ca_pem.is_some(), "the end's own is read");
+                    assert_eq!(own.require_client_auth, end == listen);
+                    assert_eq!(
+                        (&own.listen_cert_pem, &own.connect_cert_pem),
+                        (&None, &None)
+                    );
+                }
+                assert_eq!(opened(unread, other).err(), Some(Z_EINVAL), "CONTROL");
+            }
+        }
+    }
+
+    /// A session whose every endpoint is of a link that reads no TLS key opens past what cannot be
+    /// read of the keys it states, which make no link of it. The CONTROL is the session of no
+    /// endpoint, which dials the node its scouting finds. Turned red by [`session_ends`] reading the
+    /// session's keys where no endpoint does.
+    #[test]
+    fn a_session_of_no_tls_endpoint_reads_no_tls_file() {
+        for end in [Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY] {
+            // A listener is a peer, which may dial what it is told of where the build gossips.
+            if cfg!(feature = "gossip") && end == Z_CONFIG_LISTEN_KEY {
+                continue;
+            }
+            let mut keys = UNREADABLE.to_vec();
+            keys.push((end, "tcp/127.0.0.1:7447"));
+            let tls = session_tls(&config(&keys)).expect("no link reads them");
+            assert!(!tls.states_material(), "{end:#x}");
+        }
+        assert_eq!(
+            session_tls(&config(&UNREADABLE)).err(),
+            Some(Z_EINVAL),
+            "CONTROL"
+        );
     }
 
     /// A `quic/` link is made of the session's material whatever its locator states, so one
-    /// beside an endpoint of its own keys reads the session's. Turned red by [`reads_session`]
+    /// beside an endpoint of its own keys reads the session's. Turned red by [`session_ends`]
     /// asking the `tls/` endpoints alone.
     #[cfg(feature = "transport-link-quic")]
     #[test]
@@ -1562,7 +1670,7 @@ mod tests {
 
         /// A peer that gossips dials nodes no endpoint of its config names, over the session's
         /// material, so it reads that whatever its endpoints state; a client, which does not
-        /// gossip, does not. Turned red by [`reads_session`] asking the config's endpoints alone.
+        /// gossip, does not. Turned red by [`session_ends`] asking the config's endpoints alone.
         #[test]
         fn a_session_that_gossips_reads_its_own_material() {
             let whole = format!("tls/127.0.0.1:7447#{OWN_KEYS}");
