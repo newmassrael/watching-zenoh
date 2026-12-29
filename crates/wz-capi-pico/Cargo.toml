@@ -662,6 +662,7 @@ link-write-filter = [
 # it the door refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`).
 link-capacity = [
     "link-settings",
+    "link-admission",
     "wz-session-core/link-capacity",
     "wz-capi-coop?/link-capacity",
 ]
