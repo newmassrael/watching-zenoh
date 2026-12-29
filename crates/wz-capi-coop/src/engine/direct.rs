@@ -25489,8 +25489,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Step the session's first group by one run of waits in its receive, a datagram read after
     /// each (`Self::step_group`), `wait` run in place of each: whether the receive holds a
     /// datagram after it, the run ending where it answers none. `None` where the session holds no
-    /// group's session or another read holds the row's slot. Compiled where its reader is:
-    /// `tests::group`.
+    /// group's session or another read holds the row's slot. Compiled where its readers are:
+    /// `tests::group` and `tests::group_beside`.
     #[cfg(all(
         test,
         feature = "std",
