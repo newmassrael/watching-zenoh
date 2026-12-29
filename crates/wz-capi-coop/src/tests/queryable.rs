@@ -27,6 +27,15 @@ use super::sim::{each_seed, SetClock, Sim, STAND_IN_AT};
 use super::{config_zid, CatchAll, Command, ROUTER_ZID};
 use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
 
+// The one wait a peer that takes nothing costs the answers it is owed and the puts made to it.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    wz_owes_answers,
+    wz_peer_progress
+))]
+mod stopped_peer;
+
 /// Declare a queryable on `keyexpr` whose callback is `answer`, handed the session, which the
 /// queryable reaches without holding it, the query and its row.
 pub(super) fn declare<L: CoopLinks + 'static>(
