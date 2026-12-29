@@ -189,7 +189,9 @@ unsafe fn heard_of(of: Late) -> Came {
     let every = (of.kept + live) * of.publishers;
     // The world rests until something is due, so a silence so long is the end of all that waits.
     let mut quiet_from = (count(), world.now_ms());
-    let quiet_ms = 2 * of.timeout_ms.max(1_000);
+    // What is held back is heard only as its history ends, which every byte of it comes before.
+    let passes = 2 * every * of.bytes / of.takes;
+    let quiet_ms = 2 * of.timeout_ms.max(1_000) + 20 * passes as u64;
     while world.now_ms() - quiet_from.1 <= quiet_ms {
         if next < every {
             // One its link had no room for went to nobody.
@@ -240,9 +242,10 @@ unsafe fn heard_of(of: Late) -> Came {
         told: *told.lock().expect("no test failed in it"),
         lost: losses.unattributed,
     };
+    world.take_sends_whole();
+    world.turns_to_rest();
     let undeclared = ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
     assert_eq!(undeclared, Z_OK);
-    world.take_sends_whole();
     for mut publisher in publishers {
         let moved = ze_advanced_publisher_move(&mut publisher);
         assert_eq!(ze_undeclare_advanced_publisher(moved), Z_OK);
