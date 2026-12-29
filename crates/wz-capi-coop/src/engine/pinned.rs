@@ -247,7 +247,7 @@ pub(super) fn still_said<
             };
             if says {
                 holders.hold(link_sets::face_link(&place.row));
-                unfound -= usize::from(by_id);
+                unfound = unfound.saturating_sub(usize::from(by_id));
             }
         }
     }
