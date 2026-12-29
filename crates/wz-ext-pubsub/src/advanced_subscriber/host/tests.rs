@@ -114,8 +114,10 @@ struct GetRecord {
     addressed: (Option<SessionZid>, Locality),
     legs: Vec<Arc<Mutex<Option<Arc<GetCallback>>>>>,
     owner: Option<wz_capi_port::GetsOwner>,
-    /// The instant of the script's clock the get is over at.
+    /// The instant of the script's clock the get is over at, and how long it waits on its last
+    /// answer, as an engine keeps a column's.
     over_by: u64,
+    waits_ms: u64,
     callback: Weak<GetCallback>,
     /// Hangs up once the callback was let go of.
     over: Arc<Mutex<mpsc::Receiver<Infallible>>>,
@@ -351,6 +353,9 @@ impl Script {
         let slot = Arc::clone(&self.gets.lock().unwrap()[get].legs[leg]);
         let callback = slot.lock().unwrap().clone();
         if let Some(callback) = callback {
+            let mut gets = self.gets.lock().unwrap();
+            gets[get].over_by = self.now.load(Ordering::SeqCst) + gets[get].waits_ms;
+            drop(gets);
             callback.call(&reply.record());
         }
     }
@@ -838,6 +843,7 @@ impl wz_capi_port::SessionApi for Script {
             legs,
             owner,
             over_by: self.now.load(Ordering::SeqCst) + u64::from(query.parts.timeout_ms),
+            waits_ms: u64::from(query.parts.timeout_ms),
             callback: kept,
             over: Arc::new(Mutex::new(over)),
         });
@@ -3974,6 +3980,72 @@ fn a_history_cut_short_is_asked_of_the_next_node_that_comes() {
     assert_eq!(script.get_count(), asked, "nothing is owed any more");
 }
 
+/// What a cut history brought of publishers that number nothing waits for the next node, whose answer
+/// may hold older samples of another of them, and goes on where none comes for as long as the get
+/// would have waited on it, the history then counted as one that came short. Turned red by samples
+/// handed on as the link ends, which the older ones come behind, or by ones held for good.
+#[test]
+fn what_a_cut_history_brought_of_no_number_waits_for_the_next_node() {
+    let brought = |v: u8| {
+        let mut reply = reply(0, v);
+        if let InboundReplyBody::Put {
+            source_info,
+            timestamp,
+            ..
+        } = &mut reply.body
+        {
+            *source_info = None;
+            *timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
+        }
+        reply
+    };
+    for comes in [true, false] {
+        let losses = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let given = AtomicU64::new(0);
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(4, &sample(0, 0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+        let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+        let (subscriber, delivered) = asking_history_in(&script, lent);
+        script.time_comes(1_000);
+        for v in [10, 20] {
+            script.reply(0, 0, &brought(v));
+        }
+        script.cut_leg(0, 0);
+        script.time_comes(1_000 + get_timeout() - 1);
+        tell_room(&script, false);
+        assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
+        if comes {
+            script.came.fetch_add(1, Ordering::SeqCst);
+            tell_room(&script, false);
+            assert_eq!(script.get_count(), 2, "its next node is asked");
+            script.time_comes(2_000 + get_timeout());
+            tell_room(&script, false);
+            assert!(delivered.lock().unwrap().is_empty(), "held for its answer");
+            for v in [10, 15, 20] {
+                script.reply(1, 0, &brought(v));
+            }
+            script.answer_leg(1, 0);
+            assert_eq!(*delivered.lock().unwrap(), [10, 15, 20]);
+        } else {
+            script.time_comes(1_000 + get_timeout());
+            tell_room(&script, false);
+            assert_eq!(*delivered.lock().unwrap(), [10, 20]);
+        }
+        assert_eq!(losses.load(Ordering::SeqCst), u64::from(!comes));
+        drop(subscriber);
+        drop(script);
+    }
+}
+
 /// A node that came while the get was out may be the one that went, back again: the cut get's
 /// history is asked at once, and once more of the next node, as the one that went may be that one.
 /// What is live is held until the first of the two ends. Turned red by a wait that counts the nodes
@@ -6667,6 +6739,12 @@ fn a_history_longer_than_the_hold_back_is_asked_for_again_until_it_is_in() {
             }
             get += 1;
         }
+        if named == "cut" {
+            // Held for the next node for as long as the get would have waited.
+            assert_ne!(delivered.lock().unwrap().last(), Some(&20), "{named}");
+            script.time_comes(get_timeout());
+            tell_room(&script, false);
+        }
         let mut hex = String::new();
         crate::advanced_ke::write_recovery_get_ke(
             &mut hex,
@@ -7477,7 +7555,7 @@ fn asked_past(script: &Script, from: usize) -> Vec<String> {
 /// A first sample held for its source's history goes on once that is asked again after one silence,
 /// where the end of the first answer is lost, and after two more where the second answer is lost too:
 /// in order and once each, whatever the get of every publisher's history does meanwhile. Where every
-/// answer is lost it goes on as the first get's time is over and nothing is asked then. The CONTROLs
+/// answer is lost it goes on once nothing came for a get's time and nothing is asked then. The CONTROLs
 /// are the instants before. Turned red by a wait for the get's own time (`State::note_asking` that
 /// watches nothing), by a silence counted from the ask alone, or by an end that waits for each get
 /// that asked the same (`Attempt::ended`).
@@ -7494,10 +7572,11 @@ fn a_lost_final_holds_a_first_sample_for_a_silence_and_not_for_the_gets_time() {
             script.reply(1, 0, &reply(sn, 10 + sn as u8));
         }
         let mut now = 1_000;
+        let over = now + get_timeout();
         for step in 0..=lost {
             let asked = script.get_count();
             now += SILENCE << step;
-            if now >= get_timeout() {
+            if now >= over {
                 break;
             }
             silence_comes(&script, now - 1);
@@ -7519,12 +7598,12 @@ fn a_lost_final_holds_a_first_sample_for_a_silence_and_not_for_the_gets_time() {
             }
         }
         if delivered.lock().unwrap().is_empty() {
-            silence_comes(&script, get_timeout() - 1);
+            silence_comes(&script, over - 1);
             assert!(delivered.lock().unwrap().is_empty(), "CONTROL: lost {lost}");
-            silence_comes(&script, get_timeout());
+            silence_comes(&script, over);
             assert_eq!(*delivered.lock().unwrap(), [13, 14, 15], "lost {lost}");
         }
-        silence_comes(&script, 2 * get_timeout());
+        silence_comes(&script, 2 * over);
         assert_eq!(delivered.lock().unwrap().len(), 3, "once each");
         assert!(misses.lock().unwrap().is_empty());
         assert_eq!(script.gets_out().count(), 0, "nothing is asked for them");
