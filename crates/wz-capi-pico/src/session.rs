@@ -1481,10 +1481,10 @@ pub(crate) trait BeforeLinks {
 /// With `multicast-transport` a group (a `udp/` endpoint with an interface) is joined, on the
 /// host's sockets or over the program's transport, beside what the config dials where the build
 /// holds the two ([`GROUP_HOLDS_LINKS`]); a build without it refuses that endpoint. The session
-/// advertises what zenoh-pico's client does: pico's batch size (`BATCH_UNICAST_SIZE`), pico's lease (`Z_TRANSPORT_LEASE`) and pico's transmit model
-/// ([`TxQueueConf::pico_of_snapshot`]). A lost link is dialled again, and the session declares
-/// again over it what it holds, as zenoh-pico's client reopens by default
-/// (`Z_FEATURE_AUTO_RECONNECT`).
+/// advertises what zenoh-pico's client does: pico's batch size (`BATCH_UNICAST_SIZE`), pico's lease
+/// (`Z_TRANSPORT_LEASE`) and pico's transmit model ([`TxQueueConf::pico_of_snapshot`]). A lost link
+/// is dialled again, and the session declares again over it what it holds, as zenoh-pico's client
+/// reopens by default (`Z_FEATURE_AUTO_RECONNECT`).
 ///
 /// # Safety
 /// As [`z_open`]'s for `zs` and `options`; the config `of` lends is live and unchanged for the
