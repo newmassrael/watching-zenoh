@@ -1200,6 +1200,21 @@ mod tests {
             // Numbers of no digits, which JSON's own writer has as `null`.
             ("[Infinity, -Infinity, NaN, -NaN]", Some("[null,null,null,null]")),
             ("{a: {b: Infinity}}", Some(r#"{"a":{"b":null}}"#)),
+            // A whole part is `0` or begins with another digit; the digits of a fraction, of an
+            // exponent and of a hexadecimal number begin with any.
+            ("[0, -0, 0.07, .07, 1e07, 0x07]", Some("[0,0,0.07,0.07,10000000.0,7]")),
+            ("007", None),
+            ("-07", None),
+            ("[+00]", None),
+            ("{a: 00.5}", None),
+            ("01e3", None),
+            ("08", None),
+            // A string ends on the line it begins in, but past an escaped end of it.
+            ("'a\nb'", None),
+            ("\"a\rb\"", None),
+            ("{'a\r\nb': 1}", None),
+            ("'\\n\n'", None),
+            ("'a\tb'", Some(r#""a\tb""#)),
             ("Infinit", None),
             ("[nan]", None),
             ("[-Inf]", None),
