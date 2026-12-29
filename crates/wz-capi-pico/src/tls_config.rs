@@ -1089,7 +1089,8 @@ fn read_session_tls<'a>(
     tls: &mut wz_platform::tls_material::SessionTls,
 ) -> Result<(), crate::result::ZResult> {
     let misspelled = endpoints(open, read).any(|(_, _, endpoint)| {
-        is_sealed(endpoint) && !wz_capi_coop::locator_text::keys_admitted(&read_endpoint(endpoint))
+        is_sealed(endpoint)
+            && !wz_capi_coop::locator_text::has_sealed_keys_alone(&read_endpoint(endpoint))
     });
     if misspelled {
         return Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID);
@@ -1650,11 +1651,11 @@ mod tests {
     }
 
     /// The locator is read by the build's rule, under pico's the last value of a key given twice
-    /// standing, past a key the link does not know, whose open is then refused; a locator that states
-    /// none of the keys, and an endpoint of another link, has no material of its own. Turned red by a
-    /// reader that ends at an unknown key, or under pico's rule keeps a key's first value.
+    /// standing; a locator that states none of the keys, and an endpoint of another link, has no
+    /// material of its own. Turned red by a reader that under pico's rule keeps a key's first value,
+    /// or by material made for another link's endpoint.
     #[test]
-    fn a_locators_material_is_read_past_a_key_its_link_does_not_know() {
+    fn a_locators_material_is_read_by_the_builds_rule() {
         let tls = session_tls(&config(&[
             (
                 Z_CONFIG_CONNECT_KEY,
@@ -1662,7 +1663,7 @@ mod tests {
             ),
             (
                 Z_CONFIG_CONNECT_KEY,
-                "tls/127.0.0.1:7448#iface=lo;root_ca_certificate_base64=T1dO",
+                "tls/127.0.0.1:7448",
             ),
             (
                 Z_CONFIG_CONNECT_KEY,
@@ -1672,7 +1673,7 @@ mod tests {
         .unwrap();
         // zenoh's rule keeps a key's first value.
         let pico = PairRule::OF_THE_BUILD.is_pico();
-        assert_eq!(tls.endpoints.len(), 2, "{:?}", tls.endpoints);
+        assert_eq!(tls.endpoints.len(), 1, "{:?}", tls.endpoints);
         let own = material_of(
             &tls,
             TlsRole::Dial,
