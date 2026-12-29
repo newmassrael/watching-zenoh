@@ -21496,7 +21496,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(leg) = face.words.legs.leg(slot.at()) else {
                 continue;
             };
-            #[cfg(feature = "link-settings")]
+            #[cfg(wz_links_end_apart)]
             if pass.again.is_some_and(|again| again.leaves(at)) {
                 continue;
             }
@@ -21810,7 +21810,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass: PlanPass<'_>,
         no_room: &mut DroppedOn,
     ) {
-        #[cfg(feature = "link-settings")]
+        #[cfg(wz_links_end_apart)]
         if pass.again.is_some_and(|again| again.leaves(at)) {
             return;
         }

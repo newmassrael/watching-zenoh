@@ -290,7 +290,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_go_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_peer_progress)");
-    println!("cargo:rustc-check-cfg=cfg(wz_waits_apart)");
+    println!("cargo:rustc-check-cfg=cfg(wz_links_end_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_drop_rests)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
@@ -747,23 +747,20 @@ fn main() {
     if owes_answers && !one_link && set("CARGO_FEATURE_REPLAY_CACHE") {
         println!("cargo:rustc-cfg=wz_answers_go_on");
     }
-    // A send that waits with nothing held waits for as long as its link's peer takes what it was
-    // sent (`Session::progress_left_us`), on links a stack may leave owing: a reply of the program's
-    // own thread, where such a write is made after the take that decided it, and a message that may
-    // be dropped, on each of its links apart.
-    if stated(LINK_OWES) == Some(true) && ((owes_answers && plans) || (send_waits && !one_link)) {
+    // A send that waits with nothing held waits for as long as each link's peer takes what it was
+    // sent (`Session::progress_left_us`): on links a stack may leave owing, whose send places are
+    // held apart from what the session's lock and a lock of every send hold.
+    let peer_progress =
+        send_waits && (plans || (!threads && !one_link)) && stated(LINK_OWES) == Some(true);
+    if peer_progress {
         println!("cargo:rustc-cfg=wz_peer_progress");
     }
-    // A send that waits for several links' room ends its wait on each apart, where one of them has
-    // a bound of its own: what the link states, or the rest of its peer.
-    if send_waits
-        && !one_link
-        && (set("CARGO_FEATURE_LINK_SETTINGS") || stated(LINK_OWES) == Some(true))
-    {
-        println!("cargo:rustc-cfg=wz_waits_apart");
+    // The wait on one link of a send may end before the wait on another.
+    if peer_progress || set("CARGO_FEATURE_LINK_SETTINGS") {
+        println!("cargo:rustc-cfg=wz_links_end_apart");
     }
     // The rest of a peer that a message that may be dropped waits through (`DropRest`).
-    if pushes && send_waits && !one_link && stated(LINK_OWES) == Some(true) {
+    if peer_progress && pushes {
         println!("cargo:rustc-cfg=wz_drop_rests");
     }
     // The replies of an answer wait in an open frame whose link, where each send ends in its call,
