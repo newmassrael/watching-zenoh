@@ -695,6 +695,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.step_due_ms()
     }
 
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        self.0.keeps_timer()
+    }
+
     #[cfg(feature = "dtls")]
     fn sealed(&self) -> Result<bool, LostCause> {
         self.0.sealed()

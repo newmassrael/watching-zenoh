@@ -628,19 +628,21 @@ pub unsafe extern "C" fn z_string_array_clone(
     dst: *mut z_owned_string_array_t,
     src: *const z_loaned_string_array_t,
 ) -> ZResult {
-    if dst.is_null() {
-        return crate::result::Z_ERR_NULL;
-    }
-    *dst = z_owned_string_array_t::null_value();
-    if src.is_null() {
-        return crate::result::Z_ERR_NULL;
-    }
-    let copy = match string_array_read(src).copied() {
-        Ok(copy) => copy,
-        Err(no_room) => return crate::bytes::no_room_code(no_room),
-    };
-    *dst = z_owned_string_array_t::or_null(Ok(copy));
-    crate::result::Z_OK
+    crate::ffi::guarded(|| {
+        if dst.is_null() {
+            return crate::result::Z_ERR_NULL;
+        }
+        *dst = z_owned_string_array_t::null_value();
+        if src.is_null() {
+            return crate::result::Z_ERR_NULL;
+        }
+        let copy = match string_array_read(src).copied() {
+            Ok(copy) => copy,
+            Err(no_room) => return crate::bytes::no_room_code(no_room),
+        };
+        *dst = z_owned_string_array_t::or_null(Ok(copy));
+        crate::result::Z_OK
+    })
 }
 
 /// Adopt a loaned string array into an owned one, emptying the source (pico

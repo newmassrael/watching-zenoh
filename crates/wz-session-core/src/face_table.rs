@@ -26,7 +26,11 @@ use core::net::SocketAddr;
 use core::ptr::{addr_of_mut, NonNull};
 
 use crate::bounded::{PlacedRows, ZeroOption};
+#[cfg(feature = "call-cause")]
+use crate::link::LinkCause;
 use crate::session_zid::SessionZid;
+#[cfg(feature = "call-cause")]
+use crate::transport_refusal::EndpointRefusal;
 use crate::transport_refusal::{EndpointAt, Refusal, TransportRefusal};
 use crate::WhatAmI;
 
@@ -104,6 +108,17 @@ impl FaceUp {
         }
         self.refusal
             .put(TransportRefusal::unreachable(endpoint, why));
+    }
+
+    /// [`Self::keep`] for a handshake that ended for `why`, told as `cause`: what the link was told
+    /// of the end, read before the link went.
+    #[cfg(feature = "call-cause")]
+    pub fn keep_ended(&mut self, endpoint: EndpointAt, why: Refusal, cause: LinkCause) {
+        self.keep(endpoint, why);
+        self.uncounted = cause.to_bits();
+        self.refusal.put(TransportRefusal::Unreachable(
+            EndpointRefusal::new(endpoint, why).told_as(cause),
+        ));
     }
 
     /// Keep `why`, which names its endpoint, as [`Self::keep`] keeps one: a group's join the stack

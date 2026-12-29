@@ -78,7 +78,8 @@ pub const ZEXT_LINK_CAUSE_MID_FRAME: zext_cause_kind_t = LinkCauseKind::MidFrame
 pub const ZEXT_LINK_CAUSE_BROKEN_STATE: zext_cause_kind_t = LinkCauseKind::BrokenState as u8;
 /// The host name stands for no address, or the build has no resolver.
 pub const ZEXT_LINK_CAUSE_NAME_NOT_FOUND: zext_cause_kind_t = LinkCauseKind::NameNotFound as u8;
-/// The secure channel was not agreed: a certificate, a name or a key one side did not take.
+/// The secure channel was not agreed: a certificate, a name or a key one side did not take. Or it
+/// failed on a link that stood, its peer's certificate running out among such ends.
 pub const ZEXT_LINK_CAUSE_SECURE: zext_cause_kind_t = LinkCauseKind::Secure as u8;
 /// The peer closed the handshake, holding as many sessions or links as it may.
 pub const ZEXT_LINK_CAUSE_PEER_FULL: zext_cause_kind_t = LinkCauseKind::PeerFull as u8;
@@ -88,7 +89,8 @@ pub const ZEXT_LINK_CAUSE_PEER_REFUSED: zext_cause_kind_t = LinkCauseKind::PeerR
 pub const ZEXT_LINK_CAUSE_ANSWER_REFUSED: zext_cause_kind_t = LinkCauseKind::AnswerRefused as u8;
 /// The endpoint is none this build dials, listens on or joins.
 pub const ZEXT_LINK_CAUSE_ENDPOINT: zext_cause_kind_t = LinkCauseKind::Endpoint as u8;
-/// The host gave no socket, port or memory for the link, or another socket holds its port.
+/// The host gave no socket, port or memory for the link, or another socket holds its port, or the
+/// link of a group joined did not open.
 pub const ZEXT_LINK_CAUSE_NO_SOCKET: zext_cause_kind_t = LinkCauseKind::NoSocket as u8;
 /// The session ended a link that stood over what its peer sent: a message that does not read, one
 /// longer than its room, one or a priority the session did not agree to, or a missing number of the
