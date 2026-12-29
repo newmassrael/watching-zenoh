@@ -481,7 +481,9 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
 
     /// The row `tag` names, while it holds the source the tag was made for: none once that source
     /// was let go of, when another generation is in the slot, or when the slot holds none.
+    // Out of line: every step that is handed a source's tag finds its row through this one body.
     #[cfg(feature = "advanced-recovery")]
+    #[inline(never)]
     pub(super) fn tagged_mut(&mut self, tag: SourceTag) -> Option<(&K, &mut V)> {
         self.row_mut(tag.slot)
             .filter(|row| row.generation == tag.generation)?

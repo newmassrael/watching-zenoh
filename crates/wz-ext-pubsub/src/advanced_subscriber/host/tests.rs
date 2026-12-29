@@ -3349,7 +3349,7 @@ fn a_get_the_engine_refuses_ends_at_once() {
     super::issue_get(
         shared,
         "demo/data/@adv/**",
-        &QueryAsk::PLAIN,
+        QueryAsk::PLAIN,
         super::Finish::History,
     );
 
@@ -4837,23 +4837,19 @@ fn a_gets_key_is_written_in_place_and_takes_no_memory() {
     let before = allocations();
     let mut history = super::FixedKey::new();
     let mut recovery = super::FixedKey::new();
-    super::history_key(&mut history, "demo/data");
-    super::recovery_key(
-        &mut recovery,
-        crate::advanced_contract::AdvancedContract::Zenoh,
-        "demo/data",
-        &[0x02],
-        Some(7),
-    );
+    let contract = crate::advanced_contract::AdvancedContract::Zenoh;
+    let history = super::get_key(&mut history, contract, "demo/data", super::GetOn::History);
+    let source = super::GetOn::Source(&[0x02], 7);
+    let recovery = super::get_key(&mut recovery, contract, "demo/data", source);
     let during = allocations() - before;
 
     assert_eq!(during, 0, "writing a get's key allocates nothing");
     assert_eq!(
-        history.finish().ok(),
+        history.ok(),
         Some(crate::advanced_ke::history_get_ke("demo/data").as_str())
     );
     assert_eq!(
-        recovery.finish().ok(),
+        recovery.ok(),
         Some(crate::advanced_ke::recovery_get_ke("demo/data", &publisher_hex(), 7).as_str())
     );
 }
