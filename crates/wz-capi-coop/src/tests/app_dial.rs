@@ -65,12 +65,13 @@ impl AppPort for End {
     }
 
     fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+        self.0.offered.fetch_add(1, Ordering::Relaxed);
+        let full = self.0.full.load(Ordering::Relaxed);
         let inside = self.0.inside.lock().unwrap().take();
         if let Some(run) = inside {
             run();
         }
-        self.0.offered.fetch_add(1, Ordering::Relaxed);
-        if self.0.full.load(Ordering::Relaxed) {
+        if full {
             return ProgramSend::WouldBlock;
         }
         self.0.took.fetch_add(1, Ordering::Relaxed);
@@ -239,6 +240,51 @@ fn a_client_whose_transport_is_full_is_due_no_step_until_it_has_room() {
     step();
     assert_eq!(counted(), (offered + 2, took + 1), "sent, once");
     assert!(!client.engine.owes_write(), "nothing is owed");
+}
+
+/// The program's word that it takes bytes again is heard wherever it comes from the send it
+/// refused on: from inside that send, whose datagram is offered again at once, and past its answer,
+/// before the session stepped, whose next step offers it, the clock where it stood in both. Turned
+/// red by a refusal that forgets the word that came while it was out
+/// (`AppLinkTable::send_answered`), and by a link that waits for a word that came already
+/// (`StreamFlow::owes_write`).
+#[test]
+fn a_word_of_room_before_the_session_steps_is_not_lost() {
+    for in_the_send in [true, false] {
+        let sim = Sim::new(SEED);
+        let _router = sim.stand_in(CatchAll::Held);
+        let client = Client::of(&sim);
+        client.wire.full.store(true, Ordering::Relaxed);
+        let has_room = {
+            let (wire, transport) = (Arc::clone(&client.wire), client.transport.clone());
+            move || {
+                wire.full.store(false, Ordering::Relaxed);
+                let link = wire.link.lock().unwrap().expect("the client's link");
+                transport.event(link, ProgramEvent::Writable).unwrap();
+            }
+        };
+        let took = client.wire.took.load(Ordering::Relaxed);
+        let put = |engine: &Engine| {
+            let remote = PublishOptions::put().with_locality(Locality::Remote);
+            engine
+                .publish_on_wire_all(KEY, &WireKey::literal(), b"kept", &remote)
+                .expect("a put its link takes or keeps");
+        };
+        if in_the_send {
+            client.inside(move |_| has_room(), put);
+        } else {
+            put(&client.engine);
+            assert!(client.engine.owes_write(), "CONTROL: refused and kept");
+            has_room();
+            client
+                .engine
+                .step_reported(0)
+                .expect("a session the program drives steps");
+        }
+        let sent = client.wire.took.load(Ordering::Relaxed) - took;
+        assert_eq!(sent, 1, "in the send: {in_the_send}");
+        assert!(!client.engine.owes_write(), "in the send: {in_the_send}");
+    }
 }
 
 /// What a put, a put that may be dropped and a declaration answer.

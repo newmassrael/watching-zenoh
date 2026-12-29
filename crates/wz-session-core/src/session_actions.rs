@@ -13848,10 +13848,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         if let Some(link) = self.link.tx.hold() {
             link.pace_to(self.clock.now_monotonic_us());
-            // The turn may be one the link's room woke, and what is left due at a time of its own.
-            if let Some(due_us) = link.paced_due_us() {
-                self.link.lower_due(due_us.div_ceil(1_000));
-            }
         }
     }
 
