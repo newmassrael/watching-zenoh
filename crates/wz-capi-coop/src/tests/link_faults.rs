@@ -599,16 +599,27 @@ fn a_put_a_window_holds_when_its_link_drops_is_lost_with_the_link() {
 /// The CONTROL is a put answered as sent that is not counted while the link stands. Turned red by a
 /// link that ends with frames it has not written and counts none of their messages
 /// (`LinkTx::count_unwritten`).
-#[cfg(feature = "session-counts")]
+#[cfg(any(feature = "session-counts", feature = "link-facts"))]
 #[test]
 fn what_a_full_link_held_as_it_ended_is_counted_lost() {
     use wz_capi_port::BatchStep;
     /// More puts than the link holds frames of.
     const PUTS: u64 = 8;
     let lost = |side: &IpEngine| {
-        wz_capi_port::SessionApi::session_counts(side)
+        #[cfg(feature = "link-facts")]
+        let of_link = messages_lost(side)
+            .and_then(|(_, every_life)| every_life)
+            .expect("a dialled face counts each life of its link");
+        #[cfg(feature = "session-counts")]
+        let of_session = wz_capi_port::SessionApi::session_counts(side)
             .expect("an open session reads its counts")
-            .messages_lost
+            .messages_lost;
+        #[cfg(all(feature = "session-counts", feature = "link-facts"))]
+        assert_eq!(of_session, of_link, "one count, asked at two places");
+        #[cfg(feature = "session-counts")]
+        return of_session;
+        #[cfg(not(feature = "session-counts"))]
+        of_link
     };
     for window in [false, true] {
         for bytes in [8, 300] {
