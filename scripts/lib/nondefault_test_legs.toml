@@ -5782,6 +5782,22 @@
 "wz-capi-coop:tests::vouched_peer:::e74e45aa queryable" = ""
 "wz-capi-coop:tests::vouched_peer:::e74e45aa shared-key-ids" = ""
 
+# The replies that wait where they are made for their link's room (`tests::waiting_replies`), in the build
+# whose sends share one lock and whose read waits for none: its other links hear their KeepAlives
+# meanwhile, sent under that lock. The one-lock form runs them in the crate's whole leg.
+"wz-capi-coop:tests::waiting_replies:::44be52f9" = "wz-capi-coop|hook|tests::waiting_replies::|"
+"wz-capi-coop:tests::waiting_replies:::44be52f9 -default" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 key-matching-listener" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 link-facts" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 listen" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 push" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 query" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 queryable" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 reader-never-waits" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 replay-cache" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 std" = ""
+"wz-capi-coop:tests::waiting_replies:::44be52f9 threads" = ""
+
 # The replies that wait where they are made for their link's room (`tests::waiting_replies`), in a build
 # whose sessions count what their links lost: one held for a link that ends, and one refused behind the
 # declarations its link owes, are each counted lost once.
