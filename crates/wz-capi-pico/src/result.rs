@@ -198,7 +198,7 @@ pub const Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN: ZResult = code(ResultKind::Locato
 /// `listen-set` more than the build's `MAX_LISTENS`, or whose every
 /// connect locator is one pico's reading of a locator refuses
 /// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`); and a `z_scout`
-/// whose group locator is no `udp/` address, or names an interface no socket opens on. Matches
+/// whose group locator that reading refuses. Matches
 /// pico `_Z_ERR_CONFIG_LOCATOR_INVALID`
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
 /// `_Z_ERR_CONFIG_LOCATOR_INVALID = -91,`).
