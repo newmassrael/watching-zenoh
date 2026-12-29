@@ -1228,6 +1228,69 @@ mod under_way {
         assert_eq!(sent_in_a_lease(Some(10)), 10);
     }
 
+    /// The count of keepalives one group's endpoint states is that group's alone: of two groups of
+    /// one session, the one that states ten sends ten in a quiet lease and the one beside it as many
+    /// as it does where neither states any. The CONTROL is that session, whose groups send alike.
+    /// Turned red by a count read for the session's groups together, or for another group's row.
+    #[cfg(all(
+        feature = "group",
+        feature = "link-times",
+        feature = "multicast-beside-unicast"
+    ))]
+    #[test]
+    fn a_groups_stated_keepalives_leave_the_group_beside_it_its_own() {
+        use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+
+        const BESIDE: &str = "udp/239.7.7.8:7448#iface=lan7";
+        const LEASE_MS: u64 = 3_000;
+        let group_at = crate::tests::group_stack::GROUP;
+        let sent_in_a_lease = |stated: Option<u32>| {
+            let sim = Sim::new(SEED);
+            let (transport, asked, word) = bound_transport();
+            let mut statements = LinkStatements::new();
+            let quiet = LinkSettings::default()
+                .with_lease_ms(Some(LEASE_MS))
+                .with_join_interval_ms(Some(60_000));
+            for (endpoint, count) in [(group_at, stated), (BESIDE, None)] {
+                statements
+                    .state(endpoint, quiet.with_group_keep_alive(count))
+                    .expect("a lease, a beacon and a count");
+            }
+            let mut config = crate::tests::group_stack::member_config(1, group_at);
+            let beside = wz_capi_port::group::GroupJoin {
+                endpoint: BESIDE.to_owned(),
+                slot: wz_session_core::link_restriction::LinkSlot::group(1),
+                ..config.groups[0].clone()
+            };
+            config.groups.push(beside);
+            let engine = open_stating(&sim, &transport, config, statements, background_off());
+            let groups = [group_at, BESIDE].map(|endpoint| asked.port(endpoint));
+            for group in groups {
+                transport.event(group, ProgramEvent::Connected).unwrap();
+            }
+            let sent = || groups.map(|group| asked.sends_on(group));
+            let mut before = [0; 2];
+            for now_ms in (0..=2 * LEASE_MS).step_by(100) {
+                assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+                if now_ms == LEASE_MS {
+                    before = sent();
+                }
+                sim.advance_ms(100);
+            }
+            let after = sent();
+            drop(engine);
+            transport.release_drive(word);
+            [after[0] - before[0], after[1] - before[1]]
+        };
+        let [own, beside] = sent_in_a_lease(None);
+        assert_eq!(
+            own, beside,
+            "CONTROL: two groups that state none send alike"
+        );
+        assert_ne!(own, 10, "CONTROL: the preset's own count");
+        assert_eq!(sent_in_a_lease(Some(10)), [10, beside]);
+    }
+
     /// A port under the session's `listen-in-background` policy, and a group of a build with
     /// `group-join-retry`, whose endpoints state the waits between their tries, refused after the
     /// open returned, are tried again at those waits, the second longer than the first, and not at
