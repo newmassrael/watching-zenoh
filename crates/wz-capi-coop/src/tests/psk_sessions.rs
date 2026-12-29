@@ -39,13 +39,13 @@ type Place = crate::OneOf<<Streams as ComposedLinks>::Place, DtlsSockets<SimUdpS
 
 type Links = WithDtls<<Streams as ComposedLinks>::PlacedIn<Place>, SimUdpSocket, SetClock>;
 
-type Engine = Session<Links, SetClock>;
+pub(super) type Engine = Session<Links, SetClock>;
 
 /// What a subscriber heard: each sample's key and payload.
 type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// The host the listeners are on.
-const LISTENER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
+pub(super) const LISTENER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 const OTHER_KEY: &[u8] = b"fedcba9876543210fedcba9876543210";
@@ -110,7 +110,7 @@ fn open(
 
 /// A session on [`LISTENER`] that listens on a port of `scheme` the system picks, and the endpoint
 /// it bound.
-fn listening(sim: &Sim, scheme: &str) -> (EngineHold<Engine>, String) {
+pub(super) fn listening(sim: &Sim, scheme: &str) -> (EngineHold<Engine>, String) {
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
@@ -123,6 +123,11 @@ fn listening(sim: &Sim, scheme: &str) -> (EngineHold<Engine>, String) {
         .unwrap_or_else(|refused| panic!("the {scheme}/ listener opens: {refused:?}"));
     let bound = super::listened(&engine).pop().expect("one port is bound");
     (engine, bound)
+}
+
+/// A client that dials `endpoint` with the key and the name of the listener.
+pub(super) fn dialling_its_own(sim: &Sim, endpoint: &str) -> Result<EngineHold<Engine>, OpenError> {
+    dialling(sim, endpoint, (KEY, NAME))
 }
 
 /// A client that dials `endpoint` with the key and the name `own`.

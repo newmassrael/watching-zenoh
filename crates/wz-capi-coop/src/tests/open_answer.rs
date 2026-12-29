@@ -22,17 +22,9 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
-#[cfg(feature = "udp-listen")]
-use super::config_zid;
-#[cfg(feature = "udp-listen")]
-use super::sim::SESSION_HOST;
 use super::sim::{answer_inside_the_write, each_seed, IpEngine, SetClock, Sim, StandIn};
 use super::{client_config, CatchAll, Command, Stated};
-#[cfg(feature = "udp-listen")]
-use crate::CoopConfig;
 use crate::{CoopLinks, EngineHold, OpenError, OpenUntil, Session};
-#[cfg(feature = "udp-listen")]
-use wz_session_core::WhatAmI;
 
 /// Where the peer the session dials listens.
 const PEER_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
@@ -100,100 +92,6 @@ fn an_open_reads_each_answer_whenever_it_comes() {
                 );
             });
         }
-    }
-}
-
-/// An open that waits over datagrams, one of whose handshake's four messages is lost, dials its peer
-/// again a second after it over a link of its own, and is made: whichever of the four was lost, and
-/// with no more than its one link up at the peer. A peer that runs one handshake of a taken link at a
-/// time holds the second dial on its port until the first handshake's second is over, and takes it
-/// in the step that ends that handshake. One that arrives twice is taken once: the open spends none
-/// of its time, as with none lost, and dials once. CONTROL: with none lost the open spends none of
-/// its time. Turned red by an open that waits for one answer all of its time (`UnicastLink::ask_in_turns`),
-/// which ends unanswered, and by ports let go only as the next wait is made
-/// (`Session::session_turn`), whose step answers that nothing is due with the peer in their book, and
-/// by an end that refuses the Init it answered already (`drive::step_verdict`).
-#[cfg(feature = "udp-listen")]
-#[test]
-fn an_open_over_datagrams_is_made_where_a_message_of_its_handshake_is_lost_or_comes_twice() {
-    const HANDSHAKE: [&str; 4] = ["InitSyn", "InitAck", "OpenSyn", "OpenAck"];
-    let listener = SocketAddr::new(SESSION_HOST, 7447);
-    let dialler = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
-    let stated = client_config();
-    let (admitted, wait_ms) = (stated.accept_pending, u64::from(stated.idle_wait_ms));
-    let one_of = || [Some(0), Some(1), Some(2), Some(3)].into_iter();
-    let cells = [1, admitted].into_iter().flat_map(|pending| {
-        let lost = one_of().map(move |at| (pending, at, None));
-        let twice = one_of().map(move |at| (pending, None, at));
-        [(pending, None, None)].into_iter().chain(lost).chain(twice)
-    });
-    for (pending, lost, twice) in cells {
-        let named = |at: Option<usize>| at.map(|at| HANDSHAKE[at]);
-        let (named, again) = (named(lost), named(twice));
-        each_seed(|seed| {
-            let cell =
-                format!("seed {seed:#x}, {pending} at once, lost {named:?}, twice {again:?}");
-            let sim = Sim::new(seed);
-            let peer = sim.open_ip(
-                client_config()
-                    .with(|config| CoopConfig {
-                        whatami: WhatAmI::Peer,
-                        accept_pending: pending,
-                        ..config
-                    })
-                    .listen(vec![format!("udp/{listener}")]),
-            );
-            // As its read task steps it: again at once while its step leaves it due now, which a
-            // step that took a new link does, before the world is read for a rest.
-            let read = peer.clone();
-            let turned = sim.beside_stepping(
-                &peer,
-                Rc::new(move || {
-                    for _ in 0..8 {
-                        match read.step_reported(0) {
-                            Ok(report) if report.next_due_ms == 0 => {}
-                            _ => return,
-                        }
-                    }
-                }),
-            );
-            sim.spend_idle_waits();
-            sim.waits_block();
-            if let Some(before) = lost {
-                sim.lose_datagram(before);
-            }
-            if let Some(before) = twice {
-                sim.double_datagram(before);
-            }
-            let from_us = sim.clock().now_us();
-            let engine = sim.open_ip_on(
-                dialler,
-                client_config()
-                    .with(|config| CoopConfig {
-                        zid: config_zid(PEER),
-                        ..config
-                    })
-                    .dial(vec![format!("udp/{listener}")]),
-            );
-            assert_eq!(engine.faces_up(), 1, "{cell}");
-            let spent_ms = (sim.clock().now_us() - from_us) / 1_000;
-            if lost.is_none() {
-                assert_eq!(spent_ms, 0, "CONTROL: {cell}");
-            }
-            // The first handshake is under way at the peer where it answered the InitSyn, or could
-            // have: it ends at the peer's first step past its second, one wait after it.
-            let waits_ms = if pending == 1 && matches!(lost, Some(1 | 2)) {
-                wait_ms
-            } else {
-                0
-            };
-            assert!(spent_ms <= 1_010 + waits_ms, "{cell}: {spent_ms} ms");
-            drop(turned);
-            sim.turns_to_rest();
-            sim.reads_until(&peer, &cell, || peer.faces_up() == 1);
-            SessionDrive::close(&*engine);
-            SessionDrive::close(&*peer);
-        });
     }
 }
 
