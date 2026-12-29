@@ -26575,7 +26575,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if looks {
             self.send_answers_owed();
         }
-        self.run_answered(None);
+        // What goes on for the room a look found is run by who looked, and the caller may be a put of
+        // the program's: the answers it would go on with are as many as the peers ask for meanwhile.
+        self.run_waiting(None, looks);
         Ok(())
     }
 
@@ -26682,8 +26684,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the call that ends it alone. What waits for the room to go on with an answer runs at either,
     /// once its link was looked at again. Called with nothing of the session held.
     #[cfg(feature = "replay-cache")]
-    #[inline(never)]
     fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
+        self.run_waiting(query, true);
+    }
+
+    /// [`Self::run_answered`], with what puts nothing in its run left to who brought it unless `quiet`
+    /// (`answered::Answered::run`).
+    #[cfg(feature = "replay-cache")]
+    #[inline(never)]
+    fn run_waiting(&self, query: Option<wz_capi_port::QueryRow>, quiet: bool) {
         let names = |row: wz_capi_port::QueryRow| match query {
             Some(query) => row == query,
             None => !is_of_no_link(row),
@@ -26731,6 +26740,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 asks: &|place| self.request_kept_at(place),
                 lost: &|place, generation, puts| self.given_up_on(place, generation, puts),
             },
+            quiet,
         );
     }
 

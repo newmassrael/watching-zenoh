@@ -261,9 +261,11 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// program's, and other threads make nodes due meanwhile. Those that are due still then have `ask`
     /// bring a look at the link of each, which goes on from there.
     ///
-    /// Nor does it run more of the nodes that put nothing than waited as it began: one that comes due
-    /// meanwhile is run by the call that whoever brought it makes, which counts it among its own, so the
-    /// last of the calls leaves none. Called with nothing of the session held.
+    /// Nor does it run more of the nodes that put nothing than waited as it began, or any where not
+    /// `quiet`: one that comes due meanwhile is run by the call that whoever brought it makes, which
+    /// counts it among its own, so the last of the calls leaves none. A node that puts is no part of that
+    /// count: the call that brought it finds the turn taken and leaves it to the one that has it. Called
+    /// with nothing of the session held.
     pub(super) fn run(
         &self,
         over: &dyn Fn(bool, QueryRow) -> bool,
@@ -272,17 +274,18 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         #[cfg(wz_owes_answers)] ask: &dyn Fn(&PutFaces, bool),
         #[cfg(wz_owes_answers)] leave: &dyn Fn(&PutFaces, u64),
         #[cfg(wz_owes_answers)] link: &LinkAsk<'_>,
+        quiet: bool,
     ) {
         #[cfg(wz_owes_answers)]
         let (mut left, mut rests) = (MOST_PUTS, false);
-        let mut runs = None;
+        let mut runs = (!quiet).then_some(0);
         while self.waits.load(Ordering::SeqCst) {
             let mut nodes = self.nodes.lock();
             #[cfg(wz_owes_answers)]
             nodes.links_looked(&|place| looked(&one_face(place)));
             let runs = runs.get_or_insert_with(|| nodes.runs_kept());
             let taken = nodes.take_over(
-                &|room, generation, rid| *runs > 0 && over(room, QueryRow { generation, rid }),
+                &|room, generation, rid| over(room, QueryRow { generation, rid }),
                 &|| {
                     #[cfg(wz_owes_answers)]
                     {
@@ -293,6 +296,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                     #[cfg(not(wz_owes_answers))]
                     true
                 },
+                *runs > 0,
             );
             self.tell(&nodes);
             #[cfg(wz_owes_answers)]
@@ -882,6 +886,7 @@ mod tests {
                     asks: &|_| unreachable!("no node stands for a link"),
                     lost: &|_, _, _| unreachable!("no node stands for a link"),
                 },
+                true,
             )
         };
         run(&|_, _| false);
@@ -896,8 +901,9 @@ mod tests {
 
     /// A call that runs what waits for room comes back though the room of each it ran comes again at
     /// once, as the looks of other readers bring it: it runs no more than waited as it began, what came
-    /// due meanwhile is left to the next call, and that one runs it. Turned red by a call that goes on
-    /// while a node is due, whose thread reads its own link no more, or by one that leaves what waited.
+    /// due meanwhile is left to the next call, and that one runs it. A call that is told to runs none of
+    /// them. Turned red by a call that goes on while a node is due, whose thread reads its own link no
+    /// more, by one that leaves what waited, or by a program's own call that runs them.
     #[test]
     fn a_call_that_runs_what_waits_for_room_ends_while_room_comes() {
         const ENOUGH: u32 = 500;
@@ -941,7 +947,7 @@ mod tests {
         let context = core::ptr::from_ref(&program).cast_mut().cast();
         let node = AfterAnswer::awaiting(waits_again, context, wz_capi_port::Awaited::Room);
         program.node.set(&node);
-        let run = |came: bool| {
+        let run = |came: bool, quiet: bool| {
             table.run(
                 &|room, _| room && came,
                 &PortCallbacks::run_after,
@@ -958,13 +964,15 @@ mod tests {
                     asks: &|_| unreachable!("no node stands for a link"),
                     lost: &|_, _, _| unreachable!("no node stands for a link"),
                 },
+                quiet,
             );
             program.ran.replace(0)
         };
         program.waits(1);
-        assert_eq!(run(false), 0, "CONTROL: no room came");
-        assert_eq!(run(true), 1, "one waited");
-        assert_eq!(run(true), 3, "as many as waited");
+        assert_eq!(run(false, true), 0, "CONTROL: no room came");
+        assert_eq!(run(true, false), 0, "left to who looks at the link");
+        assert_eq!(run(true, true), 1, "one waited");
+        assert_eq!(run(true, true), 3, "as many as waited");
         program.ran.set(ENOUGH);
         drop(table);
         assert_eq!(program.ran.get(), ENOUGH + 3, "the drop ran what waited");
@@ -1051,6 +1059,7 @@ mod tests {
                     asks: &|_| false,
                     lost: &|_, _, _| {},
                 },
+                true,
             );
         };
         run(false);
@@ -1064,5 +1073,194 @@ mod tests {
         assert_eq!(program.ran.get(), 3 * MOST_PUTS + 2, "each its last run");
         assert_eq!(asked.get(), 3);
         assert!(!table.waits.load(Ordering::SeqCst));
+    }
+
+    /// An answer that ends inside the run of a link's node is told by the call that has that run under
+    /// way, though nothing waited as the call began: the call its end makes finds the turn taken. The
+    /// CONTROL is that one. Turned red by a call that takes no more than waited as it began of what
+    /// another left to it, which nobody runs then.
+    #[cfg(wz_owes_answers)]
+    #[test]
+    fn an_end_inside_a_links_run_is_told_by_the_call_that_runs_it() {
+        struct Program {
+            table: *const Answered<PortCallbacks>,
+            waits: AfterAnswer,
+            told: Cell<u32>,
+            told_inside: Cell<Option<u32>>,
+        }
+        const ROW: QueryRow = QueryRow {
+            generation: 1,
+            rid: 7,
+        };
+        unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
+            // SAFETY: the counter of the program below, which outlives the table.
+            let told = unsafe { &*context.cast::<Cell<u32>>() };
+            told.set(told.get() + 1);
+        }
+        unsafe extern "C" fn an_answer_ends(context: *mut core::ffi::c_void) {
+            // SAFETY: the program below, which outlives the table, as its node does.
+            let program = unsafe { &*context.cast::<Program>() };
+            if program.told_inside.get().is_some() {
+                return;
+            }
+            // SAFETY: the table stands while a run of its is under way.
+            let table = unsafe { &*program.table };
+            // SAFETY: the node outlives the table.
+            let kept = unsafe { table.keep(NonNull::from(&program.waits), ROW, |_| true) };
+            assert_eq!(kept, Ok(()));
+            run(table);
+            program.told_inside.set(Some(program.told.get()));
+        }
+        fn run(table: &Answered<PortCallbacks>) {
+            table.run(
+                &|room, row| !room && row == ROW,
+                &PortCallbacks::run_after,
+                &|_| true,
+                &|_, _| {},
+                &|_, _| unreachable!("no link keeps a put"),
+                &LinkAsk {
+                    over: &|_, _| false,
+                    stands: &|_, _| true,
+                    asks: &|_| false,
+                    lost: &|_, _, _| {},
+                },
+                true,
+            );
+        }
+        let place = Box::into_raw(Box::new(
+            core::mem::MaybeUninit::<Answered<PortCallbacks>>::uninit(),
+        ));
+        let place = place.cast::<Answered<PortCallbacks>>();
+        // SAFETY: the box's memory is a table's, and stays where it is until the box is dropped.
+        let table = unsafe {
+            Answered::init_at(NonNull::new_unchecked(place), UnmadeRows::for_a_test(0xa5));
+            Box::from_raw(place)
+        };
+        let mut program = Program {
+            table: core::ptr::from_ref(&*table),
+            waits: AfterAnswer::new(count, core::ptr::null_mut()),
+            told: Cell::new(0),
+            told_inside: Cell::new(None),
+        };
+        let told = core::ptr::from_ref(&program.told).cast_mut().cast();
+        program.waits = AfterAnswer::new(count, told).putting();
+        let context = core::ptr::from_ref(&program).cast_mut().cast();
+        let link = AfterLink::new(an_answer_ends, context, wz_capi_port::Awaited::Over);
+        link.pass_from(1);
+        let of = LinkOf {
+            generation: 1,
+            rid: 3,
+            place: 0,
+            filter: 9,
+        };
+        // SAFETY: the node outlives the table, and runs on this thread alone.
+        let kept = unsafe { table.keep_link(NonNull::from(&link), of, || true) };
+        assert_eq!(kept, Ok(()));
+        assert_eq!(table.run_again(NonNull::from(&link)), Ok(()));
+        run(&table);
+        assert_eq!(program.told_inside.get(), Some(0), "CONTROL: left");
+        assert_eq!(program.told.get(), 1, "told by the call that had the turn");
+        drop(table);
+    }
+
+    /// An answer ends on one thread beside another's run of the node that stands for a link, every
+    /// schedule of the two run by the model checker: the node that waits for its end is told, once,
+    /// by the last of the two calls to come back. The CONTROL is that some schedule had it run by the
+    /// thread that did not end it. Turned red by a call that found the turn taken and left a node to one
+    /// that began before that waited and passes it over, which nobody runs then.
+    #[cfg(all(wz_owes_answers, feature = "threads", feature = "model"))]
+    #[test]
+    fn an_end_beside_another_threads_run_is_told() {
+        use core::sync::atomic::AtomicBool as Seen;
+        use std::sync::Arc;
+        use wz_host_sync::model::{check, scope};
+
+        struct Nodes {
+            waits: AfterAnswer,
+            stands: AfterLink,
+        }
+        // SAFETY: the nodes are the table's, which reads and writes them under its lock.
+        unsafe impl Sync for Nodes {}
+        impl Nodes {
+            fn waiting(&self) -> NonNull<AfterAnswer> {
+                NonNull::from(&self.waits)
+            }
+        }
+        unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
+            // SAFETY: the word below, which outlives the table.
+            let by = unsafe { &*context.cast::<AtomicUsize>() };
+            let was = by.swap(this_thread(), Ordering::SeqCst);
+            assert_eq!(was, 0, "the end is told once");
+        }
+        unsafe extern "C" fn nothing(_: *mut core::ffi::c_void) {}
+
+        const ROW: QueryRow = QueryRow {
+            generation: 1,
+            rid: 7,
+        };
+        let by_the_other = Arc::new(Seen::new(false));
+        let seen = Arc::clone(&by_the_other);
+        check(move || {
+            let (by, ended) = (AtomicUsize::new(0), AtomicBool::new(false));
+            let nodes = Nodes {
+                waits: AfterAnswer::new(count, core::ptr::from_ref(&by).cast_mut().cast())
+                    .putting(),
+                stands: AfterLink::new(nothing, core::ptr::null_mut(), wz_capi_port::Awaited::Over),
+            };
+            let place = Box::into_raw(Box::new(
+                core::mem::MaybeUninit::<Answered<PortCallbacks>>::uninit(),
+            ));
+            let place = place.cast::<Answered<PortCallbacks>>();
+            // SAFETY: the box's memory is a table's, and stays where it is until the box is dropped.
+            let table = unsafe {
+                Answered::init_at(NonNull::new_unchecked(place), UnmadeRows::for_a_test(0xa5));
+                Box::from_raw(place)
+            };
+            nodes.stands.pass_from(1);
+            let of = LinkOf {
+                generation: 1,
+                rid: 3,
+                place: 0,
+                filter: 9,
+            };
+            // SAFETY: the nodes outlive the table.
+            let kept = unsafe { table.keep_link(NonNull::from(&nodes.stands), of, || true) };
+            assert_eq!(kept, Ok(()));
+            assert_eq!(table.run_again(NonNull::from(&nodes.stands)), Ok(()));
+            let run = || {
+                table.run(
+                    &|room, row| !room && row == ROW && ended.load(Ordering::SeqCst),
+                    &PortCallbacks::run_after,
+                    &|_| true,
+                    &|_, _| {},
+                    &|_, _| unreachable!("no link keeps a put"),
+                    &LinkAsk {
+                        over: &|_, _| false,
+                        stands: &|_, _| true,
+                        asks: &|_| false,
+                        lost: &|_, _, _| {},
+                    },
+                    true,
+                )
+            };
+            let ends = scope(|threads| {
+                let ends = threads.spawn(|| {
+                    // SAFETY: the node outlives the table, which this scope does not.
+                    let kept = unsafe { table.keep(nodes.waiting(), ROW, |_| true) };
+                    assert_eq!(kept, Ok(()));
+                    ended.store(true, Ordering::SeqCst);
+                    run();
+                    this_thread()
+                });
+                run();
+                ends.join()
+            });
+            let by = by.load(Ordering::SeqCst);
+            assert_ne!(by, 0, "the end is told to nobody");
+            if by != ends {
+                seen.store(true, Ordering::Relaxed);
+            }
+        });
+        assert!(by_the_other.load(Ordering::Relaxed), "CONTROL");
     }
 }
