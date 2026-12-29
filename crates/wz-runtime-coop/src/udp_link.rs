@@ -3473,7 +3473,7 @@ mod tests {
     #[test]
     fn a_rows_number_is_no_standing_rows() {
         let mut rows = lent_rows(3, 3);
-        let mut take = |rows: &mut PortRows<Vec<u8>>, port| {
+        let take = |rows: &mut PortRows<Vec<u8>>, port| {
             rows.take(0, SocketAddr::from(([192, 0, 2, 9], port)), Vec::new())
         };
         assert_eq!(take(&mut rows, 1), Some(0));
