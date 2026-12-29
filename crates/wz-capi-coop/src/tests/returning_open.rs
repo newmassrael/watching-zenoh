@@ -5,7 +5,8 @@
 //! step begins them and the steps after it complete them, each waiting no longer than its caller
 //! said; no other call opens one; the time the config gives the connection counts from the first
 //! step; endpoints tried once that do not come up end the session, why kept for the program; and
-//! endpoints dialled again are dialled until one answers, whatever time the config gives an open.
+//! endpoints dialled again are given the time the config states, past which a session that needs its
+//! link ends and one that does not dials on.
 //!
 //! Each test runs in the simulated world (`tests::sim`) under each seed of its list.
 
@@ -466,13 +467,15 @@ fn links_that_do_not_come_up_end_the_session_and_say_why() {
     });
 }
 
-/// The endpoints of an open that waits for no link are dialled on past the connect timeout it states,
-/// a client's and a peer's: the second, which answers, though the first was silent all of that time
+/// The endpoints of an open that waits for no link are dialled on past the connect timeout it states
+/// where its session goes on without them, a peer not told to fail on them: the second, which answers, though the first was silent all of that time
 /// and longer, and each again where nobody answered in many times it, so a node that comes later is
 /// linked. An open left to the first step, one that stands its ports, and one that returns with its
 /// dial begun. The CONTROL is the open that waits for its links, which fails with nobody there once
 /// its time is over. Turned red by a retry that keeps its time behind the open
-/// (`UnicastLink::dial_behind`), or a round cut at that time (`UnicastLink::walk`).
+/// (`UnicastLink::dial_behind`), or a round cut at that time (`UnicastLink::walk`). What a session
+/// that needs its link does is
+/// [`a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits`]'s.
 #[cfg(feature = "listen")]
 #[test]
 fn a_dial_behind_an_open_goes_on_past_the_connect_timeout() {
@@ -483,64 +486,234 @@ fn a_dial_behind_an_open_goes_on_past_the_connect_timeout() {
         Some(OpenUntil::PortsStand),
         Some(OpenUntil::DialBegun),
     ];
-    let roles = [
-        (DialSet::FirstAnswering, WhatAmI::Client),
-        (DialSet::Every, WhatAmI::Peer),
-    ];
+    let (dial_set, whatami) = (DialSet::Every, WhatAmI::Peer);
     each_seed(|seed| {
-        for (dial_set, whatami) in roles {
-            let config = |sim: &Sim| {
-                sim.config()
-                    .with(|config| CoopConfig {
-                        dial_set,
-                        whatami,
-                        open_timeout_ms: 300,
-                        persistence: OpenPersistence {
-                            connect: OpenRetry::For { ms: 100 },
-                            ..config.persistence
-                        },
-                        ..config
-                    })
-                    .dial(vec![
-                        "udp/10.0.0.77:7447".to_owned(),
-                        format!("udp/{STAND_IN_AT}"),
-                    ])
-            };
-            let sim = Sim::new(seed);
-            sim.spend_idle_waits();
-            let engine = sim.assembled(config(&sim));
-            let waited = engine.open_links_until(OpenUntil::LinkUp);
-            assert!(
-                matches!(waited, Err(OpenError::Unreachable(_))),
-                "CONTROL: seed {seed:#x}: {whatami:?}: {waited:?}"
-            );
+        let config = |sim: &Sim| {
+            sim.config()
+                .with(|config| CoopConfig {
+                    dial_set,
+                    whatami,
+                    open_timeout_ms: 300,
+                    persistence: OpenPersistence {
+                        connect: OpenRetry::For { ms: 100 },
+                        ..config.persistence
+                    },
+                    ..config
+                })
+                .dial(vec![
+                    "udp/10.0.0.77:7447".to_owned(),
+                    format!("udp/{STAND_IN_AT}"),
+                ])
+        };
+        let sim = Sim::new(seed);
+        sim.spend_idle_waits();
+        let engine = sim.assembled(config(&sim));
+        let waited = engine.open_links_until(OpenUntil::LinkUp);
+        assert!(
+            matches!(waited, Err(OpenError::Unreachable(_))),
+            "CONTROL: seed {seed:#x}: {whatami:?}: {waited:?}"
+        );
 
-            for until in ways {
-                for late in [false, true] {
-                    let told = format!("seed {seed:#x}: {whatami:?}, {until:?}, late {late}");
+        for until in ways {
+            for late in [false, true] {
+                let told = format!("seed {seed:#x}: {whatami:?}, {until:?}, late {late}");
+                let sim = Sim::new(seed);
+                sim.spend_idle_waits();
+                let _early = (!late).then(|| sim.stand_in(CatchAll::None));
+                let engine = sim.assembled(config(&sim));
+                match until {
+                    None => engine.hold_links_to_first_step(),
+                    Some(until) => assert_eq!(engine.open_links_until(until), Ok(())),
+                }
+                if late {
+                    for _ in 0..500 {
+                        SessionDrive::step_once(&*engine, 0).expect("the session is open");
+                        sim.turn();
+                        sim.advance_ms(10);
+                    }
+                    assert_eq!(engine.faces_up(), 0, "{told}");
+                }
+                let _late = late.then(|| sim.stand_in(CatchAll::None));
+                sim.steps_with_time(&engine, 10, &told, || engine.faces_up() == 1);
+                SessionDrive::close(&*engine);
+            }
+        }
+    });
+}
+
+/// The connect timeout the sessions of [`dialling_past`] state, a tenth of the time their handshake
+/// has.
+#[cfg(feature = "listen")]
+const STATED_MS: u64 = 1_000;
+
+/// Who dials: a client, a peer told to fail on its endpoints, and one that goes on without them.
+#[cfg(feature = "listen")]
+const DIALLERS: [(wz_session_core::WhatAmI, bool); 3] = [
+    (wz_session_core::WhatAmI::Client, false),
+    (wz_session_core::WhatAmI::Peer, true),
+    (wz_session_core::WhatAmI::Peer, false),
+];
+
+/// Every way an open leaves its dials to be answered: to the first step, whole or the dials alone,
+/// and to the steps after an open that began them. The open that waits for its links is
+/// [`OpenUntil::LinkUp`], no step's.
+#[cfg(feature = "listen")]
+const LEAVING: [Option<OpenUntil>; 3] = [
+    None,
+    Some(OpenUntil::PortsStand),
+    Some(OpenUntil::DialBegun),
+];
+
+/// A session of `role` in zenoh-pico's dialect that states [`STATED_MS`] and dials `before` in their
+/// order, then the stand-in's address where `there`.
+#[cfg(feature = "listen")]
+fn dialling_past(
+    sim: &Sim,
+    (whatami, connect_required): (wz_session_core::WhatAmI, bool),
+    before: &[&str],
+    there: bool,
+) -> super::Stated {
+    use wz_session_core::wire_dialect::WireDialect;
+    let last = there.then(|| format!("udp/{STAND_IN_AT}"));
+    let before = before.iter().map(|&endpoint| endpoint.to_owned());
+    sim.config()
+        .with(|config| CoopConfig {
+            dial_set: if whatami == wz_session_core::WhatAmI::Client {
+                crate::DialSet::FirstAnswering
+            } else {
+                crate::DialSet::Every
+            },
+            whatami,
+            wire_dialect: WireDialect::Pico,
+            open_timeout_ms: 10 * STATED_MS,
+            persistence: OpenPersistence {
+                connect: OpenRetry::For { ms: STATED_MS },
+                connect_required,
+                ..config.persistence
+            },
+            ..config
+        })
+        .dial(before.chain(last).collect())
+}
+
+/// Step `config`'s session, whose open left its dials as `until` says, a millisecond apart until
+/// `done` or `most_ms` passed since its first dial, and how long that took.
+#[cfg(feature = "listen")]
+fn stepped_ms(
+    sim: &Sim,
+    config: super::Stated,
+    until: Option<OpenUntil>,
+    most_ms: u64,
+    mut done: impl FnMut(&SimEngine) -> bool,
+) -> (EngineHold<SimEngine>, u64) {
+    let engine = sim.assembled(config);
+    let from_us = sim.clock().now_us();
+    match until {
+        None => engine.hold_links_to_first_step(),
+        Some(until) => assert_eq!(engine.open_links_until(until), Ok(())),
+    }
+    loop {
+        let _ = SessionDrive::step_once(&*engine, 0);
+        let took_ms = (sim.clock().now_us() - from_us) / 1000;
+        if done(&engine) || took_ms >= most_ms {
+            return (engine, took_ms);
+        }
+        sim.turn();
+        sim.advance_ms(1);
+    }
+}
+
+/// A session that needs its link, a client or a peer told to fail on its endpoints, ends once each
+/// of them had the connect timeout it states and none answered, though its open answered before the
+/// dials: one silent endpoint at that time, two at twice it, and one that refuses each try at it, as
+/// the open that waits for its links fails. Why is kept as that open's answer. The CONTROL is the
+/// peer not told so, which is open past them all. Turned red by a retry that loses its time behind
+/// the open (`UnicastLink::dial_behind`), which gives each endpoint the handshake's own time and
+/// tries them without end.
+#[cfg(feature = "listen")]
+#[test]
+fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
+    const SILENT: [&str; 2] = ["udp/10.0.0.77:7447", "udp/10.0.0.78:7447"];
+    let scenes: [(&[&str], u64); 3] = [
+        (&SILENT[..1], STATED_MS),
+        (&SILENT, 2 * STATED_MS),
+        (&["tcp/10.0.0.77:7447"], STATED_MS),
+    ];
+    let mut wrong = Vec::new();
+    each_seed(|seed| {
+        for role in DIALLERS {
+            let needs = role != DIALLERS[2];
+            for (nobody, over_ms) in scenes {
+                let told = format!("seed {seed:#x}: {role:?}, {nobody:?}");
+                let sim = Sim::new(seed);
+                sim.spend_idle_waits();
+                let engine = sim.assembled(dialling_past(&sim, role, nobody, false));
+                let from_us = sim.clock().now_us();
+                let waited = engine.open_links_until(OpenUntil::LinkUp);
+                let took_ms = (sim.clock().now_us() - from_us) / 1000;
+                assert!(
+                    matches!(waited, Err(OpenError::Unreachable(_)))
+                        && (over_ms..=over_ms + 4).contains(&took_ms),
+                    "CONTROL: {told}: {waited:?} at {took_ms} ms"
+                );
+
+                for until in LEAVING {
                     let sim = Sim::new(seed);
-                    sim.spend_idle_waits();
-                    let _early = (!late).then(|| sim.stand_in(CatchAll::None));
-                    let engine = sim.assembled(config(&sim));
-                    match until {
-                        None => engine.hold_links_to_first_step(),
-                        Some(until) => assert_eq!(engine.open_links_until(until), Ok(())),
+                    let config = dialling_past(&sim, role, nobody, false);
+                    let (engine, took_ms) =
+                        stepped_ms(&sim, config, until, 3 * STATED_MS, |engine| {
+                            SessionDrive::is_closed(engine)
+                        });
+                    let ended = SessionDrive::is_closed(&*engine)
+                        && (over_ms..=over_ms + 4).contains(&took_ms)
+                        && matches!(engine.opening_failed(), Some(OpenError::Unreachable(_)));
+                    if ended != needs {
+                        wrong.push(format!(
+                            "{told}, {until:?}: closed {} at {took_ms} ms, {:?}",
+                            SessionDrive::is_closed(&*engine),
+                            engine.opening_failed()
+                        ));
                     }
-                    if late {
-                        for _ in 0..500 {
-                            SessionDrive::step_once(&*engine, 0).expect("the session is open");
-                            sim.turn();
-                            sim.advance_ms(10);
-                        }
-                        assert_eq!(engine.faces_up(), 0, "{told}");
-                    }
-                    let _late = late.then(|| sim.stand_in(CatchAll::None));
-                    sim.steps_with_time(&engine, 10, &told, || engine.faces_up() == 1);
                     SessionDrive::close(&*engine);
                 }
             }
         }
     });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An endpoint that answers is dialled once each silent one stated before it had the connect timeout
+/// the session states, whoever dials and however the open left its dials: past one at that time, past
+/// two at twice it. Turned red by a dial given the handshake's own time where no open waits for it
+/// (`UnicastLink::dial_behind`).
+#[cfg(feature = "listen")]
+#[test]
+fn an_endpoint_that_answers_waits_out_the_stated_time_of_each_before_it_alone() {
+    const SILENT: [&str; 2] = ["udp/10.0.0.77:7447", "udp/10.0.0.78:7447"];
+    let mut wrong = Vec::new();
+    each_seed(|seed| {
+        for role in DIALLERS {
+            for (silent, at_ms) in [(1, STATED_MS), (2, 2 * STATED_MS)] {
+                for until in LEAVING {
+                    let sim = Sim::new(seed);
+                    let _there = sim.stand_in(CatchAll::None);
+                    let config = dialling_past(&sim, role, &SILENT[..silent], true);
+                    let (engine, took_ms) =
+                        stepped_ms(&sim, config, until, 4 * STATED_MS, |engine| {
+                            engine.faces_up() == 1
+                        });
+                    if !(at_ms..=at_ms + 20).contains(&took_ms) || engine.faces_up() != 1 {
+                        wrong.push(format!(
+                            "seed {seed:#x}: {role:?}, past {silent}, {until:?}: {} up at {took_ms} ms",
+                            engine.faces_up()
+                        ));
+                    }
+                    SessionDrive::close(&*engine);
+                }
+            }
+        }
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A session told to fail on an endpoint it does not reach is ended by its steps with an open's
