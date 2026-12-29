@@ -480,8 +480,8 @@ fn what_reads_a_peers_declarations_stays_right_across_its_tokens() {
 
     const KEY: &str = "demo/let-go/first";
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open_ip(sim.config());
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     let heard = Arc::new(Mutex::new(Vec::new()));
     let into = heard.clone();
     engine
@@ -753,8 +753,8 @@ fn a_filter_counts_the_own_subscriber_that_came_while_none_stood() {
     use wz_session_core::sink::SampleRef;
 
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open_delivering();
+    let router = sim.stream_stand_in();
+    let engine = sim.open_delivering_on(super::sim::SESSION_HOST, sim.stream_config());
     // The peer told all it holds: nothing.
     router.send(Command::FinishInitial);
     sim.rest(&engine);

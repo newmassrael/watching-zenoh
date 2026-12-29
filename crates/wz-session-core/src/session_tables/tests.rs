@@ -2807,8 +2807,8 @@ fn a_filter_holds_its_entitys_writes_until_it_is_lifted() {
 }
 
 /// A write filter's verdict is judged by what the session reads of itself: nothing held back where
-/// no peer's declarations judge a write, nor for a filter addressed to no node while one was left
-/// unasked; else held back as the row's answer says. One of the session's own subscribers wants
+/// no peer's declarations judge a write, nor for a filter addressed to no node while the session holds
+/// a group; else held back as the row's answer says. One of the session's own subscribers wants
 /// its key only where the session delivers to them. Turned red by a verdict that holds back an
 /// unjudged write, or one that reads the subscribers the session does not deliver to
 /// (`SessionTables::judge_filter`).
@@ -2823,7 +2823,7 @@ fn a_filters_verdict_is_judged_by_what_the_session_reads_of_itself() {
     let row = tables.write_filter(filter).expect("the filter stands");
     let judging = FilterJudging {
         judged: true,
-        unasked: false,
+        grouped: false,
         own_subscribers: true,
         own_queryables: false,
     };
@@ -2842,18 +2842,18 @@ fn a_filters_verdict_is_judged_by_what_the_session_reads_of_itself() {
         &NoPeers,
     );
     assert!(!(unjudged.holds_back || unjudged.shut_own || unjudged.shut_peers));
-    let unasked = tables.judge_filter(
+    let grouped = tables.judge_filter(
         row,
         FilterJudging {
-            unasked: true,
+            grouped: true,
             ..judging
         },
         None,
         &NoPeers,
     );
     assert!(
-        !unasked.holds_back,
-        "addressed to no node, one left unasked"
+        !grouped.holds_back,
+        "addressed to no node, the session on a group"
     );
     let not_delivered = tables.judge_filter(
         row,
@@ -2885,7 +2885,7 @@ fn a_verdict_the_peers_moved_keeps_what_the_sessions_own_entities_answered() {
     let peers = Peers::default();
     let judging = FilterJudging {
         judged: true,
-        unasked: false,
+        grouped: false,
         own_subscribers: true,
         own_queryables: false,
     };
@@ -3433,7 +3433,7 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_plain_whoever_wants_its_key_
     let one = addressed(&mut tables, "demo/one", Locality::Remote, node);
     let judging = FilterJudging {
         judged: false,
-        unasked: false,
+        grouped: false,
         own_subscribers: true,
         own_queryables: false,
     };

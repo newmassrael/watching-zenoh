@@ -467,7 +467,7 @@ pub(super) type Reserved<Abi> = wz_session_core::session_tables::Reserved<
 /// `answers`, under the tables' key gate where that is a query, the get's standing, that face's
 /// leg, its gate and its consolidation (`SessionTables::admit_reply`, the one admission): the call
 /// begun on its row for a reply let through, to make once the session is let go of; none for one
-/// held back or dropped.
+/// held back or dropped, which of the two its answer says.
 /// Out of line: a peer's Response, the session's own reply and a snapshot's token are admitted by
 /// this one body, the kind passed as data, not folded into a copy for each.
 #[cfg(feature = "query")]
@@ -480,7 +480,8 @@ fn admit_to<Abi: EngineCallbacks>(
     member: Option<&[u8]>,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
-) -> Option<GetCall<Abi>> {
+) -> wz_session_core::session_tables::ReplyAdmitted<GetCall<Abi>> {
+    use wz_session_core::session_tables::ReplyAdmitted;
     #[cfg(wz_leaves_answers)]
     let admitted = tables.admit_reply_placed(get, answers, at, member, reply, taken);
     #[cfg(all(wz_group_senders, not(wz_leaves_answers)))]
@@ -491,11 +492,9 @@ fn admit_to<Abi: EngineCallbacks>(
         tables.admit_reply(get, answers, at, reply)
     };
     match admitted {
-        wz_session_core::session_tables::ReplyAdmitted::Passed(call) => {
-            call.map(GetCall::<Abi>::new)
-        }
-        wz_session_core::session_tables::ReplyAdmitted::Held
-        | wz_session_core::session_tables::ReplyAdmitted::Dropped => None,
+        ReplyAdmitted::Passed(call) => ReplyAdmitted::Passed(call.map(GetCall::<Abi>::new)),
+        ReplyAdmitted::Held => ReplyAdmitted::Held,
+        ReplyAdmitted::Dropped => ReplyAdmitted::Dropped,
     }
 }
 
@@ -600,6 +599,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
             #[cfg(wz_leaves_answers)]
             taken,
         )
+        .call()
     }
 }
 
@@ -1338,7 +1338,7 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
     }
 }
 
-#[cfg(any(wz_walks_face_sets, all(test, wz_face_spans)))]
+#[cfg(wz_walks_face_sets)]
 wz_session_core::thin_fn_mut! {
     /// What [`FaceSets::each`] hands each face's id and set.
     pub(super) struct OnFace: FnMut(id: FaceId, set: &FaceRow);
@@ -2171,12 +2171,14 @@ fn lend_token<Abi: EngineCallbacks>(
     }) {
         // The engine reads no count of keys past the room; the claim needs one to write to.
         let mut oversize = 0;
+        // Its node's own id of it, under the tag its table would hold it by, as any token's.
+        let token = record.alive_token();
         let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
             declare,
             |_| true,
             spaces,
             composed,
-            room.news.key_room().into(),
+            room.news.key_room(token.unwrap_or(0)).into(),
             &mut oversize,
         );
         if claimed.is_some() {
@@ -2184,7 +2186,7 @@ fn lend_token<Abi: EngineCallbacks>(
             return false;
         }
         // An alive token whose key cannot be read is an answer lost.
-        if record.of_alive_token() {
+        if token.is_some() {
             super::tables_mut(app).lose_reply(get, GetKind::Snapshot, at, None);
         }
         asks.claimed = named;
@@ -3299,14 +3301,14 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// face's peer and the session's own under one lookup of the face, as its dispatch reads it
     /// (`Self::pin_request`): what a Request the reader keeps for its dispatch later is kept under
     /// (`parked`), so no declaration the peer makes or lets go of meanwhile names it another way.
-    /// `None` for a record that is no Request, a key that does not resolve or is past the bound,
-    /// and a face the face table no longer holds: those the dispatch answers as they come.
+    /// `None` for a record that is no Request, a key that does not resolve or that `room` is too
+    /// short for, and a face the face table no longer holds.
     #[cfg(wz_owes_answers)]
     pub(super) fn request_key<'k, 'f: 'k>(
         &'k mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, 'f>,
-        room: &'k mut wz_session_core::wireexpr_resolve::KeyexprBuf,
+        room: wz_session_core::wireexpr_resolve::KeyexprOut<'k>,
     ) -> Option<&'k str> {
         let (_, key) = record.request_key()?;
         let looked = face_set(
@@ -3321,7 +3323,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             .subscribers()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
-        key.resolve(spaces, room.into()).ok().flatten()
+        key.resolve(spaces, room).ok().flatten()
     }
 
     /// The key the record of face `face` whose facts are `facts` names, read over the aliases of
@@ -3422,6 +3424,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             #[cfg(wz_leaves_answers)]
             &mut None,
         )
+        .call()
     }
 
     /// The session's own queryables owe the leg `rid` names no more: it ends, and with it that leg
@@ -3453,6 +3456,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             #[cfg(wz_leaves_answers)]
             &mut None,
         )
+        .call()
     }
 
     /// The router owes the liveliness get `get` names no more tokens: its leg there ends, and with
@@ -3572,22 +3576,41 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         answer(tables, &asked);
     }
 
-    /// Admit `reply`, a token alive, to the row of the snapshot `get` names on its leg at place
-    /// `at`, as [`ReplyFace::admit`] admits a peer's reply: the call begun for it, to make once the
-    /// session is let go of. The place is the face's whose Declare the token was claimed from
+    /// Admit `reply`, a token alive, to the row of the snapshot `get` names on its leg at the place of
+    /// `token`, the place and the id a table there holds or would hold the token under, as
+    /// [`ReplyFace::admit`] admits a peer's reply: the call begun for it, to make once the session is
+    /// let go of. The place is the face's whose Declare the token was claimed from
     /// (`ControlParts::dispatch_declare_record`), read with no look at the face and no other at the
     /// snapshot, both standing under the hold the claim was made under; the session itself's
-    /// ([`LOCAL_PLACE`]) for one of its own tokens; or the router's. A snapshot no longer standing,
-    /// or that the place owes nothing more, begins none.
+    /// ([`LOCAL_PLACE`]) for one of its own tokens; or the router's, whose ids name none. A snapshot no
+    /// longer standing, or that the place owes nothing more, begins none, and neither does one handed
+    /// the token over another link of its node (`SessionTables::was_told`).
     #[cfg(feature = "liveliness-get")]
     pub(super) fn admit_token(
         &mut self,
         get: PendingGetHandle,
-        at: usize,
+        token: (usize, u64),
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
         #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
     ) -> Option<GetCall<Abi>> {
-        admit_to(
+        let (at, _) = token;
+        #[cfg(wz_counts_others)]
+        let said = self.said_beside(get, token);
+        #[cfg(wz_counts_others)]
+        let told = said.as_ref().and_then(|(node, id, _)| {
+            Some(wz_session_core::reply_hold::TokenTold {
+                node: node.as_slice(),
+                id: *id,
+                at: u32::try_from(at).ok()?,
+            })
+        });
+        #[cfg(wz_counts_others)]
+        if let Some(told) = &told {
+            if self.state.app.tables.was_told(get, reply.keyexpr, told) {
+                return None;
+            }
+        }
+        let admitted = admit_to(
             &mut self.state.app.tables,
             get,
             GetKind::Snapshot,
@@ -3596,7 +3619,54 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             reply,
             #[cfg(wz_leaves_answers)]
             taken,
-        )
+        );
+        #[cfg(wz_counts_others)]
+        if let (Some(told), Some((_, _, true))) = (&told, &said) {
+            use wz_session_core::session_tables::ReplyAdmitted;
+            // One that found no room was not handed: the answer over the other link is.
+            if !matches!(admitted, ReplyAdmitted::Dropped) {
+                self.state.app.tables.keep_told(get, reply, told);
+            }
+        }
+        admitted.call()
+    }
+
+    /// The node of the token `token`, a place and the id of it there, answering the snapshot `get`
+    /// names, with the node's own id of it and whether a face the snapshot still waits on, or may still
+    /// ask, is of that node too; `None` where none is and the snapshot keeps nothing it was told, as one whose nodes
+    /// have a link each never does.
+    #[cfg(all(feature = "liveliness-get", wz_counts_others))]
+    #[inline(never)]
+    fn said_beside(
+        &self,
+        get: PendingGetHandle,
+        token: (usize, u64),
+    ) -> Option<(SessionZid, u64, bool)> {
+        use wz_session_core::get_legs::LegColumn;
+        use wz_session_core::wire_id::{entity_sender, sender_entity_id};
+        let faces = &self.state.faces;
+        let row = self.state.app.tables.kept_pending_get(get)?;
+        // A get still being issued asks the groups after its links, which may have answered by then.
+        #[cfg(any(feature = "group", wz_issue_waits))]
+        let asking = row.owed().owes(ISSUE_PLACE);
+        #[cfg(not(any(feature = "group", wz_issue_waits)))]
+        let asking = false;
+        let mut from = 0;
+        let beside = loop {
+            let Some((other, _)) = faces.next_standing(from) else {
+                break false;
+            };
+            if (asking || row.owed().owes(other)) && faces.token_beside(token, other).is_some() {
+                break true;
+            }
+            from = other.saturating_add(1);
+        };
+        if !beside && !row.keeps() {
+            return None;
+        }
+        let (at, id) = token;
+        let node = Rec::node_at(faces, at, entity_sender(id))?;
+        Some((node, sender_entity_id(0, id), beside))
     }
 
     /// Admit `reply`, the token a walk of what the session knows read at `at`
@@ -3615,7 +3685,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         if at.place & OWN_TOKENS != 0 {
             return self.admit_token(
                 get,
-                LOCAL_PLACE,
+                (LOCAL_PLACE, 0),
                 reply,
                 #[cfg(wz_leaves_answers)]
                 &mut None,
@@ -3623,7 +3693,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         }
         self.admit_token(
             get,
-            at.place,
+            (at.place, at.after.unwrap_or(0)),
             reply,
             #[cfg(wz_leaves_answers)]
             &mut None,
@@ -4238,18 +4308,6 @@ pub(super) mod test_faces {
         }
     }
 
-    impl TestFaces {
-        /// Each held face's set, by its id: the walk the table's own lookups make.
-        fn walk(&self, mut each: OnFace<'_>) {
-            for (id, set) in self.ids.iter().zip(self.sets.iter()) {
-                if let Some(id) = id {
-                    // SAFETY: a held place holds a whole set.
-                    each.call(*id, unsafe { set.assume_init_ref() });
-                }
-            }
-        }
-    }
-
     impl FaceSets for TestFaces {
         #[cfg(wz_face_set_reads)]
         fn set(&self, face: HeldFace) -> Option<&FaceRow> {
@@ -4302,8 +4360,13 @@ pub(super) mod test_faces {
         }
 
         #[cfg(wz_walks_face_sets)]
-        fn each(&self, each: OnFace<'_>) {
-            self.walk(each);
+        fn each(&self, mut each: OnFace<'_>) {
+            for (id, set) in self.ids.iter().zip(self.sets.iter()) {
+                if let Some(id) = id {
+                    // SAFETY: a held place holds a whole set.
+                    each.call(*id, unsafe { set.assume_init_ref() });
+                }
+            }
         }
 
         fn any_declares(
@@ -4357,11 +4420,10 @@ pub(super) mod test_faces {
 
         #[cfg(feature = "liveliness")]
         fn any_tokens(&self, links: wz_session_core::link_restriction::RowLinks) -> bool {
-            let mut held = false;
-            self.walk(OnFace::new(&mut |_, face| {
-                held = held || super::face_holds_tokens(face, links);
-            }));
-            held
+            self.ids.iter().zip(self.sets.iter()).any(|(id, set)| {
+                // SAFETY: a held place holds a whole set.
+                id.is_some() && super::face_holds_tokens(unsafe { set.assume_init_ref() }, links)
+            })
         }
 
         #[cfg(feature = "liveliness")]

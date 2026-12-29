@@ -17,7 +17,7 @@ use std::time::Duration;
 use wz_session_core::sample::SourceInfo;
 
 #[cfg(feature = "engine-host")]
-use crate::advanced_cache::records::tests::bytes_of_records;
+use crate::advanced_cache::records::tests::{block_holding, bytes_of_records};
 
 /// The host's reading of the clock, for a test that does not care when.
 #[cfg(feature = "advanced-recovery")]
@@ -1821,11 +1821,10 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
     let zid = vec![0x0Du8];
     assert!(state.handle_late_publisher(&zid, 0, NOW).is_some());
     assert!(state.handle_late_timestamped_publisher(&zid, NOW).is_some());
-    let kinds: Vec<bool> = state
-        .sources
-        .iter_mut()
-        .map(|(_, key, _)| matches!(key, SourceKey::Sequenced(_)))
-        .collect();
+    let (mut slot, mut kinds) = (0, Vec::new());
+    while let Some((_, key, _)) = state.sources.next_held(&mut slot) {
+        kinds.push(matches!(key, SourceKey::Sequenced(_)));
+    }
     assert_eq!(
         kinds,
         vec![true, false],
@@ -2260,6 +2259,34 @@ fn a_sample_longer_than_the_hold_back_gives_up_no_other_publishers_wait() {
         let _ = state.ingest(of(7, 1), false, NOW);
         assert_eq!(*delivered.lock().unwrap(), [10, 0, 12, 1, 2]);
     });
+}
+
+/// The rows of the publishers past the first ones lie in the hold-back, which has that much less for
+/// samples: one longer than the rest goes on past its hole, told, and no other publisher gives up a
+/// wait for it, while the same sample with no such rows is held once the other gave up its wait.
+/// Turned red by the rows' bytes counted as room a wait given up would leave.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_sample_the_rows_leave_no_room_for_gives_up_no_other_publishers_wait() {
+    const RECORDS: usize = 200;
+    let of = |eid, sn| from_publisher(eid, sn, vec![0]);
+    // Held in the whole hold-back, and by a record less nowhere.
+    let long = (RECORDS - 1) * block_holding(&of(7, 0).record());
+    let own_rows = u32::try_from(sources::OWN_ROWS).expect("a few rows");
+    for (publishers, went, missed) in [(own_rows, 2, 7), (own_rows + 1, 12, 8)] {
+        full_of(RECORDS, &of(7, 0), |state, delivered, misses| {
+            let _ = state.ingest(of(7, 0), true, NOW);
+            for eid in 8..7 + publishers {
+                let _ = state.ingest(of(eid, 10), true, NOW);
+            }
+            let _ = state.ingest(of(7, 2), true, NOW);
+            let met = delivered.lock().unwrap().len();
+            assert_eq!(met, publishers as usize, "CONTROL: one each, sn 2 held");
+            let _ = state.ingest(from_publisher(8, 12, vec![0; long]), true, NOW);
+            assert_eq!(delivered.lock().unwrap()[met..], [went], "{publishers}");
+            assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], missed, 1)]);
+        });
+    }
 }
 
 /// A history longer than the hold-back is handed on whole, beside a live sample that came before

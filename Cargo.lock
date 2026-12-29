@@ -5816,6 +5816,7 @@ dependencies = [
  "wz-decl-build",
  "wz-heap",
  "wz-host-sync",
+ "wz-host-test-support",
  "wz-keyexpr-match",
  "wz-link-cause",
  "wz-own",
