@@ -54,11 +54,20 @@ pub extern "C-unwind" fn zext_internal_sim_world_new() -> *mut zext_internal_sim
 /// A world of streams as `zext_internal_sim_world_new` hands one out, whose time moves on by
 /// `step_ms` at each read the calling thread makes of it, so a call that waits on that thread for
 /// room no turn brings ends its wait.
-#[cfg(all(
-    feature = "segment-sender",
-    feature = "transfer-sender",
-    feature = "replay-cache",
-    feature = "link-facts"
+#[cfg(any(
+    all(
+        feature = "segment-sender",
+        feature = "transfer-sender",
+        feature = "replay-cache",
+        feature = "link-facts"
+    ),
+    all(
+        feature = "multi-thread",
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer"
+    )
 ))]
 #[no_mangle]
 pub extern "C-unwind" fn zext_internal_sim_world_moving(

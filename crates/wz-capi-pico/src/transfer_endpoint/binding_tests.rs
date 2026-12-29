@@ -103,6 +103,7 @@ const ARRIVED: Kind = Kind {
 // it: a world is a pointer only.
 extern "C-unwind" {
     fn zext_internal_sim_world_new() -> *mut c_void;
+    fn zext_internal_sim_world_moving(step_ms: u64) -> *mut c_void;
     fn zext_internal_sim_world_drop(world: *mut c_void);
     fn zext_internal_sim_world_time_base(world: *const c_void) -> TimeBaseLoan;
     fn zext_internal_sim_world_configure_next_open(
@@ -621,23 +622,31 @@ fn a_bound_message_past_its_links_room_is_put_over_the_drives_that_follow() {
 }
 
 /// A message of `kind`'s pieces, put to the key, moves to two receivers over a link each, the
-/// second's program reading none of its link for the first turns: what each was handed whole.
-fn handed_past_a_full_link(kind: &Kind) -> [Vec<Vec<u8>>; 2] {
+/// second's program reading none of its link for the first turns: what each was handed whole. The
+/// sender's session is `driven` by its program, so a put waits for no room, or by the library, so a
+/// put waits as long as one that may be dropped does, on a time that moves on as it is read.
+fn handed_past_a_full_link(kind: &Kind, driven: bool) -> [Vec<Vec<u8>>; 2] {
     /// The turns the second program reads nothing in.
     const UNREAD_TURNS: u32 = 8;
-    let world = Sim::new();
+    /// The most bytes a link takes a turn, so the message outlasts the unread turns.
+    const TURN_BYTES: usize = 16 * 1_024;
     // SAFETY: every endpoint and session is let go of before the world ends.
     unsafe {
-        let sender = End::of(
-            kind,
-            &world,
-            zext_internal_sim_world_listening_driven(world.0),
-            1,
-        );
+        let (world, session) = if driven {
+            let world = Sim::new();
+            let session = zext_internal_sim_world_listening_driven(world.0);
+            (world, session)
+        } else {
+            let world = Sim(zext_internal_sim_world_moving(1));
+            let session = open(&world, true, c"on", 4);
+            (world, session)
+        };
+        let sender = End::of(kind, &world, session, 1);
         let ends = [2, 3].map(|me| End::of(kind, &world, open(&world, false, c"on", 4), me));
         for end in &ends {
             ready(&world, &sender, end);
         }
+        world.cap_sends(TURN_BYTES);
         world.stop_reading(ends[1].session);
         sender.send_to(&message(kind.place_bytes), z_id_t { id: [0; 16] });
         let mut turns = 0;
@@ -674,8 +683,18 @@ fn handed_past_a_full_link(kind: &Kind) -> [Vec<Vec<u8>>; 2] {
 /// one all of them did.
 #[test]
 fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
+    each_receiver_has_the_message(true);
+}
+
+/// The same on a session the library drives.
+#[test]
+fn a_piece_a_library_driven_put_dropped_on_one_link_reaches_both_receivers() {
+    each_receiver_has_the_message(false);
+}
+
+fn each_receiver_has_the_message(driven: bool) {
     let whole = message(STREAMED.place_bytes);
-    let handed = handed_past_a_full_link(&STREAMED);
+    let handed = handed_past_a_full_link(&STREAMED, driven);
     let lengths = handed
         .each_ref()
         .map(|all| all.iter().map(Vec::len).collect::<Vec<_>>());
@@ -689,8 +708,18 @@ fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
 /// a message with a piece missing inside. Turned red as the test above is.
 #[test]
 fn no_receiver_is_handed_arriving_pieces_with_one_missing() {
+    no_receiver_is_handed_less(true);
+}
+
+/// The same on a session the library drives.
+#[test]
+fn no_receiver_is_handed_arriving_pieces_a_library_driven_put_dropped() {
+    no_receiver_is_handed_less(false);
+}
+
+fn no_receiver_is_handed_less(driven: bool) {
     let whole = message(ARRIVED.place_bytes);
-    let handed = handed_past_a_full_link(&ARRIVED);
+    let handed = handed_past_a_full_link(&ARRIVED, driven);
     let lengths = handed
         .each_ref()
         .map(|all| all.iter().map(Vec::len).collect::<Vec<_>>());

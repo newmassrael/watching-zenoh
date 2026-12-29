@@ -543,10 +543,21 @@ impl World {
     /// call that waits on this thread for room no turn brings ends its wait.
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "segment-sender",
-        feature = "transfer-sender",
-        feature = "replay-cache",
-        feature = "link-facts",
+        any(
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            ),
+            all(
+                feature = "multi-thread",
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            )
+        ),
         feature = "config-policy",
         feature = "config-limits"
     ))]
