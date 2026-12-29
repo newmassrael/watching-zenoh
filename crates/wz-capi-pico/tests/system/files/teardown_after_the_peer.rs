@@ -121,7 +121,7 @@ fn close_waits(stream: &TcpStream) -> bool {
 }
 
 /// A session that dials `endpoint` as a client.
-pub(super) unsafe fn opened(endpoint: &CStr) -> z_owned_session_t {
+unsafe fn opened(endpoint: &CStr) -> z_owned_session_t {
     let mut config: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut config), Z_OK);
     assert_eq!(

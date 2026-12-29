@@ -133,9 +133,9 @@ mod refused_opens {
 
 /// Sessions whose far end is a stand-in of the test's on the loopback of the host.
 #[cfg(feature = "link-tcp")]
-mod stand_ins {
-    use std::ffi::CString;
-    use std::net::{SocketAddr, TcpListener};
+pub(super) mod stand_ins {
+    use std::ffi::{CStr, CString};
+    use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
@@ -148,11 +148,12 @@ mod stand_ins {
         z_open, z_owned_config_t, z_owned_session_t, z_put, z_put_options_default, z_put_options_t,
         z_session_drop, z_session_loan, z_session_move, z_view_keyexpr_from_str,
         z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+        Z_CONFIG_MODE_KEY,
     };
     use wz_session_core::close_reason::CloseReason;
     use wz_session_core::link_restriction::LinkSlot;
 
-    use super::super::teardown_after_the_peer::{answered, batch, opened, say, CLOSE};
+    use super::super::teardown_after_the_peer::{answered, batch, say, CLOSE};
     use super::*;
 
     /// pico's `Z_CONGESTION_CONTROL_BLOCK`.
@@ -163,9 +164,65 @@ mod stand_ins {
         LinkSlot::dial(0).expect("a build dials one endpoint").get()
     }
 
+    /// The modes a session here is opened in: a client's transport is its one link, a peer's stands
+    /// without it.
+    pub(in super::super) const MODES: &[&CStr] = &[
+        c"client",
+        #[cfg(feature = "peer")]
+        c"peer",
+    ];
+
     /// The locator of `at`.
-    fn locator(at: SocketAddr) -> CString {
-        CString::new(format!("tcp/{at}")).expect("a locator holds no NUL")
+    fn locator(at: &TcpListener) -> String {
+        format!("tcp/{}", at.local_addr().expect("its address"))
+    }
+
+    /// What the open of a session of `mode` that dials `locator` answers, and the session.
+    pub(in super::super) fn open(mode: &CStr, locator: &str) -> (i8, z_owned_session_t) {
+        let locator = CString::new(locator).expect("a locator holds no NUL");
+        // SAFETY: owned values of zero bits are null; every pointer is to a value of this frame, and
+        // the open takes the config.
+        unsafe {
+            let mut config: z_owned_config_t = core::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            for (key, value) in [
+                (Z_CONFIG_MODE_KEY, mode),
+                (Z_CONFIG_CONNECT_KEY, locator.as_c_str()),
+            ] {
+                let stated = zp_config_insert(z_config_loan_mut(&mut config), key, value.as_ptr());
+                assert_eq!(stated, Z_OK);
+            }
+            let mut session: z_owned_session_t = core::mem::zeroed();
+            let code = z_open(&mut session, z_config_move(&mut config), null());
+            (code, session)
+        }
+    }
+
+    /// What a blocking put of `len` bytes on `session` answers.
+    ///
+    /// # Safety
+    /// `session` is a live session.
+    unsafe fn put(session: &z_owned_session_t, len: usize) -> i8 {
+        let value = vec![0x5A; len];
+        let mut view: z_view_keyexpr_t = core::mem::zeroed();
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut view, c"cause/reset".as_ptr()),
+            Z_OK
+        );
+        let mut payload = core::mem::zeroed();
+        assert_eq!(
+            z_bytes_copy_from_buf(&mut payload, value.as_ptr(), len),
+            Z_OK
+        );
+        let mut options: z_put_options_t = core::mem::zeroed();
+        z_put_options_default(&mut options);
+        options.congestion_control = CONGESTION_BLOCK;
+        z_put(
+            z_session_loan(session),
+            z_view_keyexpr_loan(&view),
+            z_bytes_move(&mut payload),
+            &options,
+        )
     }
 
     /// A blocking put waits for the room of a link whose peer reads nothing, and the peer resets the
@@ -174,72 +231,66 @@ mod stand_ins {
     /// by a put that tells a loss its own write did not meet as one of a cause unknown.
     #[test]
     fn a_put_whose_link_is_reset_in_its_wait_for_room_tells_the_reset() {
-        const VALUE: [u8; 40_000] = [0x5A; 40_000];
-        const PUT_AT_MOST: usize = 10_000;
+        const PUT_AT_MOST: usize = 100_000;
         /// How long the count of the puts rests before one of them is taken as waiting.
         const RESTS: Duration = Duration::from_millis(200);
         let _program = crate::programs::admit();
-        let at = TcpListener::bind(("127.0.0.1", 0)).expect("a port of the loopback");
-        let endpoint = locator(at.local_addr().expect("its address"));
-        let (made, over) = (AtomicUsize::new(0), AtomicBool::new(false));
-        std::thread::scope(|threads| {
-            threads.spawn(|| {
-                let stream = answered(&at);
-                // What was not read as the socket closes is answered with a reset.
-                let mut last = 0;
-                loop {
-                    std::thread::sleep(RESTS);
-                    let now = made.load(Ordering::SeqCst);
-                    if over.load(Ordering::SeqCst) || (now > 0 && now == last) {
-                        break;
+        let told_in = |mode: &CStr, len: usize| {
+            let at = TcpListener::bind(("127.0.0.1", 0)).expect("a port of the loopback");
+            let (made, over) = (AtomicUsize::new(0), AtomicBool::new(false));
+            std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    let stream = answered(&at);
+                    let mut last = 0;
+                    loop {
+                        std::thread::sleep(RESTS);
+                        let now = made.load(Ordering::SeqCst);
+                        if over.load(Ordering::SeqCst) || (now > 0 && now == last) {
+                            break;
+                        }
+                        last = now;
                     }
-                    last = now;
-                }
-                drop(stream);
-            });
-            // SAFETY: each handle is made here and let go of once.
-            unsafe {
-                let mut session = opened(&endpoint);
-                let mut view: z_view_keyexpr_t = core::mem::zeroed();
-                assert_eq!(
-                    z_view_keyexpr_from_str(&mut view, c"cause/reset".as_ptr()),
-                    Z_OK
-                );
+                    // What was not read as the socket closes is answered with a reset.
+                    drop(stream);
+                });
+                let (code, mut session) = open(mode, &locator(&at));
+                assert_eq!(code, Z_OK, "the session of a {mode:?} opens");
                 let before = record().serial;
                 let refused = (0..PUT_AT_MOST)
                     .map(|_| {
                         made.fetch_add(1, Ordering::SeqCst);
-                        let mut payload = core::mem::zeroed();
-                        let copied =
-                            z_bytes_copy_from_buf(&mut payload, VALUE.as_ptr(), VALUE.len());
-                        assert_eq!(copied, Z_OK);
-                        let mut options: z_put_options_t = core::mem::zeroed();
-                        z_put_options_default(&mut options);
-                        options.congestion_control = CONGESTION_BLOCK;
-                        z_put(
-                            z_session_loan(&session),
-                            z_view_keyexpr_loan(&view),
-                            z_bytes_move(&mut payload),
-                            &options,
-                        )
+                        // SAFETY: the session is this scope's.
+                        unsafe { put(&session, len) }
                     })
                     .find(|&code| code != Z_OK);
                 let told = record();
                 over.store(true, Ordering::SeqCst);
-                assert_eq!(refused, Some(Z_ERR_TRANSPORT_TX_FAILED));
-                assert_eq!(
-                    (told.serial, told.kind, told.slot, told.links_lost),
-                    (before + 1, ZEXT_LINK_CAUSE_RESET, dialled(), 1),
-                    "the host's number, {}",
-                    told.native
-                );
-                assert_eq!(
-                    std::io::Error::from_raw_os_error(told.native).kind(),
-                    std::io::ErrorKind::ConnectionReset
-                );
-                z_session_drop(z_session_move(&mut session));
-            }
-        });
+                // SAFETY: the session is let go of once.
+                unsafe { z_session_drop(z_session_move(&mut session)) };
+                let host = std::io::Error::from_raw_os_error(told.native).kind();
+                (
+                    refused,
+                    told.serial.wrapping_sub(before),
+                    (told.kind, told.slot, told.links_lost),
+                    host,
+                )
+            })
+        };
+        let reset = (
+            Some(Z_ERR_TRANSPORT_TX_FAILED),
+            1,
+            (ZEXT_LINK_CAUSE_RESET, dialled(), 1),
+            std::io::ErrorKind::ConnectionReset,
+        );
+        let rows: Vec<_> = MODES
+            .iter()
+            .flat_map(|&mode| [(mode, 1_000), (mode, 40_000)])
+            .collect();
+        let told: Vec<_> = (rows.iter())
+            .map(|&(mode, len)| ((mode, len), told_in(mode, len)))
+            .collect();
+        let right: Vec<_> = rows.iter().map(|&row| (row, reset)).collect();
+        assert_eq!(told, right);
     }
 
     /// An open whose peer closes each handshake says that the peer did, and for what, though the last
@@ -248,17 +299,10 @@ mod stand_ins {
     #[test]
     fn an_open_whose_peer_closes_its_handshakes_tells_the_peers_reason() {
         let _program = crate::programs::admit();
-        for (reason, kind) in [
-            (CloseReason::Generic, ZEXT_LINK_CAUSE_PEER_REFUSED),
-            (CloseReason::Unsupported, ZEXT_LINK_CAUSE_PEER_REFUSED),
-            (CloseReason::Invalid, ZEXT_LINK_CAUSE_PEER_REFUSED),
-            (CloseReason::MaxSessions, ZEXT_LINK_CAUSE_PEER_FULL),
-            (CloseReason::MaxLinks, ZEXT_LINK_CAUSE_PEER_FULL),
-        ] {
+        let told_of = |mode: &CStr, reason: CloseReason| {
             let at = TcpListener::bind(("127.0.0.1", 0)).expect("a port of the loopback");
-            let endpoint = locator(at.local_addr().expect("its address"));
             let over = AtomicBool::new(false);
-            let (code, told) = std::thread::scope(|threads| {
+            std::thread::scope(|threads| {
                 threads.spawn(|| {
                     while let Ok((mut stream, _)) = at.accept() {
                         if over.load(Ordering::SeqCst) {
@@ -268,30 +312,33 @@ mod stand_ins {
                         say(&mut stream, &[CLOSE, reason as u8]);
                     }
                 });
-                // SAFETY: owned values of zero bits are null, and the open takes the config.
-                let answer = unsafe {
-                    let mut config: z_owned_config_t = core::mem::zeroed();
-                    assert_eq!(z_config_default(&mut config), Z_OK);
-                    let of = z_config_loan_mut(&mut config);
-                    assert_eq!(
-                        zp_config_insert(of, Z_CONFIG_CONNECT_KEY, endpoint.as_ptr()),
-                        Z_OK
-                    );
-                    let mut session: z_owned_session_t = core::mem::zeroed();
-                    let code = z_open(&mut session, z_config_move(&mut config), null());
-                    (code, record())
-                };
+                let (code, _refused) = open(mode, &locator(&at));
+                let told = record();
                 over.store(true, Ordering::SeqCst);
                 // The stand-in's last wait ends with a dial of the test's own.
                 let _ = std::net::TcpStream::connect(at.local_addr().expect("its address"));
-                answer
-            });
-            assert_ne!(code, Z_OK, "{reason:?}");
-            assert_eq!(
-                (told.kind, told.native, told.slot),
-                (kind, reason as i32, dialled()),
-                "{reason:?}"
-            );
-        }
+                assert_ne!(code, Z_OK, "{mode:?} {reason:?}");
+                (told.kind, told.native, told.slot)
+            })
+        };
+        let rows: Vec<_> = MODES
+            .iter()
+            .flat_map(|&mode| {
+                [
+                    (mode, CloseReason::Generic, ZEXT_LINK_CAUSE_PEER_REFUSED),
+                    (mode, CloseReason::Unsupported, ZEXT_LINK_CAUSE_PEER_REFUSED),
+                    (mode, CloseReason::Invalid, ZEXT_LINK_CAUSE_PEER_REFUSED),
+                    (mode, CloseReason::MaxSessions, ZEXT_LINK_CAUSE_PEER_FULL),
+                    (mode, CloseReason::MaxLinks, ZEXT_LINK_CAUSE_PEER_FULL),
+                ]
+            })
+            .collect();
+        let told: Vec<_> = (rows.iter())
+            .map(|&(mode, reason, _)| (mode, reason, told_of(mode, reason)))
+            .collect();
+        let right: Vec<_> = (rows.iter())
+            .map(|&(mode, reason, kind)| (mode, reason, (kind, reason as i32, dialled())))
+            .collect();
+        assert_eq!(told, right);
     }
 }
