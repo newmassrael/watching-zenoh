@@ -1710,9 +1710,8 @@ mod tests {
     }
 
     /// A session whose every endpoint is of a link that reads no TLS key opens past what cannot be
-    /// read of the keys it states, which make no link of it. The CONTROL is the session of no
-    /// endpoint, which dials the node its scouting finds. Turned red by [`session_ends`] reading the
-    /// session's keys where no endpoint does.
+    /// read of the keys it states, which make no link of it. Turned red by [`session_ends`]
+    /// reading the session's keys where no endpoint does.
     #[test]
     fn a_session_of_no_tls_endpoint_reads_no_tls_file() {
         for end in [Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY] {
@@ -1725,11 +1724,20 @@ mod tests {
             let tls = session_tls(&config(&keys)).expect("no link reads them");
             assert!(!tls.states_material(), "{end:#x}");
         }
-        assert_eq!(
-            session_tls(&config(&UNREADABLE)).err(),
-            Some(Z_EINVAL),
-            "CONTROL"
-        );
+    }
+
+    /// A session of no endpoint dials the node its scouting finds, which may be of any link, so
+    /// what cannot be read of its keys opens it all the same, as pico's open reads none of them
+    /// before it dials: nothing of the material is made of the half that was read. Turned red by
+    /// a found node's dial taken for one the config states.
+    #[test]
+    fn a_session_that_scouts_opens_past_an_unreadable_file() {
+        let mut keys = UNREADABLE.to_vec();
+        keys.push((Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64));
+        for keys in [&UNREADABLE[..], &keys] {
+            let tls = session_tls(&config(keys)).expect("no endpoint leans on the file");
+            assert!(!tls.states_material());
+        }
     }
 
     /// A `quic/` link is made of the session's material whatever its locator states, so one
@@ -1757,14 +1765,37 @@ mod tests {
         #[test]
         fn a_session_that_gossips_reads_its_own_material() {
             let whole = format!("tls/127.0.0.1:7447#{OWN_KEYS}");
-            let opened = |mode| {
-                let mut keys = UNREADABLE.to_vec();
-                keys.push((Z_CONFIG_MODE_KEY, mode));
-                keys.push((Z_CONFIG_CONNECT_KEY, whole.as_str()));
-                session_tls(&config(&keys)).map(|_| ())
+            let read = |mode| {
+                let tls = session_tls(&config(&[
+                    (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64),
+                    (Z_CONFIG_MODE_KEY, mode),
+                    (Z_CONFIG_CONNECT_KEY, whole.as_str()),
+                ]));
+                tls.expect("readable keys").session.root_ca_pem
             };
-            assert_eq!(opened("peer"), Err(Z_EINVAL));
-            assert_eq!(opened("client"), Ok(()));
+            assert_eq!(read("peer").as_deref(), Some(b"SESSION".as_slice()));
+            assert_eq!(read("client"), None);
+        }
+
+        /// A peer told of a node opens past what of its keys cannot be read, as a session that
+        /// scouts does, and one whose listener is made of them is refused still. Turned red by a
+        /// told node's dial taken for one the config states, or by a listener's file passed over
+        /// with it.
+        #[test]
+        fn a_session_that_gossips_opens_past_an_unreadable_file_its_listener_does_not_read() {
+            let whole = format!("tls/127.0.0.1:7447#{OWN_KEYS}");
+            let opened = |key, endpoint| {
+                let mut keys = UNREADABLE.to_vec();
+                keys.push((Z_CONFIG_MODE_KEY, "peer"));
+                keys.push((key, endpoint));
+                session_tls(&config(&keys)).map(|tls| tls.session.root_ca_pem)
+            };
+            assert_eq!(opened(Z_CONFIG_CONNECT_KEY, whole.as_str()), Ok(None));
+            assert_eq!(opened(Z_CONFIG_LISTEN_KEY, whole.as_str()), Ok(None));
+            assert_eq!(
+                opened(Z_CONFIG_LISTEN_KEY, "tls/127.0.0.1:7447"),
+                Err(Z_EINVAL)
+            );
         }
     }
 
