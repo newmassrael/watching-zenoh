@@ -445,14 +445,19 @@ pub trait GroupReceive {
         false
     }
 
-    /// Ask whether `iface`, the interface the group's endpoint names, is still what the half was
-    /// joined by, and end the link where it is another by now, as a failed receive ends it
-    /// ([`Self::failed`]): the name on another device, or the address the group is sent from no
-    /// longer that device's. Asked at each beacon of the session, so it takes no memory and waits
-    /// for nothing while the answer is yes. The provided form asks nothing, for a stack whose
-    /// groups are joined by no interface's name.
-    fn look_at_interface(&mut self, iface: &str) {
-        let _ = iface;
+    /// Ask what became of the interface the half was joined by, which `iface` names where the
+    /// group's endpoint names one, and end the link where a join now would stand on another, as a
+    /// failed receive ends it ([`Self::failed`]): the name on another device, or the address the
+    /// group is sent from no longer that device's. Whether it is away: gone, down or without an
+    /// address, with none to join in its place, so the link is kept for its return.
+    ///
+    /// Asked at each beacon of a group whose endpoint names an interface, where it takes no memory
+    /// and waits for nothing while the interface stands, and of any group once the host `refused`
+    /// it a send, until the interface is back. The provided form asks nothing, for a stack whose
+    /// groups are joined by no interface of a host.
+    fn look_at_interface(&mut self, iface: Option<&str>, refused: bool) -> bool {
+        let _ = (iface, refused);
+        false
     }
 
     /// Whether [`Self::await_input`] waits: a half whose socket's receive itself waits, for at
@@ -545,8 +550,8 @@ impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
         (**self).failed()
     }
 
-    fn look_at_interface(&mut self, iface: &str) {
-        (**self).look_at_interface(iface);
+    fn look_at_interface(&mut self, iface: Option<&str>, refused: bool) -> bool {
+        (**self).look_at_interface(iface, refused)
     }
 
     fn carrier_up(&self) -> bool {
@@ -1182,8 +1187,8 @@ impl<A: GroupReceive, B: GroupReceive> GroupReceive for EitherGroup<A, B> {
         on_group!(self, half => half.failed())
     }
 
-    fn look_at_interface(&mut self, iface: &str) {
-        on_group!(self, half => half.look_at_interface(iface))
+    fn look_at_interface(&mut self, iface: Option<&str>, refused: bool) -> bool {
+        on_group!(self, half => half.look_at_interface(iface, refused))
     }
 
     fn carrier_up(&self) -> bool {

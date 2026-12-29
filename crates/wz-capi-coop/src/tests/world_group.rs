@@ -109,12 +109,13 @@ impl SplitGroup for Sender {
 }
 
 /// What a test holds of the interface a member's endpoint names: the names the member asked it
-/// by, whether the name moved since, which the next ask finds once, and how often the member
-/// joined by it.
+/// by, whether the name moved since, which the next ask finds once, whether the interface is away,
+/// and how often the member joined by it.
 #[derive(Debug, Default)]
 struct Lan {
     asked: std::sync::Mutex<Vec<String>>,
     moved: std::sync::atomic::AtomicBool,
+    away: std::sync::atomic::AtomicBool,
     joins: std::sync::atomic::AtomicUsize,
     /// The one number each join's socket is waited on by, as a host gives a socket the number of
     /// one closed before it; 0 for the number the world gives.
@@ -137,11 +138,14 @@ impl GroupReceive for Receiver {
         self.gone
     }
 
-    fn look_at_interface(&mut self, iface: &str) {
-        if let Some(lan) = self.lan {
-            lan.asked.lock().unwrap().push(iface.to_owned());
-            self.gone |= lan.moved.swap(false, std::sync::atomic::Ordering::Relaxed);
-        }
+    fn look_at_interface(&mut self, iface: Option<&str>, _refused: bool) -> bool {
+        let Some(lan) = self.lan else {
+            return false;
+        };
+        let iface = iface.unwrap_or_default().to_owned();
+        lan.asked.lock().unwrap().push(iface);
+        self.gone |= lan.moved.swap(false, std::sync::atomic::Ordering::Relaxed);
+        lan.away.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
@@ -449,6 +453,109 @@ fn a_member_asks_for_its_interfaces_name_at_each_beacon() {
         }
         assert_eq!(lan.asked.lock().unwrap().len(), 0, "no name to ask for");
         SessionDrive::close(&*unnamed);
+    });
+}
+
+/// A member the host refused a send stays in its group while its interface is away, asks for it a
+/// twentieth of a second apart for a second and then no more than its joins are tried, and tells the
+/// group of itself as it comes back; it joins again where another took the interface's place. The
+/// endpoint names no interface, so nothing but the refusal asks. CONTROLS: nothing is asked before
+/// the refusal, nor again while no time passes, and nothing is sent of the asking. Turned red by a
+/// refused send that ends the group's link, by one that has nothing asked
+/// (`GroupPump::look_at_interface`), by a pace that does not slow (`Looks`), and by a return the
+/// members hear of at the next beacon alone.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_refused_send_keeps_the_member_in_its_group_until_its_interface_is_back() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use wz_capi_port::SessionDrive;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let lan: &'static Lan = Box::leak(Box::default());
+        let groups = WorldGroups {
+            host: SESSION_HOST,
+            lan: Some(lan),
+        };
+        let unnamed = |config: &mut crate::tests::Stated| {
+            config.groups[0].endpoint = "udp/239.7.7.7:7447".to_owned();
+        };
+        let member = open_member_on(&sim, groups, 0xb4, unnamed, |_| {});
+        // A step that reads nothing twice, so what the first left due is made.
+        let turn = |ms| {
+            sim.advance_ms(ms);
+            for _ in 0..3 {
+                assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+            }
+        };
+        let asked = || lan.asked.lock().unwrap().len();
+        turn(1_000);
+        assert_eq!(asked(), 0, "CONTROL: nothing was refused ({seed:#x})");
+        lan.away.store(true, Relaxed);
+        sim.refuse_next_datagram_of(SESSION_HOST, 0, libc::ENETUNREACH);
+        turn(1_000);
+        assert_eq!(asked(), 1, "asked for once refused ({seed:#x})");
+        turn(0);
+        assert_eq!(asked(), 1, "CONTROL: no time passed ({seed:#x})");
+        turn(50);
+        turn(50);
+        assert_eq!(asked(), 3, "asked for again soon ({seed:#x})");
+        let sent = sim.sent_to_group(GROUP_AT);
+        lan.away.store(false, Relaxed);
+        turn(50);
+        assert_eq!(asked(), 4, "found back ({seed:#x})");
+        assert!(
+            sim.sent_to_group(GROUP_AT) > sent,
+            "the group is told at once ({seed:#x})"
+        );
+        turn(100);
+        assert_eq!(asked(), 4, "it stands ({seed:#x})");
+
+        lan.away.store(true, Relaxed);
+        sim.refuse_next_datagram_of(SESSION_HOST, 0, libc::ENETUNREACH);
+        turn(1_000);
+        for _ in 0..20 {
+            turn(50);
+        }
+        assert_eq!(asked(), 25, "a second of it ({seed:#x})");
+        turn(900);
+        assert_eq!(asked(), 25, "as far apart as the joins ({seed:#x})");
+        assert!(member.has_transport(), "in the group still ({seed:#x})");
+        assert_eq!(lan.joins.load(Relaxed), 1, "one join of it all ({seed:#x})");
+        SessionDrive::close(&*member);
+        drop(member);
+
+        let lan: &'static Lan = Box::leak(Box::default());
+        let groups = WorldGroups {
+            host: SESSION_HOST,
+            lan: Some(lan),
+        };
+        let member = open_member_on(&sim, groups, 0xb5, unnamed, |_| {});
+        let turn = |ms| {
+            sim.advance_ms(ms);
+            for _ in 0..3 {
+                assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+            }
+        };
+        turn(1_000);
+        lan.moved.store(true, Relaxed);
+        sim.refuse_next_datagram_of(SESSION_HOST, 0, libc::ENETUNREACH);
+        turn(1_000);
+        turn(0);
+        assert_eq!(lan.joins.load(Relaxed), 2, "joined again ({seed:#x})");
+        assert!(member.has_transport(), "in the group again ({seed:#x})");
+        SessionDrive::close(&*member);
     });
 }
 
