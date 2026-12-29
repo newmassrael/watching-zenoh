@@ -2740,12 +2740,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if awaits {
             let mut turn = self.engine.place_turn();
             let (key, mut session) = turn.split();
+            let mut waits = true;
             notes.hold_row(
                 key,
                 super::group::LendTx::new(&mut |tx| {
                     if let Some(mut held) = session.live() {
                         // Those kept ahead of a JOIN that left are not this one's to wait with.
                         answer_awaited(&mut held.0, notes, tx);
+                        // Another thread's send may have taken it ahead meanwhile.
+                        waits = notes.awaits_join();
+                        if !waits {
+                            return;
+                        }
                         let kept = held.0.hand().owe_member_ask(face, record);
                         notes.await_join(if kept {
                             super::group::AWAITS_ASKS
@@ -2756,7 +2762,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     }
                 }),
             );
-            return false;
+            if waits {
+                return false;
+            }
         }
         // Chosen before either closure is made: neither carries the other's code, and a build
         // without `answer-once` makes the first alone.

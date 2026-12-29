@@ -171,7 +171,8 @@ impl Nodes {
 
     /// Turn the world until each knows the other both ways.
     fn meet(&self, sim: &Sim) {
-        sim.turns_until("each node to know the other both ways", || {
+        // The one that opened first answers the other once its own JOIN is old enough.
+        sim.turns_with_time(5, "each node to know the other both ways", || {
             self.says.faces_up() == 1
                 && self.hears.faces_up() == 1
                 && self.says.group_member_zids() == [vec![HEARS; 4]]

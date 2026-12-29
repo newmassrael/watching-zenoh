@@ -4465,6 +4465,10 @@ where
     // Every message of the session leaves by the row's send part (`GroupTx::join_if_awaited`).
     const JOINS_AHEAD: bool = true;
 
+    fn join_awaited(&mut self) {
+        self.shared.await_join(JOIN_AWAITED);
+    }
+
     fn joined_beside(&mut self) -> Option<bool> {
         (self.shared.awaits(JOIN_UNTOLD) && self.shared.take_awaits(JOIN_UNTOLD) != 0)
             .then(|| !self.shared.awaits(JOIN_AWAITED))
@@ -4973,14 +4977,19 @@ impl<
         let Some(table) = self.member_table() else {
             return false;
         };
-        if table.join_due_ms() != u64::MAX {
-            self.cells().await_join(JOIN_AWAITED);
-        }
+        let _ = self.awaits_join();
         table.take_owed_join()
     }
 
     /// Whether a member met is still to hear a JOIN of this session, and drops all else it sends.
+    /// Under the session's lock.
     pub(super) fn awaits_join(&self) -> bool {
+        if self
+            .member_table()
+            .is_some_and(MemberTable::tells_owed_join)
+        {
+            self.cells().await_join(JOIN_AWAITED);
+        }
         self.cells().awaits(JOIN_AWAITED)
     }
 

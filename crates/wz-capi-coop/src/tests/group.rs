@@ -12388,6 +12388,11 @@ mod member_interest {
             .select_repeated_current_interest(value)
             .expect("a test build admits either value");
         let session = open_member_under(&network, 1, config, policy).expect("the member joins");
+        // The session says its JOIN to the member ahead of what it subscribes, so no ask waits for one.
+        hand_in(&network, 1, ASKING, &beacon(ASKING));
+        read_until(&session, "the member that asks", || {
+            session.group_member_zids().len() == 1
+        });
         let _subscribed: Vec<_> = keys.iter().map(|key| subscribe(&session, key)).collect();
         let since = network.datagrams.lock().unwrap().len();
         ask_in_frame(&network, interests);
