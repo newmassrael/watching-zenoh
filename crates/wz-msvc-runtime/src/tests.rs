@@ -894,7 +894,7 @@ mod labels {
         // check reads it and returns when the value is equal.
         unsafe {
             assert_eq!(
-                label_entry(core::ptr::null_mut(), 1, core::ptr::null_mut()),
+                label_entry(0x1000 as *mut c_void, 1, 0x2000 as *mut c_void),
                 1
             );
             let cookie = core::ptr::read_volatile(&raw const LABEL_COOKIE);
