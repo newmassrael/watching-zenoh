@@ -278,6 +278,12 @@ fn is_wide_space(c: char) -> bool {
     )
 }
 
+/// Whether the decimal digits `text` begins with are a `0` and more, which no number of JSON5 is
+/// written with.
+fn leads_with_zero(text: &[u8]) -> bool {
+    matches!(text, [b'0', b'0'..=b'9', ..])
+}
+
 /// How many bytes the number `text` begins with is written in, or what it lacks.
 fn number_len(text: &[u8]) -> Result<usize, &'static str> {
     let unsigned = match text {
@@ -295,6 +301,8 @@ fn number_len(text: &[u8]) -> Result<usize, &'static str> {
             return Err("hex digits after 0x");
         }
         after
+    } else if leads_with_zero(unsigned) {
+        return Err("no digit after a leading 0");
     } else {
         let mut after = past(unsigned, u8::is_ascii_digit);
         if let [b'.', fraction @ ..] = after {
@@ -637,17 +645,20 @@ impl<'a> Lexer<'a> {
         })
     }
 
-    /// How many bytes ahead the next escape or `stop` is, or the end of the text: both are ASCII
-    /// and so no part of another character.
+    /// How many bytes ahead the next escape, `stop` or line's end that no string holds is, or the
+    /// end of the text: each is ASCII and so no part of another character.
     #[inline]
     fn run_to(&self, stop: u8) -> usize {
         run_len(self.rest.as_bytes(), |word| {
-            first_of(word, b'\\') | first_of(word, stop)
+            first_of(word, b'\\')
+                | first_of(word, stop)
+                | first_of(word, b'\n')
+                | first_of(word, b'\r')
         })
     }
 
     /// The one implementation of a string body with an escape in it, or with no
-    /// closing quote. With `quote` it scans to and past the closing quote;
+    /// closing quote on the line it begins in. With `quote` it scans to and past the closing quote;
     /// without it (a decode over an already-scanned body) it runs to the end
     /// of the text. Pieces go to `out` if given: each run between two escapes
     /// whole, and each escape's value.
@@ -675,6 +686,9 @@ impl<'a> Lexer<'a> {
                     None => Ok(()),
                 };
             };
+            if matches!(c, b'\n' | b'\r') {
+                return Err(self.err("a closing quote before the line ends"));
+            }
             self.advance(1);
             match c {
                 b'\\' => {
@@ -773,6 +787,9 @@ impl<'a> Lexer<'a> {
     #[cfg(feature = "alloc")]
     pub(crate) fn digits(&mut self) -> Option<u64> {
         let text = self.rest.as_bytes();
+        if leads_with_zero(text) {
+            return None;
+        }
         let mut value = 0u64;
         let mut rest = text;
         while let [digit @ b'0'..=b'9', after @ ..] = rest {
@@ -1003,6 +1020,8 @@ mod tests {
             ("1.5e+z", "exponent digits"),
             ("Inf", "a number"),
             ("-Nan", "a number"),
+            ("007", "no digit after a leading 0"),
+            ("-01.5", "no digit after a leading 0"),
         ] {
             let mut lex = Lexer::new(doc);
             let refused = lex.number().unwrap_err();
@@ -1307,6 +1326,12 @@ mod tests {
             ("'a\\", 3, "an escape after backslash"),
             ("'ab", 3, "a closing quote"),
             ("'ab\"", 4, "a closing quote"),
+            ("'ab\nc'", 3, "a closing quote before the line ends"),
+            (
+                "\"\\n\u{e9}\r\n\"",
+                5,
+                "a closing quote before the line ends",
+            ),
             ("1ab1", 0, "a quoted string"),
             ("\u{e9}ab\u{e9}", 0, "a quoted string"),
         ] {
