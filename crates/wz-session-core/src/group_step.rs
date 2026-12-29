@@ -101,6 +101,24 @@ pub struct OwnDues {
     pub alive_ms: u64,
 }
 
+impl OwnDues {
+    /// Whether the group's members may have let go of this node by `now_ms`, its tick that runs
+    /// `interval_ms` long and not ended yet: the longest the node is silent before its keep-alive
+    /// is due, and then what the lease `params` states leaves past that
+    /// ([`crate::lease::lease_left_us`]), which only a node kept from its sends for that long uses
+    /// up. A member that let go of it drops all it sends until its next JOIN, so its next send is
+    /// one. A group that keeps no tick is kept by its beacons, and is judged by the next of them.
+    pub fn may_be_let_go(&self, params: &MulticastParams, interval_ms: u64, now_ms: u64) -> bool {
+        let (due_ms, interval_ms) = match self.alive_ms {
+            u64::MAX => (self.join_ms, params.join_interval_ms),
+            alive_ms => (alive_ms, interval_ms),
+        };
+        let pace = params.policy.keep_alive_pace();
+        let left_us = crate::lease::lease_left_us(params.lease_ms, interval_ms, pace);
+        now_ms >= due_ms.saturating_add(left_us / 1_000)
+    }
+}
+
 /// What the holder of a group's session sends and runs beside the session's own messages, which
 /// the step asks at its fixed points.
 pub trait GroupHost<L: GroupLink + ?Sized> {
@@ -1028,14 +1046,22 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
                 self.alive_due_ms = dues.alive_ms;
             }
             let mut begun_ms = None;
-            let join = (now >= self.beacon_due_ms).then_some(params);
-            if join.is_some() {
-                self.beacon_due_ms = next_due(self.beacon_due_ms, now, params.join_interval_ms);
-            }
-            // The tick ends after the beacon, whose JOIN is speech in it, as zenoh-pico's JOIN task
-            // marks its transport as having transmitted.
             #[cfg(feature = "transport-keepalive")]
             let mut tick = self.alive_tick(now, params, table, held, &mut begun_ms);
+            // A KeepAlive tells a member that let go of this node nothing: a tick that ends that
+            // late ends with a JOIN.
+            #[cfg(feature = "transport-keepalive")]
+            let let_go = (tick.as_ref())
+                .is_some_and(|tick| self.own_dues().may_be_let_go(params, tick.0, now));
+            #[cfg(not(feature = "transport-keepalive"))]
+            let let_go = false;
+            let beacon_due = now >= self.beacon_due_ms;
+            if beacon_due {
+                self.beacon_due_ms = next_due(self.beacon_due_ms, now, params.join_interval_ms);
+            }
+            // The tick ends after the JOIN, which is speech in it, as zenoh-pico's JOIN task marks
+            // its transport as having transmitted.
+            let join = (beacon_due || let_go).then_some(params);
             #[cfg(feature = "transport-keepalive")]
             let end_tick = tick.as_mut().map(|(interval_ms, next_ms)| TickEnd {
                 now_ms: now,
@@ -3278,6 +3304,70 @@ mod tests {
         at(&mut host, &mut wire, 2 * tick);
         assert_eq!(keep_alives(&wire), 1, "CONTROL: the tick the step ended");
         assert_eq!(host.told[2..], [(dues(3 * tick), Some(tick))]);
+    }
+
+    /// A tick that ends so late that a member may have let go of this node meanwhile ends with a
+    /// JOIN, which the member meets it by again, and with no KeepAlive, which it would drop. The
+    /// CONTROL is the tick that ends a millisecond sooner, with its KeepAlive alone. Turned red by a
+    /// step that beacons at its beacon's due alone (`GroupStep::own_sends` without `let_go`), or by
+    /// a tick counted late from another instant (`OwnDues::may_be_let_go`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_tick_that_ends_past_what_the_lease_leaves_ends_with_a_join() {
+        let mine = MulticastParams {
+            lease_ms: 3_000,
+            join_interval_ms: 60_000,
+            ..params([0xAA, 0xBB, 0xCC, 0xDD])
+        };
+        let conf = mine.keep_alive().expect("a pico group keeps alive");
+        let tick = conf.interval_ms(mine.lease_ms);
+        let pace = mine.policy.keep_alive_pace();
+        let left = crate::lease::lease_left_us(mine.lease_ms, tick, pace) / 1_000;
+        for (late, sent) in [(left - 1, (2, 1)), (left, (2, 0))] {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            let mut host = Alive::default();
+            for now_ms in [0, tick, 2 * tick + late] {
+                alive_at(
+                    &mine,
+                    &mut dispatcher,
+                    &mut wire,
+                    &mut step,
+                    &mut host,
+                    now_ms,
+                );
+            }
+            assert_eq!(
+                (wire.sent.len(), keep_alives(&wire)),
+                sent,
+                "the first JOIN, and what a tick {late} ms late ended with"
+            );
+            assert_eq!(
+                step.own_dues().join_ms,
+                mine.join_interval_ms,
+                "the beacon stays due where it was"
+            );
+        }
+    }
+
+    /// A group that keeps no tick is judged by its beacon: its members may have let go of it once
+    /// the lease leaves nothing past the beacon it owes. The CONTROL is the millisecond before, and
+    /// a group that left, which owes nothing for good. Turned red by a judgement that reads the
+    /// tick alone, which never comes in such a group (`OwnDues::may_be_let_go`).
+    #[test]
+    fn a_group_that_keeps_no_tick_is_let_go_of_by_its_overdue_beacon() {
+        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+        let pace = mine.policy.keep_alive_pace();
+        let left = crate::lease::lease_left_us(mine.lease_ms, mine.join_interval_ms, pace) / 1_000;
+        let dues = |join_ms| OwnDues {
+            join_ms,
+            alive_ms: u64::MAX,
+        };
+        assert!(!dues(7_000).may_be_let_go(&mine, 0, 7_000 + left - 1));
+        assert!(dues(7_000).may_be_let_go(&mine, 0, 7_000 + left));
+        assert!(!dues(u64::MAX).may_be_let_go(&mine, 0, u64::MAX - 1));
     }
 
     /// A group whose steps come late, each by less than a tick, beacons and ends its ticks where one
