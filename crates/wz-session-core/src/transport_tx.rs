@@ -1625,10 +1625,10 @@ pub(crate) struct RouteGroup {
 enum GroupWay {
     #[default]
     Not = 0,
-    #[cfg(all(feature = "alloc", wz_data_send))]
+    #[cfg(all(feature = "session-unicast", feature = "alloc", wz_data_send))]
     InPlace = 1,
     AtOnce = 2,
-    #[cfg(all(feature = "alloc", wz_data_send))]
+    #[cfg(all(feature = "session-unicast", feature = "alloc", wz_data_send))]
     Tried = 3,
 }
 
@@ -1672,7 +1672,7 @@ impl RouteGroup {
             use crate::link::LinkDropCause;
             match self.of {
                 GroupWay::Not => false,
-                #[cfg(all(feature = "alloc", wz_data_send))]
+                #[cfg(all(feature = "session-unicast", feature = "alloc", wz_data_send))]
                 GroupWay::Tried => matches!(cause, LinkDropCause::NoRoom),
                 _ => matches!(cause, LinkDropCause::NoRoom | LinkDropCause::Refused),
             }
@@ -2796,7 +2796,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     #[cfg(wz_data_send)]
     #[inline(always)]
     pub(crate) fn links_wait(&self) -> bool {
-        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        #[cfg(all(
+            feature = "session-multicast",
+            feature = "session-unicast",
+            feature = "alloc"
+        ))]
         if matches!(self.group.of, GroupWay::InPlace | GroupWay::Tried) {
             return true;
         }

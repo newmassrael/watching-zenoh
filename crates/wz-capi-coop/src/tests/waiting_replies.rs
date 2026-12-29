@@ -829,6 +829,92 @@ fn a_reply_held_for_a_link_that_ends_is_counted_lost() {
     }
 }
 
+/// The replies held for a link the session dialled, and the Final behind them, are in what that dial
+/// counts lost over its lives, once each, as the link the dial brings up next says: a build that
+/// keeps no totals of the session tells a program of them there. The CONTROLS are that none is counted
+/// while the link stands, and that the next link lost nothing of its own. Turned red by a held reply let
+/// go of with its link and counted on no face (`Session::replies_gone`).
+#[cfg(all(
+    wz_runtime_link_owes,
+    feature = "listen",
+    feature = "push",
+    feature = "link-facts"
+))]
+#[test]
+fn a_reply_held_for_a_dialled_link_that_ends_is_lost_in_its_lives() {
+    const LEN: usize = 100;
+    /// How many of `most` replies were told as sent, what the link counted lost over its lives then, and
+    /// what the one that came after it counts of its own life and over them.
+    fn returns(seed: u64, most: u8, rests_ms: u64) -> (u64, u64, (u64, u64)) {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xe1),
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    tx_queue: TxQueueConf {
+                        expiry_keeps_session: true,
+                        wait_before_close_us: WAIT_US,
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .dial([format!("tcp/{STAND_IN_AT}")]),
+        );
+        sim.steps_until(&engine, 0, "the link to be up", || engine.faces_up() == 1);
+        sim.reads_for_itself(true);
+        let told: Arc<Mutex<Option<u64>>> = Arc::default();
+        let into = told.clone();
+        declare(&engine, "demo/short/**", move |engine, query, row| {
+            let made = (0..most)
+                .take_while(|number| reply_own(engine, query, row, &[*number; LEN]).is_ok());
+            *into.lock().unwrap() = Some(made.count() as u64);
+        });
+        sim.rest(&engine);
+        let lost = || {
+            let (_, _, facts) = engine.face_link_facts_at(0).expect("the dial's face");
+            (
+                facts.messages_lost_this_life.expect("a count kept"),
+                facts.messages_lost_every_life.expect("a count kept"),
+            )
+        };
+        sim.withhold_room(STAND_IN_AT);
+        router.send(Command::Query(RID, "demo/short/a"));
+        sim.steps_until(&engine, 0, "the callback to return", || {
+            told.lock().unwrap().is_some()
+        });
+        for _ in 0..rests_ms {
+            wz_capi_port::SessionDrive::step_once(&*engine, 1).expect("the session steps");
+            sim.clock().advance_ms(1);
+            sim.turn();
+        }
+        let went = told.lock().unwrap().expect("what it was told");
+        let (_, while_up) = lost();
+        sim.end_stream_at(STAND_IN_AT);
+        drop(router);
+        sim.steps_with_time(&engine, 1, "the link to end", || engine.faces_up() == 0);
+        sim.give_room(STAND_IN_AT);
+        let _back = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        sim.steps_with_time(&engine, 1, "the dial's next link", || {
+            engine.faces_up() == 1 && !engine.owes_answers()
+        });
+        (went, while_up, lost())
+    }
+    for rests_ms in [0, 500] {
+        each_seed(|seed| {
+            let (most, ..) = returns(seed, REPLIES, rests_ms);
+            assert!(most > 1 && most < REPLIES.into(), "CONTROL: one refused");
+            assert_eq!(
+                returns(seed, most as u8, rests_ms),
+                (most, 0, (0, most + 1)),
+                "rests {rests_ms} ms, seed {seed:#x}"
+            );
+        });
+    }
+}
+
 /// A session whose policy says so holds no callback up for a slow peer: the reply its link has no room
 /// for is refused at once, and each after it, no wait for room made and no time spent, and the query ends
 /// with an Err before its Final once the link has room, each refused one counted lost, whether the session

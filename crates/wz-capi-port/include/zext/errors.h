@@ -201,8 +201,8 @@
  * addresses, and ZEXT_DATAGRAM_FACT_INTERFACE with it for one address on two
  * interfaces.
  * Never told apart: one address, a group's own or in its #join= list, where a
- * locator names no #iface=, both name one, or one names it by a name and the
- * other by an address. */
+ * locator names no #iface=, both name one, one names it by a name and the
+ * other by an address, or either leaves it to the library (#iface=auto). */
 #define ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31)
 
 /* ---- -33 to -40: a closed key set --------------------------------------- */
