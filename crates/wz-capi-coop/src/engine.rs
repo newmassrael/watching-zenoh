@@ -602,7 +602,7 @@ use pinned::HeldKeys;
 #[cfg(feature = "gossip")]
 pub(crate) mod gossip;
 // The messages that reach a node both on a link and through a group, handed once.
-#[cfg(feature = "group-link-once")]
+#[cfg(wz_two_ways)]
 mod two_ways;
 // The router role: the router core's router over the session's faces, owned by the engine.
 #[cfg(feature = "router")]
@@ -7975,6 +7975,14 @@ fn decided_apart<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     decide(core, legs)
 }
 
+/// What `f` comes to, run in a frame of its own that has returned before its caller goes on: what an
+/// operation is worked out in then lies under none of the sends it makes after.
+#[cfg(any(wz_request_after_take, wz_face_places))]
+#[inline(never)]
+fn in_its_own_frame<U>(f: impl FnOnce() -> U) -> U {
+    f()
+}
+
 /// Run `step` on the session's tables with what their one declaration reads of the session beside
 /// them ([`TakeSide`]).
 fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks, R>(
@@ -9707,7 +9715,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// The numbers of what is sent and heard both on a link and through a group
     /// (`WayNumbers`): `None` for a session whose `group-link-once` policy is off, and for one
     /// of links alone or of groups alone.
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     two_ways: Option<wz_heap::Block<wz_session_core::way_number::WayNumbers>>,
     /// When the engine's router next ticks, on the session's clock in microseconds: a due of the
     /// session's own entry (`Timing::own_timers_us`), zero once a router is made, and moved a period
@@ -10027,10 +10035,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// The node at the other end of the link of the face at place `at` of `faces`, while its link is
     /// up: not that of a link that has yet to come up (`FaceLinks::say_ahead`), and still that of one
     /// whose session ended, whose tokens stand until its loss is told.
-    #[cfg(any(
-        all(feature = "liveliness", wz_counts_others),
-        feature = "group-link-once"
-    ))]
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn peer_at(faces: &FaceTable<Self>, at: usize) -> Option<SessionZid> {
         let face = faces.face(at)?;
         Self::came_up(face)?;
@@ -10285,10 +10290,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
         group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::no_places()
     }
 
-    #[cfg(any(
-        all(feature = "liveliness", wz_counts_others),
-        feature = "group-link-once"
-    ))]
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn node_at(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<SessionZid> {
         let Some(row) = sender.checked_sub(1) else {
             return Self::peer_at(faces, at);
@@ -10319,10 +10321,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
         wz_session_core::face_table::NoPlaces
     }
 
-    #[cfg(any(
-        all(feature = "liveliness", wz_counts_others),
-        feature = "group-link-once"
-    ))]
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn node_at(faces: &FaceTable<Self>, at: usize, _: u64) -> Option<SessionZid> {
         Self::peer_at(faces, at)
     }
@@ -16764,7 +16763,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 link_sets::named_by_peer(own, peer_rows(&self.engine.config), peer.as_deref());
             link_sets::set_face_link(&mut place.row, named);
         }
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         if let Some(ways) = self.engine.two_ways.as_deref_mut() {
             ways.link_up(at);
         }
@@ -18078,7 +18077,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // The numbers of what goes both on a link and to a group, begun where the session's one
         // source says, for a session of both whose policy is on: any other draws nothing for them.
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         let (two_ways, entropy) = {
             let mut entropy = entropy;
             let groups = endpoints.groups.len();
@@ -18233,7 +18232,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).engine.namespace).write(namespace);
-            #[cfg(feature = "group-link-once")]
+            #[cfg(wz_two_ways)]
             addr_of_mut!((*at).engine.two_ways).write(two_ways);
             #[cfg(feature = "router")]
             addr_of_mut!((*at).engine.router_keys).write(router_keys);
@@ -18894,7 +18893,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         face_chains: _,
                         #[cfg(feature = "gossip")]
                             gossip: _,
-                        #[cfg(feature = "group-link-once")]
+                        #[cfg(wz_two_ways)]
                             two_ways: _,
                         #[cfg(feature = "router")]
                             router_tick_us: _,
@@ -20633,7 +20632,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the drop of a row the session took out of its tables is under way
     /// (`RowReleases::settled`): what a test waits on to see an undeclaration on another thread
     /// past its take of the row, where nothing but a call of the row in flight is left to wait for.
-    #[cfg(all(test, wz_send_lock, wz_push_runs, feature = "push", feature = "listen"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_send_lock,
+        wz_push_runs,
+        feature = "push",
+        feature = "listen"
+    ))]
     pub(crate) fn lets_a_row_go(&self) -> bool {
         !self.releases().settled()
     }
@@ -20642,7 +20648,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send-lock form holds it with, to see a send wait for it and the session go on without it.
     /// `held` is handed whether a thread may be waiting for the hold (`MutexGuard::is_awaited`):
     /// what the test waits on to see another thread stand behind the lock, with no time read.
-    #[cfg(all(test, wz_send_lock))]
+    #[cfg(all(test, feature = "std", wz_send_lock))]
     pub(crate) fn holding_the_send_lock_awaited<R>(
         &self,
         held: impl FnOnce(&dyn Fn() -> bool) -> R,
@@ -25384,7 +25390,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Decided under the session's lock alone where the request is written after the take: each
             // face is written what it is owed of the declarations before it (`Self::legs_after_take`).
             #[cfg(wz_request_after_take)]
-            let decided = self.decided(decide);
+            let decided = in_its_own_frame(|| self.decided(decide));
             #[cfg(not(wz_request_after_take))]
             let decided = self.planned_with(Some(&message), decide);
             // The own tokens of a session told each token answer a snapshot before its links are asked,
@@ -25829,7 +25835,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// short of a peer it goes on without (`cut`), which the delivery after the hold
     /// hands out, and is refused in this same hold when the call answers
     /// an error (`refused`), before any delivery can retire it. Whether the get stood.
+    // Out of line: the issue settles a get at four places, and inlined each kept its own in the
+    // frame every leg is sent under.
     #[cfg(feature = "query")]
+    #[inline(never)]
     fn settle_issue(
         &self,
         core: &mut EngineState<L, C, Abi>,
@@ -28592,17 +28601,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let core = &core.0;
-        if !Self::holds_back_in(core, self.published(), id) {
-            return false;
-        }
+        let held = Self::holds_back_in(core, self.published(), id);
         #[cfg(feature = "query")]
-        if self.tells_links_ahead(core)
-            && Self::filter_row(core, Some(id))
-                .is_some_and(|row| matches!(row.plane(), Plane::Queryables { .. }))
-        {
-            return false;
-        }
-        true
+        let held = held
+            && !(self.tells_links_ahead(core)
+                && Self::filter_row(core, Some(id))
+                    .is_some_and(|row| matches!(row.plane(), Plane::Queryables { .. })));
+        held
     }
 
     /// The session's [`SessionApi::undeclare_write_filter`].
@@ -30038,13 +30043,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.end_links();
         // The rows of the session's own declarations, its tokens among them, and the callbacks
         // they hold, go after the lock is let go of, one row at a time (`Self::let_go_of_rows`).
-        // The watches end with the session; their sinks, and the C contexts they hold, are let go
-        // of with no lock held.
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        let watches = self.decl_watches.close(joins);
         // A closed session runs no periodic job: each ends with it, a waiting one let go of by the
         // walk of the rows, as what it holds (a place of the session's) goes back under this lock
         // (`Self::let_go_of_rows`), a running one by its runner.
@@ -30064,6 +30062,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // more would hold its end past the time it was asked with.
         #[cfg(feature = "query")]
         self.retire_gets_by(GetsPicked::Each, joins, self.lock_called());
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        self.let_go_of_watches(joins);
         #[cfg(any(feature = "listen", feature = "group"))]
         let read_us = self.drain_links();
         // Its one link's own end drains its close, with the session held: no row beside it keeps a
@@ -30117,17 +30120,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // turn by turn (`driven`).
         #[cfg(feature = "driven-reader")]
         self.tell_driver_of_the_close();
-        // A sink out for a call on another thread is let go of here after the call returns.
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        for gone in watches {
-            gone.let_go(
-                |held| self.join(held),
-                |sink| self.drop_by(LetGoBy::Close, sink),
-            );
-        }
         // What publishes handed to the session and it never sent goes with it, let go of with no
         // lock held, as a sent leg is.
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -30155,6 +30147,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A close beside this one returns from here on, and its program may let go of the session.
         #[cfg(feature = "threads")]
         self.raise(self.standing.stage().saturating_add(Standing::ENDED));
+    }
+
+    /// The watches of the peers' declarations end with the session, which its close released: each
+    /// sink, and the C context it holds, is let go of here with no lock held, one out for a call on
+    /// another thread after the call returns.
+    // Out of line, ahead of the waits for the links: what every watch left lies in this frame, which
+    // has returned before the close writes what its links owe.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    #[inline(never)]
+    fn let_go_of_watches(&self, joins: bool) {
+        let watches = {
+            let _held = self.lock_called();
+            self.decl_watches.close(joins)
+        };
+        for gone in watches {
+            gone.let_go(
+                |held| self.join(held),
+                |sink| self.drop_by(LetGoBy::Close, sink),
+            );
+        }
     }
 
     /// Drain the closes of the session's links, told their end ([`Ending::end_links`]): each turn

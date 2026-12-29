@@ -59,7 +59,7 @@ pub(in super::super) struct Came {
     class: Option<ClassId>,
     link: FaceLink,
     /// The place of the face a Push of a number came on, and how it came.
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     way: Option<(usize, super::super::two_ways::Way)>,
 }
 
@@ -70,14 +70,14 @@ impl Came {
         Self {
             class,
             link,
-            #[cfg(feature = "group-link-once")]
+            #[cfg(wz_two_ways)]
             way: None,
         }
     }
 
     /// It, of a Push that came on the face at a place as a way says, judged as it is handed: one the
     /// lane loses was handed to nobody.
-    #[cfg(all(feature = "push", feature = "group-link-once"))]
+    #[cfg(wz_two_ways)]
     pub(in super::super) fn numbered(
         self,
         way: Option<(usize, super::super::two_ways::Way)>,
@@ -264,9 +264,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let record = sample.record();
             if let Some(held) = self.live() {
                 let mut fan = PinnedFanOut::new(record.keyexpr, came.class).through(came.link);
-                #[cfg(feature = "group-link-once")]
+                #[cfg(wz_two_ways)]
                 let mut held = held;
-                #[cfg(feature = "group-link-once")]
+                #[cfg(wz_two_ways)]
                 if let Some((at, way)) = came.way {
                     fan = fan.told_through(way.told_through(&mut held.0, at));
                 }
