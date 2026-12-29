@@ -9471,9 +9471,10 @@ wire = "timing"
 help = '''
 How long, in milliseconds, each dial a session makes after a lost link, and
 the handshake that follows it, may take before it is given up and the next
-endpoint dialled. 0, the default, gives each the link's own open timeout, as
-zenoh-pico's reopen runs its whole open again. An endpoint that states its own
-timeout keeps it.
+endpoint dialled. 0, the default, gives each what its first dial had, as
+zenoh-pico's reopen runs its whole open again: the link's own open timeout, and
+in zenoh-pico's API no more than the connect timeout the config states, the dial
+and its handshake together. An endpoint that states its own timeout keeps it.
 '''
 
 [limit.pico]
@@ -13811,8 +13812,8 @@ whose config states neither connect key dials without end, as no open waits for
 the node it dials. A connect timeout stated is each endpoint's at its first
 dial, whoever waits for it: one of 0 dials each once, and past a longer one a
 client, or a peer told to fail on its endpoints, that reached none closes, where
-another peer dials on, each endpoint given that time again at each dial until it
-reached one. A session never stepped, as one whose task is withdrawn
+another peer dials on, each endpoint given that time again at each dial. So is
+each dialled after a loss, unless reconnect-attempt-timeout-ms states another. A session never stepped, as one whose task is withdrawn
 before it runs, has no link, and its close has none to end. What the program
 declared meanwhile goes out in each link's first replay. A
 write made meanwhile is answered as on a session with no link where the session
