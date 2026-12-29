@@ -337,6 +337,57 @@ fn a_caches_answer_to_a_peer_that_stops_reading_holds_up_no_step() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The answer of a cache to a peer goes on as its own link has room, whatever another peer's does: one
+/// that stopped reading, whose question came first, is told a part and no end, and the peer behind it
+/// every sample once and in order. Turned red by answers that wait for one link's room between them,
+/// where the one behind stands for as long as the first peer reads nothing.
+#[test]
+fn a_caches_answer_waits_for_the_room_of_its_own_link() {
+    for of in [Caches::Advanced, Caches::Replay] {
+        for driven in [false, true] {
+            let case = format!("{of:?}, driven {driven}");
+            // SAFETY: the handles are of this frame, over sessions of the world's, let go of below.
+            unsafe {
+                let world = World::moving(STEP_MS);
+                let serving = if driven {
+                    world.listening_driven()
+                } else {
+                    world.listening()
+                };
+                let mut nodes = vec![world.dialling(), world.dialling()];
+                let cache = Cache::full(of, &world, &serving);
+                world.turns_to_rest();
+                world.stop_reading(&nodes[0], 0);
+                let stopped = ask(&nodes[0]);
+                let told = |of: &Mutex<Handed>| of.lock().expect("no test failed in it").clone();
+                let from_ms = world.now_ms();
+                while world.now_ms() - from_ms < TURN_AT_MOST_MS {
+                    world.turn();
+                    world.advance_ms(20);
+                }
+                let reads = ask(&nodes[1]);
+                let _ended = world.turn_until(|| told(&reads).done);
+                let (part, whole) = (told(&stopped), told(&reads));
+                assert!(
+                    part.samples.len() < KEPT && !part.done,
+                    "CONTROL: {case}: {part:?}"
+                );
+                assert!(
+                    whole.samples.iter().copied().eq(0..KEPT) && whole.done,
+                    "{case}: {whole:?}"
+                );
+                assert_eq!((whole.broken, whole.errors), (0, 0), "{case}");
+                world.read_again();
+                let _ended = world.turn_until(|| told(&stopped).done);
+                assert!(told(&stopped).samples.iter().copied().eq(0..KEPT), "{case}");
+                cache.let_go();
+                nodes.push(serving);
+                world.end(nodes);
+            }
+        }
+    }
+}
+
 unsafe extern "C" fn on_heard(sample: *const z_loaned_sample_t, context: *mut c_void) {
     let heard = &*context.cast_const().cast::<Mutex<Vec<Vec<u8>>>>();
     let bytes = bytes_of(sample);
