@@ -658,7 +658,8 @@ impl TimeFilter for ChosenTime {
 /// It holds no reach of the table ([`CacheIn`] adds it): each call is handed the table, under the
 /// one take of its lock the caller makes, so the cache is data of its publisher's row, which the
 /// publisher's put and its queryable's answer read alike, as zenoh-pico's cache is read under its
-/// one mutex. Its samples are the cache's alone: a put of another cache never lets one go.
+/// one mutex. A put of another cache lets one of its samples go only where it keeps more than its share
+/// of a full table.
 #[derive(Clone, Copy, Debug)]
 pub struct CacheRows {
     queue: RecordQueue,
