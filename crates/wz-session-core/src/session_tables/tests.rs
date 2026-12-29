@@ -801,7 +801,7 @@ fn spent_entity_ids_refuse_a_declaration_rather_than_wrap() {
 
 #[test]
 fn a_key_longer_than_a_fixed_row_holds_is_refused_before_an_id_is_spent() {
-    let mut tables = SessionTables::<Calls, Static>::new();
+    let mut tables = fixed_tables();
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
     let refused = tables
         .declare_subscriber(&long, Locality::Any, KeyForm::default(), 5)
@@ -3552,7 +3552,7 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
 /// (`SessionTables::write_row`).
 #[test]
 fn a_refused_subscriber_declares_nothing_and_gives_its_slot_back() {
-    let mut tables = SessionTables::<Calls, Static>::new();
+    let mut tables = fixed_tables();
     tables.limit_to(&TableRows {
         subscribers: 1,
         ..rows()
@@ -6403,7 +6403,7 @@ fn a_reply_is_admitted_through_the_tables_one_key_gate() {
 /// callback is handed back.
 #[test]
 fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
-    let mut tables = SessionTables::<Calls, Static>::new();
+    let mut tables = fixed_tables();
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
     let refused = tables
         .begin_get(
@@ -6485,6 +6485,11 @@ pub(crate) fn placed<F: RowCallbacks>(
     tables.keep_keys_in(crate::key_arena::LentKeys::from(space));
     tables.limit_to(rows);
     (tables, space)
+}
+
+/// Tables that keep every row in themselves.
+fn fixed_tables() -> std::boxed::Box<SessionTables<Calls, Static>> {
+    crate::bounded::boxed_empty()
 }
 
 fn small_rows() -> TableRows {
@@ -14505,7 +14510,7 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     for d in &declared {
         assert_eq!(tables.entity_of(d.row).map(|(id, _)| id), Some(d.id));
     }
-    let mut fixed = SessionTables::<Calls, Static>::new();
+    let mut fixed = fixed_tables();
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
     let refused = fixed
         .declare_entity(
@@ -14575,7 +14580,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         .unwrap();
     assert_eq!(token.id, 3);
 
-    let mut fixed = SessionTables::<Calls, Static>::new();
+    let mut fixed = fixed_tables();
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
     let refused = fixed
         .declare_entity(&long, KeyForm::default(), filter(None))
