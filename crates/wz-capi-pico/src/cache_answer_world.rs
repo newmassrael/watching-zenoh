@@ -15,6 +15,9 @@ use crate::advanced::{
     ze_declare_advanced_publisher, ze_declare_background_advanced_subscriber,
     ze_owned_advanced_publisher_t, ze_undeclare_advanced_publisher,
 };
+use crate::ext_interface::{
+    zext_after_answer_t, zext_interface_after_answer, ZEXT_AFTER_ANSWER_OVER,
+};
 use crate::get::z_query_consolidation_none;
 use crate::pubsub::{
     z_declare_background_subscriber, z_declare_publisher, z_loaned_sample_t,
@@ -23,6 +26,11 @@ use crate::pubsub::{
     z_sample_payload,
 };
 use crate::qos::Z_CONGESTION_CONTROL_BLOCK;
+use crate::query::{
+    z_closure_query, z_closure_query_move, z_declare_background_queryable, z_loaned_query_t,
+    z_owned_closure_query_t, z_owned_query_t, z_query_clone, z_query_drop, z_query_loan,
+    z_query_move,
+};
 use crate::replay_publisher::{
     zext_owned_replay_publisher_t, zext_replay_publisher_drop, zext_replay_publisher_loan,
     zext_replay_publisher_move, zext_replay_publisher_new, zext_replay_publisher_record,
@@ -435,6 +443,131 @@ fn a_caches_answer_waits_for_the_room_of_its_own_link() {
                 nodes.push(serving);
                 world.end(nodes);
             }
+        }
+    }
+}
+
+/// Queries a queryable keeps, each until the test lets go of it.
+type Queries = Mutex<Vec<z_owned_query_t>>;
+
+unsafe extern "C" fn keeps(query: *const z_loaned_query_t, context: *mut c_void) {
+    let queries = &*context.cast_const().cast::<Queries>();
+    let mut kept: z_owned_query_t = core::mem::zeroed();
+    assert_eq!(z_query_clone(&mut kept, query), Z_OK);
+    queries.lock().expect("no test failed in it").push(kept);
+}
+
+/// Two peers that stopped reading ask a replay publisher's cache on a session that waits for as many
+/// queries as it can, all but one the program's own: the second has a reply refused, and the session no
+/// place to tell of its link's room. Each is told every sample once and in order once they read again, no
+/// error, and the session counts no message lost. The CONTROLS are that each waits, told a part. Turned
+/// red by the second's answer given up, whose refused reply is then counted lost.
+#[test]
+fn an_answer_a_full_session_cannot_tell_of_room_is_whole_and_loses_nothing() {
+    const ANOTHERS: &CStr = c"demo/cache/anothers";
+    const KEPT_BY_ANOTHER: usize = wz_session_core::after_answer::MOST_QUERIES - 1;
+    unsafe extern "C" fn nothing(_: *mut c_void) {}
+    unsafe extern "C" fn no_reply(_: *mut z_loaned_reply_t, _: *mut c_void) {}
+    for driven in [false, true] {
+        // SAFETY: the handles are of this frame, over sessions of the world's, let go of below; what the
+        // queryable and the node lend outlives the world's end.
+        unsafe {
+            let queries = Box::<Queries>::default();
+            let after = Box::new(core::cell::UnsafeCell::new(zext_after_answer_t {
+                run: Some(nothing),
+                context: core::ptr::null_mut(),
+                reserved_next: core::ptr::null_mut(),
+                reserved_waits: 0,
+                awaits: ZEXT_AFTER_ANSWER_OVER,
+            }));
+            let world = World::moving(STEP_MS);
+            let serving = if driven {
+                world.listening_driven()
+            } else {
+                world.listening()
+            };
+            let mut nodes = vec![world.dialling(), world.dialling(), world.dialling()];
+            let cache = Cache::full(Caches::Replay, &world, &serving);
+            let key = view(ANOTHERS);
+            let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+            let context = core::ptr::from_ref(&*queries).cast_mut().cast();
+            let made = z_closure_query(&mut closure, Some(keeps), None, context);
+            assert_eq!(made, Z_OK);
+            let declared = z_declare_background_queryable(
+                z_session_loan(serving.place()),
+                z_view_keyexpr_loan(&key),
+                z_closure_query_move(&mut closure),
+                core::ptr::null(),
+            );
+            assert_eq!(declared, Z_OK);
+            world.turns_to_rest();
+            for _ in 0..KEPT_BY_ANOTHER {
+                let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
+                let made =
+                    z_closure_reply(&mut closure, Some(no_reply), None, core::ptr::null_mut());
+                assert_eq!(made, Z_OK);
+                let mut options: z_get_options_t = core::mem::zeroed();
+                z_get_options_default(&mut options);
+                options.timeout_ms = 600_000;
+                let asked = z_get(
+                    z_session_loan(nodes[2].place()),
+                    z_view_keyexpr_loan(&key),
+                    core::ptr::null(),
+                    z_closure_reply_move(&mut closure),
+                    &mut options,
+                );
+                assert_eq!(asked, Z_OK);
+                world.turns_to_rest();
+            }
+            {
+                let kept = queries.lock().expect("no test failed in it");
+                assert_eq!(kept.len(), KEPT_BY_ANOTHER, "CONTROL");
+                for query in kept.iter() {
+                    let code = zext_interface_after_answer(z_query_loan(query), after.get());
+                    assert_eq!(code, Z_OK, "CONTROL");
+                }
+            }
+
+            let lost_before = lost_of(&serving);
+            let told = |of: &Mutex<Handed>| of.lock().expect("no test failed in it").clone();
+            let asked = [0, 1].map(|at: usize| {
+                world.stop_reading(&nodes[at], 0);
+                let handed = ask(&nodes[at]);
+                let from_ms = world.now_ms();
+                while world.now_ms() - from_ms < TURN_AT_MOST_MS {
+                    world.turn();
+                    world.advance_ms(20);
+                }
+                handed
+            });
+            for handed in &asked {
+                let part = told(handed);
+                assert!(
+                    part.samples.len() < KEPT && !part.done,
+                    "CONTROL: driven {driven}: {part:?}"
+                );
+            }
+            world.read_again();
+            let _ended = world.turn_until(|| asked.iter().all(|of| told(of).done));
+            for handed in &asked {
+                let whole = told(handed);
+                assert!(
+                    whole.samples.iter().copied().eq(0..KEPT) && whole.done,
+                    "driven {driven}: {whole:?}"
+                );
+                assert_eq!((whole.broken, whole.errors), (0, 0), "driven {driven}");
+            }
+            assert_eq!(lost_of(&serving), lost_before, "driven {driven}: each went");
+
+            let kept = core::mem::take(&mut *queries.lock().expect("no test failed in it"));
+            for mut query in kept {
+                z_query_drop(z_query_move(&mut query));
+            }
+            world.turns_to_rest();
+            cache.let_go();
+            nodes.push(serving);
+            world.end(nodes);
+            drop((queries, after));
         }
     }
 }
