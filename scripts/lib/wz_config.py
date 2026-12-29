@@ -572,6 +572,8 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
         symbols += policy_symbols(pol)
     if any("capability" in pol for pol in data.get("policy", [])):
         symbols.append(POLICY_RUN_TIME_SELECTION)
+    if any(OWNER_DEFAULT_KEY in pol for pol in data.get("policy", [])):
+        symbols.append(POLICY_PRESET_SWITCH)
     symbols += [a["kconfig"] for a in data.get("axis", [])]
     symbols += [o["kconfig"] for o in data.get("axis_option", [])]
     if len(symbols) != len(set(symbols)):
@@ -3440,6 +3442,10 @@ _DEFECT_CELL = re.compile(r"[A-Za-z_]\w* \d+ [a-z0-9-]+")
 OWNER_DEFAULT_KEY = "owner_default"
 _OWNER_DEFAULT = re.compile(r"(\d{4}-\d{2}-\d{2}): \S[^\n]*")
 OWNER_DEFAULT_RULINGS = {"2026-12-29": ("held-publish-drop", "keep-alive-pace")}
+# The Kconfig symbol under which each policy so ruled defaults to zenoh-pico's own value: that
+# original's defconfig turns it on, so a preset based on it that turns on the capability a policy
+# is carried by keeps zenoh-pico's behaviour until it states another.
+POLICY_PRESET_SWITCH = "WZ_POLICIES_ZENOH_PICO"
 
 
 # The feature of `wz-session-core` a build has when it serves the ABI that stands in for an
@@ -7787,7 +7793,7 @@ def emit_statement_vectors(decl: dict) -> str:
 
 
 def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None = None,
-                   brought: tuple[str, ...] = ()) -> list[str]:
+                   brought: tuple[str, ...] = (), preset: str | None = None) -> list[str]:
     """One policy as Kconfig, followed by a blank line. A bool policy is a `bool` symbol and a
     choice a Kconfig `choice` with one option per value, each defaulting to the value of the
     original the Kconfig is the default build of (`kconfig_original`), as every capability's
@@ -7800,7 +7806,9 @@ def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None =
     configuration that selects the capability is the one decision, and elsewhere a document or a
     door turns the behaviour on. Before that, it defaults to `y` wherever a capability that
     brings it (`brought`, their symbols) is on: that capability states the switch of zenoh-pico
-    that turns the behaviour on in every session."""
+    that turns the behaviour on in every session. A policy whose default the owner ruled apart
+    from zenoh-pico's (`OWNER_DEFAULT_KEY`) defaults as if it were not ruled under `preset`
+    (`POLICY_PRESET_SWITCH`), where the tree has that symbol."""
     help_text = pol["help"].strip().splitlines() + wrap_prose(
         f"Upstream: {pol['upstream'].strip()}", 78)
     depends = [f"\tdepends on {requires}"] if requires else []
@@ -7808,15 +7816,22 @@ def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None =
         depends.append(f"\tdepends on {carrier}")
     if pol["kind"] == "bool":
         own = original_policy_default(pol, kconfig_original())
+        ruled: list[str] = []
+        if preset is not None and OWNER_DEFAULT_KEY in pol:
+            ruled, own = [f"\tdefault y if {'!' if own == 'on' else ''}{preset}"], "off"
         if carrier is not None and own != "on":
             default = [f"\tdefault y if {symbol}" for symbol in brought]
             default.append(f"\tdefault y if !{POLICY_RUN_TIME_SELECTION}")
         else:
             default = [f"\tdefault {'y' if own == 'on' else 'n'}"]
+        default = ruled + default
         out = [f"config {pol['kconfig']}", f'\tbool "{pol["id"]}"', *default] + depends + ["\thelp"]
         return out + help_lines("\n".join(help_text)) + [""]
-    default = f"{pol['kconfig']}_{snake(original_policy_default(pol, kconfig_original())).upper()}"
-    out = [f"choice {pol['kconfig']}", f'\tprompt "{pol["id"]}"', f"\tdefault {default}"] + depends + ["\thelp"]
+    default = [f"\tdefault {pol['kconfig']}_{snake(original_policy_default(pol, kconfig_original())).upper()}"]
+    if preset is not None and OWNER_DEFAULT_KEY in pol:
+        own = original_built_value(pol, kconfig_original())
+        default.insert(0, f"\tdefault {pol['kconfig']}_{snake(own).upper()} if {preset}")
+    out = [f"choice {pol['kconfig']}", f'\tprompt "{pol["id"]}"', *default] + depends + ["\thelp"]
     out += help_lines("\n".join(help_text))
     for value in pol["choices"]:
         out += ["", f"config {pol['kconfig']}_{snake(value).upper()}", f'\tbool "{value}"']
@@ -7878,12 +7893,18 @@ def emit_kconfig_policies(decl: dict) -> str:
         'comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico\'s own."',
         "",
     ]
+    ruled = [pol["id"] for pol in decl["policies"] if OWNER_DEFAULT_KEY in pol]
+    if ruled:
+        out[-2] = (f'comment "Each policy is behaviour beyond upstream; its default is zenoh-pico\'s own, but for '
+                   f'those {POLICY_PRESET_SWITCH} names."')
+        out += policy_preset_kconfig(ruled)
     if any("capability" in pol for pol in decl["policies"]):
         out += policy_selection_kconfig(decl)
     for pol in decl["policies"]:
         carrier = policy_carrier_symbol(decl, pol)
         brought = tuple(decl["caps"][cid]["kconfig"] for cid in pol.get("brought_by", ()))
-        out += policy_kconfig(pol, carrier=carrier, brought=brought) + policy_domain_kconfig(pol, carrier)
+        out += policy_kconfig(pol, carrier=carrier, brought=brought, preset=POLICY_PRESET_SWITCH)
+        out += policy_domain_kconfig(pol, carrier)
     out.append("endmenu")
     return "\n".join(out) + "\n"
 
@@ -7892,6 +7913,19 @@ def policy_carrier_symbol(decl: dict, pol: dict) -> str | None:
     """The Kconfig symbol of the capability whose code `pol` turns on, or None."""
     cid = pol.get("capability")
     return decl["caps"][cid]["kconfig"] if cid is not None else None
+
+
+def policy_preset_kconfig(ruled: list[str]) -> list[str]:
+    """`POLICY_PRESET_SWITCH`, followed by a blank line: whether the policies `ruled`, whose default
+    the owner ruled apart from zenoh-pico's own value, default to that value."""
+    return [f"config {POLICY_PRESET_SWITCH}",
+            '\tbool "Every policy at zenoh-pico\'s own value"',
+            "\thelp",
+            *help_lines("\n".join(wrap_prose(
+                f"The default of {' and '.join(ruled)} is not zenoh-pico's own value. With this on it is, as that "
+                "of every other policy is either way. The zenoh-pico defconfig turns it on, so a build based on "
+                "it behaves as zenoh-pico until it states another value.", 78))),
+            ""]
 
 
 def policy_selection_kconfig(decl: dict) -> list[str]:
@@ -8080,9 +8114,14 @@ def emit_rust_policies(decl: dict) -> str:
         out += ["",
                 "    const fn stated() -> Option<Self> {",
                 f'        let stated = option_env!("{pol["kconfig"]}");']
-        out += rust_tail_call("policy_choice",
-                              ["stated", "&Self::CHOICES", "&Self::ALL", f"Self::{camel(pol['default'])}"],
-                              "        ")
+        unstated = f"Self::{camel(pol['default'])}"
+        carrier = carrier_feature(pol)
+        if carrier is not None and built_default(pol, False) != pol["default"]:
+            # As `built_default`: a build without the code has the first value alone.
+            out += [f"        let unstated = if cfg!(feature = {rust_word(carrier)}) {{", f"            {unstated}",
+                    "        } else {", f"            Self::{camel(built_default(pol, False))}", "        };"]
+            unstated = "unstated"
+        out += rust_tail_call("policy_choice", ["stated", "&Self::CHOICES", "&Self::ALL", unstated], "        ")
         out += ["    }", "}", "",
                 f"impl Default for {name} {{", BUILD_DEFAULT_DOC, "    fn default() -> Self {",
                 "        Self::DEFAULT", "    }", "}", ""]
@@ -8322,8 +8361,16 @@ def rust_original_value_select(field: str, name: str) -> list[str]:
 def policy_of_original_rust(pol: dict) -> list[str]:
     """The `of_original` of a policy an original's own build gives another value than its
     declared default: that value where the build's domain holds it and the build's environment
-    states none, else the build default; followed by a blank line. Nothing for another policy."""
+    states none, else the build default; followed by a blank line. Of a policy whose default the
+    owner ruled (`OWNER_DEFAULT_KEY`), whether the environment states it alone; nothing for
+    another policy."""
     own = own_defaults(pol)
+    if not own and OWNER_DEFAULT_KEY in pol:
+        return [f"impl {camel(pol['id'])} {{",
+                f"    /// Whether the build's environment states `{pol['id']}` (`{pol['kconfig']}`), which",
+                "    /// then holds over the declared default.",
+                f"    pub const STATED: bool = option_env!({rust_word(pol['kconfig'])}).is_some();",
+                "}", ""]
     if not own:
         return []
     name, index = camel(pol["id"]), rust_value_index(pol)
@@ -9302,8 +9349,12 @@ def emit_defconfig(decl: dict, original: str) -> str:
         ]
     caps_on = {cid for cid, cap in decl["caps"].items()
                if values.get(cid, kconfig_default_on(cap))}
+    preset = original == "zenoh-pico" and any(OWNER_DEFAULT_KEY in pol for pol in decl.get("policies", []))
+    if preset:
+        out += ["# The policies whose default is not zenoh-pico's own value, at that value.",
+                f"CONFIG_{POLICY_PRESET_SWITCH}=y"]
     own = [pol for pol in decl.get("policies", [])
-           if own_build_policy_value(pol, original, caps_on) != kconfig_policy_default(pol, caps_on)]
+           if own_build_policy_value(pol, original, caps_on) != kconfig_policy_default(pol, caps_on, preset)]
     if own:
         out.append(f"# The policies whose behaviour in {original}'s own build is not the value the")
         out.append("# Kconfig gives them with nothing assigned.")
@@ -9312,11 +9363,12 @@ def emit_defconfig(decl: dict, original: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def kconfig_policy_default(pol: dict, caps_on: set[str]) -> str:
+def kconfig_policy_default(pol: dict, caps_on: set[str], preset: bool = False) -> str:
     """The value the Kconfig gives `pol` when nothing assigns it, in a configuration whose
-    capabilities on are `caps_on` (`policy_kconfig`): a policy carried by a capability is at its
-    first value where that capability is not on, as `resolved_policy` reads it, and a bool on where it is and the Kconfig's original's own value is on, or
-    either a capability that brings it (`brought_by`) is too or nothing selects a policy after
+    capabilities on are `caps_on` (`policy_kconfig`) and whose `POLICY_PRESET_SWITCH` is `preset`:
+    a policy carried by a capability is at its first value where that capability is not on, as
+    `resolved_policy` reads it, and a bool on where it is and the Kconfig's original's own value is
+    on, or either a capability that brings it (`brought_by`) is too or nothing selects a policy after
     the build (`POLICY_SELECTION_CAPS`); off elsewhere; any other policy is the Kconfig's original's own (`kconfig_original`). A defconfig states a policy exactly where its
     original's own value differs from this, so the value a capability turns on follows the
     capability, and a capability its original's ABI does not reach still has that original's value
@@ -9324,9 +9376,10 @@ def kconfig_policy_default(pol: dict, caps_on: set[str]) -> str:
     cap = pol.get("capability")
     if cap is not None and cap not in caps_on:
         return built_default(pol, False)
+    own = (original_built_value if preset else original_policy_default)(pol, kconfig_original())
     if pol["kind"] != "bool" or cap is None:
-        return original_policy_default(pol, kconfig_original())
-    if cap in caps_on and original_policy_default(pol, kconfig_original()) == "on":
+        return own
+    if cap in caps_on and own == "on":
         return "on"
     if cap in caps_on and caps_on & set(pol.get("brought_by", ())):
         return "on"
@@ -12904,7 +12957,8 @@ def cmd_selftest() -> int:
     # the capability selects the policy.
     carried_twins = [(v["abi"], v["case"], f"{pol['capability']} alone")
                      for pol in carried_pols
-                     for value in policy_values(pol) if value != pol["default"]
+                     for value in policy_values(pol)
+                     if value != pol["default"] or value != policy_values(pol)[0]
                      for v in vectors if v["case"] == f"{pol['id']} {value} with {pol['capability']}"
                      and unstated_policy_value(pol, v["abi"], [pol["capability"]], {}) == value]
     twin_cases = set(same_as) | {case for _, case, _ in carried_twins}
@@ -13830,13 +13884,42 @@ Close early.
            original_policy_default(ruled_pol, "zenoh-pico") == "held-faces"
            and kconfig_policy_default(ruled_pol, set()) == "held-faces"
            and own_defaults(ruled_pol) == {}
+           and '    pub const STATED: bool = option_env!("WZ_POLICY_HELD_PUBLISH_DROP").is_some();'
+           in policy_of_original_rust(ruled_pol)
            and original_built_value(ruled_pol, "zenoh-pico") == "every-face"
            and own_build_policy_value(ruled_pol, "zenoh-pico", set()) == "every-face"
            and header_policy_value(ruled_pol, []) == "every-face"
-           and [emit_defconfig({**declared, "policies": [ruled_pol]}, o).count(
-               "CONFIG_WZ_POLICY_HELD_PUBLISH_DROP_EVERY_FACE=y\n") for o in ("zenoh-pico", "zenoh")] == [1, 0]
+           and [f"CONFIG_{POLICY_PRESET_SWITCH}=y" in emit_defconfig({**declared, "policies": pols}, o)
+                for pols, o in (([ruled_pol], "zenoh-pico"), ([ruled_pol], "zenoh"), ([], "zenoh-pico"))]
+           == [True, False, False]
+           and [kconfig_policy_default(ruled_pol, set(), preset) for preset in (False, True)]
+           == ["held-faces", "every-face"]
            and any('"every-face"' in line for line in original_profiles_rust([ruled_pol])))
+    ruled_text = {**ruled_pol, "help": "h", "upstream": "u"}
+    ruled_bool = {**ruled_text, "kind": "bool", "default": "on", "kconfig": "WZ_POLICY_K", "id": "k"}
+    expect("a ruled policy defaults to zenoh-pico's own value under the preset's switch, which a tree without "
+           "one, and a declaration with none, does not name",
+           "\n".join(policy_kconfig(ruled_text, preset=POLICY_PRESET_SWITCH)).count(
+               f"\tdefault WZ_POLICY_HELD_PUBLISH_DROP_EVERY_FACE if {POLICY_PRESET_SWITCH}\n"
+               "\tdefault WZ_POLICY_HELD_PUBLISH_DROP_HELD_FACES\n") == 1
+           and [line for line in policy_kconfig(ruled_bool, preset=POLICY_PRESET_SWITCH) if "default" in line]
+           == [f"\tdefault y if !{POLICY_PRESET_SWITCH}", "\tdefault n"]
+           and [line for line in policy_kconfig(ruled_bool, carrier="WZ_CAP_A", preset=POLICY_PRESET_SWITCH)
+                if "default" in line]
+           == [f"\tdefault y if !{POLICY_PRESET_SWITCH}", f"\tdefault y if !{POLICY_RUN_TIME_SELECTION}"]
+           and [line for line in policy_kconfig({**ruled_bool, "default": "off"}, preset=POLICY_PRESET_SWITCH)
+                if "default" in line] == [f"\tdefault y if {POLICY_PRESET_SWITCH}", "\tdefault n"]
+           and POLICY_PRESET_SWITCH not in "\n".join(policy_kconfig(ruled_text))
+           and POLICY_PRESET_SWITCH not in emit_kconfig_policies({**declared, "policies": []}))
     ruled_carried = {**ruled_pol, "capability": "a"}
+    folded = '        let unstated = if cfg!(feature = "carries-a") {\n            Self::HeldFaces\n        } else {\n' \
+        "            Self::EveryFace\n        };\n        policy_choice(stated, &Self::CHOICES, &Self::ALL, unstated)\n"
+    expect("a choice whose default runs a capability's code folds to its first value in a build without it, and no "
+           "other reads the capability for its default",
+           [folded in emit_rust_policies({**cpdecl, "policies": [{**ruled_text, "capability": "a", "scope": "session",
+                                                                  "mutability": "fixed", "wire": "none", "since": 1,
+                                                                  "on_node": "session", **own}]})
+            for own in ({}, {"default": "every-face", OWNER_DEFAULT_KEY: f"{ruled_day}: why"})] == [True, False])
     expect("a ruled default whose capability the build lacks folds to zenoh-pico's own value, for the Kconfig as "
            "for zenoh-pico's own build",
            [kconfig_policy_default(ruled_carried, on) for on in (set(), {"a"})] == ["every-face", "held-faces"]
@@ -16790,6 +16873,14 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    and all(f"{policy_allows_symbol(q, own)}=off" in release_env
                            and not any(line.startswith(f"{q['kconfig']}=") for line in release_env)
                            for q, own in built_only))
+            paced = {base: resolved_policy(resolve([preset(
+                d, f"paced-{base}.conf", "CONFIG_WZ_CAP_KEEP_ALIVE_AFTER_SEND=y\n",
+                head.replace("# base: zenoh-c\n", f"# base: {base}\n"))]),
+                next(q for q in decl["policies"] if q["id"] == "keep-alive-pace"))
+                for base in ("zenoh-pico", "zenoh")}
+            expect("a preset based on zenoh-pico that turns a ruled policy's capability on keeps zenoh-pico's own "
+                   "value, and one based on another original runs the default",
+                   paced == {"zenoh-pico": "tick", "zenoh": "after-last-send"})
             unrefusing = preset(d, "unrefusing.conf", release.read_text(encoding="utf-8").replace(
                 "CONFIG_WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=y\n",
                 "CONFIG_WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=n\n"), "")

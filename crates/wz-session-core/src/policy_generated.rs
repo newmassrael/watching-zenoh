@@ -3190,7 +3190,12 @@ impl KeepAlivePace {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_KEEP_ALIVE_PACE");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Tick)
+        let unstated = if cfg!(feature = "carries-keep-alive-after-send") {
+            Self::AfterLastSend
+        } else {
+            Self::Tick
+        };
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, unstated)
     }
 }
 
@@ -3350,8 +3355,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("peer-asks-peers-entities", Original::Zenoh, "never"),
     ("peer-ends-asks-on-peers", Original::ZenohC, "never"),
     ("peer-ends-asks-on-peers", Original::Zenoh, "never"),
-    ("keep-alive-pace", Original::ZenohC, "after-last-send"),
-    ("keep-alive-pace", Original::Zenoh, "after-last-send"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -4183,7 +4186,6 @@ impl SessionPolicy {
             group_join_rule: Bound::inside(GroupJoinRule::of_original(original)),
             peer_asks_peers_entities: Bound::inside(PeerAsksPeersEntities::of_original(original)),
             peer_ends_asks_on_peers: Bound::inside(PeerEndsAsksOnPeers::of_original(original)),
-            keep_alive_pace: Bound::inside(KeepAlivePace::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -4374,7 +4376,6 @@ impl SessionPolicy {
             Self::select_peer_ends_asks_on_peers,
             PeerEndsAsksOnPeers::STATED,
         )?;
-        pick.select(self, Self::select_keep_alive_pace, KeepAlivePace::STATED)?;
         Ok(())
     }
 
@@ -18493,24 +18494,10 @@ impl PolicyValue for KeepAlivePace {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-keep-alive-after-send"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-        Self::AfterLastSend as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh-c")
-            && cfg!(feature = "carries-keep-alive-after-send"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-        Self::AfterLastSend as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh")
-            && cfg!(feature = "carries-keep-alive-after-send"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Tick,
+        None => Self::AfterLastSend,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -18539,35 +18526,8 @@ impl KeepAlivePace {
 
 impl KeepAlivePace {
     /// Whether the build's environment states `keep-alive-pace` (`WZ_POLICY_KEEP_ALIVE_PACE`), which
-    /// then holds over every original's own value.
+    /// then holds over the declared default.
     pub const STATED: bool = option_env!("WZ_POLICY_KEEP_ALIVE_PACE").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::AfterLastSend,
-            Original::Zenoh => Self::AfterLastSend,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-            Original::Zenoh => option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-            _ => None,
-        };
-        stated.is_some()
-    }
 }
 
 const _: () = assert!(
@@ -19989,7 +19949,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
         #[cfg(feature = "carries-keep-alive-after-send")]
-        Statement::new("keep-alive-pace", "tick"),
+        Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
         Statement::new("lease-beside-read", "off"),
     ]),
@@ -20166,7 +20126,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
         #[cfg(feature = "carries-keep-alive-after-send")]
-        Statement::new("keep-alive-pace", "tick"),
+        Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
         Statement::new("lease-beside-read", "off"),
     ]),

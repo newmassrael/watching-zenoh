@@ -6,7 +6,15 @@
 
 menu "wz policies"
 
-comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico's own."
+comment "Each policy is behaviour beyond upstream; its default is zenoh-pico's own, but for those WZ_POLICIES_ZENOH_PICO names."
+
+config WZ_POLICIES_ZENOH_PICO
+	bool "Every policy at zenoh-pico's own value"
+	help
+	  The default of keep-alive-pace is not zenoh-pico's own value. With this on it
+	  is, as that of every other policy is either way. The zenoh-pico defconfig
+	  turns it on, so a build based on it behaves as zenoh-pico until it states
+	  another value.
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -4968,7 +4976,8 @@ config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALLOWS_ALWAYS
 
 choice WZ_POLICY_KEEP_ALIVE_PACE
 	prompt "keep-alive-pace"
-	default WZ_POLICY_KEEP_ALIVE_PACE_TICK
+	default WZ_POLICY_KEEP_ALIVE_PACE_TICK if WZ_POLICIES_ZENOH_PICO
+	default WZ_POLICY_KEEP_ALIVE_PACE_AFTER_LAST_SEND
 	depends on WZ_CAP_KEEP_ALIVE_AFTER_SEND
 	help
 	  When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end

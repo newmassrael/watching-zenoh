@@ -1431,7 +1431,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "keep-alive-pace",
         "WZ_POLICY_KEEP_ALIVE_PACE",
         &["tick", "after-last-send"],
-        "tick",
+        "after-last-send",
     ),
     (
         "lease-beside-read",
@@ -1640,8 +1640,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_PEER_ASKS_PEERS_ENTITIES", "zenoh", "never"),
     ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh-c", "never"),
     ("WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS", "zenoh", "never"),
-    ("WZ_POLICY_KEEP_ALIVE_PACE", "zenoh-c", "after-last-send"),
-    ("WZ_POLICY_KEEP_ALIVE_PACE", "zenoh", "after-last-send"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.
