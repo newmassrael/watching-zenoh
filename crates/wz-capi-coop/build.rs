@@ -763,10 +763,11 @@ fn main() {
     if owes_answers && !one_link && set("CARGO_FEATURE_REPLAY_CACHE") {
         println!("cargo:rustc-cfg=wz_answers_go_on");
     }
-    // A reply of the program's own thread waits with nothing held for as long as its link's peer
-    // acknowledges what it was sent (`Session::reply_left_us`): where such a write is made after the
-    // take that decided it, on links a stack may leave owing.
-    if owes_answers && plans && stated(LINK_OWES) == Some(true) {
+    // A reply waits with nothing held for as long as its link's peer acknowledges what it was sent
+    // (`Session::reply_left_us`): one its link has no room for and the session no place to hold, made
+    // in its query's callback (`Session::reply_lacks_room`), and, where its write is made after the
+    // take that decided it, one of the program's own thread.
+    if owes_answers && send_waits && !one_link {
         println!("cargo:rustc-cfg=wz_replies_wait");
     }
     // The replies of an answer wait in an open frame whose link, where each send ends in its call,

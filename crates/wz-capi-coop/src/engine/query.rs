@@ -145,6 +145,10 @@ pub(super) struct Answer {
     /// Whether the reply is made inside the program's own transport, where it is refused
     /// ([`super::Shut::InCall`]).
     #[cfg(feature = "app-transport")]
+    pub(super) in_transport: bool,
+    /// Whether a call of the query's own runs, the callback the reply is made in where the calling
+    /// thread is the session's reader (`RowAnswer::in_call`).
+    #[cfg(wz_replies_wait)]
     pub(super) in_call: bool,
     /// Whether the turn holds the link's replies: raised by an earlier reply of the call the reply
     /// joins, or by this one, which the turn's end lets go of.
@@ -380,7 +384,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "replay-cache")]
             goes_on: from.goes_on,
             #[cfg(feature = "app-transport")]
-            in_call,
+            in_transport: in_call,
+            #[cfg(wz_replies_wait)]
+            in_call: found.in_call,
             raised: Cell::new(found.in_call && found.raised),
         };
         let of = AnswerOf {

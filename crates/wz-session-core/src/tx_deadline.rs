@@ -195,14 +195,14 @@ pub const fn of_many_messages(sender: u64) -> u64 {
 
 /// What every name of an answer's sends has above its request id ([`answer_sender`]): the marks of a
 /// sender of many messages, below the names an engine keeps for the sends its program comes back for.
-#[cfg(feature = "replay-cache")]
+#[cfg(any(feature = "replay-cache", feature = "tx-kept-chain"))]
 const ANSWERS: u32 = u32::MAX - 1;
 
 /// The name of the sends of the answer to the query of `rid` on its link, by whoever makes them where
 /// it waits for no room: such an answer makes one reply at a time and comes back with the one it was
 /// refused, the same bytes, before it makes another. One that comes back with other bytes left the
 /// message its kept chain was cut from, whose refusal it was told (`send_place`'s `KeptChain`).
-#[cfg(feature = "replay-cache")]
+#[cfg(any(feature = "replay-cache", feature = "tx-kept-chain"))]
 pub const fn answer_sender(rid: crate::wire_id::RequestId) -> u64 {
     ((ANSWERS as u64) << 32) | rid as u64
 }
