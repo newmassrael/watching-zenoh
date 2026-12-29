@@ -918,30 +918,37 @@ fn an_open_of_a_name_shares_its_one_timeout_among_the_addresses() {
     }
 }
 
-/// A connect timeout stated over an open's is where the whole open ends, in either dialect, whether
-/// one endpoint is silent or each of two is, and where the open's own timeout would let the second
-/// be reached after it: the dial under way is given up there. A second endpoint that is reached
-/// before it opens the session. The CONTROLs are the open that tries each endpoint once, which
-/// has the open's timeout for each, and the one without end, which reaches the second after that.
-/// Turned red by a connect timeout read between the dials alone (`LinkData::deadline_from`).
+/// A stated connect timeout is where the whole open ends in zenoh's dialect, whether one endpoint is
+/// silent or each of two is, and where the open's own timeout would let the second be reached after
+/// it: the dial under way is given up there. In zenoh-pico's it is read between the rounds of the
+/// dials: the second is dialled and opens the session though the first, silent, took all of it, and
+/// no round begins past it. The CONTROLs are the open that tries each endpoint once, which has the
+/// open's timeout for each, and the one without end, which reaches the second after that. Turned
+/// red by either dialect's open bounded as the other's (`LinkData::deadline_from`,
+/// `UnicastLink::walk`).
 #[cfg(all(feature = "link-times", feature = "listen"))]
 #[test]
 fn a_stated_connect_timeout_is_where_the_whole_open_ends() {
     use wz_session_core::wire_dialect::WireDialect;
 
-    // The timeout, the endpoints dialled, whether the second answers, and when the open is over.
+    // The timeout, the endpoints dialled, whether the second answers, and when the open is over in
+    // zenoh's dialect and in zenoh-pico's.
     let cases = [
-        (OpenRetry::For { ms: 30 }, 1, false, 30),
-        (OpenRetry::For { ms: 30 }, 2, false, 30),
-        (OpenRetry::For { ms: 30 }, 2, true, 30),
-        (OpenRetry::For { ms: 70 }, 2, false, 70),
-        (OpenRetry::For { ms: 70 }, 2, true, 50),
-        (OpenRetry::Once, 1, false, 50),
-        (OpenRetry::Once, 2, false, 100),
-        (OpenRetry::Endless, 2, true, 50),
+        (OpenRetry::For { ms: 30 }, 1, false, [30, 50]),
+        (OpenRetry::For { ms: 30 }, 2, false, [30, 100]),
+        (OpenRetry::For { ms: 30 }, 2, true, [30, 50]),
+        (OpenRetry::For { ms: 70 }, 2, false, [70, 100]),
+        (OpenRetry::For { ms: 70 }, 2, true, [50, 50]),
+        (OpenRetry::Once, 1, false, [50, 50]),
+        (OpenRetry::Once, 2, false, [100, 100]),
+        (OpenRetry::Endless, 2, true, [50, 50]),
     ];
-    for wire_dialect in [WireDialect::Zenoh, WireDialect::Pico] {
+    for (at, wire_dialect) in [WireDialect::Zenoh, WireDialect::Pico]
+        .into_iter()
+        .enumerate()
+    {
         for (connect, ends, answers, over_ms) in cases {
+            let over_ms = over_ms[at];
             let sim = Sim::new(0x5eed_d1b2);
             let _second = answers.then(|| sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None));
             let dials = Dials::new();
@@ -972,19 +979,24 @@ fn a_stated_connect_timeout_is_where_the_whole_open_ends() {
     }
 }
 
-/// An open that holds each endpoint as a peer of its own ends whole at its stated connect timeout
-/// too: the endpoints dialled beside the first, one whose link is silent and one whose dial is,
-/// have what it left of it. The CONTROL tries each once, both at one time for the open's timeout.
-/// Turned red by a face beside whose dials read the open's timeout alone.
+/// The endpoints an open dials beside the first, one whose link is silent and one whose dial is, have
+/// what it left of the stated connect timeout as the first has the whole: in zenoh's dialect the
+/// open ends there, in zenoh-pico's once the try under way is over. The CONTROL tries each once,
+/// both at one time for the open's timeout. Turned red by a face beside bounded as the other
+/// dialect's.
 #[cfg(all(feature = "link-times", feature = "listen"))]
 #[test]
 fn the_faces_beside_an_opens_first_end_with_its_connect_timeout() {
     const THIRD_AT: SocketAddr =
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)), SECOND_AT.port());
-    for (connect, over_ms) in [
-        (OpenRetry::For { ms: 30 }, 30),
-        (OpenRetry::For { ms: 70 }, 70),
-        (OpenRetry::Once, 50),
+    use wz_session_core::wire_dialect::WireDialect::{Pico, Zenoh};
+    for (wire_dialect, connect, over_ms) in [
+        (Zenoh, OpenRetry::For { ms: 30 }, 30),
+        (Zenoh, OpenRetry::For { ms: 70 }, 70),
+        (Zenoh, OpenRetry::Once, 50),
+        (Pico, OpenRetry::For { ms: 30 }, 50),
+        (Pico, OpenRetry::For { ms: 70 }, 120),
+        (Pico, OpenRetry::Once, 50),
     ] {
         let sim = Sim::new(0x5eed_d1b3);
         let _first = sim.stand_in(CatchAll::None);
@@ -996,6 +1008,7 @@ fn the_faces_beside_an_opens_first_end_with_its_connect_timeout() {
             .collect();
         let began = sim.clock().now_us();
         let opened = Lists::Peer.open_as(&sim, to, &dials, |config| CoopConfig {
+            wire_dialect,
             persistence: OpenPersistence {
                 connect,
                 connect_required: true,
@@ -1006,10 +1019,10 @@ fn the_faces_beside_an_opens_first_end_with_its_connect_timeout() {
         assert_eq!(
             opened.err(),
             Some(OpenError::PartialConnectivity),
-            "{connect:?}"
+            "{wire_dialect:?}, {connect:?}"
         );
         let ms = (sim.clock().now_us() - began) / 1_000;
-        assert_eq!(ms, over_ms, "{connect:?}");
+        assert_eq!(ms, over_ms, "{wire_dialect:?}, {connect:?}");
     }
 }
 
