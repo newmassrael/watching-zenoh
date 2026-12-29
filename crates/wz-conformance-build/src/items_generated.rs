@@ -722,7 +722,7 @@ pub const NO_OS_LIMITS: &[(&str, u64)] = &[
 ];
 
 /// Each policy, the environment name a build states it by, the values it may take (`off`
-/// and `on` for a bool), and its declared default, zenoh-pico's own value.
+/// and `on` for a bool), and its declared default.
 pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "multicast-loopback",

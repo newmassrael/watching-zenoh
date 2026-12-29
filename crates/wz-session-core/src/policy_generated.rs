@@ -6,9 +6,8 @@
 
 //! The policies of a build as the code reads them: each is a field of [`SessionPolicy`], the
 //! snapshot a creator hands each machine. Its build defaults ([`SessionPolicy::defaults`]) are
-//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default,
-//! zenoh-pico's own value, where it states none, and a test names another value with the
-//! field's `select_*`.
+//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default
+//! where it states none, and a test names another value with the field's `select_*`.
 //!
 //! A reader that names a policy by its id, as the open-stage document does, dispatches on the
 //! policy's row of [`POLICIES`]; [`PROFILES`] holds the named sets of policy values a document
@@ -19820,10 +19819,11 @@ pub const STATABLE_POLICY_NAMES: [&str; 114] = [
     LeaseBesideRead::NAMES,
 ];
 
-/// The profile `standard`: Every policy at its default, zenoh-pico's own value, stated
-/// explicitly, so a document that names it behaves as the core's default build whatever the
-/// build states as its defaults. Where zenoh-pico has no such behaviour, the value is the
-/// one wz had before the policy existed.
+/// The profile `standard`: Every policy at its default, stated explicitly, so a document
+/// that names it behaves as the core's default build whatever the build states as its
+/// defaults. A default is zenoh-pico's own value, or what the policy says of itself where
+/// it has another; where zenoh-pico has no such behaviour, it is the one wz had before the
+/// policy existed.
 const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
     id: "standard",
     statements: PolicySet::declared(&[
