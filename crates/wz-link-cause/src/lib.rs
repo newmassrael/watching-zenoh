@@ -22,7 +22,9 @@ use wz_test_panics as _;
 #[cfg(feature = "std")]
 extern crate std;
 
-/// What kind of end a link came to.
+/// Why something failed, by its kind: one table for a link that ended, an endpoint that came to no
+/// link (up to 63, and `Other`) and a call that failed (64 to 127), so one number means one thing
+/// wherever it is told.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LinkCauseKind {
@@ -46,13 +48,50 @@ pub enum LinkCauseKind {
     /// This side ended the link in order: its session sent the peer its Close first, for a
     /// reason of its own, and the link's end followed.
     ClosedHere = 7,
+    /// A transport the program supplies said it wrote more bytes than the place it was lent holds, or
+    /// sent more than it was offered: this side ended the link.
+    Overread = 8,
+    /// The stream ended inside a unit of its framing: some of the unit's bytes were read and not all.
+    /// One that ends between two units is [`Self::ClosedByPeer`].
+    MidFrame = 9,
+    /// This side found its own record of the link in disagreement and ended the link: a defect of this
+    /// side's, no act of the peer's.
+    BrokenState = 10,
+    /// The host name stands for no address, or the build has no resolver.
+    NameNotFound = 11,
+    /// The secure channel was not agreed: a certificate, a name or a key one side did not take.
+    Secure = 12,
+    /// The peer closed the handshake, holding as many sessions or links as it may.
+    PeerFull = 13,
+    /// The peer closed the handshake for another reason, which the number names.
+    PeerRefused = 14,
+    /// This side refused what the peer answered the handshake with.
+    AnswerRefused = 15,
+    /// The endpoint is none this build dials, listens on or joins.
+    Endpoint = 16,
+    /// The host gave no socket, port or memory for the link, or another socket holds its port.
+    NoSocket = 17,
+    /// A call's: the system or the memory provided had no room.
+    NoMemory = 64,
+    /// A call's: a link or a group that stands had no room to send within the wait.
+    SendRoom = 65,
+    /// A call's: as many gets wait for their end as the session holds.
+    PendingLimit = 66,
+    /// A call's: as many entities of the kind are declared as the session holds.
+    EntityLimit = 67,
+    /// A call's: the session or the object is in a state the call cannot take.
+    WrongState = 68,
+    /// A call's: the handle names an entity undeclared before.
+    StaleHandle = 69,
+    /// A call's: the system gave no thread.
+    NoThread = 70,
     /// Another failure; its number says which.
     Other = 255,
 }
 
 impl LinkCauseKind {
     /// Every kind, in the order of their numbers.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 26] = [
         Self::Unstated,
         Self::Refused,
         Self::Reset,
@@ -61,6 +100,23 @@ impl LinkCauseKind {
         Self::ClosedByPeer,
         Self::Resync,
         Self::ClosedHere,
+        Self::Overread,
+        Self::MidFrame,
+        Self::BrokenState,
+        Self::NameNotFound,
+        Self::Secure,
+        Self::PeerFull,
+        Self::PeerRefused,
+        Self::AnswerRefused,
+        Self::Endpoint,
+        Self::NoSocket,
+        Self::NoMemory,
+        Self::SendRoom,
+        Self::PendingLimit,
+        Self::EntityLimit,
+        Self::WrongState,
+        Self::StaleHandle,
+        Self::NoThread,
         Self::Other,
     ];
 
@@ -80,9 +136,44 @@ impl LinkCauseKind {
             5 => Self::ClosedByPeer,
             6 => Self::Resync,
             7 => Self::ClosedHere,
+            8 => Self::Overread,
+            9 => Self::MidFrame,
+            10 => Self::BrokenState,
+            11 => Self::NameNotFound,
+            12 => Self::Secure,
+            13 => Self::PeerFull,
+            14 => Self::PeerRefused,
+            15 => Self::AnswerRefused,
+            16 => Self::Endpoint,
+            17 => Self::NoSocket,
+            64 => Self::NoMemory,
+            65 => Self::SendRoom,
+            66 => Self::PendingLimit,
+            67 => Self::EntityLimit,
+            68 => Self::WrongState,
+            69 => Self::StaleHandle,
+            70 => Self::NoThread,
             255 => Self::Other,
             _ => return None,
         })
+    }
+
+    /// The kind whose number is `code`, stated of a link by the stack of the program that carries it:
+    /// `None` for a number no kind has, and for one that is this side's own finding or a call's.
+    pub const fn stated(code: u8) -> Option<Self> {
+        match Self::from_code(code) {
+            Some(
+                Self::Overread
+                | Self::MidFrame
+                | Self::BrokenState
+                | Self::PeerFull
+                | Self::PeerRefused
+                | Self::AnswerRefused
+                | Self::Endpoint,
+            ) => None,
+            Some(kind) if code < 64 || code == Self::Other.code() => Some(kind),
+            _ => None,
+        }
     }
 
     /// The kind in words, as a record of the library's log names it.
@@ -96,6 +187,23 @@ impl LinkCauseKind {
             Self::ClosedByPeer => "closed by the peer",
             Self::Resync => "ended to tell the peer again",
             Self::ClosedHere => "closed here",
+            Self::Overread => "read past its room",
+            Self::MidFrame => "ended inside a frame",
+            Self::BrokenState => "this end's record of it is broken",
+            Self::NameNotFound => "name not found",
+            Self::Secure => "secure channel not agreed",
+            Self::PeerFull => "the peer is full",
+            Self::PeerRefused => "refused by the peer",
+            Self::AnswerRefused => "the peer's answer refused",
+            Self::Endpoint => "no endpoint of this build",
+            Self::NoSocket => "no socket",
+            Self::NoMemory => "no memory",
+            Self::SendRoom => "no room to send",
+            Self::PendingLimit => "too many gets waiting",
+            Self::EntityLimit => "too many entities",
+            Self::WrongState => "wrong state",
+            Self::StaleHandle => "stale handle",
+            Self::NoThread => "no thread",
             Self::Other => "other",
         }
     }
@@ -236,14 +344,29 @@ mod tests {
     /// Turned red by a kind renumbered.
     #[test]
     fn each_kind_keeps_the_abis_number() {
-        let codes: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 255];
+        let codes = (0..=17).chain(64..=70).chain([255u8]);
+        assert_eq!(codes.clone().count(), LinkCauseKind::ALL.len());
         for (kind, code) in LinkCauseKind::ALL.into_iter().zip(codes) {
             assert_eq!(kind.code(), code);
             assert_eq!(LinkCauseKind::from_code(code), Some(kind));
         }
-        assert_eq!(LinkCauseKind::from_code(8), None);
+        for none in [18, 63, 71, 127, 128, 254] {
+            assert_eq!(LinkCauseKind::from_code(none), None, "{none}");
+        }
         assert!(!LinkCause::UNSTATED.is_stated());
         assert_eq!(LinkCause::default(), LinkCause::UNSTATED);
+    }
+
+    /// The program's stack states what it alone knows of its link, and none of this side's own
+    /// findings nor a call's cause. Turned red by a kind above the first eight taken but the name
+    /// not found, the channel not agreed and the socket not given.
+    #[test]
+    fn a_programs_stack_states_no_finding_of_this_sides() {
+        let taken: std::vec::Vec<u8> = (0..=255)
+            .filter(|&code| LinkCauseKind::stated(code).is_some())
+            .collect();
+        assert_eq!(taken, [0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 17, 255]);
+        assert_eq!(LinkCauseKind::stated(12), Some(LinkCauseKind::Secure));
     }
 
     /// A cause reads as its kind in words and the stack's number after it, none where the number

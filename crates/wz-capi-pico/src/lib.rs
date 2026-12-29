@@ -760,7 +760,11 @@ mod last_timestamp;
     )
 ))]
 pub(crate) use wz_capi_port::lent;
-#[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
+#[cfg(any(
+    feature = "app-transport",
+    feature = "link-event-cause",
+    feature = "call-cause"
+))]
 pub mod link_cause;
 // Which end opened each link of a session and whether its declarations are synced: wz doors
 // (`zext.h`) of the unstable surface, read beside pico's link through the session.
