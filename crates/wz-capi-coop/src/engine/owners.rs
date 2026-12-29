@@ -1214,7 +1214,7 @@ struct Laid {
 /// An owner's place in the pool, read with no lock.
 struct Place {
     /// The owner's set, made with its first thread and kept with the pool, so a wake reaches it
-    /// with no lock: a box leaked once, never freed or moved.
+    /// with no lock: a box leaked once, never moved, and freed with the pool alone.
     set: AtomicPtr<AnySet>,
     /// Whether the owner's thread runs.
     live: AtomicBool,
@@ -2840,6 +2840,48 @@ mod tests {
         );
         assert_eq!(laid.lock().slots.len(), width, "and a slot");
         assert!(core::ptr::eq(pool.lay(), laid), "laid once");
+    }
+
+    /// A pool let go of gives back its places and each owner's set, and is a pool no start was made
+    /// of: the next lays places of its own. CONTROL: the set stands until then. Turned red by a pool
+    /// that keeps its places, or an owner's set not dropped with them.
+    #[test]
+    fn a_pool_let_go_of_gives_back_its_places_and_their_sets() {
+        /// A set that counts its drops.
+        struct Counting(Arc<AtomicUsize>);
+        impl ReadySet for Counting {
+            fn hold(&self, _: WaitOn, _: usize, _: bool) -> bool {
+                false
+            }
+            fn let_go(&self, _: WaitOn) {}
+            fn wake(&self) {}
+            fn wait(&self, _: &mut [usize], _: u32) -> usize {
+                0
+            }
+        }
+        impl Drop for Counting {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let pool = pool(1);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let set = Box::new(AnySet::new(Counting(dropped.clone())));
+        pool.lay()
+            .places
+            .first()
+            .expect("a place for the one owner")
+            .set
+            .store(Box::into_raw(set), Ordering::Release);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "CONTROL: the set stands");
+        // SAFETY: no owner was started, and nothing reached through the pool is read after.
+        unsafe { pool.let_go() };
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        assert!(pool.laid().is_none(), "no places are laid");
+        assert_eq!(pool.lay().places.len(), 1, "laid anew");
+        // SAFETY: as above.
+        unsafe { pool.let_go() };
     }
 
     /// A width named once the pool is laid is held to the places laid: one past them is refused,
