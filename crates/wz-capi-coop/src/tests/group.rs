@@ -6046,6 +6046,96 @@ mod alive {
         });
     }
 
+    /// A token a node says over the group and over a link to it is told alive once and gone once,
+    /// whichever of the two takes it back first. The node is two sessions of one zid, one in the
+    /// group and one at the end of the link, whose first entity is the token. The CONTROLs are the
+    /// link up, the one id and the second token of the link's session, which it alone says. Turned
+    /// red by a member of a group read as another node than the peer of the link
+    /// (`FaceGroups::node_at`, `FaceGroups::tag_at`). Run under each seed of `SEEDS`, the clock
+    /// standing still.
+    #[cfg(all(feature = "multicast-beside-unicast", feature = "listen"))]
+    #[test]
+    fn a_token_a_node_says_over_a_group_and_a_link_is_told_alive_once_and_gone_once() {
+        use crate::tests::sim::{Sim, SESSION_HOST};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{client_config, config_zid, listened};
+        use std::net::{IpAddr, Ipv4Addr};
+        use LivelinessSampleKind::{Delete, Put};
+        const OF_LINK: &str = "demo/alive/link";
+        const NODE: u8 = 0xc5;
+        fn say<L: crate::CoopLinks + 'static, C: wz_runtime_coop::ClockSource + Clone + 'static>(
+            engine: &crate::Session<L, C>,
+            key: &str,
+        ) -> EntityRow {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness")
+                .id
+        }
+        each_seed(|seed| {
+            for link_first in [true, false] {
+                let sim = Sim::new(seed);
+                let session = open_member_under(
+                    &sim,
+                    SESSION_HOST,
+                    0xa1,
+                    |config| config.set_listen(vec![format!("tcp/{SESSION_HOST}:0")]),
+                    |_| {},
+                );
+                let endpoint = listened(&session).pop().expect("one port is bound");
+                let _turned = sim.beside(&session);
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                let at = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+                let member = open_member_under(&sim, at(5), NODE, |_| {}, |_| {});
+                let _member_turned = sim.beside(&member);
+                let link = sim.open_ip_on(
+                    at(6),
+                    client_config()
+                        .with(|config| crate::CoopConfig {
+                            zid: config_zid(NODE),
+                            ..config
+                        })
+                        .dial(vec![endpoint]),
+                );
+                let _link_turned = sim.beside(&link);
+                let has = |key: &str| heard.lock().unwrap().iter().any(|(_, held)| held == key);
+                let of_member = say(&member, SHARED);
+                sim.turns_until("CONTROL: the member's token", || has(SHARED));
+                let of_link = say(&link, SHARED);
+                assert_eq!(
+                    link.entity_id_of(of_link),
+                    member.entity_id_of(of_member),
+                    "CONTROL: one id"
+                );
+                say(&link, OF_LINK);
+                sim.turns_until("CONTROL: the link's own token", || has(OF_LINK));
+                sim.turns_to_rest();
+                let alive = [(Put, SHARED.to_owned()), (Put, OF_LINK.to_owned())];
+                assert_eq!(taken(&heard), alive, "link first: {link_first}");
+                let take_back = |by_link: bool| {
+                    if by_link {
+                        link.undeclare_entity(of_link);
+                    } else {
+                        member.undeclare_entity(of_member);
+                    }
+                    sim.turns_to_rest();
+                    taken(&heard)
+                };
+                let gone = [(Delete, SHARED.to_owned())];
+                assert_eq!(take_back(link_first), gone, "link first: {link_first}");
+                assert_eq!(take_back(!link_first), [], "link first: {link_first}");
+                SessionDrive::close(&*link);
+                SessionDrive::close(&*member);
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
     /// A member lost at its lease and heard again while a router at the end of a link says one of
     /// its keys all along: a subscriber of every link hears the member's own key go and come, and
     /// nothing of the one the router says; one limited to the group, which hears no router, hears
