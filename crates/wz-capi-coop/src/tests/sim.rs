@@ -79,12 +79,6 @@ use std::task::{Wake, Waker};
 ))]
 use wz_capi_port::DrivenRun;
 use wz_capi_port::SessionDrive;
-#[cfg(any(
-    feature = "push",
-    feature = "listen",
-    wz_owes_answers,
-    wz_initial_final
-))]
 use wz_capi_port::StepRefused;
 use wz_capi_port::SubscriberSink;
 use wz_capi_port::WireKey;
