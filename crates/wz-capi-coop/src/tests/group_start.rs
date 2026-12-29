@@ -517,10 +517,10 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
 }
 
 /// A member whose process was stopped past its lease, and that lets go of the others as it runs
-/// again, is told their tokens again within a few turns: the JOIN it says as it wakes is a beacon, and
-/// holds back neither its answer to the ones it meets again nor what it asks them. The CONTROL is
-/// the token told alive, then gone. Turned red by a JOIN owed one met again an interval past any
-/// JOIN (`multicast_dispatch::JoinDebt::owe`). Run under each seed of `SEEDS`.
+/// again, is told their tokens again within a few turns: the JOIN it says as it wakes holds back
+/// neither its answer to the ones it meets again nor what it asks them. The CONTROL is
+/// the token told alive, then gone. Turned red by an arrival answered with nothing
+/// (`DirectSink::answer_arrival`). Run under each seed of `SEEDS`.
 #[test]
 fn a_member_stopped_past_its_lease_is_told_the_tokens_again_as_it_wakes() {
     const JOIN_MS: u64 = 1_000;

@@ -2854,6 +2854,73 @@ mod tests {
         assert_eq!(dispatcher.active_peers(), 4, "CONTROL: every one admitted");
     }
 
+    /// A holder whose sends take a JOIN ahead where `AHEAD`, and that sent one as it says.
+    struct Holder<const AHEAD: bool>(Option<bool>);
+
+    impl<const AHEAD: bool> GroupHost<Wire> for Holder<AHEAD> {
+        const JOINS_AHEAD: bool = AHEAD;
+        fn joined_beside(&mut self) -> Option<bool> {
+            self.0.take()
+        }
+        fn offer_held<R: MulticastStatsRecorder + ?Sized>(&mut self, _: &mut Wire, _: &R) -> bool {
+            false
+        }
+        fn write_own<R: MulticastStatsRecorder + ?Sized>(
+            &mut self,
+            link: &mut Wire,
+            sends: OwnSends<'_>,
+            stats: &R,
+        ) -> bool {
+            Beacon.write_own(link, sends, stats)
+        }
+    }
+
+    /// A member met right behind a beacon of a step is answered by the next step, however lately the
+    /// beacon left, as one that comes back past its lease is by a session that woke past its own: a
+    /// beacon answers none. The CONTROL is the JOIN the session opened with, which those that open
+    /// with it are gathered behind. Turned red by a beacon that holds back what is owed behind it
+    /// (`JoinDebt::left`).
+    #[test]
+    fn a_member_met_right_behind_a_beacon_is_answered_by_the_next_step() {
+        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+        let beats_ms = mine.join_interval_ms;
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let mut takes = |now_ms, met: Option<u8>| {
+            if let Some(id) = met {
+                wire.inbound
+                    .push_back((join_of([id; 4]), at(7400 + u16::from(id))));
+            }
+            let outcome = step.step(
+                StepInput {
+                    params: &mine,
+                    now_ms,
+                    most: NonZeroUsize::MIN,
+                    stop: false,
+                },
+                StepParts {
+                    table: &mut TableRef::of(&mut dispatcher),
+                    link: &mut wire,
+                    host: &mut Holder::<true>(None),
+                    chains: &mut NoChains,
+                },
+                &mut |_: IterationEvent<'_, '_>| {},
+                &(),
+            );
+            assert!(outcome.is_none());
+            wire.sent.len()
+        };
+        assert_eq!(takes(0, Some(0x11)), 1, "CONTROL: the open's");
+        assert_eq!(takes(1, None), 1, "CONTROL: gathered behind it");
+        assert_eq!(takes(JOIN_SOON_MS, None), 2);
+        let next_ms = JOIN_SOON_MS + 2 * beats_ms;
+        assert_eq!(takes(next_ms, Some(0x22)), 3, "the beacon");
+        assert_eq!(takes(next_ms, None), 4, "the answer, the same instant");
+        assert_eq!(takes(next_ms + 1, None), 4);
+    }
+
     /// A holder whose own sends take no JOIN ahead has one owed to a member met leave at the next step,
     /// however lately the last left, and one a holder sent between two steps is no step's to send
     /// again: owed still where another member was met since. The CONTROL is the first beacon. Turned
@@ -2861,29 +2928,6 @@ mod tests {
     /// (`GroupHost::joined_beside`).
     #[test]
     fn a_join_waits_for_no_holder_that_takes_none_ahead_and_is_sent_once() {
-        /// A holder whose sends take a JOIN ahead where `AHEAD`, and that sent one as it says.
-        struct Holder<const AHEAD: bool>(Option<bool>);
-        impl<const AHEAD: bool> GroupHost<Wire> for Holder<AHEAD> {
-            const JOINS_AHEAD: bool = AHEAD;
-            fn joined_beside(&mut self) -> Option<bool> {
-                self.0.take()
-            }
-            fn offer_held<R: MulticastStatsRecorder + ?Sized>(
-                &mut self,
-                _: &mut Wire,
-                _: &R,
-            ) -> bool {
-                false
-            }
-            fn write_own<R: MulticastStatsRecorder + ?Sized>(
-                &mut self,
-                link: &mut Wire,
-                sends: OwnSends<'_>,
-                stats: &R,
-            ) -> bool {
-                Beacon.write_own(link, sends, stats)
-            }
-        }
         /// How many JOINs left by the steps at 0, where a member is met, at 1, before which the holder
         /// sent `beside`, and at `last_ms`.
         fn sent<const AHEAD: bool>(beside: Option<bool>, last_ms: u64) -> [usize; 3] {
