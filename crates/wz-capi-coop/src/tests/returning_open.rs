@@ -574,7 +574,7 @@ fn dialling_past(
     there: bool,
 ) -> super::Stated {
     use wz_session_core::wire_dialect::WireDialect;
-    let last = there.then(|| format!("udp/{STAND_IN_AT}"));
+    let last = there.then(|| format!("tcp/{STAND_IN_AT}"));
     let before = before.iter().map(|&endpoint| endpoint.to_owned());
     sim.config()
         .with(|config| CoopConfig {
@@ -626,7 +626,7 @@ fn stepped_ms(
 /// A session that needs its link, a client or a peer told to fail on its endpoints, ends once each
 /// of them had the connect timeout it states and none answered, though its open answered before the
 /// dials: one silent endpoint at that time, two at twice it, and one that refuses each try at it, as
-/// the open that waits for its links fails. Why is kept as that open's answer. The CONTROL is the
+/// the open that waits for its links fails. Why is kept as that open's answer where the steps opened. The CONTROL is the
 /// peer not told so, which is open past them all. Turned red by a retry that loses its time behind
 /// the open (`UnicastLink::dial_behind`), which gives each endpoint the handshake's own time and
 /// tries them without end.
@@ -664,9 +664,14 @@ fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
                         stepped_ms(&sim, config, until, 3 * STATED_MS, |engine| {
                             SessionDrive::is_closed(engine)
                         });
+                    // An open that began the dial answered for itself (`Session::opening_failed`).
+                    let why = match engine.opening_failed() {
+                        None => until == Some(OpenUntil::DialBegun),
+                        Some(why) => matches!(why, OpenError::Unreachable(_)),
+                    };
                     let ended = SessionDrive::is_closed(&*engine)
                         && (over_ms..=over_ms + 4).contains(&took_ms)
-                        && matches!(engine.opening_failed(), Some(OpenError::Unreachable(_)));
+                        && why;
                     if ended != needs {
                         wrong.borrow_mut().push(format!(
                             "{told}, {until:?}: closed {} at {took_ms} ms, {:?}",
@@ -697,7 +702,7 @@ fn an_endpoint_that_answers_waits_out_the_stated_time_of_each_before_it_alone() 
             for (silent, at_ms) in [(1, STATED_MS), (2, 2 * STATED_MS)] {
                 for until in LEAVING {
                     let sim = Sim::new(seed);
-                    let _there = sim.stand_in(CatchAll::None);
+                    let _there = sim.tcp_stand_in(STAND_IN_AT, 0x0b, CatchAll::None);
                     let config = dialling_past(&sim, role, &SILENT[..silent], true);
                     let (engine, took_ms) =
                         stepped_ms(&sim, config, until, 4 * STATED_MS, |engine| {
