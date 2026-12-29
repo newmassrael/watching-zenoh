@@ -4992,7 +4992,15 @@ impl<
     pub(super) fn beside(&self, addr: core::net::SocketAddr) -> Option<(u64, u64)> {
         let table = self.member_table()?;
         let row = table.row_of(addr)?;
-        Some((member_tag(row)?, member_tag(table.row_beside(row)?)?))
+        Some((member_tag(row)?, member_tag(table.row_beside(row, None)?)?))
+    }
+
+    /// The tag past `after` of another address the node of the member tagged `sender` stands at
+    /// (`MulticastDispatcher::row_beside`). Under the session's lock.
+    #[cold]
+    pub(super) fn next_beside(&self, sender: u64, after: u64) -> Option<u64> {
+        let table = self.member_table()?;
+        member_tag(table.row_beside(member_row(sender)?, member_row(after))?)
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.
@@ -5002,12 +5010,8 @@ impl<
 
     /// The tag of the member what the node `zid` declared at an address that ended goes on as
     /// (`MulticastDispatcher::heir_of`). Under the session's lock.
-    pub(super) fn heir_of(
-        &self,
-        zid: &wz_session_core::session_zid::SessionZid,
-    ) -> Option<(u64, bool)> {
-        let (row, whole) = self.member_table()?.heir_of(zid)?;
-        Some((member_tag(row)?, whole))
+    pub(super) fn heir_of(&self, zid: &wz_session_core::session_zid::SessionZid) -> Option<u64> {
+        member_tag(self.member_table()?.heir_of(zid)?)
     }
 
     /// Whether the member whose records are handed under the tag `sender` had been let go of while

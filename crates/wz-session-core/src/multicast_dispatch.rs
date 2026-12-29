@@ -2535,11 +2535,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         (self.asked.load(Ordering::Relaxed), self.forgotten)
     }
 
-    /// The row of the first other address the node in row `row` stands at: `None` for one that
-    /// stands at one address, as nearly every one does.
-    pub fn row_beside(&self, row: usize) -> Option<usize> {
+    /// The row of the first other address past row `after` the node in row `row` stands at: `None`
+    /// for one that stands at one address, as nearly every one does.
+    pub fn row_beside(&self, row: usize, after: Option<usize>) -> Option<usize> {
         let zid = self.standing_at(row)?.rx.zid()?;
-        self.addresses_of(zid).find(|&at| at != row)
+        let next = |&at: &usize| at != row && after.is_none_or(|after| at > after);
+        self.addresses_of(zid).find(next)
     }
 
     /// The rows of the addresses the node `zid` stands at.
@@ -2549,14 +2550,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         rows.filter_map(move |(at, peer)| stands(peer).then_some(at))
     }
 
-    /// The row of the address the node `zid` goes on at with what it declared at one that ended, the
-    /// one it was heard at last, and whether it said there all it declares: of one that did, what it
-    /// did not say again it declares no more. `None` where it stands nowhere.
+    /// The row of the address the node `zid` goes on at with what it declared at one that ended: the
+    /// one it was heard at last. `None` where it stands nowhere.
     #[cold]
-    pub fn heir_of(&self, zid: &SessionZid) -> Option<(usize, bool)> {
+    pub fn heir_of(&self, zid: &SessionZid) -> Option<usize> {
         let heard_ms = |&at: &usize| self.peers.get(at).and_then(|peer| peer.rx.lapse_due_ms());
-        let heir = self.addresses_of(zid).max_by_key(heard_ms)?;
-        Some((heir, self.debt_at(heir)?.at() == NodeDebt::HEARD))
+        self.addresses_of(zid).max_by_key(heard_ms)
     }
 
     /// The least lease a member that stood at the last whole walk of the leases stated, `None`
@@ -7413,13 +7412,16 @@ mod tests {
         for (answers, unsaid) in [(true, false), (true, true), (false, false)] {
             let mut d = running_dispatcher::<3>(lease_ms);
             assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
-            assert_eq!(d.row_beside(0), None, "CONTROL");
+            assert_eq!(d.row_beside(0, None), None, "CONTROL");
             assert!(!d.asks_returned(), "CONTROL: it stands at one address");
             let zid = *d.member_zid_at(0).flatten().expect("the member's zid");
             assert_eq!(d.heir_of(&zid), None, "it said it all");
             let met = d.ingest_join(ZID_A, SRC_B, sn0(), lease_ms);
             assert_eq!(met, JoinOutcome::Admitted);
-            assert_eq!((d.row_beside(0), d.row_beside(1)), (Some(1), Some(0)));
+            assert_eq!(
+                (d.row_beside(0, None), d.row_beside(1, None)),
+                (Some(1), Some(0))
+            );
             assert!(d.asks_returned() && !d.owes_tokens());
             d.note_asked(0, 0);
             if answers {
