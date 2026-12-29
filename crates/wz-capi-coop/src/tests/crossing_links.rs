@@ -164,8 +164,9 @@ fn three_nodes_that_dial_each_other_hold_three_links_by_zid() {
 /// A node that keeps the second link to a node in place of the first ends the first on the thread
 /// that reads its other links, so it waits there for nothing that link's peer does, which here
 /// never ends its stream. The CONTROLs are the first link told down and the second kept. Turned red
-/// by an end of one link among others that lingers for its peer's end (`LinkSession::end` in
-/// `engine.rs`), which leaves every other link of the node unread for the linger.
+/// by a tell of one link among others that lingers for its peer's end (`LinkSession::tell_end` in
+/// `engine.rs`), which leaves every other link of the node unread for the linger, or by a link told
+/// its end that outlives its lease.
 #[test]
 fn a_link_kept_in_place_of_another_ends_it_without_a_wait_on_its_peer() {
     each_seed(|seed| {
@@ -201,6 +202,149 @@ fn a_link_kept_in_place_of_another_ends_it_without_a_wait_on_its_peer() {
             sim.waits_on_one_stream(),
             0,
             "seed {seed:#x}: no link was waited on alone"
+        );
+    });
+}
+
+/// A node that keeps another link to a node in place of one hands the program what the one still
+/// holds, in the order it was sent, and holds the kept one alone once the peer read its end. The
+/// CONTROL is the same under `keep-each`, which ends neither. Turned red by a link closed as the
+/// other is judged the one to keep (`LinkSupervisor::read_node`), which throws away what its stack
+/// held.
+#[cfg(all(feature = "push", feature = "connectivity"))]
+#[test]
+fn what_a_link_holds_is_handed_though_another_is_kept_in_its_place() {
+    use super::CatchAll;
+    use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::sink::SampleRef;
+    use wz_session_core::WhatAmI;
+
+    const KEY: &str = "demo/crossed";
+    /// More than several passes take.
+    const HELD: usize = 200;
+    static VALUES: [u8; HELD] = {
+        let mut values = [0; HELD];
+        let mut at = 0;
+        while at < HELD {
+            values[at] = at as u8;
+            at += 1;
+        }
+        values
+    };
+    const PEER: u8 = 0x99;
+    let at = |last: u8| SocketAddr::new(host(last), 7447);
+    each_seed(|seed| {
+        for (crosses, kept) in [(CrossingLinks::KeepEach, 2), (CrossingLinks::TieByZid, 1)] {
+            let sim = Sim::new(seed);
+            let (engine, _) = world_listener_under(
+                &sim,
+                host(3),
+                |config| {
+                    config.zid = config_zid(0x11);
+                    config.set_listen(vec![port_of(3)]);
+                },
+                |_| crossing(crosses),
+            );
+            let reached = sim.tcp_stand_in_announcing(at(4), PEER, WhatAmI::Peer, CatchAll::None);
+            let old = sim.tcp_stand_in_dialling(host(4), at(3), PEER, WhatAmI::Peer);
+            sim.reads_until(&engine, "the peer's link", || {
+                engine.faces_up() == 1 && old.established()
+            });
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = Arc::clone(&heard);
+            engine
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.payload[0]);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            sim.rest(&engine);
+            engine
+                .attach_face(&port_of(4))
+                .expect("the node dials its peer");
+            for value in 0..HELD {
+                old.push(KEY, &VALUES[value..=value]);
+                old.turn_alone();
+            }
+            let mut unread = 0;
+            for _ in 0..4 * HELD {
+                if unread == 0 && reached.established() {
+                    unread = HELD - heard.lock().unwrap().len();
+                }
+                let _ = SessionDrive::read(&*engine, false);
+                super::sim::turn_beside();
+            }
+            let said =
+                format!("{crosses:?}, {unread} unread as the other link stood (seed {seed:#x})");
+            assert_ne!(unread, 0, "CONTROL: {said}");
+            assert_eq!(*heard.lock().unwrap(), VALUES, "{said}");
+            assert_eq!(engine.faces_up(), kept, "{said}");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// A session closed while a link it told the end of still stands beside the one kept in its place
+/// closes as soon as one that told none: the told link's peer ends nothing, its path broken, and the
+/// close waits for neither that end nor the lease the read of the link is bounded by. The CONTROL is
+/// the same close under `keep-each`, both links whole. Turned red by a close that leaves a told link
+/// to its reader (`FaceLink::close` in `faces.rs` leaving the end alone).
+#[test]
+fn a_close_waits_for_no_link_told_its_end() {
+    use super::CatchAll;
+    use wz_capi_port::SessionDrive;
+    use wz_session_core::WhatAmI;
+
+    const PEER: u8 = 0x99;
+    let at = |last: u8| SocketAddr::new(host(last), 7447);
+    each_seed(|seed| {
+        let closed = [CrossingLinks::KeepEach, CrossingLinks::TieByZid].map(|crosses| {
+            let said = format!("{crosses:?} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let (engine, _) = world_listener_under(
+                &sim,
+                host(3),
+                |config| {
+                    config.zid = config_zid(0x11);
+                    config.lease_ms = LEASE_MS;
+                    config.set_listen(vec![port_of(3)]);
+                },
+                |_| crossing(crosses),
+            );
+            let reached = sim.tcp_stand_in_announcing(at(4), PEER, WhatAmI::Peer, CatchAll::None);
+            let old = sim.tcp_stand_in_dialling(host(4), at(3), PEER, WhatAmI::Peer);
+            sim.reads_until(&engine, "the peer's link", || {
+                engine.faces_up() == 1 && old.established()
+            });
+            sim.break_every_stream();
+            engine
+                .attach_face(&port_of(4))
+                .expect("the node dials its peer");
+            sim.reads_until(&engine, "the other link", || reached.established());
+            sim.rest(&engine);
+            assert_eq!(engine.faces_up(), 2, "CONTROL: {said}: both stand");
+
+            sim.spend_idle_waits();
+            let from_us = sim.clock().now_us();
+            SessionDrive::close(&*engine);
+            assert_eq!(engine.links_held(), 0, "{said}: a link outlived the close");
+            (sim.clock().now_us() - from_us, sim.waits_on_one_stream())
+        });
+        assert_eq!(
+            closed[1], closed[0],
+            "seed {seed:#x}: the time and the waits of the close beside a told link"
+        );
+        assert!(
+            closed[1].0 < LEASE_MS * 1_000,
+            "seed {seed:#x}: {closed:?}, a lease waited out"
         );
     });
 }

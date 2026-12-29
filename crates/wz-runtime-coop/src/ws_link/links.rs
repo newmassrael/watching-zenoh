@@ -758,19 +758,19 @@ where
         }
     }
 
-    // The stack beside is handed the text that states its socket's options; those of a `ws/`
-    // endpoint are refused by its reader, as upstream's link reads none.
-    #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
+    // The stack beside is handed the text and the row, which state its socket's options and name its
+    // material; a `ws/` endpoint's options are refused by its reader, as upstream's link reads none.
     fn open_listener_for(
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<Self::Listener, LinkOpenError> {
         if at.as_ws().is_some() {
             return self.open_listener(at);
         }
         self.links
-            .open_listener_for(at, endpoint)
+            .open_listener_for(at, endpoint, row)
             .map(ListenerBeside::Stack)
     }
 
