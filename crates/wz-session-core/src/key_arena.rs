@@ -98,13 +98,13 @@ const SIZE: u32 = 0;
 /// ([`HOLDER`]), or the next free block of a free one.
 const LINK: u32 = 1;
 
-/// One holder of a block in its count word: the holders are counted above [`TOKENS`]. The word names
-/// more of them than an address space has room for keys, which are two words each.
+/// One holder of a block in its count word: the holders are counted above [`TOKENS`], and as many as
+/// the word names stay so, the block kept for good.
 const HOLDER: u32 = TOKENS + 1;
 
 /// The bits of a held block's count word that say how many of its holders are the rows of liveliness
-/// tokens, the peers' and the session's own ([`KeyRef::count_token`]). All of them set say more than they count, and stay
-/// set until the block is given back.
+/// tokens, the peers' and the session's own ([`KeyRef::count_token`]). All of them set say more than
+/// they count, and stay set until the block is given back.
 const TOKENS: u32 = 0xf;
 
 /// The most bytes of blocks an arena of keys holds: every offset and length is a `u32`, and the
@@ -1393,9 +1393,13 @@ impl Drop for ArenaBytes {
         let store = unsafe { self.store.as_ref() };
         store.assert_owner_lock();
         // These bytes are one of the block's holders, so the count is one or more.
-        let holders = store.word(self.at, LINK).wrapping_sub(HOLDER);
+        let word = store.word(self.at, LINK);
+        let holders = word.wrapping_sub(HOLDER);
         if holders >= HOLDER {
-            store.set_word(self.at, LINK, holders);
+            // At its largest the count may be short of the holders, so it says no fewer.
+            if word < !TOKENS {
+                store.set_word(self.at, LINK, holders);
+            }
             return;
         }
         store.release(self.at);
@@ -2186,6 +2190,23 @@ mod tests {
         assert_eq!(second.tokens(), Some(1));
         second.count_token(false);
         assert_eq!(second.tokens(), Some(0));
+    }
+
+    /// A count of holders at its largest is counted down no more, so a block with more holders than
+    /// its word names is never given back under one of them. Turned red by a drop that counts it down.
+    #[test]
+    fn a_count_of_holders_at_its_largest_keeps_the_block() {
+        let keys = keys_of(128);
+        let first = keys.key("shared/key").expect("room");
+        let used = keys.counts().used;
+        let at = first.parts().0;
+        keys.store().set_word(at, LINK, !TOKENS - HOLDER);
+        let (second, third) = (first.clone(), first.clone());
+        drop((second, third));
+        assert_eq!(keys.store().word(at, LINK), u32::MAX);
+        drop(first);
+        assert_eq!(keys.store().word(at, LINK), u32::MAX);
+        assert_eq!(keys.counts().used, used);
     }
 
     /// A holder that is not a block's last gives back its count alone: the block stays held, its
