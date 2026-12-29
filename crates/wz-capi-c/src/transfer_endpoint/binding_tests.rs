@@ -377,6 +377,36 @@ fn a_bound_message_moves(node: fn(&End) -> z_id_t) {
     }
 }
 
+/// The drive that puts an offer on a link says when the endpoint is next to be driven: within the
+/// time its answer is awaited, so a program that sleeps for as long wakes to an offer nobody
+/// answered. CONTROL: nothing waited before the message was sent.
+#[test]
+fn a_bound_offer_on_a_link_is_awaited_for_its_answer_time() {
+    let world = World::new();
+    // SAFETY: as in the test above.
+    unsafe {
+        let sender = End::bound(peer(&world, true, "on"), 1);
+        let receiver = End::bound(peer(&world, false, "on"), 2);
+        ready(&world, &sender, &receiver);
+        let next_ms = || {
+            let mut next_ms = 0u64;
+            let code = wz_capi_c_transfer_endpoint_drive(sender.loan(), &mut next_ms);
+            assert_eq!(code, Z_OK);
+            next_ms
+        };
+        assert_eq!(next_ms(), u64::MAX, "CONTROL: nothing waits");
+        let whole = message();
+        sender.send(&whole, &receiver);
+        let answer_ms = wz_capi_c_transfer_endpoint_options_t::default().answer_ms;
+        let awaited = next_ms();
+        assert!(
+            (1..=u64::from(answer_ms)).contains(&awaited),
+            "awaited {awaited} ms of {answer_ms}"
+        );
+        world.end([sender.unbind(), receiver.unbind()]);
+    }
+}
+
 /// A transport closed ends the transfer with its node at once: a sender whose receiver's
 /// session closes after the offer is told the receiver is gone, and a receiver holding an
 /// offer whose sender's session closes fails the transfer as gone. Turned red by a binding
