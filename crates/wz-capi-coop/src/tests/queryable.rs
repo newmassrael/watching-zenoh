@@ -5355,8 +5355,8 @@ fn a_peer_that_reads_nothing_is_waited_for_once_by_late_replies() {
             sim.steps_with_time(&engine, 10, "the answer's end", || {
                 heard_of(&routers[0], 60).2 > 0
             });
-            // The replies refused to the program are told the peer by one error before the end.
-            assert_eq!(heard_of(&routers[0], 60), (sent, 1, 1), "{seed:#x}");
+            // The reply refused went once its peer read again, the same to the byte: none is missing.
+            assert_eq!(heard_of(&routers[0], 60), (sent, 0, 1), "{seed:#x}");
         });
     }
 }
