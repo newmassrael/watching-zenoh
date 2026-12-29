@@ -1053,8 +1053,8 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     #[cfg(feature = "storage-profile")]
     unsafe fn give_apart(&self, _at: core::ptr::NonNull<u8>) {}
 
-    /// Whether a key of any length the policy keeps has room now, so that [`Self::key`] refuses none
-    /// for want of it until another is made; a longer one of a peer ([`Self::peer_key`]) may find none.
+    /// Whether a key of any length the policy keeps has room now, so that neither [`Self::key`] nor
+    /// [`Self::peer_key`] refuses one for want of it until another is made.
     /// `false` may be said of a policy that has room still, as the room between its keys is not looked
     /// through. Takes nothing and counts no refusal.
     #[cfg(wz_owes_interest)]

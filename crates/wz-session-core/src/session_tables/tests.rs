@@ -10036,6 +10036,7 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
                     subscribers: interest.aggregate && interest.by.is_kept(),
                     queryables: None,
                     whole: true,
+                    keeps_key: false,
                 }
             }),
             (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
@@ -10615,6 +10616,89 @@ fn an_interest_whose_key_finds_no_room_is_still_owed_its_end() {
             (3, true, named(LinkKey::Every)),
         ]
     );
+}
+
+/// An Interest whose answer stopped where who goes on with it has no place for its key has a row keep
+/// it until that answer ends, whether it was answered as it was read or was owed first: it is owed no
+/// more, one of its id read again that asks the same leaves its answer going on, and one that asks
+/// otherwise takes its place. CONTROL: one whose answer keeps no key leaves no row. Turned red by a
+/// side that lets go of the row with the answer's first step (`KeptTold::keeps_key` passed over), by
+/// one that hands it out as owed again, and by an end that leaves the row.
+#[cfg(wz_owes_interest)]
+#[test]
+fn a_row_keeps_the_key_of_an_answer_under_way_until_it_ends() {
+    use crate::interest_build::InterestKinds;
+    use crate::pubsub::{KeptTold, OnLinkInterest, OnOwedInterest, OnceRead, SubscriberPeer};
+    use sce_forge_runtime::codec::SceCursor;
+    let keys = crate::bounded::InlineKeys;
+    let mut tables = of_build::<Sinks>();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    let mut peer = crate::table_view::TableViewMut::new(&mut peer, &keys);
+    let wire = |id, key| {
+        crate::interest_build::build_interest_exact(
+            id,
+            InterestKinds::SUBSCRIBERS,
+            true,
+            false,
+            Some((0, Some(key))),
+        )
+        .expect("a literal key builds")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec()
+    };
+    let stopped = |keeps_key| KeptTold {
+        keeps_key,
+        ..KeptTold::default()
+    };
+    let mut room = crate::wireexpr_resolve::KeyexprBuf::new();
+    let (first, other) = (wire(1, "a/long"), wire(1, "a/other"));
+    let read = |wire| {
+        wz_codecs::interest::InterestView::decode(&mut SceCursor::new(wire)).expect("it decodes")
+    };
+    for keeps_key in [false, true] {
+        peer.take_link_interest(
+            &mut *tables,
+            &read(&first),
+            0,
+            true,
+            OnLinkInterest::new(&mut |_, _| stopped(keeps_key)),
+            (&mut room).into(),
+        );
+        assert_eq!(peer.under_way_key(1), keeps_key.then_some("a/long"));
+        peer.end_under_way(1);
+        assert_eq!(peer.under_way_key(1), None, "it ended");
+    }
+    peer.owe_link_interest(
+        &mut *tables,
+        &read(&first),
+        0,
+        true,
+        None,
+        (&mut room).into(),
+    );
+    assert_eq!(peer.under_way_key(1), None, "owed and not under way");
+    let mut handed = 0;
+    while peer.answer_owed_link_interest(OnOwedInterest::new(&mut |_, _, _| {
+        handed += 1;
+        stopped(true)
+    })) {}
+    assert_eq!((handed, peer.under_way_key(1)), (1, Some("a/long")));
+    for (wire, comes_to, kept) in [
+        (&first, OnceRead::AsUnderWay, Some("a/long")),
+        (&other, OnceRead::Taken, None),
+    ] {
+        let came = peer.owe_link_interest_once(
+            &mut *tables,
+            &read(wire),
+            0,
+            true,
+            None,
+            None,
+            (&mut room).into(),
+        );
+        assert_eq!((came, peer.under_way_key(1)), (comes_to, kept));
+    }
 }
 
 /// A peer whose aggregated FUTURE Interest found no row is answered under its key whatever stands, by

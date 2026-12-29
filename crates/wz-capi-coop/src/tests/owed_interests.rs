@@ -377,3 +377,80 @@ fn a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed() {
         }
     });
 }
+
+/// A key a peer may name that meets a subscriber on `demo/*`, longer than a session's own are kept
+/// and as long as its peer's are, with `last` its last byte.
+fn long_key(last: &str) -> &'static str {
+    let filled = wz_session_core::caps::PEER_KEYEXPR_BYTES - "demo/".len() - last.len();
+    std::format!("demo/{}{last}", "k".repeat(filled)).leak()
+}
+
+/// A peer's CURRENT Interests in keys longer than a session's own are answered whole though another
+/// send holds the face's place as they are read: the one whose answer is owed first, one read while
+/// that is owed, and one under a short key read after both. CONTROL: no answer reaches the peer while
+/// the place is held. Turned red by an answer under way that is let go of with its Interest where its
+/// key is longer than its place (`OwedAnswer::keep_link`), whose asker waits for an end that never
+/// comes, or by a row that keeps such a key under the bound of the session's own
+/// (`InterestSide::owe`), which is answered by its end alone. Run under each seed of `SEEDS`.
+#[test]
+fn a_peers_interests_in_long_keys_are_answered_whole_once_the_place_is_let_go_of() {
+    const IDS: [u64; 3] = [55, 56, 57];
+    let keys = [long_key("a"), long_key("b"), "demo/data"];
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, engine, received) = answering_session(&sim);
+        let _met = counted_subscriber(&engine, "demo/*");
+        for (id, key) in IDS.into_iter().zip(keys) {
+            sent(&sim, &peer, current_only(id, key));
+        }
+        sent(&sim, &peer, Command::Push("demo/data", b"after"));
+        read_while_its_place_is_held(&engine, 4, || {
+            assert_eq!(
+                (
+                    received.load(Ordering::SeqCst),
+                    IDS.map(|id| answers_to(&peer, id))
+                ),
+                (1, [(0, 0); 3]),
+                "CONTROL: seed {seed:#x}: the read goes on and nothing is answered"
+            );
+        });
+        fenced(&sim, &engine, &peer);
+        assert_eq!(
+            IDS.map(|id| answers_to(&peer, id)),
+            [(1, 1), (1, 1), (2, 1)],
+            "seed {seed:#x}: each answered as its key asks"
+        );
+    });
+}
+
+/// An Interest in a long key whose answer is under way is let go of by the peer's end of it, and by its
+/// asking again under a short one, which is answered as asked last, once. CONTROL: one read after
+/// them is answered whole. Turned red by a row that keeps the key of an answer that was let go of
+/// (`TableViewMut::end_under_way` not asked), which the next answer of that id would then read, or by
+/// one that goes on with it. Run under each seed of `SEEDS`.
+#[test]
+fn a_long_keys_answer_under_way_is_let_go_of_with_its_interest() {
+    const HEAD: u64 = 58;
+    const LAST: u64 = 59;
+    let long = long_key("a");
+    each_seed(|seed| {
+        for (again, expected) in [
+            (Command::EndInterest(HEAD), (0, 0)),
+            (current_only(HEAD, "demo/data"), (2, 1)),
+        ] {
+            let sim = Sim::new(seed);
+            let (peer, engine, _received) = answering_session(&sim);
+            let _met = counted_subscriber(&engine, "demo/*");
+            sent(&sim, &peer, current_only(HEAD, long));
+            sent(&sim, &peer, again);
+            sent(&sim, &peer, current_only(LAST, long));
+            read_while_its_place_is_held(&engine, 3, || {});
+            fenced(&sim, &engine, &peer);
+            assert_eq!(
+                (answers_to(&peer, HEAD), answers_to(&peer, LAST)),
+                (expected, (1, 1)),
+                "seed {seed:#x}"
+            );
+        }
+    });
+}

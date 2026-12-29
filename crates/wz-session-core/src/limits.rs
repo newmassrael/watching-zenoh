@@ -56,6 +56,15 @@ impl MaxKeyexprBytesHeld {
             || (len <= crate::caps::PEER_KEYEXPR_BYTES
                 && self.get() == <MaxKeyexprBytes as crate::limit_binding::LimitSpec>::DEFAULT)
     }
+
+    /// [`Self::admits_peer_key`] of a row of the policy `P`: the longer key only where a row is
+    /// its own bound and the build keeps a peer's keys longer than its own.
+    #[inline]
+    pub fn admits_peer_key_in<P: crate::bounded::Storage>(&self, len: usize) -> bool {
+        self.admits_in::<P>(len)
+            || (const { P::ENFORCES_CAPACITY && crate::caps::PEER_KEYS_RUN_LONGER }
+                && self.admits_peer_key(len))
+    }
 }
 
 impl SessionLimits {

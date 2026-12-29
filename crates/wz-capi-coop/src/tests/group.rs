@@ -10902,6 +10902,34 @@ mod member_interest {
         }
     }
 
+    /// A member's Interest in a key longer than the group's cells keep one is answered whole, as one in a
+    /// short key is, under either value of `repeated-current-interest`. The CONTROL is the short one
+    /// of the same frame. Turned red by a group that answers with nothing an ask it cannot keep the
+    /// key of (`GroupNotes::answer_unkept` not asked), whose member waits for an end that never comes.
+    #[test]
+    fn a_members_interest_in_a_long_key_is_answered_whole() {
+        use wz_session_core::policy::RepeatedCurrentInterest;
+        const LONG: u64 = 8;
+        const SHORT: u64 = 9;
+        let long = std::format!(
+            "demo/{}",
+            "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES)
+        );
+        for value in [
+            RepeatedCurrentInterest::AnswerEach,
+            RepeatedCurrentInterest::AnswerOnce,
+        ] {
+            let answered = answered_in_one_frame(
+                value,
+                &["demo/*"],
+                [subscribers_on(LONG, &long), subscribers_on(SHORT, "demo/a")],
+                &[LONG, SHORT],
+            );
+            let whole: &[Said] = &[Said::Subscriber, Said::Final];
+            assert_eq!(answered, [whole, whole], "{value:?}");
+        }
+    }
+
     /// A frame of a member that asks two ids, more than the one answer a group keeps owed, has
     /// each answered once under either value: under `answer-once` the answer put off for the first
     /// is written as the second is read, as the answer owed is gone on with before a new ask, and
