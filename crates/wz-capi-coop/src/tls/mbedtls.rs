@@ -46,8 +46,8 @@ use super::{HostChannel, HostTlsError};
 /// [`channel::arena_peak`]. The size is a host program's room for sessions, not an image's
 /// budget.
 ///
-/// A held session takes about 35 KB of the arena, its receive and its send buffer 16 KB each, so the
-/// arena has room for about 115 of them, both ends of a session in one process counting as two, and
+/// A held session takes about 36 KB of the arena, its receive and its send buffer 16 KB each, so the
+/// arena has room for about 114 of them, both ends of a session in one process counting as two, and
 /// for the 17 KB a record takes while it is encrypted, one at a time under the library's lock. It
 /// is asked for no more than one for each link the session layer holds (`MAX_FACES`), and one
 /// handshake for each listener (`wz_runtime_coop::tls_stream::TlsListener`). The library's store

@@ -1097,7 +1097,11 @@ engine's until it is rebuilt as `SlotObserverOf<HeapSinks>` over one `PeerTables
     no 1.2 in its fixed-memory configuration (`wz_tls_mbedtls_config.h`), and none is planned.
   - The arena against a count of sessions, measured on a host (a listener holding sessions from
     OpenSSL clients, an RSA-2048 certificate): about 20 KB of arena for a held server session,
-    198 sessions in the 4 MiB (4,040,772 B at the last), and the next handshake dropped. That
+    198 sessions in the 4 MiB (4,040,772 B at the last), and the next handshake dropped. A host's
+    send buffer has since grown from 1,500 bytes to 16,383, so that it holds a chain of RSA
+    certificates (`MBEDTLS_SSL_OUT_CONTENT_LEN`), and a session holds about 36 KB
+    (`tests/tls_sessions.rs`: 1,766,411 B for the 48 of 24 connections), so the arena has room for
+    about 114. The first
     count was not reachable before this measurement: an established session holds four of the
     keys PSA Crypto keeps in a store of 32 by default, so a listener held 7 sessions and dropped
     the eighth handshake with 4 MiB unused. The store now takes its slots from the arena as keys
@@ -1160,7 +1164,7 @@ engine's until it is rebuilt as `SlotObserverOf<HeapSinks>` over one `PeerTables
     telling switched off the first fails for want of the event, and with the stalled word made
     another the second fails (`left: 2, right: 0`), both measured. `NO_ROOM` is held by the
     channel's tests (`arena_exhaustion`), not by an ABI one: the provider's arena is 4 MiB, and
-    198 held sessions of an RSA chain fill it, so an ABI test would need a couple of hundred
+    more than a hundred held sessions fill it, so an ABI test would need as many
     client connections held at once, for a mapping those tests already hold below the provider.
   - The Zephyr kit images. The first cut of this step did not reach them; this one does: an image
     compiles `csrc/wz_tls.c` and `src/stream.rs` itself. The C side gained code only under

@@ -11,6 +11,10 @@
 
 use wz_test_panics as _;
 
+// The files a session reads its TLS material from.
+#[cfg(feature = "tls-mbedtls")]
+#[path = "system/links/scratch.rs"]
+mod scratch;
 // The program's sessions, on its own time and over its own streams.
 #[cfg(all(
     feature = "app-transport",
@@ -423,31 +427,29 @@ fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
 #[cfg(feature = "tls-mbedtls")]
 #[test]
 fn an_open_whose_chain_no_message_holds_tells_the_sink_why() {
-    use base64::{engine::general_purpose, Engine};
     use wz_capi_pico::result::Z_EINVAL;
     use wz_capi_pico::{
         z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
         z_owned_session_t, zp_config_insert, Z_CONFIG_LISTEN_KEY,
-        Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+        Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
     };
 
     let _alone = alone();
     let kept = Kept::leaked();
     set(kept);
     assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let files = scratch::Scratch::new("tls-chain-told");
     let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
-    let base64_of = |pem: &str| {
-        std::ffi::CString::new(general_purpose::STANDARD.encode(pem)).expect("base64 has no NUL")
-    };
-    let chain = base64_of(&format!("{}\n", cert.trim_end()).repeat(64));
+    let chain = files.file("chain.pem", &format!("{}\n", cert.trim_end()).repeat(64));
+    let key = files.file("key.pem", &key);
     // SAFETY: a fresh config, moved into the open, and a session the failed open left unopened.
     let opened = unsafe {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
         for (key, value) in [
             (Z_CONFIG_LISTEN_KEY, c"tls/127.0.0.1:7447"),
-            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, &chain),
-            (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, &base64_of(&key)),
+            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, &chain),
+            (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, &key),
         ] {
             let inserted = zp_config_insert(z_config_loan_mut(&mut cfg), key, value.as_ptr());
             assert_eq!(inserted, Z_OK);

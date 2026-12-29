@@ -32,11 +32,12 @@ use std::ffi::{CStr, CString};
 use wz_capi_pico::result::Z_ERR_CONFIG_LOCATOR_INVALID;
 use wz_capi_pico::{
     ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
-    Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
-    Z_CONFIG_TLS_ENABLE_MTLS_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
-    Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
-    Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
-    Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
+    Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY,
+    Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_ENABLE_MTLS_KEY,
+    Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY,
+    Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
+    Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
+    Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
 };
 use wz_host_test_support::kept_port::KeptPort;
 use wz_host_test_support::{localhost_cert_key_pem, named_cert_key_pem};
@@ -650,21 +651,18 @@ fn repeated(cert: &str, times: usize) -> String {
     format!("{}\n", cert.trim_end()).repeat(times)
 }
 
-/// The keys of a listener that presents `chain`, and of a dial that presents it under mutual TLS to
-/// a listener of `cert`, both ends of the key `key`.
-fn presenting(chain: &str, cert: &str, key: &str) -> [Vec<(u8, CString)>; 2] {
+/// The keys of a listener that presents the chain of the file `chain`, and of a dial that presents it
+/// under mutual TLS to a listener of `cert`, both ends of the key `key`.
+fn presenting(chain: &CStr, cert: &str, key: &str) -> [Vec<(u8, CString)>; 2] {
     let mutual = || (Z_CONFIG_TLS_ENABLE_MTLS_KEY, c"true".to_owned());
     let listens = vec![
-        (Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, base64_of(chain)),
+        (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, chain.to_owned()),
         (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, base64_of(key)),
         roots(cert),
         mutual(),
     ];
     let dials = vec![
-        (
-            Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY,
-            base64_of(chain),
-        ),
+        (Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY, chain.to_owned()),
         (Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY, base64_of(key)),
         roots(cert),
         mutual(),
@@ -681,7 +679,9 @@ fn a_chain_of_several_certificates_is_presented_by_the_listener_and_the_dial() {
     let _program = crate::programs::admit();
     let time = ProgramTime::new();
     let (cert, key) = localhost_cert_key_pem();
-    let [listens, dials] = presenting(&repeated(&cert, 6), &cert, &key);
+    let scratch = Scratch::new("tls-chain-of-six");
+    let chain = scratch.file("chain.pem", &repeated(&cert, 6));
+    let [listens, dials] = presenting(&chain, &cert, &key);
     let listener = listen_by(&time, "", &listens);
     let dialer = opened(
         dial_with(&time, &[&listener.at("127.0.0.1")], &dials),
@@ -700,7 +700,9 @@ fn a_chain_no_message_holds_refuses_the_open_of_either_end() {
     let _program = crate::programs::admit();
     let time = ProgramTime::new();
     let (cert, key) = localhost_cert_key_pem();
-    let [listens, dials] = presenting(&repeated(&cert, 64), &cert, &key);
+    let scratch = Scratch::new("tls-chain-too-long");
+    let chain = scratch.file("chain.pem", &repeated(&cert, 64));
+    let [listens, dials] = presenting(&chain, &cert, &key);
     for (role, keys) in [
         (Z_CONFIG_LISTEN_KEY, listens),
         (Z_CONFIG_CONNECT_KEY, dials),
