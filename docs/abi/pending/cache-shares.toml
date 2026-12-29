@@ -12,9 +12,11 @@ session's until it closes, those of a cache that has since given bytes back amon
 it has none, the cache furthest past its share lets its oldest samples go. Before, a full cache let go
 of its own samples alone, so once one had filled the memory a publisher declared later kept none, and
 answered a late subscriber's history with nothing. Now a cache may lose its oldest samples to another's
-put or to a subscriber's declaration, though never one within its share. One that has let its own go to keep to its share, and holds
-more than seven eighths of it, may let one more of its own go for its own put where the free room lies
-in pieces, and for a declaration the cache that keeps the most may, where it holds as much of its share. A sample longer than its cache's share, while the others are within theirs, is sent and not
+put or to a subscriber's declaration, though never one within its share. Where the free room lies in pieces a put moves no more samples to
+join them than its own length asks, so the thread that puts waits no longer as more are kept: past that
+its cache lets its own oldest go, or the put is sent and not kept; one that refuses new samples
+(`ZEXT_HISTORY_REFUSE_NEW`) refuses it, and finds the pieces joined further at the next. For a declaration
+the cache that keeps the most may let its oldest go, where it holds more than seven eighths of its share. A sample longer than its cache's share, while the others are within theirs, is sent and not
 kept, and the log is told of it apart. The room of a put under way is in no share until it ends.
 A publisher or a subscriber declared where the memory is full of samples is not refused for it. A cache a
 program lent bytes of its own is as before.

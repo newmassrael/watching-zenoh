@@ -342,9 +342,10 @@ connect-joins-group = [
 ]
 # `group-shared-port`: two groups of a session on one port, each group's link keeping the datagrams
 # sent to its own group by the address the host tells it each was sent to (`wz-capi-coop`'s
-# feature of the same name) (wz-own). Off, as zenoh-pico has none of it, a later group on an
-# earlier one's port is refused by its row (`Z_ERR_CONFIG_INVALID_VALUE`), and no reading of a
-# datagram's destination is linked.
+# feature of the same name) (wz-own). Off, as zenoh-pico has none of it, no reading of an IPv4
+# datagram's destination is linked, and a later group on an earlier one's port is refused
+# (`ZEXT_ERR_GROUP_DESTINATION_UNKNOWN`) on a host that does not itself hand each socket its own
+# group alone (Linux, Android and Windows do).
 group-shared-port = [
     "multicast-beside-unicast",
     "wz-capi-coop?/group-shared-port",
@@ -661,6 +662,7 @@ link-write-filter = [
 # it the door refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`).
 link-capacity = [
     "link-settings",
+    "link-admission",
     "wz-session-core/link-capacity",
     "wz-capi-coop?/link-capacity",
 ]
@@ -1708,7 +1710,8 @@ connectivity = ["unstable-api", "wz-capi-coop?/connectivity", "wz-session-core/f
 link-event-cause = ["connectivity"]
 # `call-cause`: why a call failed, told apart where zenoh-pico's result code is one for several
 # reasons: the kinds of a call's cause (`ZEXT_CAUSE_*`, `src/link_cause.rs`) beside those of a link,
-# a link's end told by the kinds 8 to 10 and 15 where they fit (`wz-session-core`'s feature), and what
+# a link's end told by the kinds 8 to 10 and 15 where they fit (`wz-session-core`'s feature),
+# the link a write failed on with the number its stack gave, which the engine notes, and what
 # came of each endpoint of a session (`zext_session_get_endpoint`), which the engine keeps.
 # Off by default, as zenoh-pico answers its code alone, which each call answers whatever this says.
 call-cause = [

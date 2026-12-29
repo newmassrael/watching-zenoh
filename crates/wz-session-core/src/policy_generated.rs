@@ -300,19 +300,23 @@ impl Default for SendWithoutLink {
 /// zenoh says a key it numbered once: the link is closed for a new one, over which the peer
 /// says its keys again, and the node that dialled it dials it again for a lease, whatever
 /// `reconnect` says. Closed so again and again it waits first, from one KeepAlive interval
-/// up to the lease, and after the sixth in a row the link stands, the peer read as above.
-/// `always` treats every forward jump on the reliable channel as a lost link. The frame
-/// that showed the jump is dropped, and the supervisor of a reconnecting session opens the
-/// session again and redoes the declaration sync. One number left out before a fragment
-/// that carries nothing is no loss under any value: a sender that dropped the rest of a
-/// message for want of room tells its peer so. A frame that does not advance the number is
-/// dropped as before, and the best-effort channels are not affected. A jump that ends no
-/// link is told in the log, at the first one and at each doubling of the numbers jumped
-/// over. `until-declarations-synced-when-begun` is `until-declarations-synced` on a link
-/// this node dialled; on a link it accepted, a peer that lets
-/// DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its initial
-/// interest is taken to have none to send, which ends its sync then, while a peer that
-/// began them is waited for as under `until-declarations-synced`. With that limit at 0
+/// up to the lease, and after four in a row at that pace the link stands, the peer read as
+/// above. A frame lost with nothing behind it shows as well: under every value but `off`, a
+/// KeepAlive over such a link repeats the number of the declarations' last frame, 2 bytes
+/// or more where a plain one is 1. A zenoh-pico peer says no number while it is quiet and
+/// answers no such ask, so a subscriber it took back in a datagram that was lost stays
+/// declared until its link ends. `always` treats every forward jump on the reliable channel
+/// as a lost link. The frame that showed the jump is dropped, and the supervisor of a
+/// reconnecting session opens the session again and redoes the declaration sync. One number
+/// left out before a fragment that carries nothing is no loss under any value: a sender
+/// that dropped the rest of a message for want of room tells its peer so. A frame that does
+/// not advance the number is dropped as before, and the best-effort channels are not
+/// affected. A jump that ends no link is told in the log, at the first one and at each
+/// doubling of the numbers jumped over. `until-declarations-synced-when-begun` is
+/// `until-declarations-synced` on a link this node dialled; on a link it accepted, a peer
+/// that lets DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its
+/// initial interest is taken to have none to send, which ends its sync then, while a peer
+/// that began them is waited for as under `until-declarations-synced`. With that limit at 0
 /// there is no such shorter wait. A multicast group has no link to reopen: under every
 /// value a member whose reliable channel jumps is kept, the gap is skipped to the new
 /// number and the member's later samples are delivered.
@@ -3416,6 +3420,11 @@ pub struct SessionPolicy {
     /// `tx-expiry-keeps-session`. Upstream: Closes the session as unresponsive when a
     /// blocking message found no room in its deadline, and tells the sender nothing.
     tx_expiry_keeps_session: TxExpiryKeepsSessionBound,
+    /// `callback-reply-waits`. Upstream: Writes a blocking reply in the callback of its
+    /// query until its link took it, the thread that reads the session held meanwhile
+    /// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+    /// `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`).
+    callback_reply_waits: CallbackReplyWaitsBound,
     /// `send-without-link`. Upstream: Answers a put or a get its transport did not send as
     /// sent: the session hands the message to its primitives, a call that answers nothing
     /// (`zenoh/src/api/session.rs` @ `primitives.send_push_consume(`).
@@ -4031,6 +4040,7 @@ impl SessionPolicy {
             udp_interface_bind: Bound::build_default(),
             tx_no_progress_deadline: Bound::build_default(),
             tx_expiry_keeps_session: Bound::build_default(),
+            callback_reply_waits: Bound::build_default(),
             send_without_link: Bound::build_default(),
             declaration_sync_pacing: Bound::build_default(),
             declaration_sync_final_in_burst: Bound::build_default(),
@@ -4479,6 +4489,20 @@ impl SessionPolicy {
         value: TxExpiryKeepsSession,
     ) -> Result<(), OutsideDomain<TxExpiryKeepsSession>> {
         self.tx_expiry_keeps_session = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `callback-reply-waits` as this snapshot holds it: `true` for `on`.
+    pub const fn callback_reply_waits(&self) -> bool {
+        self.callback_reply_waits.get().is_on()
+    }
+
+    /// Selects `callback-reply-waits`, when the build's domain holds `value`.
+    pub fn select_callback_reply_waits(
+        &mut self,
+        value: CallbackReplyWaits,
+    ) -> Result<(), OutsideDomain<CallbackReplyWaits>> {
+        self.callback_reply_waits = Bound::select(value)?;
         Ok(())
     }
 
@@ -6594,6 +6618,115 @@ impl PolicyField for TxExpiryKeepsSession {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.tx_expiry_keeps_session.get()
+    }
+}
+
+/// `callback-reply-waits` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallbackReplyWaits {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl CallbackReplyWaits {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_CALLBACK_REPLY_WAITS");
+        policy_bool(stated, true)
+    }
+}
+
+impl From<bool> for CallbackReplyWaits {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<CallbackReplyWaits> for bool {
+    fn from(value: CallbackReplyWaits) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for CallbackReplyWaits {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `callback-reply-waits` is held: in no byte when its domain is one value.
+type CallbackReplyWaitsBound = Bound<CallbackReplyWaits, { CallbackReplyWaits::HELD }>;
+
+impl PolicyValue for CallbackReplyWaits {
+    const POLICY: &'static str = "callback-reply-waits";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "callback-reply-waits\x03off\x02on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CALLBACK_REPLY_WAITS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CALLBACK_REPLY_WAITS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::On,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    CallbackReplyWaits::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<CallbackReplyWaits>(CallbackReplyWaits::DEFAULT as usize),
+    "the default of callback-reply-waits is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for CallbackReplyWaits {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::CallbackReplyWaits);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_callback_reply_waits(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.callback_reply_waits.get()
     }
 }
 
@@ -18947,6 +19080,7 @@ pub enum SnapshotField {
     UdpInterfaceBind,
     TxNoProgressDeadline,
     TxExpiryKeepsSession,
+    CallbackReplyWaits,
     SendWithoutLink,
     DeclarationSyncPacing,
     DeclarationSyncFinalInBurst,
@@ -19141,6 +19275,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(UdpInterfaceBind, udp_interface_bind),
     field_held!(TxNoProgressDeadline, tx_no_progress_deadline),
     field_held!(TxExpiryKeepsSession, tx_expiry_keeps_session),
+    field_held!(CallbackReplyWaits, callback_reply_waits),
     field_held!(SendWithoutLink, send_without_link),
     field_held!(DeclarationSyncPacing, declaration_sync_pacing),
     field_held!(DeclarationSyncFinalInBurst, declaration_sync_final_in_burst),
@@ -19315,6 +19450,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
 pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-multicast-loopback")]
     0b111,
+    0b11,
     0b11,
     0b11,
     0b11,
@@ -19498,6 +19634,7 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     UdpInterfaceBind::NAMES,
     TxNoProgressDeadline::NAMES,
     TxExpiryKeepsSession::NAMES,
+    CallbackReplyWaits::NAMES,
     SendWithoutLink::NAMES,
     DeclarationSyncPacing::NAMES,
     DeclarationSyncFinalInBurst::NAMES,
@@ -19678,7 +19815,7 @@ const POLICY_NAME_ENDS: [u16; POLICY_COUNT] = joined_names::ends_of(&NAME_PARTS)
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 67 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 68 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -19689,6 +19826,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<UdpInterfaceBind>(),
     PolicyEntry::of::<TxNoProgressDeadline>(),
     PolicyEntry::of::<TxExpiryKeepsSession>(),
+    PolicyEntry::of::<CallbackReplyWaits>(),
     PolicyEntry::of::<SendWithoutLink>(),
     PolicyEntry::of::<DeclarationSyncPacing>(),
     PolicyEntry::of::<DeclarationSyncFinalInBurst>(),
@@ -19861,12 +19999,13 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// its value type keeps them (`NAMES`). What a profile the build declares may state for a
 /// build that has the policy (`crate::profile_table::check_when_built`); read as the build
 /// compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 115] = [
+pub const STATABLE_POLICY_NAMES: [&str; 116] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
     TxNoProgressDeadline::NAMES,
     TxExpiryKeepsSession::NAMES,
+    CallbackReplyWaits::NAMES,
     SendWithoutLink::NAMES,
     DeclarationSyncPacing::NAMES,
     DeclarationSyncFinalInBurst::NAMES,
@@ -19993,6 +20132,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("udp-interface-bind", "address"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
+        Statement::new("callback-reply-waits", "on"),
         Statement::new("send-without-link", "refuse"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
@@ -20158,7 +20298,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 63 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 64 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -20172,6 +20312,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("udp-interface-bind", "address"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
+        Statement::new("callback-reply-waits", "on"),
         Statement::new("send-without-link", "refuse"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
@@ -20337,14 +20478,14 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 63 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 64 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 119] = [
+const OWN_ZENOH_PICO: [OwnValue; 120] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20369,6 +20510,11 @@ const OWN_ZENOH_PICO: [OwnValue; 119] = [
         "tx-expiry-keeps-session",
         "on",
         <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "callback-reply-waits",
+        "on",
+        <CallbackReplyWaits as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "send-without-link",
@@ -20948,6 +21094,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("udp-interface-bind", "address"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
+        Statement::new("callback-reply-waits", "on"),
         Statement::new("send-without-link", "refuse"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
@@ -21063,7 +21210,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 119] = [
+const OWN_ZENOH_C: [OwnValue; 120] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21088,6 +21235,11 @@ const OWN_ZENOH_C: [OwnValue; 119] = [
         "tx-expiry-keeps-session",
         "off",
         <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "callback-reply-waits",
+        "on",
+        <CallbackReplyWaits as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "send-without-link",
@@ -21667,6 +21819,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("udp-interface-bind", "device"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("callback-reply-waits", "on"),
         Statement::new("send-without-link", "accept"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
@@ -21782,7 +21935,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 119] = [
+const OWN_ZENOH: [OwnValue; 120] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21807,6 +21960,11 @@ const OWN_ZENOH: [OwnValue; 119] = [
         "tx-expiry-keeps-session",
         "off",
         <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "callback-reply-waits",
+        "on",
+        <CallbackReplyWaits as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "send-without-link",
@@ -22386,6 +22544,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("udp-interface-bind", "device"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("callback-reply-waits", "on"),
         Statement::new("send-without-link", "accept"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),

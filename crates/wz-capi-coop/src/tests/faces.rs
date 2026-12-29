@@ -126,6 +126,60 @@ fn a_face_whose_arrival_is_owed_is_told_by_the_history_alone() {
     });
 }
 
+/// An address that states one link holds the first peer's and refuses the next, whose open fails: no
+/// watcher is told of it and it counts among no faces, though the session holds room for more. Once
+/// the first goes, a peer is taken in its place. The CONTROL is an address that states no count,
+/// where both come up. Turned red by a link past the count that comes up before it is refused, and
+/// by a count kept for a link that went (`LinkBook::port_is_full`).
+#[cfg(all(feature = "push", feature = "listen", feature = "link-capacity"))]
+#[test]
+fn an_address_holds_the_links_it_states_and_takes_another_once_one_goes() {
+    use super::transport_mode::{dialler, listener};
+    each_seed(|seed| {
+        for most in [Some(1), None] {
+            let sim = Sim::new(seed);
+            let mut config = super::client_config().with(|config| CoopConfig {
+                max_faces: 3,
+                ..config
+            });
+            config.hold_at_most(most);
+            let (listener, endpoint) = listener(&sim, config);
+            let told = kinds_told(&listener, false);
+            let first = dialler(&sim, &listener, &endpoint, super::client_config());
+            let config = super::client_config()
+                .with(|config| CoopConfig {
+                    zid: super::config_zid(0xc2),
+                    persistence: crate::OpenPersistence {
+                        connect_required: true,
+                        ..crate::OpenPersistence::default()
+                    },
+                    ..config
+                })
+                .dial(vec![endpoint.clone()]);
+            let policy = crate::engine::resolve_policy(&config);
+            let second = sim.open_ip_keyed(
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 4)),
+                config,
+                policy,
+                crate::OpenKeyIds::none(),
+            );
+            sim.turns_to_rest();
+            if most.is_none() {
+                assert!(second.is_ok(), "CONTROL: seed {seed:#x}: the second opens");
+                assert_eq!(listener.faces_up(), 2, "CONTROL: seed {seed:#x}");
+                assert_eq!(*told.lock(), [FaceEventKind::Up; 2]);
+                continue;
+            }
+            assert!(second.is_err(), "seed {seed:#x}: the address is full");
+            assert_eq!(listener.faces_up(), 1, "seed {seed:#x}: the first stands");
+            assert_eq!(*told.lock(), [FaceEventKind::Up], "seed {seed:#x}");
+            drop(first);
+            sim.turns_until("the first link to go", || listener.faces_up() == 0);
+            let _next = dialler(&sim, &listener, &endpoint, super::client_config());
+        }
+    });
+}
+
 /// A watcher whose sink unwinds in its history leaves the hand-out running: the face's departure
 /// is told to the watcher from before it. Turned red by a history no unwinding ends.
 #[cfg(all(feature = "push", feature = "listen"))]

@@ -125,7 +125,21 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * locator of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of
  * those the key held, dialled in the order the list names them;
  * listen/endpoints names one (several with listen-set, below). A member zenoh
- * has and a zenoh-pico session has no counterpart of is stepped over. The waits
+ * has and a zenoh-pico session has no counterpart of (transport/unicast,
+ * adminspace, routing, ...) is stepped over, and one that states something,
+ * other than null, false or empty, is named in the log as the session opens, as
+ * a warning, since it changes nothing here. Five of them ask for a protection
+ * no session of this library gives, and z_open refuses a config whose document
+ * states one with ZEXT_ERR_UNSUPPORTED, its name in the log, before anything is
+ * dialled or bound: access_control with enabled true, a low_pass_filter that
+ * holds a filter, transport/auth with any value in it that is not null,
+ * transport/link/tls with any value but null and false, so_sndbuf, so_rcvbuf
+ * and verify_name_on_connect aside (a tls/ link takes its material from the
+ * Z_CONFIG_TLS_* keys and its endpoint), and a transport/link/protocols that
+ * does not list the link of an endpoint the config names. A later document
+ * that states the member off, or null, takes the ask back. Z_CONFIG_USER_KEY
+ * and Z_CONFIG_PASSWORD_KEY, which no link reads, are refused the same way
+ * unless their value is empty, and no value is ever written in the log. The waits
  * of transport/link/tx/queue/congestion_control, whole microseconds as zenoh
  * reads them (a negative one is no end), are the session's: a message that may
  * not be dropped is given up once a peer took nothing for
@@ -140,19 +154,23 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * message alone, and the messages after it are dropped there at once while it
  * has no room, until it took one message more: from then on one is waited for
  * again, so a peer slower than its sender holds it for one wait at most for
- * each message it takes. While another thread's put waits for a peer's room,
- * one that may be dropped is dropped there at once and counted, whatever wait is
- * stated: only a build with tx-held-wait, under that policy, has it wait out of
- * its own wait_before_drop. At a wait_before_drop of 0 such a message waits for
- * nothing, not for another thread's put that is writing to the same peer
- * either, and is dropped behind it though the peer has room, as zenoh-pico's is
- * in a client and on a group; a zenoh-pico peer's waits there with no bound. A
- * program whose threads put beside one another and that does not want this
- * states a short wait, as 10000 (10 ms). At a wait_before_close of 0 a message that may not be dropped
- * waits for nothing: it is given up at once where the link has no room for it. A
- * wait no document states is the session's limit, WAIT_BEFORE_DROP_US and
- * WAIT_BEFORE_CLOSE_US: zext/limits', else the profile's, else the build's
- * (100 ms unless the build states another, and 5 seconds).
+ * each message it takes. One wait in vain is that of every such message until
+ * the peer takes more, so the first that is refused may come back with no wait:
+ * the one before it waited the whole of it, found room at its end and answered
+ * as sent. While another thread's put waits for a peer's room,
+ * one that may be dropped may be dropped there at once, and is then counted,
+ * whatever wait is stated: only a build with tx-held-wait, under that policy,
+ * has it wait out of its own wait_before_drop. At a wait_before_drop of 0 such a
+ * message waits for nothing, not for another thread's put that is writing to
+ * the same peer either, and may be dropped behind it though the peer has room,
+ * as zenoh-pico's is in a client and on a group; a zenoh-pico peer's waits
+ * there with no bound. A program whose threads put beside one another and that
+ * does not want this states a short wait, as 10000 (10 ms). At a
+ * wait_before_close of 0 a message that may not be dropped waits for nothing: it
+ * is given up at once where the link has no room for it. A wait no document
+ * states is the session's limit, WAIT_BEFORE_DROP_US and WAIT_BEFORE_CLOSE_US:
+ * zext/limits', else the profile's, else the build's (100 ms unless the build
+ * states another, and 5 seconds).
  * A name zenoh's config does not have, a value of a form it
  * does not take (null for an object such as connect or scouting among them),
  * a member stated twice, mode "router", more than one locator of

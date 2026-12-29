@@ -3124,13 +3124,15 @@ kconfig = "WZ_CAP_LINK_CAPACITY"
 # Off by default: zenoh-pico bounds the links a peer takes by its whole session
 # (`Z_LISTEN_MAX_CONNECTION_NB`), and zenoh by `transport/unicast/max_sessions`. A build without it
 # takes links on every address until the session holds all it may, and the door refuses a statement
-# that names a count. The cooperative engine's; the zenoh-c ABI adds no door and no type.
+# that names a count. The links of an endpoint are counted in the table a session admits its links by
+# (link-admission), whose policy of that name stays as it is. The cooperative engine's; the zenoh-c
+# ABI adds no door and no type.
 basis = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["link-settings"]
+implies = ["link-settings", "link-admission"]
 help = "How many links taken on one listened endpoint a session holds at once, apart from the count of the whole session: the max_links member of the statement of zext_config_set_link_settings and zext_config_set_path. An endpoint that states none takes links until the session holds all it may. A build without it refuses a statement that names one."
 
 [[capability]]
@@ -6893,12 +6895,12 @@ max_samples samples, and the caches share the bytes there are evenly: a cache ma
 keep more than its share, the bytes over as many caches as are declared, while a
 block is free, and where none is, for a put or for a sample moved out of a place,
 the cache furthest past its share lets its oldest samples go. A cache within its
-share loses no sample to another's put or to a declaration; one that has let
-its own go to keep to its share, and holds more than seven eighths of it, may let
-one more of its own go for its own put where the free bytes lie in pieces, and
-the cache that keeps the most, where it holds as much of its share, for a
-declaration. A put
-its cache cannot hold even so, longer than its share while the others are within
+share loses no sample to another's put or to a declaration. Where the free bytes
+lie in pieces a put moves no more samples to join them than its own length asks,
+so it takes no longer as more are kept: past that its cache lets its own oldest
+go, or the put is sent and not kept. For a declaration the cache that keeps the
+most may let its oldest go, where it holds more than seven eighths of its share.
+A put its cache cannot hold even so, longer than its share while the others are within
 theirs, is sent all the same and not kept, as zenoh-pico's is. A sample a cache
 loses below its max_samples, and one never kept, are told to the log, each at the
 first and at each doubling of its count. The bytes of a put still under way are
@@ -8017,9 +8019,9 @@ the session's document states no
 transport/link/tx/queue/congestion_control/drop/wait_before_drop, which stands
 over this whichever layer states it; a link that states its own wait is waited
 for as long as that. 0 waits for nothing, another thread's send that is writing
-to the same peer among them, so a message is dropped behind it though the peer
-has room: a program whose threads send beside one another and that does not
-want this states a short wait. As built it is
+to the same peer among them, so a message may be dropped behind it though the
+peer has room: a program whose threads send beside one another and that does
+not want this states a short wait. As built it is
 zenoh's 1 millisecond, and 100 milliseconds in a build of the zenoh-pico
 interface alone.
 '''
@@ -9119,6 +9121,9 @@ scope = "session"
 binding_heap = "open"
 binding_fixed = "none"
 read = "snapshot"
+# The watch is the tokio runtime's alone, which names the feature: a build without it has no reader
+# of the window, so a statement of it is refused by name there.
+read_by_feature = "declaration-sync-watch"
 wire = "none"
 help = '''
 How long, in milliseconds, a session waits for the next of its peer's initial
@@ -9129,7 +9134,7 @@ declaration from the peer ends the link as lost, and a reconnecting session
 opens again and redoes the sync, as for a gap on the reliable channel. Each
 declaration the peer sends starts the stretch again. 0 keeps no such watch, as
 upstream keeps none. Only the tokio engine reads it, since only it notes the
-end of the peer's declarations.
+end of the peer's declarations: a build of another engine refuses it by name.
 '''
 
 [limit.pico]
@@ -9940,6 +9945,38 @@ zenoh-c = "off"
 zenoh = "off"
 
 [[policy]]
+id = "callback-reply-waits"
+kind = "bool"
+kconfig = "WZ_POLICY_CALLBACK_REPLY_WAITS"
+default = "on"
+upstream = "Writes a blocking reply in the callback of its query until its link took it, the thread that reads the session held meanwhile (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "timing"
+on_node = "session"
+since = 2
+help = '''
+What becomes of a reply made inside its query's callback, on the thread that
+reads the session, once its link has no room for it and the session holds as
+many replies as it may. On, as zenoh-pico, it waits there for as long as the
+link's peer goes on taking what it was sent, and is refused once that stood
+still for the whole of the session's wait before close; the replies after it to
+that peer are refused at once until it takes something again. The links nothing
+else reads are read on meanwhile and nothing of them is handed over, so no
+callback runs inside another. Off, it is refused at once, so no callback is held up by a
+peer that is slow, and its query is answered by an error before its Final.
+In a step the program makes on its own cycle (zext_session_step) it is refused
+at once either way. A reply made outside every callback waits either way, and so does each send of a
+build without reader-never-waits, which ends in its call.
+'''
+
+[policy.original_default]
+# zenoh's reply waits for a batch of the link's pipeline too, as each of its blocking messages does
+# (`io/zenoh-transport/src/common/pipeline.rs` @ `pub(crate) fn push_network_message(`).
+zenoh-pico = "on"
+
+[[policy]]
 id = "send-without-link"
 kind = "choice"
 kconfig = "WZ_POLICY_SEND_WITHOUT_LINK"
@@ -10204,7 +10241,12 @@ over the link does not count as whole, as zenoh says a key it numbered once: the
 closed for a new one, over which the peer says its keys again, and the node that
 dialled it dials it again for a lease, whatever `reconnect` says. Closed so again
 and again it waits first, from one KeepAlive interval up to the lease, and after
-the sixth in a row the link stands, the peer read as above. `always` treats every forward jump
+four in a row at that pace the link stands, the peer read as above. A frame lost
+with nothing behind it shows as well: under every value but `off`, a KeepAlive
+over such a link repeats the number of the declarations' last frame, 2 bytes or
+more where a plain one is 1. A zenoh-pico peer says no number while it is quiet
+and answers no such ask, so a subscriber it took back in a datagram that was lost
+stays declared until its link ends. `always` treats every forward jump
 on the reliable channel as a lost link. The frame that showed the jump is
 dropped, and the supervisor of a reconnecting session opens the session again
 and redoes the declaration sync. One number left out
@@ -12547,7 +12589,9 @@ On, what the session sends both ways carries one number on both copies, and of a
 node the session hears both ways it hands on the copy that comes first and
 passes over the other, known by its number. Nothing is passed over on a guess: a
 copy whose other never came, whatever kept it, is handed on, and so is one more
-than 64 numbers behind the other way, which is then handed on twice. The number
+than 64 numbers behind the other way, which is then handed on twice. A value that
+came while a callback of the other way's still ran, on another thread, may be
+heard once more: the value heard last is the one put last. The number
 is left out where it would cost a message another fragment. Both sessions have it
 on, and a session of links alone or of groups alone sends and hears as with it
 off. A get that reaches a node both ways is still answered by it twice, and its
@@ -13519,12 +13563,15 @@ the request to the end of its wait, or refusing it, and "Reply lost" where a rep
 that came while the callback ran for another had no room to be kept, and came by
 no link whose read could stop before it: of the session's own queryables or
 tokens, of a member of a group, or passed on by a router; or where a reply was
-longer than the longest message the session rejoins, and "Not linked yet" where
+longer than the longest message the session rejoins, or named its key by an id
+the session holds no key of, and "Not linked yet" where
 the get was made while the session's links were still to be opened, as an open
 that returned before them leaves them (`link-activation`): until its first dials
 were answered or refused, and after that where no link or group was there to ask
-and an endpoint that never answered is still dialled. One is told: the
-deadline's where it ended the get, else the first of the other four that came.
+and an endpoint that never answered is still dialled, and in each case only of a
+get nobody answered, the session's own queryables and tokens among them. One is
+told: the deadline's where it ended the get, else the first of "Link lost", "Link
+full" and "Reply lost" that came, else "Not linked yet".
 A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 alone and a program that counts what came cannot tell a cut answer from a
 whole one. A get the program ended itself, by its cancellation token, its
@@ -14071,6 +14118,7 @@ tcp-keepalive = "on"
 udp-interface-bind = "address"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "on"
+callback-reply-waits = "on"
 send-without-link = "refuse"
 declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
@@ -14198,6 +14246,7 @@ tcp-keepalive = "on"
 udp-interface-bind = "address"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "on"
+callback-reply-waits = "on"
 send-without-link = "refuse"
 declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
