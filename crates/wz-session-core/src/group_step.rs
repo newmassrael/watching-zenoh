@@ -73,12 +73,22 @@ pub trait GroupLink {
 }
 
 /// What a step sends of its own at its due ([`GroupHost::write_own`]).
-#[derive(Clone, Copy)]
 pub struct OwnSends<'p> {
     /// The group's parameters, where its JOIN beacon is due.
     pub join: Option<&'p MulticastParams>,
-    /// Whether the group's keep-alive tick ends.
-    pub end_tick: bool,
+    /// The group's keep-alive tick, where it ends.
+    pub end_tick: Option<TickEnd<'p>>,
+}
+
+/// The end of a group's keep-alive tick ([`OwnSends::end_tick`]).
+pub struct TickEnd<'p> {
+    /// The step's reading, in milliseconds on the session's epoch.
+    pub now_ms: u64,
+    /// How long the tick lasts.
+    pub interval_ms: u64,
+    /// When the group's keep-alive is due next: where the next tick ends, which a holder that
+    /// paces its keep-alives after its last send counts from that send instead.
+    pub next_ms: &'p mut u64,
 }
 
 /// What the holder of a group's session sends and runs beside the session's own messages, which
@@ -91,10 +101,10 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     /// path: the JOIN beacon where `sends.join` holds the group's parameters, then the end of the
     /// group's keep-alive tick where `sends.end_tick`, a KeepAlive where nothing of the group left
     /// in the tick, by the rule a link's tick ends by
-    /// ([`crate::transmitted::Transmitted::end_tick`]) over the mark the holder's sends write, the
-    /// beacon among them. Each onto `link`, or through the holder's own send path. Whether the
-    /// holder reached its send path: where it did not, the tick ends at a later step, and a holder
-    /// that could not send its beacon owes it again itself.
+    /// ([`crate::transmitted::Transmitted::end_tick`], or the pace the session states) over the
+    /// mark the holder's sends write, the beacon among them. Each onto `link`, or through the
+    /// holder's own send path. Whether the holder reached its send path: where it did not, the tick
+    /// ends at a later step, and a holder that could not send its beacon owes it again itself.
     fn write_own<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         link: &mut L,
@@ -529,7 +539,7 @@ pub struct StepParts<'p, 't, L: ?Sized, H, Q, const MAX_PEERS: usize, G: TableGr
 /// and whether its link did not open.
 pub struct GroupStep<W: WordCell, P> {
     /// When the beacon is next due, on the session's epoch: a `join_interval_ms` after the last
-    /// was due ([`next_due`]), and 0 while a JOIN is owed at once. An instant and not the last
+    /// was due ([`next_due`]), and 0 while a JOIN is owed at once: asked for, or to a member met. An instant and not the last
     /// JOIN's, so a step reads its sends' due with no parameter.
     beacon_due_ms: u64,
     /// The session's one due, as its last step's end stated it: the first of its sends' due, its
@@ -542,10 +552,11 @@ pub struct GroupStep<W: WordCell, P> {
     read_to_bound: bool,
     /// The link did not open: the first step reports the loss.
     lost_at_open: bool,
-    /// When the keep-alive tick that runs ends, on the session's epoch: 0 before the first step
-    /// begins one, which is due at once and ends none, and `u64::MAX` for a group whose preset
-    /// keeps no tick ([`MulticastParams::keep_alive`]). A tick never ends at 0, as it lasts at
-    /// least a millisecond.
+    /// When the keep-alive tick that runs ends, or the holder said its keep-alive is due
+    /// ([`TickEnd::next_ms`]), on the session's epoch: 0 before the first step begins one, which is
+    /// due at once and ends none, and `u64::MAX` for a group whose preset keeps no tick
+    /// ([`MulticastParams::keep_alive`]). A tick never ends at 0, as it lasts at least a
+    /// millisecond.
     #[cfg(feature = "transport-keepalive")]
     alive_due_ms: u64,
     /// How many keepalives the group sends in a lease where its endpoint states it; `None` for
@@ -733,9 +744,9 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// The keep-alive tick of a group whose preset keeps one, at `now`: where the tick that runs
-    /// ends, which the holder ends ([`OwnSends::end_tick`]), when the one after it does
-    /// ([`next_due`]). The first step begins the first tick here and ends none. A tick is the
-    /// group's least lease, its own and its members'
+    /// ends, which the holder ends ([`OwnSends::end_tick`]), how long a tick lasts and when the
+    /// one after it ends ([`next_due`]). The first step begins the first tick here and ends none.
+    /// A tick is the group's least lease, its own and its members'
     /// ([`MulticastDispatcher::least_member_lease_ms`]), divided as `params` states, read anew at
     /// each tick as zenoh-pico's keep-alive task reads it at each wake.
     #[cfg(feature = "transport-keepalive")]
@@ -745,7 +756,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         params: &MulticastParams,
         table: &TableRef<'_, MAX_PEERS, G, W2>,
         held: Hold<'_>,
-    ) -> Option<u64>
+    ) -> Option<(u64, u64)>
     where
         G: TableGrowth,
         W2: MemberRow,
@@ -766,12 +777,13 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             .get(held)
             .least_member_lease_ms()
             .map_or(own_ms, |member_ms| member_ms.min(own_ms));
-        let end_ms = next_due(self.alive_due_ms, now, conf.interval_ms(least_ms));
+        let interval_ms = conf.interval_ms(least_ms);
+        let end_ms = next_due(self.alive_due_ms, now, interval_ms);
         if self.alive_due_ms == 0 {
             self.alive_due_ms = end_ms;
             return None;
         }
-        Some(end_ms)
+        Some((interval_ms, end_ms))
     }
 
     /// Whether the session ended before this step, read under the table's lock, `held` since: its
@@ -984,17 +996,21 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             // The tick ends after the beacon, whose JOIN is speech in it, as zenoh-pico's JOIN task
             // marks its transport as having transmitted.
             #[cfg(feature = "transport-keepalive")]
-            let tick = self.alive_tick(now, params, table, held);
+            let mut tick = self.alive_tick(now, params, table, held);
             #[cfg(feature = "transport-keepalive")]
-            let end_tick = tick.is_some();
+            let end_tick = tick.as_mut().map(|(interval_ms, next_ms)| TickEnd {
+                now_ms: now,
+                interval_ms: *interval_ms,
+                next_ms,
+            });
             #[cfg(not(feature = "transport-keepalive"))]
-            let end_tick = false;
-            let reached = (join.is_some() || end_tick)
+            let end_tick = None;
+            let reached = (join.is_some() || end_tick.is_some())
                 && host.write_own(link, OwnSends { join, end_tick }, stats);
             // A tick the holder could not end runs on, its end owed at the next step.
             #[cfg(feature = "transport-keepalive")]
-            if let Some(end_ms) = tick.filter(|_| reached) {
-                self.alive_due_ms = end_ms;
+            if let Some((_, next_ms)) = tick.filter(|_| reached) {
+                self.alive_due_ms = next_ms;
             }
             #[cfg(not(feature = "transport-keepalive"))]
             let _ = reached;
@@ -1106,6 +1122,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // The reads' records let the lock go, and the step's end reads the table, the chains and the
         // due under it.
         let events = Held::of(events);
+        // A member met in the reads is answered with a JOIN at the next step, one for all of them,
+        // where the hand of its arrival sent none (`MulticastDispatcher::take_owed_join`).
+        if table.get(events.hold()).take_owed_join() {
+            self.beacon_due_ms = 0;
+        }
         // What the reads brought, a member's lapse or a chain's deadline, may come before what was
         // held, as may the first of those the walk left. A datagram the socket keeps is read on at
         // once.
@@ -2482,23 +2503,52 @@ mod tests {
             &member,
             &MulticastTxConduits::new(mask_from_res(member.seq_num_res)),
         );
-        wire.inbound.push_back((join, at(7447)));
+        wire.inbound.push_back((join.clone(), at(7447)));
         assert!(step_at(&mut dispatcher, &mut wire, &mut step, 100, 1, &mut quiet).is_none());
         assert_eq!(dispatcher.active_peers(), 1, "the member admitted");
+        assert!(step.owes_sends(100), "one met is answered at once");
+        assert_eq!(step.held_due_ms(), None, "and no step waits before");
+        wire.inbound.push_back((join, at(7447)));
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 100, 1, &mut quiet).is_none());
+        assert_eq!(wire.sent.len(), 2, "CONTROL: the JOIN it is answered with");
         assert_eq!(step.held_due_ms(), Some(501), "CONTROL: the member's lapse");
         assert!(
             !step.owes_sends(100) && !step.owes_sends(501),
             "a member's JOIN and its lapse owe the session's own beacon nothing"
         );
         assert!(
-            step.owes_sends(interval_ms),
+            step.owes_sends(100 + interval_ms),
             "the beacon at its interval after the last"
         );
 
         step.ask_join();
         assert!(step.owes_sends(100), "an asked JOIN at once");
         assert!(step_at(&mut dispatcher, &mut wire, &mut step, 100, 1, &mut quiet).is_none());
-        assert_eq!(wire.sent.len(), 2, "CONTROL: the asked JOIN left");
+        assert_eq!(wire.sent.len(), 3, "CONTROL: the asked JOIN left");
+    }
+
+    /// The members met in the reads of one step are answered with one JOIN, at the next step. The
+    /// CONTROL is the first beacon and both members admitted. Turned red by a step that leaves a
+    /// member met to the next beacon, or one that sends a JOIN for each
+    /// (`MulticastDispatcher::take_owed_join`).
+    #[test]
+    fn the_members_met_in_one_step_are_answered_with_one_join() {
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let mut quiet = |_: IterationEvent<'_, '_>| {};
+        for (id, port) in [(0x11, 7447), (0x22, 7448)] {
+            wire.inbound.push_back((join_of([id; 4]), at(port)));
+        }
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 0, 8, &mut quiet).is_none());
+        assert_eq!(dispatcher.active_peers(), 2, "CONTROL: both admitted");
+        assert_eq!(wire.sent.len(), 1, "CONTROL: the first beacon");
+        for now_ms in 1..4 {
+            let outcome = step_at(&mut dispatcher, &mut wire, &mut step, now_ms, 8, &mut quiet);
+            assert!(outcome.is_none());
+            assert_eq!(wire.sent.len(), 2, "one JOIN for the two, at {now_ms} ms");
+        }
     }
 
     /// The session's sink is asked before each datagram of a burst: a sink with room for two ends
@@ -2572,7 +2622,7 @@ mod tests {
                         &MulticastTxConduits::new(mask_from_res(params.seq_num_res)),
                     ));
                 }
-                if sends.end_tick {
+                if sends.end_tick.is_some() {
                     self.0.borrow_mut().push("alive");
                 }
                 true
@@ -2816,7 +2866,7 @@ mod tests {
                 ));
                 self.line.mark();
             }
-            if sends.end_tick {
+            if sends.end_tick.is_some() {
                 let line = &self.line;
                 line.end_tick(|| {
                     link.send_to_group(&[crate::wire_const::T_MID_KEEP_ALIVE]);
@@ -3002,6 +3052,8 @@ mod tests {
         wire.inbound.push_back((member_join.clone(), at(7447)));
         alive_at(&mine, &mut dispatcher, &mut wire, &mut step, &mut host, 0);
         assert_eq!(dispatcher.least_member_lease_ms(), Some(member.lease_ms));
+        // The JOIN the member met is answered with.
+        alive_at(&mine, &mut dispatcher, &mut wire, &mut step, &mut host, 1);
         assert!(
             !step.owes_sends(own_tick - 1) && step.owes_sends(own_tick),
             "CONTROL: the first tick was begun on the group's own lease"

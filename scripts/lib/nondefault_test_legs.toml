@@ -2915,6 +2915,15 @@
 "wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a liveliness" = ""
 "wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a multicast-beside-unicast" = ""
 
+# A member lost and heard again while a link's peer says its key (`tests::group::alive::`), told by
+# the links each subscriber hears (`link-sets`).
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46" = "wz-capi-coop|hook|tests::group::alive::a_member_heard_again_beside_a_link|"
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 app-transport" = ""
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 group" = ""
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 link-sets" = ""
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 liveliness" = ""
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 multicast-beside-unicast" = ""
+
 # A member's token the session has no row for (`tests::group::alive::`), which an advanced
 # subscriber (`advanced`) asks its publisher's cache for by a get over the group.
 "wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for|"
@@ -3172,6 +3181,13 @@
 "wz-capi-coop:tests::group_members:::4b7bf944 host-pages" = ""
 "wz-capi-coop:tests::group_members:::4b7bf944 push" = ""
 "wz-capi-coop:tests::group_members:::4b7bf944 query" = ""
+
+# How long a group is silent whose session paces its keep-alives after its last send
+# (`keep-alive-after-send`, which the engine's default holds): a keep-alive interval and a turn at
+# most, wherever in the interval it spoke last (`tests::group_pace::`, 1).
+"wz-capi-coop:tests::group_pace:::65bc6508" = "wz-capi-coop|hook|tests::group_pace::|"
+"wz-capi-coop:tests::group_pace:::65bc6508 app-transport" = ""
+"wz-capi-coop:tests::group_pace:::65bc6508 group" = ""
 
 # A group beside a traffic policy in a build that cannot govern it: the policy leaves it alone
 # and the open says so.
@@ -11307,6 +11323,7 @@
 "wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb" = "wz-session-core|hook|session_actions::bundle_tests::keep_alive_pace::|"
 "wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb carries-keep-alive-after-send" = ""
 "wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb session-multicast" = ""
 "wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb session-unicast" = ""
 
 # The keep-alive's after-last-send refused by a build without `carries-keep-alive-after-send`,
