@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_capi_port::column::{Column, Entry, Side};
-use wz_capi_port::{EntityRow, SubscriberSink, WireKey};
+use wz_capi_port::{EntityRow, GetOutcome, SubscriberSink, WireKey};
 use wz_host_sync::Mutex;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
@@ -229,7 +229,7 @@ unsafe fn no_reply(
 
 /// The owned get's end: what it saw of the let-go.
 #[cfg(feature = "query")]
-unsafe fn end_reads(_owner: *mut core::ffi::c_void, _tag: u64) {
+unsafe fn end_reads(_owner: *mut core::ffi::c_void, _tag: u64, _end: GetOutcome) {
     let runs = GET_RUNS.get().expect("set before the get");
     GET_SAW.lock().push(runs.load(Ordering::SeqCst));
 }
@@ -444,13 +444,25 @@ fn a_column_is_held_by_a_standing_subscribers_row_alone() {
         "a refusal runs nothing"
     );
 
-    engine.walk_column(token, Entry::GetEnd { tag: 1 });
+    engine.walk_column(
+        token,
+        Entry::GetEnd {
+            tag: 1,
+            end: GetOutcome::Answered,
+        },
+    );
     assert_eq!(
         machine.walks.load(Ordering::SeqCst),
         0,
         "a token's row walks nothing"
     );
-    engine.walk_column(row, Entry::GetEnd { tag: 1 });
+    engine.walk_column(
+        row,
+        Entry::GetEnd {
+            tag: 1,
+            end: GetOutcome::Answered,
+        },
+    );
     assert_eq!(
         machine.walks.load(Ordering::SeqCst),
         1,
@@ -578,7 +590,13 @@ unsafe fn walk_seen(at: *mut core::ffi::c_void, _entry: Entry<'_>, _now_ms: u64)
         .push((mine.delivers_here(), other.delivers_here()));
     let nested = seen.nested.lock().take();
     if let Some(row) = nested {
-        other.walk_column(row, Entry::GetEnd { tag: 1 });
+        other.walk_column(
+            row,
+            Entry::GetEnd {
+                tag: 1,
+                end: GetOutcome::Answered,
+            },
+        );
     }
 }
 
@@ -608,7 +626,13 @@ fn a_panic_inside_a_columns_walk_ends_its_call_and_the_close_returns() {
     .expect("a subscriber of the session holds a column");
 
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        engine.walk_column(row, Entry::GetEnd { tag: 1 });
+        engine.walk_column(
+            row,
+            Entry::GetEnd {
+                tag: 1,
+                end: GetOutcome::Answered,
+            },
+        );
     }));
     assert!(unwound.is_err(), "CONTROL: the panic unwinds the walk");
     let running = engine.read_tables(|tables| {
@@ -649,7 +673,13 @@ fn a_column_walked_from_inside_its_own_walk_is_walked_there() {
         engine.attach_column(row, column, life)
     }
     .expect("a subscriber of the session holds a column");
-    engine.walk_column(row, Entry::GetEnd { tag: 1 });
+    engine.walk_column(
+        row,
+        Entry::GetEnd {
+            tag: 1,
+            end: GetOutcome::Answered,
+        },
+    );
     assert_eq!(
         *seen.saw.lock(),
         [(true, true), (true, true)],
@@ -709,7 +739,13 @@ fn a_columns_walk_is_a_delivery_of_its_session_alone() {
         !first.delivers_here() && !second.delivers_here(),
         "CONTROL: the test's thread delivers for neither"
     );
-    first.walk_column(first_row, Entry::GetEnd { tag: 1 });
+    first.walk_column(
+        first_row,
+        Entry::GetEnd {
+            tag: 1,
+            end: GetOutcome::Answered,
+        },
+    );
     assert_eq!(
         *outer.saw.lock(),
         [(true, false)],
@@ -776,8 +812,22 @@ mod searches {
             }
             .expect("a subscriber of the session holds a column");
             scope(|threads| {
-                let _other = threads.spawn(|| engine.walk_column(row, Entry::GetEnd { tag: 1 }));
-                engine.walk_column(row, Entry::GetEnd { tag: 2 });
+                let _other = threads.spawn(|| {
+                    engine.walk_column(
+                        row,
+                        Entry::GetEnd {
+                            tag: 1,
+                            end: GetOutcome::Answered,
+                        },
+                    )
+                });
+                engine.walk_column(
+                    row,
+                    Entry::GetEnd {
+                        tag: 2,
+                        end: GetOutcome::Answered,
+                    },
+                );
             });
             assert_eq!(inside.made.load(Ordering::SeqCst), 2, "CONTROL: both made");
             assert_eq!(inside.most.load(Ordering::SeqCst), 1, "one at a time");

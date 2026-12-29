@@ -532,7 +532,21 @@ impl Turns {
         config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
-        let links = member_links(network, member, &config);
+        self.open_links_under(member_links(network, member, &config), config, policy)
+    }
+
+    /// Open a session of `config` over `links` under `policy`, stepped by each turn from here.
+    #[cfg(any(
+        feature = "access-acl-multicast",
+        feature = "listen",
+        feature = "threads"
+    ))]
+    pub(super) fn open_links_under(
+        &self,
+        links: AppLinks<super::sim::SeededEntropy>,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
         let engine = WorldMember::open_stated_under(
             links,
             self.sim.clock(),
