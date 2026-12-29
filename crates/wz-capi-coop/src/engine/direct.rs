@@ -16025,12 +16025,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Go on with the rest of the answer a member of the group is owed, once `notes` say one is
-    /// (`group::GroupNotes::answer_owed`): under the row's place, waited for, and the session's
+    /// (`group::GroupNotes::answer_owed`), and with what the group had no room for
+    /// (`group::GroupNotes::tell_untold`): under the row's place, waited for, and the session's
     /// lock, as a send on the row takes them (`PlaceTurn`), with the read's slot held and nothing
     /// else. An answer refused while another thread held the place goes on once that thread lets go.
     #[cfg(feature = "group")]
     fn answer_owed(&self, notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>) {
-        if !notes.owes_answer() {
+        if !notes.owes_members() {
             return;
         }
         let mut turn = self.place_turn();
@@ -16039,7 +16040,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(held) = session.live() {
-                    let _ = notes.answer_owed(tx, super::tables(&held.0.app));
+                    let tables = super::tables(&held.0.app);
+                    let _ = notes.answer_owed(tx, tables);
+                    notes.tell_untold(tx, tables);
                 }
             }),
         );
@@ -24204,12 +24207,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The due of the first group's row as a read's wait reads it off the row, on the
     /// session's clock in microseconds, in either form of the engine's calls: what a test of a
     /// send that leaves the row due reads, a send the socket refused with its frame held
-    /// (`multicast-send-hold`). `None` with no group's row.
+    /// (`multicast-send-hold`), or one whose members are owed what it had no room for
+    /// (`group::RowCells::untold`). `None` with no group's row.
     #[cfg(all(
         test,
         feature = "std",
         feature = "group",
-        feature = "multicast-send-hold"
+        any(
+            feature = "multicast-send-hold",
+            all(feature = "app-transport", feature = "liveliness")
+        )
     ))]
     pub(crate) fn group_row_due_us(&self) -> Option<u64> {
         let (_, face) = self.direct.group_rows().next()?;
@@ -25195,6 +25202,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 for _ in 0..count {
                     group.stage_reply(&reply());
                 }
+            }
+        }
+    }
+
+    /// Owe each group of the session what stands of its declarations and asks
+    /// (`GroupTx::owe_telling`), as one of them that found no room owes it.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "liveliness"
+    ))]
+    pub(crate) fn owe_groups_telling(&self) {
+        for (_, row) in self.direct.group_rows() {
+            let turn = self.place_turn();
+            let mut send = row.site.hold_send_under(turn.key());
+            let tx = send.as_mut().and_then(|send| send.tx());
+            if let Some(group) = tx.and_then(|tx| tx.group()) {
+                group.owe_telling();
             }
         }
     }
