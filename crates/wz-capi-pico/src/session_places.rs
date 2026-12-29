@@ -23,12 +23,8 @@ use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::cache_arena::CacheLate;
 use wz_session_core::session_tables::EntityKind;
 
-/// The layout of the place of the session's value: of no bytes in a build whose sessions keep
-/// none, whose row the session's plan lays out nothing for.
-#[cfg(wz_session_value)]
+/// The layout of the place of the session's value.
 const VALUE_LAYOUT: Layout = Layout::new::<crate::session_value::SessionValue>();
-#[cfg(not(wz_session_value))]
-const VALUE_LAYOUT: Layout = Layout::new::<()>();
 
 /// The place of the session's handle.
 const HANDLE: PlaceRow = PlaceRow::session(crate::session::SessionPlace::LAYOUT);
@@ -91,7 +87,6 @@ pub(crate) struct OwnPlaces {
     /// open makes there once.
     pub(crate) handle: NonNull<u8>,
     /// The session's value, which the places make in its place and drop.
-    #[cfg(wz_session_value)]
     pub(crate) value: NonNull<crate::session_value::SessionValue>,
 }
 
@@ -100,7 +95,6 @@ pub(crate) struct OwnPlaces {
 pub(crate) struct PicoPlaces {
     tables: [Table; OBJECTS.len()],
     /// The session's value, made in its place with these places.
-    #[cfg(wz_session_value)]
     value: NonNull<crate::session_value::SessionValue>,
     /// The place of the memory of the session's advanced caches, of no bytes for a session that
     /// gives them none.
@@ -268,7 +262,6 @@ impl AbiPlaces for PicoPlaces {
         let mut place = |row: PlaceRow| row.place(laid, &mut at, &KindRows::NONE);
         OwnPlaces {
             handle: place(HANDLE).cast(),
-            #[cfg(wz_session_value)]
             value: place(VALUE).cast(),
         }
     }
@@ -281,13 +274,10 @@ impl AbiPlaces for PicoPlaces {
         rows: &KindRows,
         late: CacheLate,
     ) -> Self {
-        #[cfg(not(wz_session_value))]
-        let _ = own;
         #[cfg(not(feature = "advanced"))]
         let _ = late;
         // SAFETY: the place is the session's, valid and aligned for one value, holding none, never
         // moved while these places stand, which drop the value once, as they go.
-        #[cfg(wz_session_value)]
         unsafe {
             own.value
                 .as_ptr()
@@ -295,7 +285,6 @@ impl AbiPlaces for PicoPlaces {
         }
         Self {
             tables: OBJECTS.map(|row| row.lend(laid, &mut at, rows)),
-            #[cfg(wz_session_value)]
             value: own.value,
             #[cfg(feature = "advanced")]
             cache_place: CACHE.place(laid, &mut at.kept, rows),
@@ -312,7 +301,6 @@ impl AbiPlaces for PicoPlaces {
 impl Drop for PicoPlaces {
     fn drop(&mut self) {
         // The value and the caches' memory: every cache went with its publisher before the places.
-        #[cfg(wz_session_value)]
         // SAFETY: the value made at its place with these places (`AbiPlaces::laid`), dropped once,
         // here; nothing reaches it once the session's state went.
         unsafe {
@@ -347,7 +335,7 @@ mod tests {
             PlaceRow::session(crate::session::SessionPlace::LAYOUT)
         );
         assert_eq!(ROWS[1].per, PlacesPer::Session);
-        assert_eq!(ROWS[1].layout.size() != 0, cfg!(wz_session_value));
+        assert_eq!(ROWS[1].layout, VALUE_LAYOUT);
         #[cfg(feature = "advanced")]
         assert_eq!(ROWS[4], PlaceRow::session_cache(CacheMemory::HEAD));
         #[cfg(not(feature = "advanced"))]
@@ -432,7 +420,6 @@ mod tests {
         let (own, mut places) = lent(&KindRows::NONE.with(EntityKind::AdvancedPublisher, 2));
         let handle = crate::session::SessionPlace::LAYOUT;
         assert!(own.handle.as_ptr().addr().is_multiple_of(handle.align()));
-        #[cfg(wz_session_value)]
         assert!(own.value.as_ptr().addr() >= own.handle.as_ptr().addr() + handle.size());
         let objects: std::vec::Vec<_> =
             core::iter::from_fn(|| places.claim_object(EntityKind::AdvancedPublisher)).collect();

@@ -40,6 +40,9 @@ pub const Z_CONFIG_MODE_DEFAULT: &str = Z_CONFIG_MODE_CLIENT;
 /// pico `Z_CONFIG_MULTICAST_SCOUTING_KEY`: whether the open scouts for a peer
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_MULTICAST_SCOUTING_KEY 0x45`).
 pub(crate) const MULTICAST_SCOUTING_KEY: u8 = 0x45;
+/// pico `Z_CONFIG_ADD_TIMESTAMP_KEY`: whether what the session puts and deletes is stamped
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_ADD_TIMESTAMP_KEY 0x4A`).
+pub(crate) const ADD_TIMESTAMP_KEY: u8 = 0x4A;
 /// pico `Z_CONFIG_MULTICAST_LOCATOR_KEY`: the scouting group, a `udp/` locator
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_MULTICAST_LOCATOR_KEY 0x46`).
 pub(crate) const MULTICAST_LOCATOR_KEY: u8 = 0x46;
@@ -648,12 +651,6 @@ mod entries {
         }
 
         /// Whether a value is held under a key of `FIRST..=LAST`.
-        #[cfg(any(
-            feature = "transport-link-tls",
-            feature = "transport-link-quic",
-            feature = "tls-mbedtls",
-            feature = "unstable-api"
-        ))]
         pub(crate) fn holds_any<const FIRST: u8, const LAST: u8>(&self) -> bool {
             self.held_rows()
                 .iter()

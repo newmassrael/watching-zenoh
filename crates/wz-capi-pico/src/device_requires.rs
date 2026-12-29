@@ -106,8 +106,10 @@ fn refused(why: OpenRefused) -> Refused {
             "what it states for one link names no endpoint of it, \
              does not fit the session's width, or is what the build's engine does not open"
         }
-        #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-        OpenRefused::NoLocator => "it names no locator and the build does not scout",
+        OpenRefused::NoLocator => "it names no locator and does not scout",
+        OpenRefused::Flags(_) => {
+            "whether it scouts or stamps what it puts is neither true nor false"
+        }
         #[cfg(not(feature = "peer"))]
         OpenRefused::Role => {
             "a listener or the peer mode is a role this build does \

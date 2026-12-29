@@ -57,9 +57,9 @@ use crate::config::{
 use crate::endpoint::Side;
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
 
-use crate::config::{MULTICAST_LOCATOR_KEY, MULTICAST_SCOUTING_KEY, SCOUTING_TIMEOUT_KEY};
-/// pico `Z_CONFIG_ADD_TIMESTAMP_KEY`: whether a sent sample is stamped.
-const ADD_TIMESTAMP_KEY: u8 = 0x4A;
+use crate::config::{
+    ADD_TIMESTAMP_KEY, MULTICAST_LOCATOR_KEY, MULTICAST_SCOUTING_KEY, SCOUTING_TIMEOUT_KEY,
+};
 /// pico `Z_CONFIG_CONNECT_TIMEOUT_KEY`: how long the open dials, in milliseconds.
 const CONNECT_TIMEOUT_KEY: u8 = 0x57;
 /// pico `Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`.

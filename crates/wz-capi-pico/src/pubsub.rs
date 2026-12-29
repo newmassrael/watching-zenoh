@@ -1556,6 +1556,29 @@ fn session_stamp(
     session_timestamp(reading, give, zid, ts)
 }
 
+/// The time [`session_stamp`] gives, as a write of the session's carries it, or its code.
+// Out of line: only a write that carries the session's time takes one.
+#[cold]
+#[inline(never)]
+fn next_stamp(
+    engine: &crate::session::Engine,
+    time: &crate::last_timestamp::SessionTime,
+    zid: [u8; crate::zid::Z_ID_SIZE],
+) -> Result<wz_session_core::sample::TimestampHint, ZResult> {
+    let mut ts = z_timestamp_t {
+        valid: false,
+        id: crate::zid::z_id_t::empty(),
+        time: 0,
+    };
+    match session_stamp(engine, time, zid, &mut ts) {
+        // SAFETY: a live local.
+        Z_OK => unsafe { timestamp_parts_of(&ts) }
+            .and_then(hint_of)
+            .ok_or(Z_ERR_GENERIC),
+        code => Err(code),
+    }
+}
+
 /// Write into `ts` what [`z_timestamp_new`] gives a session whose times are given by `give` (the
 /// session's [`SessionTime`](crate::last_timestamp::SessionTime)) and whose id is `zid`, for a
 /// clock that reads `reading` (`None` when it cannot say what time it is): pico's rule (`vendor/zenoh-pico/src/api/api.c` @ `if (time > s->_last_timestamp) {`), with
@@ -2409,7 +2432,6 @@ impl PublisherBits {
     }
 
     /// The same bits, each write of the publisher carrying the session's time where `stamps`.
-    #[cfg(feature = "publisher-settings")]
     fn timestamping(self, stamps: bool) -> Self {
         if stamps {
             Self(self.0 | TIMESTAMPS)
@@ -2418,8 +2440,7 @@ impl PublisherBits {
         }
     }
 
-    /// Whether each write of the publisher carries the session's time; none does in a build whose
-    /// publishers' settings are not changed, which never sets the bit.
+    /// Whether each write of the publisher that states no time carries the session's.
     fn timestamps(self) -> bool {
         self.0 & TIMESTAMPS != 0
     }
@@ -2448,11 +2469,7 @@ impl PublisherBits {
         let records = self.records();
         #[cfg(not(wz_publisher_record))]
         let records = false;
-        #[cfg(feature = "publisher-settings")]
-        let timestamps = self.timestamps();
-        #[cfg(not(feature = "publisher-settings"))]
-        let timestamps = false;
-        records || timestamps
+        records || self.timestamps()
     }
 
     /// How a write of the publisher these are read of rides: by what `stated` states over the
@@ -2568,7 +2585,6 @@ impl WriteFilter {
         if body.kind == SampleKind::Put && body.encoding.is_none() {
             body.encoding = FilterFacts::encoding_ref_in(bits.0, &|| self.schema(engine));
         }
-        #[cfg(feature = "publisher-settings")]
         if bits.timestamps() && body.timestamp.is_none() {
             body.timestamp = Some(Self::stamp(engine)?);
         }
@@ -2612,30 +2628,15 @@ impl WriteFilter {
     }
 
     /// The next time of the session `engine` runs, as `z_timestamp_new` gives it, or its code.
-    // Out of line: only a publisher set to timestamp its writes takes one.
-    #[cfg(feature = "publisher-settings")]
-    #[inline(never)]
     fn stamp(
         engine: &crate::session::EngineHold,
     ) -> Result<wz_session_core::sample::TimestampHint, ZResult> {
         let value = crate::session_value::SessionValue::of(engine)?;
-        let mut ts = z_timestamp_t {
-            valid: false,
-            id: crate::zid::z_id_t::empty(),
-            time: 0,
-        };
-        match session_stamp(
+        next_stamp(
             crate::session::EngineHold::as_ref(engine),
             value.time(),
             wz_capi_port::SessionApi::zid(&**engine),
-            &mut ts,
-        ) {
-            // SAFETY: a live local.
-            Z_OK => unsafe { timestamp_parts_of(&ts) }
-                .and_then(hint_of)
-                .ok_or(Z_ERR_GENERIC),
-            code => Err(code),
-        }
+        )
     }
 
     /// Publish `opts` and `payload` on this publisher's key with what it sends each write with
@@ -6161,6 +6162,13 @@ unsafe fn send_on_session<'a>(
             return Z_OK;
         }
     }
+    // Judged once the write is one to send: a time given is the session's last.
+    if state.ext.stamps && opts.timestamp.is_none() {
+        match next_stamp(engine, &state.ext.time, state.drive.zid()) {
+            Ok(stamp) => opts.timestamp = Some(stamp),
+            Err(code) => return code,
+        }
+    }
     // SAFETY: the caller's: a live loan.
     let wire = unsafe { wire_key_of(&*keyexpr, engine) };
     // A put on a message the session protects puts the frame that protects it.
@@ -6387,6 +6395,7 @@ pub(crate) unsafe fn publisher_asks<'k, 's>(
     };
     let bits =
         PublisherBits::of(levels, encoding.map(|encoding| encoding.packed_id)).ok_or(Z_EINVAL)?;
+    let bits = bits.timestamping(handle.ext.stamps);
     #[cfg(feature = "publish-retry")]
     let bits = bits.admitting_retry(handle.ext.policy.publisher_admission_retry());
     #[cfg(feature = "publication-targets")]
@@ -6403,7 +6412,7 @@ pub(crate) unsafe fn publisher_asks<'k, 's>(
 /// What the session's declaration is asked of a publisher that sends with `bits`, declared with
 /// `encoding`, addressed to `node` alone (`None` for every node): its write filter, which counts
 /// subscribers. Each may go the plain way, one declared with an encoding as a write that carries it
-/// (`WriteFilter::fill`).
+/// (`WriteFilter::fill`), but one that timestamps its writes, whose every put has options made.
 fn publisher_ask<'k, 's>(
     mode: wz_session_core::WhatAmI,
     bits: PublisherBits,
@@ -6417,7 +6426,7 @@ fn publisher_ask<'k, 's>(
         (bits.0, 0),
         node,
         encoding.and_then(|encoding| encoding.schema),
-        true,
+        !bits.timestamps(),
         place,
     )
 }
