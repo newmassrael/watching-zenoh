@@ -1042,7 +1042,9 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * listeners of once given up. Under either, a timestamped source lets its own
  * newest go so, asks for its history again as the wait ends until what went
  * is in, and delivers nothing of a later time before it; what no answer
- * brings back is lost, and counted (zext_advanced_subscriber_get_losses).
+ * brings back is lost, and counted (zext_advanced_subscriber_get_losses). The
+ * history's max_samples bounds what each cache gives of such a source, not
+ * what is held of it meanwhile.
  *
  * With link_history, each link that comes up after the declaration has the
  * history of the node at its far end asked of that node alone, and the live

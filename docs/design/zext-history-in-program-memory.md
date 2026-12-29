@@ -134,7 +134,8 @@ other member of the bundle must then be zero.
   another, so nothing is delivered before the last of them did. Its history is then asked for again,
   under the subscriber's own bounds, and what was delivered is dropped as it comes, until an answer
   brings back none of what went; that is counted lost. The get names no range of time, as a cache reads
-  one by its own clock.
+  one by its own clock. The history's `max_samples` lets nothing of such a source go early, as it is
+  each publisher's bound and the source is all of its node's.
 - The staging queue never fills, however many walks a round owes, because what it keeps is bounded
   by kind (`kept_outs` in `advanced_subscriber/state.rs`): held samples and the keys a get is asked
   on are records of the ring, R at most; gets on a source or the history, one per row and the
