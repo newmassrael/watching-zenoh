@@ -81,6 +81,19 @@ pub(super) const fn names_one_back(sender: u64) -> bool {
     sender >= COMES_BACK_FIRST
 }
 
+/// Whether `sender` names a send whose thread waits for its link's room itself and comes back as soon
+/// as there is some (`Session::until_room`), which ends its chain whatever the session's reader does:
+/// one the count or a plan's leg named. The names past those are of senders that wait for no room:
+/// an answer's, the program's of a session it drives, and those that come back.
+#[cfg(wz_place_waits)]
+pub(super) fn waits_itself(sender: u64) -> bool {
+    #[cfg(feature = "replay-cache")]
+    const PAST: u64 = wz_session_core::tx_deadline::refused_answer(0);
+    #[cfg(not(feature = "replay-cache"))]
+    const PAST: u64 = PROGRAM_SENDER;
+    sender != 0 && sender < PAST
+}
+
 /// The program's name is of every message it sends, so a chain kept for it is told by its bytes.
 #[cfg(feature = "app-transport")]
 const _: () = assert!(PROGRAM_SENDER & wz_session_core::tx_deadline::MANY_MESSAGES != 0);

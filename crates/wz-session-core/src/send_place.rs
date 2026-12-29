@@ -1263,11 +1263,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     }
 
     /// Whether the place keeps a chain under a name `of` answers for.
-    #[cfg(all(
-        feature = "replay-cache",
-        feature = "tx-kept-chain",
-        feature = "transport-fragmentation"
-    ))]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     pub fn keeps_chain_of(&self, of: &dyn Fn(u64) -> bool) -> bool {
         self.state.kept.is_some_and(|kept| of(kept.sender))
     }
