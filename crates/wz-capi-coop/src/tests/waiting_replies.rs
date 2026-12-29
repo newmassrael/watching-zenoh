@@ -1806,6 +1806,76 @@ fn a_reply_a_driving_program_makes_again_is_not_lost() {
     }
 }
 
+/// An answer short of replies refused for want of room is told so, by one Err ahead of its Final, however
+/// many others go after them, and the link counts each of those refused lost once. The CONTROL is as
+/// many refused as the query remembers, each made again once the others went: the answer is whole, and
+/// none is lost. Turned red by a refused reply taken for made again as another goes, or for another refused
+/// (`FinalHolds::reply_went`, `FinalHolds::say_refused`).
+#[cfg(all(
+    feature = "app-transport",
+    feature = "link-facts",
+    wz_runtime_link_owes
+))]
+#[test]
+fn an_answer_short_of_a_reply_is_told_so_whatever_goes_after_it() {
+    use super::queryable::reply_kept;
+    const OTHERS: usize = 5_000;
+    for (round, (refuses, again)) in [(4, true), (1, false), (1_507, false), (1_507, false)]
+        .into_iter()
+        .enumerate()
+    {
+        let sim = Sim::new(round as u64);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let (engine, _) = answering(&sim, &[STAND_IN_AT]);
+        sim.reads_for_itself(false);
+        let row = keeps_a_query(&sim, &engine, &router);
+        engine.driven_by_program();
+        sim.withhold_room(STAND_IN_AT);
+        let reply = |number: usize, len| {
+            let mut value = [0; LONG];
+            value[..8].copy_from_slice(&(number as u64).to_le_bytes());
+            reply_kept(&engine, row, "demo/held/a", &value[..len])
+        };
+        // No two replies of the test are the same.
+        let mut numbers = round * 1_000_000..;
+        let mut refused = Vec::new();
+        let mut went = 0;
+        for number in numbers.by_ref() {
+            match reply(number, LONG) {
+                Ok(()) => went += 1,
+                told => {
+                    assert_eq!(told, Err(ReplyError::NoRoom));
+                    refused.push(number);
+                }
+            }
+            if refused.len() == refuses {
+                break;
+            }
+        }
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        for number in numbers.take(OTHERS) {
+            assert_eq!(reply(number, 16), Ok(()), "round {round}");
+            sim.rest(&engine);
+        }
+        if again {
+            for number in refused.drain(..).rev() {
+                assert_eq!(reply(number, LONG), Ok(()), "round {round}");
+                sim.rest(&engine);
+                went += 1;
+            }
+        }
+        engine.release_query(row);
+        sim.rest(&engine);
+        let short = usize::from(!refused.is_empty());
+        assert_eq!(
+            (lost_on_links(&engine), heard_of(&router, RID)),
+            (refused.len() as u64, (went + OTHERS, short, 1)),
+            "round {round}"
+        );
+    }
+}
+
 /// A reply the program makes outside a callback on a link that still owes its peer declarations, which
 /// leave before it, is refused once its wait is spent, and lost on that link once. The CONTROL is that
 /// the declarations were owed throughout: the router hears them once the link has room. Turned red by
