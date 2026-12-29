@@ -1430,10 +1430,11 @@ mod held {
     }
 
     /// A cache dropped while a peer reads nothing more waits no longer than the room it allows a link,
-    /// and what the link was owed is that link's loss, one each, though the peer reads again later. The
-    /// CONTROLS are that nothing was lost before the drop and that the other peer has every frame. Turned
-    /// red by a frame given up that no count tells of, or told twice, or by the reply the
-    /// drop left counted beside them, which its link took nothing of or a part.
+    /// and what the link was owed is that link's loss, one each, though the peer reads again later. So is
+    /// the reply the drop cut the answer at, which the link had no room for or took a part of: counted
+    /// as the answer ends, when it can be made again no more. The CONTROLS are that nothing was lost
+    /// before the drop and that the other peer has every frame. Turned red by a frame given up that no
+    /// count tells of, or told twice, or by the cut reply told before its answer ended, twice or never.
     #[cfg(feature = "link-facts")]
     #[test]
     fn what_a_dropped_cache_gives_up_is_its_links_loss() {
@@ -1468,7 +1469,7 @@ mod held {
                 pair.world
                     .until("the get to end", || asked.lock().unwrap().done);
                 pair.world.for_ms(100);
-                assert_eq!(lost(pair), 3, "once each");
+                assert_eq!(lost(pair), 3 + 1, "once each, and the cut reply");
                 assert_eq!(stopped.live_frames(0), Vec::<usize>::new());
                 assert_eq!(stopped.live_frames(1), [0, 1, 2], "CONTROL");
                 stopped.finish();
