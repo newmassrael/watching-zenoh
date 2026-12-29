@@ -8278,8 +8278,8 @@
 # declares a profile that states both: the build's where the config states none, the session's limits
 # over it, and the document's wait over those.
 "wz-capi-pico:send_failure_world::stated_waits:::74acae1d" = "wz-capi-pico|hook|send_failure_world::stated_waits::|"
-"wz-capi-pico:send_failure_world::stated_waits:::74acae1d @env:WZ_LIMIT_WAIT_BEFORE_CLOSE_US=500000" = ""
-"wz-capi-pico:send_failure_world::stated_waits:::74acae1d @env:WZ_LIMIT_WAIT_BEFORE_DROP_US=10000" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d @env:WZ_LIMIT_WAIT_BEFORE_CLOSE_US=300000" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d @env:WZ_LIMIT_WAIT_BEFORE_DROP_US=50000" = ""
 "wz-capi-pico:send_failure_world::stated_waits:::74acae1d @env:WZ_SESSION_PROFILES_FILE=tests/profiles/build_profiles.toml" = ""
 "wz-capi-pico:send_failure_world::stated_waits:::74acae1d app-transport" = ""
 "wz-capi-pico:send_failure_world::stated_waits:::74acae1d config-document" = ""

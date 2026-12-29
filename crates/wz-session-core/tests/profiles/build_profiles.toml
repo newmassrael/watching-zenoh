@@ -32,8 +32,26 @@ concurrent-reads = "off"
 
 [[profile]]
 id = "brisk-harbour"
-help = "Waits a short time for a peer that takes nothing."
+help = "Waits a short time for a peer that takes nothing, and drops a held publish on its faces alone."
+
+[profile.policies]
+held-publish-drop = "held-faces"
 
 [profile.limits]
-WAIT_BEFORE_DROP_US = 40000
-WAIT_BEFORE_CLOSE_US = 300000
+WAIT_BEFORE_DROP_US = 10000
+WAIT_BEFORE_CLOSE_US = 500000
+
+[[profile]]
+id = "wide-estuary"
+help = '''
+As brisk-harbour, and lets a write name the node it is for and state a bounded retry.
+'''
+
+[profile.policies]
+held-publish-drop = "held-faces"
+targeted-publication = "on"
+publisher-admission-retry = "on"
+
+[profile.limits]
+WAIT_BEFORE_DROP_US = 10000
+WAIT_BEFORE_CLOSE_US = 500000

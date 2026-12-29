@@ -1611,8 +1611,9 @@ mod stated_waits {
     }
 
     /// A write ends, to a peer that reads nothing, at the session's limits: those its document states
-    /// by their names, those of the profile it names in a build that declares `brisk-harbour`
-    /// (`tests/profiles/build_profiles.toml` of the session core, which a leg builds with), and under
+    /// by their names, those of the profile it names in a build that declares `brisk-harbour` and
+    /// `wide-estuary` (`tests/profiles/build_profiles.toml` of the session core, which a leg builds
+    /// with, its own two limits others than theirs), and under
     /// both, whichever states one, the document's own wait. Turned red by a wait that reads the build's
     /// limit past its session's, or a limit that stands over the document's wait.
     #[cfg(all(
@@ -1626,12 +1627,13 @@ mod stated_waits {
     ))]
     #[test]
     fn a_write_to_a_stopped_peer_ends_at_its_sessions_limits() {
-        const PROFILE: &str = "brisk-harbour";
+        const PROFILES: [&str; 2] = ["brisk-harbour", "wide-estuary"];
         let by_name = "limits: { WAIT_BEFORE_DROP_US: 60000, WAIT_BEFORE_CLOSE_US: 400000 }";
-        let by_profile = std::format!("profile: \"{PROFILE}\"");
-        let mut layers = std::vec![(by_name, (60_000, 400_000))];
-        if wz_session_core::policy_document::Profile::find(PROFILE).is_some() {
-            layers.push((by_profile.as_str(), (40_000, 300_000)));
+        let mut layers = std::vec![(std::string::String::from(by_name), (60_000, 400_000))];
+        for profile in PROFILES {
+            if wz_session_core::policy_document::Profile::find(profile).is_some() {
+                layers.push((std::format!("profile: \"{profile}\""), (10_000, 500_000)));
+            }
         }
         let own = (90_000, 700_000);
         let transport = std::format!(
