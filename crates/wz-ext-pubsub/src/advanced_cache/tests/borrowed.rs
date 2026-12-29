@@ -320,6 +320,84 @@ fn a_cache_declared_in_a_full_session_outlives_every_place_borrowed() {
     }
 }
 
+/// What each cache says it keeps is what its samples' blocks are, whatever was done: puts of any length
+/// kept, withdrawn and refused, caches declared and retracted, samples moved together, and places taken
+/// and given back under puts under way. Turned red by a path that takes a sample off a cache or moves it
+/// and leaves the cache's count, or its last sample, as it was.
+#[test]
+fn what_a_cache_says_it_keeps_is_what_its_samples_take() {
+    const PLACES: usize = 3;
+    const STEPS: u32 = if cfg!(miri) { 300 } else { 12_000 };
+    let session = Session::of(PLACES, 64 * 1024);
+    let mut caches = vec![(session.declare(40), 0u32)];
+    let mut under_way: Vec<(usize, CacheRoom, usize)> = Vec::new();
+    let mut held = [false; PLACES];
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 33) as usize % below
+    };
+    let (mut borrowed, mut moved) = (0, 0);
+    for _ in 0..STEPS {
+        match next(40) {
+            0 if caches.len() < 6 => {
+                let depth = [3, 40, 100_000][next(3)];
+                caches.push((session.declare(depth), 0));
+            }
+            1 if caches.len() > 1 && under_way.is_empty() => {
+                caches.swap_remove(next(caches.len())).0.retract();
+            }
+            2..=4 => {
+                let index = next(PLACES);
+                if held[index] {
+                    session.give(index);
+                } else {
+                    session.hold(index);
+                    let puts = session.memory.get().with_table(|table| table.puts_moved());
+                    moved += puts.unwrap_or(0);
+                }
+                held[index] = !held[index];
+            }
+            5..=8 if under_way.len() < 4 => {
+                let cache = next(caches.len());
+                let size = [1, 90, 2_000, 9_000][next(4)];
+                let bytes = payload(0, size);
+                let body = numbered_body(&bytes);
+                if let Ok(room) = caches[cache].0.check_room(&body) {
+                    under_way.push((cache, room, size));
+                }
+            }
+            9..=13 if !under_way.is_empty() => {
+                let (cache, room, size) = under_way.swap_remove(next(under_way.len()));
+                let (cache, sn) = &mut caches[cache];
+                if next(2) == 0 {
+                    cache.withdraw(room);
+                } else {
+                    keep_in(cache, room, *sn, size);
+                    *sn += 1;
+                }
+            }
+            _ => {
+                let index = next(caches.len());
+                let size = [1, 40, 90, 700, 2_000, 9_000, 70_000][next(7)];
+                let (cache, sn) = &mut caches[index];
+                put(cache, *sn, size);
+                *sn += 1;
+            }
+        }
+        borrowed += u32::from(session.is_borrowing());
+        session.memory.get().with_table(|table| {
+            records::recount(table);
+        });
+    }
+    assert!(
+        borrowed > STEPS / 4 && (cfg!(miri) || moved > 20),
+        "CONTROL: {borrowed} {moved}"
+    );
+}
+
 /// Caches put into from several threads while subscribers come and go keep their newest without a hole,
 /// and each subscriber's bytes are its own while it is there. Turned red by a sample moved, or a place
 /// joined, outside the memory's lock.
