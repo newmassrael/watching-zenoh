@@ -6115,8 +6115,8 @@ mod alive {
     fn a_member_a_link_reaches_too_is_listed_once() {
         use crate::tests::sim::{Sim, SESSION_HOST};
         use crate::tests::world_group::open_member_under;
-        use crate::tests::Command;
-        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use crate::tests::{client_config, config_zid, listened};
+        use std::net::{IpAddr, Ipv4Addr};
         use wz_capi_port::KnownNode;
         use wz_session_core::WhatAmI;
         const NODE: u8 = 0xc5;
@@ -6131,7 +6131,7 @@ mod alive {
                     0xa1,
                     |config| {
                         config.max_faces = 1;
-                        config.set_listen(vec![format!("tcp/{SESSION_HOST}:7450")]);
+                        config.set_listen(vec![format!("tcp/{SESSION_HOST}:0")]);
                     },
                     |_| {},
                 );
@@ -6139,9 +6139,20 @@ mod alive {
                 let _member_turned = sim.beside(&member);
                 let third = open_member_under(&sim, host(6), THIRD, |_| {}, |_| {});
                 let _third_turned = sim.beside(&third);
-                let port = SocketAddr::new(SESSION_HOST, 7450);
-                let link = sim.tcp_stand_in_dialling(host(7), port, NODE, role);
-                sim.reads_until(&session, "CONTROL: a link and two members", || {
+                let endpoint = listened(&session).pop().expect("one port is bound");
+                let _turned = sim.beside(&session);
+                let link = sim.open_ip_on(
+                    host(7),
+                    client_config()
+                        .with(|config| crate::CoopConfig {
+                            zid: config_zid(NODE),
+                            whatami: role,
+                            ..config
+                        })
+                        .dial(vec![endpoint]),
+                );
+                let _link_turned = sim.beside(&link);
+                sim.turns_until("CONTROL: a link and two members", || {
                     session.faces_up() == 1 && session.group_member_zids().len() == 2
                 });
                 let listed = || {
@@ -6158,8 +6169,8 @@ mod alive {
                     _ => vec![NODE, THIRD],
                 };
                 assert_eq!(listed(), (vec![NODE], members), "{role:?}");
-                link.send(Command::Close);
-                sim.reads_until(&session, "the link's end", || session.faces_up() == 0);
+                SessionDrive::close(&*link);
+                sim.turns_until("the link's end", || session.faces_up() == 0);
                 assert_eq!(listed(), (vec![], vec![NODE, THIRD]), "{role:?}: unlinked");
                 SessionDrive::close(&*third);
                 SessionDrive::close(&*member);
