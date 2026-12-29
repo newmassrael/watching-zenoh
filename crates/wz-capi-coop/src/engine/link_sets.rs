@@ -226,12 +226,19 @@ pub(super) fn face_link(row: &FaceRow) -> FaceLink {
 /// The slot of a face's link where a put with nothing of the session held reads it (`face_link` is
 /// read under the session's lock): told as the link comes up, and read beside the node the face's
 /// facts tell (`Session::narrow_kept`), as by a write the link did not take
-/// (`Session::note_unsent_at`). Holds nothing in a build that numbers no link.
+/// (`Session::note_unsent_at`), and why the face's last link ended, which such a write is told once
+/// the link is gone. Holds no slot in a build that numbers no link.
 #[cfg(any(wz_kept_reports, feature = "call-cause"))]
 pub(super) struct SlotWord {
     /// `0` for a link of no slot, else the slot's number and one.
     #[cfg(feature = "link-sets")]
     code: crate::atomic::AtomicU8,
+    /// The kind of the cause the face's last link ended for, by its number, `0` where none was told,
+    /// and the number its stack gave, told before the kind.
+    #[cfg(feature = "call-cause")]
+    ended: crate::atomic::AtomicU8,
+    #[cfg(feature = "call-cause")]
+    native: crate::atomic::AtomicU32,
 }
 
 #[cfg(any(wz_kept_reports, feature = "call-cause"))]
@@ -241,11 +248,42 @@ impl SlotWord {
         Self {
             #[cfg(feature = "link-sets")]
             code: crate::atomic::AtomicU8::new(0),
+            #[cfg(feature = "call-cause")]
+            ended: crate::atomic::AtomicU8::new(0),
+            #[cfg(feature = "call-cause")]
+            native: crate::atomic::AtomicU32::new(0),
         }
     }
 
-    /// Tell that the face's link is `link`.
+    /// Tell that the face's link ended for `cause`, here and to the session, whose last end it is.
+    #[cfg(feature = "call-cause")]
+    pub(super) fn tell_end(
+        &self,
+        session: &wz_session_core::write_failure::LastEnd,
+        cause: wz_session_core::link::LinkCause,
+    ) {
+        session.tell(slot_of(self.link()), cause);
+        let native = cause.native.cast_unsigned();
+        (self.native).store(native, crate::atomic::Ordering::Relaxed);
+        (self.ended).store(cause.kind.code(), crate::atomic::Ordering::Release);
+    }
+
+    /// Why the face's last link ended ([`Self::tell_end`]), unstated where none did.
+    #[cfg(feature = "call-cause")]
+    pub(super) fn end(&self) -> wz_session_core::link::LinkCause {
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        let kind = LinkCauseKind::from_code(self.ended.load(crate::atomic::Ordering::Acquire));
+        let native = self.native.load(crate::atomic::Ordering::Relaxed);
+        kind.map_or(LinkCause::UNSTATED, |kind| {
+            LinkCause::new(kind, native.cast_signed())
+        })
+    }
+
+    /// Tell that the face's link is `link`, which came up: how the one before it ended is told no
+    /// more.
     pub(super) fn tell(&self, link: FaceLink) {
+        #[cfg(feature = "call-cause")]
+        self.ended.store(0, crate::atomic::Ordering::Release);
         #[cfg(feature = "link-sets")]
         self.code.store(
             link.slot().map_or(0, |slot| slot.get().wrapping_add(1)),

@@ -19,6 +19,7 @@ use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -59,9 +60,20 @@ fn open(
     sim: &Sim,
     host: IpAddr,
     config: super::Stated,
-    (key, name): (&[u8], &[u8]),
+    own: (&[u8], &[u8]),
 ) -> Result<EngineHold<Engine>, OpenError> {
     let policy = crate::engine::resolve_policy(&config);
+    open_under(sim, host, config, policy, own)
+}
+
+/// [`open`] under `policy`.
+fn open_under(
+    sim: &Sim,
+    host: IpAddr,
+    config: super::Stated,
+    policy: SessionPolicy,
+    (key, name): (&[u8], &[u8]),
+) -> Result<EngineHold<Engine>, OpenError> {
     let own = |role, endpoints: &[String]| -> Vec<EndpointTls> {
         endpoints
             .iter()
@@ -111,6 +123,15 @@ fn open(
 /// A session on [`LISTENER`] that listens on a port of `scheme` the system picks, and the endpoint
 /// it bound.
 pub(super) fn listening(sim: &Sim, scheme: &str) -> (EngineHold<Engine>, String) {
+    listening_under(sim, scheme, SessionPolicy::defaults())
+}
+
+/// [`listening`] under `policy`.
+pub(super) fn listening_under(
+    sim: &Sim,
+    scheme: &str,
+    policy: SessionPolicy,
+) -> (EngineHold<Engine>, String) {
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
@@ -119,7 +140,7 @@ pub(super) fn listening(sim: &Sim, scheme: &str) -> (EngineHold<Engine>, String)
             ..config
         })
         .listen(vec![format!("{scheme}/{LISTENER}:0")]);
-    let engine = open(sim, LISTENER, config, (KEY, NAME))
+    let engine = open_under(sim, LISTENER, config, policy, (KEY, NAME))
         .unwrap_or_else(|refused| panic!("the {scheme}/ listener opens: {refused:?}"));
     let bound = super::listened(&engine).pop().expect("one port is bound");
     (engine, bound)
@@ -142,6 +163,22 @@ pub(super) fn dialling_as(
     endpoint: &str,
 ) -> Result<EngineHold<Engine>, OpenError> {
     open(sim, host, dials(zid, endpoint), (KEY, NAME))
+}
+
+/// [`dialling_as`] under `policy`, its open given `within_ms`.
+pub(super) fn dialling_under(
+    sim: &Sim,
+    host: IpAddr,
+    zid: u8,
+    endpoint: &str,
+    policy: SessionPolicy,
+    within_ms: u64,
+) -> Result<EngineHold<Engine>, OpenError> {
+    let config = dials(zid, endpoint).with(|config| CoopConfig {
+        open_timeout_ms: within_ms,
+        ..config
+    });
+    open_under(sim, host, config, policy, (KEY, NAME))
 }
 
 /// The config of a client of the node `zid` that dials `endpoint`.

@@ -6437,6 +6437,239 @@ fn a_listener_undeclared_from_its_own_call_returns_and_is_told_no_more() {
     assert_eq!(after_second, 1);
 }
 
+/// A subscriber of the script's on `demo/data`, declared in `lent`, which asks for its history and for
+/// no hole, and the first byte of each sample it is handed.
+fn asking_history_in(
+    script: &Arc<Script>,
+    lent: LentCore<Arc<wz_capi_port::PortEngine>>,
+) -> (
+    EngineSubscriber<Arc<wz_capi_port::PortEngine>>,
+    Arc<Mutex<Vec<u8>>>,
+) {
+    let delivered: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let into = Arc::clone(&delivered);
+    let mut place = core::mem::MaybeUninit::uninit();
+    let _ = EngineSubscriber::declare_in(
+        &mut place,
+        &engine(script),
+        "demo/data",
+        &AdvancedSubscriberOptions::new().with_history(HistoryConfig::new()),
+        &Literal,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
+                into.lock().unwrap().push(first_byte(&s))
+            })),
+            scope: None,
+        },
+        lent,
+    )
+    .expect("the subscriber declares in the lent core");
+    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
+    (unsafe { place.assume_init_read() }, delivered)
+}
+
+/// A history is asked for once where the hold-back has room for it, and a numbered publisher's however
+/// long it is: that goes on as it comes. Turned red by a history asked for again with nothing let go.
+#[test]
+fn a_history_that_goes_on_whole_is_asked_for_once() {
+    for (named, numbered, long) in [
+        ("numbered", true, 4),
+        ("numbered, longer than the hold-back", true, 40),
+        ("of no number", false, 4),
+    ] {
+        let given = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(4, &sample(0, 0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        let (subscriber, delivered) = asking_history_in(&script, lent);
+        for v in 1..=long {
+            let mut reply = reply(u32::from(v), v);
+            if let InboundReplyBody::Put {
+                source_info,
+                timestamp,
+                ..
+            } = &mut reply.body
+            {
+                *timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
+                if !numbered {
+                    *source_info = None;
+                }
+            }
+            script.reply(0, 0, &reply);
+        }
+        script.answer_leg(0, 0);
+        assert_eq!(script.get_count(), 1, "{named}");
+        let whole: Vec<u8> = (1..=long).collect();
+        assert_eq!(*delivered.lock().unwrap(), whole, "{named}");
+        drop(subscriber);
+    }
+}
+
+/// What a full hold-back let go of a publisher's samples of no number is asked of its node's caches of
+/// such samples again and again, each get asked at the end of the one before, and handed on as the
+/// samples come; one of a node that answers no more, by its time or by its link, hands on what is held
+/// and counts what did not come. Turned red by a history not asked for again, by one asked of every
+/// node or of none after the first, or by samples held for good.
+#[test]
+fn a_history_longer_than_the_hold_back_is_asked_for_again_until_it_is_in() {
+    let of = |v: u8| {
+        let mut sample = Sample::new_put("demo/data", vec![v]);
+        sample.timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
+        sample
+    };
+    let brought = |v: u8| {
+        let mut reply = reply(0, v);
+        if let InboundReplyBody::Put {
+            source_info,
+            timestamp,
+            ..
+        } = &mut reply.body
+        {
+            *source_info = None;
+            *timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
+        }
+        reply
+    };
+    type Ends = fn(&Script, usize);
+    let ends: [(&str, usize, Ends); 3] = [
+        ("answered", usize::MAX, |script, get| {
+            script.answer_leg(get, 0)
+        }),
+        ("out of time", 1, |script, get| script.time_out_leg(get, 0)),
+        ("cut", 1, |script, get| script.cut_leg(get, 0)),
+    ];
+    for (named, answered, end) in ends {
+        let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(4, &of(0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+        let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+        let (subscriber, delivered) = asking_history_in(&script, lent);
+        let mut live = script.callback(0);
+        for v in 11..=20 {
+            live(&of(v).record());
+        }
+        // Each get that is asked, until none is.
+        let mut get = 0;
+        while get < script.get_count() {
+            assert!(get < 20, "{named}: asked without end");
+            let whole = get < answered;
+            if whole {
+                for v in 1..=20 {
+                    script.reply(get, 0, &brought(v));
+                }
+                script.answer_leg(get, 0);
+            } else {
+                end(&script, get);
+            }
+            get += 1;
+        }
+        let mut hex = String::new();
+        crate::advanced_ke::write_recovery_get_ke(
+            &mut hex,
+            AdvancedContract::default(),
+            "demo/data",
+            &[0x02],
+            None,
+        );
+        let keys = keys_asked(&script);
+        assert!(keys.len() > 1, "{named}: {keys:?}");
+        assert!(keys[1..].iter().all(|key| *key == hex), "{named}: {keys:?}");
+        let heard = delivered.lock().unwrap().clone();
+        assert_eq!(heard.last(), Some(&20), "{named}: the last is held");
+        assert!(heard.is_sorted_by(|one, next| one < next), "{named}");
+        let lost = losses.load(Ordering::SeqCst);
+        assert_eq!(heard.len() as u64 + lost, 20, "{named}: {heard:?}");
+        assert_eq!(lost == 0, answered == usize::MAX, "{named}: {lost}");
+        live(&of(21).record());
+        assert_eq!(delivered.lock().unwrap().last(), Some(&21), "{named}");
+        drop(live);
+        drop(subscriber);
+        drop(script);
+        assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+    }
+}
+
+/// A hole met while no listener stands is counted lost until the first listener declared after is told
+/// it, from inside its declaration, once a publisher however many its holes; the next listener is told
+/// none of it, and a hole a listener is told is not counted. Turned red by a hole that goes with
+/// neither, or with both.
+#[test]
+fn a_hole_no_listener_stood_for_is_counted_and_told_to_the_next() {
+    let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    let lent = lent_core_over(
+        &mut core,
+        &mut words,
+        hold_back_bytes(4, 10).expect("a span of room"),
+        crate::advanced_cache::Overflow::EvictOldest,
+        &given,
+    );
+    // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+    let mut place = core::mem::MaybeUninit::uninit();
+    let _ = EngineSubscriber::declare_in(
+        &mut place,
+        &engine(&script),
+        "demo/data",
+        &AdvancedSubscriberOptions::new(),
+        &Literal,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(|_| {})),
+            scope: None,
+        },
+        lent,
+    )
+    .expect("the subscriber declares in the lent core");
+    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
+    let subscriber = unsafe { place.assume_init_read() };
+    let mut live = script.callback(0);
+    for sn in [0, 3, 4, 6] {
+        live(&sample(sn, 0).record());
+    }
+    assert_eq!(losses.load(Ordering::SeqCst), 3, "sn 1, 2 and 5");
+    let told: Arc<Mutex<Vec<(u8, u32)>>> = Arc::default();
+    let listen = |name| {
+        let told = Arc::clone(&told);
+        subscriber.sample_miss_listener(move |miss| told.lock().unwrap().push((name, miss.nb())))
+    };
+    let first = listen(1);
+    assert_eq!(*told.lock().unwrap(), [(1, 3)], "before the door answers");
+    assert_eq!(losses.load(Ordering::SeqCst), 0, "each was told");
+    let second = listen(2);
+    live(&sample(8, 0).record());
+    assert_eq!(*told.lock().unwrap(), [(1, 3), (1, 1), (2, 1)]);
+    drop((first, second));
+    for sn in [10, 12] {
+        live(&sample(sn, 0).record());
+    }
+    assert_eq!(losses.load(Ordering::SeqCst), 2, "sn 9 and 11, and not 7");
+    drop(listen(3));
+    assert_eq!(told.lock().unwrap().last(), Some(&(3, 2)));
+    assert_eq!(losses.load(Ordering::SeqCst), 0);
+    drop(live);
+    drop(subscriber);
+    drop(script);
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
 /// A listener whose subscriber went first retracts nothing: the subscriber's undeclare let go of
 /// its closure, and the listener's own undeclare after it finds nothing and holds nothing. Turned
 /// red by a teardown that leaves the listener's closure standing.

@@ -448,6 +448,17 @@ pub(crate) trait RecordActions {
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>);
 
+    /// Take the peer's declaration of `key` under `id` as its word on the shared dictionary
+    /// (`SessionLinkActions::hear_key_declared`): how the face's tables read its ids from the next
+    /// record on, `None` where nothing moved. A group's form is stated for all its members, and no
+    /// one of them moves it.
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_declared(
+        &self,
+        id: ExprId,
+        key: &str,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading>;
+
     /// The face's peer as the session's ingress rules read it, `None` for a face they do not
     /// govern.
     #[cfg(feature = "interceptors")]
@@ -521,6 +532,15 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
         self.note_request(record);
+    }
+
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_declared(
+        &self,
+        id: ExprId,
+        key: &str,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        LinkActions::hear_key_declared(self, id, key)
     }
 
     #[cfg(feature = "interceptors")]
@@ -627,6 +647,18 @@ where
     fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
         if let FaceSink::Link(link) = self {
             link.keep_request_key(record);
+        }
+    }
+
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_declared(
+        &self,
+        id: ExprId,
+        key: &str,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        match self {
+            FaceSink::Link(link) => link.hear_key_declared(id, key),
+            _ => None,
         }
     }
 
@@ -1156,8 +1188,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 #[cfg(feature = "group")]
 struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     notes: super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
-    /// Whether the records handed are the retractions of a member that left
-    /// (`DirectSink::retract_member`), and not what a member said.
+    /// Whether the records handed are retractions no member said (`DirectSink::retract_rows`), of one
+    /// that left or that said again all it declares without them.
     #[cfg(feature = "liveliness")]
     left: bool,
     /// The tag of the member that ended, in the frame being read, an answer that said again all it
@@ -1633,8 +1665,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// group's walk takes it again behind a call, to judge its members or to read what a member's
     /// row keeps (`EventSink::hold`), so unlike a link's its hold does not say that nothing was
     /// called: the KeepAlives are looked at, and the lock is let go of for one that may be due, as
-    /// none is sent under it.
-    #[cfg(all(wz_keeps_between, feature = "threads", feature = "group"))]
+    /// none is sent under it. So it is of a link's walk in the one-lock form, which takes the lock
+    /// again behind each call.
+    #[cfg(all(
+        wz_keeps_between,
+        feature = "threads",
+        any(feature = "group", wz_one_lock)
+    ))]
     fn goes_on_held(&mut self, now_ms: Option<u64>) {
         let due = &self.engine.due;
         if !due.keeps_in_read() {
@@ -2072,28 +2109,38 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// Hand out the retraction of every declaration the group's member tagged `sender`, which
-    /// left, still held, each as a record the member sent. A token it takes back itself is told
-    /// gone whoever else says its key; one retracted here is not while another says it
-    /// (`Self::said_beside`).
+    /// Hand out the retraction of every declaration the member `lost` names, which left the group,
+    /// still held, but of those its node goes on with at another address
+    /// (`MulticastDispatcher::heir_of`): what a node declares stands while it does, wherever it does.
     // Out of line: a departure is never a record's path.
     #[cfg(feature = "group")]
     #[inline(never)]
-    fn retract_member(&mut self, sender: u64) {
-        #[cfg(feature = "liveliness")]
-        self.retracts_member(true);
+    fn retract_member(&mut self, lost: wz_session_core::multicast_peer_lost::MulticastPeerLost) {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let at = self.records.face.at();
+        if let (Some(group), Some(mut held)) = (&self.group, self.engine.live()) {
+            let place = held.0.faces.get_mut(at);
+            if let Some((place, heir)) = place.zip(group.notes.heir_of(&lost.peer)) {
+                if place.row.peer.remote_mut().hand_over(lost.sender, heir) {
+                    group.notes.note_handed(heir);
+                }
+            }
+        }
         self.retract_rows(wz_session_core::multicast_member_scope::MemberRows::of(
-            sender,
+            lost.sender,
         ));
-        #[cfg(feature = "liveliness")]
-        self.retracts_member(false);
     }
 
-    /// Hand out the retraction of each of `rows`, as a record its member sent.
+    /// Hand out the retraction of each of `rows`, as a record its member sent. A token it takes back
+    /// itself is told gone whoever else says its key; one retracted here is not while another says
+    /// it (`Self::said_beside`).
     #[cfg(feature = "group")]
     #[cold]
     #[inline(never)]
     fn retract_rows(&mut self, mut rows: wz_session_core::multicast_member_scope::MemberRows) {
+        #[cfg(feature = "liveliness")]
+        self.retracts_member(true);
         let face = self.records.face;
         loop {
             // A retraction handed in a take of units leaves the session held (`Self::end_declare`).
@@ -2104,10 +2151,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 .live()
                 .and_then(|mut held| held.0.hand().next_member_row(face, &mut rows));
             let Some(retraction) = next else {
-                return;
+                break;
             };
             retraction.lend(|record| self.hand_record(RecordKind::Declare, record));
         }
+        #[cfg(feature = "liveliness")]
+        self.retracts_member(false);
     }
 
     /// Send the group a JOIN as a member is met, ahead of the hand of its arrival: the member may
@@ -2264,7 +2313,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         })
     }
 
-    /// Note whether the records handed from here on are the retractions of a member that left.
+    /// Note whether the records handed from here on are retractions no member said.
     #[cfg(all(feature = "group", feature = "liveliness"))]
     fn retracts_member(&mut self, left: bool) {
         if let Some(group) = &mut self.group {
@@ -2275,10 +2324,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The holders of the key of the token `room`'s news tells of beside that token, which its rows
     /// are asked of, and whether the token goes over them too: in a session told of keys every other
     /// (`HeldKeys::news_holders`), every link the key is said over by another node for a token that
-    /// went with a member that left, or came again with one that returned, whose loss told the key
-    /// gone to none that hears such a link (`super::pinned::still_said`), and for any other the
-    /// links its node tells the same token over (`super::pinned::said_by_node`), which it goes over
-    /// too as its node takes it back. Read under the hold that bound the token or let go of it, so
+    /// went with a member that left or was left out of its whole answer, or came again with one that
+    /// returned, whose loss told the key gone to none that hears such a link
+    /// (`super::pinned::still_said`), and for any other the links its node tells the same token over
+    /// (`super::pinned::said_by_node`), which it goes over too as its node takes it back. Read under the hold that bound the token or let go of it, so
     /// of two faces' news on one key one alone is the first or the last.
     #[cfg(feature = "liveliness")]
     fn said_beside(
@@ -3358,7 +3407,33 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .control()
             .dispatch_key_declare(self.records.face, declare);
         self.tell_refused(core, declare, came.refused());
+        #[cfg(feature = "shared-key-ids")]
+        let came = came | self.hear_key_declared(core, declare);
         came.moved()
+    }
+
+    /// What a key the peer of a link declared says of the dictionary its link is read in
+    /// (`RecordActions::hear_key_declared`): where it says that the peer numbers keys of its own, the
+    /// face's tables read the records after it so, and the puts kept with a key named by the
+    /// dictionary are forgotten, as every put kept is by a write of the faces' tables.
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_declared(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) -> wz_session_core::declare::remote::DeclareCame {
+        use wz_session_core::declare::remote::DeclareCame;
+        if declare.sender() != 0 {
+            return DeclareCame::NOTHING;
+        }
+        let answer = &self.records.answer;
+        let moved =
+            core.hand()
+                .control()
+                .read_key_declared(self.records.face, declare, &mut |id, key| {
+                    answer.hear_key_declared(id, key)
+                });
+        DeclareCame::moving(moved)
     }
 
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
@@ -3541,7 +3616,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let group_held = self.group_held();
         #[cfg(feature = "group")]
         let left = match &event {
-            IterationEvent::MulticastPeerLost(lost) => Some(lost.sender),
+            IterationEvent::MulticastPeerLost(lost) => Some(*lost),
             _ => None,
         };
         #[cfg(feature = "group")]
@@ -3564,8 +3639,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(feature = "group")]
-        if let Some(sender) = left {
-            self.retract_member(sender);
+        if let Some(lost) = left {
+            self.retract_member(lost);
         }
         #[cfg(feature = "group")]
         if let Some(addr) = arrived {
@@ -3648,7 +3723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // A build whose calls run on one thread has no program between the step and the look that follows
     // it, so its look alone brings the face up.
     #[cfg(all(feature = "listen", feature = "threads"))]
-    fn opens(&mut self, mut step: wz_session_core::thin_call::Step<'_>) {
+    fn opens(&mut self, step: wz_session_core::thin_call::Step<'_>) {
         let engine = self.engine;
         let face = engine.direct.get(self.records.face.at());
         #[cfg(not(feature = "group"))]
@@ -3664,15 +3739,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         #[cfg(wz_place_waits)]
-        self.sends(
-            true,
-            wz_session_core::thin_call::Step::new(&mut || {
-                if let Some(mut held) = engine.live() {
-                    engine.bring_up_ahead(&mut held.0, face, actions);
-                }
-                step.call();
-            }),
-        );
+        {
+            let mut step = step;
+            self.sends(
+                true,
+                wz_session_core::thin_call::Step::new(&mut || {
+                    if let Some(mut held) = engine.live() {
+                        engine.bring_up_ahead(&mut held.0, face, actions);
+                    }
+                    step.call();
+                }),
+            );
+        }
         #[cfg(wz_one_lock)]
         {
             self.take_again();
@@ -3895,8 +3973,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // that called nothing (`Self::held`), and a build of one thread knows whether a delivery ended.
     #[cfg(wz_keeps_between)]
     fn goes_on(&mut self, now_ms: Option<u64>) {
-        #[cfg(all(feature = "threads", feature = "group"))]
+        #[cfg(all(feature = "threads", feature = "group", not(wz_one_lock)))]
         if self.group.is_some() && self.held.is_some() {
+            self.goes_on_held(now_ms);
+            return;
+        }
+        #[cfg(wz_one_lock)]
+        if self.held.is_some() {
             self.goes_on_held(now_ms);
             return;
         }
@@ -11362,10 +11445,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .face(at)
                         .is_some_and(|face| face.facts.standing().is_some())
                 {
-                    let link = self.face.words.link_slot.link();
-                    self.engine
-                        .last_end
-                        .tell(super::link_sets::slot_of(link), cause);
+                    (self.face.words.link_slot).tell_end(&self.engine.last_end, cause);
                 }
                 state.note_link_lost(at, cause);
             }
@@ -14565,18 +14645,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         left_us.min(self.due.keeps_left_us(now_us))
     }
 
+    /// How long after a look at the KeepAlives the next one is due, the look made while this thread holds
+    /// the session's send lock (`held`) or not.
+    #[cfg(all(test, feature = "std", wz_keeps_between, wz_send_lock))]
+    pub(crate) fn keeps_beside_the_send_lock(&self, held: bool) -> u64 {
+        let now_us = self.due.now_us();
+        let holder = held.then(|| self.send_held());
+        self.send_keep_alives_due(now_us);
+        drop(holder);
+        self.due.keeps_left_us(now_us)
+    }
+
     /// The turn of [`Self::keep_links`] whose time came: each established link's tick judged as its
     /// read's step judges it (`check_keepalive_deadline`), under the link's send place, and when
-    /// the first of them ends next held. A place another holds is tried at the next turn, which comes
-    /// at once: the read waits for no sender, whose own wait may be for what this read takes in.
+    /// the first of them ends next held. A place another holds, or what the form takes before one
+    /// (`Self::look_turn`), is tried at the next turn, which comes at once: the read waits for no
+    /// sender, whose own wait may be for what this read takes in.
     #[cfg(wz_keeps_between)]
     #[cold]
     #[inline(never)]
     fn send_keep_alives_due(&self, now_us: u64) {
         use wz_session_core::drive::{check_keepalive_deadline, keepalive_wake_deadline};
+        let Some(_turn) = self.look_turn() else {
+            self.due.hold_keeps(now_us, 0);
+            return;
+        };
         let now_ms = self.pass_at(now_us, false, false).now_ms;
         #[cfg(wz_group_beside)]
-        let mut left_ms = self.keep_groups(now_ms, |_| now_ms).saturating_sub(now_ms);
+        let mut left_ms = self
+            .keep_groups(&_turn, now_ms, |_| now_ms)
+            .saturating_sub(now_ms);
         #[cfg(not(wz_group_beside))]
         let mut left_ms = u64::MAX;
         for face in self.direct.walked() {
@@ -14614,14 +14712,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the group waits behind them, and for the thread that sends the session's KeepAlives beside
     /// the read. When the first is due next, `u64::MAX` with none. A place another holds is passed
     /// over, as its holder may be a step that sends nothing, and is due as `held` says. What the
-    /// form takes before a place is taken first (`Self::place_turn`), as a send takes it: where the
+    /// form takes before a place is taken first, the caller's `turn`, as a send takes it: where the
     /// groups share the session's send lock, a send that has it finds no place held.
     #[cfg(wz_group_beside)]
-    fn keep_groups(&self, now_ms: u64, held: impl Fn(&DirectFace<L, C, Abi>) -> u64) -> u64 {
+    fn keep_groups(
+        &self,
+        turn: &row_site::PlaceTurn<'_, L, C, Abi>,
+        now_ms: u64,
+        held: impl Fn(&DirectFace<L, C, Abi>) -> u64,
+    ) -> u64 {
         if !self.joins_groups {
             return u64::MAX;
         }
-        let turn = self.place_turn();
         let mut due_ms = u64::MAX;
         for (_, face) in self.direct.group_rows() {
             due_ms = due_ms.min(match face.site.try_hold_send_under(turn.key()) {
@@ -14644,7 +14746,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         any(feature = "lease-beside-read", feature = "paced-window")
     ))]
     pub(super) fn keep_groups_beside(&self, now_ms: u64) -> u64 {
-        self.keep_groups(now_ms, |face| {
+        self.keep_groups(&self.place_turn(), now_ms, |face| {
             #[cfg(wz_group_rings)]
             {
                 face.site.tell_reader_or_next();
@@ -14690,8 +14792,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// A build whose read hands its records under a lock of the session's, or whose one face is the
-    /// dial role's, sends its KeepAlives at each step alone.
+    /// A build whose sends share a lock and end in their calls, or whose one face is the dial
+    /// role's, sends its KeepAlives at each step alone.
     #[cfg(not(wz_keeps_between))]
     #[inline(always)]
     #[allow(
@@ -20532,7 +20634,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// on: `None` for a group's row, whose link is no peer's, and for a face whose link went.
     #[cfg(any(
         all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
-        wz_counts_refused
+        wz_counts_refused,
+        all(feature = "push", feature = "call-cause", wz_waits_find_lost)
     ))]
     pub(super) fn of_waited_link<U>(
         &self,
@@ -24559,10 +24662,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.tell_kept(face, &store) || told
     }
 
-    /// What a read of a link beside its steps takes before the link's send place, as every send takes
-    /// it: one that holds what the faces share finds no place held then. `None` while a send holds it,
-    /// which this read does not wait for.
-    #[cfg(wz_reads_on)]
+    /// What a read of a link beside its steps, and a KeepAlive sent beside them, takes before the link's
+    /// send place, as every send takes it: one that holds what the faces share finds no place held then.
+    /// `None` while a send holds it, which the read does not wait for.
+    #[cfg(any(wz_reads_on, wz_keeps_between))]
     #[inline(always)]
     fn look_turn(&self) -> Option<row_site::PlaceTurn<'_, L, C, Abi>> {
         #[cfg(wz_place_waits)]
@@ -26651,16 +26754,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     pub(super) fn note_unsent_at(&self, at: usize, failed: FanoutError) {
-        let slot = self
-            .direct
-            .get(at)
-            .and_then(|row| super::link_sets::slot_of(row.words.link_slot.link()));
-        // The place of a link that went tells nothing of its end, which the session keeps.
-        let cause = matches!(failed, FanoutError::LinkLost)
-            .then(|| self.last_end.of_slot(slot))
-            .flatten()
-            .unwrap_or_else(|| super::room_wait::cause_of_unsent(failed));
+        // The place of a link that went tells nothing of its end, which its row keeps.
+        let ended = matches!(failed, FanoutError::LinkLost).then(|| self.end_at(at));
+        let cause = ended.flatten();
+        self.note_link_at(
+            at,
+            cause.unwrap_or_else(|| super::room_wait::cause_of_unsent(failed)),
+        );
+    }
+
+    /// The link of the row at place `at` did not take the calling thread's message, for `cause`.
+    #[cfg(all(feature = "push", feature = "call-cause"))]
+    pub(super) fn note_link_at(&self, at: usize, cause: wz_session_core::link::LinkCause) {
+        let row = self.direct.get(at);
+        let slot = row.and_then(|row| super::link_sets::slot_of(row.words.link_slot.link()));
         wz_session_core::write_failure::on_link(slot, cause);
+    }
+
+    /// Why the last link of the row at place `at` ended, where the row was told so and no link came
+    /// up there since.
+    #[cfg(all(feature = "push", feature = "call-cause"))]
+    fn end_at(&self, at: usize) -> Option<wz_session_core::link::LinkCause> {
+        let row = self.direct.get(at)?;
+        Some(row.words.link_slot.end()).filter(|cause| cause.is_stated())
+    }
+
+    /// Why the link of the row at place `at` takes no more, where it does not: as the link itself
+    /// says while it lies there, and as its row was told of it once it went. A write that met the
+    /// loss, or the read that did, ends the wait for the link's room before the look that carries out
+    /// the link's end tells the row.
+    #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn lost_at(&self, at: usize) -> Option<wz_session_core::link::LinkCause> {
+        self.live()
+            .and_then(|core| self.of_waited_link(&core.0, at, LinkActions::lost_for))
+            .filter(|cause| cause.is_stated())
+            .or_else(|| self.end_at(at))
     }
 
     /// When the earliest face is next due, as a read's wait reads it and as the rows hold it, in

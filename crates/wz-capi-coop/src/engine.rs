@@ -16384,7 +16384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
             return;
         }
         #[cfg(feature = "call-cause")]
-        ends.0.tell(link_sets::slot_of(ends.1.link()), cause);
+        ends.1.tell_end(ends.0, cause);
         // Counted lost as it stops being counted among the links up. A link the program's close
         // ended is no loss.
         #[cfg(feature = "link-facts")]
@@ -16653,7 +16653,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(
             feature = "transport-shm",
             feature = "multicast-declarations",
-            feature = "shared-key-ids"
+            all(feature = "shared-key-ids", feature = "group")
         )))]
         let _ = of;
         let answer = self.engine.policy.query_unanswerable_final();
@@ -31969,20 +31969,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The link of the faces at `at` as the changes taken out announced them, in a history
     /// ([`Self::begin_face_history`]): read as [`SessionApi::face_link_at`] reads the faces
-    /// that stand, a row at a time under the session's lock; `None` past the last.
+    /// that stand, a row at a time under the session's lock; `None` past the last. An arrival of a
+    /// face, or, of a group's node at each address past its first, of one link more.
     // Not `Self::live`: a session a step ended holds the faces it lost, whose departures are still
     // told and which were announced as standing; one its close let go of holds none.
     #[cfg(feature = "connectivity")]
-    pub fn announced_face_link_at(&self, at: usize) -> Option<NumberedRow> {
+    pub fn announced_face_link_at(
+        &self,
+        at: usize,
+    ) -> Option<(wz_session_core::face::FaceEventKind, NumberedRow)> {
         let mut guard = self.lock_called();
         let core = &mut guard.0;
         if core.engine.released {
             return None;
         }
-        let (_, told) = core
-            .read_row(told::AskedRow::Announced(at), &self.direct)?
-            .change;
-        Some(told)
+        let read = core.read_row(told::AskedRow::Announced(at), &self.direct)?;
+        Some(read.change)
     }
 
     /// End a history begun with [`Self::begin_face_history`], and hand out what waited for it.

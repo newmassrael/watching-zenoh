@@ -33,8 +33,8 @@
 //!   (`io/zenoh-transport/src/unicast/establishment/open.rs` @
 //!   `"Received a close message (reason {}) in response to an InitSyn on: {}",`).
 //!   An Init the step before took and the network then repeated, the same bytes over a link that may
-//!   bring a message twice, is no message of its peer's to judge: it is dropped under `fail` too
-//!   (`drive::step_verdict`), and an acceptor answers it by the InitAck it sent, as a peer whose
+//!   bring a message twice, is no message of its peer's to judge under any value: an initiator drops
+//!   it (`drive::step_verdict`), and an acceptor answers it by the InitAck it sent, as a peer whose
 //!   first answer was lost asks again.
 //! - **Open.** zenoh's receive takes a Frame, a Fragment, a Close and a KeepAlive and passes over any
 //!   other message (`io/zenoh-transport/src/unicast/universal/rx.rs` @

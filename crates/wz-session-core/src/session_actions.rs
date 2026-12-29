@@ -12547,8 +12547,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The link did not take the calling thread's write, whose send failed on it: noted for the
-    /// cause the link ended for, the one its stack gave the send where nothing told the link's end
-    /// yet or the link stands, and `otherwise` where neither says why. A send the link refuses once an
+    /// cause the link ended for ([`Self::lost_for`]), the one its stack gave the send where the link
+    /// stands, and `otherwise` where neither says why. A send the link refuses once an
     /// earlier one ended it is told what that one met.
     #[cfg(feature = "call-cause")]
     #[cold]
@@ -12563,12 +12563,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 None => refused = LinkCause::from_bits(self.send_ended.load(Ordering::Relaxed)),
             }
         }
-        let end = self.end_cause();
-        self.note_unsent(if end.is_stated() {
-            end
+        let lost = self.lost_for();
+        self.note_unsent(if lost.is_stated() {
+            lost
         } else {
             refused.unwrap_or(LinkCause::new(otherwise, 0))
         });
+    }
+
+    /// Why the link takes no more: what its session was told of its end, which the link's departure
+    /// is told with, or, until it is told, what the link's driver met
+    /// ([`BoxedLinkDriver::failed_for`]). Unstated while the link stands.
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    pub fn lost_for(&self) -> crate::link::LinkCause {
+        let end = self.end_cause();
+        if end.is_stated() {
+            return end;
+        }
+        (self.link.tx.hold()).map_or(crate::link::LinkCause::UNSTATED, |link| link.failed_for())
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the
@@ -18448,6 +18462,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Take the peer's declaration of `key` under `id`, by which a peer vouched for shows that it
+    /// numbers keys of its own (`crate::shared_key_ids::LinkKeys::hear_key_declared`): the reading
+    /// of the link's records from the next one on where it does, `None` where nothing moved.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn hear_key_declared(
+        &self,
+        id: crate::wire_id::ExprId,
+        key: &str,
+    ) -> Option<crate::driver_loop::KeyTableReading> {
+        if !self.with_facts(|facts| facts.link_keys.hear_key_declared(id, key)) {
+            return None;
+        }
+        crate::diag_warn!(
+            target: crate::diag::LINK_TARGET,
+            "{} declared a key of its own under an id of the dictionary: the link reads no id in \
+             the dictionary and names its keys whole",
+            crate::diag::PeerId(self.peer_session_zid().as_deref())
+        );
+        Some(self.key_table_reading())
+    }
+
     /// Whether the peer announced the key table the build was made with
     /// (`Self::admit_peer_key_table`): `false` until an Init that did is admitted.
     #[cfg(feature = "static-key-ids")]
@@ -23571,15 +23606,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Answer the InitSyn this acceptor answered already, which came again, with the same InitAck,
     /// and give its peer the time for its OpenSyn anew ([`Self::take_init_repeated`]): the network
     /// brought the InitSyn twice, or lost the answer on its way to a peer that asks again. Whether
-    /// it did: not where nothing of the accept is held to write it from, its cookie carrying it
-    /// (`handshake-cookie = stateless`), nor where no accept is pending.
+    /// it did: not where no accept is pending. Under `handshake-cookie = stateless` the InitSyn was
+    /// read again first ([`Self::answers_by_init`]), as nothing of it was kept.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-init-body",
         feature = "session-unicast-accept"
     ))]
     pub(crate) fn answer_init_again(&self) -> bool {
-        if !self.fixed_cookie() || self.cookie_nonce().is_none() {
+        if self.cookie_nonce().is_none() {
             return false;
         }
         self.send_init_ack(None);
@@ -23589,6 +23624,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
         });
         true
+    }
+
+    /// Whether this acceptor writes the answer of an InitSyn that came again from that InitSyn, read
+    /// again: under `handshake-cookie = stateless` it let go of what the first made, and the nonce it
+    /// kept makes the cookie the same. Not where a method of the handshake drew a challenge into the
+    /// first answer: that challenge is in the cookie alone, and an answer without it would open a
+    /// session the method did not admit.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-init-body",
+        feature = "session-unicast-accept"
+    ))]
+    pub(crate) fn answers_by_init(&self) -> bool {
+        #[cfg(feature = "session-extauth")]
+        let by_method = R::with_mutex_mut(&self.auth, |d| d.method_count()) != 0;
+        #[cfg(not(feature = "session-extauth"))]
+        let by_method = false;
+        #[cfg(feature = "transport-multilink")]
+        let by_link = self.fact_multilink(|slot| slot.is_some());
+        #[cfg(not(feature = "transport-multilink"))]
+        let by_link = false;
+        !(self.fixed_cookie() || by_method || by_link)
     }
 
     /// Whether the link answered its peer's InitSyn again since this was last asked: the wait for its

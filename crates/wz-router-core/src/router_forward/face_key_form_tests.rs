@@ -746,8 +746,9 @@ fn the_egress_rules_on_another_key_let_the_named_put_by() {
 
 /// A peer that announced itself a router is sent every key whole under `shared`, as a session
 /// sends one, and a face under `literal` or `declared`, or with no dictionary, names no key by
-/// one, nor does one whose peer announced another dictionary or none. Turned red by `FaceKeyForm::of`
-/// leaving the peer's role out, or naming keys under a form other than `shared`.
+/// one, nor does one whose peer announced another dictionary; one whose peer announced none is
+/// vouched for by `shared`. Turned red by `FaceKeyForm::of` leaving the peer's role out, or naming
+/// keys under a form other than `shared`.
 #[test]
 fn only_a_face_under_shared_to_a_peer_no_router_names_keys_by_the_dictionary() {
     use super::face_key_form::FaceKeyForm;
@@ -766,12 +767,55 @@ fn only_a_face_under_shared_to_a_peer_no_router_names_keys_by_the_dictionary() {
     assert!(!FaceKeyForm::of(None, false).names_by_ids(), "no link");
     let (apart, _) = keyed_face(0xAA, &dictionary(), KeyWireForm::Shared);
     let another = KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary");
-    for announced in [another.digest(), None] {
+    for (announced, named) in [(another.digest(), false), (None, true)] {
         apart.admit_peer_dictionary(announced);
-        assert!(
-            !FaceKeyForm::of(Some(apart.link_keys()), false).names_by_ids(),
+        assert_eq!(
+            FaceKeyForm::of(Some(apart.link_keys()), false).names_by_ids(),
+            named,
             "a peer that announced {announced:?}"
         );
+    }
+}
+
+/// A face under `shared` whose peer announced no dictionary is read by it and named keys by it until
+/// the peer declares another key under an id of it: from there on its undeclared ids name no key and
+/// it is sent every key whole. The CONTROLs are the dictionary's own key declared under its id, a key
+/// declared under an id outside it, and a peer that announced the same dictionary. Turned red by a
+/// face that does not weigh its peer's declarations (`FaceKeyForm::hear_key_declared`), or by one
+/// that reads by the dictionary past them (`FaceRuntime::key_table_reading`).
+#[test]
+fn a_vouched_face_is_read_and_named_by_the_dictionary_until_it_declares_another_key() {
+    let ids = dictionary();
+    for (announced, declared, held) in [
+        (None, None, true),
+        (None, Some((40, "lab/rig")), true),
+        (None, Some((7, "lab/own")), true),
+        (None, Some((40, "lab/own")), false),
+        (ids.digest(), Some((40, "lab/own")), true),
+    ] {
+        let what = format!("announced {announced:?}, declared {declared:?}");
+        let (peer, _sink) = keyed_face(0xAA, &ids, KeyWireForm::Shared);
+        peer.admit_peer_dictionary(announced);
+        let fwd = router_of(&[&peer]);
+        if let Some((id, key)) = declared {
+            let declaration = wz_session_core::lent_control::LentDeclaration::Keyexpr {
+                mapping_id: core::num::NonZero::new(id).expect("a keyexpr id"),
+                suffix: key,
+            };
+            bring(
+                &fwd,
+                FaceId(0),
+                declare(
+                    declaration
+                        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                        .read_back(),
+                ),
+            );
+        }
+        let on = fwd.on_tables();
+        let face = &on.tables.faces.held(FaceId(0)).runtime;
+        assert_eq!(face.key_form.names_by_ids(), held, "{what}");
+        assert_eq!(face.key_table_reading().reads_dictionary(), held, "{what}");
     }
 }
 

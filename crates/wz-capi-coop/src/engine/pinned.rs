@@ -270,7 +270,7 @@ pub(super) fn said_by_node<
     while from.0 < core.faces.places() {
         let other = from.0;
         let Some(id) = core.faces.token_beside((at, said.token_id), from) else {
-            from = (other + 1, None);
+            from = (other.saturating_add(1), None);
             continue;
         };
         from.1 = Some(wz_session_core::wire_id::entity_sender(id));

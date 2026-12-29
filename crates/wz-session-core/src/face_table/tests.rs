@@ -569,3 +569,55 @@ fn the_groups_store_is_laid_over_rows_the_table_never_drops() {
     unsafe { core::ptr::drop_in_place(second_at.as_ptr()) };
     assert_eq!(dropped.get(), 1, "CONTROL: the row's owner drops it");
 }
+
+/// A try that was answered nothing is kept told by what the one before it was answered, at that one's
+/// endpoint, while why the endpoint could not be used and what its own record counts stay its own; one
+/// that was answered is told by its own answer, and nothing is told of a link that was up before.
+/// Turned red by a timeout kept over an answer (`FaceUp::keep_after`), or by an answer kept over a later
+/// one.
+#[cfg(feature = "call-cause")]
+#[test]
+fn a_try_answered_nothing_is_kept_with_the_answer_before_it() {
+    use crate::link::LinkCauseKind;
+    use crate::transport_refusal::{HandshakeLoss, LinkOpenError};
+
+    let full = LinkCause::new(LinkCauseKind::PeerFull, 3);
+    let unanswered = LinkCause::new(LinkCauseKind::Timeout, 0);
+    let refused = LinkCause::new(LinkCauseKind::Refused, 0);
+    let ended = Refusal::HandshakeEnded(HandshakeLoss::LinkLost);
+    let kept = |up: &FaceUp| match up.refusal.as_ref() {
+        Some(TransportRefusal::Unreachable(kept)) => {
+            (kept.endpoint, kept.why, kept.cause, kept.slot)
+        }
+        other => panic!("a refusal of a dial is kept: {other:?}"),
+    };
+    let (first, second) = (EndpointAt::Dial(0), EndpointAt::Dial(1));
+    let mut up = FaceUp::default();
+    up.keep(first, Refusal::NoAnswerInTime);
+    assert_eq!(
+        kept(&up),
+        (first, Refusal::NoAnswerInTime, unanswered, first.slot())
+    );
+    up.keep_ended(first, ended, full);
+    assert_eq!(kept(&up), (first, ended, full, first.slot()));
+    up.keep(second, Refusal::NoAnswerInTime);
+    assert_eq!(
+        kept(&up),
+        (second, Refusal::NoAnswerInTime, full, first.slot())
+    );
+    assert_eq!(up.uncounted, unanswered.to_bits(), "its own record's");
+    let unheard = Refusal::HandshakeEnded(HandshakeLoss::Unanswered);
+    up.keep_ended(second, unheard, unanswered);
+    assert_eq!(kept(&up), (second, unheard, full, first.slot()));
+    let link = Refusal::Link(LinkOpenError::Refused);
+    up.keep(second, link);
+    assert_eq!(kept(&up), (second, link, refused, second.slot()));
+
+    let mut went = FaceUp::default();
+    went.keep(first, Refusal::LinkLost);
+    went.keep(first, Refusal::NoAnswerInTime);
+    assert_eq!(
+        kept(&went),
+        (first, Refusal::NoAnswerInTime, unanswered, first.slot())
+    );
+}

@@ -121,13 +121,29 @@ typedef struct zext_session_step_report_t {
 } zext_session_step_report_t;
 
 /* One step of a session the program runs on its own cycle, on the calling
- * thread: the session reads what its links hold, waiting for input at most
- * timeout_ms milliseconds (0: only what is ready now; the session's own wait
- * on a quiet link bounds it as well), keeps each lease, dials a lost link
- * again, runs what is due, and hands what it read to the callbacks before the
- * call returns. While a dial is under way the same timeout_ms bounds the wait
- * for its answer, and a step with 0 returns at once. That holds of the replies
- * its callbacks make too: since revision @abi-revision(callback-reply-waits)
+ * thread: the session reads what its links hold, keeps each lease, dials a lost
+ * link again, runs what is due, and hands what it read to the callbacks before
+ * the call returns. How long it waits for input is by the drive the open chose:
+ *
+ *   ZEXT_DRIVE_LIBRARY      at most timeout_ms milliseconds, and no longer than
+ *                           until input comes (0: only what is ready now; the
+ *                           session's own wait on a quiet link bounds it as
+ *                           well). While a dial is under way the same
+ *                           timeout_ms bounds the wait for its answer, and a
+ *                           step with 0 returns at once.
+ *   ZEXT_DRIVE_APPLICATION  not at all: timeout_ms is not read, and every step
+ *                           returns at once (THE DRIVE OF A SESSION, below).
+ *                           The waiting is the program's: between two steps it
+ *                           sleeps for the next_due_ms of the report, or until
+ *                           its own transport has input or it has work of its
+ *                           own, whichever is first. A program that steps again
+ *                           without sleeping keeps one core busy. The library
+ *                           tells it of no input on the system's sockets, so
+ *                           over those it sleeps no longer than it can leave
+ *                           input unread.
+ *
+ * A reply its callbacks make waits for nothing under either drive: since
+ * revision @abi-revision(callback-reply-waits)
  * one its link has no room for, past those the library keeps for that link, is
  * refused at once whatever the callback-reply-waits policy says, and is counted
  * lost there (messages_lost_this_life, zext/links.h).
@@ -239,7 +255,9 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                ZEXT_ERR_NOT_DRIVE_THREAD, and a step from inside a step or
  *                a transport call with ZEXT_ERR_STEP_REENTERED. Drop the
  *                session on its drive thread too.
- *   no call      waits for a transport event: a step waits for nothing, a
+ *   no call      waits for a transport event: a step waits for nothing,
+ *                whatever its timeout_ms, and the program sleeps between
+ *                steps (zext_session_step, above); a
  *                send the transport cannot take now is held in the link's
  *                send ring and refused past it, the ring holding one batch
  *                at the least. A put or a delete that may be dropped

@@ -2407,7 +2407,7 @@ impl<'a, F: FaceIo, L: RouterEngine> Face<'a, F, L> {
             Some(ids) => spaces.with_shared(ids),
             None => spaces,
         };
-        spaces.reading_key_table(self.runtime.key_table)
+        spaces.reading_key_table(self.runtime.key_table_reading())
     }
 }
 
@@ -8947,6 +8947,16 @@ impl<
         absorb_keyexpr_into(&mut state.keyexpr_table, declare);
         // A leg kept for an alias was routed by the key the alias named when it was kept.
         state.aliases_changed += 1;
+        #[cfg(feature = "shared-key-ids")]
+        if let DeclareOwnedVariant::CodecZenohDeclKexpr(declared) = &declare.body {
+            let id = wz_session_core::wire_id::declared_expr_id(declared.id);
+            let named = wz_session_core::wire_id::peer_key(id);
+            if let Some(face) = self.tables.faces.get(&face) {
+                if let Some(key) = face.facts.keyexpr_table.get(&named) {
+                    face.runtime.key_form.hear_key_declared(id, key);
+                }
+            }
+        }
     }
 
     /// R2876 (step 3e) — resolve a declaration on `inbound` against the hat

@@ -36,6 +36,10 @@ pub struct EndpointRefusal {
     /// endpoint's link was told of its handshake's end ([`Refusal::handshake_cause`]).
     #[cfg(feature = "call-cause")]
     pub cause: LinkCause,
+    /// The slot the links of the endpoint `cause` is of are numbered by: `endpoint`'s, but where it
+    /// was left unanswered after another try was answered ([`Self::or_answered`]).
+    #[cfg(feature = "call-cause")]
+    pub slot: Option<LinkSlot>,
 }
 
 impl EndpointRefusal {
@@ -46,6 +50,8 @@ impl EndpointRefusal {
             why,
             #[cfg(feature = "call-cause")]
             cause: why.link_cause(),
+            #[cfg(feature = "call-cause")]
+            slot: endpoint.slot(),
         }
     }
 
@@ -59,7 +65,31 @@ impl EndpointRefusal {
     /// The refusal, of the endpoint `endpoint` names.
     pub const fn named(mut self, endpoint: EndpointAt) -> Self {
         self.endpoint = endpoint;
+        #[cfg(feature = "call-cause")]
+        {
+            self.slot = endpoint.slot();
+        }
         self
+    }
+
+    /// The refusal, told by what `before`, that of the try before it, was answered, where this one
+    /// was answered nothing: the try an open's own deadline cuts says nothing of why the open came to
+    /// no link. Why the endpoint could not be used stays this one's.
+    #[cfg(feature = "call-cause")]
+    #[must_use]
+    pub fn or_answered(self, before: &Self) -> Self {
+        let answered = before.cause.is_stated() && before.cause.kind != LinkCauseKind::Timeout;
+        if self.cause.kind != LinkCauseKind::Timeout
+            || !answered
+            || matches!(before.why, Refusal::LinkLost)
+        {
+            return self;
+        }
+        Self {
+            cause: before.cause,
+            slot: before.slot,
+            ..self
+        }
     }
 
     /// The refusal as a program prints it, `text` being its endpoint's: the text of the row the

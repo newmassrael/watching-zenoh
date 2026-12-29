@@ -14,8 +14,8 @@
 //!   refuse the rest: the get's end delivers that one alone, and a put after it is delivered live
 //!   past the hole the refused ones left.
 //! - The same bytes under `ZEXT_HISTORY_REFUSE_NEW`, for a publisher that stamps its samples with
-//!   a time and no sequence number, hold the first and count the three refused in the
-//!   subscriber's losses (`zext_advanced_subscriber_get_losses`), which no miss listener is told of.
+//!   a time and no sequence number, deliver the four in order: what had no room is asked for again
+//!   until it is in, and none is counted lost (`zext_advanced_subscriber_get_losses`).
 //! - The samples held back are written in the lent bytes, which start zeroed: a hold-back in the
 //!   subscriber's own place would leave them so.
 //! - The bytes are released once per declaration, at its undeclare, and not before.
@@ -122,9 +122,31 @@ unsafe fn config() -> z_owned_config_t {
     cfg
 }
 
+/// A config whose session is delivered what it puts and answers what it asks, where the build can.
+unsafe fn answering_itself() -> z_owned_config_t {
+    #[allow(unused_mut)]
+    let mut cfg = config();
+    #[cfg(all(
+        feature = "config-policy",
+        feature = "local-queryable",
+        feature = "local-subscriber"
+    ))]
+    for policy in [c"local-subscriber", c"local-queryable"] {
+        assert_eq!(
+            wz_capi_pico::config_policy::zext_config_set_policy(
+                wz_capi_pico::z_config_loan_mut(&mut cfg),
+                policy.as_ptr(),
+                c"on".as_ptr(),
+            ),
+            Z_OK
+        );
+    }
+    cfg
+}
+
 /// Two sessions of `world`: a listener and a dialler, each with its link up.
 unsafe fn connected_pair(world: &World, streams: &Arc<Streams>) -> (Node, Node) {
-    let listener = streams.open_listening(world, &mut config());
+    let listener = streams.open_listening(world, &mut answering_itself());
     let dialler = streams.open_dialling(world, &mut config());
     world.until("both links to come up", || {
         world.faces_up(&listener) > 0 && world.faces_up(&dialler) > 0
@@ -136,6 +158,19 @@ unsafe fn connected_pair(world: &World, streams: &Arc<Streams>) -> (Node, Node) 
 /// [`HISTORY`]: with sequence numbers when `sequenced`, else stamped with a time alone, as a cache
 /// with no miss detection is.
 unsafe fn publisher_with_history(
+    session: &z_owned_session_t,
+    key: &z_view_keyexpr_t,
+    sequenced: bool,
+) -> ze_owned_advanced_publisher_t {
+    let publisher = cached_publisher(session, key, sequenced);
+    for word in HISTORY {
+        put(&publisher, word);
+    }
+    publisher
+}
+
+/// [`publisher_with_history`]'s publisher, which has put nothing.
+unsafe fn cached_publisher(
     session: &z_owned_session_t,
     key: &z_view_keyexpr_t,
     sequenced: bool,
@@ -155,10 +190,25 @@ unsafe fn publisher_with_history(
         ),
         Z_OK
     );
-    for word in HISTORY {
-        put(&publisher, word);
-    }
     publisher
+}
+
+/// The samples `subscriber` lost that no miss listener is told of.
+unsafe fn unattributed_losses(subscriber: &ze_owned_advanced_subscriber_t) -> u64 {
+    let mut losses = zext_advanced_subscriber_losses_t {
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+        struct_size: std::mem::size_of::<zext_advanced_subscriber_losses_t>(),
+        unattributed: u64::MAX,
+    };
+    assert_eq!(
+        zext_advanced_subscriber_get_losses(ze_advanced_subscriber_loan(subscriber), &mut losses),
+        Z_OK
+    );
+    assert_eq!(
+        losses.struct_size,
+        std::mem::size_of::<zext_advanced_subscriber_losses_t>()
+    );
+    losses.unattributed
 }
 
 /// Put `word`, filled to [`PAYLOAD_BYTES`].
@@ -352,8 +402,102 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
     }
 }
 
+/// The histories of four publishers of one session, longer together than the bytes the subscriber was
+/// lent, are each delivered whole and in order, once: over the link and within the session, whether
+/// none of the four numbers its samples or one does. Turned red by a history handed on as the first
+/// cache answers, which leaves the others' older samples behind.
+///
+/// Of a publisher whose cache answers as the link takes it, as an answer no link had room for is no
+/// matter of the lent bytes'.
+#[cfg(feature = "replay-cache")]
 #[test]
-fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
+fn four_histories_of_one_session_longer_than_the_lent_bytes_are_delivered_whole() {
+    const KEYS: [&std::ffi::CStr; 4] = [
+        c"demo/lent/four/a",
+        c"demo/lent/four/b",
+        c"demo/lent/four/c",
+        c"demo/lent/four/d",
+    ];
+    let _program = crate::programs::admit();
+    for (within, numbered) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
+        // A session's own cache answers it where the build answers a session itself.
+        let answers_itself = cfg!(all(
+            feature = "config-policy",
+            feature = "local-queryable",
+            feature = "local-subscriber"
+        ));
+        if within && !answers_itself {
+            continue;
+        }
+        let named = format!("within {within}, {numbered} numbered");
+        unsafe {
+            let world = World::new();
+            let streams = Streams::new();
+            let (listener, dialler) = connected_pair(&world, &streams);
+            let mut publishers: Vec<_> = (KEYS.iter().enumerate())
+                .map(|(nth, text)| {
+                    let mut key: z_view_keyexpr_t = std::mem::zeroed();
+                    assert_eq!(z_view_keyexpr_from_str(&mut key, text.as_ptr()), Z_OK);
+                    cached_publisher(&listener, &key, nth < numbered)
+                })
+                .collect();
+            for word in HISTORY {
+                for (nth, publisher) in publishers.iter().enumerate() {
+                    put(publisher, &format!("{nth} {word}"));
+                }
+                // The transport takes each round before the next.
+                world.for_ms(CACHE_DECLARED_MS);
+            }
+            let mut key: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut key, c"demo/lent/four/*".as_ptr()),
+                Z_OK
+            );
+            let released = AtomicUsize::new(0);
+            let mut words = lent_words(3);
+            let (mut subscriber, delivered) = subscribed_with_history(
+                &world,
+                if within { &listener } else { &dialler },
+                &key,
+                &mut words,
+                ZEXT_HISTORY_EVICT_OLDEST,
+                &released,
+                1,
+            );
+            // All there is, and whatever comes twice, has arrived by now.
+            world.for_ms(1000);
+            let delivered = delivered.lock().unwrap().clone();
+            assert_eq!(
+                (delivered.len(), unattributed_losses(&subscriber)),
+                (KEYS.len() * HISTORY.len(), 0),
+                "{named}: {delivered:?}"
+            );
+            for nth in 0..KEYS.len() {
+                let of = format!("{nth} ");
+                let heard: Vec<_> = (delivered.iter())
+                    .filter_map(|word| word.strip_prefix(&of))
+                    .collect();
+                assert_eq!(heard, HISTORY, "{named}: publisher {nth}");
+            }
+            assert_eq!(
+                ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
+                Z_OK
+            );
+            assert_eq!(released.load(Ordering::SeqCst), 1);
+            for publisher in &mut publishers {
+                assert_eq!(
+                    ze_undeclare_advanced_publisher(ze_advanced_publisher_move(publisher)),
+                    Z_OK
+                );
+            }
+            world.close(dialler);
+            world.close(listener);
+        }
+    }
+}
+
+#[test]
+fn a_timestamped_history_longer_than_the_lent_bytes_is_delivered_whole() {
     let _program = crate::programs::admit();
     unsafe {
         let world = World::new();
@@ -374,34 +518,17 @@ fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
             &mut words,
             ZEXT_HISTORY_REFUSE_NEW,
             &released,
-            1,
+            HISTORY.len(),
         );
-        // Whatever else the get's end would deliver has arrived by now.
-        world.for_ms(300);
         assert_eq!(
             *delivered.lock().unwrap(),
-            ["one"],
-            "the bytes held the first sample and refused the rest"
-        );
-        let mut losses = zext_advanced_subscriber_losses_t {
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            struct_size: std::mem::size_of::<zext_advanced_subscriber_losses_t>(),
-            unattributed: u64::MAX,
-        };
-        assert_eq!(
-            zext_advanced_subscriber_get_losses(
-                ze_advanced_subscriber_loan(&subscriber),
-                &mut losses
-            ),
-            Z_OK
+            ["one", "two", "three", "four"],
+            "what had no room was asked for again"
         );
         assert_eq!(
-            losses.unattributed, 3,
-            "each refused sample of no sequence number is counted"
-        );
-        assert_eq!(
-            losses.struct_size,
-            std::mem::size_of::<zext_advanced_subscriber_losses_t>()
+            unattributed_losses(&subscriber),
+            0,
+            "each sample of no sequence number came back"
         );
         assert_eq!(
             ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),

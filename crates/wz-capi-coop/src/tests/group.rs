@@ -5435,7 +5435,7 @@ mod watched {
             {
                 let announced: Vec<u8> = (0..)
                     .map_while(|at| first.announced_face_link_at(at))
-                    .map(|told| told.row.zid[0])
+                    .map(|(_, told)| told.row.zid[0])
                     .collect();
                 assert_eq!(announced, [3, 2], "the rows as told");
             }
@@ -5490,7 +5490,7 @@ mod watched {
             let announced = || {
                 (0..)
                     .map_while(|at| first.announced_face_link_at(at))
-                    .map(|told| told.row.zid[0])
+                    .map(|(_, told)| told.row.zid[0])
                     .collect::<Vec<u8>>()
             };
             let _ = first.begin_face_history();
@@ -6600,13 +6600,13 @@ mod alive {
         });
     }
 
-    /// What a member did not say again as it opened its transport anew is told gone with the address
-    /// it said it at, and nothing else of it: no later than a lease after that address's own, whether
-    /// the member answers what it is asked or not, and one of its tokens that this node did not hear
-    /// it say again is asked for and stands. The CONTROL is nothing told gone while the address it
-    /// left is within its lease. Turned red by what a member declared taken for said at each of its
-    /// addresses (`registry::leaves_unsaid`), or by an address that lapses before the member had time
-    /// to answer (`MulticastDispatcher::waits_for_beside`). Run under each seed of `SEEDS`.
+    /// What a member did not say again as it opened its transport anew is told gone once its answer at
+    /// its new address says none of it, and nothing else of it: one of its tokens that this node did
+    /// not hear it say again is asked for and stands, and so does one of a member that answers nothing,
+    /// until the member goes. The CONTROLs are nothing told gone while the address it left is within
+    /// its lease, and what stands told gone at last. Turned red by what a member declared taken for
+    /// said at each of its addresses (`registry::leaves_unsaid`), or by what it said at the one it
+    /// left told gone with it (`DirectSink::retract_member`). Run under each seed of `SEEDS`.
     #[test]
     fn what_a_member_does_not_say_again_as_it_opens_anew_is_told_gone() {
         use LivelinessSampleKind::{Delete, Put};
@@ -6671,9 +6671,11 @@ mod alive {
                     hand_in_from(&network, 1, &from, &beacon_at(MEMBER, next));
                     turns.for_ms(JOIN_MS);
                 }
-                let gone = [(Delete, OF_TWO.to_owned())];
-                let gone = if lost { &gone[..0] } else { &gone[..] };
+                let mut stands = vec![(Delete, SHARED.to_owned()), (Delete, OF_TWO.to_owned())];
+                let gone = stands.split_off(if answers && !lost { 1 } else { 2 });
                 assert_eq!(taken(&heard), gone, "{answers}, {lost}");
+                turns.for_ms(8 * JOIN_MS);
+                assert_eq!(taken(&heard), stands, "CONTROL: {answers}, {lost}");
                 SessionDrive::close(&*session);
             }
         });
@@ -6681,7 +6683,7 @@ mod alive {
 
     /// A node that starts anew at a new address under the zid it had gives its first ids to other
     /// keys: the token an id names now is told alive at once, and the one it named is told gone with
-    /// the address it was said at, within a lease of its own past it. The CONTROL is the id said on
+    /// the address it was said at. The CONTROL is the id said on
     /// its own key, told of to nobody. Turned red by an id taken for its token at another address
     /// whatever its key (`pinned::said_by_node`). Run under each seed of `SEEDS`.
     #[test]
@@ -6920,8 +6922,10 @@ mod alive {
                 [] as [u64; 0],
                 "CONTROL: nothing is asked before the return"
             );
+            // The number of the member's next frame, which its JOINs state.
+            let next = std::cell::Cell::new(0);
             // The frames 0 to 2 answer the ask for tokens right ahead of `id`, the last ends it.
-            let answer = |id: u64, frames: &[u64]| {
+            let answer = |id: u64, frames: &[u8]| {
                 let token = |of, key| {
                     fx::declare_envelope_decl_token_with_interest(
                         fx::decl_token(of, 0, Some(key)),
@@ -6936,9 +6940,12 @@ mod alive {
                         2 => end(id - 1),
                         _ => end(id),
                     };
-                    let datagram = encode_frame_with_declare(*frame, fx::stamped(declare), true);
+                    let number = u64::from(next.get() + frame);
+                    let datagram = encode_frame_with_declare(number, fx::stamped(declare), true);
                     hand_in(&network, 1, MEMBER, &datagram);
                 }
+                let last = frames.last().expect("an answer of a frame at least");
+                next.set(next.get() + last + 1);
             };
             hand_in(&network, 1, MEMBER, &beacon(MEMBER));
             turns.until("CONTROL: the ask at the return", || asked().len() == 1);
@@ -6948,29 +6955,26 @@ mod alive {
             let beats = |joins: usize| {
                 for _ in 0..joins {
                     turns.for_ms(BEAT_MS);
-                    hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next.get()));
                 }
             };
             beats(2);
             turns.until("the ask for the answer with a hole", || asked().len() == 2);
+            let ends = |id: u64| {
+                let end = fx::stamped(fx::declare_envelope_decl_final_with_interest(id));
+                let datagram = encode_frame_with_declare(u64::from(next.get()), end, true);
+                hand_in(&network, 1, MEMBER, &datagram);
+                next.set(next.get() + 1);
+            };
             // The end of the first ask's answer ends none of the second's.
-            let of_the_first =
-                fx::stamped(fx::declare_envelope_decl_final_with_interest(asked()[0]));
-            let datagram = encode_frame_with_declare(0, of_the_first, true);
-            hand_in(&network, 1, MEMBER, &datagram);
+            ends(asked()[0]);
             beats(4);
             turns.until("the ask past another's end", || asked().len() == 3);
             // Its tokens are asked for once until it ends its answer to an ask, which this one is.
             let of_tokens = || token_asks_of(&network, 1);
             assert_eq!(of_tokens(), [asked()[0] - 1, asked()[1] - 1]);
             answer(asked()[2], &[0]);
-            let end = fx::stamped(fx::declare_envelope_decl_final_with_interest(asked()[2]));
-            hand_in(
-                &network,
-                1,
-                MEMBER,
-                &encode_frame_with_declare(1, end, true),
-            );
+            ends(asked()[2]);
             while asked().len() == 3 {
                 beats(1);
             }

@@ -4174,6 +4174,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    /// The stream read as ended: a writer inside its call is waited for, which keeps what it met
+    /// (`Self::fail`) before the link ends. A stack tells a reset to whichever of a write and a read
+    /// asks first, and the other finds an end or a pipe that broke.
+    #[cfg(feature = "keeps-rest")]
+    #[cold]
+    fn past_a_write_under_way(&self) {
+        drop(self.tx.hold());
+    }
+
     /// [`Self::end_with`] of a link that ends between two units, or not at its stream's end.
     #[inline(always)]
     fn end(&self, cause: LostCause) {
@@ -4634,6 +4643,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                                  of {asked}, {held} held of a part that needs {need}"
                             );
                             let part = UnitPart::held(held.wrapping_sub(start));
+                            #[cfg(feature = "keeps-rest")]
+                            self.past_a_write_under_way();
                             self.end_with(LostCause::PeerClosed, part);
                             break None;
                         }
@@ -4775,6 +4786,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                                 target: wz_session_core::diag::LINK_TARGET,
                                 "closed-by-peer decided at the receive's hold: no bytes of it left"
                             );
+                            #[cfg(feature = "keeps-rest")]
+                            self.past_a_write_under_way();
                             Some(LostCause::PeerClosed)
                         }
                         // A stream that failed a write has handed over all it holds.
@@ -6787,6 +6800,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.datagram_socket()
             .sealed()
             .map_err(|fault| fault.lost.unwrap_or(LostCause::OsError(0)))
+    }
+
+    /// Why the link writes nothing more ([`BoxedLinkDriver::failed_for`]): what ended it, or the first
+    /// failure its socket reported, which ends it at its next receive.
+    #[cfg(feature = "call-cause")]
+    pub(crate) fn failed_for(&self) -> wz_session_core::link::LinkCause {
+        let lost = self
+            .lost()
+            .or_else(|| self.error.get().map(|first| first.cause()));
+        lost.map_or(
+            wz_session_core::link::LinkCause::UNSTATED,
+            LostCause::link_cause,
+        )
     }
 
     pub(crate) fn lost(&self) -> Option<LostCause> {
@@ -11221,6 +11247,12 @@ mod tests {
             link.lost(),
             None,
             "CONTROL: the receive has read nothing yet"
+        );
+        #[cfg(feature = "call-cause")]
+        assert_eq!(
+            link.failed_for(),
+            LostCause::OsError(BROKEN_NUMBER).link_cause(),
+            "the link says why before its receive tells its end"
         );
         assert_eq!(received(&link).as_deref(), Some(&b"sent before"[..]));
         assert_eq!(received(&link), None);
