@@ -267,8 +267,9 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                refuse (Z_OK under accept), a get Z_OK with its closure
  *                dropped before it returns, called first with the error
  *                reply "Not linked yet" while a node the session dials was
- *                never linked and is dialled still, whether or not the
- *                session listens (zext/routing.h, A CUT ANSWER), and a batch
+ *                never linked and is dialled still and nothing of the
+ *                session itself answered it, whether or not the session
+ *                listens (zext/routing.h, A CUT ANSWER), and a batch
  *                call ZEXT_ERR_TRANSPORT_NOT_AVAILABLE. A client is there again
  *                each time its link is lost, until a dial succeeds, as
  *                zenoh-pico's client is once the loss cleared its
@@ -802,12 +803,13 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
  * that listens does from its open ("before the transport", above), a put or a
  * delete is sent nowhere and kept nowhere, answered as send-without-link says,
  * and a batch call answers ZEXT_ERR_TRANSPORT_NOT_AVAILABLE. A get, a querier's
- * too, that has no link to ask is answered by nobody and its closure dropped
- * before it returns, whether or not the session holds a transport: called once
- * before that with the error reply "Not linked yet" while a node the session
- * dials is ahead of it (zext/routing.h, A CUT ANSWER), and by the drop alone
- * once every endpoint was linked once or is given up, or where
- * get-tells-cut-short is off. A close lets the dial go. Where the links do
+ * too, that has no link to ask is answered by no node and its closure dropped
+ * before it returns, unless a queryable of the session itself keeps its query,
+ * whether or not the session holds a transport: called once before that with
+ * the error reply "Not linked yet" where no queryable of the session answered
+ * it and a node the session dials is ahead of it (zext/routing.h, A CUT
+ * ANSWER), and by the drop alone once every endpoint was linked once or is
+ * given up, or where get-tells-cut-short is off. A close lets the dial go. Where the links do
  * not come up the session is closed: z_session_is_closed answers true, and the
  * step that found it, as each after it, the code z_open would have answered,
  * which zext_session_get_state tells too. */
