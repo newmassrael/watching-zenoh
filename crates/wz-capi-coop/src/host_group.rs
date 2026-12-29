@@ -187,14 +187,16 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
     if let Some(joined) = keeps {
         joined.keep(link.group.port());
     }
-    Ok(HostGroupTransport::halves(
+    let mut halves = HostGroupTransport::halves(
         link.read,
         link.write,
         link.group,
         rx,
         slots,
         link.destinations,
-    ))
+    );
+    halves.receive.stand_on(link.stands);
+    Ok(halves)
 }
 
 /// What the two sockets of `group`'s link are made by: every key its endpoint states, the loopback
