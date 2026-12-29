@@ -14,8 +14,8 @@ use core::net::SocketAddr;
 
 use crate::address_text::{cut_host_port, may_be_a_host, read_port};
 use crate::locator_grammar::{
-    split_byte, split_once_byte, split_tail, LinkKey, LinkWords, PairRule, KEY_SEPARATOR,
-    PAIR_SEPARATOR, TLS_MATERIAL,
+    shows_the_value_of, split_byte, split_once_byte, split_tail, LinkKey, LinkWords, PairRule,
+    KEY_SEPARATOR, PAIR_SEPARATOR, TLS_MATERIAL,
 };
 use crate::text_out::{show, socket_addr_text, PieceOut, Pieces, SOCKET_ADDR_TEXT_LEN};
 
@@ -335,7 +335,7 @@ impl EndpointView<'_> {
                 );
                 return false;
             }
-            self.tell_passed_over(pair);
+            self.tell_passed_over(key_of(pair));
         }
         true
     }
@@ -350,14 +350,15 @@ impl EndpointView<'_> {
         }
         for pair in split_byte(self.metadata, PAIR_SEPARATOR) {
             if !pair.is_empty() {
-                self.tell_passed_over(pair);
+                self.tell_passed_over(key_of(pair));
             }
         }
     }
 
-    /// Name in the log the key of `pair`, which the endpoint states and no reader reads.
-    fn tell_passed_over(&self, pair: &str) {
-        let (locator, key) = (self.locator, key_of(pair));
+    /// Name in the log `key`, which the endpoint states, or its session for its link, and which no
+    /// reader reads: the key alone, as its value may be a secret.
+    pub fn tell_passed_over(&self, key: &str) {
+        let locator = self.locator;
         crate::diag_warn!("the endpoint {locator}: the key `{key}` is passed over, unread");
     }
 }
@@ -477,34 +478,42 @@ impl EndpointText<'_> {
     }
 }
 
-/// The keys of an endpoint's config whose value is a secret: a private key's PEM, as text or in
-/// base64, and a pre-shared key. The keys that name a private key's file hold a path, which is not
-/// one.
-pub const SECRET_CONFIG_KEYS: [&str; 5] = [
-    "listen_private_key_raw",
-    "listen_private_key_base64",
-    "connect_private_key_raw",
-    "connect_private_key_base64",
-    "psk",
-];
-
-/// An endpoint's text as a log line, an error or a `Debug` form shows it: as it is written, with
-/// the value of each of [`SECRET_CONFIG_KEYS`] replaced by its length in bytes. A key is looked for
-/// after any of the text's separators and not after its `#` alone, since the texts most often
-/// shown are the ones no reader could cut.
+/// An endpoint's text as a log line, an error or a `Debug` form shows it: as it is written, but for
+/// the value of each `name=value` whose name the build does not know to hold no secret
+/// (`shows_the_value_of`), which is replaced by its length in bytes, its name shown, and for each
+/// piece of no name that is not itself a name the build knows, which may be a key written bare. A
+/// piece is looked for after any of the text's separators and not after its `#` alone, since the
+/// texts most often shown are the ones no reader could cut, and a pair at the start of a text that
+/// names no address too.
 #[derive(Clone, Copy)]
 pub struct ShownEndpoint<'a>(pub &'a str);
 
 impl core::fmt::Display for ShownEndpoint<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut rest = self.0;
+        let mut first = true;
         loop {
-            let secret = rest
-                .split_once('=')
-                .filter(|(name, _)| SECRET_CONFIG_KEYS.contains(&name.trim()));
-            if let Some((name, value)) = secret {
+            let piece = rest.find(['?', '#', ';']).unwrap_or(rest.len());
+            let piece = &rest[..piece];
+            // Where in `rest` what is not shown begins.
+            let hidden = match piece.split_once('=') {
+                // The address, whose `=` is its own.
+                Some((name, _)) if first && name.contains('/') => None,
+                Some((name, value)) => match shows_the_value_of(name.trim()) {
+                    Some(true) => None,
+                    // The `=` of a base64 text's padding names nothing.
+                    None if value.bytes().all(|byte| byte == b'=') => Some(0),
+                    Some(false) | None => Some(name.len().saturating_add(1)),
+                },
+                None if first || piece.is_empty() || shows_the_value_of(piece).is_some() => None,
+                None => Some(0),
+            };
+            first = false;
+            if let Some(from) = hidden {
+                let (name, value) = rest.split_at(from);
                 let len = value.find(';').unwrap_or(value.len());
-                write!(f, "{name}=<{len} bytes>")?;
+                let unnamed = if name.is_empty() { "no name, " } else { "" };
+                write!(f, "{name}<{unnamed}{len} bytes>")?;
                 rest = &value[len..];
             }
             let Some(at) = rest.find(['?', '#', ';']) else {
@@ -542,7 +551,6 @@ impl core::fmt::Debug for ShownEndpoint<'_> {
 mod tests {
     use super::{
         read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, Scheme, ShownEndpoint,
-        SECRET_CONFIG_KEYS,
     };
     use crate::locator_grammar::split_locator_parts;
     use crate::locator_grammar::{read_link_config, LinkConfigRead, LinkKey, LinkKeys, PairRule};
@@ -1140,12 +1148,25 @@ mod tests {
         assert_eq!(write("#", ""), "udp/224.0.0.224:7447");
     }
 
-    /// Each secret key's value is shown by its length alone, wherever in the text the key stands,
-    /// and what follows it is shown. Turned red by a key left out of [`SECRET_CONFIG_KEYS`], or by
-    /// a walk that looks for a key after the `#` alone.
+    /// The value of each secret's name, and of each name no reader knows, a secret's own mistyped
+    /// among them, is shown by its length alone, wherever in the text the name stands; the name
+    /// and what follows the value are shown. Turned red by a value shown unless its name is known
+    /// for a secret's, or by a walk that looks for a name after the `#` alone.
     #[test]
     fn a_shown_endpoint_holds_no_secret() {
-        for key in SECRET_CONFIG_KEYS {
+        for key in [
+            "listen_private_key_raw",
+            "listen_private_key_base64",
+            "connect_private_key_raw",
+            "connect_private_key_base64",
+            "psk",
+            " psk ",
+            "PSK",
+            "pks",
+            "psk_key",
+            "ifaces",
+            "",
+        ] {
             for (before, after) in [
                 ("tls/h:7447#", ""),
                 ("tls/h:7447#", ";iface=lo"),
@@ -1173,8 +1194,34 @@ mod tests {
         }
     }
 
-    /// A text with no secret is shown as it is written, a private key's file among them, and its
-    /// `Debug` is the text's own.
+    /// A piece of no name is shown by its length alone, one whose only `=` are the padding of its
+    /// base64 among them; a name the build knows, written with no value, is shown. Turned red by a
+    /// piece shown for having no `=`, or by a padded one taken for a name.
+    #[test]
+    fn a_shown_endpoint_holds_no_piece_of_no_name() {
+        for (text, shown) in [
+            ("tls/h:1#SECRET", "tls/h:1#<no name, 6 bytes>"),
+            (
+                "tls/h:1#iface=lo;SEC#R?ET;tout=5",
+                "tls/h:1#iface=lo;<no name, 8 bytes>;tout=5",
+            ),
+            ("tls/h:1?SECRET", "tls/h:1?<no name, 6 bytes>"),
+            ("tls/h:1;SECRET", "tls/h:1;<no name, 6 bytes>"),
+            ("tls/h:1#SECRET=", "tls/h:1#<no name, 7 bytes>"),
+            (
+                "tls/h:1#SECRET==;tout=5",
+                "tls/h:1#<no name, 8 bytes>;tout=5",
+            ),
+            ("tls/h:1#iface;tout", "tls/h:1#iface;tout"),
+            ("tls/h:1#IFACE", "tls/h:1#<no name, 5 bytes>"),
+            ("tls/h:1#iface=", "tls/h:1#iface="),
+        ] {
+            assert_eq!(alloc::format!("{}", ShownEndpoint(text)), shown);
+        }
+    }
+
+    /// A text of names known to hold no secret is shown as it is written, an address that holds a
+    /// `=` among them, and its `Debug` is the text's own.
     #[test]
     fn a_shown_endpoint_with_no_secret_is_the_text() {
         for text in [
@@ -1182,8 +1229,10 @@ mod tests {
             "tcp/127.0.0.1:7447",
             "no-slash",
             "udp/224.0.0.224:7447?rel=0;prio=1-3#iface=lo;join=239.0.0.1",
-            "tls/h:7447#listen_private_key_file=/k.pem;psk_identity=node;connect_private_key=/c",
-            "a=b;;?#\"'\\\n\u{e9}",
+            "unixsock-stream//tmp/a=b",
+            "unixsock-stream//tmp/a=b#iface=lo",
+            "tcp/h:1;;?#",
+            "\"'\\\n\u{e9}",
         ] {
             assert_eq!(alloc::format!("{}", ShownEndpoint(text)), text);
             assert_eq!(

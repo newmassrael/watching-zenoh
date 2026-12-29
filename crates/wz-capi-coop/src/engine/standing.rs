@@ -85,6 +85,10 @@ pub(super) struct HeldFacts {
     /// Whether the facts held stand for nothing: the link has not come up since it said them, or a
     /// step of it was seen to end its session.
     down: bool,
+    /// Whether the link had no room for a column's get, which waits for it to have some
+    /// (`unasked`).
+    #[cfg(wz_asks_again)]
+    unasked: bool,
     /// Whether the link came to its node once the session's opening was over.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     later: bool,
@@ -92,6 +96,10 @@ pub(super) struct HeldFacts {
     /// past the link, whose facts tell whether it is up.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     came: u32,
+    /// Whether the link came up ahead of the look that carries out what one that came up is owed
+    /// (`Session::bring_up_ahead`), which that look takes (`Self::take_ahead`).
+    #[cfg(all(feature = "listen", feature = "threads"))]
+    ahead: bool,
 }
 
 impl Default for HeldFacts {
@@ -102,10 +110,14 @@ impl Default for HeldFacts {
         Self {
             facts: ZeroOption::NONE,
             down: false,
+            #[cfg(wz_asks_again)]
+            unasked: false,
             #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
             later: false,
             #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
             came: 0,
+            #[cfg(all(feature = "listen", feature = "threads"))]
+            ahead: false,
         }
     }
 }
@@ -114,10 +126,14 @@ impl Default for HeldFacts {
 wz_session_core::zero_empty!(HeldFacts {
     facts,
     down,
+    #[cfg(wz_asks_again)]
+    unasked,
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     later,
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     came,
+    #[cfg(all(feature = "listen", feature = "threads"))]
+    ahead,
 });
 
 impl HeldFacts {
@@ -133,6 +149,34 @@ impl HeldFacts {
         (self.came, self.later) = (came, later);
     }
 
+    /// Give the link's node the count `came`, as of one come since, and keep whether it came once the
+    /// session's opening was over: a column that waits for the nodes of that opening alone is told it
+    /// of this one still.
+    #[cfg(all(wz_asks_again, feature = "listen"))]
+    pub(super) fn number_again(&mut self, came: u32) {
+        self.came = came;
+    }
+
+    /// Keep that the link had no room for a column's get, where its session stands: whether it does.
+    #[cfg(wz_asks_again)]
+    pub(super) fn leave_unasked(&mut self) -> bool {
+        let stands = self.standing().is_some();
+        self.unasked |= stands;
+        stands
+    }
+
+    /// Whether the link had no room for a column's get ([`Self::leave_unasked`]).
+    #[cfg(wz_asks_again)]
+    pub(super) fn is_unasked(&self) -> bool {
+        self.unasked
+    }
+
+    /// Take the word [`Self::leave_unasked`] kept: whether it was.
+    #[cfg(wz_asks_again)]
+    pub(super) fn take_unasked(&mut self) -> bool {
+        core::mem::take(&mut self.unasked)
+    }
+
     /// The count the link's node came with, of a node of the session's opening or, `later`, of any:
     /// zero for another, and for the one node in a word's count that is numbered so.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
@@ -142,6 +186,19 @@ impl HeldFacts {
         } else {
             0
         }
+    }
+
+    /// Keep that the link came up ahead of the look it is owed: [`Self::take_ahead`] says so once,
+    /// and not of a link lost before that look.
+    #[cfg(all(feature = "listen", feature = "threads"))]
+    pub(super) fn came_ahead(&mut self) {
+        self.ahead = true;
+    }
+
+    /// Whether the link came up ahead of the look that asks ([`Self::came_ahead`]), said once.
+    #[cfg(all(feature = "listen", feature = "threads"))]
+    pub(super) fn take_ahead(&mut self) -> bool {
+        core::mem::take(&mut self.ahead)
     }
 
     /// The facts to write what a read of the link adds to them, while the link is up. Whether
@@ -219,6 +276,14 @@ impl HeldFacts {
         let was = self.standing().is_some();
         self.facts.clear();
         self.down = false;
+        #[cfg(all(feature = "listen", feature = "threads"))]
+        {
+            self.ahead = false;
+        }
+        #[cfg(wz_asks_again)]
+        {
+            self.unasked = false;
+        }
         standing.moved(was, false);
     }
 }

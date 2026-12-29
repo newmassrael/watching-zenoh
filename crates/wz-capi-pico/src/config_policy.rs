@@ -116,12 +116,16 @@ use crate::config::stating;
 use crate::config::ConfigState;
 #[cfg(all(feature = "config-document", wz_document_rows))]
 use crate::config_members::RowsForm;
+#[cfg(all(feature = "config-document", feature = "log-sink"))]
+use crate::config_members::Unread;
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 use crate::config_members::{at_keyword, read_null, KnownRoom};
 #[cfg(feature = "config-document")]
 use crate::config_members::{DocumentKeys, OneValue, ReadsRows, ValueForm};
 #[cfg(feature = "config-document")]
 use crate::ffi::guarded;
+#[cfg(feature = "config-document")]
+use crate::protections::{Guard, Protections};
 #[cfg(any(test, feature = "config-policy", feature = "key-wire-forms"))]
 use crate::result::ZResult;
 #[cfg(feature = "config-document")]
@@ -383,6 +387,30 @@ impl PolicyStatements {
         self.document.hold_nothing() && !self.stated.document_states()
     }
 
+    /// What the documents the config was handed ask its session to be protected by.
+    #[cfg(feature = "config-document")]
+    pub(crate) fn protections(&self) -> Protections {
+        self.document.said.protections
+    }
+
+    /// The members of those documents that no reader reads.
+    #[cfg(all(feature = "config-document", feature = "log-sink"))]
+    pub(crate) fn document_unread(&self) -> Unread {
+        self.document.said.unread
+    }
+
+    /// The ids of the policies the config states, by its document or a door of the caller.
+    #[cfg(feature = "log-sink")]
+    pub(crate) fn stated_policies(&self) -> impl Iterator<Item = &'static str> + Clone + use<> {
+        self.stated.stated_ids()
+    }
+
+    /// The ids of the limits its document states.
+    #[cfg(all(feature = "config-document", feature = "log-sink"))]
+    pub(crate) fn stated_limits(&self) -> impl Iterator<Item = &'static str> + Clone + use<> {
+        self.document.limits.stated_ids()
+    }
+
     /// The document let go, what the caller's own doors state staying.
     #[cfg(feature = "config-document")]
     fn leave_document(&mut self) {
@@ -546,6 +574,10 @@ impl PolicyStatements {
                 waits: _,
                 #[cfg(feature = "gossip")]
                     gossip: _,
+                // Judged by the open of every config that states one (`crate::protections`).
+                protections: _,
+                #[cfg(feature = "log-sink")]
+                    unread: _,
             } = said;
             let asks =
                 transport.is_some_and(|transport| transport.refusal(program_transport).is_some());
@@ -666,6 +698,11 @@ struct DocumentSaid {
     /// What `scouting/gossip` states, which the open resolves for the session's role.
     #[cfg(feature = "gossip")]
     gossip: crate::gossip::DocumentGossip,
+    /// What it asks its session to be protected by, which the open judges.
+    protections: Protections,
+    /// The members it states that no reader reads, which the open tells the log of.
+    #[cfg(feature = "log-sink")]
+    unread: Unread,
 }
 
 #[cfg(feature = "config-document")]
@@ -682,11 +719,17 @@ impl DocumentSaid {
             waits,
             #[cfg(feature = "gossip")]
             gossip,
+            protections,
+            #[cfg(feature = "log-sink")]
+            unread,
         } = held;
         Self {
             waits: self.waits.else_held(waits),
             #[cfg(feature = "gossip")]
             gossip: self.gossip.else_held(gossip),
+            protections: self.protections.over(protections),
+            #[cfg(feature = "log-sink")]
+            unread: self.unread.with(unread),
             ..self
         }
     }
@@ -1229,12 +1272,14 @@ impl DocumentRows {
     }
 
     /// Whether the rows hold nothing of any document, what no resolution reads among it: the keys of
-    /// `scouting/gossip`.
+    /// `scouting/gossip`, the protections it asks for and the names no reader reads.
     fn hold_nothing(&self) -> bool {
         let nothing = self.states_nothing();
         #[cfg(feature = "gossip")]
         let nothing = nothing && self.said.gossip == crate::gossip::DocumentGossip::default();
-        nothing
+        #[cfg(feature = "log-sink")]
+        let nothing = nothing && self.said.unread == Unread::default();
+        nothing && self.said.protections == Protections::default()
     }
 
     /// The resolution of the rows and of `statements`, the policies the document states, over `base`
@@ -1479,6 +1524,15 @@ impl<'r> RowsReader<'r> {
 
 #[cfg(feature = "config-document")]
 impl<'t> ReadsRows<'t> for RowsReader<'_> {
+    fn guards(&mut self, guard: Guard, value: Lexer<'t>, depth: usize) {
+        self.rows.said.protections.read(guard, value, depth);
+    }
+
+    #[cfg(feature = "log-sink")]
+    fn passes(&mut self, place: usize) {
+        self.rows.said.unread.note(place);
+    }
+
     /// A value the document states of a form that takes no such value, a word where a number is
     /// due among them, is refused.
     fn take(&mut self, form: ValueForm, id: &str, value: OneValue<'_>) -> Result<(), Refused> {
@@ -1662,8 +1716,11 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// holds the last value written to a key by either door; each locator of `connect/endpoints` is a
 /// value of `Z_CONFIG_CONNECT_KEY` in place of those it held, which the open dials in the order
 /// the list names them; a member zenoh has and a pico session has
-/// no counterpart of is stepped over, so the document a zenoh-c program opens with configures
-/// these sessions alike. A name zenoh's config does not have, a value of a form it does not take
+/// no counterpart of is stepped over and named in the log as the session opens, so the document a
+/// zenoh-c program opens with configures these sessions alike; and one that asks for a protection no
+/// session gives (`access_control`, `low_pass_filter`, `transport/auth`, `transport/link/tls` and a
+/// `transport/link/protocols` without the link of an endpoint the config names) has `z_open` refuse
+/// the config with `ZEXT_ERR_UNSUPPORTED` (`crate::protections`). A name zenoh's config does not have, a value of a form it does not take
 /// (`null` for an object such as `connect` or `scouting` among them), a member stated twice, `mode`
 /// `router`, more than one locator of `listen/endpoints` for the session's mode (in a build with
 /// `session-groups`, more than one unicast locator: the key takes it, else the first group, and
@@ -1934,7 +1991,15 @@ fn runtime_limits_of(text: &str) -> Result<RuntimeLimits, ZResult> {
     if !document.states_nothing() {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
-    runtime.resolve()
+    let limits = runtime.resolve()?;
+    #[cfg(feature = "log-sink")]
+    document
+        .said
+        .unread
+        .tell("the runtime's document states what a runtime does not read: ");
+    #[cfg(feature = "log-sink")]
+    crate::unread_settings::tell_runtime_limits(runtime.stated());
+    Ok(limits)
 }
 
 /// States the limits of the process's runtime from a zenoh JSON5 document, of which the
@@ -1977,6 +2042,8 @@ pub unsafe extern "C" fn zext_runtime_limits_apply_document(json5: *const c_char
             Ok(limits) => limits,
             Err(code) => return code,
         };
+        // Handed on on the caller's thread, which holds nothing of the library's.
+        wz_session_core::diag::flush();
         match snapshot::state(&limits) {
             Ok(_) => Z_OK,
             Err(StateRefused::Limit(_)) => Z_ERR_CONFIG_INVALID_VALUE,
@@ -4182,6 +4249,10 @@ mod tests {
     // A document of no dictionary, known by the place of the config that read it.
     #[cfg(feature = "config-document")]
     mod plain_documents;
+
+    // What a document asks its session to be protected by.
+    #[cfg(feature = "config-document")]
+    mod protections;
 
     // The listen list of a build with `listen-set` and its `zext/listen-entries`.
     #[cfg(all(feature = "config-document", feature = "listen-set"))]

@@ -76,6 +76,21 @@ const _: () = {
     );
 };
 
+/// The one name of the sends of the puts kept for the end of a link's declarations
+/// (`Session::keep_put`), whichever thread makes them: whoever sends what the link is owed goes on
+/// with the chain of the first of them.
+#[cfg(wz_keeps_puts)]
+pub(super) const KEPT_PUTS: u64 = (u32::MAX as u64) << 32;
+
+/// Past the names of the answers' sends and before the program's, and of many messages, so a chain
+/// kept under it is told by its bytes.
+#[cfg(wz_keeps_puts)]
+const _: () = {
+    use wz_session_core::tx_deadline::{answer_sender, MANY_MESSAGES};
+    assert!(KEPT_PUTS > answer_sender(u32::MAX) && KEPT_PUTS < PROGRAM_SENDER);
+    assert!(KEPT_PUTS & MANY_MESSAGES != 0);
+};
+
 /// Whether `sender` names a send that comes back: one refused where it would be dropped, its chain
 /// kept.
 #[cfg(feature = "replay-cache")]
@@ -171,6 +186,10 @@ pub(super) struct SendWait {
     /// ([`Self::goes_first`]).
     #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
     first: core::cell::Cell<bool>,
+    /// Whether it is longer than any store keeps for the end of a link's declarations
+    /// ([`Self::outlasts_declarations`]).
+    #[cfg(wz_keeps_puts)]
+    past_kept: core::cell::Cell<bool>,
     /// Whether nothing but the loss of its links ends it ([`Self::go_to_the_end`]).
     #[cfg(wz_promises)]
     to_end: core::cell::Cell<bool>,
@@ -412,6 +431,8 @@ impl SendWait {
             began: DropWait::new(),
             #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
             first: core::cell::Cell::new(false),
+            #[cfg(wz_keeps_puts)]
+            past_kept: core::cell::Cell::new(false),
             #[cfg(wz_promises)]
             to_end: core::cell::Cell::new(false),
             #[cfg(wz_promises)]
@@ -630,11 +651,24 @@ impl SendWait {
         self.drops_past_its_wait()
     }
 
+    /// The message is longer than any store keeps for the end of a link's declarations
+    /// (`Session::keep_put`): its wait for room, one that may be dropped among them, counts from
+    /// that end, as it can be sent no sooner.
+    #[cfg(wz_keeps_puts)]
+    pub(super) fn outlasts_declarations(&self) {
+        self.past_kept.set(true);
+    }
+
     /// Whether the time its links take to be told their declarations is none of the message's wait
     /// (`Session::tells_on`): not of one that is dropped past its wait, which waits for the end of
-    /// them no longer than for any other room.
+    /// them no longer than for any other room, but for one no store may keep
+    /// ([`Self::outlasts_declarations`]).
     #[cfg(wz_holds_chains)]
     fn waits_out_declarations(&self) -> bool {
+        #[cfg(wz_keeps_puts)]
+        if self.past_kept.get() {
+            return true;
+        }
         #[cfg(wz_promises)]
         if self.to_end.get() {
             return true;
@@ -1325,7 +1359,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (&mut no_room, &mut ended.faces),
             ) else {
                 #[cfg(wz_waits_find_lost)]
-                self.lost_in_wait(wait);
+                self.lost_in_wait(wait, None);
                 return PassesEnded::Done;
             };
             #[cfg(wz_drop_marks)]
@@ -1393,7 +1427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (&mut no_room, &mut ended.faces),
             ) else {
                 #[cfg(wz_waits_find_lost)]
-                self.lost_in_wait(wait);
+                self.lost_in_wait(wait, None);
                 return PassesEnded::Done;
             };
             let spent = left_us == 0;
@@ -1555,17 +1589,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.count_lost_waiting(unmet, asked);
             }
         }
-        #[cfg(not(feature = "link-facts"))]
-        let _ = asked;
         if wait.left_by(no_room) && !(last && wait.ends_in_a_drop()) {
-            self.lost_in_wait(wait);
+            // The one link it waited on is the one that went.
+            let alone = asked
+                .next_from(0)
+                .filter(|at| asked.next_from(at.saturating_add(1)).is_none());
+            self.lost_in_wait(wait, alone);
         }
     }
 
     /// Rest a look, `left_us` at most, for the end of a link's declarations, which leaves at the
     /// time of its turn and which no wait for the link's room or input names.
     #[cfg(wz_holds_chains)]
-    fn rest_a_look(&self, left_us: u64) {
+    pub(super) fn rest_a_look(&self, left_us: u64) {
         #[cfg(wz_behind_waiters)]
         self.rooms.sleep_a_look(left_us);
         #[cfg(not(wz_behind_waiters))]
@@ -1599,17 +1635,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A link the message of `wait` waited on is gone, or the session with it: the message is one
     /// that link failed, where the session answers such a write (`Session::answers_unsent`),
-    /// whether or not another link took it (`SendWait::answer`).
+    /// whether or not another link took it (`SendWait::answer`). `went` is the place of that link
+    /// where the message waited on it alone, `None` where which of several went is not known.
     #[cfg(wz_waits_find_lost)]
     #[cold]
-    pub(super) fn lost_in_wait(&self, wait: &SendWait) {
+    pub(super) fn lost_in_wait(&self, wait: &SendWait, went: Option<usize>) {
         let fails = self.answers_unsent();
-        // Which of the links it waited on went is not told here.
-        #[cfg(feature = "call-cause")]
+        #[cfg(all(feature = "push", feature = "call-cause"))]
         if fails {
             use wz_session_core::link::{LinkCause, LinkCauseKind};
-            wz_session_core::write_failure::on_link(None, LinkCause::new(LinkCauseKind::Other, 0));
+            match went {
+                Some(at) => self.note_unsent_at(at, FanoutError::LinkLost),
+                None => wz_session_core::write_failure::on_link(
+                    None,
+                    LinkCause::new(LinkCauseKind::Other, 0),
+                ),
+            }
         }
+        #[cfg(not(all(feature = "push", feature = "call-cause")))]
+        let _ = went;
         wait.lost.set(Some(fails));
     }
 
@@ -1977,7 +2021,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// What the session's own lease leaves its KeepAlive (`KeepAliveConf::lease_left_us`): the bound
     /// of a wait on what is no one link of a face's.
-    #[cfg(any(feature = "link-settings", all(wz_send_waits, not(wz_one_link))))]
+    #[cfg(all(wz_send_waits, not(wz_one_link)))]
     fn session_lease_left_us(core: &super::EngineState<L, C, Abi>) -> u64 {
         let config = &core.engine.config;
         let pace = core.engine.policy.keep_alive_pace();
@@ -1987,7 +2031,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the lease of the link of the face at place `at` leaves its KeepAlive
     /// (`SessionLinkActions::lease_left_us`), which a wait made in the link's own send is bounded
     /// by too; the session's for a group and for a link that went.
-    #[cfg(feature = "link-settings")]
+    #[cfg(all(feature = "link-settings", wz_send_waits, not(wz_one_link)))]
     fn lease_left_on(&self, core: &super::EngineState<L, C, Abi>, at: usize) -> u64 {
         self.of_waited_link(core, at, |link| link.lease_left_us())
             .unwrap_or_else(|| Self::session_lease_left_us(core))
@@ -1995,7 +2039,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The longest lease a link of `waited` advertises, the session's among them where one of them
     /// is no link of a face's or none is named.
-    #[cfg(feature = "link-settings")]
+    #[cfg(all(feature = "link-settings", wz_send_waits, not(wz_one_link)))]
     fn longest_lease_ms(&self, core: &super::EngineState<L, C, Abi>, waited: &DroppedOn) -> u64 {
         let session_ms = core.engine.config.lease_ms;
         if waited.is_every() {

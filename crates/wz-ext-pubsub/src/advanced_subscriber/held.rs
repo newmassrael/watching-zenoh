@@ -3,17 +3,72 @@
 
 //! The samples an advanced subscriber holds back while what comes before them is on its way, each
 //! one record of the subscriber's share ([`Record`], the form a cache keeps its samples in), linked
-//! in its source's chain in the order its key is read in ([`Order`]). The share is the subscriber's
+//! in its source's tree in the order its key is read in ([`Order`]), so a sample finds its place among
+//! the others without a walk of them, whichever order they come in. The share is the subscriber's
 //! alone, so holding a sample asks no lock of its session's memory.
 
 use core::num::NonZeroU32;
 use core::ptr::NonNull;
 
 use wz_heap::tlsf::GRANULE;
+use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::sink::SampleRef;
 
 use super::state::{numbered_key, sn_follows};
-use crate::advanced_cache::records::{at, give, take, CacheTable, Chain, Record};
+use crate::advanced_cache::records::{at, back_of, give, set_back, set_next, take};
+use crate::advanced_cache::records::{CacheTable, Chain, Record};
+
+/// The samples one source holds back, as a search tree of their records by their keys in the source's
+/// [`Order`]: those before a record hang from the word a cache's queue names the one before it in, those
+/// after it from its link, so a record takes no more bytes than a cache's. A record hangs from none of a
+/// lower [`rank`], which is as good as drawn for each block, so the way to any of them is about as long
+/// whatever order they came in: some thirty records at a hundred thousand held (a treap: Seidel and
+/// Aragon, 1996). Plain data its source's row keeps beside the share.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tree {
+    root: Option<NonZeroU32>,
+    len: u32,
+}
+
+// SAFETY: every field is empty in zeroed memory: no record, a count of none.
+unsafe impl ZeroEmpty for Tree {}
+
+impl Tree {
+    /// How many records the tree holds.
+    pub(crate) fn len(&self) -> usize {
+        self.len as usize
+    }
+}
+
+/// How high the record `id` hangs in its tree: another number for each id, and none that follows from
+/// where its block lies or the order it was taken in (the finalizer of MurmurHash3).
+fn rank(id: NonZeroU32) -> u32 {
+    let mut mixed = id.get();
+    mixed = (mixed ^ (mixed >> 16)).wrapping_mul(0x85EB_CA6B);
+    mixed = (mixed ^ (mixed >> 13)).wrapping_mul(0xC2B2_AE35);
+    mixed ^ (mixed >> 16)
+}
+
+/// Where a record hangs in a [`Tree`]: from its root, or from the record it names, after it or before.
+#[derive(Clone, Copy)]
+struct Hangs {
+    from: Option<NonZeroU32>,
+    after: bool,
+}
+
+impl Hangs {
+    const ROOT: Self = Self {
+        from: None,
+        after: false,
+    };
+
+    const fn from(id: NonZeroU32, after: bool) -> Self {
+        Self {
+            from: Some(id),
+            after,
+        }
+    }
+}
 
 /// A value of the heap kept by a pointer and given back as this drops. Not a `Box`: a box moved
 /// into its owner claims the value as its alone, which ends every pointer into it the owner's
@@ -194,10 +249,10 @@ impl Held {
 
     /// The key `order` reads off the record `id`: a sequenced source's holds its stamp too
     /// ([`numbered_key`]).
-    // Out of line: every walk of a chain by its keys reads them through this one body.
+    // Out of line: every way through a tree by its keys reads them through this one body.
     #[inline(never)]
-    pub(super) fn key_at(&self, id: NonZeroU32, order: Order) -> u64 {
-        // SAFETY: a record of the hold-back's, kept while its chain or its holder names it.
+    fn key_at(&self, id: NonZeroU32, order: Order) -> u64 {
+        // SAFETY: a record of the hold-back's, kept while its tree or its holder names it.
         let keys = unsafe { Record::keys(at(self.area, id)) };
         match order {
             Order::Sn => numbered_key(keys.0, keys.1),
@@ -206,50 +261,66 @@ impl Held {
         }
     }
 
-    /// The record after `id` in its chain.
-    fn next_at(&self, id: NonZeroU32) -> Option<NonZeroU32> {
-        Chain::next(self.area, id)
+    /// The record that hangs at `place` of `tree`.
+    fn hanging(&self, tree: &Tree, place: Hangs) -> Option<NonZeroU32> {
+        match place.from {
+            None => tree.root,
+            Some(id) if place.after => Chain::next(self.area, id),
+            Some(id) => back_of(self.area, id),
+        }
     }
 
-    /// The first record of `chain`, the one under its least key read in `order`, with its key.
-    pub(crate) fn chain_first(&self, chain: &Chain, order: Order) -> Option<(u64, NonZeroU32)> {
-        let id = chain.first()?;
+    /// Hang the record `id`, or none, at `place` of `tree`.
+    fn hang(&self, tree: &mut Tree, place: Hangs, id: Option<NonZeroU32>) {
+        match place.from {
+            None => tree.root = id,
+            Some(from) if place.after => set_next(self.area, from, id),
+            Some(from) => set_back(self.area, from, id),
+        }
+    }
+
+    /// Where the first record of `tree` hangs, the one under its least key, and the record.
+    fn first_place(&self, tree: &Tree) -> Option<(Hangs, NonZeroU32)> {
+        let mut first = (Hangs::ROOT, tree.root?);
+        loop {
+            let before = Hangs::from(first.1, false);
+            let Some(id) = self.hanging(tree, before) else {
+                return Some(first);
+            };
+            first = (before, id);
+        }
+    }
+
+    /// The first record of `tree`, with its key read in `order`.
+    pub(crate) fn first(&self, tree: &Tree, order: Order) -> Option<(u64, NonZeroU32)> {
+        let (_, id) = self.first_place(tree)?;
         Some((self.key_at(id, order), id))
     }
 
-    /// The record of `chain` held under `key`, read in `order`: a walk of the chain alone, which
-    /// stops at the first key past it.
-    pub(crate) fn chain_find(&self, chain: &Chain, order: Order, key: u64) -> Option<NonZeroU32> {
-        if self.is_past(chain, order, key) {
-            return None;
-        }
-        let mut next = chain.first();
-        while let Some(id) = next {
+    /// Where the record of `tree` held under `key`, read in `order`, hangs, and the record.
+    fn place_of(&self, tree: &Tree, order: Order, key: u64) -> Option<(Hangs, NonZeroU32)> {
+        let mut place = Hangs::ROOT;
+        loop {
+            let id = self.hanging(tree, place)?;
             let held = self.key_at(id, order);
             if order.same(held, key) {
-                return Some(id);
+                return Some((place, id));
             }
-            if order.follows(key, held) {
-                return None;
-            }
-            next = self.next_at(id);
+            place = Hangs::from(id, !order.follows(key, held));
         }
-        None
     }
 
-    /// Whether `key`, read in `order`, comes after every record of `chain`, as a source's samples
-    /// mostly do: known without a walk of the chain.
-    fn is_past(&self, chain: &Chain, order: Order, key: u64) -> bool {
-        chain
-            .last()
-            .is_some_and(|last| order.follows(self.key_at(last, order), key))
+    /// Whether `tree` holds a record under `key`, read in `order`.
+    #[cfg(any(test, feature = "advanced-history"))]
+    pub(crate) fn holds_key(&self, tree: &Tree, order: Order, key: u64) -> bool {
+        self.place_of(tree, order, key).is_some()
     }
 
-    /// Hold `sample` in `chain`, after every record of the chain whose key read in `order` is
-    /// at most its own: `false` when the arena has no block free that holds it.
+    /// Hold `sample` in `tree`, after every record of it whose key read in `order` is at most its own:
+    /// `false` when the arena has no block free that holds it.
     pub(crate) fn hold_in(
         &mut self,
-        chain: &mut Chain,
+        tree: &mut Tree,
         order: Order,
         sample: &SampleRef<'_>,
     ) -> bool {
@@ -264,54 +335,86 @@ impl Held {
             return false;
         }
         let key = self.key_at(id, order);
-        let (mut before, mut next) = if self.is_past(chain, order, key) {
-            (chain.last(), None)
-        } else {
-            (None, chain.first())
-        };
-        while let Some(held) = next {
-            if order.follows(key, self.key_at(held, order)) {
-                break;
-            }
-            before = Some(held);
-            next = self.next_at(held);
+        let mut place = Hangs::ROOT;
+        let mut below = self.hanging(tree, place);
+        while let Some(held) = below.filter(|&held| rank(held) > rank(id)) {
+            place = Hangs::from(held, !order.follows(key, self.key_at(held, order)));
+            below = self.hanging(tree, place);
         }
-        chain.link_after(self.area, before, id);
+        self.hang(tree, place, Some(id));
+        // What hung there is parted by the key: each record goes with its own side to the end of the
+        // record's before it or after it, and the way on is its other side.
+        let (mut before, mut after) = (Hangs::from(id, false), Hangs::from(id, true));
+        while let Some(held) = below {
+            let follows = order.follows(key, self.key_at(held, order));
+            let end = if follows { &mut after } else { &mut before };
+            self.hang(tree, *end, below);
+            *end = Hangs::from(held, !follows);
+            below = self.hanging(tree, *end);
+        }
+        self.hang(tree, before, None);
+        self.hang(tree, after, None);
+        tree.len = tree.len.wrapping_add(1);
         true
     }
 
-    /// Let the record `id` of `chain` go, taken out of the chain.
-    pub(crate) fn chain_let_go(&mut self, chain: &mut Chain, id: NonZeroU32) {
-        let kept = self.chain_unlink(chain, id);
-        self.let_go(kept);
-    }
-
-    /// Take the record `id` out of `chain`, kept apart from every chain by the token answered.
-    pub(crate) fn chain_unlink(&mut self, chain: &mut Chain, id: NonZeroU32) -> Kept {
-        chain.unlink(self.area, id);
+    /// Take the record `id`, which hangs at `place`, out of `tree`: the two sides it had hang there
+    /// joined, all of the one before all of the other.
+    // Out of line: a hand-on and a replaced sample leave their tree through this one body.
+    #[inline(never)]
+    fn unhang(&mut self, tree: &mut Tree, (mut place, id): (Hangs, NonZeroU32)) -> Kept {
+        let mut before = back_of(self.area, id);
+        let mut after = Chain::next(self.area, id);
+        while let (Some(one), Some(other)) = (before, after) {
+            let earlier = rank(one) > rank(other);
+            let higher = if earlier { one } else { other };
+            self.hang(tree, place, Some(higher));
+            place = Hangs::from(higher, earlier);
+            let side = if earlier { &mut before } else { &mut after };
+            *side = self.hanging(tree, place);
+        }
+        self.hang(tree, place, before.or(after));
+        tree.len = tree.len.wrapping_sub(1);
         Kept(id)
     }
 
-    /// Let every record of `chain` go: the source that held them goes.
+    /// Take the first record out of `tree`, kept apart from every tree by the token answered.
+    pub(crate) fn take_first(&mut self, tree: &mut Tree) -> Option<Kept> {
+        let first = self.first_place(tree)?;
+        Some(self.unhang(tree, first))
+    }
+
+    /// Take the record held under `key`, read in `order`, out of `tree`, as [`Self::take_first`].
+    pub(crate) fn take_at(&mut self, tree: &mut Tree, order: Order, key: u64) -> Option<Kept> {
+        let place = self.place_of(tree, order, key)?;
+        Some(self.unhang(tree, place))
+    }
+
+    /// The key `order` reads off the record `kept` holds.
+    pub(crate) fn key_of(&self, kept: &Kept, order: Order) -> u64 {
+        self.key_at(kept.0, order)
+    }
+
+    /// Let every record of `tree` go: the source that held them goes.
     #[cfg(feature = "advanced-retention")]
-    pub(crate) fn chain_let_go_all(&mut self, chain: &mut Chain) {
-        while let Some(id) = chain.pop(self.area) {
-            self.let_go(Kept(id));
+    pub(crate) fn let_go_all(&mut self, tree: &mut Tree) {
+        while let Some(kept) = self.take_first(tree) {
+            self.let_go(kept);
         }
     }
 
     /// Let the record `kept` holds go.
     pub(crate) fn let_go(&mut self, kept: Kept) {
-        // SAFETY: the record's block was taken by [`Self::hold_in`] and left its chain with the
+        // SAFETY: the record's block was taken by [`Self::hold_in`] and left its tree with the
         // token, given up here.
         unsafe { give(self.table(), kept.0) };
     }
 
-    /// The record of `chain` at `id`, read where it lies for as long as the chain is borrowed: a
-    /// test's look at what a chain holds, as the machine reads a record only as it hands it on.
+    /// The record of `tree` at `id`, read where it lies for as long as the tree is borrowed: a
+    /// test's look at what a tree holds, as the machine reads a record only as it hands it on.
     #[cfg(test)]
-    pub(crate) fn chained<'c>(&self, _chain: &'c Chain, id: NonZeroU32) -> SampleRef<'c> {
-        // SAFETY: a record the chain holds while it is borrowed.
+    pub(crate) fn record_in<'c>(&self, _tree: &'c Tree, id: NonZeroU32) -> SampleRef<'c> {
+        // SAFETY: a record the tree holds while it is borrowed.
         unsafe { Record::view(at(self.area, id)) }
     }
 
@@ -323,8 +426,8 @@ impl Held {
     }
 }
 
-/// A record kept apart from every source's chain, held by this token alone: what a drain took out
-/// of its source's chain, until its host handed it on. Read only through it ([`Held::read`]) and
+/// A record kept apart from every source's tree, held by this token alone: what a drain took out
+/// of its source's tree, until its host handed it on. Read only through it ([`Held::read`]) and
 /// let go of by giving it up ([`Held::let_go`]).
 #[must_use = "a kept record is let go of, or its block stays taken"]
 pub(crate) struct Kept(NonZeroU32);
@@ -350,8 +453,8 @@ impl Order {
     }
 
     /// Whether the key `later` comes after `earlier` read in this order: a sequence number on its
-    /// ring ([`sn_follows`]), so a chain held across `u32::MAX` keeps the order its source sent
-    /// it in; a time as a plain number.
+    /// ring ([`sn_follows`]), so samples held across `u32::MAX` keep the order their source sent
+    /// them in; a time as a plain number.
     fn follows(self, earlier: u64, later: u64) -> bool {
         match self {
             // The two keys were read off a record's `u32` (`Held::key_at`).
@@ -415,17 +518,17 @@ mod tests {
         sample
     }
 
-    /// Hold `sample` in `chain` by its sequence number.
-    fn hold(held: &mut Held, chain: &mut Chain, sample: &wz_session_core::sample::Sample) -> bool {
-        held.hold_in(chain, Order::Sn, &sample.record())
+    /// Hold `sample` in `tree` by its sequence number.
+    fn hold(held: &mut Held, tree: &mut Tree, sample: &wz_session_core::sample::Sample) -> bool {
+        held.hold_in(tree, Order::Sn, &sample.record())
     }
 
-    /// The sequence numbers `chain` hands on, first to last, each record let go as it goes.
-    fn handed(held: &mut Held, chain: &mut Chain) -> Vec<u64> {
+    /// The sequence numbers `tree` hands on, first to last, each record let go as it goes.
+    fn handed(held: &mut Held, tree: &mut Tree) -> Vec<u64> {
         let mut sns = Vec::new();
-        while let Some((sn, id)) = held.chain_first(chain, Order::Sn) {
-            sns.push(sn);
-            held.chain_let_go(chain, id);
+        while let Some(kept) = held.take_first(tree) {
+            sns.push(held.key_of(&kept, Order::Sn));
+            held.let_go(kept);
         }
         sns
     }
@@ -456,16 +559,16 @@ mod tests {
             qos: Some(QosLevel::from_raw(3)),
             ..SampleRef::new(&key, &payload, SampleKind::Put, Reliability::BestEffort)
         };
-        let mut chain = Chain::default();
-        assert!(held.hold_in(&mut chain, Order::Sn, &view));
-        let (sn, id) = held.chain_first(&chain, Order::Sn).expect("a held record");
+        let mut tree = Tree::default();
+        assert!(held.hold_in(&mut tree, Order::Sn, &view));
+        let (sn, id) = held.first(&tree, Order::Sn).expect("a held record");
         assert_eq!(sn, numbered_key(41, 0x1234_5678_9ABC_DEF0));
         #[cfg(feature = "advanced-history")]
         assert_eq!(
-            held.chain_first(&chain, Order::Time),
+            held.first(&tree, Order::Time),
             Some((0x1234_5678_9ABC_DEF0, id))
         );
-        let record = held.chained(&chain, id);
+        let record = held.record_in(&tree, id);
         assert_eq!((record.keyexpr, record.payload), (&key[..], &payload[..]));
         assert_eq!(record.attachment, Some(&b"att"[..]));
         assert_eq!(record.encoding, Some((5, Some(&b"schema"[..]))));
@@ -483,24 +586,24 @@ mod tests {
     fn a_sample_too_long_for_the_free_bytes_is_refused_and_takes_none() {
         let mut span = Span::of(2 * block());
         let mut held = span.held();
-        let mut chain = Chain::default();
-        assert!(hold(&mut held, &mut chain, &numbered(1)));
+        let mut tree = Tree::default();
+        assert!(hold(&mut held, &mut tree, &numbered(1)));
         let free = held.free();
         let long = wz_session_core::sample::Sample::new_put("k/a", alloc::vec![0u8; block()]);
-        assert!(!hold(&mut held, &mut chain, &long));
+        assert!(!hold(&mut held, &mut tree, &long));
         assert_eq!(held.free(), free, "nothing taken");
-        assert_eq!(handed(&mut held, &mut chain), [1], "the held record stays");
+        assert_eq!(handed(&mut held, &mut tree), [1], "the held record stays");
         assert_eq!(held.free(), 2 * block(), "every block comes back");
     }
 
     /// Two sources' held samples, taken as they arrived, are handed per source in sequence order:
-    /// each source's chain holds its own records alone. Turned red by a chain linked out of key
+    /// each source's tree holds its own records alone. Turned red by a tree linked out of key
     /// order, or one walked past another source's record.
     #[test]
     fn two_sources_interleaved_are_handed_each_in_its_order() {
         let mut span = Span::of(8 * block());
         let mut held = span.held();
-        let (mut a, mut b) = (Chain::default(), Chain::default());
+        let (mut a, mut b) = (Tree::default(), Tree::default());
         for (in_a, sn) in [
             (true, 5),
             (false, 2),
@@ -509,18 +612,12 @@ mod tests {
             (true, 4),
             (false, 1),
         ] {
-            let chain = if in_a { &mut a } else { &mut b };
-            assert!(hold(&mut held, chain, &numbered(sn)));
+            let tree = if in_a { &mut a } else { &mut b };
+            assert!(hold(&mut held, tree, &numbered(sn)));
         }
         assert_eq!((a.len(), b.len()), (3, 3));
-        assert!(
-            held.chain_find(&b, Order::Sn, 9).is_some(),
-            "found in its own chain"
-        );
-        assert!(
-            held.chain_find(&a, Order::Sn, 9).is_none(),
-            "and not in the other's"
-        );
+        assert!(held.holds_key(&b, Order::Sn, 9), "found in its own tree");
+        assert!(!held.holds_key(&a, Order::Sn, 9), "and not in the other's");
         assert_eq!(handed(&mut held, &mut a), [3, 4, 5]);
         assert_eq!(handed(&mut held, &mut b), [1, 2, 9]);
         assert_eq!(held.free(), 8 * block(), "every record was let go");
@@ -537,18 +634,18 @@ mod tests {
         let mut held = span.held();
         let whole = held.free();
         for fill in [0u8, 0xA5, 0xFF] {
-            let mut chain = Chain::default();
+            let mut tree = Tree::default();
             for sn in 1..=3 {
-                assert!(hold(&mut held, &mut chain, &numbered(sn)));
+                assert!(hold(&mut held, &mut tree, &numbered(sn)));
             }
             let room = held.take_room(ROOM).expect("room of the arena");
             assert!((room.as_ptr() as usize).is_multiple_of(GRANULE));
             // SAFETY: so many bytes, the test's alone.
             unsafe { room.write_bytes(fill, ROOM) };
             for sn in 4..=6 {
-                assert!(hold(&mut held, &mut chain, &numbered(sn)));
+                assert!(hold(&mut held, &mut tree, &numbered(sn)));
             }
-            assert_eq!(handed(&mut held, &mut chain), [1, 2, 3, 4, 5, 6]);
+            assert_eq!(handed(&mut held, &mut tree), [1, 2, 3, 4, 5, 6]);
             assert_eq!(held.free(), whole - ROOM - GRANULE, "all but the room");
             // SAFETY: as above.
             let bytes = unsafe { core::slice::from_raw_parts(room.as_ptr(), ROOM) };
@@ -578,61 +675,60 @@ mod tests {
             let mut span = Span::of(8 * block() + ROOM + GRANULE);
             let mut held = span.held();
             assert!(!outgrown(&held, 8, &[]), "with no room taken, the whole");
-            let mut chain = Chain::default();
+            let mut tree = Tree::default();
             for sn in 1..=before {
-                assert!(hold(&mut held, &mut chain, &numbered(sn)));
+                assert!(hold(&mut held, &mut tree, &numbered(sn)));
             }
             let room = held.take_room(ROOM).expect("room of the arena");
             assert!(!outgrown(&held, 5, &[room]), "five blocks lie together");
             assert!(outgrown(&held, 6, &[room]), "eight, but no six together");
-            assert_eq!(handed(&mut held, &mut chain).len(), before as usize);
+            assert_eq!(handed(&mut held, &mut tree).len(), before as usize);
             assert_eq!(held.free(), 8 * block(), "CONTROL: all but the room");
-            assert!(!hold(&mut held, &mut chain, &of_blocks(6)), "as it says");
-            assert!(hold(&mut held, &mut chain, &of_blocks(5)), "as it says");
+            assert!(!hold(&mut held, &mut tree, &of_blocks(6)), "as it says");
+            assert!(hold(&mut held, &mut tree, &of_blocks(5)), "as it says");
         }
     }
 
-    /// A source let go of frees its chain's records once, and the other source's chain stands.
-    /// Turned red by a record of the chain left held, or one of another chain let go with it.
+    /// A source let go of frees its tree's records once, and the other source's tree stands.
+    /// Turned red by a record of the tree left held, or one of another tree let go with it.
     #[cfg(feature = "advanced-retention")]
     #[test]
-    fn a_source_let_go_of_frees_its_chains_records_once() {
+    fn a_source_let_go_of_frees_its_trees_records_once() {
         let mut span = Span::of(8 * block());
         let mut held = span.held();
-        let (mut gone, mut stays) = (Chain::default(), Chain::default());
+        let (mut gone, mut stays) = (Tree::default(), Tree::default());
         for sn in [3, 1, 2] {
             assert!(hold(&mut held, &mut gone, &numbered(sn)));
         }
         assert!(hold(&mut held, &mut stays, &numbered(7)));
-        held.chain_let_go_all(&mut gone);
+        held.let_go_all(&mut gone);
         assert_eq!(gone.len(), 0);
-        assert!(held.chain_first(&gone, Order::Sn).is_none());
+        assert!(held.first(&gone, Order::Sn).is_none());
         let one = 7 * block();
         assert_eq!(held.free(), one, "only the other source's record stands");
         assert_eq!(handed(&mut held, &mut stays), [7]);
     }
 
-    /// A record taken out of its chain is held by its token and reads back unchanged through it
+    /// A record taken out of its tree is held by its token and reads back unchanged through it
     /// while other records are taken and given beside it; its block comes back once it is let go
     /// of. Turned red by a take that reuses a kept record's block, or an unlink that leaves the
-    /// record in its chain.
+    /// record in its tree.
     #[test]
     fn a_kept_record_reads_back_unchanged_while_others_are_taken_and_given() {
         let mut span = Span::of(4 * block());
         let mut held = span.held();
-        let mut chain = Chain::default();
-        assert!(hold(&mut held, &mut chain, &numbered(1)));
-        let (_, id) = held
-            .chain_first(&chain, Order::Sn)
-            .expect("the record is held");
-        let kept = held.chain_unlink(&mut chain, id);
-        assert_eq!(chain.len(), 0, "the record left its chain");
+        let mut tree = Tree::default();
+        assert!(hold(&mut held, &mut tree, &numbered(1)));
+        let kept = held.take_first(&mut tree).expect("the record is held");
+        assert_eq!(tree.len(), 0, "the record left its tree");
         let mut written = 0;
         for sn in 2..40 {
-            if hold(&mut held, &mut chain, &numbered(sn)) {
+            if hold(&mut held, &mut tree, &numbered(sn)) {
                 written += 1;
-                let (_, id) = held.chain_first(&chain, Order::Sn).expect("just held");
-                held.chain_let_go(&mut chain, id);
+                let (_, id) = held.first(&tree, Order::Sn).expect("just held");
+                let gone = held.take_first(&mut tree).expect("just held");
+                assert_eq!(gone.0, id);
+                held.let_go(gone);
             }
         }
         assert!(
@@ -644,5 +740,104 @@ mod tests {
         assert_eq!((read.keyexpr, read.payload), ("k/a", &[1u8][..]));
         held.let_go(kept);
         assert_eq!(held.free(), 4 * block(), "let go of, its block comes back");
+    }
+
+    /// What a tree holds under every key, whatever order they came in, were replaced in and were let go
+    /// of in, is what a sorted map of the same keys holds: each found, the first the least, and the rest
+    /// left whole by one taken out from any place. No way through it is longer than its bound for as many
+    /// records. Turned red by a side hung in the other's place, a side lost as a record is taken out, or
+    /// a record that hangs from one of a lower rank.
+    #[test]
+    fn a_tree_holds_what_a_sorted_map_does_whatever_the_order() {
+        const HELD: u32 = 600;
+        /// Read every record of `tree` below `place`: how many, and the longest way to one.
+        fn below(held: &Held, tree: &Tree, place: Hangs, most: u32) -> (usize, usize) {
+            let Some(id) = held.hanging(tree, place) else {
+                return (0, 0);
+            };
+            assert!(rank(id) < most || most == u32::MAX, "the higher first");
+            let sides =
+                [false, true].map(|after| below(held, tree, Hangs::from(id, after), rank(id)));
+            (1 + sides[0].0 + sides[1].0, 1 + sides[0].1.max(sides[1].1))
+        }
+        let mut random = 0x2545_F491u32;
+        let mut next = move |bound: u32| {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random % bound
+        };
+        /// The next number to hold, of how many were held and one drawn.
+        type Next = fn(u32, u32) -> u32;
+        let orders: [(&str, Next); 3] = [
+            ("ascending", |at, _| at),
+            ("descending", |at, _| HELD - 1 - at),
+            ("mixed", |_, drawn| drawn),
+        ];
+        for (named, order) in orders {
+            let long = block_holding(&numbered(u32::MAX).record());
+            let mut span = Span::of(HELD as usize * long);
+            let mut held = span.held();
+            let whole = held.free();
+            let mut tree = Tree::default();
+            let mut map = std::collections::BTreeMap::new();
+            // Across the wrap of the ring, which the map counts from its start.
+            let start = u32::MAX - HELD / 2;
+            for at in 0..HELD {
+                let place = order(at, next(HELD));
+                let sn = start.wrapping_add(place);
+                let gone = held.take_at(&mut tree, Order::Sn, u64::from(sn));
+                assert_eq!(gone.is_some(), map.insert(place, sn).is_some(), "{named}");
+                if let Some(gone) = gone {
+                    held.let_go(gone);
+                }
+                assert!(hold(&mut held, &mut tree, &numbered(sn)));
+                assert_eq!(tree.len(), map.len());
+            }
+            let (count, longest) = below(&held, &tree, Hangs::ROOT, u32::MAX);
+            assert_eq!(count, map.len(), "{named}");
+            assert!(longest <= 32, "{named}: {longest}");
+            for _ in 0..HELD / 2 {
+                let place = next(HELD);
+                let sn = u64::from(start.wrapping_add(place));
+                assert_eq!(
+                    held.holds_key(&tree, Order::Sn, sn),
+                    map.contains_key(&place)
+                );
+                let gone = held.take_at(&mut tree, Order::Sn, sn);
+                assert_eq!(gone.is_some(), map.remove(&place).is_some(), "{named}");
+                if let Some(gone) = gone {
+                    assert_eq!(held.key_of(&gone, Order::Sn) as u32, sn as u32);
+                    held.let_go(gone);
+                }
+                assert_eq!(below(&held, &tree, Hangs::ROOT, u32::MAX).0, map.len());
+            }
+            assert!(map.len() > 100, "CONTROL: {}", map.len());
+            let left: Vec<u32> = handed(&mut held, &mut tree)
+                .into_iter()
+                .map(|sn| sn as u32)
+                .collect();
+            assert_eq!(left, map.into_values().collect::<Vec<_>>(), "{named}");
+            assert_eq!(held.free(), whole, "every block comes back");
+        }
+    }
+
+    /// Records under one key hang in the order they came. Turned red by one hung before its equal.
+    #[test]
+    fn records_under_one_key_keep_the_order_they_came_in() {
+        let mut span = Span::of(40 * block());
+        let mut held = span.held();
+        let mut tree = Tree::default();
+        for byte in 0..40u8 {
+            let mut sample = numbered(3);
+            sample.payload = alloc::vec![byte].into();
+            assert!(hold(&mut held, &mut tree, &sample));
+        }
+        let mut bytes = Vec::new();
+        while let Some(kept) = held.take_first(&mut tree) {
+            bytes.push(held.read(&kept).payload[0]);
+            held.let_go(kept);
+        }
+        assert_eq!(bytes, (0..40).collect::<Vec<u8>>());
     }
 }

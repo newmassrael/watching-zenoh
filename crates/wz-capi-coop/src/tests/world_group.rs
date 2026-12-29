@@ -78,6 +78,10 @@ impl GroupTransport for Sender {
     fn group_addr(&self) -> Option<SocketAddr> {
         Some(self.group)
     }
+
+    fn source_addr(&self) -> Option<SocketAddr> {
+        Some(self.socket.local())
+    }
 }
 
 impl GroupSocket<SimUdpSocket> for Sender {
@@ -260,6 +264,68 @@ pub(super) fn open_member_under(
         .drawing();
     sim.open_over(links, host, config, policy, crate::OpenKeyIds::none())
         .expect("the member joins the world's group")
+}
+
+/// This node's end of a member's link is the address its stack sends to the group from, as
+/// upstream's multicast link names its source, and the link's group is told apart from it. Turned
+/// red by a row that names the group as this node's end (`FaceLinkRow::of_group_peer` handed no
+/// address), or the member's own.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
+#[test]
+fn a_members_link_is_told_from_the_address_the_group_is_sent_to_from() {
+    use wz_capi_port::SessionDrive;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let first = open_member(&sim, SESSION_HOST, 0xb2, |_| {});
+        let second = open_member(&sim, other, 0xa1, |_| {});
+        let ends = |member: &EngineHold<MemberEngine>| {
+            let faces = member.face_snapshots();
+            let link = faces.first()?.links.first()?;
+            assert_eq!(
+                link.group.as_ref().map(|group| group.endpoint.as_str()),
+                Some(GROUP),
+                "the link says which group it is of"
+            );
+            Some((link.src.to_string(), link.dst.to_string()))
+        };
+        // Each member beacons a second apart, so both are heard within a few.
+        for _ in 0..8 {
+            sim.advance_ms(1_000);
+            for member in [&first, &second] {
+                assert_eq!(SessionDrive::step_once(&**member, 0), Ok(()), "{seed:#x}");
+            }
+        }
+        let (of_first, of_second) = ends(&first)
+            .zip(ends(&second))
+            .expect("each knows the other");
+        assert!(
+            of_first.0.starts_with(&format!("udp/{SESSION_HOST}:")),
+            "{of_first:?}"
+        );
+        assert!(
+            of_second.0.starts_with(&format!("udp/{other}:")),
+            "{of_second:?}"
+        );
+        assert_eq!(
+            of_first,
+            (of_second.1, of_second.0),
+            "one link, told from its two ends (seed {seed:#x})"
+        );
+        SessionDrive::close(&*first);
+        SessionDrive::close(&*second);
+    });
 }
 
 /// Under `listen-in-background` an open that requires no listen locator goes on past a group whose

@@ -234,6 +234,10 @@ pub trait LinkReadiness {
     /// [`SessionDatagramLink::step_due_ms`].
     #[cfg(wz_link_steps)]
     fn fact_step_due_ms(&self) -> Option<u64>;
+
+    /// [`SessionDatagramLink::keeps_timer`].
+    #[cfg(wz_link_steps)]
+    fn fact_keeps_timer(&self) -> bool;
 }
 
 impl<T: SessionDatagramLink> LinkReadiness for T {
@@ -285,6 +289,11 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     #[cfg(wz_link_steps)]
     fn fact_step_due_ms(&self) -> Option<u64> {
         self.step_due_ms()
+    }
+
+    #[cfg(wz_link_steps)]
+    fn fact_keeps_timer(&self) -> bool {
+        self.keeps_timer()
     }
 }
 
@@ -464,8 +473,8 @@ pub enum ReadBy<'s> {
     /// A send that waits for its link's room, which reads only a link no other thread may.
     Sender,
     /// The thread that holds the link's read, a unit of the link handed to it or none: what the link's
-    /// own buffer has no room for goes to the store, where one is lent.
-    Reader(Option<&'s dyn InputStore>),
+    /// own buffer has no room for goes to the store.
+    Reader(&'s dyn InputStore),
 }
 
 /// What the drive loop needs from a network stack: advance its input path,
@@ -615,6 +624,15 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// past one. The provided form answers `false`, as that one does.
     #[cfg(feature = "session-unicast-accept")]
     fn may_hold_unread(&self) -> bool {
+        false
+    }
+
+    /// Whether the link put an end to another its peer had at the same address, which is not gone
+    /// yet, as a `udp/` port's link of a peer that restarted there does: its session is not told
+    /// established before, so the owner hears the old link's end first. The provided form answers
+    /// `false`, for a link that shares its address with none.
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
         false
     }
 
@@ -796,6 +814,14 @@ pub trait SessionDatagramLink: LinkReadiness {
     #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         None
+    }
+
+    /// Whether the link's stack may ever name such a time ([`Self::step_due_ms`]): asked once, as
+    /// the link is placed, so the wait on a link that says it keeps no timer never asks for one. The
+    /// provided form is a link that is asked each time.
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        true
     }
 
     /// Whether the link carries the session's messages yet: a link whose own layer makes it first
@@ -1587,6 +1613,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).may_hold_unread()
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
+        (**self).behind_another()
+    }
+
     #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         (**self).owes_write()
@@ -1666,6 +1697,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
+    }
+
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        (**self).keeps_timer()
     }
 
     #[cfg(feature = "dtls")]
@@ -1732,6 +1768,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).may_hold_unread()
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
+        (**self).behind_another()
+    }
+
     #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         (**self).owes_write()
@@ -1811,6 +1852,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
+    }
+
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        (**self).keeps_timer()
     }
 
     #[cfg(feature = "dtls")]
@@ -1877,6 +1923,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).may_hold_unread()
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
+        (**self).behind_another()
+    }
+
     #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         (**self).owes_write()
@@ -1956,6 +2007,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
+    }
+
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        (**self).keeps_timer()
     }
 
     #[cfg(feature = "dtls")]
@@ -4354,11 +4410,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// By what the groups these links join are told apart on a port they share
     /// ([`GroupJoiner::groups_apart`](crate::group_transport::GroupJoiner::groups_apart)): what lets
-    /// a session join them. The provided form tells nothing.
+    /// a session join them. Not provided: a stack that wraps another answers what that one does,
+    /// and an answer it left to a provided one would refuse groups its links tell apart.
     #[cfg(feature = "alloc")]
-    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
-        crate::group_transport::GroupsApart::ByNothing
-    }
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart;
 }
 
 /// The accepting end of a stream protocol: a port a node listens on, and the links of the
@@ -4816,12 +4871,13 @@ where
     if engine.get_current_state() != SessionFsmUnicastState::LinkOpening {
         return;
     }
-    let event = match link.sealed() {
-        Ok(false) => return,
-        Ok(true) => SessionFsmUnicastEvent::LinkOpened,
-        Err(_) => SessionFsmUnicastEvent::LinkLost,
-    };
-    wz_session_core::drive::step_session(engine, event, sink);
+    match link.sealed() {
+        Ok(false) => {}
+        Ok(true) => {
+            wz_session_core::drive::step_session(engine, SessionFsmUnicastEvent::LinkOpened, sink)
+        }
+        Err(cause) => wz_session_core::drive::link_not_made(engine, cause, sink),
+    }
 }
 
 /// R311lw — the static parameterization of one `run_session` drive: the
@@ -5542,14 +5598,14 @@ impl<
 
     /// Keep the lease from ending a link whose input waits unread ([`LinkSession::hear_unread`]).
     pub fn hear_unread(&self, now_ms: u64) {
-        self.session.hear_unread(now_ms);
+        self.session.hear_unread(now_ms, false);
     }
 
     /// Keep the lease from ending a link whose input lies read ahead and not taken yet
-    /// ([`LinkSession::hear_kept`]).
+    /// ([`LinkSession::hear_unread`]).
     #[cfg(wz_link_owes)]
     pub fn hear_kept(&self, now_ms: u64) {
-        self.session.hear_kept(now_ms);
+        self.session.hear_unread(now_ms, true);
     }
 
     /// Keep the lease from ending a link no input is taken of while its peer's bytes move
@@ -6051,11 +6107,17 @@ impl<
     /// judged once it could read. What a driver calls before it hands the session its
     /// time with none of its input, so the lease judged in it is the peer's silence and not the
     /// driver's. No unit of the link is out when it is called.
+    ///
+    /// `kept`: a store of the link's session holds input of the link read ahead (`InputStore`), so
+    /// nothing is asked of the link.
     // Out of line and cold: a link is asked only where its lease ends.
     #[cold]
     #[inline(never)]
-    pub fn hear_unread(&self, now_ms: u64) {
+    pub fn hear_unread(&self, now_ms: u64, kept: bool) {
         wz_session_core::drive::hear_unread(self.actions(), now_ms, || {
+            if kept {
+                return true;
+            }
             if let Some(unit) = self.link.next_unit() {
                 self.link.unit_over(unit, AfterUnit::Keep);
                 return true;
@@ -6067,16 +6129,6 @@ impl<
         wz_session_core::drive::put_off_lease(self.actions(), now_ms, || {
             self.link.may_hold_unread()
         });
-    }
-
-    /// Count the peer heard at `now_ms` where its lease ends by then, input of the link read ahead lying
-    /// in a store of its session's ([`InputStore`]), which [`Self::hear_unread`] does not look in.
-    // Out of line and cold, as `Self::hear_unread` is.
-    #[cfg(wz_link_owes)]
-    #[cold]
-    #[inline(never)]
-    pub fn hear_kept(&self, now_ms: u64) {
-        wz_session_core::drive::hear_unread(self.actions(), now_ms, || true);
     }
 
     /// Count the peer heard at `now_ms` where its lease ends by then and `moved` finds that the count
@@ -6823,6 +6875,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(feature = "session-unicast-accept")]
     fn may_hold_unread(&self) -> bool {
         self.0.may_hold_unread()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
+        self.0.behind_another()
     }
 
     #[cfg(wz_link_owes)]
@@ -8344,19 +8401,31 @@ mod wake_budget_tests {
 
     /// An initiator whose link failed to be made ends, and one whose link is never made is given
     /// up at its opening's deadline and not before. Turned red by a failure read as a link under
-    /// way, or an opening with no deadline.
+    /// way, one whose cause is dropped, or an opening with no deadline.
     #[cfg(feature = "dtls")]
     #[test]
     fn an_initiator_whose_link_is_not_made_ends() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
         use wz_session_core::session_fsm_unicast::SessionFsmUnicastState as S;
+        use wz_session_core::transport_refusal::HandshakeLoss;
         let link = Rc::new(Recording::default());
-        link.sealed.set(Some(Err(LostCause::OsError(0))));
+        let refused = LinkCause::new(LinkCauseKind::Secure, -7);
+        link.sealed.set(Some(Err(LostCause::Stated(refused))));
         let (_hold, mut pump, now_ms) = pump_over(link, SessionRole::Initiator);
         let mut sink = |_event: IterationEvent<'_, '_>| {};
         assert!(matches!(
             pump.service_due(now_ms, &mut sink),
             Some(DriverOutcome::Terminated)
         ));
+        // A build that tells why a call failed keeps why the link was not made; no message of the
+        // session's was answered either way.
+        let actions = pump.record.session.actions();
+        if LostCause::of_channel(-7).link_cause().kind == LinkCauseKind::Secure {
+            assert_eq!(actions.end_cause(), refused);
+            assert_eq!(actions.handshake_loss(), Some(HandshakeLoss::Unanswered));
+        } else {
+            assert_eq!(actions.end_cause(), LinkCause::UNSTATED);
+        }
 
         let link = Rc::new(Recording::default());
         link.sealed.set(Some(Ok(false)));
@@ -9276,7 +9345,7 @@ mod wake_budget_tests {
             over(link, |SessionPump { record, peer, .. }| {
                 let past_ms = START_US / 1_000 + record.session.actions().adopted_lease_ms() + 1;
                 if hears {
-                    record.hear_unread(past_ms);
+                    record.hear_unread(past_ms, false);
                 }
                 let rx = PumpRx {
                     session: &mut record.session,
@@ -9346,7 +9415,7 @@ mod wake_budget_tests {
                         "a lease with time left"
                     );
                     let mut judge = |at_ms: u64| {
-                        record.hear_unread(at_ms);
+                        record.hear_unread(at_ms, false);
                         let rx = PumpRx {
                             session: &mut record.session,
                             transport: &mut record.transport,

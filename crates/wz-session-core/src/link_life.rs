@@ -2043,7 +2043,8 @@ impl UnicastLink {
 
     /// Dial the endpoint whose handshake runs once more as that handshake ends, at once and within
     /// the time its first dial was given: what an open that waits for the link asks where the node
-    /// opened and its OpenAck was lost, which its next dial of the node would not lose again. Told by
+    /// would answer its next dial otherwise (`HandshakeLoss::answers_anew`): its OpenAck was lost, or
+    /// it held a session with this end's address, which the Close of the handshake ended. Told by
     /// the engine that kept the refusal, before the end is told. Whether it does at `now_us`: once an
     /// endpoint, of a link that was never up, and not of one no open waits for, which its retry dials
     /// again ([`Self::dial_behind`]).
@@ -2192,6 +2193,19 @@ impl UnicastLink {
             | UnicastLinkState::Held
             | UnicastLinkState::Closed => None,
         }
+    }
+
+    /// Whether the link comes up once its handshake completes ([`LinkInput::Established`]): it is in
+    /// that handshake, and is not one the session holds no more, which a look lets go of.
+    pub fn awaits_handshake(&self) -> bool {
+        #[cfg(feature = "session-close-ingress")]
+        if self.data.withdrawn {
+            return false;
+        }
+        matches!(
+            self.engine.get_current_state(),
+            UnicastLinkState::Handshaking
+        )
     }
 
     /// What a look at the link its owner holds reads for the life at `now_us`, given the link's
@@ -3135,10 +3149,11 @@ impl<P: FaceLives> SessionState<P> {
             // endpoint the life names with the end.
             if let Some(row) = effects.end_handshake() {
                 let why = io.end_handshake(self, at, row);
+                #[cfg(not(feature = "call-cause"))]
                 self.keep(at, EndpointAt::Dial(row), why);
                 #[cfg(feature = "call-cause")]
                 if let Some(up) = P::up_mut(&mut self.faces, at) {
-                    up.uncounted = why.handshake_cause(told).to_bits();
+                    up.keep_ended(EndpointAt::Dial(row), why, why.handshake_cause(told));
                 }
             }
             if effects.lose() {
@@ -3563,8 +3578,8 @@ mod state_look_tests {
     /// Each try of an endpoint is noted once by its own row: a dial refused with the refusal's
     /// cause before the next endpoint is tried, a dial given up unanswered as a timeout, a link lost
     /// in its handshake with what the link was told, and a link that came up as up. Turned red by a
-    /// cause noted at the row the life walked on to, one noted twice, or a handshake's end noted by
-    /// its own word where its link was told more.
+    /// cause noted at the row the life walked on to, one noted twice, or a handshake's end noted, or
+    /// kept for the session's end (`FaceUp::keep_ended`), by its own word where its link was told more.
     #[cfg(feature = "call-cause")]
     #[test]
     fn each_try_of_an_endpoint_is_noted_with_its_cause_at_its_own_row() {
@@ -3589,8 +3604,16 @@ mod state_look_tests {
         let mut lost = state(1, 1);
         let mut io = Io::default();
         assert_eq!(lost.look(0, LinkInput::Open, 0, &mut io), Ok(()));
-        let _ = lost.look(0, LinkInput::Ended, 0, &mut io);
+        let kept = match lost.look(0, LinkInput::Ended, 0, &mut io) {
+            Err(SessionEndedBy(kept)) => kept,
+            Ok(()) => Parts::up_mut(&mut lost.faces, 0).and_then(|up| up.refusal.take()),
+        };
         assert_eq!(lost.engine, [(0, 0, Came::Tried), failed(0, RESET)]);
+        assert_eq!(
+            kept.map(|why| why.link_cause()),
+            Some(RESET),
+            "what the session ends with tells the same"
+        );
         let mut up = state(1, 1);
         assert_eq!(up.look(0, LinkInput::Open, 0, &mut io), Ok(()));
         assert_eq!(up.look(0, LinkInput::Established, 0, &mut io), Ok(()));
@@ -6440,6 +6463,38 @@ mod tests {
             let refused = link.input(LinkInput::DialRefused, 8);
             assert_eq!(refused.backs_off(), redial_ms.is_some());
             assert_eq!(refused.ends_session(), redial_ms.is_none());
+        }
+    }
+
+    /// A link comes up by its handshake while that handshake runs and at no other phase, and one
+    /// withdrawn in it does not, as the next look lets go of it. Turned red by a link asked by
+    /// its phase alone (`UnicastLink::awaits_handshake`), which would bring a withdrawn one up.
+    #[test]
+    fn a_link_awaits_its_handshake_while_it_runs_and_the_session_holds_it() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 1);
+        assert!(!link.awaits_handshake(), "at rest");
+        link.input(LinkInput::Open, 0);
+        assert!(!link.awaits_handshake(), "dialling");
+        link.input(LinkInput::DialMade, 0);
+        link.input(LinkInput::HandshakeBegun, 0);
+        assert!(link.awaits_handshake());
+        link.input(LinkInput::Established, 1);
+        assert_eq!(link.phase(), LinkPhase::Up);
+        assert!(!link.awaits_handshake(), "up");
+        #[cfg(feature = "session-close-ingress")]
+        {
+            let mut slot = MaybeUninit::uninit();
+            let link = made(&mut slot, TIMES, 1);
+            for input in [
+                LinkInput::Open,
+                LinkInput::DialMade,
+                LinkInput::HandshakeBegun,
+            ] {
+                link.input(input, 0);
+            }
+            link.withdraw();
+            assert!(!link.awaits_handshake(), "withdrawn");
         }
     }
 

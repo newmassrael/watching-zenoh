@@ -61,14 +61,15 @@ names, and every node, before anything is bound or dialled.
 | `first_open_ms` | a dialled link | how long the session's open waits for its first link: the longest of the endpoints it dials, the session's wait standing for one that states none, and no wait at all where each states 0 |
 | `group_keep_alive` | a group | how many keep-alives it sends in one lease, whatever its preset; a member of its own since `keep_alive`, published before it, is refused for a group |
 | `write_filter` | a link, a group | whether a write of an entity with a write filter is held back from it by what its own peer declared (`on`) or never (`off`); as the session's `write-filter-scope` says where unstated. A group is sent every write under each. A node's statement is read over its endpoint's |
+| `max_links` | an endpoint listened on | how many links taken on it the session holds at once, at most what it holds in all; the session's own bound alone where unstated. Each address counts by itself, and a link counts from the end of its handshake, where one past the count is refused, until it is gone |
 
-The five rows from `send_ms` on are the `link-times` capability's and the last the
-`link-write-filter` capability's (section 5): a build without it holds none of them, and its door
-refuses a statement that names one.
+The five rows from `send_ms` on are the `link-times` capability's, the next the
+`link-write-filter` capability's and the last the `link-capacity` capability's (section 5): a build
+without one holds none of its members, and its door refuses a statement that names one.
 
 A node's statement is a link's: no carrier (the stack is chosen before the node is known), no
-beacon interval, no member cap, no group's keep-alives and no wait of the open for its first
-link (read before any link names its node). A crossing pair is one dialled link and one taken link; the
+beacon interval, no member cap, no group's keep-alives, no count of links and no wait of the open
+for its first link (read before any link names its node). A crossing pair is one dialled link and one taken link; the
 two are judged against each other only where each reads `tie-by-zid`, its own statement or the
 session's: a link that reads `keep-each` judges no other link and is the rival of none. Both
 ends of a pair then decide alike where they state alike, as the session-wide rule already asks
@@ -169,6 +170,7 @@ five asks is one statement of the same model.
 | `link-settings` | off | every statement and path above but what the rows below add, their judgement at the open | refuses each door by its key (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-times` | off | a link's and a group's times in the same statement: `send_ms`, `retry`, the two exchanges' bounds, `first_open_ms`, `group_keep_alive`; implies `link-settings` | refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-write-filter` | off | the statement's `write_filter`; implies `link-settings` | refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`) |
+| `link-capacity` | off | the statement's `max_links`; implies `link-settings` and `link-admission`, whose table of links counts them | refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-tasks` | off | a path's `receive` task and its `lease_apart` task; implies `link-settings` and `concurrent-reads` (`read-team` in the engine) | refuses a path that asks a task (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-dispatch` | off | a path's `dispatch_bytes` and its lane's events, callbacks and overload; implies `link-tasks` | refuses a path that asks it |
 

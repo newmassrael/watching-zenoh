@@ -616,6 +616,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.may_hold_unread()
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
+        self.0.behind_another()
+    }
+
     #[cfg(feature = "keeps-rest")]
     fn owes_write(&self) -> bool {
         self.0.owes_write()
@@ -688,6 +693,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         self.0.step_due_ms()
+    }
+
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        self.0.keeps_timer()
     }
 
     #[cfg(feature = "dtls")]

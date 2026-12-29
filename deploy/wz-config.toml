@@ -3124,13 +3124,15 @@ kconfig = "WZ_CAP_LINK_CAPACITY"
 # Off by default: zenoh-pico bounds the links a peer takes by its whole session
 # (`Z_LISTEN_MAX_CONNECTION_NB`), and zenoh by `transport/unicast/max_sessions`. A build without it
 # takes links on every address until the session holds all it may, and the door refuses a statement
-# that names a count. The cooperative engine's; the zenoh-c ABI adds no door and no type.
+# that names a count. The links of an endpoint are counted in the table a session admits its links by
+# (link-admission), whose policy of that name stays as it is. The cooperative engine's; the zenoh-c
+# ABI adds no door and no type.
 basis = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["link-settings"]
+implies = ["link-settings", "link-admission"]
 help = "How many links taken on one listened endpoint a session holds at once, apart from the count of the whole session: the max_links member of the statement of zext_config_set_link_settings and zext_config_set_path. An endpoint that states none takes links until the session holds all it may. A build without it refuses a statement that names one."
 
 [[capability]]
@@ -3930,7 +3932,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["peer"]
-help = "A unicast udp/ endpoint a peer listens on: one socket whose peers are told apart by the address each datagram came from, each a face of its own (wz-own). Off, a udp/ endpoint to listen on is refused by name as a scheme the links do not carry, as zenoh-pico's POSIX link has no such listener, and a peer accepts over tcp/ alone."
+help = "A unicast udp/ endpoint a peer listens on: one socket whose peers are told apart by the address each datagram came from, each a face of its own (wz-own). Off, a udp/ endpoint to listen on is refused by name as a scheme the links do not carry, as zenoh-pico's POSIX link has no such listener, and a peer accepts over tcp/ alone. A listener on every address (0.0.0.0, ::) answers each peer from the address that peer reached, on Linux, Android, macOS and Windows; on another system the system's routes pick the address it answers from, so a peer there dials the one they pick or the listener names one address."
 
 [[capability]]
 id = "link-admission"
@@ -6473,9 +6475,10 @@ open_count = true
 driven = "remote"
 on_heap = "advisory"
 # As many as the gets a host's session waits for at once (`MAX_PENDING_QUERIES`), so a node that is
-# asked by one keeps them all. A row is 24 bytes: 24 KiB a host's session reserves
-# and writes only as queries are kept. A reply finds its query by a walk of the rows kept, so more
-# would cost every answer of a program that keeps them.
+# asked by one keeps them all. A row is 16 bytes, and 68 lie apart for the replies refused of it: 84 KiB
+# a host's session reserves, the first 16 written only as queries are kept and the rest only as a reply is
+# refused. A reply finds its query by a walk of the rows kept, so more would cost every answer of a
+# program that keeps them.
 default = 1024
 storage = "both"
 scope = "session"
@@ -11322,11 +11325,14 @@ the rest of the key, or the whole key, whichever takes the fewest bytes, with
 no declaration first; a key with a wildcard goes by an id only when the
 dictionary holds that exact pattern, a peer that announced itself a router is
 sent the declared form, and a reply on the key of a query that came by an id
-of the dictionary names it by that id and rest, its mapping bit turned. A peer
-that does not hold the same dictionary cannot read what `shared` sends, so both
-ends of the link must hold it. Every node that holds the dictionary reads an id
-only the dictionary names, whatever its own value. The value is the session's,
-and an endpoint the configuration dials or listens on may be stated a value of
+of the dictionary names it by that id and rest, its mapping bit turned. A node
+tells its peer in the handshake which dictionary it holds, and only where the
+peer told of the same one does `shared` name a key by it: to a peer that told of
+another, which the link's log says, or of none, the link is of `declared`. An id
+its peer declared no key by is read in the dictionary on the same links, whatever
+the node's own value; on any other the peer numbers keys of its own, and such an
+id names nothing.
+The value is the session's, and an endpoint the configuration dials or listens on may be stated a value of
 its own (zext/key-ids/links, zext_config_set_key_wire_form), which every link
 to or from that endpoint takes. A session opened with `shared`, for itself or an
 endpoint, and no dictionary is refused, and so is one whose value is not
@@ -11614,9 +11620,10 @@ members for theirs, and a matching status counts what the members declared. A
 write filter holds no write back from a group either way, where zenoh-pico's
 switch does: a member's declaration may be lost with nobody told, so none is no
 proof that no member wants the write. Under either, a session that joins a group
-asks its members once for the subscribers, queryables and tokens they declared
-before it, and asks again where it lost something a member said. A build without the
-multicast-declarations capability has only off.
+asks its members once for the subscribers and queryables they declared before
+it, and asks again where it lost something a member said, then for tokens as
+well, by the key of each liveliness subscriber that hears the group. A build
+without the multicast-declarations capability has only off.
 '''
 
 [policy.original_default]

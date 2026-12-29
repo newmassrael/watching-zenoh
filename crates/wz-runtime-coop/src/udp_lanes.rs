@@ -409,6 +409,11 @@ where
         S::lost_cause_of(error)
     }
 
+    #[cfg(feature = "dtls")]
+    fn unsealed_cause_of(error: &S::Error) -> LostCause {
+        D::unsealed_cause_of(error)
+    }
+
     fn lost_datagram(error: &S::Error) -> Option<DatagramLoss> {
         S::lost_datagram(error)
     }
@@ -527,6 +532,14 @@ where
         }
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn behind_another(&self) -> bool {
+        match self {
+            Self::Own(socket) => socket.behind_another(),
+            Self::Lane { .. } => false,
+        }
+    }
+
     fn refuses_address(error: &S::Error) -> bool {
         S::refuses_address(error)
     }
@@ -559,6 +572,14 @@ where
         match self {
             Self::Own(socket) => socket.step_due_ms(),
             Self::Lane { .. } => None,
+        }
+    }
+
+    #[cfg(feature = "dtls")]
+    fn keeps_timer(&self) -> bool {
+        match self {
+            Self::Own(socket) => socket.keeps_timer(),
+            Self::Lane { .. } => false,
         }
     }
 

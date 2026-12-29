@@ -266,6 +266,20 @@ impl CLocator {
     }
 }
 
+/// `call`, a call into the program: what the calling thread's last failure is told by is kept from
+/// what the program calls inside it (`crate::write_failure::in_callback`).
+#[inline(always)]
+fn in_program<R>(call: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "call-cause")]
+    {
+        crate::write_failure::in_callback(call)
+    }
+    #[cfg(not(feature = "call-cause"))]
+    {
+        call()
+    }
+}
+
 impl AppPort for PortCalls {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
         let mut row = CLocator::new();
@@ -273,14 +287,14 @@ impl AppPort for PortCalls {
             return ProgramOpen::Refused;
         };
         // SAFETY: the program's open, with its own context and a string valid for the call.
-        let answer = unsafe { (self.open)(self.context, link, kind as u8, text) };
+        let answer = in_program(|| unsafe { (self.open)(self.context, link, kind as u8, text) });
         open_answer(answer)
     }
 
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
         let mut written = 0usize;
         // SAFETY: the program's send, with its own context and bytes valid for the call.
-        let answer = unsafe {
+        let answer = in_program(|| unsafe {
             (self.send)(
                 self.context,
                 link,
@@ -288,19 +302,19 @@ impl AppPort for PortCalls {
                 bytes.len(),
                 &mut written,
             )
-        };
+        });
         send_answer(answer, written)
     }
 
     fn close(&self, link: LinkHandle) {
         // SAFETY: the program's close, with its own context.
-        unsafe { (self.close)(self.context, link) }
+        in_program(|| unsafe { (self.close)(self.context, link) });
     }
 
     fn drained(&self, link: LinkHandle) {
         if let Some(drained) = self.drained {
             // SAFETY: the program's drained, with its own context.
-            unsafe { drained(self.context, link) }
+            in_program(|| unsafe { drained(self.context, link) });
         }
     }
 }
@@ -309,7 +323,7 @@ impl Drop for PortCalls {
     fn drop(&mut self) {
         if let Some(drop) = self.drop {
             // SAFETY: the program's drop, once, after the last call of the others.
-            unsafe { drop(self.context) }
+            in_program(|| unsafe { drop(self.context) });
         }
     }
 }

@@ -20,7 +20,9 @@
 //! under the lease, as the wait is made under what the send holds, a transmit lock its session's
 //! other sends wait behind, so the session's other peers would miss its KeepAlives. A stream that
 //! took nothing for a whole wait is asked once for each frame behind and waited for by none, for the
-//! same reason. The wait never holds what the link's reader steps under.
+//! same reason. The wait never holds what the link's reader steps under. The Close of a link waits
+//! for nothing in its call: who closes a session tells every link its end first, holding the
+//! session, and waits for all of them side by side after it ([`StreamFlow::close_turn`]).
 //!
 //! The peer may leave inside that wait. A stream with a reader on another thread is told so by it
 //! ([`StreamFlow::end_wait`]). In a build of one thread nothing else reads the link while the send
@@ -224,14 +226,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Write `frame`, published under `mark` and leading the ring, whole: its length, less where
     /// its stream left a rest of it, or none where the stream took no byte of it
-    /// ([`Self::hand_over`] then lets it go).
+    /// ([`Self::hand_over`] then lets it go). The link's `last` frame, its Close, waits for no
+    /// room here: what the stream does not take of it stays first in the ring, for the turns of the
+    /// link's close to write. A link that writes nothing more waits with it, as none of its turns
+    /// writes.
     pub(super) fn write_frame(
         &self,
         _tx: &TxHold<'_, C>,
         frame: &[u8],
         mark: u8,
+        last: bool,
     ) -> Result<usize, SocketFault> {
-        self.write_whole(frame, false, false, mark)
+        let left = last && !self.unwritable();
+        let taken = self.write_whole(frame, false, left, mark)?;
+        // Nothing makes room for a peer told gone.
+        if left && taken == 0 && !self.stream().is_some_and(StreamState::waits_no_more) {
+            self.tx.note_rest(true);
+        }
+        Ok(taken)
     }
 
     /// Write what was published behind the frame `through` says was written.

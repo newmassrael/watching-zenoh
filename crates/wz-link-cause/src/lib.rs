@@ -23,8 +23,9 @@ use wz_test_panics as _;
 extern crate std;
 
 /// Why something failed, by its kind: one table for a link that ended, an endpoint that came to no
-/// link (up to 63, and `Other`) and a call that failed (64 to 127), so one number means one thing
-/// wherever it is told.
+/// link (up to 63, and `Other`) and a call that failed (64 to 127; an endpoint a call adds to a
+/// session that is closed or holds as many links as it may comes to no link for one of these), so
+/// one number means one thing wherever it is told.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LinkCauseKind {
@@ -45,8 +46,8 @@ pub enum LinkCauseKind {
     /// link had no room for, made by a sender that could not wait for it, is told by the replay
     /// of the next link instead.
     Resync = 6,
-    /// This side ended the link in order: its session sent the peer its Close first, for a
-    /// reason of its own, and the link's end followed.
+    /// This side's session closed the link in order, for a reason of its own, or gave up waiting
+    /// for that close to end.
     ClosedHere = 7,
     /// A transport the program supplies said it wrote more bytes than the place it was lent holds, or
     /// sent more than it was offered: this side ended the link.
@@ -59,7 +60,8 @@ pub enum LinkCauseKind {
     BrokenState = 10,
     /// The host name stands for no address, or the build has no resolver.
     NameNotFound = 11,
-    /// The secure channel was not agreed: a certificate, a name or a key one side did not take.
+    /// The secure channel was not agreed: a certificate, a name or a key one side did not take. Or it
+    /// failed on a link that stood, its peer's certificate running out among such ends.
     Secure = 12,
     /// The peer closed the handshake, holding as many sessions or links as it may.
     PeerFull = 13,
@@ -69,8 +71,13 @@ pub enum LinkCauseKind {
     AnswerRefused = 15,
     /// The endpoint is none this build dials, listens on or joins.
     Endpoint = 16,
-    /// The host gave no socket, port or memory for the link, or another socket holds its port.
+    /// The host gave no socket, port or memory for the link, or another socket holds its port, or the
+    /// link of a group joined did not open.
     NoSocket = 17,
+    /// This side ended a link that stood over what its peer sent: a message that does not read, one
+    /// longer than its room, one or a priority the session did not agree to, or a number that leaves
+    /// frames of the reliable channel out.
+    Protocol = 18,
     /// A call's: the system or the memory provided had no room.
     NoMemory = 64,
     /// A call's: a link or a group that stands had no room to send within the wait.
@@ -91,7 +98,7 @@ pub enum LinkCauseKind {
 
 impl LinkCauseKind {
     /// Every kind, in the order of their numbers.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Unstated,
         Self::Refused,
         Self::Reset,
@@ -110,6 +117,7 @@ impl LinkCauseKind {
         Self::AnswerRefused,
         Self::Endpoint,
         Self::NoSocket,
+        Self::Protocol,
         Self::NoMemory,
         Self::SendRoom,
         Self::PendingLimit,
@@ -146,6 +154,7 @@ impl LinkCauseKind {
             15 => Self::AnswerRefused,
             16 => Self::Endpoint,
             17 => Self::NoSocket,
+            18 => Self::Protocol,
             64 => Self::NoMemory,
             65 => Self::SendRoom,
             66 => Self::PendingLimit,
@@ -169,7 +178,8 @@ impl LinkCauseKind {
                 | Self::PeerFull
                 | Self::PeerRefused
                 | Self::AnswerRefused
-                | Self::Endpoint,
+                | Self::Endpoint
+                | Self::Protocol,
             ) => None,
             Some(kind) if code < 64 || code == Self::Other.code() => Some(kind),
             _ => None,
@@ -197,6 +207,7 @@ impl LinkCauseKind {
             Self::AnswerRefused => "the peer's answer refused",
             Self::Endpoint => "no endpoint of this build",
             Self::NoSocket => "no socket",
+            Self::Protocol => "ended over what the peer sent",
             Self::NoMemory => "no memory",
             Self::SendRoom => "no room to send",
             Self::PendingLimit => "too many gets waiting",
@@ -318,9 +329,13 @@ impl core::fmt::Display for LinkCause {
 fn kind_of_os_error(code: i32) -> LinkCauseKind {
     match code {
         libc::ECONNREFUSED => LinkCauseKind::Refused,
-        libc::ECONNRESET | libc::ECONNABORTED | libc::EPIPE => LinkCauseKind::Reset,
+        libc::ECONNRESET | libc::ECONNABORTED | libc::EPIPE | libc::ENETRESET => {
+            LinkCauseKind::Reset
+        }
         libc::ETIMEDOUT => LinkCauseKind::Timeout,
-        libc::ENETUNREACH | libc::EHOSTUNREACH | libc::ENETDOWN => LinkCauseKind::Unreachable,
+        libc::ENETUNREACH | libc::EHOSTUNREACH | libc::ENETDOWN | libc::EHOSTDOWN => {
+            LinkCauseKind::Unreachable
+        }
         _ => LinkCauseKind::Other,
     }
 }
@@ -355,13 +370,13 @@ mod tests {
     /// Turned red by a kind renumbered.
     #[test]
     fn each_kind_keeps_the_abis_number() {
-        let codes = (0..=17).chain(64..=70).chain([255u8]);
+        let codes = (0..=18).chain(64..=70).chain([255u8]);
         assert_eq!(codes.clone().count(), LinkCauseKind::ALL.len());
         for (kind, code) in LinkCauseKind::ALL.into_iter().zip(codes) {
             assert_eq!(kind.code(), code);
             assert_eq!(LinkCauseKind::from_code(code), Some(kind));
         }
-        for none in [18, 63, 71, 127, 128, 254] {
+        for none in [19, 63, 71, 127, 128, 254] {
             assert_eq!(LinkCauseKind::from_code(none), None, "{none}");
         }
         assert!(!LinkCause::UNSTATED.is_stated());
@@ -436,10 +451,12 @@ mod tests {
             (libc::ECONNRESET, LinkCauseKind::Reset),
             (libc::ECONNABORTED, LinkCauseKind::Reset),
             (libc::EPIPE, LinkCauseKind::Reset),
+            (libc::ENETRESET, LinkCauseKind::Reset),
             (libc::ETIMEDOUT, LinkCauseKind::Timeout),
             (libc::ENETUNREACH, LinkCauseKind::Unreachable),
             (libc::EHOSTUNREACH, LinkCauseKind::Unreachable),
             (libc::ENETDOWN, LinkCauseKind::Unreachable),
+            (libc::EHOSTDOWN, LinkCauseKind::Unreachable),
             (libc::EBADF, LinkCauseKind::Other),
         ] {
             assert_eq!(

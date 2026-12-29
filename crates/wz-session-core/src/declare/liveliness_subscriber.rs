@@ -950,6 +950,14 @@ fn near_above<'a, V: 'a>(
     })
 }
 
+/// Tell the log of a token said again on another key than its id is held on.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[cold]
+#[inline(never)]
+fn tell_other_key() {
+    crate::diag_warn!("a peer said a liveliness token again on another key: the first is kept");
+}
+
 /// Whether a token whose row says `said` stood for a reader told of every token bound after `given`
 /// as news: bound after no later entity id, and not taken back over another link of its node.
 #[cfg(feature = "storage-profile")]
@@ -2357,6 +2365,17 @@ impl<P: Storage> RemoteTokens<P> {
         // application that counts presence that the same token appeared twice, and the bind kept
         // the row the retraction will name, said again where the peer is asked for all it declares.
         if bound.held {
+            // Another key under it is refused as the repeat of an id zenoh-pico refuses is
+            // (`vendor/zenoh-pico/src/session/liveliness.c` @
+            // `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`).
+            if let Some(row) = bound.row.filter(|row| row.keyexpr.as_ref() != resolved) {
+                // A member that opened its transport anew may be the node started anew, whose ids
+                // name other keys: the token it had is gone.
+                if row.said.unheard() && crate::wire_id::entity_sender(id) != 0 {
+                    return DeclareCame::REBINDS;
+                }
+                tell_other_key();
+            }
             self.0.heard(keys, TOKEN, id);
             return DeclareCame::NOTHING;
         }
@@ -4107,7 +4126,7 @@ mod tests {
             assert!(declare(&mut decls, &mut news, id), "{id}");
         }
         let mut peer = crate::table_view::TableViewMut::from_set(&mut decls, lent());
-        peer.mark_unheard(true);
+        peer.mark_unheard(&mut |_, _| Some(true));
         let mut tokens = peer.into_tokens();
         assert!(tokens.take_back(4, NAMES[4]), "CONTROL: it stood");
         assert!(!declare(&mut decls, &mut news, 2), "CONTROL: said again");

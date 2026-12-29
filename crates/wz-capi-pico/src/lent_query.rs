@@ -22,7 +22,6 @@
 use core::ffi::c_void;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_view_string_t};
-use crate::ffi::guarded;
 #[cfg(feature = "queryable")]
 use crate::query::query_marshal;
 #[cfg(feature = "queryable")]
@@ -155,7 +154,7 @@ pub unsafe extern "C" fn z_query_parameters(
     query: *const z_loaned_query_t,
     parameters: *mut z_view_string_t,
 ) {
-    let _ = guarded(|| {
+    let _ = crate::ffi::catch(|| {
         if parameters.is_null() {
             return Z_OK;
         }

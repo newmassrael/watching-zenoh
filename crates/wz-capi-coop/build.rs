@@ -292,6 +292,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
+    println!("cargo:rustc-check-cfg=cfg(wz_asks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_on)");
@@ -772,6 +773,11 @@ fn main() {
     // What the session's reader keeps of the answers its links had no room for (`src/engine/owed.rs`,
     // `src/engine/parked.rs`): none where each send, the reader's among them, waits in place.
     let owes_answers = queryables && !in_place;
+    // A subscriber's column is told once a link that had no room for its get has some, by the marks
+    // the reader's look at what it owes a link walks (`src/engine/unasked.rs`).
+    if owes_answers && queries && set("CARGO_FEATURE_ADVANCED") {
+        println!("cargo:rustc-cfg=wz_asks_again");
+    }
     if owes_answers {
         println!("cargo:rustc-cfg=wz_owes_answers");
         // Each link keeps those replies in a store of its own where the open may reserve the stores'
@@ -1145,6 +1151,7 @@ fn main() {
     // held, as for its link's room. None where a send waits in its call, whose wait would hold
     // what the end leaves by.
     println!("cargo:rustc-check-cfg=cfg(wz_holds_chains)");
+    println!("cargo:rustc-check-cfg=cfg(wz_keeps_puts)");
     if set("CARGO_FEATURE_DECLARE")
         && (interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP"))
         && send_waits
@@ -1152,6 +1159,12 @@ fn main() {
         && !told_at_once
     {
         println!("cargo:rustc-cfg=wz_holds_chains");
+        // A put its link may not take before that end is kept in the store of the replies the link
+        // had no room for (`src/engine/owed.rs`), and leaves behind it: where each link has a store
+        // of its own and each face's leg is sent under its own place.
+        if owes_answers && pushes && face_places && set("CARGO_FEATURE_HOST_PAGES") {
+            println!("cargo:rustc-cfg=wz_keeps_puts");
+        }
     }
     // Whether a replay may tell its peer something ahead of its turns: a declaration a cache's
     // replay names, or all of them before the peer's Interest is answered.

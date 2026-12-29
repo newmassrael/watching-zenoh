@@ -236,6 +236,11 @@ impl DatagramSocket for Port {
         }
     }
 
+    #[cfg(feature = "dtls")]
+    fn unsealed_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+        wz_session_core::link::LostCause::PeerClosed
+    }
+
     fn lost_cause_of(_: &Broken) -> Option<wz_session_core::link::LostCause> {
         None
     }
@@ -463,7 +468,14 @@ fn a_datagram_socket_says_whether_it_is_sealed_and_a_stream_is_made() {
     let stream = ErasedSocket::<Place>::stream(Probe::new("s", 4, &journal, &drops)).expect(HELD);
     assert_eq!(under_way.sealed(), Ok(false));
     assert_eq!(made.sealed(), Ok(true));
-    assert!(failed.sealed().is_err());
+    assert_eq!(
+        failed.sealed(),
+        Err(SocketFault {
+            lost: Some(wz_session_core::link::LostCause::PeerClosed),
+            lost_datagram: None,
+        }),
+        "why its own layer was not made, which ends no link that stands"
+    );
     assert_eq!(stream.sealed(), Ok(true));
     assert_eq!(
         *journal.borrow(),
@@ -538,10 +550,16 @@ fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() 
             lost_datagram: None,
         })
     );
+    // Why it ends is the word of the socket's own layer where a build holds one that has a word.
+    let ended = if cfg!(feature = "dtls") {
+        LostCause::PeerClosed
+    } else {
+        LostCause::OsError(0)
+    };
     assert_eq!(
         datagram.send_to(at(1), b""),
         Err(SocketFault {
-            lost: Some(LostCause::OsError(0)),
+            lost: Some(ended),
             lost_datagram: None,
         }),
         "a send that lost no datagram alone ends its link"

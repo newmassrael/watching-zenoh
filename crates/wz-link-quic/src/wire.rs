@@ -983,6 +983,10 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
         wire.next_timer().map(ms_until)
     }
 
+    fn keeps_timer(&self) -> bool {
+        true
+    }
+
     fn ms_since_apart(&self) -> Option<u64> {
         let sent = self.peek(|conn| conn.apart_sent).flatten()?;
         Some(u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX))

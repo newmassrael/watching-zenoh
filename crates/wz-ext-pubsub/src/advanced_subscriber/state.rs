@@ -37,7 +37,7 @@ use wz_session_core::sample::{EntityGlobalId, Sample, TimestampZid};
 use wz_session_core::sink::SampleRef;
 
 #[cfg(feature = "advanced-recovery")]
-use super::held::{Held, Kept, Order};
+use super::held::{Held, Kept, Order, Tree};
 #[cfg(feature = "engine-host")]
 use super::plans::AdvPublisherSource;
 #[cfg(all(
@@ -46,15 +46,13 @@ use super::plans::AdvPublisherSource;
 ))]
 use crate::advanced_cache::records::lent_table;
 #[cfg(feature = "advanced-recovery")]
-use crate::advanced_cache::records::{Chain, SPAN_ALIGN};
+use crate::advanced_cache::records::SPAN_ALIGN;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::Overflow;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 use crate::sync::Mutex;
-#[cfg(feature = "advanced-recovery")]
-use core::num::NonZeroU32;
 #[cfg(feature = "advanced-recovery")]
 pub use wz_capi_port::column::{Job, JobOut};
 #[cfg(feature = "engine-host")]
@@ -628,7 +626,7 @@ impl core::fmt::Debug for SampleMissListener {
 /// Per-source ordering state. Tracks the last in-order delivered sequence
 /// number; the recovery build adds the in-flight recovery-GET count
 /// ([`Self::pending_queries`]), and the samples a source holds back lie in the
-/// subscriber's share as a chain its row heads (`State::held`)
+/// subscriber's share as a tree its row holds the root of (`State::held`)
 /// — the wz mirror of zenoh-ext `SourceState<u32>` (advanced_subscriber.rs:
 /// 444-448).
 /// R2621 — THE RETENTION BOOKKEEPING EVERY PER-SOURCE STATE CARRIES, and the
@@ -728,9 +726,9 @@ struct SourceState {
     /// engine's table of gets, far fewer than a `u16` counts.
     #[cfg(feature = "advanced-recovery")]
     pending_queries: u16,
-    /// The samples this source holds back, in its order, as a chain of records of the subscriber's share.
+    /// The samples this source holds back, in its order, as a tree of records of the subscriber's share.
     #[cfg(feature = "advanced-recovery")]
-    held: Chain,
+    held: Tree,
     /// What is so of the source of [`Self::JOB`] and the marks after it.
     #[cfg(feature = "advanced-recovery")]
     marks: Marks,
@@ -1014,7 +1012,7 @@ impl SourceState {
             #[cfg(feature = "advanced-recovery")]
             pending_queries: 0,
             #[cfg(feature = "advanced-recovery")]
-            held: Chain::default(),
+            held: Tree::default(),
             #[cfg(feature = "advanced-recovery")]
             marks: Marks::NONE,
             #[cfg(feature = "advanced-recovery")]
@@ -1283,7 +1281,7 @@ impl SourceKey {
     }
 
     /// The order the source's samples are held back in. A build without history holds no
-    /// timestamped sample back, so its timestamped rows' chains stay empty and are read in none.
+    /// timestamped sample back, so its timestamped rows' trees stay empty and are read in none.
     #[cfg(feature = "advanced-recovery")]
     fn order(&self) -> Order {
         match self {
@@ -1692,19 +1690,14 @@ impl Outlet<'_> {
         *self.lost = self.lost.saturating_add(u64::from(nb));
     }
 
-    /// The record of `chain` held under `key`.
-    fn find(&self, chain: &Chain, order: Order, key: u64) -> Option<NonZeroU32> {
-        self.held.as_ref()?.chain_find(chain, order, key)
-    }
-
-    /// Hold `sample` back in `chain`, in `order`; `false` when its share has no room for it.
-    fn hold(&mut self, chain: &mut Chain, order: Order, sample: &Delivery<'_>) -> bool {
+    /// Hold `sample` back in `tree`, in `order`; `false` when its share has no room for it.
+    fn hold(&mut self, tree: &mut Tree, order: Order, sample: &Delivery<'_>) -> bool {
         self.held
             .as_mut()
-            .is_some_and(|held| held.hold_in(chain, order, sample.0))
+            .is_some_and(|held| held.hold_in(tree, order, sample.0))
     }
 
-    /// Hold `sample`, under `key` in its source's order, back in the source's chain until what
+    /// Hold `sample`, under `key` in its source's order, back in the source's tree until what
     /// comes before it is in: the one admission of a source's held samples, of either kind.
     ///
     /// A sample numbered as one held takes its place, as an insert into upstream's map does; at an
@@ -1728,21 +1721,23 @@ impl Outlet<'_> {
         sample: Delivery<'_>,
     ) -> Hold {
         let order = source.order();
-        if let Some(id) = self.find(&state.held, order, key) {
+        if let Some(held) = self.held.as_mut() {
             match order {
                 Order::Sn => {
-                    if let Some(held) = self.held.as_mut() {
-                        held.chain_let_go(&mut state.held, id);
+                    if let Some(replaced) = held.take_at(&mut state.held, order, key) {
+                        held.let_go(replaced);
                     }
                 }
                 #[cfg(feature = "advanced-history")]
-                Order::Time => return Hold::Held,
+                Order::Time if held.holds_key(&state.held, order, key) => return Hold::Held,
+                #[cfg(feature = "advanced-history")]
+                Order::Time => {}
             }
         }
         if self.hold(&mut state.held, order, &sample) {
             return Hold::Held;
         }
-        let first = (self.held.as_ref()).and_then(|held| held.chain_first(&state.held, order));
+        let first = (self.held.as_ref()).and_then(|held| held.first(&state.held, order));
         if matches!(order, Order::Sn)
             && first.map_or(!state.delivers, |(first, _)| {
                 sn_follows(sn_of(key), sn_of(first))
@@ -1768,7 +1763,7 @@ impl Outlet<'_> {
 /// on. zenoh-pico hands them from inside its callback
 /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
 /// `static inline void __unsafe_ze_advanced_subscriber_deliver_and_flush(`); here each record is
-/// taken out of its source's chain with the state borrowed ([`State::next_out`]) and handed with
+/// taken out of its source's tree with the state borrowed ([`State::next_out`]) and handed with
 /// the state let go of, so a call the program makes from inside its callback finds the state as
 /// the hand-over left it and walks it at once.
 #[cfg(feature = "advanced-recovery")]
@@ -1853,7 +1848,7 @@ impl Run {
     }
 }
 
-/// The records a step takes out of its sources' chains one at a time ([`State::next_out`]): one
+/// The records a step takes out of its sources' trees one at a time ([`State::next_out`]): one
 /// source's, by its tag, or every source's with no get of it in flight, the sequenced ones first,
 /// as upstream's history end drains its two maps.
 #[cfg(feature = "advanced-recovery")]
@@ -1907,7 +1902,7 @@ impl Drain {
     }
 }
 
-/// One record a drain took out of its source's chain, and the hole before it, if any: told, then
+/// One record a drain took out of its source's tree, and the hole before it, if any: told, then
 /// handed, then let go of by its host.
 #[cfg(feature = "advanced-recovery")]
 pub(crate) struct Out {
@@ -1916,7 +1911,7 @@ pub(crate) struct Out {
 }
 
 /// The next record of the source `source`, whose state is `state`, that a drain hands on as
-/// `how` says, taken out of its chain in `held` and counted delivered, with the hole before it:
+/// `how` says, taken out of its tree in `held` and counted delivered, with the hole before it:
 /// `None` once there is none.
 // Out of line: every drain of either kind of source takes its records through this one body.
 #[cfg(feature = "advanced-recovery")]
@@ -1934,15 +1929,12 @@ fn next_of(
                 return None;
             }
             let next = u64::from(state.last_sn()?.wrapping_add(1));
-            let at = held.chain_find(&state.held, Order::Sn, next)?;
-            state.deliver(held.key_at(at, Order::Sn));
-            Some(Out {
-                miss: None,
-                kept: held.chain_unlink(&mut state.held, at),
-            })
+            let kept = held.take_at(&mut state.held, Order::Sn, next)?;
+            state.deliver(held.key_of(&kept, Order::Sn));
+            Some(Out { miss: None, kept })
         }
         How::First | How::All | How::Asked => loop {
-            let first = held.chain_first(&state.held, order);
+            let first = held.first(&state.held, order);
             if *how == How::Asked && matches!(order, Order::Sn) {
                 let stops = first.is_none_or(|(key, _)| state.unasked(sn_of(key)));
                 if stops {
@@ -1952,18 +1944,17 @@ fn next_of(
                     return None;
                 }
             }
-            let (key, at) = first?;
-            match goes(source, state, key) {
+            let (key, _) = first?;
+            let goes = goes(source, state, key);
+            let kept = held.take_first(&mut state.held)?;
+            match goes {
                 Some(miss) => {
                     if *how == How::First {
                         *how = How::Contiguous;
                     }
-                    return Some(Out {
-                        miss,
-                        kept: held.chain_unlink(&mut state.held, at),
-                    });
+                    return Some(Out { miss, kept });
                 }
-                None => held.chain_let_go(&mut state.held, at),
+                None => held.let_go(kept),
             }
         },
     }
@@ -2105,12 +2096,12 @@ pub struct State {
     /// `last_delivered.map(|t| t < *timestamp)` admits them, so a retransmission at an equal
     /// instant is dropped.
     sources: Sources<SourceKey, SourceState>,
-    /// The samples the sources hold back until they may go on: chains of the records of the
-    /// subscriber's own share, each source's chain headed in its row. A sequenced source's
+    /// The samples the sources hold back until they may go on: trees of the records of the
+    /// subscriber's own share, the root of each source's in its row. A sequenced source's
     /// are found by their sequence number and a timestamped source's by their time alone, since
     /// every sample of one timestamped row carries that row's timestamp id.
     ///
-    /// A handle and not the table, so a host that hands on a record kept apart from every chain
+    /// A handle and not the table, so a host that hands on a record kept apart from every tree
     /// reads it by its token with no lock held while a walk of the state takes and gives other
     /// records (`held::Kept`): a borrow of the state claims none of the share's bytes. `None` for a
     /// subscriber with no share.
@@ -2509,7 +2500,7 @@ impl State {
         INLINE_SPAN_BYTES / wz_heap::tlsf::LEAST_BLOCK
     }
 
-    /// The next record `drain` hands on, taken out of its source's chain and counted delivered,
+    /// The next record `drain` hands on, taken out of its source's tree and counted delivered,
     /// with the hole before it: `None` once the drain is done. Each call finds the source again by
     /// its tag, so a call the program made between two of them, which walked the state, is read
     /// as it left it.
@@ -3410,7 +3401,7 @@ impl State {
             let keep = stays(&mut state.retention, now_ms, retention_period_ms);
             if !keep {
                 if let Some(back) = out.held.as_mut() {
-                    back.chain_let_go_all(&mut state.held);
+                    back.let_go_all(&mut state.held);
                 }
                 if state.marks.has(SourceState::JOB) {
                     out.stop_job(tag);
@@ -4048,13 +4039,30 @@ impl State {
     /// [`Self::silent_every`] gives up every publisher's.
     #[cfg(feature = "engine-host")]
     pub(super) fn asks_silent(&mut self, tag: SourceTag) -> Option<AskedMore> {
-        let (source, state) = self.sources.tagged_mut(tag)?;
+        let (_, state) = self.sources.tagged_mut(tag)?;
         if state.pending_queries > 1 && state.attempt.step() == 0 {
             state.attempt.over();
             state.pending_queries = 0;
         }
         state.attempt.again();
         state.pending_queries += 1;
+        self.asked_more(tag)
+    }
+
+    /// What is asked again for the source `tag` names, a get of its own not having reached the node
+    /// that keeps it: none for what a subscriber that recovers nothing would ask as a hole.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn asks_unasked(&mut self, tag: SourceTag) -> Option<AskedMore> {
+        let recovers = self.retransmission;
+        self.asked_more(tag)
+            .filter(|asked| recovers || matches!(asked, AskedMore::History(_)))
+    }
+
+    /// What the source `tag` names lacks: what follows its last sample by its number, or its whole
+    /// history where nothing of it was handed on.
+    #[cfg(feature = "engine-host")]
+    fn asked_more(&mut self, tag: SourceTag) -> Option<AskedMore> {
+        let (source, state) = self.sources.tagged_mut(tag)?;
         Some(match source {
             SourceKey::Sequenced(source) if state.delivers => AskedMore::Hole(RecoveryRequest {
                 source: *source,
@@ -4120,14 +4128,18 @@ impl State {
     /// The recovery get of the source `tag` names found no row in the engine's table of gets: it is
     /// owed until there is one or `by_ms` is come, the count of its asking ([`Self::count_asking`])
     /// kept, so what the source holds back waits for it as for one that is out. Not owed, which the
-    /// answer says, for a source nothing of which was handed on while a get of every publisher's
+    /// answer says, for a source a get is owed for already, which asks for all this one would and is
+    /// paid once, and for one nothing of which was handed on while a get of every publisher's
     /// history is out or owed: that get brings what this one asked for.
     #[cfg(feature = "engine-host")]
     pub(super) fn owe_recovery(&mut self, tag: SourceTag, by_ms: u64) -> bool {
         let by = by_ms as u32;
         let history = self.global_pending_queries != 0;
         let owes = match self.sources.tagged_mut(tag) {
-            Some((_, state)) if !history || state.last_sn().is_some() => {
+            Some((_, state))
+                if matches!(state.owed, Owes::Nothing | Owes::Answer)
+                    && (!history || state.last_sn().is_some()) =>
+            {
                 (state.owed, state.owed_by) = (Owes::Room, by);
                 true
             }

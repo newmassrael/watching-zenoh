@@ -30,7 +30,7 @@ use crate::query_sink::ReplyError;
 use crate::sample::QosLevel;
 #[cfg(feature = "alloc")]
 use crate::sample::TimestampHint;
-use crate::text_hash::{fnv_byte, mix, FNV_OFFSET};
+use crate::sip_hash::Sip128;
 
 /// A reply's encoding as borrowed parts: the wire `packed_id` and the optional schema, read
 /// where their holder keeps them. The one borrowed encoding of the crate, so a reply's encoding
@@ -477,14 +477,14 @@ impl<'a> ReplyParts<'a> {
         None
     }
 
-    /// What tells this reply from another its responder makes, whichever turn it makes it in: a digest
-    /// of its key, its kind and all it states, by which a session knows one it refused as it is made
-    /// again ([`crate::query_rows::FinalHolds::reply_went`]). A stamp the session minted for it is
-    /// none of it, each turn being given one of its own.
+    /// What tells this reply from another its responder makes, whichever turn it makes it in: a print,
+    /// under the session's `key`, of its key, its kind and all it states, by which a session knows one
+    /// it refused as it is made again ([`crate::query_rows::FinalHolds::reply_went`]). A stamp the
+    /// session minted for it is none of it, each turn being given one of its own.
     // Out of line: every reply refused, and each made after one, is told apart by this one body.
     #[inline(never)]
-    pub fn digest(&self) -> u32 {
-        let mut of = Digest(FNV_OFFSET);
+    pub fn print(&self, key: ReplyKey) -> ReplyPrint {
+        let mut of = Fields(Sip128::new(key.0));
         of.bytes(self.keyexpr.as_bytes());
         of.number(u32::from(self.qos.raw));
         match &self.kind {
@@ -519,7 +519,7 @@ impl<'a> ReplyParts<'a> {
                 }
             }
         }
-        mix(of.0) as u32
+        ReplyPrint::of(of.0.finish())
     }
 
     /// The lengths a reply's payload bound (`MAX_REPLY_PAYLOAD_BYTES`) is read on: its payload's,
@@ -549,20 +549,54 @@ impl<'a> ReplyParts<'a> {
     }
 }
 
-/// What a reply's digest is folded from ([`ReplyParts::digest`]): its fields, each behind what tells it
-/// from the next.
-struct Digest(u64);
+/// The key a session's reply prints are taken under ([`ReplyParts::print`]), its own for its life: which
+/// replies would share a print is then nothing a program or a peer can choose.
+#[derive(Clone, Copy)]
+pub struct ReplyKey([u64; 2]);
 
-impl Digest {
-    fn number(&mut self, number: u32) {
-        self.fold(&number.to_le_bytes());
+impl ReplyKey {
+    /// The key of a session that drew none.
+    pub const NONE: Self = Self([0; 2]);
+
+    /// A key of `entropy`, or [`Self::NONE`] where the source gives none: a print of 128 bits tells the
+    /// replies of a program that means no harm apart under any key, so no open is refused for it.
+    pub fn draw(entropy: &mut dyn crate::entropy::EntropySource) -> Self {
+        let mut half = || entropy.try_next_u64();
+        match (half(), half()) {
+            (Ok(low), Ok(high)) => Self([low, high]),
+            _ => Self::NONE,
+        }
     }
+}
 
-    /// The next of what a field is made of.
-    // Out of line: the one loop over the bytes of a reply, however its fields lie.
-    #[inline(never)]
-    fn fold(&mut self, bytes: &[u8]) {
-        self.0 = bytes.iter().fold(self.0, |fnv, byte| fnv_byte(fnv, *byte));
+/// A print of 128 bits of all a reply states ([`ReplyParts::print`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplyPrint([u32; 4]);
+
+impl ReplyPrint {
+    /// The print of no reply.
+    pub(crate) const NONE: Self = Self([0; 4]);
+
+    pub(crate) const fn of([low, high]: [u64; 2]) -> Self {
+        if low == 0 && high == 0 {
+            return Self([1, 0, 0, 0]);
+        }
+        Self([
+            low as u32,
+            low.wrapping_shr(32) as u32,
+            high as u32,
+            high.wrapping_shr(32) as u32,
+        ])
+    }
+}
+
+/// The fields a reply's print is taken of ([`ReplyParts::print`]), each behind what tells it from the
+/// next.
+struct Fields(Sip128);
+
+impl Fields {
+    fn number(&mut self, number: u32) {
+        self.0.write(&number.to_le_bytes());
     }
 
     /// `run`, behind its length, and nothing told apart from an empty one.
@@ -570,7 +604,7 @@ impl Digest {
         self.number(run.map_or(u32::MAX, |run| run.len() as u32));
         if let Some(run) = run {
             run.each(crate::thin_call::OnBytes::new(&mut |bytes| {
-                self.fold(bytes)
+                self.0.write(bytes)
             }));
         }
     }
@@ -840,11 +874,12 @@ mod tests {
         )
     }
 
-    /// A reply made twice has one digest, the stamp minted for it aside, and any field of it that is
-    /// another another digest. Turned red by a digest that leaves out one of them, or that reads the
-    /// minted stamp.
+    /// A reply made twice has one print, the stamp minted for it aside, and any field of it that is
+    /// another another print, as has the same reply under another session's key. Turned red by a print
+    /// that leaves out one of them, or that reads the minted stamp.
     #[test]
     fn a_reply_is_told_from_another_by_each_thing_it_states() {
+        const KEY: ReplyKey = ReplyKey([1, 2]);
         let stamped = |answer, time| {
             let stamp = ReplyStamp::new(time, &[1]).expect("a zid of one byte");
             let mut parts = put(answer, None);
@@ -852,22 +887,23 @@ mod tests {
                 answer,
                 stamp: Some(&stamp),
             };
-            parts.digest()
+            parts.print(KEY)
         };
-        let of = put(OK, None).digest();
+        let of = put(OK, None).print(KEY);
+        assert_ne!(of, put(OK, None).print(ReplyKey::NONE), "another key");
         assert_eq!(of, stamped(OK, 1), "made again, its stamp another");
         assert_eq!(stamped(OK, 1), stamped(OK, 2));
         let mut others = std::vec![of];
         let mut elsewhere = put(OK, None);
         elsewhere.keyexpr = "a/c";
-        others.push(elsewhere.digest());
+        others.push(elsewhere.print(KEY));
         let mut express = put(OK, None);
         express.qos.raw ^= 0x10;
-        others.push(express.digest());
+        others.push(express.print(KEY));
         let with = |change: &dyn Fn(&mut AnswerParts<'static>)| {
             let mut answer = *OK;
             change(&mut answer);
-            put(&answer, None).digest()
+            put(&answer, None).print(KEY)
         };
         others.push(with(&|a| a.body = PartsBody::Put(ReplyRun::of(b"on"))));
         others.push(with(&|a| a.body = PartsBody::Put(ReplyRun::of(b""))));
@@ -898,7 +934,7 @@ mod tests {
             for source in &sources {
                 let mut answer = *OK;
                 answer.source_info = Some(source);
-                others.push(put(&answer, None).digest());
+                others.push(put(&answer, None).print(KEY));
             }
         }
         #[cfg(feature = "query-reply-err")]
@@ -909,12 +945,11 @@ mod tests {
             };
             let mut parts = put(OK, None);
             parts.kind = PartsKind::Err { error: &error };
-            others.push(parts.digest());
+            others.push(parts.print(KEY));
         }
-        let count = others.len();
-        others.sort_unstable();
-        others.dedup();
-        assert_eq!(others.len(), count, "each is told from the rest");
+        for (at, print) in others.iter().enumerate() {
+            assert!(!others[..at].contains(print), "each is told from the rest");
+        }
     }
 
     /// An Err goes at the QoS its form states: under `data-block` at the data priority, blocking

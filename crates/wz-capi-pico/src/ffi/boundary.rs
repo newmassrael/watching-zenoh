@@ -33,6 +33,19 @@ where
     body()
 }
 
+/// Call an export as a step of another call: what it is refused for is told of that one, where that
+/// one answers the same code, and is no failure of its own.
+#[inline(always)]
+pub(crate) fn step(call: impl FnOnce() -> ZResult) -> ZResult {
+    call()
+}
+
+/// Call an export whose answer is not the program's, whatever it is: its refusal is no call's.
+#[inline(always)]
+pub(crate) fn aside(call: impl FnOnce() -> ZResult) -> ZResult {
+    call()
+}
+
 /// Run an export body returning a value (e.g. a `usize` length), as [`guarded`] does.
 #[inline(always)]
 pub(crate) fn guard_val<F, T>(body: F) -> T
