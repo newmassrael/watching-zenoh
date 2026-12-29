@@ -159,6 +159,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .ok_or(LeaseTurnRefused::Closed)?;
         let (tick_ms, gets) = decided?;
         self.end_gets(gets.ended);
+        #[cfg(wz_group_beside)]
+        lease.groups_due(self.keep_groups(lease.now_ms()));
         // The keep-alives' tick is counted in the lease's milliseconds; the gets' deadlines are not.
         let next_in_us = lease
             .next_in_ms(tick_ms)
