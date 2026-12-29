@@ -1593,7 +1593,7 @@ pub unsafe extern "C" fn z_query_reply(
             // would have consumed.
             unsafe {
                 (
-                    crate::encoding::take_moved_encoding((*options).encoding),
+                    crate::encoding::take_stated_encoding(&mut (*options).encoding),
                     crate::bytes::take_payload((*options).attachment),
                     // BORROWED — a concrete struct the caller keeps.
                     crate::timestamp::timestamp_hint(
@@ -1748,7 +1748,7 @@ pub unsafe extern "C" fn z_query_reply_err(
         } else {
             // SAFETY: the caller's contract — a `z_moved_*` field, taken before
             // any early return.
-            unsafe { crate::encoding::take_moved_encoding((*options).encoding) }
+            unsafe { crate::encoding::take_stated_encoding(&mut (*options).encoding) }
         };
 
         // SAFETY: the caller's contract, delegated.

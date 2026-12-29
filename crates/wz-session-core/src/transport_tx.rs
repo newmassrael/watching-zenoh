@@ -594,6 +594,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         }
         #[cfg(feature = "session-multicast")]
         if given_up {
+            #[cfg(feature = "call-cause")]
+            crate::write_failure::gave_up();
             return Took::GivenUp;
         }
         Took::Lost
@@ -1124,7 +1126,9 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// peer can hear. A frame of a class the link carries apart
     /// ([`BoxedLinkDriver::carries_apart`]) is not: the peer leases that carriage on its own, the
     /// driver reports its writes per class, and a mark would hold the link's own keepalive back
-    /// while its streams are silent.
+    /// while its streams are silent. Nor is one that shows no loss of the peer's declarations, where
+    /// the keep-alives tell of one (`FactWords::numbered_lane`): a line that speaks on another
+    /// lane alone would keep them quiet for as long.
     #[cfg(feature = "transport-keepalive")]
     #[inline]
     pub(crate) fn speaks(
@@ -1132,6 +1136,14 @@ impl<R: SessionRuntime> LinkTx<R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
     ) -> bool {
+        #[cfg(all(feature = "codec-frame", wz_data_send))]
+        if crate::sn::GAPS_ARE_REACTED_TO {
+            use crate::qos::Priority;
+            if let Some(lane) = self.facts().numbered_lane() {
+                return reliability == crate::reliability::Reliability::Reliable
+                    && (lane == Priority::DEFAULT || priority == Priority::Control);
+            }
+        }
         #[cfg(feature = "link-wire-reports")]
         {
             let facts = self.facts();
@@ -5372,8 +5384,10 @@ impl<R: SessionRuntime> core::fmt::Debug for TxConduits<R> {
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unframed {
-    /// A KeepAlive of the carriage `.0`: it carries no sequence number and overtakes what the
-    /// link holds ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)).
+    /// A KeepAlive of the carriage `.0`: it takes no sequence number and overtakes what the
+    /// link holds ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)). One
+    /// that repeats a number overtakes nothing: it goes on a link whose frames leave in the order
+    /// they are handed over (`SessionLinkActions::send_repeated_number`).
     #[cfg(feature = "transport-keepalive")]
     KeepAlive(crate::reliability::Reliability),
     /// A Close, the link's last write

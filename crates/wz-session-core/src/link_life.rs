@@ -1204,8 +1204,9 @@ struct LinkData {
     /// to dial again ([`UnicastLink::rest_when_lost`]).
     rests_lost: bool,
     /// Whether the endpoint of the link that is lost, or is to be, is dialled again for the time
-    /// `pace` has, whatever the session does after a loss ([`UnicastLink::reopen`]).
-    reopens: bool,
+    /// `pace` has, whatever the session does after a loss ([`UnicastLink::reopen`]). No room, and
+    /// none of what reads it, in a build whose sessions close no link for a gap.
+    reopens: [bool; crate::sn::GAPS_ARE_REACTED_TO as usize],
     /// The bound the dial owed now and the handshake after it are given from the dial's report,
     /// where its endpoint states one apart from the open's timeout ([`UnicastLink::bound_dial`]).
     #[cfg(feature = "link-settings")]
@@ -1396,10 +1397,16 @@ impl LinkData {
         !self.role.is_beside() || self.stays_beside()
     }
 
+    /// [`Self::reopens`], `false` in a build that never sets it.
+    #[inline(always)]
+    fn is_reopened(&self) -> bool {
+        self.reopens.first().is_some_and(|reopens| *reopens)
+    }
+
     /// The endpoint a face that stays dials once its link was lost, or the node it stood by for is
     /// free: that of the link itself where it is opened again ([`UnicastLink::reopen`]).
     fn row_again(&self) -> usize {
-        if self.reopens {
+        if self.is_reopened() {
             self.row
         } else if ADDED_DIALS_AGAIN {
             self.role.first_row()
@@ -1569,7 +1576,7 @@ impl UnicastLink {
                 once_more: OnceMore::No,
                 asks: 0,
                 rests_lost: false,
-                reopens: false,
+                reopens: [false; _],
                 #[cfg(feature = "link-settings")]
                 dial_open_us: None,
                 #[cfg(feature = "link-times")]
@@ -1699,12 +1706,13 @@ impl UnicastLink {
     /// session goes on, or ends, as it would have at the loss. Nothing for a link the session did not
     /// dial, whose peer dials it, and for one the session dials again whatever ended it.
     pub fn reopen(&mut self, now_us: u64, for_us: u64) {
-        if !self.data.redials()
+        if crate::sn::GAPS_ARE_REACTED_TO
+            && !self.data.redials()
             && self.data.endpoints > 0
             && matches!(self.data.role, LinkRole::Dial | LinkRole::Added { .. })
             && self.engine.get_current_state() == UnicastLinkState::Up
         {
-            self.data.reopens = true;
+            self.data.reopens = [true; _];
             self.data.pace = RetryPace::from(
                 OpenRetry::For {
                     ms: for_us.div_ceil(1000),
@@ -2278,7 +2286,7 @@ impl UnicastLink {
                     LinkInput::Established => {
                         self.data.has_been_up = true;
                         self.data.bounded = false;
-                        self.data.reopens = false;
+                        self.data.reopens = [false; _];
                         #[cfg(feature = "carries-peer-close-final")]
                         {
                             self.data.peer_closed = false;
@@ -2334,7 +2342,7 @@ impl UnicastLink {
                     let held = core::mem::take(&mut self.data.held);
                     #[cfg(not(feature = "carries-connect-holds-endpoint"))]
                     let held = false;
-                    let row = if held || self.data.reopens {
+                    let row = if held || self.data.is_reopened() {
                         self.data.row
                     } else {
                         self.data.role.first_row()
@@ -2489,7 +2497,7 @@ impl UnicastLink {
                 return event;
             }
         }
-        if self.data.reopens {
+        if self.data.is_reopened() {
             return self.reopen_again(now_us, from);
         }
         // Past the time the open's retry has, an endpoint left has none.
@@ -2540,7 +2548,7 @@ impl UnicastLink {
             self.data.until_us = now_us.saturating_add(wait_us);
             return from.exhausted;
         }
-        self.data.reopens = false;
+        self.data.reopens = [false; _];
         if self.data.rests_lost || self.data.role.is_beside() {
             from.gone
         } else {
@@ -2606,12 +2614,12 @@ impl UnicastLink {
         #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures")))]
         now_us: u64,
     ) -> UnicastLinkEvent {
-        if self.data.is_withdrawn() || !(self.data.stays() || self.data.reopens) {
+        if self.data.is_withdrawn() || !(self.data.stays() || self.data.is_reopened()) {
             return UnicastLinkEvent::LinkGone;
         }
         #[cfg(feature = "link-times")]
         self.data.restart_rounds();
-        if self.data.reopens {
+        if self.data.is_reopened() {
             #[cfg(not(feature = "face-departures"))]
             self.dial_row(self.data.row_again());
             return UnicastLinkEvent::LinkLost;
@@ -4258,7 +4266,9 @@ mod tests {
     /// again: its own endpoint, at once and at the retry's pace, until the time it was given is over,
     /// when the session goes on, or ends, as at a loss; one that came up again is lost as before.
     /// CONTROL: a loss unasked dials nothing. Turned red by a walk that goes on to another endpoint
-    /// (`UnicastLink::reopen_again`), and by a mark that outlives the link it opened.
+    /// (`UnicastLink::reopen_again`), and by a mark that outlives the link it opened. In a build
+    /// whose sessions close no link for a gap it is lost as any other: turned red there by a mark
+    /// that build still holds (`LinkData::reopens`).
     #[test]
     fn a_link_closed_for_another_is_dialled_again_for_a_time() {
         let none = LinkTimes {
@@ -4281,6 +4291,12 @@ mod tests {
             link.reopen(10 * MS, 1_000 * MS);
             let mut now = 10 * MS;
             let dial = link.input(LinkInput::Ended, now);
+            if !crate::sn::GAPS_ARE_REACTED_TO {
+                assert_eq!(dial.dial(), None, "{what}");
+                assert_eq!(dial.rests(), rests, "{what}");
+                assert_eq!(dial.ends_session(), !rests, "{what}");
+                continue;
+            }
             #[cfg(feature = "face-departures")]
             let dial = {
                 assert!(dial.departs(), "{what}");
@@ -6138,7 +6154,14 @@ mod tests {
         let link = made(&mut slot, TIMES, 1);
         bring_up(link, 0);
         assert!(!link.is_ahead(), "up");
-        assert!(link.input(LinkInput::Ended, 1).backs_off());
+        link.input(LinkInput::Ended, 1);
+        #[cfg(feature = "face-departures")]
+        link.input(LinkInput::DepartureTold, 1);
+        assert!(
+            matches!(link.phase(), LinkPhase::Dialing { .. }),
+            "CONTROL: {:?}",
+            link.phase()
+        );
         assert!(!link.is_ahead(), "lost, and dialled again");
 
         for (role, input, ahead) in [

@@ -166,7 +166,10 @@ fn a_close_read_ahead_is_read_behind_its_mask() {
         wire.pieces
             .borrow_mut()
             .push_back(frame(true, OP_BINARY, body, key));
-        (link.read_ahead(), received(&link))
+        (
+            link.read_ahead(crate::session_drive::ReadBy::Sender),
+            received(&link),
+        )
     };
     let looks = [T_MID_CLOSE ^ KEY[0], 0];
     assert_eq!(

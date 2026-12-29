@@ -19,6 +19,7 @@
 //! declared in the place.
 
 use core::alloc::Layout;
+use core::num::NonZeroU32;
 use core::ptr::NonNull;
 
 #[cfg(wz_rows_late)]
@@ -288,9 +289,9 @@ pub struct SparePlaces {
     idle: u32,
     /// The places the arena has joined; none until it may join any.
     spans: Option<Spans>,
-    /// The admitted puts whose blocks were moved out of a place taken back, which hold where the block
-    /// was: kept for the caches' own.
-    moved: u32,
+    /// One of the admitted puts whose blocks were moved out of a place taken back, each of which holds
+    /// where its block was and names the next: kept for the caches' own.
+    moved: Option<NonZeroU32>,
 }
 
 // SAFETY: the places are bytes the arena's one holder reaches, whichever thread it is on.
@@ -333,7 +334,7 @@ impl SparePlaces {
             top: count,
             idle: 0,
             spans: None,
-            moved: 0,
+            moved: None,
         }
     }
 
@@ -677,31 +678,56 @@ impl CacheTable {
         self.blocks.each_block_from(own, each);
     }
 
-    /// `Tlsf::gather` of the arena, the places borrowed among it.
+    /// Where the first block of the arena starts, the places borrowed among it.
+    pub fn first_block(&self) -> NonNull<u8> {
+        // SAFETY: a granule of what the blocks are counted in.
+        unsafe { self.blocks.area().add(self.low() as usize * GRANULE) }
+    }
+
+    /// `Tlsf::block_at` of the arena.
     ///
     /// # Safety
     /// As its.
-    pub unsafe fn gather(
-        &mut self,
-        moves: impl Fn(NonNull<u8>) -> bool,
-        moved: impl FnMut(&crate::cache_arena::Blocks, NonNull<u8>, NonNull<u8>),
-    ) -> bool {
-        let low = self.low();
+    pub unsafe fn block_at(&self, place: NonNull<u8>) -> Option<(usize, bool)> {
         // SAFETY: the caller's.
-        unsafe { self.blocks.gather(low, moves, moved) }
+        unsafe { self.blocks.block_at(place) }
     }
 
-    /// How many admitted puts hold where their block was before a place was given up.
+    /// `Tlsf::free_before` of the arena.
+    ///
+    /// # Safety
+    /// As its.
+    pub unsafe fn free_before(&self, place: NonNull<u8>) -> NonNull<u8> {
+        // SAFETY: the caller's.
+        unsafe { self.blocks.free_before(place) }
+    }
+
+    /// `Tlsf::long_free` of the arena.
+    pub fn long_free(&self) -> Option<NonNull<u8>> {
+        self.blocks.long_free()
+    }
+
+    /// `Tlsf::slide` of the arena.
+    ///
+    /// # Safety
+    /// As its.
+    pub unsafe fn slide(&mut self, hole: NonNull<u8>) -> usize {
+        // SAFETY: the caller's.
+        unsafe { self.blocks.slide(hole) }
+    }
+
+    /// The first of the admitted puts whose blocks were moved as a place was given up, by the holder's
+    /// name for its block.
     #[inline(always)]
-    pub fn puts_moved(&self) -> u32 {
-        self.spare().map_or(0, |spare| spare.moved)
+    pub fn moved_put(&self) -> Option<NonZeroU32> {
+        self.spare()?.moved
     }
 
-    /// Say so many do ([`Self::puts_moved`]).
-    pub fn set_puts_moved(&mut self, moved: u32) {
+    /// Say it is `first`.
+    pub fn set_moved_put(&mut self, first: Option<NonZeroU32>) {
         if let Some(spare) = self.spare {
             // SAFETY: `Self::borrow_from`'s.
-            unsafe { (*spare.0.as_ptr()).moved = moved };
+            unsafe { (*spare.0.as_ptr()).moved = first };
         }
     }
 }

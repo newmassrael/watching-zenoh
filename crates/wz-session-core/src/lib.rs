@@ -1187,6 +1187,11 @@ pub mod ext_admit;
 #[cfg(feature = "ext-body-rules")]
 mod ext_body_rules;
 
+// Which links did not take a write and why, kept for the thread that made it (`call-cause`) in the
+// platform's words of a thread, which an image with threads of a kernel's has none of.
+#[cfg(feature = "call-cause")]
+pub mod write_failure;
+
 // The widths of a key expression's scope and a request's id, zenoh's `ExprId`
 // and `RequestId`. Unconditional: every build that names either holds it at
 // the width the wire carries.

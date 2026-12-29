@@ -9025,6 +9025,25 @@ mod group_stack;
     any(feature = "threads", feature = "multicast-send-hold")
 ))]
 mod group_said;
+// Members that open together, in both forms of the engine's calls.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+mod group_start;
+// What a test plays a group's member by on the wire.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    any(
+        feature = "threads",
+        feature = "multicast-send-hold",
+        all(feature = "liveliness", feature = "multicast-beside-unicast")
+    )
+))]
+mod group_wire;
 // A build that holds one group refuses a second, in both forms of the engine's calls.
 #[cfg(all(
     feature = "group",
@@ -9070,6 +9089,11 @@ mod host_quic;
 // A host's `dtls/` sessions and the endpoint each key is found for, over the simulated world.
 #[cfg(feature = "link-dtls")]
 mod dtls_keys;
+// Sessions over `dtls/` and `tls/` links of a pre-shared key on the simulated world's network: what
+// the network carries, whom a session meets, and what a network that loses, repeats and disorders
+// datagrams leaves of its puts.
+#[cfg(all(feature = "push", feature = "link-dtls"))]
+mod psk_sessions;
 // Two sessions over a `dtls/` link of the host's loopback, each stepped by its read task.
 #[cfg(all(feature = "push", feature = "link-dtls", feature = "threads"))]
 mod host_dtls;

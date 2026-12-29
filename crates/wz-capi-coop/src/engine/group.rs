@@ -29,6 +29,8 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::{FanoutError, WireKey};
 #[cfg(feature = "app-transport")]
 use wz_runtime_coop::group_transport::GroupOpen;
+#[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+use wz_runtime_coop::group_transport::{on_one_port, GroupsApart};
 use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport, JoinedGroup, SplitGroup};
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, WaitOn};
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
@@ -526,6 +528,18 @@ pub(super) type GroupPlaces<K, C, G, Abi> = Strided<GroupSlot<K, C, G, Abi>>;
 /// (`Groups::group_judged`).
 pub(super) type ReadJoin = GroupJoin<Result<GroupPlan, super::Refusal>>;
 
+/// Say in the log that the session does not join its group `endpoint`, for `why`, and tries it no
+/// more.
+#[cold]
+#[inline(never)]
+pub(super) fn tell_not_joined(endpoint: &str, why: super::Refusal) {
+    crate::host_refusal::tell(
+        format_args!("group {endpoint}"),
+        "the session does not join it",
+        format_args!("{}; not tried again", why.told()),
+    );
+}
+
 /// The groups an open joins, each read where its row lies ([`Self::read_into`]): the joins as the
 /// open was handed them and what `statements` makes for each, held by reference, so no group's plan
 /// is a value of the frame that makes the rows.
@@ -556,14 +570,21 @@ impl<'a> JoinsToRead<'a> {
         #[cfg(not(feature = "link-settings"))]
         let _ = row;
         join.with_endpoint(|endpoint| {
-            GroupPlan::read(
+            let read = GroupPlan::read(
                 endpoint,
                 wz_runtime_coop::group_transport::GroupOptions {
                     loopback: join.loopback,
                 },
                 #[cfg(feature = "link-settings")]
                 self.statements.of(Some(super::EndpointAt::Group(row))),
-            )
+            );
+            // Told here, as no row keeps the text of an endpoint that names no group.
+            if wz_session_core::diag::Doublings::TELLS {
+                if let Err(why) = &read {
+                    tell_not_joined(endpoint, *why);
+                }
+            }
+            read
         })
     }
 
@@ -914,6 +935,21 @@ impl<
             .filter_map(move |at| self.at(at))
             .filter_map(|slot| Some((slot.udp()?, slot.port.get()?)));
         Some(JoinedGroup::read(slot.udp(), &slot.port, kept))
+    }
+
+    /// The first of the config's groups that is on the port of a group before it which links that
+    /// give `apart` cannot tell it from: what refuses the config before any of them is joined, by
+    /// the verdict a join reads of the groups joined before it ([`JoinedGroup::port_of`]).
+    #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+    pub(super) fn shares_a_port(self, apart: GroupsApart) -> Option<usize> {
+        let udp = move |at| self.at(at).and_then(GroupSlot::udp);
+        (0..self.rows()).find(|row| {
+            udp(*row).is_some_and(|group| {
+                (0..*row).filter_map(udp).any(|before| {
+                    on_one_port(group, before) && !apart.parts(GroupsApart::of_pair(group, before))
+                })
+            })
+        })
     }
 
     /// The handle on the row of the config's group `row`; `None` past the rows.
@@ -3107,12 +3143,23 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     pub(super) fn publish(&self, put: &GroupPut<'_>) -> GroupsSent {
         let sent = if self.is_live() {
             let sent = self.write_put(put);
+            // A put the link lost or dropped was noted as it was (`Self::dropped_put`).
+            #[cfg(feature = "call-cause")]
+            if let Err(failed @ FanoutError::ExceedsCapacity) = sent {
+                self.note_unsent(failed);
+            }
             GroupsSent::row(sent, sent.is_ok())
         } else {
             GroupsSent::NONE
         };
         // Read once behind the send, which answers for the loss before it and by it alike.
         if lost::<C, K>(&self.actions) {
+            // A send that met the loss was noted by what its stack said.
+            #[cfg(feature = "call-cause")]
+            if !sent.failed() {
+                self.actions
+                    .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
+            }
             GroupsSent::row(Err(FanoutError::LinkLost), false)
         } else {
             sent
@@ -3275,6 +3322,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// whose link went with it is answered so by the caller.
     fn dropped_put(&self, sent: PushOutcome, droppable: bool) -> Result<usize, FanoutError> {
         if matches!(sent, PushOutcome::Lost) {
+            #[cfg(feature = "call-cause")]
+            self.actions
+                .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
             return Err(FanoutError::HeldConduit);
         }
         let dropped = matches!(
@@ -3283,11 +3333,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         );
         if !dropped || !self.actions.params.tx_queue.held_drop.tells() {
             Ok(0)
-        } else if droppable {
-            Err(FanoutError::HeldConduit)
         } else {
-            Err(FanoutError::Expired)
+            let failed = if droppable {
+                FanoutError::HeldConduit
+            } else {
+                FanoutError::Expired
+            };
+            #[cfg(feature = "call-cause")]
+            self.note_unsent(failed);
+            Err(failed)
         }
+    }
+
+    /// The group's link did not take the calling thread's put, which came to `failed` on it.
+    #[cfg(feature = "call-cause")]
+    fn note_unsent(&self, failed: FanoutError) {
+        super::room_wait::note_leg(&self.actions, failed);
     }
 
     /// How long `message` waits where the room it needs is an all-or-none put's
@@ -3341,6 +3402,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         promises: &mut atomic::Promises,
     ) -> Result<LegRoom, FanoutError> {
         if lost::<C, K>(&self.actions) {
+            #[cfg(feature = "call-cause")]
+            self.actions
+                .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
             return Err(FanoutError::LinkLost);
         }
         if !self.is_live() {
@@ -3424,6 +3488,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         if lost::<C, K>(&self.actions) {
             self.arm_row();
+            #[cfg(feature = "call-cause")]
+            if sent.is_ok() {
+                self.actions
+                    .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
+            }
             return Err(FanoutError::LinkLost);
         }
         sent
@@ -3566,12 +3635,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         kept.next.join_ms.min(kept.next.alive_ms)
     }
 
-    /// Send the group a JOIN ahead of what a member's Interest is answered with, at once, as
-    /// zenoh-pico pushes one before it reads any Interest but its end, whatever it asks
-    /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`):
-    /// a member that has not admitted this session yet admits it from the JOIN, and so takes the
-    /// answer behind it. One the socket has no room for is asked of the session's next step,
-    /// which comes before the answer is written again.
+    /// Send the group a JOIN ahead of what a member's Interest is answered with, at once, where none
+    /// left since a member was met (`MulticastDispatcher::take_owed_join`): a member that has not
+    /// admitted this session yet admits it from the JOIN, and so takes the answer behind it.
+    /// zenoh-pico pushes one before it reads any Interest but its end, whatever it asks and whoever
+    /// heard it before (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `// Push a join in case it's a new node`), so the members that open together, each asking the
+    /// group, would call for as many JOINs of each as there are asks. One the socket has no room for
+    /// is asked of the session's next step, which comes before the answer is written again.
     pub(super) fn join_ahead(&self) {
         let _ = self.join_or_owe();
     }
@@ -4107,39 +4178,69 @@ fn with_chains<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCa
 type SessionStep = wz_session_core::group_step::GroupStep<LinkWord, GroupResume>;
 
 /// A group's transport as the session core's one step body uses it.
-struct StepLink<'a, T: ?Sized>(&'a mut T);
+struct StepLink<'a, T: ?Sized> {
+    transport: &'a mut T,
+    /// The datagrams a wait of the session's read off the socket, which the step reads first; none
+    /// from where they ran out.
+    #[cfg(wz_reads_on)]
+    kept: Option<super::parked::KeptDatagrams<'a>>,
+}
+
+impl<'a, T: ?Sized> StepLink<'a, T> {
+    /// `transport`, no datagram of it kept.
+    fn of(transport: &'a mut T) -> Self {
+        Self {
+            transport,
+            #[cfg(wz_reads_on)]
+            kept: None,
+        }
+    }
+}
 
 impl<T: GroupTransport + ?Sized> wz_session_core::group_step::GroupLink for StepLink<'_, T> {
     fn open(&mut self) -> bool {
-        self.0.open()
+        self.transport.open()
     }
 
     fn close(&mut self) {
-        self.0.close();
+        self.transport.close();
     }
 
     fn service(&self) {
-        self.0.service();
+        self.transport.service();
     }
 
     fn carrier_up(&self) -> bool {
-        self.0.carrier_up()
+        self.transport.carrier_up()
     }
 
     fn send_to_group(&mut self, datagram: &[u8]) {
-        self.0.send_to_group(datagram);
+        self.transport.send_to_group(datagram);
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        self.0.recv_with(f)
+        #[cfg(wz_reads_on)]
+        if let Some(kept) = &mut self.kept {
+            if let Some((datagram, source)) = kept.lend_next() {
+                f(datagram, source);
+                return true;
+            }
+            self.kept = None;
+        }
+        self.transport.recv_with(f)
     }
 
     fn keeps_input(&self) -> bool {
-        self.0.keeps_input()
+        self.transport.keeps_input()
     }
 
     fn keep(&mut self) {
-        self.0.keep();
+        #[cfg(wz_reads_on)]
+        if let Some(kept) = &mut self.kept {
+            kept.keep();
+            return;
+        }
+        self.transport.keep();
     }
 
     fn await_input(
@@ -4148,7 +4249,7 @@ impl<T: GroupTransport + ?Sized> wz_session_core::group_step::GroupLink for Step
         since_us: u64,
         now_us: &mut dyn FnMut() -> u64,
     ) -> bool {
-        self.0.await_input(timeout_us, since_us, now_us)
+        self.transport.await_input(timeout_us, since_us, now_us)
     }
 }
 
@@ -4405,7 +4506,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         }
         let step = step.insert(SessionStep::opened(
             dispatcher,
-            &mut StepLink(transport),
+            &mut StepLink::of(transport),
             due,
         ));
         #[cfg(feature = "link-times")]
@@ -4463,7 +4564,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             step.ask_join();
         }
         let now_ms = clock.ms_at(now_us);
-        step.reading(now_ms, most, &StepLink(transport), run.cells.stop.get());
+        step.reading(now_ms, most, &StepLink::of(transport), run.cells.stop.get());
         step.waits_until(now_us, deadline_us);
         Some(now_ms)
     }
@@ -4473,15 +4574,16 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// the session's transport, `host`, which what the step sends of its own leaves through
     /// ([`RowSends`], told once those sends are made, before anything the step reads is handed
     /// out), the members' chains in `chains`, the group's counters and `clock`, which a run of
-    /// waits reads, as a link's walk walks its receive (`FaceRead::walk`). The datagrams it read;
-    /// `None`, with nothing walked, where the place holds no session or its member table is gone.
+    /// waits reads, as a link's walk walks its receive (`FaceRead::walk`), those `kept` holds first.
+    /// The datagrams it read; `None`, with nothing walked, where the place holds no session or its
+    /// member table is gone.
     fn walk<C: ClockSource + 'static, X, H, E>(
         &mut self,
-        clock: GroupClock<'_, C>,
+        (clock, now_ms): (GroupClock<'_, C>, u64),
         host: &mut H,
         chains: &mut X,
         run: RunRow<'_>,
-        now_ms: u64,
+        #[cfg(wz_reads_on)] kept: Option<super::parked::KeptDatagrams<'_>>,
         hand: &mut E,
     ) -> Option<usize>
     where
@@ -4511,7 +4613,11 @@ impl<T: GroupTransport> GroupPlace<T> {
         );
         #[cfg(feature = "resource-snapshot")]
         let stats = &tapped;
-        let mut link = StepLink(transport);
+        let mut link = StepLink::of(transport);
+        #[cfg(wz_reads_on)]
+        {
+            link.kept = kept;
+        }
         let mut parts = StepParts {
             table: &mut dispatcher,
             link: &mut link,
@@ -4566,7 +4672,15 @@ impl<T: GroupTransport> GroupPlace<T> {
             return (true, 0);
         };
         let units = self
-            .walk(clock, host, chains, run, now_ms, hand)
+            .walk(
+                (clock, now_ms),
+                host,
+                chains,
+                run,
+                #[cfg(wz_reads_on)]
+                None,
+                hand,
+            )
             .unwrap_or(0);
         (self.walk_ends(chains, run), units)
     }
@@ -5442,6 +5556,56 @@ impl<
         )
     }
 
+    /// Read what the group's socket holds, handed to nobody: each datagram behind the bytes of its
+    /// source (`super::parked::source_bytes`), into `store` as input of the row and link `of`, for as
+    /// long as the store has room for the longest, the bytes of the links `live` names no more taken
+    /// back for it. Nothing is read of a group whose walk stopped inside a datagram, which its receive
+    /// lends again first. Whether it read any.
+    #[cfg(wz_reads_on)]
+    pub(super) fn read_ahead(
+        &mut self,
+        store: &super::parked::KeptRequests,
+        of: (usize, u16),
+        live: impl Fn(usize, u16) -> bool + Copy,
+    ) -> bool {
+        use super::parked::{source_bytes, SOURCE};
+        let batch = usize::from(self.row.slot.run().params.batch_size);
+        let least =
+            SOURCE.saturating_add(batch.min(usize::from(wz_session_core::link::UDP_MAX_MTU)));
+        // SAFETY: as `Self::place_mut`.
+        let place = unsafe { self.row.place.as_mut() };
+        if place.step.as_ref().is_none_or(SessionStep::resumes) {
+            return false;
+        }
+        let Some(receive) = place.receive_mut() else {
+            return false;
+        };
+        receive.service();
+        let mut any = false;
+        loop {
+            let mut took = false;
+            store.keep_input(of, least, true, live, &mut |room| {
+                let mut wrote = 0;
+                let _ = receive.recv_with(&mut |datagram, source| {
+                    took = true;
+                    let Some((head, body)) = room.split_first_chunk_mut::<SOURCE>() else {
+                        return;
+                    };
+                    if let Some(body) = body.get_mut(..datagram.len()) {
+                        *head = source_bytes(source);
+                        body.copy_from_slice(datagram);
+                        wrote = SOURCE.saturating_add(datagram.len());
+                    }
+                });
+                wrote
+            });
+            if !took {
+                return any;
+            }
+            any = true;
+        }
+    }
+
     /// Have the walk of the step [`Self::walk_begins`] began read none of the group's datagrams
     /// (`wz_session_core::group_step::GroupStep::leaves_input`).
     #[cfg(not(feature = "threads"))]
@@ -5462,6 +5626,7 @@ impl<
         &mut self,
         #[cfg(feature = "reassembly-router")] reasm: Option<&mut SessionReassembly>,
         held: Option<H>,
+        #[cfg(wz_reads_on)] kept: Option<super::parked::KeptDatagrams<'_>>,
         now_ms: u64,
         hand: &mut E,
     ) -> Option<usize> {
@@ -5479,7 +5644,17 @@ impl<
             slot,
             #[cfg(feature = "reassembly-router")]
             reasm,
-            |chains| place.walk(clock, &mut host, chains, run, now_ms, hand),
+            |chains| {
+                place.walk(
+                    (clock, now_ms),
+                    &mut host,
+                    chains,
+                    run,
+                    #[cfg(wz_reads_on)]
+                    kept,
+                    hand,
+                )
+            },
         )
     }
 
