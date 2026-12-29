@@ -17666,9 +17666,9 @@ impl<
         // R311y512 — and the interests this node brokered, past their deadline.
         #[cfg(feature = "routing-interest-pending-gc")]
         self.reap_timed_out_interests();
-        // What destinations hold back: offered the room they have, and a destination whose peer took
-        // nothing for its `wait_before_close` is closed, as a send that waited that long would have
-        // closed it.
+        // What destinations hold back: offered the room they have, and a destination that has
+        // taken nothing for its `wait_before_close` is closed, as a send that waited that long would
+        // have closed it.
         self.drain_egress();
         self.sweep_egress();
     }
