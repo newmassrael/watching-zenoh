@@ -6132,26 +6132,25 @@ fn a_late_reply_that_waits_for_a_stopped_peer_holds_back_no_other() {
     });
 }
 
-/// A reply held above a link that takes no bytes, answered `Ok` as it was held, is let go of once its
-/// wait for room is spent under the policy that keeps the session: its query is then short of a reply
-/// its program was told went, so an Err says so before its Final once the link takes bytes again, for
-/// a query its program kept and lets go of later too, and a reply made to it after the loss is
-/// refused. The query after it is answered whole.
-/// CONTROL: the first reply is the one frame the link keeps, and reaches the router. Turned red by a
-/// Final alone behind a reply its wait let go of, by none though the link lives, or by a reply taken
-/// after it.
+/// A reply held above a link that takes no bytes, answered `Ok` as it was held, waits on past its wait
+/// for room under the policy that keeps the session: once the link takes bytes again every reply its
+/// program was told went reaches the router, with no Err and the Final behind them, for a query its
+/// program kept and lets go of later too, whose reply made after that wait goes with them. The query
+/// after it is answered whole. The CONTROLS are the wait, spent, and more than the one frame the link
+/// keeps told as sent. Turned red by a reply let go of as its wait is spent, by its Final before it,
+/// or by a later reply refused for it.
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
 #[test]
-fn an_error_precedes_the_final_of_a_held_reply_its_wait_let_go_of() {
+fn a_held_reply_outlives_its_wait_for_room_and_leaves_before_its_final() {
     for keeps_query in [false, true] {
-        each_seed(|seed| short_of_a_reply_its_wait_let_go_of(seed, keeps_query));
+        each_seed(|seed| answered_past_the_wait_of_a_held_reply(seed, keeps_query));
     }
 }
 
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
-fn short_of_a_reply_its_wait_let_go_of(seed: u64, keeps_query: bool) {
+fn answered_past_the_wait_of_a_held_reply(seed: u64, keeps_query: bool) {
     use wz_session_core::session_init_params::TxQueueConf;
     const WAIT_US: u64 = 50_000;
     let blocking = wz_session_core::sample::QosLevel::from_parts(
@@ -6211,22 +6210,18 @@ fn short_of_a_reply_its_wait_let_go_of(seed: u64, keeps_query: bool) {
                 &(&AnswerParts::keyed("demo/short/a", b"late")).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             );
-            assert_eq!(late, Err(ReplyError::NoRoom), "a reply after the loss");
+            assert_eq!(late, Ok(()), "a reply after that wait");
             engine.release_query(row);
             sim.rest(&engine);
         }
         router.send(Command::QueryOf(46, "demo/short/b", blocking));
         sim.rest(&engine);
         let told = told.lock().unwrap()[..3].iter().filter(|ok| **ok).count();
-        let (heard, errs, finals) = heard_of(&router, 45);
-        assert!(
-            heard >= 1,
-            "CONTROL: the reply the link kept (seed {seed:#x})"
-        );
+        assert!(told > 1, "CONTROL: one held (seed {seed:#x})");
         assert_eq!(
-            (errs, finals),
-            (usize::from(heard < told), 1),
-            "{heard} of {told} replies told as sent heard (seed {seed:#x})"
+            heard_of(&router, 45),
+            (told + usize::from(keeps_query), 0, 1),
+            "every reply told as sent, no Err, the Final (seed {seed:#x})"
         );
         let after = heard_of(&router, 46);
         assert_eq!(after, (3, 0, 1), "the query after it (seed {seed:#x})");
