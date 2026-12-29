@@ -369,6 +369,36 @@ fn a_config_that_cannot_make_a_channel_is_a_typed_error() {
         "a key that is not the chain's: {refused:?}"
     );
 
+    // Roots of an algorithm the library is built without are refused by its name.
+    let ed25519 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("a key");
+    let strange = rcgen::CertificateParams::new(Vec::new())
+        .and_then(|params| params.self_signed(&ed25519))
+        .expect("a root");
+    let unread = CapiTlsConfig {
+        root_ca_pem: Some(strange.pem().into_bytes()),
+        ..CapiTlsConfig::default()
+    };
+    let refused =
+        Provider::from_config(host::TcpDial::DEFAULT, &unread, ACCEPT_MS, &host::Clock).err();
+    assert_eq!(
+        refused.map(|refused| refused.to_string()).as_deref(),
+        Some(
+            "tls material: the roots a peer is held to: certificate 1 is signed with \
+             Ed25519 (1.3.101.112), which this build does not read"
+        )
+    );
+    // And a chain this end presents alike.
+    let unread = CapiTlsConfig {
+        listen_cert_pem: Some(strange.pem().into_bytes()),
+        ..listen_config(&server, None)
+    };
+    let refused =
+        Provider::from_config(host::TcpDial::DEFAULT, &unread, ACCEPT_MS, &host::Clock).err();
+    assert!(
+        matches!(&refused, Some(HostTlsError::Material(unread)) if !unread.of_roots),
+        "a chain of an unknown algorithm: {refused:?}"
+    );
+
     // A PEM is a C string to the library, so a NUL in one is refused and not truncated.
     let nul = CapiTlsConfig {
         root_ca_pem: Some(b"-----BEGIN CERTIFICATE-----\0".to_vec()),

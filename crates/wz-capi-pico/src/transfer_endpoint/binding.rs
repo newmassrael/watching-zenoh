@@ -11,8 +11,10 @@
 //! of doors the library already has: a subscriber on each channel's key, whose samples are
 //! received from the node at the far end of the link they came over, a watch of its transports,
 //! one of which closed ends every transfer with its node (`Endpoint::node_gone`), and a put whose
-//! destination is one node. A sample the session itself made, which came over no link, is no
-//! one's to answer and is left alone, so a node never hears its own puts.
+//! destination is one node. A sample the session itself made is no one's to answer: the
+//! subscribers take those of other nodes alone, so a node never hears its own puts. One that came
+//! over a multicast group has no node at the far end of its link, whose transfer it would be of,
+//! and is passed over, which the log says once.
 //!
 //! The binding keeps the endpoint's time on one clock, the program's time base or the host's
 //! monotonic clock from the bind: the doors that hand the endpoint samples, puts or the time to
@@ -32,6 +34,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use wz_app_frame::transfer_endpoint::{Outcome, ANSWER_SAMPLE_BYTES};
 use wz_app_frame::transfer_message::{Class, To};
 use wz_host_sync::ThreadsMutex;
+use wz_session_core::diag::Doublings;
 use wz_session_core::sentence;
 
 use super::codes::{ZResult, INVALID, NULL, OK, UNSUPPORTED};
@@ -39,7 +42,7 @@ use super::port::{
     catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, watch_closed,
     z_closure_sample, z_loaned_sample_t, z_loaned_session_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, z_view_keyexpr_from_substr, z_view_keyexpr_t, Clock, ClosedWatch,
-    TimeBaseLoan, POLICY_OFF,
+    PutLinks, TimeBaseLoan, ALONE_ASKS_NO_POLICY, HEARS_OTHERS_ALONE, POLICY_OFF,
 };
 use super::{
     behind, clear_refusal, guarded, locked, node_of, read_in, tell_refusal, utf8_arg,
@@ -112,21 +115,34 @@ impl Times {
     }
 }
 
+/// How many links the report of a put names apart: as many as a session has slots for.
+pub(super) const LINKS_NAMED: usize = 64;
+
+/// What one drive puts with.
+struct Out {
+    /// The area a sample is copied into before it is put.
+    bytes: Vec<u8>,
+    /// The links the last put went on.
+    links: PutLinks,
+}
+
 /// What the callbacks and the drive of a binding share.
 struct Shared {
     /// The endpoint's state, null once the binding is undone: a callback that comes after finds
     /// nothing to hand on. Locked before the state, never after it.
     endpoint: ThreadsMutex<*const ThreadsMutex<State>>,
-    /// The area the drive copies a sample into before it puts it, and the lock that makes one
-    /// drive at a time.
-    out: ThreadsMutex<Vec<u8>>,
+    /// What the drive puts with, and the lock that makes one drive at a time.
+    out: ThreadsMutex<Out>,
+    /// Whether a piece put to the key that some of its links had no room for can be put to their
+    /// nodes alone.
+    addresses: bool,
     times: Times,
     /// The session's loan, as a C program copies the struct its header declares.
     session: z_loaned_session_t,
     /// The view a put names each channel's key by, by the channel's place in the protocol's list.
     keys: Vec<z_view_keyexpr_t>,
     /// The text the views are of, never written again: each key and the NUL that ends it.
-    _text: Vec<u8>,
+    text: Vec<u8>,
 }
 
 // SAFETY: the endpoint pointer is read under its lock and the state behind it under its own; the
@@ -151,13 +167,48 @@ impl Shared {
     /// Put `bytes` on the key of `channel`, to `node` where it names one, and say what came of
     /// it: unreachable for a put no link took to its node, later for one dropped for congestion,
     /// which is put again, and sent for any other the session took, or lost as the network loses
-    /// one, which the protocol's answers and times recover.
-    fn put(&self, channel: usize, bytes: &[u8], node: Option<super::z_id_t>) -> Outcome {
+    /// one, which the protocol's answers and times recover. `links` says what came of it on each
+    /// link. `alone` where the endpoint chose the node itself (`Put::alone`).
+    fn put(
+        &self,
+        channel: usize,
+        bytes: &[u8],
+        node: Option<super::z_id_t>,
+        alone: bool,
+        links: Option<&mut PutLinks>,
+    ) -> Outcome {
         let Some(key) = self.keys.get(channel) else {
             return Outcome::Unreachable;
         };
         // SAFETY: the session's loan and a key view of this binding's, both live for the call.
-        unsafe { put(&self.session, key, bytes, node) }
+        unsafe { put(&self.session, key, bytes, node, alone, links) }
+    }
+
+    /// The key of the channel at `at`, as the program named it.
+    fn key(&self, at: usize) -> &str {
+        let mut keys = self.text.split(|byte| *byte == 0);
+        let key = keys.nth(at).unwrap_or_default();
+        core::str::from_utf8(key).unwrap_or_default()
+    }
+
+    /// Say, the first time, that a sample of the channel at `at` came over a group and is not
+    /// received. A build whose subscribers may be handed the session's own samples cannot tell one
+    /// from a group's, and says nothing.
+    #[cold]
+    #[inline(never)]
+    fn passed_over(&self, at: usize) {
+        let mut first = false;
+        self.with_state(|state, _| {
+            let bound = state.bound.as_mut();
+            first = bound.is_some_and(|bound| bound.passed_over.count() == Some(1));
+        });
+        if first {
+            wz_session_core::diag_warn!(
+                "transfer: a sample of {} came over a multicast group, and an endpoint bound to a \
+                 session receives none of a group: its senders are to reach it over a unicast link",
+                self.key(at)
+            );
+        }
     }
 
     /// Put one answer from the callback that left no room for the next: more transfers no place
@@ -176,7 +227,7 @@ impl Shared {
         });
         if let Some((channel, len, node)) = answer {
             let bytes = out.get(..len).unwrap_or_default();
-            if self.put(channel, bytes, node.map(zid_of)) == Outcome::Later {
+            if self.put(channel, bytes, node.map(zid_of), false, None) == Outcome::Later {
                 self.with_state(|state, _| state.endpoint.answer_lost());
             }
         }
@@ -195,6 +246,8 @@ pub(super) struct Bound {
     subscribers: Vec<z_owned_subscriber_t>,
     /// The watch of the session's transports, which stops as it is let go of.
     closed: Option<ClosedWatch>,
+    /// The samples that came over a group, of which the log is told the first.
+    passed_over: Doublings,
 }
 
 // SAFETY: the owned declarations are handles the session's doors undo from any thread.
@@ -252,8 +305,10 @@ pub(super) fn unbind(state: &ThreadsMutex<State>) {
 unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c_void) {
     let channel = &*context.cast_const().cast::<Channel>();
     let _ = catch(|| {
-        // A sample of the session's own came over no link.
         let Some(peer) = link_peer(sample) else {
+            if Doublings::TELLS && HEARS_OTHERS_ALONE {
+                channel.shared.passed_over(channel.at);
+            }
             return;
         };
         let Some(payload) = payload(sample) else {
@@ -411,17 +466,22 @@ pub(super) unsafe fn bind(
         let sample_bytes = locked(state).endpoint.sample_bytes();
         let shared = Arc::new(Shared {
             endpoint: ThreadsMutex::for_threads(core::ptr::from_ref(state)),
-            out: ThreadsMutex::for_threads(vec![0; sample_bytes]),
+            out: ThreadsMutex::for_threads(Out {
+                bytes: vec![0; sample_bytes],
+                links: PutLinks::default(),
+            }),
+            addresses: ALONE_ASKS_NO_POLICY || facts.targeted_publication,
             times: Times::of(clock),
             session: core::ptr::read(session),
             keys: views,
-            _text: text,
+            text,
         });
         // A binding whose declarations fail is undone as it is dropped, the ones made with it.
         let mut bound = Bound {
             shared: Arc::clone(&shared),
             subscribers: Vec::with_capacity(count),
             closed: None,
+            passed_over: Doublings::new(),
         };
         for (at, key) in shared.keys.iter().enumerate() {
             let context = Box::into_raw(Box::new(Channel {
@@ -480,24 +540,32 @@ pub(super) unsafe fn drive(this_: *const *mut c_void, next_ms: *mut u64) -> ZRes
             return INVALID;
         };
         let mut out = locked(&shared.out);
+        let Out { bytes, links } = &mut *out;
         let now_ms = shared.times.now_ms();
         locked(state).endpoint.poll(now_ms);
         loop {
             let owed = {
                 let mut state = locked(state);
-                state.endpoint.pending(&mut out).map(|put| {
+                state.endpoint.pending(bytes).map(|put| {
                     let node = match put.to {
                         To::Node => put.node.map(zid_of),
                         To::Key => None,
                     };
-                    (put.channel, put.bytes.len(), node)
+                    (put.channel, put.bytes.len(), node, put.alone)
                 })
             };
-            let Some((channel, len, node)) = owed else {
+            let Some((channel, len, node, alone)) = owed else {
                 break;
             };
-            let outcome = shared.put(channel, out.get(..len).unwrap_or_default(), node);
-            locked(state).endpoint.settle(outcome, now_ms);
+            let sample = bytes.get(..len).unwrap_or_default();
+            let outcome = shared.put(channel, sample, node, alone, Some(&mut *links));
+            let mut each = links
+                .each()
+                .map(|(node, outcome)| (node.as_ref().map(node_of), outcome));
+            let addresses = shared.addresses;
+            locked(state)
+                .endpoint
+                .settle_links(outcome, addresses, &mut each, now_ms);
         }
         if !next_ms.is_null() {
             *next_ms = locked(state)

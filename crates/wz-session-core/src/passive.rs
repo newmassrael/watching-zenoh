@@ -190,7 +190,7 @@ pub enum SessionPhase {
 /// |---|---|---|
 /// | [`Self::negotiated()`] | both Inits are seen | stays set; a `Close` does not clear it |
 /// | [`Self::lowlatency()`], [`Self::compression()`], [`Self::qos()`] | both Inits are seen | the `&=` of the two offers |
-/// | [`Self::caps`], so [`Self::sn_mask()`] and [`Self::batch_size()`] | the InitAck is seen | the acceptor's answer |
+/// | [`Self::caps`], so [`Self::sn_mask()`] and [`Self::batch_size()`] | the InitAck is seen | the acceptor's answer, its batch at most the InitSyn's where that was seen |
 /// | [`Self::joined_caps`], so [`Self::sn_mask_of()`] and, where the senders agree, [`Self::sn_mask()`] | a direction's JOIN is seen, on a link with no handshake | what that sender's latest JOIN states |
 /// | [`Self::patch`] | any Init is seen | the `min` of the announcements seen; the session's once negotiated |
 /// | [`Self::version`] | any Init is seen | the InitAck's, else the InitSyn's |
@@ -286,14 +286,11 @@ pub struct FlowContext {
     /// R311y583 (A5) — the session's effective size parameters, `None` until
     /// an InitAck has been observed.
     ///
-    /// Taken from the ACK and not folded, because the negotiation is not a
-    /// fold: zenoh requires every InitAck size parameter to be less than or
-    /// equal to the InitSyn's and REJECTS a peer that enlarges one
-    /// (`peer_init_caps::init_ack_exceeds_advertisement`, zenoh-pico
-    /// `_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION`). So the acceptor's answer IS the
-    /// session value, and an observer can read it directly — it has the
-    /// `is_ack` bit that tells the two Inits apart, which is the one thing
-    /// this needs that a `&=` fold would throw away.
+    /// The resolutions are the ACK's as it states them: both originals refuse an
+    /// InitAck that enlarges one
+    /// (`peer_init_caps::init_ack_exceeds_advertisement`). The batch is the smaller
+    /// of the two Inits', as zenoh takes it: an acceptor may state a larger one than
+    /// it was offered, or none, which reads as 65535.
     ///
     /// Decoded through [`PeerInitCaps::from_init_body`] rather than by
     /// re-splitting the packed `sn_res` byte here: that byte is
@@ -301,6 +298,8 @@ pub struct FlowContext {
     /// defaults are non-obvious, so a second decoder would be a second place
     /// to get it wrong.
     pub caps: Option<PeerInitCaps>,
+    /// The smallest batch an Init of the session states, `None` until one is seen.
+    init_batch: Option<u16>,
     /// Per direction, indexed as [`Self::open_seen`] is, the size parameters the
     /// direction's latest JOIN states, `None` until it has carried one.
     ///
@@ -804,6 +803,7 @@ impl Default for FlowContext {
             shm: ShmHandshake::UNSEEN,
             multilink_offered: false,
             caps: None,
+            init_batch: None,
             joined_caps: [None; 2],
             version: None,
         }
@@ -1092,7 +1092,7 @@ impl FlowContext {
             .map(crate::sn::wire::mask_from_res)
     }
 
-    /// R311y585 (A5) — the batch ceiling the acceptor agreed to, `None` until
+    /// R311y585 (A5) — the batch ceiling the two Inits agreed to, `None` until
     /// an InitAck has been observed. On a link with no handshake it is the
     /// batch size the senders' JOINs state, on the rule [`Self::sn_mask`]
     /// follows.
@@ -4423,13 +4423,17 @@ impl FlowContext {
                 self.fold_init(extensions);
                 self.shm.fold_init(*is_ack, extensions);
                 self.fold_version(*is_ack, body.version);
-                // R311y583 (A5) — the ACK's size parameters ARE the session's.
-                // See `FlowContext::caps` for why this is an assignment and
-                // not a fold.
+                // See `FlowContext::caps`.
+                let stated = PeerInitCaps::from_init_body(body.s.map(|s| (s.sn_res, s.batch_size)));
+                let batch_size = self
+                    .init_batch
+                    .map_or(stated.batch_size, |seen| seen.min(stated.batch_size));
+                self.init_batch = Some(batch_size);
                 if *is_ack {
-                    self.caps = Some(PeerInitCaps::from_init_body(
-                        body.s.map(|s| (s.sn_res, s.batch_size)),
-                    ));
+                    self.caps = Some(stated);
+                }
+                if let Some(caps) = &mut self.caps {
+                    caps.batch_size = batch_size;
                 }
                 self.phase = if self.negotiated() {
                     SessionPhase::InitComplete
@@ -8951,6 +8955,30 @@ mod tests {
             (batch.value, batch.basis, batch.at_least),
             (Some(100), Basis::Stated, None)
         );
+    }
+
+    /// The batch of a session is the smaller of its Inits', whichever is seen first and though the
+    /// InitAck states a larger one or none. Turned red by the InitAck's read alone.
+    #[test]
+    fn the_batch_of_a_session_is_the_smaller_of_its_inits() {
+        let syn = init_wire_stating(false, 0x0a, 100, 0);
+        for ack in [
+            init_wire_stating(true, 0x0a, 2048, 0),
+            init_wire(true, vec![]),
+        ] {
+            for syn_first in [true, false] {
+                let mut s = PassiveSession::new();
+                let mut inits = [(Direction::A, &syn), (Direction::B, &ack)];
+                if !syn_first {
+                    inits.reverse();
+                }
+                for (direction, init) in inits {
+                    s.push(direction, &framed(init, 2));
+                    s.next_frame(direction).expect("an init");
+                }
+                assert_eq!(s.context().batch_size(), Some(100), "{ack:02x?}");
+            }
+        }
     }
 
     /// A unit longer than the stated batch, and an SN past the stated ring,

@@ -272,6 +272,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * unseen, and their receive waits with no bound or not at all. Present only in
  * a build with the placed-channels capability.
  *
+ * Before you undeclare a subscriber whose zenoh-pico fifo channel is full, drop
+ * the channel's handler or empty the channel: the undeclare waits for the
+ * callback, and the callback for a place in the channel.
+ *
  * THE STORAGE. zext_channel_K_storage_size answers, in out, the bytes a
  * channel of options takes (its state and capacity places of
  * sizeof(z_owned_K_t)), and zext_channel_K_new_in writes callback, a closure
@@ -725,6 +729,14 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * ENFORCED. true when the build also refuses past every row's count and
  * entry size, so that total_bytes is a bound the session cannot pass.
  *
+ * THE KEYS. One row holds every key of the session, those its peers declare
+ * among them (KEY_ARENA_BYTES). It bounds how many subscribers, queryables and
+ * liveliness tokens of its peers a session knows beside the limits that count
+ * them (MAX_REMOTE_DECLS, SESSION_MAX_REMOTE_DECLS): one whose key finds no
+ * room is not held, which the library's log tells and no callback does. Where
+ * the peers' keys fill it, a declaration of the program's own on another key is
+ * refused, ZEXT_ERR_SYSTEM_OUT_OF_MEMORY.
+ *
  * What the library makes beside the tables (its threads, the closures'
  * captures) is sized by no limit and is outside the rows, as are the objects
  * behind the handles a program holds, whose pools zext_object_pool_get_kind reports. */
@@ -986,9 +998,10 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * its history wait for in the bytes ext's storage lends, when it lends any,
  * and the queue of what it stages to hand on beside them. ext NULL, or one
  * that lends no bytes, is ze_declare_advanced_subscriber. A sample the bytes
- * have no room for, under ZEXT_HISTORY_EVICT_OLDEST, gives up the wait: what
- * its source holds is delivered first, in order, each hole given up told to
- * the miss listeners, and then it. Under ZEXT_HISTORY_REFUSE_NEW it is
+ * have no room for, under ZEXT_HISTORY_EVICT_OLDEST, gives up the oldest
+ * wait: the hole that the source holding the most waits on is told to the miss
+ * listeners and what follows it is delivered, in order, until there is room.
+ * Under ZEXT_HISTORY_REFUSE_NEW it is
  * neither held nor delivered and what is held stays: a sequenced source's
  * sample is then a hole its recovery asks for again, or tells the miss
  * listeners of once given up; a timestamped source's is lost, and counted
