@@ -24396,8 +24396,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let store = RowInput::of(self, face);
-        let told = wz_runtime_coop::faces::read_row_ahead(face, &store);
+        let told = {
+            let Some(_turn) = self.look_turn() else {
+                return false;
+            };
+            wz_runtime_coop::faces::read_row_ahead(face, &store)
+        };
         self.tell_kept(face, &store) || told
+    }
+
+    /// What a read of a link beside its steps takes before the link's send place, as every send takes
+    /// it: one that holds what the faces share finds no place held then. `None` while a send holds it,
+    /// which this read does not wait for.
+    #[cfg(wz_reads_on)]
+    #[inline(always)]
+    fn look_turn(&self) -> Option<row_site::PlaceTurn<'_, L, C, Abi>> {
+        #[cfg(wz_place_waits)]
+        {
+            self.try_place_turn()
+        }
+        #[cfg(not(wz_place_waits))]
+        {
+            Some(self.place_turn())
+        }
     }
 
     /// Say the store took input of the link of `face` where a read into `store` left it some, and have
@@ -24459,7 +24480,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return true;
         }
         let store = RowInput::of(self, face);
-        if !wz_runtime_coop::faces::take_row_back(face, &store) {
+        let taken = self
+            .look_turn()
+            .is_some_and(|_turn| wz_runtime_coop::faces::take_row_back(face, &store));
+        if !taken {
             return false;
         }
         if !store.keeps.get() {
