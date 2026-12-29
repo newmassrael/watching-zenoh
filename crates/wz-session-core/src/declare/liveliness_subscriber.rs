@@ -2388,10 +2388,8 @@ impl<P: Storage> RemoteTokens<P> {
         if bound.held && crate::wire_id::entity_sender(id) != 0 {
             // A member sends from one address at a time, so one that says here what it took back at
             // another came here after, and holds it anew.
-            let anew = |row: &super::remote::PeerDeclaration<P>| {
-                row.said.taken_back() && row.keyexpr.as_ref() == resolved
-            };
-            if bound.row.is_some_and(anew) {
+            let row = bound.row.filter(|row| row.said.taken_back());
+            if row.is_some_and(|row| row.keyexpr.as_ref() == resolved) {
                 self.0.say(keys, TOKEN, id, said);
                 return DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, None, id));
             }
