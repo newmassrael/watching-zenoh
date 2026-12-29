@@ -1396,6 +1396,7 @@ fn a_put_that_loses_one_of_the_links_it_waits_for_tells_that_link_and_its_end() 
 #[test]
 fn a_put_to_a_set_that_loses_a_link_in_its_wait_tells_why_it_ended() {
     use wz_session_core::link::LinkCauseKind;
+    use wz_session_core::link_restriction::LinkSlot;
     use wz_session_core::write_failure;
 
     for told_first in [true, false] {
@@ -1424,10 +1425,13 @@ fn a_put_to_a_set_that_loses_a_link_in_its_wait_tells_why_it_ended() {
             let told = write_failure::take();
             assert_eq!(waited.load(Ordering::Relaxed), 1, "CONTROL: lost in a wait");
             assert!(refused.is_some(), "told first {told_first}");
-            let told = told.map(|told| (told.links, told.cause.kind));
+            let slot = LinkSlot::listener(0)
+                .filter(|_| cfg!(feature = "link-sets"))
+                .map(LinkSlot::get);
+            let told = told.map(|told| (told.links, told.slot, told.cause.kind));
             assert_eq!(
                 told,
-                Some((1, LinkCauseKind::Reset)),
+                Some((1, slot, LinkCauseKind::Reset)),
                 "told first {told_first}, seed {seed:#x}, {refused:?}"
             );
         });
