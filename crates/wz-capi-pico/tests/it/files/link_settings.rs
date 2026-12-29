@@ -579,7 +579,8 @@ mod cooperative {
 
     /// `z_open` refuses a batch an endpoint's config part states that it cannot honour, before
     /// anything is dialled, as it refuses any value of an endpoint its reader refuses: one past the
-    /// session's batch, 0, and a value that is no `u16`. The CONTROL is the same endpoint with none
+    /// session's batch, 0, a value that is no `u16`, and a word for its batching that is none. The
+    /// CONTROL is the same endpoint with none
     /// stated, which is dialled. Turned red by a value cut to the bound, or a refusal that lets the
     /// open dial or answer that it opened.
     #[test]
@@ -600,6 +601,7 @@ mod cooperative {
             "#batch_size=70000",
             "#batch_size=0",
             "#batch_size=2k",
+            "#batching=on",
         ] {
             assert_eq!(
                 dialling(tail),
