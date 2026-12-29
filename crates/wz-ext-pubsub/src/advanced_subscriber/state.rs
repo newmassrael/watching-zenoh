@@ -1062,11 +1062,9 @@ pub const HOLD_BACK_ALIGN: usize = SPAN_ALIGN;
 /// `sample_bytes` together; `None` past the address space.
 #[cfg(feature = "engine-host")]
 pub fn hold_back_bytes(samples: usize, sample_bytes: usize) -> Option<usize> {
-    span_aligned(crate::advanced_cache::records::span_bytes(
-        0,
-        samples.max(1),
-        sample_bytes,
-    )?)
+    use crate::advanced_cache::records::{span_bytes, LINK_PEER_BYTES};
+    let sample_bytes = sample_bytes.checked_add(LINK_PEER_BYTES)?;
+    span_aligned(span_bytes(0, samples.max(1), sample_bytes)?)
 }
 
 /// The job outlet of a machine its engine's host walks as a column of its subscriber's row: the
