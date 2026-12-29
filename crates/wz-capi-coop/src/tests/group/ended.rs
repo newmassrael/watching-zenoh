@@ -268,8 +268,7 @@ fn meet<D, W>(
 /// member never held the token, whether it joined after the token was declared or lost the
 /// declaration. The CONTROLs are the member that heard the declaration, told both, and a token
 /// declared next, told alive to each. Turned red by the token said ahead of its end as news
-/// (`UNASKED_INTEREST_ID` left out of its envelope), or by one a member that returned is told
-/// (`GroupFace::answers_a_return`). Run under each seed of `SEEDS`.
+/// (`UNASKED_INTEREST_ID` left out of its envelope). Run under each seed of `SEEDS`.
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_tokens_end_tells_a_member_that_never_held_it_of_none_come_alive() {
@@ -307,8 +306,9 @@ fn a_tokens_end_tells_a_member_that_never_held_it_of_none_come_alive() {
 
 /// The end of one of two entities on a key tells a matching listener of another member's nothing
 /// while the second stands, whatever that member heard of the two as they were declared, and a
-/// member that held them is told of no match once both ended. Turned red by the end said with the
-/// other entity taken with it. Run under each seed of `SEEDS`.
+/// member that held them is told of no match once both ended. Turned red by the entity said ahead of
+/// its end as news (`UNASKED_INTEREST_ID` left out of its envelope), or by one a member reads as an
+/// entity of its sender's (`GroupFace::on_declare`). Run under each seed of `SEEDS`.
 #[test]
 fn an_end_tells_a_matching_listener_nothing_while_another_entity_stands() {
     const KEY: &str = "demo/ended/matched";
@@ -354,9 +354,10 @@ fn an_end_tells_a_matching_listener_nothing_while_another_entity_stands() {
                 assert_eq!(*told.lock().unwrap(), before, "{kind:?} {heard:?}");
                 first.undeclare_entity(other);
                 turns.for_ms(200);
-                if heard != Heard::Lost {
-                    assert_eq!(*told.lock().unwrap(), [true, false], "{kind:?} {heard:?}");
-                }
+                let (all, lost) = (vec![true, false], Vec::new());
+                let told = told.lock().unwrap().clone();
+                let expected = if heard == Heard::Lost { lost } else { all };
+                assert_eq!(told, expected, "{kind:?} {heard:?}");
                 for member in [second, first] {
                     SessionDrive::close(&*member);
                 }
