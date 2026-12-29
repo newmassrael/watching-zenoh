@@ -569,16 +569,11 @@ impl<F: CellFlag> TxRegion<F> {
     #[inline(never)]
     pub fn discard(&self) -> Unwritten {
         let mut unwritten = Unwritten::default();
-        loop {
-            // A record that does not lie in the ring is let go as it is reached, as every other is.
-            let bytes = match self.write_first(<[u8]>::len) {
-                Ok(0) => return unwritten,
-                Ok(bytes) => bytes,
-                Err(RingBroken) => 0,
-            };
+        while let Some(bytes) = self.drop_first() {
             unwritten.frames = unwritten.frames.saturating_add(1);
             unwritten.bytes = unwritten.bytes.saturating_add(bytes);
         }
+        unwritten
     }
 
     /// Drop unwritten the record the stream takes next, where one is published to take: how many
