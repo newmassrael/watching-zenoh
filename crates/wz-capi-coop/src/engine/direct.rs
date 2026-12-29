@@ -20861,11 +20861,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Whether a link of the session keeps a chain of a reply its program is to come back with.
+    /// Whether a link of the session keeps a chain of a reply, its program's to come back with or held.
     #[cfg(all(
         test,
         wz_owes_answers,
-        any(wz_one_link, all(feature = "replay-cache", feature = "link-facts"))
+        any(
+            wz_runtime_link_owes,
+            all(feature = "replay-cache", feature = "link-facts")
+        )
     ))]
     pub(crate) fn keeps_an_answer(&self) -> bool {
         self.direct.slots().flatten().any(|face| {

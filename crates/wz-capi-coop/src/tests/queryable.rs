@@ -2275,8 +2275,8 @@ fn holding_long_replies(
     rid: u32,
 ) -> (super::sim::StandIn, EngineHold<super::sim::IpEngine>, usize) {
     use wz_session_core::session_init_params::TxQueueConf;
-    /// Past the bytes the stack is read of in a step.
-    const LEN: usize = 1_000;
+    /// Past the bytes the stack is read of in a step, and past a frame.
+    const LEN: usize = 1_500;
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
     let engine = sim.open_ip(
         sim.config()
@@ -2327,7 +2327,7 @@ fn steps_of_a_ms(sim: &Sim, engine: &super::sim::IpEngine, done: impl Fn() -> bo
 
 /// A reply the session holds for its link, longer than the room the link has at any one time, goes on
 /// from the fragment that found none, so each reply its program was told went reaches the peer that
-/// asked, and its Final behind them. Turned red by a held reply begun again at each room, which sends its
+/// asked, and its Final behind them. The CONTROL is a chain that stopped. Turned red by a held reply begun again at each room, which sends its
 /// first fragment for as long as the link stands and the reply never (`Session::write_owed`, the name
 /// of its sends).
 #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
@@ -2336,10 +2336,13 @@ fn a_held_reply_longer_than_its_links_room_goes_on_where_it_stopped() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine, went) = holding_long_replies(&sim, 7);
-        assert!(
-            steps_of_a_ms(&sim, &engine, || heard_of(&router, 7).2 == 1),
-            "the answer ends (seed {seed:#x})"
-        );
+        let stopped = std::cell::Cell::new(false);
+        let ends = steps_of_a_ms(&sim, &engine, || {
+            stopped.set(stopped.get() || engine.keeps_an_answer());
+            heard_of(&router, 7).2 == 1
+        });
+        assert!(ends, "the answer ends (seed {seed:#x})");
+        assert!(stopped.get(), "CONTROL: a chain stopped (seed {seed:#x})");
         // One reply was refused to its maker, which the Err says.
         assert_eq!(heard_of(&router, 7), (went, 1, 1), "seed {seed:#x}");
     });
