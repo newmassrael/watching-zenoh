@@ -306,3 +306,29 @@ fn a_reply_another_thread_makes_leaves_in_the_next_step() {
         assert_eq!(Arc::strong_count(&replies), 1, "its get ended: {speaks}");
     }
 }
+
+/// What another thread put before the program closes the session is sent ahead of its Close, whether
+/// or not the peer sent something the session never read. CONTROL: the peer hears none of it before.
+#[test]
+fn a_close_sends_what_another_thread_put_first() {
+    for (at, congestion) in EACH.iter().flat_map(|at| BOTH.map(|of| (at, of))) {
+        for speaks in [false, true] {
+            let case = format!("{at}, {congestion:?}, the peer speaks: {speaks}");
+            let (world, heard) = world(at, 1);
+            if speaks {
+                world.peers[0].put(b"value");
+            }
+            let _ = world.peers[0].step();
+            for nth in 0..3 {
+                assert!(puts(&world, congestion, &[nth]), "{case}: put {nth}");
+            }
+            let _ = world.peers[0].step();
+            assert!(heard[1].lock().unwrap().is_empty(), "CONTROL: {case}");
+            wz_capi_port::SessionDrive::close(&*world.subject.engine);
+            for _ in 0..4 {
+                let _ = world.peers[0].engine.step_reported(0);
+            }
+            assert_eq!(*heard[1].lock().unwrap(), [0, 1, 2], "{case}");
+        }
+    }
+}
