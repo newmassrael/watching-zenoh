@@ -515,6 +515,107 @@ fn what_leaves_between_two_callbacks_is_not_sent_again_by_the_step() {
     });
 }
 
+/// A session no thread ran for longer than its lease is one its group let go of, and what it puts
+/// next is heard all the same, the first put of all: a JOIN leaves ahead of it, or at the step it
+/// makes before the put, whose KeepAlive alone would leave it unknown until its next beacon. The
+/// CONTROL is the other member, which let go of it. Turned red by a put that reads no clock
+/// (`GroupTx::join_if_let_go`), and by a step that ends its tick with a KeepAlive however late
+/// (`GroupStep::own_sends`).
+#[cfg(wz_keeps_between)]
+#[test]
+fn the_first_put_after_a_silence_past_the_lease_is_heard() {
+    /// The lease, the time between two JOINs and the silence, in milliseconds: one just past a
+    /// lease shorter than that time, whose next JOIN is far, and one past a lease of several such
+    /// times, whose JOIN is due with the first put.
+    const SILENCES: [((u64, u64), u64); 2] = [((1_000, 2_500), 1_100), ((10_000, 2_500), 11_000)];
+    each_seed(|seed| {
+        for ((terms, silent_ms), steps_first, after_last_send) in SILENCES
+            .into_iter()
+            .flat_map(|scene| [(scene, false), (scene, true)])
+            .flat_map(|(scene, first)| [(scene, first, false), (scene, first, true)])
+        {
+            let sim = Sim::new(seed);
+            let own = member(&sim, 2, OWN, terms, |policy| {
+                read_alone(policy);
+                #[cfg(feature = "keep-alive-after-send")]
+                if after_last_send {
+                    policy
+                        .select_keep_alive_pace(
+                            wz_session_core::policy::KeepAlivePace::AfterLastSend,
+                        )
+                        .expect("a build of keep-alive-after-send holds after-last-send");
+                }
+                #[cfg(not(feature = "keep-alive-after-send"))]
+                let _ = after_last_send;
+            });
+            let other = member(&sim, 4, OTHER, terms, |_| {});
+            let _handed = sim.beside(&other);
+            sim.reads_until(&own, "the members to know each other", || {
+                holds_it(&other) && own.group_member_zids() == [vec![OTHER; 4]]
+            });
+            let heard = Arc::<AtomicUsize>::default();
+            let into = heard.clone();
+            subscribe(&other, OUT, move |_| {
+                into.fetch_add(1, Ordering::SeqCst);
+            });
+            sim.advance_ms(silent_ms);
+            turn_beside();
+            assert!(!holds_it(&other), "CONTROL: the lease ran out");
+            if steps_first {
+                sim.rest(&own);
+                turn_beside();
+                assert!(holds_it(&other), "met again by the step's JOIN");
+            }
+            put(&own, OUT);
+            put(&own, OUT);
+            sim.reads_until(&own, "both puts after the silence", || {
+                heard.load(Ordering::SeqCst) == 2
+            });
+            SessionDrive::close(&*own);
+        }
+    });
+}
+
+/// A session no thread ran for longer than its lease hears what its members sent meanwhile, each of
+/// them, and holds them still: it reads what waits at its socket before it judges them silent.
+/// Turned red by a step that judges its members after the first datagram, which lets go of every
+/// member but the one that sent it and drops what they put (`StepReads::judge_owed`).
+#[cfg(wz_keeps_between)]
+#[test]
+fn a_session_held_past_the_lease_hears_what_its_members_put_meanwhile() {
+    const LEASE_MS: u64 = 1_000;
+    const TICK_MS: u64 = 100;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let own = member(&sim, 2, OWN, (LEASE_MS, 600_000), read_alone);
+        let others = [(4, OTHER), (5, 0xa2)]
+            .map(|(last, id)| member(&sim, last, id, (LEASE_MS, 600_000), |_| {}));
+        let _handed = others.each_ref().map(|other| sim.beside(other));
+        sim.reads_until(&own, "the members to know each other", || {
+            own.group_member_zids().len() == 2
+                && (others.iter()).all(|other| other.group_member_zids().len() == 2)
+        });
+        let heard = Arc::<AtomicUsize>::default();
+        let into = heard.clone();
+        subscribe(&own, KEY, move |_| {
+            into.fetch_add(1, Ordering::SeqCst);
+        });
+        sim.rest(&own);
+        for _ in 0..2 * LEASE_MS / TICK_MS {
+            sim.advance_ms(TICK_MS);
+            turn_beside();
+        }
+        for other in &others {
+            put(other, KEY);
+        }
+        turn_beside();
+        sim.rest(&own);
+        assert_eq!(heard.load(Ordering::SeqCst), 2, "a put of each member");
+        assert_eq!(own.group_member_zids().len(), 2, "each a member still");
+        SessionDrive::close(&*own);
+    });
+}
+
 /// The session's own lease task beside the read.
 #[cfg(all(feature = "lease-beside-read", feature = "model"))]
 mod by_the_lease_task {

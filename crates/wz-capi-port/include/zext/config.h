@@ -114,7 +114,9 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * place of the one the document names. zext_config_apply_document hands the
  * config a zenoh JSON5 document, so the document a zenoh-c program opens with
  * configures these sessions alike; a second call replaces what the first's
- * zext member stated. Since revision
+ * zext member stated, all of it, whether or not the second document has the
+ * member, and leaves every other value the first stated and the second does
+ * not. Since revision
  * @abi-revision(cfgfile-1207-document-members) its other members are read
  * too, where before every one was stepped over: its mode, the endpoints and
  * timeouts of connect and listen, its scouting and its timestamping are
@@ -131,14 +133,24 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * tx-no-progress-deadline and beside one the session states, the shorter
  * ending it; a link that states send_ms (zext/links.h) waits that instead.
  * drop/wait_before_drop and drop/max_wait_before_drop_fragments are how long
- * one that may be dropped waits, and how much longer its fragments may have
- * it wait; at a wait_before_drop of 0 it waits for nothing, not for another
+ * one that may be dropped waits, for all of its peers together, and how much
+ * longer its fragments may have it wait. A peer waited for in vain loses that
+ * message alone, and the messages after it are dropped there at once while it
+ * has no room, until it took all it was behind with then. At a
+ * wait_before_drop of 0 such a message waits for nothing, not for another
  * thread's put that is writing to the same peer either, and is dropped behind
- * it though the peer has room, as zenoh-pico's is. A name zenoh's config does not have, a
- * value of a form it does not take (null for an object such as connect or
- * scouting among them), a member stated twice, mode "router", more than one
- * locator of listen/endpoints, an id or a namespace other than null and a
- * scouting interface other than "auto" answer ZEXT_ERR_CONFIG_INVALID_VALUE,
+ * it though the peer has room, as zenoh-pico's is in a client and on a group;
+ * a zenoh-pico peer's waits there with no bound. A program whose threads put
+ * beside one another and that does not want this states a short wait, as
+ * 10000 (10 ms). At a wait_before_close of 0 a message that may not be dropped
+ * waits for nothing: it is given up at once where the link has no room for it. A
+ * wait no document states is the build's own, its limits WAIT_BEFORE_DROP_US
+ * (100 ms unless the build states another) and WAIT_BEFORE_CLOSE_US (5 seconds).
+ * A name zenoh's config does not have, a value of a form it
+ * does not take (null for an object such as connect or scouting among them),
+ * a member stated twice, mode "router", more than one locator of
+ * listen/endpoints, an id or a namespace other than null and a scouting
+ * interface other than "auto" answer ZEXT_ERR_CONFIG_INVALID_VALUE,
  * values the config's keys have no room for ZEXT_ERR_CONFIG_FAILED_INSERT, and
  * the config is left as it was. In a build with the shared-key-ids capability
  * the member's zext/key-ids states the key ids every node shares (dictionary,

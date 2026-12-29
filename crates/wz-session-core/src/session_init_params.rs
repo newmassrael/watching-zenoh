@@ -550,17 +550,19 @@ impl KeepAliveConf {
     }
 }
 
-/// R2923 — how long a DROPPABLE message waits for room on its conduit's link
-/// before it is dropped, in microseconds: upstream's default
-/// `transport/link/tx/queue/congestion_control/drop/wait_before_drop`
+/// How long a DROPPABLE message waits for room on its conduit's link before it is dropped, in
+/// microseconds, where nothing of the session states it: the build's
+/// ([`crate::caps::WAIT_BEFORE_DROP_US`]), which is upstream's default
+/// `transport/link/tx/queue/congestion_control/drop/wait_before_drop` unless the build states another
 /// (`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`).
-pub const WAIT_BEFORE_DROP_US: u64 = 1_000;
+pub const WAIT_BEFORE_DROP_US: u64 = crate::caps::WAIT_BEFORE_DROP_US as u64;
 
-/// R2923 — how long a BLOCKING message waits for room before the session is
-/// closed as unresponsive, in microseconds: upstream's default
-/// `transport/link/tx/queue/congestion_control/block/wait_before_close`
-/// (`commons/zenoh-config/src/defaults.rs` @ `wait_before_close: 5000000,`).
-pub const WAIT_BEFORE_CLOSE_US: u64 = 5_000_000;
+/// How long a BLOCKING message waits for room before the session is closed as unresponsive, in
+/// microseconds, where nothing of the session states it: the build's
+/// ([`crate::caps::WAIT_BEFORE_CLOSE_US`]), which is upstream's default
+/// `transport/link/tx/queue/congestion_control/block/wait_before_close` unless the build states
+/// another (`commons/zenoh-config/src/defaults.rs` @ `wait_before_close: 5000000,`).
+pub const WAIT_BEFORE_CLOSE_US: u64 = crate::caps::WAIT_BEFORE_CLOSE_US as u64;
 
 /// R2924 — a session's outbound queue configuration: upstream's
 /// `transport/link/tx/queue` section as far as a session acts on it — the
@@ -723,12 +725,22 @@ pub const MAX_WAIT_BEFORE_DROP_FRAGMENTS_US: u64 = 50_000;
 
 /// The `tx-no-progress-deadline` policy of `policy`, in the form [`TxQueueConf::no_progress_us`]
 /// carries it: the window of `TX_NO_PROGRESS_WINDOW_US` as `limits` holds it when the policy is
-/// on, and none (upstream's behaviour) when it is off.
+/// on, and none (upstream's behaviour) when it is off. A window no shorter than the build's total
+/// wait ends with it, so a build that states a shorter wait and no window opens
+/// ([`TxQueueConf::validate`]), and one that waits for nothing has no window.
 const fn no_progress_us(policy: &SessionPolicy, limits: &SessionLimits) -> Option<u64> {
-    if policy.tx_no_progress_deadline() {
-        Some(limits.tx_no_progress_window_us() as u64)
-    } else {
+    /// The window's most, the end of its declared range.
+    const MOST_US: u64 = 5_000_000;
+    if !policy.tx_no_progress_deadline() {
+        return None;
+    }
+    let window_us = limits.tx_no_progress_window_us() as u64;
+    if WAIT_BEFORE_CLOSE_US >= MOST_US || window_us <= WAIT_BEFORE_CLOSE_US {
+        Some(window_us)
+    } else if WAIT_BEFORE_CLOSE_US == 0 {
         None
+    } else {
+        Some(WAIT_BEFORE_CLOSE_US)
     }
 }
 
@@ -1851,8 +1863,32 @@ mod no_progress_tests {
             TxQueueConf::pico_of_snapshot(&on, &SessionLimits::defaults()),
         ] {
             assert_eq!(queue.wait_before_close_us, WAIT_BEFORE_CLOSE_US);
-            assert_eq!(queue.no_progress_us, Some(WAIT_BEFORE_CLOSE_US));
+            let window_us = SessionLimits::defaults().tx_no_progress_window_us() as u64;
+            let window_us = window_us.min(WAIT_BEFORE_CLOSE_US);
+            assert_eq!(queue.no_progress_us, (window_us != 0).then_some(window_us));
+            assert_eq!(queue.validate(), Ok(()));
         }
+    }
+
+    /// Every queue of a build waits as the build's limits say, and so does the write of a link no
+    /// session has named a wait to. A leg runs it in a build that states both. Turned red by a wait
+    /// that is a number of the source beside its limit.
+    #[test]
+    fn every_queue_of_a_build_waits_as_its_limits_say() {
+        let drop_us = crate::caps::WAIT_BEFORE_DROP_US as u64;
+        let close_us = crate::caps::WAIT_BEFORE_CLOSE_US as u64;
+        for (queue, waits) in [
+            (TxQueueConf::upstream(), (drop_us, close_us)),
+            (zenoh_queue(), (drop_us, close_us)),
+            (pico_queue(), (close_us, close_us)),
+        ] {
+            assert_eq!(
+                (queue.wait_before_drop_us, queue.wait_before_close_us),
+                waits
+            );
+            assert_eq!(queue.validate(), Ok(()));
+        }
+        assert_eq!(crate::link::TxPipeline::DEFAULT.write_wait_us, close_us);
     }
 
     /// `PICO_TX_QUEUE_SIZE` with nothing stated: the pico queue holds the build's size for every
