@@ -162,7 +162,7 @@ pub(super) struct SendWait {
     #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
     droppable: bool,
     /// The one wait of a message that may be dropped, which a wait it made before this one began.
-    #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
+    #[cfg(all(feature = "push", wz_send_waits))]
     began: DropWait,
     /// Whether the message is block-first and waits for its priority's place at a link
     /// ([`Self::goes_first`]).
@@ -226,14 +226,20 @@ pub(super) struct SendWait {
 /// The one wait of a message that may be dropped for its links' room, whatever it waits behind and
 /// however often it is asked: when it began, on the session's clock, zero before it did. A turn on a
 /// held send place is of it too (`Session::place_in_turn`), so all a put is held for is one wait.
-#[cfg(all(any(feature = "push", wz_face_writes), not(wz_one_link)))]
+#[cfg(all(
+    any(wz_face_writes, all(feature = "push", wz_send_waits)),
+    not(wz_one_link)
+))]
 pub(super) struct DropWait(core::cell::Cell<u64>);
 
 /// The one wait of a leg that may be dropped; `None` for one that may not be.
 #[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
 pub(super) type Drops<'w> = Option<&'w DropWait>;
 
-#[cfg(all(any(feature = "push", wz_face_writes), not(wz_one_link)))]
+#[cfg(all(
+    any(wz_face_writes, all(feature = "push", wz_send_waits)),
+    not(wz_one_link)
+))]
 impl DropWait {
     /// A wait that has not begun.
     pub(super) const fn new() -> Self {
@@ -347,7 +353,7 @@ impl SendWait {
         Self {
             #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
             droppable,
-            #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
+            #[cfg(all(feature = "push", wz_send_waits))]
             began: DropWait::new(),
             #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
             first: core::cell::Cell::new(false),
@@ -524,7 +530,7 @@ impl SendWait {
     }
 
     /// The message's one wait where it may be dropped, begun or not.
-    #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
+    #[cfg(all(feature = "push", any(wz_face_writes, wz_dial_alone)))]
     pub(super) const fn began(&self) -> &DropWait {
         &self.began
     }
