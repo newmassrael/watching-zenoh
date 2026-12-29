@@ -15643,8 +15643,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Read what the peers of the links that wrote all they held send, at `now_us` of the drain of
-    /// the others, waiting for none, unless a reader sits in the seat: the drain takes as long as its
-    /// slowest link, and a peer that no one reads meanwhile may be waiting to send before it reads on.
+    /// the others, waiting for none, unless a reader of another thread sits in the seat: the drain
+    /// takes as long as its slowest link, and a peer that no one reads meanwhile may be waiting to send
+    /// before it reads on. A close made inside a call of this thread's own read finds that read in the
+    /// seat, with the read slot of the row it turns: the links are read where their faces' places hold
+    /// them, no slot taken again (`LinkSupervisor::read_out_turn`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(super) fn read_out_beside_the_drain(&self, now_us: u64) {
         // A peer that stands closed on this thread reads in its turns alone.
@@ -15656,13 +15659,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let seat = self.seat.sit_after_a_mark(self);
         #[cfg(not(feature = "threads"))]
         let seat = self.seat.sit(self);
-        if seat.is_some() {
+        #[cfg(feature = "threads")]
+        let mine = seat.is_none() && self.seat.sits_here();
+        #[cfg(not(feature = "threads"))]
+        let mine = seat.is_none();
+        // Another read may turn a row beside this one's, each under its row's slot, which is tried.
+        #[cfg(wz_leaders)]
+        let by_rows = seat.is_some() || (mine && !self.sole_reader);
+        #[cfg(not(wz_leaders))]
+        let by_rows = seat.is_some();
+        if by_rows {
             self.close_rows(&mut HoldersWait::none(), |_, read| {
                 if let Some(pump) = pump_of(read) {
                     self.read_out_turn(pump.link(), now_us);
                 }
                 true
             });
+        } else if mine {
+            #[cfg(all(wz_send_lock, wz_in_place))]
+            let _send = self.send_held();
+            let held = self.lock_called();
+            let core = &held.0;
+            core.engine
+                .transport
+                .links
+                .read_out_turn(&core.faces, now_us);
         }
     }
 
