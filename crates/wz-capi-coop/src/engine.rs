@@ -4414,6 +4414,9 @@ pub(crate) struct Takes {
     /// The answers a link's read left where the link holds them (`DirectSink::leaves_behind`).
     #[cfg(wz_leaves_answers)]
     pub(crate) answers_left: core::sync::atomic::AtomicUsize,
+    /// The Declares a link's read left where the link holds them (`DirectSink::leaves_declare`).
+    #[cfg(wz_leaves_declares)]
+    pub(crate) declares_left: core::sync::atomic::AtomicUsize,
     /// The holds of the peers' declarations let go of as a read's (`Session::let_go_quiet`).
     #[cfg(feature = "declare")]
     pub(crate) quiet_ends: core::sync::atomic::AtomicUsize,
@@ -21155,6 +21158,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         None => return,
                     },
                 };
+                // A place of the room is free from here: a link whose Declare found none is read on.
+                #[cfg(wz_leaves_declares)]
+                self.read_left_declares();
                 // The undeclare that waits for the call lets the sink go once told. With one
                 // thread no undeclare waits on a call.
                 #[cfg(feature = "threads")]
