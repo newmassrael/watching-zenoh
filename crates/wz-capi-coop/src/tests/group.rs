@@ -10376,8 +10376,9 @@ mod in_place {
 #[test]
 fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
+    use wz_session_core::policy::KeyWireForm;
     use wz_session_core::push_build::{build_push_aliased, build_push_literal};
-    use wz_session_core::shared_key_ids::KeyIds;
+    use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
     use wz_session_core_test_support as fx;
 
     use super::group_said::{beacon, hand_in};
@@ -10400,7 +10401,10 @@ fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
                     &network,
                     1,
                     member_config(1, GROUP),
-                    crate::OpenKeyIds::shared(ids),
+                    crate::OpenKeyIds::new(KeyIdsAtOpen {
+                        ids: Some(ids),
+                        links: vec![(GROUP.to_owned(), KeyWireForm::Shared)],
+                    }),
                 )
                 .expect("the member joins");
             let (on_own, on_named) = (subscribe(&session, OWN), subscribe(&session, NAMED));
@@ -10440,6 +10444,62 @@ fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
                 *on_named.lock().unwrap(),
                 named,
                 "on the dictionary's key, {declared:?} declared under {id} (seed {seed:#x})"
+            );
+            SessionDrive::close(&*session);
+        }
+    });
+}
+
+/// A member's put by an id it never declared names the dictionary's key in a group of the `shared`
+/// form, which says that its members hold the dictionary, and no key in a group of the declared
+/// one. The CONTROL is the put on a literal key after it, which both hear. Turned red by a group's
+/// face that reads the dictionary whatever the group's form, or by one never told its form
+/// (`FaceLinks::link_tables`).
+#[cfg(all(feature = "shared-key-ids", feature = "push"))]
+#[test]
+fn an_undeclared_id_names_the_dictionarys_key_only_in_a_group_of_the_shared_form() {
+    use wz_session_core::frame_encode::encode_frame_with_push;
+    use wz_session_core::policy::KeyWireForm;
+    use wz_session_core::push_build::{build_push_aliased, build_push_literal};
+    use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+
+    use super::group_said::{beacon, hand_in};
+
+    const NAMED: &str = "demo/dictionary/key";
+    each_seed(|seed| {
+        for (form, expected) in [
+            (KeyWireForm::Shared, vec![b"by-id".to_vec()]),
+            (KeyWireForm::Declared, vec![]),
+        ] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let ids = KeyIds::new([(41, NAMED)]).expect("a valid dictionary");
+            let session = turns
+                .open_holding(
+                    &network,
+                    1,
+                    member_config(1, GROUP),
+                    crate::OpenKeyIds::new(KeyIdsAtOpen {
+                        ids: Some(ids),
+                        links: vec![(GROUP.to_owned(), form)],
+                    }),
+                )
+                .expect("the member joins");
+            let on_named = subscribe(&session, NAMED);
+            let mark = subscribe(&session, "demo/mark");
+            hand_in(&network, 1, 9, &beacon(9));
+            let by_id = build_push_aliased(41, None, b"by-id").expect("a put by the id");
+            let literal = build_push_literal("demo/mark", b"mark").expect("a put by the key");
+            for (sn, push) in (0u64..).zip([by_id, literal]) {
+                hand_in(&network, 1, 9, &encode_frame_with_push(sn, push, true));
+            }
+            turns.until("the put on the literal key", || {
+                !mark.lock().unwrap().is_empty()
+            });
+            assert_eq!(
+                *on_named.lock().unwrap(),
+                expected,
+                "a group under {form:?} (seed {seed:#x})"
             );
             SessionDrive::close(&*session);
         }

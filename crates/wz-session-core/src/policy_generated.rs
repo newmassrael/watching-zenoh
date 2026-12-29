@@ -1408,9 +1408,10 @@ impl Default for HandshakeCookie {
 /// sent the declared form, and a reply on the key of a query that came by an id of the
 /// dictionary names it by that id and rest, its mapping bit turned. A peer that does not
 /// hold the same dictionary cannot read what `shared` sends, so both ends of the link must
-/// hold it. Every node that holds the dictionary reads an id only the dictionary names,
-/// whatever its own value. The value is the session's, and an endpoint the configuration
-/// dials or listens on may be stated a value of its own (zext/key-ids/links,
+/// hold it, and a node reads an id its peer declared no key by in the dictionary only on a
+/// link of `shared`: on any other link the peer numbers keys of its own, and such an id
+/// names nothing. The value is the session's, and an endpoint the configuration dials or
+/// listens on may be stated a value of its own (zext/key-ids/links,
 /// zext_config_set_key_wire_form), which every link to or from that endpoint takes. A
 /// session opened with `shared`, for itself or an endpoint, and no dictionary is refused,
 /// and so is one whose value is not `declared` in a build without the key-wire-forms
