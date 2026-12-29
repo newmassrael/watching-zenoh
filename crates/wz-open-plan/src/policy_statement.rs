@@ -344,11 +344,17 @@ impl core::fmt::Display for InterceptorCompileError {
             #[cfg(feature = "access-acl")]
             Self::AccessControl(e) => write!(f, "access_control cannot be compiled: {e:?}"),
             #[cfg(feature = "access-quota")]
-            Self::LowPassFilter => f.write_str("low_pass_filter holds a literal wz does not know"),
+            Self::LowPassFilter => {
+                f.write_str("low_pass_filter holds a literal this build does not know")
+            }
             #[cfg(feature = "access-downsampling")]
-            Self::Downsampling => f.write_str("downsampling holds a literal wz does not know"),
+            Self::Downsampling => {
+                f.write_str("downsampling holds a literal this build does not know")
+            }
             #[cfg(feature = "access-qos-overwrite")]
-            Self::QosOverwrite => f.write_str("qos/network holds a literal wz does not know"),
+            Self::QosOverwrite => {
+                f.write_str("qos/network holds a literal this build does not know")
+            }
             // Every variant is behind a feature: with none on the type has no value, and a
             // reference to it is still taken to hold one, so the match needs its empty form.
             #[cfg(not(any(
