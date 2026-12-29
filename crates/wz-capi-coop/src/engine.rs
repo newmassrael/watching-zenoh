@@ -8083,7 +8083,7 @@ struct DeclareLeft {
 /// replaces (`PortReply::refuse`), so it is told the end its answer gave it. What cut a get short is
 /// told the program by the error reply before its end, so the port's outcome says no more of it. One
 /// made while links were still to be opened lost no node it asked: who asks for a history is told of
-/// each node the opening comes to (`Session::opening_node_after`), and would ask all of them again
+/// each node the opening comes to (`Session::node_after`), and would ask all of them again
 /// for a cut.
 #[cfg(feature = "query")]
 fn outcome_of(fate: GetFate) -> wz_capi_port::GetOutcome {
@@ -16346,9 +16346,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine.node_came();
         #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
         {
-            let opened = self.engine.get_room.number_in_opening();
+            let came = self.engine.get_room.nodes_came();
+            let later = !self.engine.get_room.opens();
             if let Some(place) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-                place.facts.number(opened);
+                place.facts.number(came, later);
             }
         }
         // The count of the faces' changes its coming up made is the link's alone: a link that
@@ -30038,24 +30039,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The session's [`SessionApi::opening_node_after`]: the first of the faces whose links came up
-    /// while the session's opening stood, past the `since`th node, that is up still. A node that
-    /// went meanwhile has nothing to ask.
+    /// The session's [`SessionApi::node_after`]: the first of the faces whose links came up past the
+    /// `since`th node, while the session's opening stood or, `later`, whenever, that is up still. A
+    /// node that went meanwhile has nothing to ask.
     // Read and noted under the lock a link comes up under.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     #[cold]
     #[inline(never)]
-    pub(crate) fn opening_node_after(&self, since: u32) -> wz_capi_port::OpeningNode {
-        use wz_capi_port::OpeningNode;
+    pub(crate) fn node_after(&self, since: u32, later: bool) -> wz_capi_port::NextNode {
+        use wz_capi_port::NextNode;
         let Some(mut held) = self.live() else {
-            return OpeningNode::Over;
+            return NextNode::Over;
         };
         let core = &mut held.0;
+        // Each walk of a column that waits asks, and most find that no node came.
+        let moved = core.engine.get_room.nodes_came() != since;
         let next = core
             .faces
             .placed()
+            .filter(|_| moved)
             .filter_map(|(_, place)| {
-                let count = place.facts.opened();
+                let count = place.facts.came(later);
                 // The count wraps, so a node came after another where it is less than half of it on.
                 let after = count.wrapping_sub(since);
                 let comes = count != 0 && after != 0 && after <= u32::MAX / 2;
@@ -30064,13 +30068,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
             .min_by_key(|(after, ..)| *after);
         match next {
-            Some((_, count, peer)) => OpeningNode::Came {
+            Some((_, count, peer)) => NextNode::Came {
                 count,
                 // A build that asks no one node by name asks every node it reaches again.
                 node: peer.filter(|_| cfg!(feature = "get-to-peer")),
             },
-            None if core.engine.get_room.awaits_opening() => OpeningNode::Awaited,
-            None => OpeningNode::Over,
+            None if core.engine.get_room.awaits_next(later) => NextNode::Awaited,
+            None => NextNode::Over,
+        }
+    }
+
+    /// The session's [`SessionApi::node_after`] of a build whose open waits for its one link: no
+    /// node comes of an opening, and a later one is that link's, made again.
+    #[cfg(all(feature = "advanced", feature = "query", not(feature = "listen")))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn node_after(&self, since: u32, later: bool) -> wz_capi_port::NextNode {
+        use wz_capi_port::NextNode;
+        if !later {
+            return NextNode::Over;
+        }
+        if self.awaits_node_after(since, None) || self.awaits_node() {
+            return NextNode::Awaited;
+        }
+        NextNode::Came {
+            count: self.nodes_came(),
+            node: None,
         }
     }
 
@@ -31435,10 +31458,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::awaits_node_after(self, since, by_ms)
     }
 
-    #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+    #[cfg(all(feature = "advanced", feature = "query"))]
     #[inline(always)]
-    fn opening_node_after(&self, since: u32) -> wz_capi_port::OpeningNode {
-        Session::opening_node_after(self, since)
+    fn node_after(&self, since: u32, later: bool) -> wz_capi_port::NextNode {
+        Session::node_after(self, since, later)
     }
 
     #[cfg(all(
