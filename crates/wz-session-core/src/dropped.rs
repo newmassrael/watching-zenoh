@@ -7,8 +7,8 @@
 //! a kind the build reads nothing of, or whose id names no kind at all, whose end is unknown, so
 //! what follows it in its frame goes with it; and a reply, or the end of the replies, to a request
 //! no query of the session waits for. A third is read and not kept: a declaration the rows of the
-//! face have no place for. So is an Interest past those a session keeps of a peer, which is told
-//! every subscriber from then on. And a query past those a session keeps unanswered is handed to no
+//! face have no place for. So is an Interest past those a session keeps of a peer, whose
+//! publisher is told that a subscriber stands. And a query past those a session keeps unanswered is handed to no
 //! queryable, its requester answered with an error. A node past the members a session holds of a
 //! group is heard no further, and a message sent in fragments that finds no buffer to rejoin in, or
 //! is longer than the longest the session rejoins, is lost: its sender cannot know the bound and is
@@ -58,6 +58,9 @@ pub enum Dropped {
     /// A key the peer declared by an id, which found no room: the peer's rows or those its session's
     /// peers share are full, the keys' arena is, or the key is longer than one a session keeps.
     KeyId,
+    /// A put or a query on a key of this many bytes, named by an id with more after it, past the
+    /// longest a session composes ([`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES)).
+    KeyLength(usize),
     /// The first Interest of the peer's link in the session's later subscribers that found no room:
     /// the peer's rows or those its session's peers share are full, the keys' arena is, or its key
     /// is longer than one a session keeps.
@@ -139,35 +142,36 @@ impl core::fmt::Display for Dropped {
                     DeclKind::Queryable => ("queryable", "every get is asked of the peer"),
                     DeclKind::Token => (
                         "liveliness token",
-                        "no liveliness subscriber is told of it, and an advanced subscriber asks \
-                         every publisher's history for it unless its key is too long",
+                        "liveliness subscribers miss it, advanced ones query all",
                     ),
                 };
                 write!(
                     f,
-                    "kept no row of a {what} the peer declared, past the declarations a session \
-                     holds of a peer (MAX_REMOTE_DECLS) or of all (SESSION_MAX_REMOTE_DECLS), the \
-                     bytes of its keys (KEY_ARENA_BYTES) or the longest key: {so}"
+                    "kept no row of a peer's {what} (MAX_REMOTE_DECLS, SESSION_MAX_REMOTE_DECLS, \
+                     KEY_ARENA_BYTES or too long a key): {so}"
                 )
             }
             Self::KeyId => f.write_str(
-                "kept no row of a key the peer declared by an id, past the keys a session holds of \
-                 a peer (MAX_PEER_KEYEXPR_ALIASES) or of all (SESSION_MAX_PEER_KEYEXPR_ALIASES), \
-                 the bytes of its keys (KEY_ARENA_BYTES) or the longest key: a message that names \
-                 the id is dropped",
+                "kept no row of a peer's key id (MAX_PEER_KEYEXPR_ALIASES, \
+                 SESSION_MAX_PEER_KEYEXPR_ALIASES, KEY_ARENA_BYTES or too long a key): messages \
+                 that name it are dropped",
+            ),
+            Self::KeyLength(len) => write!(
+                f,
+                "dropped a put or a query on a key of {len} bytes, past the longest a session reads \
+                 of a peer, {}",
+                crate::caps::PEER_KEYEXPR_BYTES
             ),
             Self::Interest => f.write_str(
-                "kept no row of an Interest of the peer in later subscribers, past the Interests a \
-                 session holds of a peer (MAX_INBOUND_SUB_INTERESTS) or of all \
-                 (SESSION_MAX_INBOUND_SUB_INTERESTS), the bytes of its keys (KEY_ARENA_BYTES) or the \
-                 longest key: until its link is lost the peer is told every subscriber by the \
-                 subscriber's own key, which opens no zenoh-pico client's publisher on another key",
+                "kept no row of a peer's Interest (MAX_INBOUND_SUB_INTERESTS, \
+                 SESSION_MAX_INBOUND_SUB_INTERESTS, KEY_ARENA_BYTES or too long a key): its \
+                 publisher sends though none hears",
             ),
             Self::Query(request) => write!(
                 f,
-                "refused the query of request {request}, past the queries a session keeps \
-                 unanswered (MAX_PENDING_FINALS): no queryable is asked it, and its requester is \
-                 answered with an error"
+                "refused the query of request {request}, past the queries kept unanswered \
+                 (MAX_PENDING_FINALS): no queryable is asked it, its requester is answered with an \
+                 error"
             ),
             Self::Member { zid, .. } => {
                 let mut id = [0u8; 16];
@@ -177,9 +181,8 @@ impl core::fmt::Display for Dropped {
                 let mut nibbles = [b'0'; 32];
                 write!(
                     f,
-                    "turned away node {}, past the members a session holds of a group \
-                     (MAX_GROUP_MEMBERS, or the fewer the group's max_sessions states): nothing \
-                     it sends is heard until a member leaves",
+                    "turned away node {}, past the members a group holds (MAX_GROUP_MEMBERS, or \
+                     its max_sessions): nothing it sends is heard until a member leaves",
                     crate::text_out::hexadecimal(u128::from_le_bytes(id), &mut nibbles)
                 )
             }
@@ -188,9 +191,8 @@ impl core::fmt::Display for Dropped {
                  under way",
             ),
             Self::Overlong => f.write_str(
-                "dropped a message sent in fragments: with its key and its headers it is longer than \
-                 the longest a session rejoins (PICO_FRAG_MAX_BYTES, or the session's \
-                 transport/link/rx/max_message_size)",
+                "dropped a message sent in fragments: with its key and its headers it is past the \
+                 longest rejoined (PICO_FRAG_MAX_BYTES, or transport/link/rx/max_message_size)",
             ),
         }
     }
@@ -222,8 +224,8 @@ impl DroppedLog {
     /// log is told of it: `None` for a repeat between two doublings, and always in a build
     /// without the `log` feature.
     ///
-    /// An Interest past the rows is counted by what it leaves with the peer, told every subscriber
-    /// from the first one on: its caller says that one, and no more.
+    /// An Interest past the rows is counted by the peer's side, whose caller says the first since
+    /// the link came up, and no more.
     pub fn count(&mut self, what: &Dropped) -> Option<u32> {
         #[cfg(feature = "log")]
         {
@@ -239,7 +241,8 @@ impl DroppedLog {
                 Dropped::Declaration(DeclKind::Subscriber) => (3, false),
                 Dropped::Declaration(DeclKind::Queryable) => (4, false),
                 Dropped::Declaration(DeclKind::Token) => (5, false),
-                Dropped::KeyId => (6, false),
+                // One count, as both are keys past what a session holds of a peer.
+                Dropped::KeyId | Dropped::KeyLength(_) => (6, false),
                 Dropped::Query(_) => (7, false),
                 Dropped::Interest => return Some(1),
                 Dropped::Fragments | Dropped::Overlong => {
@@ -271,7 +274,7 @@ impl DroppedLog {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeclKind, Dropped, DroppedLog, Undecoded};
+    use super::{DeclKind, Dropped, DroppedLog, RequestId, Undecoded};
 
     /// A declaration of each kind, refused a row.
     const REFUSED: [Dropped; 3] = [
@@ -351,6 +354,7 @@ mod tests {
         assert!(!Dropped::RepliesEnd(999).is_error());
         assert!(REFUSED.iter().all(|refused| !refused.is_error()));
         assert!(!Dropped::KeyId.is_error());
+        assert!(!Dropped::KeyLength(1025).is_error());
         assert!(!Dropped::Interest.is_error());
         assert!(!Dropped::Query(999).is_error());
         assert!(!turned_away(1).is_error());
@@ -422,31 +426,58 @@ mod tests {
         );
     }
 
+    /// A drop's line of the log is whole in a message of the default `LOG_MESSAGE_BYTES` behind the
+    /// longest name of a link over IPv6 and ahead of a count of four digits, whatever ids it names.
+    #[test]
+    fn no_drops_line_is_cut() {
+        const LINE: usize = 256;
+        let around = "link to tcp/[2001:db8:85a3:1234:5678:8a2e:3700:7334]:65535: ; 4096 so far";
+        let named = [
+            Dropped::Undecoded(Undecoded {
+                kind: 0x1F,
+                bytes: 65_535,
+            }),
+            Dropped::Reply(RequestId::MAX),
+            Dropped::RepliesEnd(RequestId::MAX),
+            Dropped::KeyId,
+            Dropped::Interest,
+            Dropped::Query(RequestId::MAX),
+            Dropped::Member {
+                zid: [0xFF; 16].into(),
+                so_far: 1,
+            },
+            Dropped::Fragments,
+            Dropped::Overlong,
+        ];
+        for what in named.into_iter().chain(REFUSED) {
+            let text = alloc::format!("{what}");
+            assert!(
+                around.len() + text.len() <= LINE,
+                "{} B: {text}",
+                text.len()
+            );
+        }
+    }
+
     /// A declaration refused a row names its kind, each limit that bounds the rows and what the
-    /// session then does without it; a
-    /// token's says that every publisher's history is asked for it. Turned red by two kinds of one text.
+    /// session then does without it; a token's says what an advanced subscriber does too. Turned red
+    /// by two kinds of one text.
     #[test]
     fn a_refused_declaration_names_its_kind_and_what_goes_without_it() {
         let what = [
-            ("a subscriber the", "every put is sent to the peer"),
-            ("a queryable the", "every get is asked of the peer"),
+            ("a peer's subscriber (", "every put is sent to the peer"),
+            ("a peer's queryable (", "every get is asked of the peer"),
             (
-                "a liveliness token the",
-                "no liveliness subscriber is told of it, and an advanced subscriber asks every \
-                 publisher's history for it unless its key is too long",
+                "a peer's liveliness token (",
+                "liveliness subscribers miss it, advanced ones query all",
             ),
         ];
         for (refused, (named, so)) in REFUSED.iter().zip(what) {
             let text = alloc::format!("{refused}");
             assert!(text.starts_with("kept no row of "), "{text}");
             assert!(text.contains(named) && text.ends_with(so), "{text}");
-            for limit in [
-                "(MAX_REMOTE_DECLS)",
-                "(SESSION_MAX_REMOTE_DECLS)",
-                "(KEY_ARENA_BYTES)",
-            ] {
-                assert!(text.contains(limit), "{text}");
-            }
+            let limits = "(MAX_REMOTE_DECLS, SESSION_MAX_REMOTE_DECLS, KEY_ARENA_BYTES ";
+            assert!(text.contains(limits), "{text}");
         }
     }
 
@@ -455,30 +486,58 @@ mod tests {
     #[test]
     fn a_refused_key_names_the_limits_it_was_past() {
         let text = alloc::format!("{}", Dropped::KeyId);
-        assert!(text.starts_with("kept no row of a key "), "{text}");
+        assert!(
+            text.starts_with("kept no row of a peer's key id "),
+            "{text}"
+        );
         for limit in [
-            "(MAX_PEER_KEYEXPR_ALIASES)",
-            "(SESSION_MAX_PEER_KEYEXPR_ALIASES)",
-            "(KEY_ARENA_BYTES)",
+            "(MAX_PEER_KEYEXPR_ALIASES, ",
+            " SESSION_MAX_PEER_KEYEXPR_ALIASES, ",
+            " KEY_ARENA_BYTES ",
         ] {
             assert!(text.contains(limit), "{text}");
         }
-        assert!(text.ends_with("names the id is dropped"), "{text}");
+        assert!(text.ends_with("that name it are dropped"), "{text}");
     }
 
-    /// An Interest refused a row names each limit that bounds them and what its peer is told instead.
+    /// A message on a key past the longest a session reads of a peer says how long the key was and
+    /// how long one may be, and is counted with the keys kept no row of. Turned red by a count of its
+    /// own, which every face's row would grow by.
+    #[test]
+    fn a_message_on_a_key_too_long_names_its_length_and_the_longest() {
+        let past = Dropped::KeyLength(1025);
+        let text = alloc::format!("{past}");
+        assert!(
+            text.starts_with("dropped a put or a query on a key of 1025 bytes"),
+            "{text}"
+        );
+        let longest = alloc::format!("{}", crate::caps::PEER_KEYEXPR_BYTES);
+        assert!(text.ends_with(&longest), "{text}");
+        #[cfg(feature = "log")]
+        {
+            let mut log = DroppedLog::default();
+            assert_eq!(log.count(&Dropped::KeyId), Some(1));
+            assert_eq!(log.count(&past), Some(2));
+            assert_eq!(log.count(&past), None);
+        }
+    }
+
+    /// An Interest refused a row names each limit that bounds them and what its asker does.
     #[test]
     fn a_refused_interest_names_the_limits_it_was_past() {
         let text = alloc::format!("{}", Dropped::Interest);
-        assert!(text.starts_with("kept no row of an Interest "), "{text}");
+        assert!(
+            text.starts_with("kept no row of a peer's Interest "),
+            "{text}"
+        );
         for limit in [
-            "(MAX_INBOUND_SUB_INTERESTS)",
-            "(SESSION_MAX_INBOUND_SUB_INTERESTS)",
-            "(KEY_ARENA_BYTES)",
+            "(MAX_INBOUND_SUB_INTERESTS, ",
+            " SESSION_MAX_INBOUND_SUB_INTERESTS, ",
+            " KEY_ARENA_BYTES ",
         ] {
             assert!(text.contains(limit), "{text}");
         }
-        assert!(text.contains("told every subscriber"), "{text}");
+        assert!(text.ends_with("sends though none hears"), "{text}");
     }
 
     /// A node a group has no row for names the limit it was past and what follows, and a message with

@@ -775,7 +775,7 @@
               "x-zext-wire": "visible"
             },
             "tx-held-wait": {
-              "description": "What a droppable message does when its conduit or its session is held by another send.",
+              "description": "What a droppable message does when another send waits for room on its conduit.",
               "enum": [
                 "off",
                 "on"
@@ -1400,7 +1400,7 @@
                 "tick",
                 "after-last-send"
               ],
-              "default": "tick",
+              "default": "after-last-send",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",

@@ -213,3 +213,141 @@ fn a_link_compresses_only_when_both_ends_offer_it() {
     two_sessions_exchange_puts(compressing, client_config, false);
     two_sessions_exchange_puts(client_config, compressing, false);
 }
+
+/// A close of a session whose links compress sends its peer every put it accepted: the peer reads
+/// nothing until the close has waited for a while, and then hears each put once and in order, and
+/// the Close behind them, whether each put left in a batch of its own or the program's window
+/// gathered them. The CONTROLs are the put the full link had no room for, and what the peer heard
+/// before the close. Turned red by a close that gives up on a stream that takes nothing before its
+/// linger (`StreamFlow::close_turn_by` in `wz-runtime-coop`).
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "tx-lend-only")
+))]
+#[test]
+fn a_close_sends_every_put_a_compressing_link_took() {
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::TxQueueConf;
+    use wz_session_core::sink::SampleRef;
+    use wz_session_core::WhatAmI;
+
+    const KEY: &str = "demo/close/compressed";
+    const MOST: u32 = 4_096;
+    const READS_AGAIN_US: u64 = 3_000_000;
+
+    let scene = |seed, windowed: bool| {
+        let sim = Sim::new(seed);
+        let listener = sim.open_ip(
+            compressing()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: super::config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{}:0", super::sim::SESSION_HOST)]),
+        );
+        // How many puts the peer heard, and how many of them out of turn.
+        let (heard, astray) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (count, strays) = (Arc::clone(&heard), Arc::clone(&astray));
+        listener
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let turn = count.fetch_add(1, Ordering::SeqCst);
+                        if sample.payload[..4] != turn.to_le_bytes() {
+                            strays.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }),
+                ),
+            )
+            .expect("the listener declares");
+        let turned = sim.beside(&listener);
+        let endpoint = super::listened(&listener).pop().expect("one port is bound");
+        let client = sim.open_ip_on(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+            compressing()
+                .with(|config| CoopConfig {
+                    zid: super::config_zid(0xc1),
+                    tx_queue: TxQueueConf {
+                        wait_before_close_us: 50_000,
+                        expiry_keeps_session: true,
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .dial(vec![endpoint]),
+        );
+        sim.turns_until("the listener to take the client", || {
+            listener.faces_up() == 1 && client.faces_up() == 1
+        });
+        sim.turns_to_rest();
+        // From here on the peer reads nothing.
+        drop(turned);
+        sim.bound_streams(2_000);
+        let blocking = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Block);
+        if windowed {
+            assert_eq!(client.batch_all(wz_capi_port::BatchStep::Start), 1);
+        }
+        let mut took = 0;
+        while took < MOST {
+            let mut value = compressible();
+            value[..4].copy_from_slice(&took.to_le_bytes());
+            if client
+                .publish_on_wire_all(KEY, &WireKey::literal(), &value, &blocking)
+                .is_err()
+            {
+                break;
+            }
+            took += 1;
+        }
+        assert!(
+            (2..MOST).contains(&took),
+            "CONTROL seed {seed:#x}: {took} taken by a link that is full"
+        );
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            0,
+            "CONTROL seed {seed:#x}: the peer reads nothing"
+        );
+        let clock = sim.clock();
+        let reads_at_us = clock.now_us() + READS_AGAIN_US;
+        let peer = listener.clone();
+        let reads = sim.beside_each_turn(move || {
+            if clock.now_us() >= reads_at_us {
+                let _ = SessionDrive::step_once(&*peer, 0);
+            }
+        });
+        SessionDrive::close(&*client);
+        drop(reads);
+        let _turned = sim.beside(&listener);
+        sim.turns_to_rest();
+        assert_eq!(
+            (
+                heard.load(Ordering::SeqCst),
+                astray.load(Ordering::SeqCst),
+                listener.faces_up()
+            ),
+            (took, 0, 0),
+            "seed {seed:#x}, windowed {windowed}: every put taken, in order, and the Close"
+        );
+    };
+    each_seed(|seed| scene(seed, false));
+    each_seed(|seed| scene(seed, true));
+}

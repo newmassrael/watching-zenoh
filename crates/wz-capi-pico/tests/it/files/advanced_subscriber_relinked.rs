@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A recovering advanced subscriber whose link to its publisher is lost and dialled again while the
-//! publisher puts on.
+//! publisher puts on, and one whose publisher's session starts again under its own id.
 
 #![cfg(feature = "link-tcp")]
 #![cfg(all(
@@ -96,8 +96,21 @@ unsafe fn others(
 }
 
 unsafe fn put(publisher: &ze_owned_advanced_publisher_t, len: usize) -> i32 {
+    put_at(publisher, len, None)
+}
+
+/// [`put`], the value stamped with `stamp` where one is given: the time a publisher stamps by
+/// itself is the host's, which the world's turns do not move.
+unsafe fn put_at(
+    publisher: &ze_owned_advanced_publisher_t,
+    len: usize,
+    mut stamp: Option<z_timestamp_t>,
+) -> i32 {
     let mut options: ze_advanced_publisher_put_options_t = std::mem::zeroed();
     ze_advanced_publisher_put_options_default(&mut options);
+    if let Some(stamp) = &mut stamp {
+        options.put_options.timestamp = stamp;
+    }
     let mut payload = std::mem::zeroed();
     let bytes = vec![7u8; len];
     assert_eq!(
@@ -254,4 +267,110 @@ fn what_the_cache_let_go_of_while_the_link_was_down_is_told_once() {
     assert!((1..=40).contains(&missed_in_all), "{missed:?}");
     let first = 5 + missed_in_all;
     assert_eq!(delivered, (0..5).chain(first..puts).collect::<Vec<u32>>());
+}
+
+/// The publisher's session of [`a_publisher_whose_session_started_again_is_heard_from_its_first_value`],
+/// which opens under the one id each time, its advanced publisher and the `puts` values it makes,
+/// each a second of its clock after the last from `first_second` on.
+unsafe fn one_life(
+    world: &World,
+    streams: &std::sync::Arc<Streams>,
+    (first_second, puts): (u64, u64),
+    at_once: bool,
+) {
+    let mut cfg = config(false);
+    let named = zp_config_insert(
+        z_config_loan_mut(&mut cfg),
+        Z_CONFIG_SESSION_ZID_KEY,
+        c"5e551011-0000-4000-8000-000000000001".as_ptr(),
+    );
+    assert_eq!(named, Z_OK);
+    let session = streams.open_dialling(world, &mut cfg);
+    world.until("the publisher's link to come up", || {
+        world.faces_up(&session) > 0
+    });
+    let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+    ze_advanced_publisher_options_default(&mut options);
+    options.cache.is_enabled = true;
+    options.cache.max_samples = 16;
+    options.sample_miss_detection.is_enabled = true;
+    options.publisher_detection = true;
+    let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+    let declared = ze_declare_advanced_publisher(
+        z_session_loan(&*session),
+        &mut publisher,
+        z_view_keyexpr_loan(&key_of(c"demo/adv/restarted")),
+        &options,
+    );
+    assert_eq!(declared, Z_OK);
+    if !at_once {
+        world.for_ms(2_000);
+    }
+    for second in first_second..first_second + puts {
+        let mut stamp: z_timestamp_t = std::mem::zeroed();
+        stamp.valid = true;
+        stamp.id.id = [5; 16];
+        stamp.time = second << 32;
+        assert_eq!(put_at(&publisher, 32, Some(stamp)), i32::from(Z_OK));
+        world.for_ms(10);
+    }
+    world.for_ms(15_000);
+    let undeclared = ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher));
+    assert_eq!(undeclared, Z_OK);
+    world.close(session);
+    world.for_ms(2_000);
+}
+
+/// A publisher whose session closes and opens again under its own id counts from zero again: its
+/// subscriber is handed every value of the new life, each once and in order, and told of none
+/// missed, whether the values wait for the publisher's token or go with it. Turned red by a number
+/// at or behind the last one delivered read as a value already handed on.
+#[test]
+fn a_publisher_whose_session_started_again_is_heard_from_its_first_value() {
+    let _program = crate::programs::admit();
+    for at_once in [false, true] {
+        // SAFETY: every value is a live local of the call, let go of once.
+        unsafe {
+            let told = Told::default();
+            let context = &told as *const Told as *mut c_void;
+            let world = World::new();
+            let streams = Streams::new();
+            let hears = streams.open_listening(&world, &mut config(false));
+            let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+            ze_advanced_subscriber_options_default(&mut options);
+            options.recovery.is_enabled = true;
+            options.history.is_enabled = true;
+            options.history.detect_late_publishers = true;
+            let mut closure = std::mem::zeroed();
+            let made = z_closure_sample(&mut closure, Some(on_sample), None, context);
+            assert_eq!(made, Z_OK);
+            let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+            let declared = ze_declare_advanced_subscriber(
+                z_session_loan(&*hears),
+                &mut subscriber,
+                z_view_keyexpr_loan(&key_of(c"demo/adv/restarted")),
+                z_closure_sample_move(&mut closure),
+                &mut options,
+            );
+            assert_eq!(declared, Z_OK);
+            let mut closure = std::mem::zeroed();
+            let made = ze_closure_miss(&mut closure, Some(on_miss), None, context);
+            assert_eq!(made, Z_OK);
+            let declared = ze_advanced_subscriber_declare_background_sample_miss_listener(
+                ze_advanced_subscriber_loan(&subscriber),
+                ze_closure_miss_move(&mut closure),
+            );
+            assert_eq!(declared, Z_OK);
+            one_life(&world, &streams, (100, 9), at_once);
+            one_life(&world, &streams, (200, 4), at_once);
+            let missed = told.missed.lock().unwrap().clone();
+            let delivered = told.delivered.lock().unwrap().clone();
+            let undeclared =
+                ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
+            assert_eq!(undeclared, Z_OK);
+            world.close(hears);
+            assert_eq!(delivered, (0..9).chain(0..4).collect::<Vec<u32>>());
+            assert!(missed.is_empty(), "{missed:?}");
+        }
+    }
 }

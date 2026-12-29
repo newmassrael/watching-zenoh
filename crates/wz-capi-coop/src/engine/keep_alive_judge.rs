@@ -51,6 +51,24 @@ impl OnLease {
         self.sent.get()
     }
 
+    /// The own sends of the session's groups are due next at `due_ms`, as the turn left them.
+    #[cfg(all(
+        wz_group_beside,
+        any(feature = "paced-window", feature = "lease-beside-read")
+    ))]
+    pub(super) fn groups_due(&self, due_ms: u64) {
+        self.due_ms.set(self.due_ms.get().min(due_ms));
+    }
+
+    /// The reading the turn judges at.
+    #[cfg(all(
+        wz_group_beside,
+        any(feature = "paced-window", feature = "lease-beside-read")
+    ))]
+    pub(super) fn now_ms(&self) -> u64 {
+        self.now_ms.get()
+    }
+
     /// How long until the next tick of a link the turn reached ends, at most `tick_ms`: when the
     /// next turn is owed. With no link reached, `tick_ms`, so a link that comes up meanwhile is
     /// reached before its first tick of that length ends.

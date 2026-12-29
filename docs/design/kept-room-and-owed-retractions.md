@@ -85,15 +85,24 @@ from then on (`forget_told`), so the slots held only for it are let go of too. T
 owed are as many as the tables' rows at most, and none is ever dropped or ends a link for want of
 a place to keep it.
 
-What this costs is a table's room, and the text of the row's key until then, and it is counted where
-the row was: a row held so counts under its own bound beside the table's rows (`Quota`, read off
-the row), an entity's under its kind's, a write filter's under its owner's and plane's, a key
-declaration's under the table's alone. So one kind whose peers are slow to take its retractions
-fills its own bound and no other kind's, and a row those held leave no room for is refused at
-the declaration as waiting on retractions (`RegisterError::RetractionsOwed`,
-`Refusal::RetractionsOwed`), not as a full table: the standing rows alone would have left it
-room, and the room comes back as the retractions are told, not by an undeclaration. No
+What this costs is a slot of the row's table, and the text of the row's key, until then. The slot
+counts under no kind's bound: the rows that stand count under theirs (`Quota`, read off the row), so
+a program that changes its entities all at once beside a peer that reads nothing declares again as
+many as went while the table has slots idle. The one table of entities has the slots of every kind's
+bound together, and the write filters' has those of the publishers, the queriers and the matching
+listeners. A row whose kind has room, and that finds no slot left, is refused as waiting on
+retractions (`RegisterError::RetractionsOwed`, `Refusal::RetractionsOwed`), not as a full table: the
+room comes back as the retractions are told or the link they are owed to ends, not by an
+undeclaration. The pico ABI answers it `ZEXT_ERR_BUSY`, and a full table as out of memory. No
 declaration made is answered as written and then dropped unseen.
+
+So a kind changed again and again beside a peer that reads nothing takes the idle slots of the
+others, and one of those may be refused for as long as the peer neither reads nor is let go of. To
+count a kept slot under its kind instead keeps each kind's slots its own, and refuses a program that
+changes more than half of a full kind at once, whatever slots are idle. Slots of their own for the
+rows that went would need more places in each set that names a row by its place: the sets of the
+tables, which a write reads whole, and the plan of each alias a peer declares, which a delivery
+copies (`PlannedRows`).
 
 ## 4. One body
 

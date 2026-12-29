@@ -214,6 +214,19 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
         Some(&mut self.rows.at_mut(place).facts)
     }
 
+    /// The faces told everything with nothing asked, each with the role it is reached under, in no
+    /// stated order. A node that `answers` its faces' Interests tells none so, and no row is read:
+    /// every declaration asks.
+    pub(super) fn told_unasked(
+        &self,
+        answers: bool,
+    ) -> impl Iterator<Item = (FaceId, InterestOrigin)> + '_ {
+        let held = (!answers).then(|| self.iter());
+        held.into_iter()
+            .flatten()
+            .filter_map(|(id, face)| Some((id, face.facts.told_unasked?)))
+    }
+
     pub(super) fn contains_key(&self, id: &FaceId) -> bool {
         self.row(*id).is_some()
     }

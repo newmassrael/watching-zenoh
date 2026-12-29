@@ -38,6 +38,8 @@ extern "C" {
 /** A chain session was asked for without the roots it verifies against, or a PEM held no
  * certificate or key. */
 #define WZ_TLS_E_NO_TRUST (-0x10004)
+/** A certificate chain is longer than one message of the handshake the library sends holds. */
+#define WZ_TLS_E_CHAIN_TOO_LONG (-0x10005)
 
 /** What the transport callbacks return besides a byte count. */
 #define WZ_TLS_IO_WOULD_BLOCK (-1)
@@ -76,6 +78,27 @@ void wz_tls_arena_peak_reset(void);
  */
 void wz_tls_key_store(size_t *slots, size_t *keys);
 
+/** The longest object identifier of an algorithm `wz_tls_unread` holds. */
+#define WZ_TLS_OID_MAX 16
+
+/** A certificate refused for an algorithm this library is built without. */
+struct wz_tls_unread {
+	/** Which certificate, 1 for the first, or 0: none was refused for that. */
+	unsigned certificate;
+	/** Whether it is the certificate's own key's, or 0: its signature's. */
+	int of_key;
+	/** The algorithm's object identifier, DER without its tag and length, or the curve's for a
+	 * key on one; `oid_len` is 0 for one longer than the place. */
+	unsigned char oid[WZ_TLS_OID_MAX];
+	size_t oid_len;
+};
+
+/**
+ * Which certificate of `pem` (its NUL counted in `len`) this library reads no algorithm of, the
+ * first, for a chain or roots it refused. `WZ_TLS_ARENA` only, as is `wz_tls_session_refused`.
+ */
+void wz_tls_pem_unread(const unsigned char *pem, size_t len, struct wz_tls_unread *out);
+
 struct wz_tls_identity;
 
 /**
@@ -106,7 +129,8 @@ void wz_tls_identity_cert(const struct wz_tls_identity *id, const uint8_t **der,
  * certificate first, then its intermediates) and the private key `key` (PEM, PKCS#8 or SEC1),
  * which must be the end's own. Both are NUL-terminated and the lengths count the NUL, as Mbed TLS
  * reads PEM. The zid is the one the end's key names, as for a generated identity. The key lives in
- * the PSA key store until the identity is freed.
+ * the PSA key store until the identity is freed. A chain no session could present, as its
+ * Certificate message is longer than the library sends, is WZ_TLS_E_CHAIN_TOO_LONG.
  */
 int wz_tls_identity_from_pem(struct wz_tls_identity **out, const unsigned char *chain,
 			     size_t chain_len, const unsigned char *key, size_t key_len);
@@ -288,6 +312,22 @@ void wz_tls_session_set_io_ctx(struct wz_tls_session *s, void *ctx);
 
 /** Advance the handshake: 0 when done, WZ_TLS_WANT_READ/WRITE to call again, or an error. */
 int wz_tls_session_handshake(struct wz_tls_session *s);
+
+/** What a session whose handshake failed was reading, for a log to say why. */
+struct wz_tls_refused {
+	/** The fatal alert the peer ended the handshake by, or -1. */
+	int alert;
+	/** The type of the handshake message read last (RFC 8446 section 4), or -1. */
+	int message;
+	/** What the peer's chain was refused for (`MBEDTLS_X509_BADCERT_*`), once it was verified. */
+	uint32_t verdict;
+	/** The first of the peer's certificates this library reads no algorithm of, where that
+	 * message was its Certificate. */
+	struct wz_tls_unread unread;
+};
+
+/** Say in `out` what `s`, whose handshake just failed, was reading. */
+void wz_tls_session_refused(const struct wz_tls_session *s, struct wz_tls_refused *out);
 
 /** The zid of the key the peer's certificate carries, once the handshake is done. */
 int wz_tls_session_peer_zid(const struct wz_tls_session *s, uint8_t zid[WZ_TLS_ZID_BYTES]);
