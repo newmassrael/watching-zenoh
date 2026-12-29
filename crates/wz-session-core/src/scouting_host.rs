@@ -304,7 +304,7 @@ fn read_hello<'a>(
 ) -> Option<WhatAmI> {
     let mut hook = ChainAdmission::scouting(rule, wire_const::S_MID_HELLO);
     let mut cursor = SceCursor::new(bytes);
-    hook.judged_by_set(&mut cursor, |cursor, hook| {
+    hook.judged(&mut cursor, |cursor, hook| {
         cursor.read_frame(|reader| ScoutingHelloView::read_into_with(reader, view, hook))
     })
     .ok()?;

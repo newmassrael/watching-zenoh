@@ -921,30 +921,6 @@ mod chain;
     )
 ))]
 pub(crate) use chain::ChainAdmission;
-#[cfg(all(
-    feature = "codec-frame",
-    any(
-        feature = "session-unicast",
-        all(
-            any(
-                all(feature = "codec-response-final", feature = "rx-response"),
-                feature = "rx-control"
-            ),
-            any(
-                all(
-                    test,
-                    feature = "alloc",
-                    any(
-                        all(feature = "codec-push", feature = "rx-push"),
-                        feature = "rx-control"
-                    )
-                ),
-                wz_group_frames
-            )
-        )
-    )
-))]
-pub(crate) use chain::ReadHook;
 
 /// The hook a participant's read of the transport message `mid` shows its chain to where the read
 /// takes nothing of the chain: a JOIN, whose terms the group's own rule judges, or a transport OAM.
