@@ -220,6 +220,13 @@ fn shared(sim: &Sim, limits: SessionLimits) -> usize {
 
 /// The bytes of the receive buffers a session under `limits` shares among its links past the two its open
 /// commits: none where its links hold theirs themselves, or its rows lie among them.
+#[cfg(not(wz_links_lent))]
+fn received(_: &Sim, _: SessionLimits) -> usize {
+    0
+}
+
+/// As above, where the arena lends the links their buffers.
+#[cfg(wz_links_lent)]
 fn received(sim: &Sim, limits: SessionLimits) -> usize {
     if !(ROWS_BESIDE && crate::arena::LINKS_SHARE_POOLS) {
         return 0;
