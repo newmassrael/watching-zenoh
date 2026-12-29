@@ -1230,12 +1230,21 @@ impl Told {
         engine: &Engine,
     ) -> Option<ZResult> {
         let whole = declared.is_some_and(|declared| declared.declared_whole_on(engine));
-        match (self, whole) {
-            (Self::Key, true) => None,
-            (Self::Filter, true) => Some(Z_ERR_GENERIC),
-            (Self::Interest, true) => Some(Z_ERR_TRANSPORT_TX_FAILED),
-            _ => Some(Z_ERR_TRANSPORT_NOT_AVAILABLE),
+        let code = match (self, whole) {
+            (Self::Key, true) => return None,
+            (Self::Filter, true) => Z_ERR_GENERIC,
+            (Self::Interest, true) => Z_ERR_TRANSPORT_TX_FAILED,
+            _ => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+        };
+        #[cfg(feature = "call-cause")]
+        {
+            use crate::call_cause::{because, Why};
+            engine.note_last_end();
+            if let Some(ended) = wz_session_core::write_failure::take() {
+                because(code, Why::of_links(ended));
+            }
         }
+        Some(code)
     }
 }
 
@@ -9484,6 +9493,55 @@ mod coop_open_refusal_tests {
     use wz_capi_coop::arena::ArenaRefused;
     use wz_capi_coop::OpenError;
     use wz_session_core::limit_binding::Quota;
+
+    /// An open refused for one endpoint writes the thread's record with the endpoint's slot, why it came
+    /// to no link and the stack's number: a dial refused, a name with no address, and a port another
+    /// socket holds, each behind the one code. Turned red by an arm that notes nothing
+    /// (`super::open_refusal_why`).
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_refused_open_writes_its_endpoints_cause() {
+        use crate::call_cause::{last, Why};
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let refused = |at, cause: LinkCause| {
+            EndpointRefusal::new(at, Refusal::Link(LinkOpenError::Refused.told_by(|| cause)))
+        };
+        for (at, cause) in [
+            (
+                EndpointAt::Dial(0),
+                LinkCause::new(LinkCauseKind::Refused, 111),
+            ),
+            (
+                EndpointAt::Dial(1),
+                LinkCause::new(LinkCauseKind::NameNotFound, 0),
+            ),
+            (
+                EndpointAt::Listen(0),
+                LinkCause::new(LinkCauseKind::NoSocket, 98),
+            ),
+        ] {
+            let refused = refused(at, cause);
+            let open = match at {
+                EndpointAt::Listen(_) => OpenError::Listen(refused),
+                _ => OpenError::Unreachable(refused),
+            };
+            let code = crate::ffi::guarded(|| coop_open_refusal(&open));
+            assert_eq!(code, Z_ERR_TRANSPORT_OPEN_FAILED, "{open:?}");
+            assert_eq!(last().result, code);
+            assert_eq!(
+                last().why,
+                Why {
+                    kind: cause.kind,
+                    native: cause.native,
+                    links_lost: 0,
+                    slot: at.slot().map(|slot| slot.get()),
+                },
+                "{open:?}"
+            );
+        }
+    }
 
     /// An engine that found no address of the node's to head a derived zid answers the code that
     /// names the missing own address, the code the open's reading answers a config with no

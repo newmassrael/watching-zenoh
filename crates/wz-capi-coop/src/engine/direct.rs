@@ -11088,6 +11088,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .takes
                     .losses_noted
                     .fetch_add(1, Ordering::Relaxed);
+                // A read that saw the link's session end told its end already, and why, where the
+                // read's slot holds none of it by now.
+                #[cfg(feature = "call-cause")]
+                if cause.is_stated()
+                    || state
+                        .faces
+                        .face(at)
+                        .is_some_and(|face| face.facts.standing().is_some())
+                {
+                    let link = self.face.words.link_slot.link();
+                    self.engine
+                        .last_end
+                        .tell(super::link_sets::slot_of(link), cause);
+                }
                 state.note_link_lost(at, cause);
             }
             // The face's facts go with its link: what its queries left owed is sent on no link
@@ -17876,7 +17890,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let established = stands_of(slot) || face.goes_on_joined(slot);
         #[cfg(not(wz_face_joins))]
         let established = stands_of(slot);
-        core.end_closed_facts(face.at(), established, cause, closed_whole_of(slot));
+        core.end_closed_facts(
+            face.at(),
+            established,
+            cause,
+            closed_whole_of(slot),
+            #[cfg(feature = "call-cause")]
+            (&self.last_end, &face.words.link_slot),
+        );
         let now_us = core.now_us();
         let input = self.look_input(
             face,
@@ -25278,7 +25299,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         dial.insert(0);
                         self.count_lost_waiting(1, &dial);
                     }
-                    self.lost_in_wait(wait);
+                    self.lost_in_wait(wait, Some(0));
                     return sent;
                 }
                 Ok(None) => return Ok(0),
@@ -25547,7 +25568,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .direct
             .get(at)
             .and_then(|row| super::link_sets::slot_of(row.words.link_slot.link()));
-        wz_session_core::write_failure::on_link(slot, super::room_wait::cause_of_unsent(failed));
+        // The place of a link that went tells nothing of its end, which the session keeps.
+        let cause = matches!(failed, FanoutError::LinkLost)
+            .then(|| self.last_end.of_slot(slot))
+            .flatten()
+            .unwrap_or_else(|| super::room_wait::cause_of_unsent(failed));
+        wz_session_core::write_failure::on_link(slot, cause);
     }
 
     /// When the earliest face is next due, as a read's wait reads it and as the rows hold it, in
