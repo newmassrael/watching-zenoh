@@ -39,10 +39,15 @@ const MESSAGE_MAX: usize = if cfg!(feature = "rsa") { 16_383 } else { 1_500 };
 
 /// What a client that verifies a two-link chain (root, end) with a name check may take from the
 /// arena, in bytes, the one send buffer of its session in it. Measured on the pinned Mbed TLS at
-/// 23,398 with a device's buffer and 39,657 with a host's. A verification that grows past this is a
+/// 23,398 on a device's build and 43,990 on a host's. A verification that grows past this is a
 /// failing test, not a late surprise on a device whose arena is its whole budget. Turned red by a
 /// copy of the send buffer made to encrypt a record (`MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS`).
-const CHAIN_CLIENT_ARENA: usize = (26 << 10) - 1_500 + MESSAGE_MAX;
+const CHAIN_CLIENT_ARENA: usize = (26 << 10) - 1_500 + MESSAGE_MAX + CURVE_NUMBERS;
+
+/// What a host's curves work on in the arena while a signature or an exchange is made: their code
+/// is the library's general one, whose big numbers are allocated, where a device's driver of the
+/// one curve allocates nothing (`MBEDTLS_PSA_P256M_DRIVER_ENABLED`, `config/wz_tls_crypto_config.h`).
+const CURVE_NUMBERS: usize = if cfg!(feature = "rsa") { 4 << 10 } else { 0 };
 
 /// The IPv4 loopback as the address a client dialled.
 const LOOPBACK: ServerName<'static> =

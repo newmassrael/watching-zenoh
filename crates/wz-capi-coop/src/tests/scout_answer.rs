@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use wz_capi_port::{ScoutAsk, SessionDrive};
 use wz_runtime_posix::host;
-use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
+use wz_session_core::ext_admit::ScoutingExtRule;
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::SCOUT_INITIAL_PERIOD_MS;
 use wz_session_core::session_zid::SessionZid;
@@ -111,7 +111,6 @@ fn heard((group, port): (IpAddr, u16), what: u8, budget_ms: u64) -> Option<(What
         on_group: false,
         rx_verdicts: false,
         chains: ScoutingExtRule::Refuse,
-        chain_rules: ChainRules::PICO,
         wildcard: false,
         multicast_interfaces: false,
     };

@@ -169,7 +169,7 @@ struct SlowEnd {
 
 /// [`SlowEnd`]'s end.
 #[cfg(feature = "query")]
-unsafe fn slow_end(owner: *mut core::ffi::c_void, _tag: u64) {
+unsafe fn slow_end(owner: *mut core::ffi::c_void, _tag: u64, _end: wz_capi_port::GetOutcome) {
     // SAFETY: the owner is a `SlowEnd` the test leaked.
     let end = unsafe { &*owner.cast::<SlowEnd>() };
     let _ = end.entered.lock().unwrap().send(());
@@ -302,7 +302,7 @@ struct JoinsInside {
 
 /// [`JoinsInside`]'s end: the engine's joins, made from inside the end its own hand-out owes.
 #[cfg(feature = "query")]
-unsafe fn joins_inside(owner: *mut core::ffi::c_void, _tag: u64) {
+unsafe fn joins_inside(owner: *mut core::ffi::c_void, _tag: u64, _end: wz_capi_port::GetOutcome) {
     // SAFETY: the owner is a `JoinsInside` the test leaked, and its engine outlives the get.
     let inside = unsafe { &*owner.cast::<JoinsInside>() };
     // SAFETY: as above.

@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 8248aa4b42e123a352d919c5d1c9ea9cfed7c80712964cd37551bb8834309483
+// source-hash: 23bb83d861daaef884b87e9f2fc4e004e1faeeeb6964d71b66a1ae3c0b5e038c
 // source: scouting_hello.scxml
 // SCE-MAP: scouting_hello.scxml:27 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x8248aa4b42e123a3;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x23bb83d861daaef8;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -544,46 +544,24 @@ impl ScoutingHelloWire {
 
 
 /// The admission set `pico` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value read, the
+/// unknown mandatory entry refused, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: false,
-    refuse_unread_body: false,
-    bodies: &[],
-};
-
-/// The admission set `strict` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value refused, the
-/// bytes a known body leaves unread refused.
-pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
-    refuse_unknown_mandatory: true,
-    refuse_unknown: false,
     refuse_reserved: true,
-    refuse_unread_body: true,
+    refuse_unread_body: false,
     bodies: &[],
 };
 
 /// The admission set `read-past` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry read past, the reserved value read, the
+/// unknown mandatory entry read past, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_READ_PAST: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: false,
     refuse_unknown: false,
-    refuse_reserved: false,
-    refuse_unread_body: false,
-    bodies: &[],
-};
-
-/// The admission set `strict-read-past` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry read past, the reserved value refused, the
-/// bytes a known body leaves unread refused.
-pub static ADMISSION_STRICT_READ_PAST: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
-    refuse_unknown_mandatory: false,
-    refuse_unknown: false,
     refuse_reserved: true,
-    refuse_unread_body: true,
+    refuse_unread_body: false,
     bodies: &[],
 };
 

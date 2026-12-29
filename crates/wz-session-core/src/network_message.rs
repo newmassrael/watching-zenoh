@@ -2333,6 +2333,17 @@ pub fn answered_by(head: &[u8]) -> Option<(Answered, bool)> {
     Some((Answered::Interest(interest), true))
 }
 
+/// What a message past the longest the session rejoins answers, read off `staged`, the bytes of it
+/// that were rejoined before it was given up. `None` in a build whose gets are never told that they
+/// were cut short, which reads nothing of it.
+#[cfg(feature = "reassembly")]
+pub(crate) fn answers_overlong(staged: &[u8]) -> Option<Answered> {
+    if !crate::session_tables::MAY_TELL_CUT {
+        return None;
+    }
+    answered_by(staged).map(|(answered, _)| answered)
+}
+
 /// Whether a network message of the header `header` answers one that asked: a Response, or a Declare
 /// made for an Interest.
 #[inline(always)]
@@ -2346,6 +2357,42 @@ pub(crate) fn answers(header: u8) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the network message that begins with `head` is a Declare.
+#[cfg(feature = "codec-declare")]
+#[inline(always)]
+pub fn declares(head: &[u8]) -> bool {
+    head.first()
+        .is_some_and(|header| header & 0x1F == wz_codecs::wire_const::N_MID_DECLARE)
+}
+
+/// Whether a host may leave the network message of the header `header` unread
+/// ([`EachRecord::leaves_answer`]): one that answers ([`answers`]), or a Declare of any kind.
+// Gated as the walk that asks it is (`pull`); a session's fragments (`drive::leaves_answer`) ask it
+// in builds that have the walk.
+#[cfg(all(
+    feature = "codec-frame",
+    any(
+        all(
+            test,
+            feature = "alloc",
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    )
+))]
+#[inline(always)]
+pub(crate) fn may_be_left(header: u8) -> bool {
+    #[cfg(feature = "codec-declare")]
+    if declares(&[header]) {
+        return true;
+    }
+    answers(header)
 }
 
 /// Whether `mid` names a TRANSPORT message (OAM, INIT, OPEN, CLOSE, KEEPALIVE, FRAME, FRAGMENT
@@ -2619,7 +2666,7 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
         self.each.sender()
     }
 
-    fn takes(&mut self, follows: bool, request: bool) -> bool {
+    fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
         self.each.takes(follows, request)
     }
 
@@ -2745,7 +2792,7 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
         self.each.sender()
     }
 
-    fn takes(&mut self, follows: bool, request: bool) -> bool {
+    fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
         self.each.takes(follows, request)
     }
 
@@ -2930,16 +2977,16 @@ pub(crate) trait EachRecord<'f> {
     }
 
     /// Whether the consumer takes the record at the walk's front, which follows one the walk read
-    /// before it or not (`follows`), a Request or not (`request`): one it does not take stays unread where it lies, for
+    /// before it or not (`follows`), a Request of so many bytes at most or not one (`request`): one it does not take stays unread where it lies, for
     /// a later walk of the same bytes. Asked before the record is read, of each that follows
     /// another and of each Request: of the first of any other kind a walk asks nothing.
-    fn takes(&mut self, _follows: bool, _request: bool) -> bool {
+    fn takes(&mut self, _follows: bool, _request: Option<usize>) -> bool {
         true
     }
 
     /// Whether the consumer leaves the record at the front of `ahead`, which answers a get
-    /// ([`answered_by`]), unread where it lies, for a later walk of the same bytes. Asked of each such
-    /// record before it is read, the first of a walk too.
+    /// ([`answered_by`]) or is a Declare ([`may_be_left`]), unread where it lies, for a later walk of
+    /// the same bytes. Asked of each such record before it is read, the first of a walk too.
     fn leaves_answer(&mut self, _ahead: &[u8]) -> bool {
         false
     }
@@ -5661,7 +5708,7 @@ mod record_walk_tests {
             Ok(())
         }
 
-        fn takes(&mut self, follows: bool, _request: bool) -> bool {
+        fn takes(&mut self, follows: bool, _request: Option<usize>) -> bool {
             !follows
         }
     }
@@ -6034,7 +6081,7 @@ mod record_walk_tests {
         fn a_consumer_is_asked_of_a_request_and_of_what_follows_before_either_is_read() {
             #[derive(Default)]
             struct Asked {
-                asked: Vec<(bool, bool)>,
+                asked: Vec<(bool, Option<usize>)>,
                 refuses: bool,
             }
             impl<'f> EachRecord<'f> for Asked {
@@ -6044,7 +6091,7 @@ mod record_walk_tests {
                 ) -> Result<(), InboundParseError> {
                     Ok(())
                 }
-                fn takes(&mut self, follows: bool, request: bool) -> bool {
+                fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
                     self.asked.push((follows, request));
                     !self.refuses
                 }
@@ -6053,7 +6100,7 @@ mod record_walk_tests {
             let two = [subscriber(7), subscriber(8)].concat();
             let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &two, &mut asked);
             assert_eq!(read.ok(), Some((two.len(), false)));
-            assert_eq!(asked.asked, vec![(true, false)], "of the second alone");
+            assert_eq!(asked.asked, vec![(true, None)], "of the second alone");
             asked.refuses = true;
             asked.asked.clear();
             let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &two, &mut asked);
@@ -6061,19 +6108,23 @@ mod record_walk_tests {
             #[cfg(all(feature = "codec-request", feature = "rx-request"))]
             {
                 asked.asked.clear();
-                let torn = [wire_const::N_MID_REQUEST];
+                let torn = [wire_const::N_MID_REQUEST, 0x80, 0x80];
                 let read =
                     pull::hand_records(crate::ext_admit::ChainRules::BUILD, &torn, &mut asked);
                 assert_eq!(read.ok(), Some((0, true)), "left, unread");
-                assert_eq!(asked.asked, vec![(false, true)]);
+                assert_eq!(
+                    asked.asked,
+                    vec![(false, Some(torn.len()))],
+                    "with every byte left of the walk"
+                );
             }
         }
 
         /// An answer a consumer leaves ends the walk before it, unread, and a walk that begins there
-        /// hands it, once in both: of what the walk reads, the consumer is asked of the answer alone,
-        /// with every byte left of the walk. A first record is asked of as one that follows. Turned red
-        /// by a pull that reads the answer before it asks, by one that stops past it, and by one that
-        /// asks of a record that answers nothing.
+        /// hands it, once in both: of what the walk reads, the consumer is asked of the answer and of
+        /// each Declare, with every byte left of the walk. A first record is asked of as one that
+        /// follows. Turned red by a pull that reads the answer before it asks, by one that stops past
+        /// it, and by one that asks of no Declare made for no Interest (`may_be_left`).
         #[cfg(wz_asked_replies)]
         #[test]
         fn an_answer_a_consumer_leaves_is_read_once_by_the_walk_that_takes_it() {
@@ -6081,6 +6132,7 @@ mod record_walk_tests {
             struct Leaves {
                 leaves: bool,
                 ahead: Vec<usize>,
+                declared: usize,
                 taken: usize,
             }
             impl<'f> EachRecord<'f> for Leaves {
@@ -6092,6 +6144,10 @@ mod record_walk_tests {
                     Ok(())
                 }
                 fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
+                    if declares(ahead) {
+                        self.declared += 1;
+                        return false;
+                    }
                     assert_eq!(answered_by(ahead), Some((Answered::Request(300), false)));
                     self.ahead.push(ahead.len());
                     self.leaves
@@ -6124,7 +6180,8 @@ mod record_walk_tests {
             let read = pull::hand_records(rules, &frame[before..], &mut each);
             assert_eq!(read.ok(), Some((left, false)));
             assert_eq!(each.taken, 3, "each record once");
-            assert_eq!(each.ahead, [left; 3], "asked of the answer alone");
+            assert_eq!(each.ahead, [left; 3], "asked of the answer each time");
+            assert_eq!(each.declared, 2, "and of each Declare once");
         }
 
         /// What a message answers is read off its first bytes: the request a Response names, with
