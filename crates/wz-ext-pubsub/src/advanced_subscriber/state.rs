@@ -745,6 +745,11 @@ struct SourceState {
     /// The first number of that hole, where `asked_whole`.
     #[cfg(feature = "advanced-recovery")]
     asked_from: u32,
+    /// The number of the first sample handed on of this sequenced source's life, or of the least one
+    /// an answer brought after it, told lost ([`Self::lose_before`]). Zero, which nothing comes
+    /// before, where none is known.
+    #[cfg(feature = "advanced-history")]
+    first: u32,
     /// Whether a get of this source is asked again, and what it waits for; counted in
     /// `pending_queries` meanwhile, so what the source holds back waits for it as for one that is out.
     #[cfg(feature = "engine-host")]
@@ -829,6 +834,8 @@ impl SourceState {
             asked_whole: false,
             #[cfg(feature = "advanced-recovery")]
             asked_from: 0,
+            #[cfg(feature = "advanced-history")]
+            first: 0,
             #[cfg(feature = "engine-host")]
             owed: Owes::Nothing,
             #[cfg(feature = "engine-host")]
@@ -851,8 +858,25 @@ impl SourceState {
         if stamp_of(key).is_some_and(|at| at.wrapping_sub(self.began) >= PAST) {
             self.began = 0;
         }
+        #[cfg(feature = "advanced-history")]
+        if !self.delivers {
+            self.first = sn_of(key);
+        }
         self.last = key;
         self.delivers = true;
+    }
+
+    /// The samples lost with the one numbered `sn` an answer brought after a later one of this
+    /// sequenced source went on as its first, as the history's depth or a full hold-back let it: that
+    /// one and those between, counted once. `None` of one handed on or counted already.
+    #[cfg(feature = "advanced-history")]
+    fn lose_before(&mut self, sn: u32) -> Option<u32> {
+        if !self.delivers || self.first == 0 || !sn_follows(sn, self.first) {
+            return None;
+        }
+        let nb = self.first.wrapping_sub(sn);
+        self.first = sn;
+        Some(nb)
     }
 
     /// The sequence number a sequenced source delivered last.
@@ -943,6 +967,10 @@ impl SourceState {
             _ => {
                 self.last = u64::from(sn_of(key).wrapping_sub(1));
                 self.began = 0;
+                #[cfg(feature = "advanced-history")]
+                {
+                    self.first = 0;
+                }
             }
         }
         #[cfg(feature = "advanced-history")]
@@ -1505,6 +1533,10 @@ enum Handed {
     No,
     /// It does, after the hole before it, if any, is told.
     Now(Option<Miss>),
+    /// It does not, and is told lost: an answer that came after a later sample of its source went on
+    /// as the first ([`SourceState::lose_before`]).
+    #[cfg(feature = "advanced-history")]
+    Lost(Miss),
     /// It does if [`goes`] admits it in the row `tag` names at `key`: a sample the hold-back has no
     /// room for that waits no more ([`Hold::First`]).
     IfGoes(SourceTag, u64),
@@ -2222,20 +2254,23 @@ impl State {
         }
     }
 
-    /// Whether the sample `run`'s step was handed goes on, and the hole before it: read once the
-    /// records before it went on, so a sample the hold-back had no room for is admitted past them.
+    /// The hole to tell for the sample `run`'s step was handed, and whether the sample goes on after:
+    /// read once the records before it went on, so a sample the hold-back had no room for is admitted
+    /// past them.
     #[cfg(feature = "advanced-recovery")]
-    pub(crate) fn lent_goes(&mut self, run: &Run) -> Option<Option<Miss>> {
-        match run.lent {
+    pub(crate) fn lent_goes(&mut self, run: &Run) -> (Option<Miss>, bool) {
+        let miss = match run.lent {
             Handed::No | Handed::Again => None,
             #[cfg(feature = "engine-host")]
             Handed::First => None,
             Handed::Now(miss) => Some(miss),
+            #[cfg(feature = "advanced-history")]
+            Handed::Lost(miss) => return (Some(miss), false),
             Handed::IfGoes(tag, key) => {
-                let (source, state) = self.sources.tagged_mut(tag)?;
-                goes(source, state, key)
+                (self.sources.tagged_mut(tag)).and_then(|(source, state)| goes(source, state, key))
             }
-        }
+        };
+        (miss.flatten(), miss.is_some())
     }
 
     /// The sample-driven recovery of the sequenced source `tag` names, read once a live sample of
@@ -2314,11 +2349,14 @@ impl State {
         if let Some(mut drain) = run.first() {
             self.drain_here(&mut drain);
         }
-        if let (Some(miss), Some(sample)) = (self.lent_goes(&run), lent) {
+        if let Some(sample) = lent {
+            let (miss, goes) = self.lent_goes(&run);
             if let Some(miss) = miss {
                 self.miss_handlers.fire(miss);
             }
-            self.on_sample.call(sample);
+            if goes {
+                self.on_sample.call(sample);
+            }
         }
         if let Some(mut drain) = run.then() {
             self.drain_here(&mut drain);
@@ -2688,6 +2726,13 @@ impl State {
             run.lent = Handed::Now(miss);
             if in_run {
                 run.then = Some(Drain::one(tag, How::Contiguous));
+            }
+        } else {
+            #[cfg(feature = "advanced-history")]
+            if let (SourceKey::Sequenced(id), false) = (&source, live) {
+                if let Some(nb) = state.lose_before(sn_of(key)) {
+                    run.lent = Handed::Lost(Miss { source: *id, nb });
+                }
             }
         }
 
