@@ -2041,6 +2041,196 @@ fn a_subscriber_that_hears_every_link_is_declared_to_its_set_alone() {
     });
 }
 
+/// A session of the simulated world that listens on two ports under [`sets_policy`], stepped by the
+/// test or handed to the world, which turns it as a read task of its own would.
+#[cfg(all(feature = "link-sets", feature = "push", feature = "listen"))]
+enum TwoPorts {
+    Stepped(crate::EngineHold<IpEngine>),
+    Handed(super::sim::HandedSession),
+}
+
+#[cfg(all(feature = "link-sets", feature = "push", feature = "listen"))]
+impl TwoPorts {
+    /// Where the port of row `row` listens.
+    fn port(row: u16) -> core::net::SocketAddr {
+        core::net::SocketAddr::new(super::sim::SESSION_HOST, 7450 + row)
+    }
+
+    fn open(sim: &Sim, handed: bool) -> Self {
+        let engine = sim.open_ip_under(
+            super::client_config()
+                .with(|config| crate::CoopConfig {
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    ..config
+                })
+                .listen(vec![
+                    format!("tcp/{}", Self::port(0)),
+                    format!("tcp/{}", Self::port(1)),
+                ]),
+            sets_policy(),
+        );
+        if handed {
+            Self::Handed(sim.hand(engine))
+        } else {
+            Self::Stepped(engine)
+        }
+    }
+
+    fn engine(&self) -> &IpEngine {
+        match self {
+            Self::Stepped(engine) => engine,
+            Self::Handed(engine) => engine,
+        }
+    }
+
+    fn until(&self, sim: &Sim, what: &str, done: impl FnMut() -> bool) {
+        match self {
+            Self::Stepped(engine) => sim.steps_until(engine, 0, what, done),
+            Self::Handed(_) => sim.turns_until(what, done),
+        }
+    }
+
+    fn rest(&self, sim: &Sim) {
+        match self {
+            Self::Stepped(engine) => sim.rest(engine),
+            Self::Handed(_) => sim.turns_to_rest(),
+        }
+    }
+
+    /// The node `zid`, on a host of its own, which dials the port of row `row`, its link up.
+    fn node(&self, sim: &Sim, row: u16, zid: u8) -> super::sim::StandIn {
+        let up = self.engine().faces_up();
+        let host = core::net::IpAddr::V4(core::net::Ipv4Addr::new(10, 0, 0, zid));
+        let node =
+            sim.tcp_stand_in_dialling(host, Self::port(row), zid, wz_session_core::WhatAmI::Peer);
+        self.until(sim, "the node's link", || {
+            self.engine().faces_up() == up + 1
+        });
+        node
+    }
+
+    /// A subscriber on `key` that states `links`: its row, the id its declaration names and
+    /// what it has heard.
+    fn hearing(
+        &self,
+        key: &str,
+        links: wz_session_core::link_restriction::EntityLinks,
+    ) -> (
+        wz_capi_port::EntityRow,
+        u64,
+        std::sync::Arc<wz_host_sync::Mutex<Vec<Vec<u8>>>>,
+    ) {
+        let heard = std::sync::Arc::new(wz_host_sync::Mutex::new(Vec::new()));
+        let into = heard.clone();
+        let row = self
+            .engine()
+            .declare_entity_on_links(
+                key,
+                WireKey::literal(),
+                links,
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().push(sample.payload.to_vec());
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber")
+            .id;
+        let id = self
+            .engine()
+            .entity_id_of(row)
+            .expect("a declared subscriber has an id");
+        (row, u64::from(id), heard)
+    }
+}
+
+/// Two subscribers on one key, each on the port of its own link: each is declared to the node
+/// behind its port alone and hears that node alone, and the first's retraction, told to the first
+/// node alone, leaves the second declared and hearing. Turned red by a declaration shared by the
+/// entities of a key whatever their sets, or a receive that reads the set of one for both.
+#[cfg(all(feature = "link-sets", feature = "push", feature = "listen"))]
+#[test]
+fn two_subscribers_on_one_key_stand_each_on_its_own_link() {
+    each_seed(|seed| {
+        for handed in [false, true] {
+            let what = format!("seed {seed:#x}, handed {handed}");
+            let sim = Sim::new(seed);
+            let session = TwoPorts::open(&sim, handed);
+            let nodes = [session.node(&sim, 0, 0x21), session.node(&sim, 1, 0x22)];
+            let on = |slot| session.hearing("demo/one", slots([slot]).into());
+            let (first, first_id, first_heard) = on(AWAY);
+            let (_, second_id, second_heard) = on(AWAY + 1);
+            session.rest(&sim);
+            let told = |node: &super::sim::StandIn| node.seen(|s| s.subscribers.clone());
+            assert_eq!(told(&nodes[0]), [first_id], "{what}");
+            assert_eq!(told(&nodes[1]), [second_id], "{what}");
+            nodes[0].push("demo/one", b"a");
+            nodes[1].push("demo/one", b"b");
+            session.rest(&sim);
+            assert_eq!(*first_heard.lock(), [b"a"], "{what}");
+            assert_eq!(*second_heard.lock(), [b"b"], "{what}");
+            session.engine().undeclare_entity(first);
+            nodes[0].push("demo/one", b"a");
+            nodes[1].push("demo/one", b"b");
+            session.rest(&sim);
+            let gone = |node: &super::sim::StandIn| node.seen(|s| s.undeclared_subscribers.clone());
+            assert_eq!(gone(&nodes[0]), [first_id], "{what}");
+            assert!(gone(&nodes[1]).is_empty(), "{what}: the second stands");
+            assert_eq!(*first_heard.lock(), [b"a"], "{what}: retracted");
+            assert_eq!(*second_heard.lock(), [b"b", b"b"], "{what}");
+        }
+    });
+}
+
+/// A subscriber that states every link is declared to each link that comes up after it and hears
+/// it, whatever set a table names for it: the port its table's set names and the one it does not.
+/// The CONTROL is the subscriber that states nothing, which takes the table's set and stands on
+/// the port of the set alone. Turned red by an `EntityLinks::with_set` that reads no rule, or a
+/// row that keeps the rule's bit as a mark of its own (`RowLinks::ruled`).
+#[cfg(all(feature = "entity-link-rules", feature = "push", feature = "listen"))]
+#[test]
+fn a_subscriber_on_every_link_stands_on_the_links_that_come_later() {
+    use wz_session_core::link_restriction::{EntityLinks, LinkRule};
+    each_seed(|seed| {
+        for handed in [false, true] {
+            let what = format!("seed {seed:#x}, handed {handed}");
+            let sim = Sim::new(seed);
+            let session = TwoPorts::open(&sim, handed);
+            let rule = LinkRule::of_bits(LinkRule::EVERY_LINK, false).expect("a rule");
+            let named = slots([AWAY]);
+            let every = EntityLinks::ruled(LinkRestriction::Any, rule).with_set(named);
+            let (_, every_id, every_heard) = session.hearing("demo/late", every);
+            let (_, set_id, set_heard) =
+                session.hearing("demo/late", EntityLinks::ANY.with_set(named));
+            let outside = session.node(&sim, 1, 0x22);
+            let inside = session.node(&sim, 0, 0x21);
+            session.rest(&sim);
+            assert_eq!(
+                outside.seen(|s| s.subscribers.clone()),
+                [every_id],
+                "{what}: the port the set does not name"
+            );
+            let mut told = inside.seen(|s| s.subscribers.clone());
+            told.sort_unstable();
+            let mut both = [every_id, set_id];
+            both.sort_unstable();
+            assert_eq!(told, both, "{what}: the port the set names");
+            outside.push("demo/late", b"out");
+            session.rest(&sim);
+            inside.push("demo/late", b"in");
+            session.rest(&sim);
+            assert_eq!(
+                *every_heard.lock(),
+                [b"out".to_vec(), b"in".to_vec()],
+                "{what}"
+            );
+            assert_eq!(*set_heard.lock(), [b"in"], "CONTROL: {what}");
+        }
+    });
+}
+
 /// The all-or-none form and a stated retry are carried by a build that takes faces on its ports
 /// whichever form its locks take: its faces' send places apart (where the face's locks are made,
 /// a build that joins a peer's second link to its face among them), or the session's lock their
