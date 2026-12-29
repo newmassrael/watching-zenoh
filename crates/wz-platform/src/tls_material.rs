@@ -139,6 +139,9 @@ pub struct TlsPsk {
     /// The identity a dial names the key by and a listener requires, 1 to
     /// [`Self::IDENTITY_MAX`] bytes.
     pub identity: Vec<u8>,
+    /// Whether a stream link of the key takes TLS 1.2 with a peer that speaks no TLS 1.3. A
+    /// channel that has no such exchange of a key refuses the material.
+    pub takes_tls12: bool,
 }
 
 #[cfg(feature = "tls-psk")]
@@ -157,6 +160,7 @@ impl core::fmt::Debug for TlsPsk {
         f.debug_struct("TlsPsk")
             .field("key", &format_args!("{} bytes", self.key.len()))
             .field("identity", &String::from_utf8_lossy(&self.identity))
+            .field("takes_tls12", &self.takes_tls12)
             .finish()
     }
 }
@@ -371,6 +375,7 @@ mod tests {
             psk: PskMaterial::of(TlsPsk {
                 key: b"SECRETSECRETSECR".to_vec().into(),
                 identity: b"wz-node".to_vec(),
+                takes_tls12: false,
             }),
             ..CapiTlsConfig::default()
         };
@@ -422,6 +427,7 @@ mod tests {
                 psk: PskMaterial::of(TlsPsk {
                     key: b"0123456789abcdef".to_vec().into(),
                     identity: b"wz-node".to_vec(),
+                    takes_tls12: false,
                 }),
                 ..CapiTlsConfig::default()
             },

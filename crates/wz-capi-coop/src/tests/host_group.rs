@@ -2049,7 +2049,14 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
     until("CONTROL: both groups' rows given to the pool", || {
         plain.takes.faces_owned.load(SeqCst) >= 2
     });
-    assert_eq!(plain.path_task_count(), 0, "CONTROL: no path, no task");
+    // A session's own lease task is no path's.
+    let tasks = |session: &Engine| {
+        let doors = 0..session.path_task_count();
+        doors
+            .filter(|door| session.path_task_name(*door) != Some(c"lease"))
+            .count()
+    };
+    assert_eq!(tasks(&plain), 0, "CONTROL: no path, no task");
     SessionDrive::close(&*plain);
 
     let mut statements = LinkStatements::new();
@@ -2079,7 +2086,7 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
     .expect("the member joins both groups on a path");
     pathed.use_pool(pool());
     SessionDrive::start_read_task(&*pathed).expect("the read task starts");
-    assert_eq!(pathed.path_task_count(), 1);
+    assert_eq!(tasks(&pathed), 1);
     let seen = || {
         (
             pathed.rows_of_path_task(0),

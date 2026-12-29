@@ -828,6 +828,8 @@ THREAD_WORDS = {True: capi_headers.MULTI_THREADED, False: capi_headers.SINGLE_TH
 # every capability and the session's document or policies turn each behaviour on;
 # docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
 # policy has another name, `handshake-cookie`, at `drawn` in the package, which holds each accept;
+# `keep-alive-after-send` (`keep-alive-pace`) and `lease-beside-read` are on in every session the package
+# opens, as the owner ruled their defaults (wz_config.py RELEASE_RULED_POLICIES);
 # `concurrent-reads`, `lease-beside-read` and `thread-names` are of the multi-threaded arm alone, which each capability
 # implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
 # same samples in the same order with each and without it, nor has `face-send-places`, which changes
@@ -864,7 +866,7 @@ RELEASE_BEHAVIOURS = (
     "dial-address-reader", "ext-body-rules", "face-send-places",
     "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
-    "lease-beside-read",
+    "keep-alive-after-send", "lease-beside-read",
     "listen-in-background", "multicast-loopback", "multicast-send-hold",
     "prepared-group-puts",
     "push-runs", "query-replies-with-final",
