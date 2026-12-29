@@ -19,8 +19,12 @@
 //! (Windows): bound to the wildcard, a scouting socket keeps the datagrams sent to its group by the
 //! same rule, and hears what a socket bound to its group hears on every other host. The hosts that tell a destination are Linux, Android, macOS
 //! (`IP_PKTINFO`, `IPV6_RECVPKTINFO`) and Windows (the same messages, read through `WSARecvMsg`,
-//! an extension function `WSAIoctl` hands, so a library imports nothing more from `ws2_32`);
+//! an extension function `WSAIoctl` hands);
 //! [`GIVES_DESTINATION`] says whether this build's host is one.
+//!
+//! The same hosts take the source of a datagram a socket on every address sends
+//! ([`send_from`]): a port answers each peer from the address that peer reached, since a peer whose
+//! socket is connected takes no datagram from another.
 
 #![no_std]
 
@@ -134,12 +138,14 @@ pub const CONTROL_WORDS: usize = 16;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 mod posix;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-pub use posix::{ask_destination, destination_told, Receiver, DESTINATION_WORDS};
+pub use posix::{
+    answer_address, ask_destination, destination_told, send_from, Receiver, DESTINATION_WORDS,
+};
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{ask_destination, Receiver};
+pub use windows::{ask_destination, send_from, Receiver};
 
 #[cfg(test)]
 mod tests {
