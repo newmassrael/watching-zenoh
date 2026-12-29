@@ -7145,6 +7145,65 @@ mod tests {
             });
         }
 
+        /// Two ports of one book, with a link of a peer on each, over slots of which one is left
+        /// once each port has the one it reads into.
+        fn two_ports_over_one_spare_slot() -> [(Port, PortPeer<Told, Atomic>); 2] {
+            let (ports, _slots) = leaked_ports_of::<<Atomic as CountKind>::Flag>(2, 3, 64);
+            let book = shared_book::<Atomic>(ports).expect("the heap has room");
+            [PEER, STRANGER].map(|peer| {
+                let port = port_in(&book);
+                let link = opened(&port, peer).expect("a row");
+                (port, link)
+            })
+        }
+
+        /// Two ports read at once with one slot left between them lose no datagram: the port that
+        /// finds none leaves its datagram on its socket, and reads it once the slot is back. Turned
+        /// red by a port that only looks whether a slot is free before it reads, which another port
+        /// may take before the datagram is sorted.
+        #[test]
+        fn ports_read_at_once_lose_no_datagram_to_the_last_slot() {
+            check(|| {
+                let [(one, mut its), (other, mut others)] = two_ports_over_one_spare_slot();
+                one.socket.from(PEER, b"one");
+                other.socket.from(STRANGER, b"two");
+                let mut first = [0u8; 64];
+                let mut second = [0u8; 64];
+                let mut got = [None, None];
+                scope(|threads| {
+                    let [mine, theirs] = &mut got;
+                    let (others, second) = (&mut others, &mut second);
+                    threads.spawn(move || *theirs = others.try_recv(second).expect("read"));
+                    *mine = its.try_recv(&mut first).expect("read");
+                });
+                let [mine, theirs] = got;
+                let mine = mine.or_else(|| its.try_recv(&mut first).expect("read"));
+                let theirs = theirs.or_else(|| others.try_recv(&mut second).expect("read"));
+                assert_eq!(mine, Some(Received::whole(3, PEER)));
+                assert_eq!(theirs, Some(Received::whole(3, STRANGER)));
+                assert_eq!((one.overflows(), other.overflows()), (0, 0));
+            });
+        }
+
+        /// A link whose peer's datagram is on its port's socket hears that one may wait, whatever
+        /// another port does with the last slot meanwhile, so its lease is not ended over it.
+        /// Turned red by a port that answers by the room there is after its read stopped for none.
+        #[test]
+        fn a_datagram_left_for_no_slot_is_told_when_the_slot_is_back() {
+            check(|| {
+                let [(one, mut its), (other, others)] = two_ports_over_one_spare_slot();
+                one.socket.from(PEER, b"one");
+                other.socket.from(STRANGER, b"two");
+                scope(|threads| {
+                    threads.spawn(move || {
+                        let mut buf = [0u8; 64];
+                        let _ = its.try_recv(&mut buf);
+                    });
+                    assert!(others.may_hold_unread(false), "its datagram is not read");
+                });
+            });
+        }
+
         /// A port closed while another port of the stack is read takes its sources' rows with it,
         /// so the stack's next port has them. Turned red by a port that gives its rows back only
         /// where no other thread has the book.
