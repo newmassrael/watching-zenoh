@@ -59,6 +59,10 @@ impl SessionLinks<LinkCount> for Told {
 
     type Waits = <HostLinks as SessionLinks<LinkCount>>::Waits;
 
+    fn groups_apart(&self) -> wz_runtime_coop::group_transport::GroupsApart {
+        self.inner.groups_apart()
+    }
+
     fn waits(&self) -> Self::Waits {
         self.inner.waits()
     }

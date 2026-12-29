@@ -17,13 +17,15 @@ struct Block([u8; ARENA_ALIGN]);
 /// outlives the rows.
 pub(crate) fn holds(rows: usize) -> FinalHolds<Lent> {
     let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");
-    let blocks = held.div_ceil(ARENA_ALIGN) + 2;
+    let refused = Arena::table_bytes::<RefusedReplies>(rows).expect("rows the address space holds");
+    let blocks = (held + refused).div_ceil(ARENA_ALIGN) + 2;
     let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
     // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds `blocks` whole
     // blocks, and is leaked, so nothing else uses it and it outlives every lent table.
     let mut arena =
         unsafe { Arena::over(NonNull::from(region).cast::<u8>(), blocks * ARENA_ALIGN) };
-    FinalHolds::over(arena.lend(rows).expect("the arena has the rows"))
+    let held = arena.lend(rows).expect("the arena has the rows");
+    FinalHolds::over(held, arena.lend(rows).expect("the arena has the rows"))
 }
 
 /// A Request that arrives with every row taken is refused: no call of a queryable is admitted for
@@ -444,21 +446,67 @@ fn a_rows_keeps_stay_with_it_as_the_rows_before_it_go() {
     assert!(!holds.is_kept(1, 10));
 }
 
-/// A row of the queries a session answers is sixteen bytes, sixteen for each refused reply it keeps the
-/// print of and a word that marks those counted lost nowhere, in a build that counts them, whatever the target's word: a table of `MAX_PENDING_FINALS` of them is the session's one
-/// reservation for its queries. Turned red by a column that widens the row (a word-wide count or place,
-/// or a mark of its own).
+/// A row of the queries a session answers is sixteen bytes, whatever the target's word: every reply finds
+/// its query by a walk of them, so what only a refused reply needs lies apart ([`RefusedReplies`]), sixteen
+/// bytes for each it keeps the print of and a word. Turned red by a column that widens the row (a word-wide
+/// count or place, a mark of its own, or what is kept of the refused).
 #[test]
 fn a_row_of_the_queries_answered_is_as_wide_as_its_columns() {
-    let marks = if cfg!(feature = "link-loss-count") {
-        4
-    } else {
-        0
-    };
+    assert_eq!(core::mem::size_of::<FinalHold>(), 16);
     assert_eq!(
-        core::mem::size_of::<FinalHold>(),
-        16 + 16 * REFUSED_KEPT + marks
+        core::mem::size_of::<RefusedReplies>(),
+        16 * REFUSED_KEPT + 4
     );
+}
+
+/// The replies refused of a query stay its own as the rows before it go and move it down, and go with its
+/// row: the query that takes its place was refused none. The CONTROL is a table none was refused in, which
+/// keeps no row of them. Turned red by a row that goes without moving the others' refused, or without
+/// letting go of its own.
+#[test]
+fn the_replies_refused_of_a_query_move_and_go_with_its_row() {
+    let mut holds = holds(3);
+    for rid in [7, 8, 9] {
+        assert!(holds.arrive(1, rid, 3));
+    }
+    assert!(holds.refused_replies.is_empty(), "CONTROL");
+    for rid in [8, 9] {
+        holds.refuse_reply(1, rid, REPLY);
+    }
+    holds.close(1, 7);
+    let read = [8, 9].map(|rid| holds.answer_of(1, rid).expect("the row").refused);
+    assert_eq!(read, [true; 2]);
+    holds.reply_went(1, 9, print(0x5a5a));
+    assert_eq!([8, 9].map(|rid| holds.is_cut(1, rid)), [true, false]);
+    assert_eq!(holds.refused_replies.len(), 1, "the other's alone");
+    holds.close(1, 8);
+    assert!(holds.refused_replies.is_empty(), "it went with its row");
+    assert!(holds.arrive(1, 10, 3));
+    assert_eq!([9, 10].map(|rid| holds.is_cut(1, rid)), [false; 2]);
+    holds.refuse_reply(1, 9, REPLY);
+    holds.clear();
+    assert!(holds.refused_replies.is_empty(), "as the rows");
+}
+
+/// The replies refused of a query and counted lost nowhere are read of its own row once those before it
+/// went, its Final owed. Turned red by a count read of the place the row left.
+#[cfg(all(feature = "link-loss-count", feature = "query-reply-err"))]
+#[test]
+fn the_refused_to_count_are_read_of_the_row_that_moved() {
+    let mut holds = holds(2);
+    for rid in [7, 8] {
+        assert!(holds.arrive(1, rid, 3));
+        holds.owe(1, rid, QosLevel::DEFAULT);
+        assert!(!holds.say_refused(1, rid, print(rid), true));
+        holds.refuse_reply(1, rid, Some(print(rid)));
+    }
+    assert!(!holds.say_refused(1, 8, print(1), true));
+    let _ = holds.end_turn(1, 7, Some(false), false);
+    let _ = holds.end_turn(1, 8, Some(false), true);
+    let owed = holds.row_final_at(3).expect("the Final of the other");
+    assert_eq!((owed.of.rid(), owed.unsaid), (8, 2));
+    holds.refused_said(&owed.of);
+    assert_eq!(holds.row_final_at(3).expect("still owed").unsaid, 0);
 }
 
 /// Within `keeping_finals` the Final that leaves keeps its row, owed, which the query's own id no
@@ -1059,13 +1107,11 @@ fn lent_rows_take_their_bound_and_keep_their_count() {
 
 #[test]
 fn on_use_rows_take_their_bound_and_keep_their_count() {
-    rows_take_their_bound_and_keep_their_count(FinalHolds::over(BoundedVec::<
-        _,
-        { caps::MAX_PENDING_FINALS },
-        OnUse,
-    >::counted(
-        caps::MAX_PENDING_FINALS
-    )));
+    let bound = caps::MAX_PENDING_FINALS;
+    rows_take_their_bound_and_keep_their_count(FinalHolds::<OnUse>::over(
+        BoundedVec::counted(bound),
+        BoundedVec::counted(bound),
+    ));
 }
 
 /// Rows of the on-use policy made with their count take no memory until the first request
@@ -1078,8 +1124,7 @@ fn on_use_rows_take_their_memory_at_the_first_request_and_hold_their_count() {
         // A build of one row cannot tell a count of one from its bound.
         return;
     }
-    let mut rows =
-        FinalHolds::over(BoundedVec::<_, { caps::MAX_PENDING_FINALS }, OnUse>::counted(1));
+    let mut rows = FinalHolds::<OnUse>::over(BoundedVec::counted(1), BoundedVec::counted(1));
     assert!(!rows.holds.holds_rows());
     assert!(rows.arrive(1, 1, 0));
     assert!(rows.holds.holds_rows(), "the first request took the rows");

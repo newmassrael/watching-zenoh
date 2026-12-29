@@ -3422,6 +3422,87 @@ mod models {
         });
     }
 
+    /// A listener's puts made as soon as the peer's open returned, while the listener's read still
+    /// brings the link up, all reach that peer: it declares its subscriber before anything of the
+    /// link is read there, so each value is on the link or lost. The CONTROL is that the listener
+    /// lists the peer before the first of them. Turned red by a link the listener lists before its
+    /// puts go to it (`EventSink::opens`).
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn what_a_listener_puts_as_a_peers_open_returns_reaches_that_peer() {
+        /// How many values the listener puts, one behind the other.
+        const VALUES: usize = 3;
+        model::check_with(SEARCH, || {
+            let streams = Streams::new();
+            let heard = AtomicUsize::new(0);
+            // SAFETY: every object is the test's own, alive while it is used, and the count
+            // outlives the session that reaches it.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let mut config: z_owned_config_t = std::mem::zeroed();
+                assert_eq!(z_config_default(&mut config), Z_OK);
+                state_in(&mut config, Z_CONFIG_CONNECT_KEY, Streams::LOCATOR);
+                state_in(&mut config, Z_CONFIG_MODE_KEY, c"peer");
+                streams.carry(&mut config);
+                let mut options: z_open_options_t = std::mem::zeroed();
+                z_open_options_default(&mut options);
+                options.auto_start_read_task = false;
+                let mut dialler: z_owned_session_t = std::mem::zeroed();
+                assert_eq!(
+                    z_open(&mut dialler, z_config_move(&mut config), &options),
+                    Z_OK
+                );
+                let listed = peers(&listener);
+                #[cfg(feature = "link-facts")]
+                {
+                    use wz_capi_pico::link_facts::{zext_session_get_links, zext_session_links_t};
+                    let mut links: zext_session_links_t = std::mem::zeroed();
+                    links.struct_size = size_of::<zext_session_links_t>();
+                    assert_eq!(
+                        zext_session_get_links(z_session_loan(&listener), &mut links),
+                        Z_OK
+                    );
+                    assert_eq!(links.counts.accepted, listed, "CONTROL: the links counted");
+                }
+                for _ in 0..VALUES {
+                    assert_eq!(put_with(&listener, c"demo/a", c"value", None), Z_OK);
+                }
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(
+                        &mut closure,
+                        Some(on_counted),
+                        None,
+                        core::ptr::from_ref(&heard).cast_mut().cast()
+                    ),
+                    Z_OK
+                );
+                let view = key(c"demo/a");
+                let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&dialler),
+                        &mut subscriber,
+                        z_view_keyexpr_loan(&view),
+                        z_closure_sample_move(&mut closure),
+                        std::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                assert_eq!(
+                    zp_start_read_task(z_session_loan_mut(&mut dialler), std::ptr::null()),
+                    Z_OK
+                );
+                let all = until(|| heard.load(Ordering::SeqCst) == VALUES);
+                let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+                close(dialler);
+                close(listener);
+                assert_eq!(listed, 1, "CONTROL: the peers the listener lists");
+                assert!(all, "{} of {VALUES} values were heard", heard.into_inner());
+            }
+        });
+    }
+
     /// The transport events of a watcher: the arrivals, then the departures.
     #[cfg(feature = "connectivity")]
     #[derive(Default)]
