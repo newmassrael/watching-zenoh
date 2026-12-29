@@ -134,7 +134,6 @@ use wz_runtime_coop::pump_rows::RowMarks;
 use wz_runtime_coop::session_drive::HeldUnit;
 #[cfg(feature = "group")]
 use wz_runtime_coop::session_drive::MadeHold;
-#[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
 use wz_runtime_coop::session_drive::SessionDatagramLink;
 use wz_runtime_coop::session_drive::{InPlace, TakeRest};
 #[cfg(feature = "listen")]
@@ -20511,7 +20510,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(()) => {
                 // SAFETY: the placing wrote the pump and the records beside it, which the row holds
                 // (`RowBeside::hold_link`).
-                unsafe { LinkRx::link_mut(&mut slot.rx_mut().held) }.begin(made.role());
+                let link = unsafe { LinkRx::link_mut(&mut slot.rx_mut().held) };
+                let loses_untold = link.link().loses_untold();
+                link.begin(made.role());
+                if loses_untold {
+                    let now_us = state.engine.now_us();
+                    if let Some(place) = state.faces.get_mut(face.at()) {
+                        place.life.ask_in_turns(now_us);
+                    }
+                }
                 #[cfg(all(test, wz_owners, feature = "listen"))]
                 if made.role() == SessionRole::Acceptor {
                     self.takes.links_taken.fetch_add(1, Ordering::Relaxed);
