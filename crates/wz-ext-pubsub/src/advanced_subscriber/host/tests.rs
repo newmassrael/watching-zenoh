@@ -6475,9 +6475,9 @@ fn asking_history_in(
 fn a_history_that_goes_on_whole_is_asked_for_once() {
     for (named, numbered, long) in [
         ("numbered", true, 4),
-        ("numbered, longer than the hold-back", true, 40),
+        ("numbered, longer than the hold-back", true, 60),
         ("of no number", false, 4),
-        ("of no number, longer than the hold-back", false, 40),
+        ("of no number, longer than the hold-back", false, 60),
     ] {
         let given = AtomicU64::new(0);
         let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
@@ -6486,7 +6486,7 @@ fn a_history_that_goes_on_whole_is_asked_for_once() {
         let lent = lent_core_over(
             &mut core,
             &mut words,
-            bytes_of_records(16, &sample(0, 0).record()),
+            bytes_of_records(32, &sample(0, 0).record()),
             crate::advanced_cache::Overflow::EvictOldest,
             &given,
         );
