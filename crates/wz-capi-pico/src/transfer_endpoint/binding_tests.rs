@@ -1098,6 +1098,53 @@ fn what_a_bound_endpoint_sends_no_subscriber_of_its_own_session_hears() {
     }
 }
 
+/// An endpoint bound to the session a sample was put from takes none of it, whether another
+/// endpoint of the session put it or the program did, and takes the same bytes of another node.
+/// Turned red by a binding that receives its session's own samples, or none at all.
+#[test]
+fn a_bound_endpoint_takes_a_node_s_sample_and_none_of_its_own_session_s() {
+    // The piece that is a whole message of one byte.
+    const WHOLE: [u8; 10] = [9, 0, 0, 0, 1, 0, 0, 0, 0, 7];
+    let world = Sim::new();
+    let count = AtomicUsize::new(0);
+    // SAFETY: every endpoint, subscriber and session is let go of before the world ends.
+    unsafe {
+        let from = open_as(&world, true, c"on", 4, true);
+        let to = open_as(&world, false, c"on", 4, true);
+        let own = z_session_loan(from);
+        let mut subscriber = counts(own, STREAM, &count);
+        let receiver = End::of(&STREAMED, &world, from, 1);
+        let mut beside = End::of(&STREAMED, &world, from, 3);
+        let other = End::of(&STREAMED, &world, to, 2);
+        ready(&world, &other, &receiver);
+
+        beside.send_to(&message(50), z_id_t { id: [0; 16] });
+        beside.drive();
+        assert_eq!(receiver_ends(&beside), [ZEXT_TRANSFER_END_SENT]);
+        assert_eq!(put_bytes(own, STREAM, &WHOLE), Z_OK);
+        #[cfg(feature = "local-subscriber")]
+        assert_eq!(count.load(Ordering::SeqCst), 1, "CONTROL: its own put");
+        assert!(receiver.events().is_empty(), "nothing of its own session");
+
+        assert_eq!(put_bytes(z_session_loan(to), STREAM, &WHOLE), Z_OK);
+        let mut received = Vec::new();
+        world.turns_until(c"the other node's message", || {
+            received.extend(receiver.events());
+            !received.is_empty()
+        });
+        let [(event, bytes)] = &received[..] else {
+            panic!("one event, not {}", received.len());
+        };
+        assert_eq!(event.kind, ZEXT_TRANSFER_EVENT_RECEIVED);
+        assert_eq!(bytes[..], [7], "the other node's, whole");
+
+        z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+        zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut beside.this));
+        receiver.end(&world);
+        other.end(&world);
+    }
+}
+
 /// A transport closed ends the transfer with its node at once: a sender whose receiver's
 /// session closes after the offer is told the receiver is gone, and a receiver holding an
 /// offer whose sender's session closes fails the transfer as gone. Turned red by a binding
