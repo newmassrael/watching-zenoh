@@ -1068,7 +1068,8 @@ fn an_open_that_fails_beside_a_link_waits_for_no_end_of_its_node() {
     let opens = |hangs: bool, fails: bool| {
         let sim = Sim::new(0x5eed_d1b6);
         sim.spend_idle_waits();
-        sim.close_as_tcp();
+        // A shutdown ends what its own end sends alone, as a host's does.
+        sim.reset_takes_unread();
         let node = std::rc::Rc::new(sim.tcp_stand_in(STAND_IN_AT, SECOND_ZID, CatchAll::None));
         // No node answers there, so the open waits at rest once the first link is up.
         let mut to = vec![format!("tcp/{STAND_IN_AT}")];
@@ -1119,9 +1120,9 @@ fn an_open_that_fails_beside_a_link_waits_for_no_end_of_its_node() {
     let (sim, node, opened, _) = opens(false, false);
     let engine = opened.expect("CONTROL: the node answers");
     node.freeze();
-    let waited = sim.waits_on_one_stream();
+    let began = sim.clock().now_us();
     SessionDrive::close(&*engine);
-    assert!(sim.waits_on_one_stream() > waited, "CONTROL: a close waits");
+    assert!(sim.clock().now_us() > began, "CONTROL: a close waits");
 }
 
 /// An endpoint that takes the link and says nothing over it holds an open for the connect timeout
