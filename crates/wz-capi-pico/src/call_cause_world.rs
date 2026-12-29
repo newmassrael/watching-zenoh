@@ -5,7 +5,9 @@
 //! whose link the network took. Each failure is the thread's next, told by its own code and kind,
 //! whatever failed before it.
 
-use core::mem::zeroed;
+use core::cell::Cell;
+use core::ffi::c_void;
+use core::mem::{zeroed, ManuallyDrop};
 use core::ptr::{null, null_mut};
 
 use wz_session_core::link::LinkCauseKind;
@@ -34,7 +36,7 @@ use crate::pubsub::{
     z_delete, z_delete_options_default, z_delete_options_t, z_publisher_options_default,
     z_publisher_options_t, z_put_options_default, z_put_options_t,
 };
-use crate::pubsub::{z_publisher_loan, z_publisher_put, z_undeclare_publisher};
+use crate::pubsub::{z_publisher_loan, z_publisher_put};
 use crate::querier::{z_declare_querier, z_owned_querier_t, z_querier_drop, z_querier_move};
 use crate::query::{
     z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
@@ -51,6 +53,7 @@ use crate::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
     z_declare_subscriber, z_loaned_session_t, z_owned_bytes_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, z_put, z_session_loan, z_subscriber_drop, z_subscriber_move,
+    z_undeclare_subscriber,
 };
 use crate::{z_closure_reply, z_closure_reply_move, z_get, z_owned_closure_reply_t};
 
@@ -449,10 +452,17 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
     }
 }
 
-/// A write on a session that is closed tells the session's state; one through the handle of a publisher
-/// let go of, whose place another holds, tells a stale handle, and the other publisher writes on; a
-/// get past those a session holds waiting tells that limit, apart from an entity's. Turned red by a
-/// door that tells its code's kind alone where several causes share it.
+/// The samples a peer heard, counted at `context`.
+unsafe extern "C" fn hears(_: *const crate::z_loaned_sample_t, context: *mut c_void) {
+    (*context.cast::<Cell<usize>>()).set((*context.cast::<Cell<usize>>()).get() + 1);
+}
+
+/// A write on a session that is closed tells the session's state; an undeclaration through the handle
+/// of a subscriber let go of, whose place another holds, tells a stale handle, and the other hears on;
+/// a put through such a publisher's handle is sent for neither it nor the one in its place; a get past
+/// those a session holds waiting tells that limit, apart from an entity's. Turned red by a door that
+/// tells its code's kind alone where several causes share it, or by a handle read without the
+/// generation of its row.
 #[test]
 fn a_call_on_what_is_gone_or_full_tells_which() {
     let world = World::new();
@@ -486,19 +496,46 @@ fn a_call_on_what_is_gone_or_full_tells_which() {
         };
         let mut publisher: z_owned_publisher_t = zeroed();
         assert_eq!(z_declare_publisher(zs, &mut publisher, &on, null()), Z_OK);
-        let mut kept = core::mem::ManuallyDrop::new(core::ptr::read(&publisher));
+        let kept = ManuallyDrop::new(core::ptr::read(&publisher));
         z_publisher_drop(z_publisher_move(&mut publisher));
-        assert_eq!(z_declare_publisher(zs, &mut publisher, &on, null()), Z_OK);
-        let before = fail_for_a_key();
-        let code = z_undeclare_publisher(z_publisher_move(&mut *kept));
-        assert_eq!(code, Z_ERR_ENTITY_UNKNOWN, "CONTROL: the old handle");
-        told(before, code, LinkCauseKind::StaleHandle, "an old handle");
-        let mut bytes = payload();
-        let from = z_publisher_loan(&publisher);
         assert_eq!(
-            z_publisher_put(from, z_bytes_move(&mut bytes), null()),
+            z_declare_publisher(zs, &mut publisher, &key("demo/other"), null()),
             Z_OK
         );
+        let heard = Cell::new(0_usize);
+        let subscribe = |zs, at: &mut z_owned_subscriber_t| {
+            let mut closure: z_owned_closure_sample_t = zeroed();
+            let context = core::ptr::from_ref(&heard).cast_mut().cast();
+            assert_eq!(
+                z_closure_sample(&mut closure, Some(hears), None, context),
+                Z_OK
+            );
+            let closure = z_closure_sample_move(&mut closure);
+            assert_eq!(
+                z_declare_subscriber(zs, at, &key("demo/**"), closure, null()),
+                Z_OK
+            );
+        };
+        let far = z_session_loan(answering.place());
+        let mut subscriber: z_owned_subscriber_t = zeroed();
+        subscribe(far, &mut subscriber);
+        let mut let_go = ManuallyDrop::new(core::ptr::read(&subscriber));
+        z_subscriber_drop(z_subscriber_move(&mut subscriber));
+        subscribe(far, &mut subscriber);
+        let before = fail_for_a_key();
+        let code = z_undeclare_subscriber(z_subscriber_move(&mut *let_go));
+        assert_eq!(code, Z_ERR_ENTITY_UNKNOWN, "CONTROL: the old handle");
+        told(before, code, LinkCauseKind::StaleHandle, "an old handle");
+        world.turns_to_rest();
+        let put = |from: &z_owned_publisher_t| {
+            let mut bytes = payload();
+            let code = z_publisher_put(z_publisher_loan(from), z_bytes_move(&mut bytes), null());
+            world.turns_to_rest();
+            (code, heard.get())
+        };
+        assert_eq!(put(&kept), (Z_OK, 0), "nothing is sent for the old handle");
+        assert_eq!(put(&publisher), (Z_OK, 1), "the ones in their places stand");
+        z_subscriber_drop(z_subscriber_move(&mut subscriber));
 
         let before = fail_for_a_key();
         let mut waiting = 0;
