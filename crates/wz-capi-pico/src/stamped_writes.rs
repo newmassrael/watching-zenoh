@@ -59,13 +59,30 @@ fn payload() -> z_owned_bytes_t {
     bytes
 }
 
-/// The next session `world` opens states `stamps` for the stamping of what it writes.
-fn state_next(world: &Arc<World>, stamps: &'static CStr) {
+/// The next session `world` opens states `stamps`, where it states any, for the stamping of what it
+/// writes, and hands its own subscribers what it writes where the build lets a config say so. Whether
+/// they are handed it.
+fn state_next(world: &Arc<World>, stamps: Option<&'static CStr>) -> bool {
     world.configure_next_open(move |config| {
-        // SAFETY: the config the open is about to consume, loaned, and a C string.
-        let stated = unsafe { crate::zp_config_insert(config, ADD_TIMESTAMP_KEY, stamps.as_ptr()) };
-        assert_eq!(stated, Z_OK);
+        // SAFETY: the config the open is about to consume, loaned, and C strings.
+        unsafe {
+            if let Some(stamps) = stamps {
+                let stated = crate::zp_config_insert(config, ADD_TIMESTAMP_KEY, stamps.as_ptr());
+                assert_eq!(stated, Z_OK);
+            }
+            #[cfg(all(feature = "local-subscriber", feature = "config-policy"))]
+            assert_eq!(
+                crate::config_policy::zext_config_set_policy(
+                    config,
+                    c"local-subscriber".as_ptr(),
+                    c"on".as_ptr()
+                ),
+                Z_OK
+            );
+        }
     });
+    cfg!(all(feature = "local-subscriber", feature = "config-policy"))
+        || crate::session::opening_policy().local_subscriber()
 }
 
 /// A subscriber of `node`'s session that keeps what it hears in `heard`.
@@ -121,8 +138,8 @@ unsafe fn put(session: *const z_loaned_session_t, at: &z_loaned_keyexpr_t) {
 }
 
 /// Each write of a session told to stamp, a put and a delete of its own and of its publisher, is
-/// heard with the session's id and a time later than the write before, by the peer's subscriber and
-/// by the session's own; a time a put states is kept. The CONTROLS are a session that states nothing
+/// heard with the session's id and a time later than the write before, by the peer's subscriber and,
+/// where the session hands its own subscribers what it writes, by its own; a time a put states is kept. The CONTROLS are a session that states nothing
 /// and one that states `false`, whose writes are heard with no time. Turned red by a door that sends
 /// past the key (`send_on_session`), a publisher declared without it (`publisher_asks`), a put sent
 /// the plain way past the stamp, or a stamp laid over a stated time.
@@ -135,9 +152,7 @@ fn what_a_session_told_to_stamp_writes_is_heard_with_its_times() {
     for stated in [Some(c"true"), Some(c"false"), None] {
         let world = World::new();
         let listener = world.listening();
-        if let Some(stated) = stated {
-            state_next(&world, stated);
-        }
+        let hears_itself = state_next(&world, stated);
         let dialler = world.dialling();
         let zid = zid_of(&dialler);
         let at = key("demo/stamped/a");
@@ -193,7 +208,11 @@ fn what_a_session_told_to_stamp_writes_is_heard_with_its_times() {
             }
             assert_eq!(
                 *own.lock().expect("the list"),
-                *far.lock().expect("the list"),
+                if hears_itself {
+                    far.lock().expect("the list").clone()
+                } else {
+                    Vec::new()
+                },
                 "{stated:?}: the session's own subscriber hears the same"
             );
 
@@ -262,7 +281,7 @@ fn a_reply_of_a_session_told_to_stamp_carries_no_time_of_its_own() {
 
     let world = World::new();
     let listener = world.listening();
-    state_next(&world, c"true");
+    state_next(&world, Some(c"true"));
     let dialler = world.dialling();
     let at = key("demo/stamped/asked");
     let heard = Heard::default();

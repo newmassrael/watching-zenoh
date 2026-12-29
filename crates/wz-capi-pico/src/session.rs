@@ -4019,7 +4019,7 @@ mod read_open_tests {
                     Err(OpenRefused::NoLocator)
                 }
             );
-            let listens = (crate::config::Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0");
+            let listens = (crate::config::Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7447");
             assert_eq!(read(&[listens, off]), Ok(()), "a peer that listens");
         }
         assert_eq!(read(&[NAMED, off]), Ok(()), "a locator to dial");
