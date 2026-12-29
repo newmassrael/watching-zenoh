@@ -826,16 +826,18 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * rest, whichever is cheaper than the whole key). Two nodes tell each other in
  * the handshake which dictionary they hold, and read and name keys by it where
  * it is the same; a link to a peer that told of another is of the declared
- * form. A peer that tells of none, another library's or an earlier build's, is
+ * form, but over a link that may lose a message, where every key goes whole. A peer that tells of none, another library's or an earlier build's, is
  * read and named to as its endpoint's form says: shared is the deployment's
  * word that the peer holds the dictionary, which stands until the peer declares
  * another key under one of its ids. Such a peer is sent the declaration of an
  * entry once, before the first message that names a key by it, and of no other
  * key: z_declare_keyexpr succeeds, and a key the dictionary does not name goes
  * whole, as one whose entry the link has no room to declare does. Over a link
- * that may lose a message, as a datagram's may, such a peer is sent every key
- * whole and no declaration of an entry. State declared
- * for the endpoint of a peer that numbers its own keys: a declaration of its
+ * that may lose a message, as a datagram's may, shared declares no key to any
+ * peer, a router included, and sends every key whole, but to a peer that told
+ * of the same dictionary, whose keys go by it. declared is upstream's form
+ * there too: a declaration lost leaves the peer without the key of its id
+ * until the link ends. State declared for the endpoint of a peer that numbers its own keys: a declaration of its
  * lost on the way cannot be told from one it did not need to send, and its id
  * would name the dictionary's key. A count of 0 takes back a dictionary handed before.
  * The config's document may state the same as zext/key-ids
