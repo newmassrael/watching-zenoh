@@ -267,8 +267,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_two_ways)]
                 let mut held = held;
                 #[cfg(wz_two_ways)]
-                if let Some((at, way)) = came.way {
-                    fan = fan.told_through(way.told_through(&mut held.0, at));
+                let _runs;
+                #[cfg(wz_two_ways)]
+                if let Some(way) = came.way {
+                    (fan, _runs) = self.handed_once(&mut held, fan, way);
                 }
                 let reached = self.pin_and_call(held, Walk::Sample(&record, &mut fan), false);
                 #[cfg(all(test, feature = "push"))]
