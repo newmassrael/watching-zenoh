@@ -149,6 +149,8 @@ mod counter;
 mod windows;
 #[cfg(windows)]
 use windows as host;
+#[cfg(windows)]
+pub use windows::image;
 // The host's calls; in a build with the model checker (`model`), the model's on a thread of a
 // model's run and the host's on every other thread.
 #[cfg(all(any(unix, windows), not(feature = "model")))]

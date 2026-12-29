@@ -113,7 +113,8 @@ libc = { version = "0.2", default-features = false }
 # generator `random_fill` reads (`Security_Cryptography`: `ProcessPrng`), the fresh pages a block is
 # mapped in (`System_Memory`: `VirtualAlloc`, `VirtualFree`), and which of them the working
 # set holds (`System_ProcessStatus`: `K32QueryWorkingSetEx`, `pages::resident_bytes`), and the
-# opening and reading of a file (`Storage_FileSystem` and `System_IO`: `file`).
+# opening and reading of a file (`Storage_FileSystem` and `System_IO`: `file`), and the reference of
+# the image a thread holds until it ends (`System_LibraryLoader`: `image`).
 # Already in this workspace's graph at this version.
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
@@ -124,6 +125,7 @@ features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Environment",
     "Win32_System_IO",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_ProcessStatus",

@@ -672,6 +672,23 @@ fn to_debugger(line: &core::ffi::CStr) {
 ))]
 extern crate wz_msvc_runtime;
 
+/// Whether a notice of the loader's (`DllMain`) says the library is unloaded while its process goes
+/// on: a detach of the process (reason 0) with nothing reserved, the last `FreeLibrary` of it. A
+/// detach with something reserved is the process's end, whose other threads were ended wherever they
+/// were, a lock of the heap's held by one of them perhaps: the system takes everything back then,
+/// and the library touches nothing.
+pub fn is_unload(reason: u32, reserved: *mut core::ffi::c_void) -> bool {
+    const DLL_PROCESS_DETACH: u32 = 0;
+    reason == DLL_PROCESS_DETACH && reserved.is_null()
+}
+
+/// What a library that keeps nothing past its calls gives back as it is unloaded
+/// ([`c_library_runtime!`]).
+///
+/// # Safety
+/// As any `at_unload` is called: the library is being unloaded. This one asks nothing of it.
+pub unsafe fn keeps_nothing() {}
+
 /// The items a program without `std` needs from its last Rust crate: the global allocator over the
 /// host's heap (the one `z_malloc` hands a program on a POSIX host, the process heap on Windows),
 /// a panic handler that aborts the process, as a failed assertion in zenoh-pico does, after writing
@@ -693,9 +710,16 @@ extern crate wz_msvc_runtime;
 ///
 /// Defined beside the heap it names, and named through `$crate`, so the library's last crate
 /// depends on this crate through whichever crate hands it the macro.
+///
+/// On Windows it is also the library's `DllMain`, which the entry of either C runtime calls:
+/// `at_unload` names what the library gives back as a program unloads it (`FreeLibrary`), run
+/// under the loader's lock, so it waits for nothing. A library that names none keeps nothing.
 #[macro_export]
 macro_rules! c_library_runtime {
     () => {
+        $crate::c_library_runtime!(at_unload = $crate::keeps_nothing);
+    };
+    (at_unload = $at_unload:path) => {
         #[global_allocator]
         static HEAP: $crate::Heap = $crate::Heap;
 
@@ -744,7 +768,64 @@ macro_rules! c_library_runtime {
 
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         ::core::arch::global_asm!(".set _Unwind_Resume, {}", sym unwind_resume_unreached);
+
+        // The notices of the loader (`DllMain`), by the assembler, so the library exports none of
+        // it. x64 hands the reason and what the loader reserves on in the C convention's first two
+        // registers; x86 pushes them again for it, and pops the notice's three words.
+        // Named only by the assembly below, a use the dead-code pass need not see.
+        #[cfg(all(windows, target_env = "msvc", any(target_arch = "x86", target_arch = "x86_64")))]
+        #[allow(dead_code)]
+        extern "C" fn told_by_the_loader(reason: u32, reserved: *mut ::core::ffi::c_void) -> i32 {
+            if $crate::is_unload(reason, reserved) {
+                // SAFETY: the loader tells the unload as nothing runs the library's code but this
+                // call, and nothing runs it after.
+                unsafe { $at_unload() };
+            }
+            1
+        }
+
+        #[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
+        ::core::arch::global_asm!(
+            ".text",
+            ".globl DllMain",
+            ".p2align 4",
+            "DllMain:",
+            "mov ecx, edx",
+            "mov rdx, r8",
+            "jmp {}",
+            sym told_by_the_loader
+        );
+
+        #[cfg(all(windows, target_env = "msvc", target_arch = "x86"))]
+        ::core::arch::global_asm!(
+            ".text",
+            ".globl _DllMain@12",
+            ".p2align 4",
+            "_DllMain@12:",
+            "push dword ptr [esp + 12]",
+            "push dword ptr [esp + 12]",
+            "call {}",
+            "add esp, 8",
+            "ret 12",
+            sym told_by_the_loader
+        );
     };
+}
+
+#[cfg(test)]
+mod loader_tests {
+    /// The one notice a library gives back on is its unload while the process goes on. Turned red
+    /// by giving back at the process's end, or at a thread's start or end.
+    #[test]
+    fn a_library_gives_back_as_it_is_unloaded_and_not_as_its_process_ends() {
+        let mut some = 0u8;
+        let reserved = core::ptr::from_mut(&mut some).cast();
+        assert!(super::is_unload(0, core::ptr::null_mut()));
+        assert!(!super::is_unload(0, reserved), "the process ends");
+        for reason in 1..4 {
+            assert!(!super::is_unload(reason, core::ptr::null_mut()), "{reason}");
+        }
+    }
 }
 
 // The host's allocator, held to the layouts a library asks for: on a POSIX host the C library's
