@@ -7,6 +7,7 @@
 //! walk dials where it answered, for that node, as zenoh-pico's open does; under the session's
 //! `lookup-after-loss` policy it looks again after a loss, as zenoh-pico's reopen does.
 
+use std::cell::RefCell;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_capi_port::{ScoutAsk, SessionDrive};
@@ -14,10 +15,11 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
 
 use super::redial_heap::counted;
-use super::sim::{Sim, SimEngine, SimUdpSocket, STAND_IN_AT};
+use super::sim::{SetClock, Sim, SimEngine, SimUdpSocket, STAND_IN_AT};
 use super::{CatchAll, Command, ROUTER_ZID};
-use crate::look_up::{LookAsk, LookSockets, LookupPort};
+use crate::look_up::{LookAsk, LookSockets, LookupPort, LookupSockets};
 use crate::scout_datagram::LookSocket;
+use crate::scout_port::{AskSockets, Taker};
 use crate::{CoopConfig, DialFrom, EndpointAt, EndpointRefusal, OpenError, Refusal};
 
 /// The simulation's seed: the session draws nothing the test reads.
@@ -222,6 +224,104 @@ fn a_walk_that_looks_its_node_up_opens_to_the_node_that_answers() {
         Some(format!("udp/{STAND_IN_AT}")),
         "the dial role's link is to where the node answered"
     );
+}
+
+std::thread_local! {
+    /// The world's clock, which the opening of an [`Opening`] socket spends.
+    static SPENT: RefCell<Option<SetClock>> = const { RefCell::new(None) };
+}
+
+/// The world's lookup socket on a host that takes `TAKES_MS` to open it, sends nothing by it where
+/// not `SENDS`, and loses it before it is read where not `KEEPS`.
+struct Opening<const TAKES_MS: u64, const SENDS: bool, const KEEPS: bool>(LookSocket<SimUdpSocket>);
+
+impl<const TAKES_MS: u64, const SENDS: bool, const KEEPS: bool> LookupSockets
+    for Opening<TAKES_MS, SENDS, KEEPS>
+{
+    fn open(ask: &ScoutAsk, sockets: &AskSockets<'_>) -> Option<Self> {
+        SPENT.with(|clock| {
+            if let Some(clock) = &*clock.borrow() {
+                clock.advance_ms(TAKES_MS);
+            }
+        });
+        LookSocket::open(ask, sockets).map(Self)
+    }
+
+    fn send(&mut self, scout: &[u8]) -> bool {
+        SENDS && self.0.send(scout)
+    }
+
+    fn drain(&mut self, buffer: &mut [u8], taker: &mut Taker<'_>) {
+        if KEEPS {
+            self.0.drain(buffer, taker);
+        }
+    }
+
+    fn gone(&self) -> bool {
+        !KEEPS || self.0.gone()
+    }
+
+    fn wait(&mut self, ms: u32) {
+        self.0.wait(ms);
+    }
+}
+
+/// [`looking`] by the sockets `port` calls.
+fn looking_by(sim: &Sim, port: LookupPort) -> crate::tests::Stated {
+    looking(sim, false).with(|mut config| {
+        let DialFrom::LookedUp(ask) = &mut config.dial_from else {
+            panic!("a session that states nothing to dial looks its node up");
+        };
+        ask.port = port;
+        config
+    })
+}
+
+/// An open whose host takes longer than the whole of the look's budget to open its sockets finds
+/// the node that answers, as the budget runs from the Scout. Turned red by a budget counted from
+/// before the sockets opened, which ends the look at its first step.
+#[test]
+fn a_walk_whose_sockets_open_slowly_opens_to_the_node_that_answers() {
+    let sim = Sim::new(SEED);
+    SPENT.with(|clock| *clock.borrow_mut() = Some(sim.clock()));
+    let _router = sim.stand_in(CatchAll::None);
+    let node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
+    let slow = LookupPort::of::<Opening<{ BUDGET_MS + 20 }, true, true>>();
+    let engine = opened(&sim, looking_by(&sim, slow)).expect("the walk opens to the node found");
+    assert_eq!((engine.faces_up(), node.scouts()), (1, 1));
+    SPENT.with(|clock| *clock.borrow_mut() = None);
+}
+
+/// An open whose Scout no socket sent, and one whose socket is lost after its Scout left, are each
+/// refused as that, not as one nobody answered, though a node was there to answer. Turned red by
+/// either kept as `NoNodeFound`.
+#[test]
+fn a_walk_that_could_hear_no_node_does_not_say_that_nobody_answered() {
+    for (port, why, scouts) in [
+        (
+            LookupPort::of::<Opening<0, false, true>>(),
+            Refusal::ScoutNotSent,
+            0,
+        ),
+        (
+            LookupPort::of::<Opening<0, true, false>>(),
+            Refusal::ScoutSocketsLost,
+            1,
+        ),
+    ] {
+        let sim = Sim::new(SEED);
+        let _router = sim.stand_in(CatchAll::None);
+        let node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
+        let refused = opened(&sim, looking_by(&sim, port)).err();
+        assert_eq!(
+            refused,
+            Some(OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                why
+            )))
+        );
+        assert_eq!(node.scouts(), scouts, "CONTROL: {why:?}");
+    }
 }
 
 /// A node that answers for another node than the one reached where it says is not opened to: the

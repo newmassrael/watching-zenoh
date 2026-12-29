@@ -140,6 +140,8 @@ struct Beside {
     node: Cell<*const AfterLink>,
     /// The puts still to come of a program that gives itself two for each that went.
     comes: Cell<u32>,
+    /// What a run puts last, left to the nodes.
+    leaves: RefCell<Option<Vec<u8>>>,
 }
 
 impl Beside {
@@ -154,6 +156,7 @@ impl Beside {
             gives_up: Cell::new(false),
             node: Cell::new(core::ptr::null()),
             comes: Cell::new(0),
+            leaves: RefCell::default(),
         }
     }
 
@@ -195,6 +198,11 @@ impl Beside {
         }
         if this.lets_go.get() {
             assert!(node.let_go_here(<IpEngine as SessionApi>::run_thread()));
+        }
+        let leaves = this.leaves.take();
+        if let (Some(leaves), Some(engine)) = (leaves, this.session.upgrade()) {
+            let told = this.publisher.left(1).put(&engine, &leaves);
+            assert!(told.is_ok(), "{told:?}");
         }
     }
 
@@ -685,6 +693,43 @@ fn a_link_that_reads_nothing_holds_up_its_own_puts_alone() {
     });
 }
 
+/// A put left to the nodes that is made in a node's run goes to the links no node stands for, as one
+/// made outside it does, and to the run's own once the run let go of its node. The CONTROL is what the
+/// run puts for its link, which goes nowhere else. Turned red by a put left to the nodes taken for one of
+/// the run's own, which the other links never have.
+#[cfg(feature = "listen")]
+#[test]
+fn a_put_left_to_the_nodes_in_a_run_goes_to_the_other_links() {
+    each_seed(|seed| {
+        for door in DOORS {
+            for lets_go in [false, true] {
+                let two = Two::new(seed, door, CongestionControl::Block);
+                let (sim, engine) = (&two.sim, &two.engine);
+                let program = Beside::on(engine, two.publisher);
+                let node = program.node();
+                let _closes = Closes(engine);
+                // SAFETY: both stand until the session is closed.
+                assert_eq!(
+                    unsafe { program.stands(engine, two.rows[0], &node) },
+                    Ok(())
+                );
+                program.waits.borrow_mut().push_back(b"own".to_vec());
+                program.leaves.replace(Some(b"left".to_vec()));
+                program.lets_go.set(lets_go);
+                engine.release_query(two.rows[0]);
+                sim.rest(engine);
+                assert_eq!(program.told.borrow().len(), 1, "CONTROL: it ran");
+                let mut own = vec![b"own".to_vec()];
+                own.extend(lets_go.then(|| b"left".to_vec()));
+                assert!(
+                    two.heard() == [own, vec![b"left".to_vec()]],
+                    "{door:?} {lets_go}"
+                );
+            }
+        }
+    });
+}
+
 /// The answer to a link a node stands for waits for its room for as long as the link lives, and is then
 /// whole. The CONTROL is the same answer once the node was let go of, whose wait the session's policy
 /// ends. Turned red by a wait that ends though no other send waits behind it
@@ -740,6 +785,64 @@ fn an_answer_whose_link_a_node_stands_for_waits_with_no_end() {
                 let (replies, _, finals) = crate::tests::queryable::heard_of(&two.nodes[0].0, 9);
                 assert_eq!((replies, finals), (made, 1));
             }
+        }
+    });
+}
+
+/// A reply made in the callback of another query waits for no room on a link a node stands for: it is
+/// refused at once, and the link is read on, whose room the node's runs wait for. The CONTROL is the same
+/// callback on a link no node stands for, which waits. Turned red by a wait that asks nothing of the
+/// nodes (`Session::reply_waits`).
+#[cfg(wz_replies_wait)]
+#[test]
+fn a_callbacks_reply_waits_for_no_room_beside_a_node_of_its_link() {
+    use crate::tests::queryable::{declare, reply_own};
+    /// More than the session holds of replies this long.
+    const MADE: usize = 12;
+    each_seed(|seed| {
+        for stands in [true, false] {
+            let world = Dialled::new(seed);
+            let (sim, engine) = (&world.sim, &world.engine);
+            let publisher = Publisher::on(engine, Door::Plain, CongestionControl::Drop);
+            let program = Beside::on(engine, publisher);
+            let node = program.node();
+            let _closes = Closes(engine);
+            let row = asked_row(sim, engine, &world.kept);
+            let told: std::sync::Arc<std::sync::Mutex<Vec<bool>>> = Default::default();
+            let into = told.clone();
+            declare(engine, "demo/many", move |engine, query, row| {
+                for _ in 0..MADE {
+                    let went = reply_own(engine, query, row, &[0x5a; 3_500]).is_ok();
+                    into.lock().unwrap().push(went);
+                }
+            });
+            sim.steps_until(engine, 0, "the router to see both queryables", || {
+                world.router.seen(|seen| seen.declares) >= 2
+            });
+            sim.rest(engine);
+            if stands {
+                // SAFETY: both stand until the session is closed.
+                assert_eq!(unsafe { program.stands(engine, row, &node) }, Ok(()));
+            }
+            sim.withhold_room(STAND_IN_AT);
+            let waited = std::rc::Rc::new(Cell::new(false));
+            let waits = waited.clone();
+            sim.beside_withheld_room(move || {
+                waits.set(true);
+                crate::tests::sim::room_again(STAND_IN_AT);
+            });
+            world.router.send(Command::Query(6, "demo/many"));
+            sim.steps_until(engine, 0, "the callback to return", || {
+                told.lock().unwrap().len() == MADE
+            });
+            let whole = told.lock().unwrap().iter().all(|went| *went);
+            let of = format!("stands {stands}, seed {seed:#x}");
+            assert_eq!((waited.get(), whole), (!stands, !stands), "{of}");
+            program.lets_go.set(true);
+            engine.release_query(row);
+            sim.give_room(STAND_IN_AT);
+            sim.rest(engine);
+            assert_eq!(engine.faces_up(), 1, "{of}");
         }
     });
 }

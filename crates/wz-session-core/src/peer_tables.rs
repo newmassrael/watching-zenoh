@@ -52,6 +52,7 @@ use crate::declare::remote::{
     kinds, DeclKind, RemoteDeclPeer, RemoteQueryables, RemoteSubscribers, RemoteTokens,
 };
 use crate::key_arena::{KeySpace, LentKeys};
+use crate::limit_binding::{LimitSpec, Limited, Quota};
 use crate::pubsub::SubscriberPeer;
 use crate::query::QueryPeer;
 use crate::query_rows::FinalHolds;
@@ -1190,6 +1191,26 @@ pub fn peer_pool_counts(keys: KeySpace) -> Option<PeerPoolCounts> {
     None
 }
 
+/// The bound `peer` of one peer, held to `session`, the bound of all of its session's peers
+/// together, where the policy keeps the peer's rows in the tables themselves
+/// ([`Storage::PEER_ROWS_INLINE`]): the session's pools, which count that bound for the faces that
+/// share them, count nothing for such tables. A build whose bound of a peer is one value reads and
+/// compares nothing: its tables lay out no more rows than its session's bound
+/// ([`crate::caps::INLINE_REMOTE_DECLS`] and its kin).
+fn bound_of_a_peer<P: Storage, L, const HELD: usize>(
+    peer: Limited<L, HELD>,
+    session: Quota,
+) -> Limited<L, HELD>
+where
+    L: LimitSpec<Value = Quota>,
+{
+    if const { !P::PEER_ROWS_INLINE || L::DOMAIN.is_singleton() } {
+        return peer;
+    }
+    // A number under one the domain holds is inside it, so the tighter is never refused.
+    Limited::select(peer.get().tighter(session)).unwrap_or(peer)
+}
+
 /// The sum of `spans`, or `None` when one is `None` or the sum is past the address space.
 const fn sum_spans(spans: &[Option<usize>]) -> Option<usize> {
     let mut sum = 0usize;
@@ -1252,11 +1273,20 @@ impl<P: Storage> PeerTables<P> {
             limits.query_attachment_max_bytes_held(),
         );
         self.subscribers
-            .limit_aliases_to(limits.max_peer_keyexpr_aliases_held());
+            .limit_aliases_to(bound_of_a_peer::<P, _, _>(
+                limits.max_peer_keyexpr_aliases_held(),
+                limits.session_max_peer_keyexpr_aliases(),
+            ));
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         self.subscribers
-            .limit_interests_to(limits.max_inbound_sub_interests_held());
-        let remote_decls = limits.max_remote_decls_held();
+            .limit_interests_to(bound_of_a_peer::<P, _, _>(
+                limits.max_inbound_sub_interests_held(),
+                limits.session_max_inbound_sub_interests(),
+            ));
+        let remote_decls = bound_of_a_peer::<P, _, _>(
+            limits.max_remote_decls_held(),
+            limits.session_max_remote_decls(),
+        );
         let keys = limits.max_keyexpr_bytes_held();
         self.subscribers.limit_keys_to(keys);
         // Each kind is held to the session's bound apart, as each preset bounds its own map.
@@ -1465,6 +1495,54 @@ mod tests {
             rows.interest_bytes().is_some_and(|bytes| bytes > 0),
             KEEPS_INTEREST_ROWS
         );
+    }
+
+    /// Tables that keep a peer's rows in themselves hold no more than their session does of all its
+    /// peers: each bound the session states the tighter is the peer's, one it states the wider
+    /// leaves the peer's own. Turned red by a kind left at the peer's own bound, or by a peer's own
+    /// bound widened to the session's.
+    #[test]
+    fn tables_of_their_own_rows_are_held_to_the_sessions_bounds() {
+        use crate::limits::{MaxPeerKeyexprAliases, MaxRemoteDecls, SessionLimits};
+
+        if MaxPeerKeyexprAliases::DOMAIN.is_singleton() || MaxRemoteDecls::DOMAIN.is_singleton() {
+            // A build of one value states no other bound.
+            return;
+        }
+        for (own, session, held) in [(4, 2, 2), (2, 4, 2), (3, 3, 3)] {
+            let (own, session, held) = (
+                Quota::at_most(own),
+                Quota::at_most(session),
+                Quota::at_most(held),
+            );
+            let mut limits = SessionLimits::defaults();
+            for stated in [
+                limits.select_max_peer_keyexpr_aliases(own),
+                limits.select_max_remote_decls(own),
+                limits.select_max_inbound_sub_interests(own),
+                limits.select_session_max_peer_keyexpr_aliases(session),
+                limits.select_session_max_remote_decls(session),
+                limits.select_session_max_inbound_sub_interests(session),
+            ] {
+                stated.expect("a few are inside the domain");
+            }
+            let mut tables: PeerTables<Static> = PeerTables::default();
+            tables.limit_to(&limits);
+            assert_eq!(tables.subscribers.alias_quota().get(), held);
+            for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+                assert_eq!(tables.remote.quota(kind).get(), held, "{kind:?}");
+            }
+            #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+            assert_eq!(tables.subscribers.interest_quota().get(), held);
+
+            // CONTROL: rows that grow are bounded by no count of the session's.
+            #[cfg(all(feature = "alloc", not(feature = "bounded-heapless")))]
+            {
+                let mut grown: PeerTables<crate::bounded::Heap> = PeerTables::default();
+                grown.limit_to(&limits);
+                assert_eq!(grown.subscribers.alias_quota().get(), own);
+            }
+        }
     }
 
     /// The tables take the bounds their creator states: held to two, a peer's third alias and
