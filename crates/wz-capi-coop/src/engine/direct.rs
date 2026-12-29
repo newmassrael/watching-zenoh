@@ -2128,10 +2128,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let at = self.records.face.at();
         if let (Some(group), Some(mut held)) = (&self.group, self.engine.live()) {
             let place = held.0.faces.get_mut(at);
-            if let Some((place, heir)) = place.zip(group.notes.heir_of(&lost.peer)) {
-                if place.row.peer.remote_mut().hand_over(lost.sender, heir) {
+            if let Some((place, (heir, whole))) = place.zip(group.notes.heir_of(&lost.peer)) {
+                let mut rows = place.row.peer.remote_mut();
+                if rows.hand_over(lost.sender, heir, whole) {
                     group.notes.note_unread(heir);
-                } else {
+                } else if !whole {
                     group.notes.note_owed(heir);
                 }
             }
@@ -2514,6 +2515,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         } else {
             #[cfg(feature = "liveliness")]
             if token {
+                #[cfg(all(feature = "group", wz_counts_others))]
+                if let Some(id) = self.undeclared_beside(&held.0, declare) {
+                    // What the member that sent it holds by that id waits for its answer.
+                    let mut moved = false;
+                    let gone = wz_session_core::multicast_member_scope::Retraction::of_token(id);
+                    gone.lend(|record| {
+                        if let Some(gone) = record.lent_declare() {
+                            moved = self.declare_token(&mut taken, gone);
+                        }
+                    });
+                    if let Some(held) = taken {
+                        self.end_declare(held, quiet && !moved);
+                    }
+                    #[cfg(wz_leaves_answers)]
+                    self.answer_handed();
+                    return true;
+                }
                 let moved = self.declare_token(&mut taken, declare);
                 #[cfg(feature = "group")]
                 let moved = if self.id_held() {
@@ -3475,6 +3493,25 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     answer.hear_key_declared(id, key)
                 });
         DeclareCame::moving(moved)
+    }
+
+    /// The token `declare` takes back, where a member of the group names by its id one its node says
+    /// at another address (`registry::undeclared_beside`).
+    #[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
+    #[inline(always)]
+    fn undeclared_beside(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) -> Option<u64> {
+        self.group.as_ref()?;
+        let id = wz_session_core::declare::remote::undeclared_token(declare.view())?;
+        super::registry::undeclared_beside(
+            &core.faces,
+            self.records.face.at(),
+            declare.sender(),
+            id,
+        )
     }
 
     /// Whether the token handed last waits for its id ([`DeclareCame::id_held`]), told once.

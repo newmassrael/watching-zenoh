@@ -385,6 +385,16 @@ impl Group {
             }
         }
         self.hears();
+        // A node of no address the session knows is met as one never heard.
+        let (rows, _, _) = self.session.group_print();
+        for (at, node) in self.nodes.iter_mut().enumerate() {
+            if rows
+                .iter()
+                .all(|row| row.1 != Some(11 + at as u8) || row.2 == 0)
+            {
+                node.heard.clear();
+            }
+        }
         self.judges(own)?;
         for (at, node) in self.nodes.iter().enumerate() {
             let stands = node.at.is_some_and(|here| self.whose[here] == Some(at));
