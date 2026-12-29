@@ -6165,7 +6165,7 @@ fn late_replies_wait_for_as_long_as_their_peer_reads_a_full_stack() {
 }
 
 /// A peer that reads nothing is waited for once: the first reply made outside of the callback that its
-/// link has no room for stands `wait_before_close` and is refused, and each one after it is refused
+/// link has no room for stands twice `wait_before_close` and is refused, and each one after it is refused
 /// at once, whether or not the peer says still that it lives. Once the peer reads again each reply
 /// waits for it as before, from its first acknowledgement on. The CONTROLs are the KeepAlives that
 /// came meanwhile, and the peer's stack, whose room comes later than a put waits. Turned red by a
@@ -6200,7 +6200,7 @@ fn a_peer_that_reads_nothing_is_waited_for_once_by_late_replies() {
                 assert!(sent < 1000, "CONTROL: the link fills");
             };
             assert!(
-                (wait_us..wait_us + 100_000).contains(&first_us),
+                (2 * wait_us..2 * wait_us + 100_000).contains(&first_us),
                 "{first_us} us, {signals}, {seed:#x}"
             );
             for _ in 0..3 {

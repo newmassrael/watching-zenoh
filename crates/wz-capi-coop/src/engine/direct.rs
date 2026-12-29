@@ -22636,7 +22636,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let wait = SendWait::of(false).says_no_leg();
         #[cfg(all(wz_behind_waiters, wz_replies_wait))]
-        let wait = wait.of_an_answer(matches!(legs, PlanWrite::Answer { .. }));
+        let wait = {
+            // One made in a callback waits for no room (`Self::waits_for_no_room`).
+            let answer = matches!(legs, PlanWrite::Answer { .. });
+            wait.of_an_answer(answer).of_a_late_answer(answer)
+        };
         self.until_room(
             0,
             &wait,

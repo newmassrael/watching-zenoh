@@ -559,7 +559,10 @@ one link and one thread, or one whose sends end in their call, has none of this 
   fragments goes on from the last one the link took.
 - Its bound is the link's want of progress and not the clock: it goes on for as long as the peer
   acknowledges what it is sent, and ends once none was for `wait_before_close`, by the one judge of
-  every send that waits (`Session::progress_left_us`). On a link whose stack says nothing of its peer (the last row of the
+  every send that waits (`Session::progress_left_us`). A reply made outside every callback ends after
+  two of them (`SendWait::of_a_late_answer`): once its window closed, the host of a peer that
+  reads slowly acknowledges a lump at a time, and two lumps of one that never stops reading may lie
+  further apart than the bound a put is given up by. On a link whose stack says nothing of its peer (the last row of the
   table in section 4, lwIP among them) the bytes the link takes are its progress alone, so a peer that
   leaves it no room for a whole wait is taken as one that stands still, however it reads. The link is
   then known to stand still, and the replies after it are refused at once until its peer takes
