@@ -487,7 +487,10 @@ impl EncodingAt {
     #[inline(always)]
     pub fn schema_bytes(self) -> (*const u8, usize) {
         self.schema.map_or(
-            (core::ptr::NonNull::dangling().as_ptr().cast_const(), 0),
+            (
+                core::ptr::NonNull::<u8>::dangling().as_ptr().cast_const(),
+                0,
+            ),
             |schema| (schema.as_ptr().cast_const().cast(), schema.len()),
         )
     }
