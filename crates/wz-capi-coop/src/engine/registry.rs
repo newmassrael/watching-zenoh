@@ -99,7 +99,8 @@ use wz_session_core::session_tables::{GetKind, PendingGetHandle};
 #[cfg(any(
     wz_group_senders,
     all(feature = "group", feature = "liveliness-get"),
-    all(feature = "liveliness", wz_counts_others)
+    all(feature = "liveliness", wz_counts_others),
+    feature = "group-link-once"
 ))]
 use wz_session_core::session_zid::SessionZid;
 
@@ -1040,7 +1041,10 @@ pub(super) trait FaceGroups {
     /// The node whose declarations the rows of the face at place `at` of `faces` hold under the tag
     /// `sender` (`wire_id::entity_sender`): a link's one peer under 0, the group's member of that tag
     /// under another. `None` where none stands.
-    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    #[cfg(any(
+        all(feature = "liveliness", wz_counts_others),
+        feature = "group-link-once"
+    ))]
     fn node_at(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<SessionZid>
     where
         Self: RowParts + Sized,
@@ -1254,8 +1258,8 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
     #[inline(never)]
     #[cfg(wz_walks_face_sets)]
     fn each(&self, mut each: OnFace<'_>) {
-        for (_, place) in standing(self) {
-            each.call(place.id, &place.row);
+        for (at, place) in standing(self) {
+            each.call(at, &place.row);
         }
     }
 
@@ -1272,7 +1276,7 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         &self,
         links: wz_session_core::link_restriction::RowLinks,
         told_all: ToldAll,
-        asked: impl Fn(FaceId) -> bool,
+        asked: impl Fn(usize) -> bool,
     ) -> bool {
         standing(self).any(|(at, place)| {
             place.held
@@ -1282,7 +1286,7 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
                 )
                 && links.admits(super::link_sets::face_link(&place.row))
                 && !face_told_all(&place.row, at, told_all)
-                && asked(place.id)
+                && asked(at)
         })
     }
 
@@ -1340,8 +1344,8 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
 
 #[cfg(wz_walks_face_sets)]
 wz_session_core::thin_fn_mut! {
-    /// What [`FaceSets::each`] hands each face's id and set.
-    pub(super) struct OnFace: FnMut(id: FaceId, set: &FaceRow);
+    /// What [`FaceSets::each`] hands each face's place and set.
+    pub(super) struct OnFace: FnMut(at: usize, set: &FaceRow);
 }
 
 #[cfg(feature = "liveliness")]
@@ -1375,7 +1379,7 @@ pub(super) trait FaceSets {
     /// does not hold.
     fn held(&self, id: FaceId) -> HeldFace;
 
-    /// Hand `each` the set of every face the table holds, with the face's id, in the order of
+    /// Hand `each` the set of every face the table holds, with the face's place, in the order of
     /// their places, the dial role's first.
     #[cfg(wz_walks_face_sets)]
     fn each(&self, each: OnFace<'_>);
@@ -1386,13 +1390,13 @@ pub(super) trait FaceSets {
     /// called for each face.
     fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule, equals: FaceMarks) -> bool;
 
-    /// Whether the peer of a face that is up, whose link `links` admits and whose id `asked` takes, is
+    /// Whether the peer of a face that is up, whose link `links` admits and whose place `asked` takes, is
     /// still to say it told all it holds ([`face_told_all`]). No group's: no one member speaks for it.
     fn any_untold(
         &self,
         links: wz_session_core::link_restriction::RowLinks,
         told_all: ToldAll,
-        asked: impl Fn(FaceId) -> bool,
+        asked: impl Fn(usize) -> bool,
     ) -> bool;
 
     /// The id the rows of the face at place `other` hold the token `token`, a place and the id its rows
@@ -2229,15 +2233,16 @@ fn lend_token<Abi: EngineCallbacks>(
 /// write filter addressed to one node are read by ([`Peers::declares_at`]).
 #[cfg(feature = "publish-target")]
 pub(super) trait FaceNodes {
-    /// Whether the peer of the face `face` is the node `node` names, as
-    /// [`wz_session_core::peer_target::names_node`] compares them: `false` for a face the table
-    /// does not hold, and for one whose peer said nothing of itself.
-    fn names(&self, face: FaceId, node: &[u8]) -> bool;
+    /// Whether the peer of the face at place `at` is the node `node` names, as
+    /// [`wz_session_core::peer_target::names_node`] compares them: `false` for a place that holds
+    /// no face, and for a face whose peer said nothing of itself. Asked of each face a walk of the
+    /// table is at, so by the place, which is no search of the table.
+    fn names(&self, at: usize, node: &[u8]) -> bool;
 }
 
 /// The one question of [`FaceNodes`], as a table of faces that has nodes answers it.
 #[cfg(feature = "publish-target")]
-type NamesNode<F> = fn(&F, FaceId, &[u8]) -> bool;
+type NamesNode<F> = fn(&F, usize, &[u8]) -> bool;
 
 /// What a write filter's verdict and a matching listener's are read off: every face's peer's
 /// declarations, as the face table holds them, each search of them counted for the tests
@@ -2379,9 +2384,9 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
         #[cfg(feature = "publish-target")]
         if let Some(names) = self.names {
             let mut declared = false;
-            self.faces.each(OnFace::new(&mut |id, face| {
+            self.faces.each(OnFace::new(&mut |at, face| {
                 declared = declared
-                    || (names(self.faces, id, node)
+                    || (names(self.faces, at, node)
                         && face_declares(face, plane, key, KeyRule::Meets));
             }));
             return declared;
@@ -2402,14 +2407,14 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
         if self.routed.is_some() {
             return false;
         }
-        self.faces.any_untold(links, told_all, |id| match node {
+        self.faces.any_untold(links, told_all, |at| match node {
             None => true,
             #[cfg(feature = "publish-target")]
-            Some(node) => self.names.is_some_and(|names| names(self.faces, id, node)),
+            Some(node) => self.names.is_some_and(|names| names(self.faces, at, node)),
             // No face is any node's where the engine reads no node.
             #[cfg(not(feature = "publish-target"))]
             Some(_) => {
-                let _ = id;
+                let _ = at;
                 false
             }
         })
@@ -4361,10 +4366,10 @@ pub(super) mod test_faces {
 
         #[cfg(wz_walks_face_sets)]
         fn each(&self, mut each: OnFace<'_>) {
-            for (id, set) in self.ids.iter().zip(self.sets.iter()) {
-                if let Some(id) = id {
+            for (at, (id, set)) in self.ids.iter().zip(self.sets.iter()).enumerate() {
+                if id.is_some() {
                     // SAFETY: a held place holds a whole set.
-                    each.call(*id, unsafe { set.assume_init_ref() });
+                    each.call(at, unsafe { set.assume_init_ref() });
                 }
             }
         }
@@ -4389,17 +4394,17 @@ pub(super) mod test_faces {
             &self,
             links: wz_session_core::link_restriction::RowLinks,
             told_all: ToldAll,
-            asked: impl Fn(FaceId) -> bool,
+            asked: impl Fn(usize) -> bool,
         ) -> bool {
             let places = self.ids.iter().zip(self.sets.iter()).enumerate();
             places
-                .filter_map(|(at, (id, set))| Some((at, (*id)?, set)))
-                .any(|(at, id, set)| {
+                .filter(|(_, (id, _))| id.is_some())
+                .any(|(at, (_, set))| {
                     // SAFETY: a held place holds a whole set.
                     let face: &FaceRow = unsafe { set.assume_init_ref() };
                     links.admits(crate::engine::link_sets::face_link(face))
                         && !super::face_told_all(face, at, told_all)
-                        && asked(id)
+                        && asked(at)
                 })
         }
 
@@ -5584,6 +5589,36 @@ mod tests {
             searched + 1,
             "one search, counted in the state's delivery"
         );
+    }
+
+    /// What a write filter addressed to one node reads asks whose peer each face is by the face's
+    /// place, which the walk is at, and reads the declarations of that node's face alone. Turned
+    /// red by an ask by the face's id, which has to be searched for in the table again at each face
+    /// ([`FaceNodes::names`]).
+    #[cfg(all(
+        feature = "std",
+        feature = "publish-target",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[test]
+    fn a_filter_addressed_to_one_node_asks_each_face_by_its_place() {
+        /// A node named by the place of its face.
+        fn at_place(_: &FaceTable<LinklessParts>, at: usize, node: &[u8]) -> bool {
+            node.first().copied().map(usize::from) == Some(at)
+        }
+        let mut held = held(2);
+        put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
+        let face = add_in(&mut held.state, 5, &SessionLimits::defaults()).expect("a free place");
+        assert_eq!((face.at(), face.id()), (1, 5), "CONTROL");
+        let mut peers = Peers::of(&held.state);
+        peers.names = Some(at_place);
+        let faces_read = |node: u8| {
+            let before = FACES_ASKED.get();
+            assert!(!peers.declares_at(Plane::Subscribers, "demo/none", &[node]));
+            FACES_ASKED.get() - before
+        };
+        assert_eq!(faces_read(1), 1, "the face at the place");
+        assert_eq!(faces_read(5), 0, "no face is at the place its id numbers");
     }
 
     /// A face's row lies in the session's table of faces at the face's place, of the kind its

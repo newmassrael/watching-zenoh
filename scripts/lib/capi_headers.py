@@ -105,18 +105,21 @@ ARM_FUNCTION = re.compile(r'^#\[cfg\((?P<single>not\()?feature = "multi-thread"\
 ABI_SOURCES = Path("crates/wz-capi-pico/src")
 
 
-def _named(stem: str, value: str) -> str:
+def _named(stem: str, value: str, threads: str) -> str:
     """The pattern of the words a comment names an arm by, wrapped over two lines of it or not: its
     own, the switch at its value, and that there is a choice of arms, which a package leaves no one:
     one of several, or the one a program or a library is of. An arm of another thing, a task's or a
-    macro's, is none."""
+    macro's, is none. A library or a build told apart by how many threads or whether tasks it has is
+    an arm said in other words; a program of one thread, or a thread among several, is none."""
     return (rf"\b{stem}[-\s*]*thread(?:ed|ing)\b|\b{stem}-thread\b|\bthreading[\s*]+arms?\b"
             r"|\b(?:one|same|another|other|each|every|either|both|which)[\s*]+arms?\b"
             r"|\bthe[\s*]+arm(?:'s[\s*]+(?:rule|contract)|[\s*]+(?:it|the[\s*]+library))\b"
+            rf"|\b(?:librar(?:y|ies)|builds?)[\s*]+(?:of[\s*]+{threads}|with(?:out)?[\s*]+(?:tasks|threads))\b"
             rf"|\b{THREAD_MACRO}[\s*=]+{value}\b")
 
 
-ARM_WORDS = {MULTI_THREADED: _named("multi", "1"), SINGLE_THREADED: _named("single", "0")}
+ARM_WORDS = {MULTI_THREADED: _named("multi", "1", r"(?:several|many|two)[\s*]+threads"),
+             SINGLE_THREADED: _named("single", "0", r"(?:one|a[\s*]+single)[\s*]+thread")}
 
 
 class Unshippable(Exception):
@@ -501,7 +504,10 @@ def selftest() -> int:
                 ("the choice of an arm", "/* In either\n * threading arm. */\n", 2),
                 ("an arm among several", "/* The library is one arm of the header. */\n", 1),
                 ("the arm a program is of", "/* a\n * the arm it was compiled against. */\n", 2),
-                ("a library of another arm", "/* a library of another\n * arm. */\n", 1)):
+                ("a library of another arm", "/* a library of another\n * arm. */\n", 1),
+                ("a library of one thread", "/* x\n * dropped in a library of one\n * thread. */\n", 2),
+                ("libraries of several threads", "/* Libraries of several threads wait. */\n", 1),
+                ("a build with tasks", "/* x\n * a\n * build with tasks polls. */\n", 3)):
             put(PICO_INCLUDE / "zext" / "b.h", text)
             why = findings()
             expect(f"{name} in a comment is a finding in a package of each arm, at its line",
@@ -516,6 +522,9 @@ def selftest() -> int:
                and f"a package of the {MULTI_THREADED} library" in why[0] and "which names an arm" in why[0], why)
         put(PICO_INCLUDE / "zext" / "b.h", "/* Arm a task, or withdraw the arm of task index; the default arms do. */\n")
         expect("an arm of another thing is no finding", findings() == [], findings())
+        put(PICO_INCLUDE / "zext" / "b.h",
+            "/* A program of one thread, one of several threads, and a build with the task-stop capability. */\n")
+        expect("a program of one thread and a build with a capability are no finding", findings() == [], findings())
         for name, text, line, of in (
                 ("a function of the single-threaded arm", "/* x\n * zp_spin() reads. */\n", 2, SINGLE_THREADED),
                 ("a function of the multi-threaded arm", "/* zp_start reads. */\n", 1, MULTI_THREADED),

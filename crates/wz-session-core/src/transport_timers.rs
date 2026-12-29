@@ -148,6 +148,14 @@ impl TransportTimers {
             return;
         }
         actions.link.begin_due_read();
+        #[cfg(all(
+            feature = "link-admission",
+            feature = "session-unicast-accept",
+            target_has_atomic = "ptr"
+        ))]
+        if judging {
+            actions.leave_books_told();
+        }
         let handshake = handshake_ms != u64::MAX;
         let due_ms =
             check_link_deadlines(engine, actions, now_ms, handshake, judge).min(handshake_ms);

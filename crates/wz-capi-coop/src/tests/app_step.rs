@@ -42,6 +42,9 @@ use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 // What a session sends on a datagram link whose program's stack is full.
 #[cfg(feature = "udp-listen")]
 mod datagrams;
+// What a put answers and what each link counts where the program's stack of a link is full.
+#[cfg(feature = "link-facts")]
+mod drops;
 
 /// The seed of the sessions' entropy, which no test here reads.
 const SEED: u64 = 0x5eed_57e9;
@@ -82,6 +85,9 @@ struct Net {
     late: Mutex<(bool, Option<(usize, LinkHandle)>)>,
     /// The writes the program still takes of a session that is not here without bound.
     writes_left: Mutex<HashMap<usize, usize>>,
+    /// The links the program's stack takes no write of, each with its session.
+    #[cfg(feature = "link-facts")]
+    full: Mutex<Vec<(usize, LinkHandle)>>,
     /// What the program calls once from inside the next write it is asked, and whose write.
     #[cfg(all(feature = "query", feature = "queryable"))]
     inside: Mutex<Option<(usize, Inside)>>,
@@ -269,6 +275,10 @@ impl AppPort for End {
             }
             *left -= 1;
         }
+        #[cfg(feature = "link-facts")]
+        if net.full.lock().unwrap().contains(&(*session, link)) {
+            return ProgramSend::WouldBlock;
+        }
         let far = net.far.lock().unwrap().get(&(*session, link)).copied();
         let Some((to, at)) = far else {
             return ProgramSend::Closed;
@@ -384,8 +394,9 @@ impl Driven {
     }
 
     /// Put `payload` on [`KEY`]: whether the link took all of it. A session its program drives
-    /// waits for no room, so a put is refused at the fragment its link has no room for, and the
-    /// same put made again goes on from there.
+    /// waits for no room, so a put no link took is told so (`FanoutError::HeldConduit`), one that may
+    /// not be dropped refused (`FanoutError::NoRoom`), at the fragment its link has no room for,
+    /// and the same put made again goes on from there.
     fn try_put(&self, payload: &[u8]) -> bool {
         let remote = PublishOptions::put().with_locality(Locality::Remote);
         match self
@@ -393,7 +404,9 @@ impl Driven {
             .publish_on_wire_all(KEY, &WireKey::literal(), payload, &remote)
         {
             Ok(_) => true,
-            Err(wz_capi_port::FanoutError::NoRoom) => false,
+            Err(wz_capi_port::FanoutError::HeldConduit | wz_capi_port::FanoutError::NoRoom) => {
+                false
+            }
             Err(refused) => panic!("a put the link carries: {refused:?}"),
         }
     }

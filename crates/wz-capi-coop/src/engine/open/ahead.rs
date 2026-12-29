@@ -8,6 +8,8 @@ use super::*;
 #[cfg(wz_open_ahead)]
 use crate::arena::PlanFrom;
 use crate::arena::{OpenStorage, RegionSet};
+#[cfg(wz_open_ahead)]
+use crate::open_ahead::SettingsAt;
 use crate::open_ahead::{AheadRows, OpenAhead};
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -101,8 +103,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .unwrap_or(NonNull::new_unchecked(addr_of_mut!((*core).engine.limits)).cast());
                 Some(OpenAhead {
                     room,
-                    limits,
-                    config: NonNull::new_unchecked(addr_of_mut!((*core).engine.config)),
+                    settings: SettingsAt {
+                        limits: limits.cast(),
+                        config: NonNull::new_unchecked(addr_of_mut!((*core).engine.config)).cast(),
+                    },
                     block,
                 })
             }
@@ -157,8 +161,7 @@ mod tests {
         static PAGES: Paged = Paged::new();
         let OpenAhead {
             block,
-            limits,
-            config,
+            settings: SettingsAt { limits, config },
             ..
         } = taken_ahead::<()>(&client_config(), crate::arena::AnyMemory::of(&PAGES));
         assert!(limits.as_ptr().is_aligned());

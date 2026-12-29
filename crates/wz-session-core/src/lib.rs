@@ -1819,6 +1819,11 @@ pub mod held_list;
 #[cfg(feature = "pubsub-ts-stack")]
 pub mod ts_stack;
 
+// The number a put carries where its session sends it both on a link and to a group, and what a
+// session that hears a node both ways keeps of the numbers it heard.
+#[cfg(feature = "group-link-once")]
+pub mod way_number;
+
 // QueryableInfo (`complete` / `distance`) extension on a DeclareQueryable
 // (P4 routing, QueryTarget::BestMatching) — `read_queryable_info` /
 // `set_queryable_info` over the body's ext chain, a thin projection of the
