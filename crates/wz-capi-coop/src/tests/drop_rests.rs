@@ -13,6 +13,7 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
+use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST};
@@ -50,6 +51,10 @@ impl World {
                 zid: config_zid(0xa1),
                 max_faces: 2,
                 drop_rest: DropRest::of_us(rest_us),
+                tx_queue: TxQueueConf {
+                    held_drop: HeldDrop::WaitThenTell,
+                    ..config.tx_queue
+                },
                 ..config
             })
             .listen(vec![format!("tcp/{to}")]);
@@ -210,8 +215,7 @@ fn a_peer_that_goes_on_within_its_rest_loses_nothing() {
 
 /// A put behind another send's wait for the room of the peer that takes nothing waits for that
 /// peer's rest once, whatever is put after, and each is lost on that link, counted there, and
-/// reaches the other peer. The put is told of the drop, as each behind a wait is in the profile
-/// that tells them. Turned red by a wait of each put's own behind the line, or by a drop there that
+/// reaches the other peer. Each is told it was dropped (`HeldDrop::WaitThenTell`). Turned red by a wait of each put's own behind the line, or by a drop there that
 /// no link counts.
 #[cfg(wz_behind_waiters)]
 #[test]
