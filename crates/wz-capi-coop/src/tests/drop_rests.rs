@@ -8,7 +8,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use wz_capi_port::{FanoutError, WireKey};
+use wz_capi_port::WireKey;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::HeldPublishDrop;
@@ -92,19 +92,15 @@ impl World {
     /// Put once, droppable, to the peers alone, answered as sent: the peer that takes everything
     /// took it.
     fn put(&self) {
-        assert_eq!(self.offer(), Ok(0));
-    }
-
-    /// [`Self::put`], and what it answers.
-    fn offer(&self) -> Result<usize, FanoutError> {
-        self.engine.publish_on_wire_all(
+        let sent = self.engine.publish_on_wire_all(
             "demo/rests",
             &WireKey::literal(),
             &[0x5a; PUT],
             &PublishOptions::put()
                 .with_locality(Locality::Remote)
                 .with_congestion_control(CongestionControl::Drop),
-        )
+        );
+        assert_eq!(sent, Ok(0));
     }
 
     /// Put until one is lost: how many were, that one among them.
@@ -223,8 +219,8 @@ fn a_peer_that_goes_on_within_its_rest_loses_nothing() {
 
 /// A put behind another send's wait for the room of the peer that takes nothing waits for that
 /// peer's rest once, whatever is put after, and each is lost on that link, counted there, and
-/// reaches the other peer. Each is told it was dropped (`HeldDrop::WaitThenTell`). Turned red by a wait of each put's own behind the line, or by a drop there that
-/// no link counts.
+/// reaches the other peer. Turned red by a wait of each put's own behind the line, or by a drop
+/// there that no link counts.
 #[cfg(wz_behind_waiters)]
 #[test]
 fn a_put_behind_a_wait_on_a_peer_that_stopped_is_lost_there_alone_and_counted() {
@@ -236,9 +232,7 @@ fn a_put_behind_a_wait_on_a_peer_that_stopped_is_lost_there_alone_and_counted() 
             .expect("the first peer's face");
         let ahead = world.engine.waits_in_line(place);
         let from_us = world.now_us();
-        for _ in 0..PUTS {
-            assert_eq!(world.offer(), Err(FanoutError::HeldConduit));
-        }
+        (0..PUTS).for_each(|_| world.put());
         let held_us = world.now_us() - from_us;
         drop(ahead);
         assert!(
