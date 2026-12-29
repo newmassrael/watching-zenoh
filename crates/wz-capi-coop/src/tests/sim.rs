@@ -574,6 +574,14 @@ struct NetState {
     /// Whether no stack counts anything of its peer ([`Sim::count_nothing_of_peers`]).
     #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
     counts_nothing: bool,
+    /// How often a stream was asked what its peer took ([`Sim::take_peer_asks`]).
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        wz_owes_answers,
+        wz_peer_progress
+    ))]
+    peer_asks: usize,
     /// The peer whose stack is full and read at a pace of its own (`Sim::fill_stack_of`).
     #[cfg(wz_owes_answers)]
     full_stack: Option<FullStack>,
@@ -3860,6 +3868,15 @@ impl StreamSocket for SimStream {
     // What came is what waits unread: a read that stands still leaves it to grow alone.
     #[cfg(any(wz_owes_answers, wz_peer_progress))]
     fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
+        #[cfg(all(
+            feature = "push",
+            feature = "listen",
+            wz_owes_answers,
+            wz_peer_progress
+        ))]
+        {
+            self.net.state().peer_asks += 1;
+        }
         let state = self.net.state();
         #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
         if state.counts_nothing {
@@ -6719,6 +6736,17 @@ impl Sim {
     #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
     pub(super) fn count_nothing_of_peers(&self) {
         self.net.state().counts_nothing = true;
+    }
+
+    /// How often a stream of the world was asked what its peer took since the last take.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        wz_owes_answers,
+        wz_peer_progress
+    ))]
+    pub(super) fn take_peer_asks(&self) -> usize {
+        core::mem::take(&mut self.net.state().peer_asks)
     }
 
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
