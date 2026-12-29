@@ -1954,14 +1954,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut from = 0;
         loop {
             let mut said: Option<Delta<'_>> = None;
-            let Some(row) = tables.next_declared(
-                &mut from,
-                ToldPasses::EVERY,
-                |on| reach.reaches(on.links()),
-                Telling::AsMade,
-                |_, _| true,
-                &mut said,
-            ) else {
+            let Some(row) = reach.next_told(tables, &mut from, ToldPasses::EVERY, &mut said) else {
                 return;
             };
             if said.is_some_and(|change| groups_hold(&change)) {
@@ -3450,6 +3443,27 @@ impl AnswerReach {
             Self::Group(nth) => super::link_sets::reaches_group(links, nth),
         }
     }
+
+    /// The next row of the tables `read`, from the place `from` on, that stands and is told where
+    /// the answer goes, as it was made (`SessionTables::next_declared`).
+    // Out of line: an Interest's answer and a group told again walk the tables by this one body.
+    #[inline(never)]
+    fn next_told<'t, Abi: EngineCallbacks>(
+        self,
+        tables: &'t super::CoopTables<Abi>,
+        from: &mut usize,
+        read: ToldPasses,
+        said: &mut Option<Delta<'t>>,
+    ) -> Option<DeclaredRow> {
+        tables.next_declared(
+            from,
+            read,
+            |on| self.reaches(on.links()),
+            Telling::AsMade,
+            |_, _| true,
+            said,
+        )
+    }
 }
 
 /// One step of an Interest's answer ([`InterestAnswer`]).
@@ -3501,14 +3515,7 @@ fn answer_interest<Abi: EngineCallbacks>(
     loop {
         let here = at;
         let mut said: Option<Delta<'_>> = None;
-        let found = tables.next_declared(
-            &mut at,
-            asked,
-            |on| reach.reaches(on.links()),
-            Telling::AsMade,
-            |_, _| true,
-            &mut said,
-        );
+        let found = reach.next_told(tables, &mut at, asked, &mut said);
         if found.is_none() {
             break;
         }
@@ -3622,14 +3629,7 @@ pub(super) fn tell_group_again<Abi: EngineCallbacks>(
     loop {
         let here = at;
         let mut said: Option<Delta<'_>> = None;
-        tables.next_declared(
-            &mut at,
-            read,
-            |on| reach.reaches(on.links()),
-            Telling::AsMade,
-            |_, _| true,
-            &mut said,
-        )?;
+        reach.next_told(tables, &mut at, read, &mut said)?;
         if said.is_some_and(|change| !tell(&change)) {
             return Some(here);
         }

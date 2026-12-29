@@ -252,21 +252,21 @@ impl Lender {
         if needed.size() > laid.size() || needed.align() > laid.align() {
             return None;
         }
-        let Some(base) = crate::session::EngineHold::as_ref(engine)
-            .claim_place(entity, crate::session_places::PicoPlaces::claim_object)
-        else {
-            #[cfg(feature = "advanced")]
-            if wz_session_core::diag::Doublings::TELLS {
-                tell_unplaced(engine, entity);
-            }
-            return None;
-        };
-        // Told with the session's lock let go of: the caches' memory is held while an answer out of it
-        // is sent, which takes that lock.
+        #[cfg(not(feature = "advanced"))]
+        let base = crate::session::EngineHold::as_ref(engine)
+            .claim_place(entity, crate::session_places::PicoPlaces::claim_object)?;
         #[cfg(feature = "advanced")]
-        if entity == wz_session_core::session_tables::EntityKind::AdvancedSubscriber {
-            let memory = crate::session::EngineHold::as_ref(engine)
-                .claim_place((), crate::session_places::PicoPlaces::borrowing_memory);
+        let base = {
+            let Some((base, memory)) = crate::session::EngineHold::as_ref(engine)
+                .claim_place(entity, crate::session_places::PicoPlaces::claim_lent)
+            else {
+                if wz_session_core::diag::Doublings::TELLS {
+                    tell_unplaced(engine, entity);
+                }
+                return None;
+            };
+            // Told with the session's lock let go of: the caches' memory is held while an answer out
+            // of it is sent, which takes that lock.
             if memory.is_some_and(|memory| !memory.get().hold_place(base)) {
                 crate::session::EngineHold::as_ref(engine).with_places(
                     (entity, base),
@@ -274,7 +274,8 @@ impl Lender {
                 );
                 return None;
             }
-        }
+            base
+        };
         let lender = Self {
             // SAFETY: the lender lies in a place of the engine's session's own, which its owner's
             // release gives back, or the engine's last holder retires before the engine goes.

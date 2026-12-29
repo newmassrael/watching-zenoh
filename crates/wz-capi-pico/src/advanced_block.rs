@@ -465,10 +465,10 @@ impl PendingCache {
 
 /// A cache of `config` in the memory `engine`'s session keeps for its caches, declared there before
 /// anything else is (`Z_ERR_SYSTEM_OUT_OF_MEMORY` when the session keeps none or it has no block
-/// free for the cache's queue), or over the bytes `storage` lends ([`cache_over_lent`]).
+/// free for the cache's queue), or over the bytes `storage` lends ([`memory_over_lent`]).
 ///
 /// # Safety
-/// As [`cache_over_lent`]'s, for lent bytes.
+/// As [`memory_over_lent`]'s, for lent bytes.
 unsafe fn cache_of(
     engine: &EngineHold,
     config: CacheConfig,
@@ -478,33 +478,55 @@ unsafe fn cache_of(
     #[cfg(feature = "advanced-lent-storage")]
     if let Some(storage) = storage {
         // SAFETY: the caller's.
-        return unsafe { cache_over_lent(config, storage, lent_at) };
+        let (memory, overflow, back) = unsafe { memory_over_lent(storage, lent_at) }?;
+        return cache_in(memory, config, overflow, Some(back), Z_EINVAL);
     }
     let memory = EngineHold::as_ref(engine)
         .claim_place((), crate::session_places::PicoPlaces::cache_memory)
         .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     // zenoh-pico's cache lets its own oldest sample go for a new one.
-    let rows = memory.get().declare(config, Overflow::EvictOldest);
-    Ok(MadeCache {
-        store: CacheIn::new(rows.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?, memory),
+    cache_in(
+        memory,
+        config,
+        Overflow::EvictOldest,
         #[cfg(feature = "advanced-lent-storage")]
-        back: None,
+        None,
+        Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    )
+}
+
+/// A cache of `config` declared in `memory`, refused with `full` where it has no block for the
+/// cache's queue; the bytes the program lent for it go back through `back`, on a refusal at once.
+// Out of line: a cache in the session's memory and one over lent bytes are declared by this one body.
+#[inline(never)]
+fn cache_in(
+    memory: CacheMemoryAt,
+    config: CacheConfig,
+    overflow: Overflow,
+    #[cfg(feature = "advanced-lent-storage")] back: Option<GiveBack>,
+    full: ZResult,
+) -> Result<MadeCache, ZResult> {
+    let rows = memory.get().declare(config, overflow).ok_or(full)?;
+    Ok(MadeCache {
+        store: CacheIn::new(rows, memory),
+        #[cfg(feature = "advanced-lent-storage")]
+        back,
     })
 }
 
-/// A cache of `config` over the bytes `storage` lends (`Z_EINVAL` for bytes too few for a sample,
-/// which are given back). The memory over them is made in `lent_at`, where the place keeps it, so
-/// the cache reaches it there from the first.
+/// The memory over the bytes `storage` lends (`Z_EINVAL` for bytes too few for a sample, which are
+/// given back), with what the cache there does with a sample it has no room for and what gives the
+/// bytes back. It is made in `lent_at`, where the place keeps it, so the cache reaches it there from
+/// the first.
 ///
 /// # Safety
 /// `lent_at` lies in the place of the publisher the cache is of and holds none; the memory made
 /// there stands, unmoved, while the cache is reached.
 #[cfg(feature = "advanced-lent-storage")]
-unsafe fn cache_over_lent(
-    config: CacheConfig,
+unsafe fn memory_over_lent(
     storage: HistoryStorage,
     lent_at: &mut Option<CacheMemory>,
-) -> Result<MadeCache, ZResult> {
+) -> Result<(CacheMemoryAt, Overflow, GiveBack), ZResult> {
     let HistoryStorage {
         lent,
         overflow,
@@ -513,13 +535,9 @@ unsafe fn cache_over_lent(
     // SAFETY: the door's contract: the bytes are the library's until `back` gives them back,
     // which goes after the memory let them go (`let_go_of`).
     let memory = lent_at.insert(unsafe { CacheMemory::lent(lent.span()) }.ok_or(Z_EINVAL)?);
-    let rows = memory.declare(config, overflow).ok_or(Z_EINVAL)?;
     // SAFETY: the caller's: the memory stays where it was made just above while it is reached.
     let memory = unsafe { CacheMemoryAt::new(NonNull::from(memory)) };
-    Ok(MadeCache {
-        store: CacheIn::new(rows, memory),
-        back: Some(back),
-    })
+    Ok((memory, overflow, back))
 }
 
 /// Let the samples of `cache` go, so their blocks and its queue's come back to the session's other
