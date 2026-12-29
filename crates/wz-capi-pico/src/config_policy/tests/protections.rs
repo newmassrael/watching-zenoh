@@ -90,6 +90,14 @@ fn a_protection_a_document_asks_for_refuses_the_open_by_its_name() {
             "{ transport: { link: { protocols: ['tls'] } } }",
             "transport/link/protocols",
         ),
+        (
+            "{ transport: { link: { protocols: [] } } }",
+            "transport/link/protocols",
+        ),
+        (
+            "{ transport: { link: { protocols: ['no-such-link'] } } }",
+            "transport/link/protocols",
+        ),
     ] {
         assert_eq!(
             unkept(&dialling(TCP, &[document])),
@@ -131,7 +139,6 @@ fn a_protection_a_document_states_off_opens() {
         "{ transport: { link: { tls: { verify_name_on_connect: false } } } }",
         "{ transport: { link: { tls: { so_sndbuf: 65536, so_rcvbuf: 65536 } } } }",
         "{ transport: { link: { protocols: null } } }",
-        "{ transport: { link: { protocols: [] } } }",
         "{ transport: { link: { protocols: ['quic', 'tcp'] } } }",
     ] {
         assert_eq!(unkept(&dialling(TCP, &[document])), None, "{document}");

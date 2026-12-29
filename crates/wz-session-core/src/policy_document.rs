@@ -632,6 +632,12 @@ impl LimitSet {
             .filter_map(|index| Some((index, SESSION_LIMITS.get(index)?, self.held(index)?)))
     }
 
+    /// The ids of the limits the set states, in the order of [`SESSION_LIMITS`].
+    pub fn stated_ids(&self) -> impl Iterator<Item = &'static str> + Clone + use<> {
+        limit_places(self.marks.stated)
+            .filter_map(|index| SESSION_LIMITS.get(index).map(LimitEntry::id))
+    }
+
     /// `value` held for the limit at `index` of [`SESSION_LIMITS`]; `false`, the set left as it was,
     /// past the table.
     fn hold(&mut self, index: usize, value: LimitValue) -> bool {

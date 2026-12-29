@@ -1695,7 +1695,7 @@ pub(crate) struct OpenReading<'r, 'cfg> {
     /// Whether the config names no link for the session to open ([`names_no_link`]), read once
     /// for every step of the open that asks it: the open scouts for a node, which a build without
     /// scouting refused, unless the config turns scouting off.
-    scouts: bool,
+    pub(crate) scouts: bool,
     /// Whether a write that states no time carries the session's ([`SessionFlags::stamps`]).
     stamps: bool,
     /// The TLS material the config's keys and its `tls/` locators name, resolved to PEM bytes
@@ -7878,9 +7878,12 @@ unsafe fn place_in<'a>(
         ValuePlace::new(place_within(&mut room.reading)),
     );
     let mut reading = or_refuse!(read, OpenRefused::code);
-    #[cfg(all(feature = "config-document", feature = "log-sink"))]
-    crate::protections::unread(placed, reading.open)
-        .tell("z_open: the config's document states what this session does not read: ");
+    #[cfg(feature = "log-sink")]
+    crate::unread_settings::tell(placed, &reading);
+    #[cfg(all(feature = "log-sink", feature = "multi-thread"))]
+    if !options.is_null() && !(*options).executor_task_attributes.is_null() {
+        crate::unread_settings::tell_task_attributes("z_open");
+    }
     let mut beside = ValuePlace::new(place_within(&mut room.beside)).write(OpenBeside::none());
     #[cfg(feature = "session-groups")]
     let mut listed = Vec::new();
@@ -10075,6 +10078,22 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 // starts it found pico holding the traffic until the start and wz having
 // delivered it to nobody.
 
+/// Tell the library's log that `door`, the start of a task, does not read the attributes of a thread
+/// its `options` state, where they state any.
+///
+/// # Safety
+/// `options` is null or a `zp_task_read_options_t` or `zp_task_lease_options_t`, one layout.
+#[cfg(feature = "multi-thread")]
+unsafe fn tell_start_options(door: &str, options: *const c_void) {
+    let options = options.cast::<zp_task_read_options_t>();
+    if cfg!(feature = "log-sink") && !options.is_null() && !(*options).task_attributes.is_null() {
+        #[cfg(feature = "log-sink")]
+        crate::unread_settings::tell_task_attributes(door);
+    }
+    #[cfg(not(feature = "log-sink"))]
+    let _ = door;
+}
+
 /// Start the session's read task (pico `zp_start_read_task`). Idempotent, as
 /// pico's is. From inside one of the session's own callbacks it answers
 /// `_Z_ERR_INVALID` and changes nothing, as pico's does from its executor's
@@ -10090,8 +10109,9 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 #[no_mangle]
 pub unsafe extern "C" fn zp_start_read_task(
     zs: *mut z_loaned_session_t,
-    _options: *const c_void,
+    options: *const c_void,
 ) -> ZResult {
+    tell_start_options("zp_start_read_task", options);
     guarded(|| match session_of(zs) {
         // No thread of the library drives a session the application drives.
         Ok(handle) if handle.drive_thread.is_some() => crate::result::ZEXT_ERR_APP_DRIVEN,
@@ -10218,8 +10238,9 @@ pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResu
 #[no_mangle]
 pub unsafe extern "C" fn zp_start_lease_task(
     zs: *mut z_loaned_session_t,
-    _options: *const c_void,
+    options: *const c_void,
 ) -> ZResult {
+    tell_start_options("zp_start_lease_task", options);
     match session_of(zs) {
         Ok(handle) if handle.drive.is_closed() => Z_ERR_SESSION_CLOSED,
         #[cfg(feature = "lease-beside-read")]
