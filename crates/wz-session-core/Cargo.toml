@@ -2435,6 +2435,9 @@ wz-session-core-test-support = { path = "../wz-session-core-test-support" }
 # The Init and Open a peer sends, as bytes written by hand: what the handshake tests
 # (`tests/it/files/handshake`) feed a session and hold its answer to.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
+# A test run alone in its process (`ran_alone`): the process holds one live dictionary of key ids, which
+# the tests of it (`shared_key_ids`) would otherwise take from one another.
+wz-host-test-support = { path = "../wz-host-test-support" }
 # The files of the checkout the tests read at run time, each named by its tree path.
 wz-codegen-build = { path = "../wz-codegen-build" }
 # R311fu — owned->wire `TestWire` projection SSOT for the request/
