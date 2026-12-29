@@ -6755,8 +6755,11 @@ mod mapped {
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             let members = [1, 2, 3, 4].map(|member| {
+                // Told no keyexprs, so none is asked for, which a member answers behind a JOIN.
+                let mut config = slow_config(member);
+                config.groups[0].declarations = GroupDeclarations::Entities;
                 turns
-                    .open(&network, member, slow_config(member))
+                    .open(&network, member, config)
                     .expect("the member joins")
             });
             turns.until("CONTROL: each member to list the others", || {

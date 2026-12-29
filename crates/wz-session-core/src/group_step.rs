@@ -2506,7 +2506,8 @@ mod tests {
         wire.inbound.push_back((join.clone(), at(7447)));
         assert!(step_at(&mut dispatcher, &mut wire, &mut step, 100, 1, &mut quiet).is_none());
         assert_eq!(dispatcher.active_peers(), 1, "the member admitted");
-        assert_eq!(step.held_due_ms(), Some(0), "one met is answered at once");
+        assert!(step.owes_sends(100), "one met is answered at once");
+        assert_eq!(step.held_due_ms(), None, "and no step waits before");
         wire.inbound.push_back((join, at(7447)));
         assert!(step_at(&mut dispatcher, &mut wire, &mut step, 100, 1, &mut quiet).is_none());
         assert_eq!(wire.sent.len(), 2, "CONTROL: the JOIN it is answered with");
@@ -3051,6 +3052,8 @@ mod tests {
         wire.inbound.push_back((member_join.clone(), at(7447)));
         alive_at(&mine, &mut dispatcher, &mut wire, &mut step, &mut host, 0);
         assert_eq!(dispatcher.least_member_lease_ms(), Some(member.lease_ms));
+        // The JOIN the member met is answered with.
+        alive_at(&mine, &mut dispatcher, &mut wire, &mut step, &mut host, 1);
         assert!(
             !step.owes_sends(own_tick - 1) && step.owes_sends(own_tick),
             "CONTROL: the first tick was begun on the group's own lease"
