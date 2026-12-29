@@ -2185,12 +2185,16 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             // The deploy's domain of the bound starts at one.
             let most = core::num::NonZeroUsize::new(limits.group_reads_per_move())
                 .unwrap_or(core::num::NonZeroUsize::MIN);
+            // The interface of a group that tries no join again is asked for as soon as at first.
+            let looks_apart_us = (self.engine.group_redial_ms)
+                .map_or(Looks::APART_US, |ms| ms.get().saturating_mul(1_000));
             let part = GroupRowPart::new(
                 self.engine.local.runtime().clone(),
                 self.engine.session_time.clone(),
                 column.row_due,
                 slot,
                 most,
+                looks_apart_us,
             );
             column.place.write(GroupPump::new(part));
             *column.written = true;
@@ -3207,12 +3211,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// Have the session's next step end the group where a send met the end of its link
-    /// (`GroupSide::carrier_up`), the reader woken for it: the socket the group sends by receives
+    /// (`GroupSide::carrier_up`), or ask what became of its interface where the host refused one
+    /// (`GroupPump::look_at_interface`), the reader woken for it: the socket the group sends by receives
     /// nothing, so a read that waits would hear of its end only at the group's own next send. What
     /// each send a step does not make ends with.
     #[inline(always)]
     fn arm_if_lost(&self) {
-        if lost::<C, K>(&self.actions) {
+        if lost::<C, K>(&self.actions) || self.actions.has_refused_send() {
             self.arm_row();
         }
     }
@@ -3658,8 +3663,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if sent == Err(FanoutError::Expired) {
             self.cells().count_told_drop();
         }
+        self.arm_if_lost();
         if lost::<C, K>(&self.actions) {
-            self.arm_row();
             #[cfg(feature = "call-cause")]
             if sent.is_ok() {
                 self.actions
@@ -5464,6 +5469,55 @@ pub(super) struct GroupPump<
     /// after the step or the join that left it here, as a face's look reads the end its pump left
     /// in the read slot.
     came: Came,
+    /// When what became of the interface of the join the slot holds is asked next.
+    looks: Looks,
+}
+
+/// When what became of a group's interface is asked, once the host refused the group a send
+/// (`GroupPump::look_at_interface`): at the refusal, and again for as long as the interface is away,
+/// soon at first, as one made again or set up again is back within a moment, and then as far apart
+/// as the group's joins are tried. A question reads the host's own tables and sends nothing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Looks {
+    /// The reading of the session's clock before which none is due.
+    next_us: u64,
+    /// How many found the interface away since it was last there.
+    away: u16,
+}
+
+impl Looks {
+    /// How far apart the first of them are.
+    const APART_US: u64 = 50_000;
+    /// How many are made so far apart: a second of them.
+    const SOON: u16 = 20;
+
+    /// Whether one is due at `now_us`, `refused` where the host refused a send since the last.
+    const fn are_due(self, now_us: u64, refused: bool) -> bool {
+        now_us >= self.due_us(refused)
+    }
+
+    /// When the next is due, `u64::MAX` where none is owed.
+    const fn due_us(self, refused: bool) -> u64 {
+        if refused || self.away != 0 {
+            self.next_us
+        } else {
+            u64::MAX
+        }
+    }
+
+    /// One made at `now_us` found the interface `away` or not, the group's joins being tried
+    /// `later_us` apart: whether it is back.
+    fn told(&mut self, away: bool, now_us: u64, later_us: u64) -> bool {
+        let was_away = self.away != 0;
+        self.away = if away { self.away.saturating_add(1) } else { 0 };
+        let apart_us = if self.away > Self::SOON {
+            later_us
+        } else {
+            Self::APART_US
+        };
+        self.next_us = now_us.saturating_add(apart_us);
+        was_away && !away
+    }
 }
 
 /// What the session of a group's join came to, until the look that tells the group's life of it
@@ -5508,6 +5562,9 @@ pub(super) struct GroupRowPart<
     /// How many datagrams a step of the group's session reads at most, the deploy's
     /// `group_reads_per_move`, read once as the row part is made.
     most: core::num::NonZeroUsize,
+    /// How far apart the group's joins are tried, which its interface is asked for at once it was
+    /// away for long (`Looks`).
+    looks_apart_us: u64,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCallbacks>
@@ -5522,6 +5579,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
         row_due: core::ptr::NonNull<LinkWord>,
         slot: SlotRef<K, C, G, Abi>,
         most: core::num::NonZeroUsize,
+        looks_apart_us: u64,
     ) -> Self {
         Self {
             runtime,
@@ -5530,6 +5588,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
             place: slot.place(),
             slot,
             most,
+            looks_apart_us,
         }
     }
 
@@ -5558,6 +5617,7 @@ impl<
         Self {
             row,
             came: Came::Nothing,
+            looks: Looks::default(),
         }
     }
 
@@ -5697,24 +5757,44 @@ impl<
             .is_some_and(|step| self.row.slot.row().cells().stop.get() || step.owes_sends(now_ms))
     }
 
-    /// At the reading `now_us` of the session's clock, where the session's beacon is due, have the
-    /// half that receives ask whether the interface the group's endpoint names is still what it was
-    /// joined by (`GroupReceive::look_at_interface`): one that says it is not has its carrier down,
-    /// which ends the session at the step made next, and the group's life joins by the name again.
-    /// An endpoint that names no interface asks nothing.
+    /// At the reading `now_us` of the session's clock, have the half that receives ask what became
+    /// of the interface the group was joined by (`GroupReceive::look_at_interface`), where one of
+    /// two owes it: the session's beacon is due and the group's endpoint names an interface, or the
+    /// host refused the group a send, or found the interface away, and the time to ask is come
+    /// (`Looks`). One another took the place of has the half's carrier down, which ends the session
+    /// at the step made next, and the group's life joins again. One that is away leaves the group
+    /// as it is, and its return is told the members by a JOIN at this step: they heard nothing of
+    /// the session meanwhile.
     pub(super) fn look_at_interface(&mut self, now_us: u64) {
         let now_ms = self.row.clock.ms_at(now_us);
         let row = self.row.slot;
-        let Some(iface) = row.slot().udp().and_then(|group| group.iface()) else {
+        let iface = row.slot().udp().and_then(|group| group.iface());
+        let refused = self.looks.are_due(now_us, self.has_refused_send());
+        let beacon = iface.is_some()
+            && (self.place().step.as_ref()).is_some_and(|step| step.owes_beacon(now_ms));
+        if !(beacon || refused) {
+            return;
+        }
+        let place = self.place_mut();
+        // Taken ahead of the question, so a send refused after it has it asked again.
+        if refused {
+            if let Some(transport) = &place.transport {
+                transport.actions.take_refused_send();
+            }
+        }
+        let Some(receive) = place.receive_mut() else {
             return;
         };
-        let place = self.place_mut();
-        if !(place.step.as_ref()).is_some_and(|step| step.owes_beacon(now_ms)) {
-            return;
+        let away = receive.look_at_interface(iface, refused);
+        if self.looks.told(away, now_us, self.row.looks_apart_us) {
+            row.row().cells().ask_join();
         }
-        if let Some(receive) = place.receive_mut() {
-            receive.look_at_interface(iface);
-        }
+    }
+
+    /// Whether the host refused the group a send its interface was not asked for yet.
+    fn has_refused_send(&self) -> bool {
+        (self.place().transport.as_ref())
+            .is_some_and(|transport| transport.actions.has_refused_send())
     }
 
     /// Ask the session the slot holds to stop at its next step, which tells the group it leaves
@@ -5736,6 +5816,7 @@ impl<
             cells.end_read.set(true);
         }
         self.came = Came::Nothing;
+        self.looks = Looks::default();
         self.place_mut().leave();
         self.take_due_back();
     }
@@ -5772,7 +5853,8 @@ impl<
     /// When the row is next due after a step of the session the slot holds, on the session's clock
     /// in microseconds, as a link's walk leaves its pump due (`Session::group_step`): at once where
     /// the step ended the session, whose end the look after it reads; else the session's own due,
-    /// held in the row's word, no later than the first frame its link keeps is due
+    /// held in the row's word, no later than the group's interface is to be asked for (`Looks`), nor
+    /// than the first frame its link keeps is due
     /// (`SessionLinkActions::link_pace_due_ms`), nor than the group's tick while the group owes a
     /// member the rest of an answer (`RowCells::owed`) or its members what it had no room for
     /// (`RowCells::untold`), which the row's next walk goes on with, or while a
@@ -5791,7 +5873,8 @@ impl<
             .row
             .clock
             .us_at_ms(0)
-            .saturating_add(due_ms.saturating_mul(1000));
+            .saturating_add(due_ms.saturating_mul(1000))
+            .min(self.looks.due_us(self.has_refused_send()));
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         let kept_us = self
             .place()
@@ -6569,6 +6652,39 @@ pub(super) fn awaited_alone(
             Some(us.min(u64::from(WAKE_LEFT_MOST_MS).saturating_mul(1_000)))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod looks_tests {
+    use super::Looks;
+
+    /// A group's interface is asked for at once where a send was refused, a twentieth of a second
+    /// apart for a second while it is away, and then as far apart as the joins are tried; one found
+    /// back is told so once, and asked for again no sooner than a twentieth of a second after.
+    /// CONTROL: with nothing refused and nothing away none is due. Turned red by a pace that does
+    /// not slow, by one that asks at each step, or by a return told of an interface that never left.
+    #[test]
+    fn an_interface_away_is_asked_for_soon_for_a_second_and_then_as_joins_are_tried() {
+        const LATER_US: u64 = 1_000_000;
+        let mut looks = Looks::default();
+        assert!(!looks.are_due(5, false), "CONTROL: nothing was refused");
+        assert!(looks.are_due(5, true));
+        assert!(!looks.told(false, 5, LATER_US), "it never left");
+        assert_eq!(looks.due_us(false), u64::MAX, "CONTROL: it stands");
+        assert_eq!(looks.due_us(true), 5 + Looks::APART_US, "not at each send");
+        let mut now_us = 5 + Looks::APART_US;
+        for _ in 0..Looks::SOON {
+            assert!(looks.are_due(now_us, false) || looks.away == 0);
+            assert!(!looks.told(true, now_us, LATER_US), "away");
+            assert_eq!(looks.due_us(false), now_us + Looks::APART_US);
+            now_us += Looks::APART_US;
+        }
+        assert!(!looks.told(true, now_us, LATER_US), "away");
+        assert_eq!(looks.due_us(true), now_us + LATER_US, "away for long");
+        now_us += LATER_US;
+        assert!(looks.told(false, now_us, LATER_US), "it is back");
+        assert!(!looks.told(false, now_us, LATER_US), "told once");
     }
 }
 

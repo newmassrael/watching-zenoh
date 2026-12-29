@@ -28,8 +28,9 @@
 //! link reads its refusal by, where `None` ends the link's writer.
 //!
 //! The two answer the loss apart. A group's membership is the interface's: it goes with
-//! it, and the joined socket hears nothing even of one that comes back, so the link is
-//! lost and the group is joined again. A dialled link's socket is bound to no interface:
+//! it, and the joined socket hears nothing even of the one made in its place, so once the
+//! address is back there the link is lost and the group is joined again; until then there
+//! is nowhere to join. A dialled link's socket is bound to no interface:
 //! it sends again as soon as a route is back, so the refused datagram alone is lost, and
 //! a peer that stays away is the lease's to end.
 //!
@@ -87,7 +88,10 @@ fn member() -> GroupHalves<HostGroupTransport<UdpSocket>> {
     )
     .expect("join the group on the veth host end");
     let rx = GroupRx::lent_or_own(None, || vec![0; UDP_RX_CAPACITY]);
-    HostGroupTransport::halves(link.read, link.write, link.group, rx, 1, link.destinations)
+    let mut halves =
+        HostGroupTransport::halves(link.read, link.write, link.group, rx, 1, link.destinations);
+    halves.receive.stand_on(link.stands);
+    halves
 }
 
 /// The next datagram `joined` reads within `within`, or `None`.
@@ -121,11 +125,11 @@ fn read_within_silent_for(socket: &mut UdpSocket) -> Option<usize> {
 
 #[test]
 #[ignore = "builds a network namespace in a stack of its own; Layer M runs via --ignored"]
-fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write() {
+fn in_a_netns_a_group_link_waits_out_its_interface_and_is_lost_once_another_took_its_place() {
     if wz_codegen_build::enter_network(
         "multicast-loopback",
         &wz_codegen_build::libtest_name!(
-            in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write
+            in_a_netns_a_group_link_waits_out_its_interface_and_is_lost_once_another_took_its_place
         ),
         &[],
     ) == wz_codegen_build::NetworkRun::RanInChild
@@ -170,21 +174,28 @@ fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write(
         "nothing ended the link before its next write"
     );
 
-    // The write fails, and that failure is the link's loss.
-    assert_eq!(
-        watched.try_send_to_group(b"after"),
-        GroupSend::Lost,
-        "a group write must lose the link once its interface is gone"
+    // The write fails, which loses the datagram and has the interface asked for: it is on no
+    // interface of the host, so there is nowhere to join and the link is kept.
+    assert_eq!(watched.try_send_to_group(b"after"), GroupSend::Failed);
+    assert!(
+        joined.look_at_interface(None, true),
+        "the interface is away"
     );
     assert!(
-        !watched.carrier_up(),
-        "a group link whose write failed must be lost"
+        watched.carrier_up(),
+        "a link whose interface is away is kept for its return"
     );
 
-    // Why the link is lost and not the datagram: on the interface put back, a group joined
-    // anew carries, and a socket joined before hears none of it: the other member's, whose
-    // own link met no refused send, so nothing but its membership keeps it silent.
+    // The address is back on another interface, which the link's membership is not of: the link is
+    // lost, and a group joined anew carries, while a socket joined before hears none of it: the
+    // other member's, whose own link met no refused send, so nothing but its membership keeps it
+    // silent.
     ns.reattach();
+    assert!(!joined.look_at_interface(None, true), "it is not away");
+    assert!(
+        !watched.carrier_up(),
+        "a group link whose interface another took the place of must be lost"
+    );
     let mut anew = member();
     let mut beside = member().transport;
     assert_eq!(beside.try_send_to_group(b"back"), GroupSend::Sent);

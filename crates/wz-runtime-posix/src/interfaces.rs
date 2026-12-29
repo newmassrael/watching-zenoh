@@ -824,39 +824,94 @@ pub fn interface_named(
     first_interface_in(&each_interface, Asked::Named(name.as_bytes()), v6)
 }
 
-/// Whether the interface `name`, that of index `index` as a group was joined by the name, is
-/// another by now: the name is another device's, or `from`, the address of it the group is sent
-/// from, is no longer its. Yes only where the name answers now with what a join by it would stand
-/// on ([`interface_named`]) and that is not this, so a name no device has and a device that is
-/// down or holds no address yet leave the group where it is. While nothing moved it is asked in
-/// three calls that take no memory and wait for nothing.
-#[cfg(all(target_os = "linux", feature = "host-multicast"))]
-pub(crate) fn name_moved(name: &str, index: u32, from: Option<IpAddr>, v6: bool) -> bool {
-    moved(
-        (index, from),
-        index_of_name_bytes(name.as_bytes()),
-        |from| asked::holds(name, index, from),
-        || interface_named(name, v6),
-    )
+/// How the interface a group's link was laid on was found, and the address of it the link sends
+/// from, which is asked of it again.
+#[cfg(feature = "host-multicast")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum LaidOn<'n> {
+    /// By its name, and the address where the link sends from the interface's own.
+    Name(&'n str, Option<IpAddr>),
+    /// By an address it holds.
+    Address(IpAddr),
+    /// As the one the host names for a link that names none ([`link_interface`]).
+    Choice(IpAddr),
 }
 
-/// [`name_moved`] of a group that stands on `stood`, an index and the address it is sent from,
-/// whose name is of the index `now` (0 for none), `holds` answering whether that device holds the
-/// address and `named` what a join by the name would stand on. Apart from the host, so that each
-/// case is told without devices of its own.
-#[cfg(all(target_os = "linux", feature = "host-multicast"))]
-fn moved(
-    stood: (u32, Option<IpAddr>),
-    now: u32,
-    holds: impl FnOnce(IpAddr) -> bool,
-    named: impl FnOnce() -> Result<Option<MulticastInterface>, IfaceResolveError>,
-) -> bool {
-    let (index, from) = stood;
-    if now == 0 || (now == index && from.is_none_or(holds)) {
-        return false;
+/// What became of the interface a group's link was laid on.
+#[cfg(feature = "host-multicast")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// It is there, as the link was laid.
+    Here,
+    /// It is gone, down or without an address, and so is any the link could be laid on in its
+    /// place.
+    Away,
+    /// The link laid again would stand on another interface, or send from another address.
+    Moved,
+}
+
+/// What became of the interface of index `index` that a link of the family `v6` names was laid on as
+/// `laid` says. On Linux an interface that stands is asked in a few calls that take no memory and
+/// wait for nothing, and the host's list is read only where it does not.
+#[cfg(feature = "host-multicast")]
+pub(crate) fn standing(index: u32, laid: LaidOn<'_>, v6: bool) -> Standing {
+    #[cfg(target_os = "linux")]
+    {
+        let (name, own) = match laid {
+            LaidOn::Name(name, own) => (Some(name.as_bytes()), own),
+            LaidOn::Address(own) | LaidOn::Choice(own) => (None, Some(own)),
+        };
+        if name.is_none_or(|name| index_of_name_bytes(name) == index)
+            && asked::stands(index, name, own)
+        {
+            return Standing::Here;
+        }
     }
-    matches!(named(), Ok(Some(there))
-        if there.index != index || from.is_some_and(|from| from != there.address))
+    let listed = listed_standing(
+        index,
+        laid,
+        |name| interface_named(name, v6),
+        || link_interface(v6),
+        interface_indices_of_address,
+    );
+    // The list's holders of an address say nothing of whether they are up, which was asked above.
+    if cfg!(target_os = "linux") && listed == Standing::Here && matches!(laid, LaidOn::Address(_)) {
+        return Standing::Away;
+    }
+    listed
+}
+
+/// [`standing`] as the host's list tells it: `named` answers what a link laid by a name would stand
+/// on, `chosen` one that names no interface, and `holders` who holds an address. An answer that
+/// could not be read says nothing changed. Apart from the host, so that each case is told without
+/// interfaces of its own.
+#[cfg(feature = "host-multicast")]
+fn listed_standing(
+    index: u32,
+    laid: LaidOn<'_>,
+    named: impl FnOnce(&str) -> Result<Option<MulticastInterface>, IfaceResolveError>,
+    chosen: impl FnOnce() -> Result<Option<MulticastInterface>, IfaceResolveError>,
+    holders: impl FnOnce(IpAddr, &mut [u32]) -> Result<Kept, IfaceResolveError>,
+) -> Standing {
+    let (there, own) = match laid {
+        LaidOn::Name(name, own) => (named(name), own),
+        LaidOn::Choice(own) => (chosen(), Some(own)),
+        LaidOn::Address(own) => {
+            let mut held = [0u32; 8];
+            return match holders(own, &mut held) {
+                Ok(Kept { len: 0, .. }) => Standing::Away,
+                Ok(kept) if !held.iter().take(kept.len).any(|at| *at == index) => Standing::Moved,
+                Ok(_) | Err(_) => Standing::Here,
+            };
+        }
+    };
+    match there {
+        Ok(Some(there)) if there.index != index || own.is_some_and(|own| own != there.address) => {
+            Standing::Moved
+        }
+        Ok(Some(_)) | Err(IfaceResolveError::Undetermined) => Standing::Here,
+        Ok(None) | Err(_) => Standing::Away,
+    }
 }
 
 /// The index of every interface that holds `address`, read from the host's list now where the
@@ -1398,54 +1453,96 @@ fn windows_sockaddr_ip(
 mod tests {
     use super::*;
 
-    /// A group's interface name is another by now where a join by it would stand on another device
-    /// or be sent from another address, and only there. CONTROLS: the same device still holding
-    /// the address asks for nothing more, whatever else it holds; a name no device has, a device
-    /// that is down or holds no address yet, and one whose name answers as the group stands leave
-    /// it. Turned red by an answer of the index or of the address alone, by one that ends a group
-    /// whose name answers nothing, and by one that ends a group the next join would lay as it is.
-    #[cfg(target_os = "linux")]
+    /// What a link's interface came to is read off what the link laid again would stand on: another
+    /// interface or another address is a move, and none at all, for a name no interface has, one
+    /// that is down or one that holds no address yet, is an absence the link waits out. CONTROLS: an
+    /// answer that is as the link stands, and one that could not be read, leave it. An address is
+    /// asked for its holders alone. Turned red by an answer of the index or of the address alone, by
+    /// an absence read as a move, and by a move the next join would lay as it is.
+    #[cfg(feature = "host-multicast")]
     #[test]
-    fn a_name_moved_where_a_join_by_it_would_stand_elsewhere() {
+    fn a_links_interface_moved_where_the_link_would_be_laid_elsewhere_and_is_away_where_nowhere() {
+        use Standing::{Away, Here, Moved};
         let at = |index, address| {
             Ok(Some(MulticastInterface {
                 index,
                 address: ip(address),
             }))
         };
-        let own = Some(ip("10.0.0.1"));
-        let unasked =
-            || -> Result<_, _> { panic!("a device that holds the address is not listed") };
-        assert!(!moved((3, own), 3, |_| true, unasked), "nothing moved");
-        assert!(
-            !moved((3, None), 3, |_| false, unasked),
-            "sent from another"
-        );
-        assert!(!moved((3, own), 0, |_| false, unasked), "no device's name");
-        for (now, holds, named, moves, case) in [
-            (3, false, at(3, "10.0.0.2"), true, "another address"),
-            (
-                4,
-                true,
-                at(4, "10.0.0.1"),
-                true,
-                "the address on another device",
-            ),
-            (4, false, at(4, "10.0.0.2"), true, "another device"),
-            (3, false, Ok(None), false, "no address yet"),
-            (
-                4,
-                false,
-                Err(IfaceResolveError::NotUp),
-                false,
-                "a device down",
-            ),
-            (3, false, at(3, "10.0.0.1"), false, "the address again"),
+        let own = ip("10.0.0.1");
+        let unasked = |what: &str| -> ! { panic!("{what} is not asked") };
+        for (there, by_name, by_name_alone, case) in [
+            (at(3, "10.0.0.1"), Here, Here, "as it was"),
+            (at(3, "10.0.0.2"), Moved, Here, "another address"),
+            (at(4, "10.0.0.1"), Moved, Moved, "its address on another"),
+            (at(4, "10.0.0.2"), Moved, Moved, "another interface"),
+            (Ok(None), Away, Away, "no address yet"),
+            (Err(IfaceResolveError::NotFound), Away, Away, "none"),
+            (Err(IfaceResolveError::NotUp), Away, Away, "down"),
+            (Err(IfaceResolveError::NotRunning), Away, Away, "no carrier"),
+            (Err(IfaceResolveError::Undetermined), Here, Here, "unread"),
         ] {
-            assert_eq!(moved((3, own), now, |_| holds, || named), moves, "{case}");
+            let named = |laid| {
+                let chosen = || unasked("the host's choice");
+                listed_standing(3, laid, |_| there, chosen, |_, _| unasked("an address"))
+            };
+            assert_eq!(named(LaidOn::Name("lan7", Some(own))), by_name, "{case}");
+            assert_eq!(named(LaidOn::Name("lan7", None)), by_name_alone, "{case}");
+            let chosen = listed_standing(
+                3,
+                LaidOn::Choice(own),
+                |_| unasked("a name"),
+                || there,
+                |_, _| unasked("an address"),
+            );
+            assert_eq!(chosen, by_name, "{case}");
         }
-        let elsewhere = || at(4, "10.0.0.2");
-        assert!(moved((3, None), 4, |_| true, elsewhere), "its name alone");
+        for (held, stands, case) in [
+            (&[3u32][..], Here, "held there"),
+            (&[4, 3], Here, "held there too"),
+            (&[4], Moved, "held elsewhere"),
+            (&[], Away, "held nowhere"),
+        ] {
+            let holders = |address, out: &mut [u32]| {
+                assert_eq!(address, own);
+                out[..held.len()].copy_from_slice(held);
+                Ok(Kept {
+                    len: held.len(),
+                    more: false,
+                })
+            };
+            let laid = LaidOn::Address(own);
+            let asked = || unasked("the host's choice");
+            let told = listed_standing(3, laid, |_| unasked("a name"), asked, holders);
+            assert_eq!(told, stands, "{case}");
+        }
+    }
+
+    /// The host's loopback stands as a link was laid on it, by its name, by its address or by
+    /// neither, and an address no interface holds is away. Turned red by a question whose request or
+    /// answer is laid out as the kernel does not read or write it (`asked::stands`).
+    #[cfg(all(target_os = "linux", feature = "host-multicast"))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test asks the host's interfaces, which the interpreter does not have"
+    )]
+    fn the_loopback_stands_as_a_link_was_laid_on_it() {
+        let own = ip("127.0.0.1");
+        let index = index_of_name_bytes(b"lo");
+        assert_ne!(index, 0, "the host's loopback");
+        for laid in [
+            LaidOn::Name("lo", Some(own)),
+            LaidOn::Name("lo", None),
+            LaidOn::Address(own),
+            LaidOn::Choice(own),
+        ] {
+            assert_eq!(standing(index, laid, false), Standing::Here, "{laid:?}");
+        }
+        let elsewhere = LaidOn::Address(ip("192.0.2.1"));
+        assert_eq!(standing(index, elsewhere, false), Standing::Away);
+        let none = LaidOn::Name("no-such-lan", None);
+        assert_eq!(standing(index, none, false), Standing::Away);
     }
 
     fn ip(text: &str) -> IpAddr {

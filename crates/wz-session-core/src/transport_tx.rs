@@ -588,8 +588,16 @@ impl<R: SessionRuntime> TransportTx<R> {
                 // closing the gate would turn one full buffer into a dead session.
                 crate::link::LinkDropCause::NoRoom => {}
                 // NOT terminal either: the host refused one datagram for a reason of its own (a
-                // filter, a route), which the next one may not meet.
-                crate::link::LinkDropCause::Refused => {}
+                // filter, a route), which the next one may not meet. A group's holder asks what
+                // became of the interface it was to leave by.
+                crate::link::LinkDropCause::Refused => {
+                    #[cfg(feature = "session-multicast")]
+                    crate::runtime_cell::FlagCell::store(
+                        &link.refused,
+                        true,
+                        core::sync::atomic::Ordering::Release,
+                    );
+                }
             }
         }
         #[cfg(feature = "session-multicast")]
@@ -778,6 +786,10 @@ pub struct LinkTx<R: SessionRuntime> {
     /// A [`crate::send_gate::SendGate`] and not a lock: every data send reads it, and nothing
     /// reads and writes it in one step.
     pub transport_available: crate::send_gate::SendGate,
+    /// Whether the host refused the link a datagram since it was last asked
+    /// (`SessionLinkActions::take_refused_send`).
+    #[cfg(feature = "session-multicast")]
+    pub(crate) refused: R::Flag,
     /// Whether the line spoke in the keepalive tick that runs: marked by every frame this link
     /// hands its driver as the line's speech (`TransportTx::emit_on_link`) and read and
     /// cleared where the tick ends, which sends a KeepAlive only when it is clear: the one column
@@ -1083,6 +1095,8 @@ impl<R: SessionRuntime> LinkTx<R> {
             place,
             facts,
             transport_available: crate::send_gate::SendGate::new(false),
+            #[cfg(feature = "session-multicast")]
+            refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "fragment-pacing")]
             paced: <R::Flag as crate::runtime_cell::FlagCell>::new(paced),
