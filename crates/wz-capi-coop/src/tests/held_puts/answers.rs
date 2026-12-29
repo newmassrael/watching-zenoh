@@ -407,12 +407,19 @@ fn a_put_beside_the_reader_goes_on_with_no_answer() {
         // SAFETY: the nodes stand until the session is closed.
         let kept = unsafe { engine.after_answer_link(first, NonNull::from(&link), filter) };
         assert_eq!(kept, Ok(()));
+        // Let go of before the session is closed, which waits for the threads that hold on by it.
+        let reads = Arc::<std::sync::RwLock<()>>::default();
+        let _reads = reads.write().expect("no thread has it");
         engine
             .start_reader(false, |body| {
-                wz_platform::os::spawn(move || drop(body))
-                    .map_err(|_| wz_capi_port::ReadTaskStartRefused::NoThread)
+                let reads = reads.clone();
+                wz_platform::os::spawn(move || {
+                    drop(body);
+                    drop(reads.read());
+                })
+                .map_err(|_| wz_capi_port::ReadTaskStartRefused::NoThread)
             })
-            .expect("a thread that reads nothing");
+            .expect("threads that read nothing");
         for (node, row) in nodes.iter().zip([first, second]) {
             // SAFETY: as above.
             assert_eq!(
