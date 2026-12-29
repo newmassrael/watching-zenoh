@@ -254,15 +254,22 @@ pub(in crate::engine) struct PlaceTurn<
     _of: PhantomData<&'s Session<L, C, Abi>>,
     #[cfg(wz_send_lock)]
     _send: Option<SendHeld<'s>>,
-    #[cfg(wz_one_lock)]
+    #[cfg(all(wz_one_lock, any(wz_owes_answers, feature = "group")))]
     core: CoreGuard<'s, L, C, Abi>,
+    // Held alone where nothing asks the turn what the place is taken with ([`Self::key`]).
+    #[cfg(all(wz_one_lock, not(any(wz_owes_answers, feature = "group"))))]
+    _core: CoreGuard<'s, L, C, Abi>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
     /// Take what a face's send place is taken after, to send through it ([`PlaceTurn`]).
-    #[cfg(any(feature = "group", wz_owes_answers, wz_keeps_between))]
+    #[cfg(any(
+        feature = "group",
+        wz_owes_answers,
+        all(wz_keeps_between, not(wz_place_waits))
+    ))]
     pub(in crate::engine) fn place_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
         self.turn_of(
             #[cfg(wz_send_lock)]
@@ -295,13 +302,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _of: PhantomData,
             #[cfg(wz_send_lock)]
             _send: send,
-            #[cfg(wz_one_lock)]
+            #[cfg(all(wz_one_lock, any(wz_owes_answers, feature = "group")))]
             core: self.lock(),
+            #[cfg(all(wz_one_lock, not(any(wz_owes_answers, feature = "group"))))]
+            _core: self.lock(),
         }
     }
 }
 
-#[cfg(any(wz_owes_answers, wz_keeps_between, feature = "group"))]
+#[cfg(any(wz_owes_answers, feature = "group"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     PlaceTurn<'_, L, C, Abi>
 {
