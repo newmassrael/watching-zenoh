@@ -315,9 +315,12 @@ is let on to past the batch fits; a longer one, rejoined beside others kept, may
 
 A Request read behind others kept is never handed before them: it is kept, or left where its link
 holds it, or, its key past the longest the session composes, refused with an Err and never asked
-of a queryable. One kept short of its key was handed at once until 2026-12-29, before the one kept
-(`tests::queryable::queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length`). Several threads may read several links at once
-(`concurrent-reads`), each let on by the same bytes, so the room of a Request is taken for it
+of a queryable. The order is of the Requests that name a key: one that names an alias its peer never
+declared is that peer's fault, asks no queryable, and has its Final at once, before what the kept
+ones are answered. The test is
+`tests::queryable::queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length`.
+
+Several threads may read several links at once (`concurrent-reads`), each let on by the same bytes, so the room of a Request is taken for it
 before it is read, in the one hold of the store's lock that says there is some
 (`EventSink::leaves_request`, asked with the most bytes the Request takes): it is kept in that
 room, or the room is given back. One with no room beside what another read took stays where its
