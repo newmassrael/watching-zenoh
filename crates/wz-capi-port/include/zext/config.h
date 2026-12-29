@@ -130,13 +130,15 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * other than null, false or empty, is named in the log as the session opens, as
  * a warning, since it changes nothing here. Five of them ask for a protection
  * no session of this library gives, and z_open refuses a config whose document
- * states one with ZEXT_ERR_UNSUPPORTED, its name in the log, before anything is
- * dialled or bound: access_control with enabled true, a low_pass_filter that
- * holds a filter, transport/auth with any value in it that is not null,
- * transport/link/tls with any value but null and false, so_sndbuf, so_rcvbuf
- * and verify_name_on_connect aside (a tls/ link takes its material from the
+ * states one with ZEXT_ERR_UNSUPPORTED, the path of each name that asks in the
+ * log and no value of any, before anything is dialled or bound: access_control
+ * with enabled true, a low_pass_filter that holds a filter, transport/auth
+ * with any value in it that is not null, transport/link/tls with any value but
+ * null and false, so_sndbuf, so_rcvbuf and verify_name_on_connect aside (a
+ * tls/ link takes its material from the
  * Z_CONFIG_TLS_* keys and its endpoint), and a transport/link/protocols that
- * does not list the link of an endpoint the config names. A later document
+ * does not list the link of an endpoint the config names, as an empty list,
+ * or one of names no link has, lists none. A later document
  * that states the member off, or null, takes the ask back. Z_CONFIG_USER_KEY
  * and Z_CONFIG_PASSWORD_KEY, which no link reads, are refused the same way
  * unless their value is empty, and no value is ever written in the log. The waits
@@ -145,7 +147,10 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * not be dropped is given up once a peer took nothing for
  * block/wait_before_close, in place of a window the build states under
  * tx-no-progress-deadline and beside one the session states, the shorter
- * ending it; a link that states send_ms (zext/links.h) waits that instead. That
+ * ending it; a link that states send_ms (zext/links.h) waits that instead. The
+ * wait is the peer's, not each message's: once one was given up so, those after
+ * it are given up there at once while the peer has no room, until it took one
+ * message more, and from then on one waits its whole wait again. That
  * header says how long a reply made outside its query's callback waits, and how
  * long a wait a peer that reads slowly needs.
  * drop/wait_before_drop and drop/max_wait_before_drop_fragments are how long

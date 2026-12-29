@@ -1084,44 +1084,59 @@ fn walked(chain: &Chain, table: &CacheTable) -> Vec<NonZeroU32> {
     ids
 }
 
-/// One chain links records last, after a record or first, and takes any of them out with the
-/// chain still whole: a link after the last goes after the new last, and a record the chain does
-/// not hold is refused, changing nothing. Turned red by an unlink that leaves the last mark on the
-/// record taken out, a link in the middle that drops the records after it, or a pop out of order.
+/// A chain hands its records on first to last as they were linked, and links again once emptied.
+/// Turned red by a pop that leaves the last mark on the record taken out, or one out of order.
 #[test]
-fn one_chain_links_and_unlinks_records_anywhere_and_stays_whole() {
+fn one_chain_links_records_last_and_pops_them_first() {
     let mut span = Span::new(1024);
     let mut table = span.table();
-    let ids: Vec<NonZeroU32> = (0..6)
+    let ids: Vec<NonZeroU32> = (0..4)
         .map(|_| take(&mut table, 1).expect("a free block").0)
         .collect();
     let area = table.area();
     let mut chain = Chain::default();
     assert_eq!((chain.first(), chain.pop(area)), (None, None));
-    let push = |chain: &mut Chain, id| {
-        let last = chain.last;
-        chain.link_after(area, last, id);
-    };
-    push(&mut chain, ids[0]);
-    push(&mut chain, ids[2]);
-    chain.link_after(area, Some(ids[0]), ids[1]);
-    chain.link_after(area, None, ids[3]);
-    assert_eq!(walked(&chain, &table), [ids[3], ids[0], ids[1], ids[2]]);
-    assert!(chain.unlink(area, ids[2]), "the last record");
-    push(&mut chain, ids[4]);
-    assert_eq!(walked(&chain, &table), [ids[3], ids[0], ids[1], ids[4]]);
-    assert!(!chain.unlink(area, ids[5]), "a record of no chain");
-    assert!(chain.unlink(area, ids[0]), "one in the middle");
-    assert_eq!(walked(&chain, &table), [ids[3], ids[1], ids[4]]);
+    for &id in &ids[..3] {
+        chain.push(area, id);
+    }
+    assert_eq!(walked(&chain, &table), ids[..3]);
+    assert_eq!(chain.pop(area), Some(ids[0]));
+    chain.push(area, ids[3]);
+    assert_eq!(walked(&chain, &table), ids[1..]);
     let popped: Vec<_> = core::iter::from_fn(|| chain.pop(area)).collect();
-    assert_eq!(popped, [ids[3], ids[1], ids[4]]);
+    assert_eq!(popped, ids[1..]);
     assert_eq!((chain.len(), chain.first()), (0, None));
-    push(&mut chain, ids[5]);
+    chain.push(area, ids[0]);
     assert_eq!(
         walked(&chain, &table),
-        [ids[5]],
+        [ids[0]],
         "an emptied chain links again"
     );
+}
+
+/// Bytes lent past what a record's word names others by are kept in no further: the last block of the
+/// arena is one it names. Turned red by an arena over all of them, whose far records' words name others.
+#[cfg(target_pointer_width = "64")]
+#[test]
+#[cfg_attr(miri, ignore = "gigabytes of addresses")]
+fn an_arena_over_more_bytes_than_its_records_can_name_ends_there() {
+    let lent = CacheTable::BORROWS_UP_TO + (1 << 20);
+    let laid = std::alloc::Layout::from_size_align(lent, SPAN_ALIGN).expect("a layout");
+    // SAFETY: a layout of some bytes; the arena is dropped before they are given back, and most of
+    // their pages are never touched.
+    unsafe {
+        let at = NonNull::new(std::alloc::alloc_zeroed(laid)).expect("addresses");
+        let mut table = lent_table(NonNull::slice_from_raw_parts(at, lent)).expect("an arena");
+        assert!(table.area_bytes() <= CacheTable::BORROWS_UP_TO);
+        // All but the last blocks at once, which a word of the last names.
+        let most = table.free_bytes() - 4 * LEAST_BLOCK;
+        let (first, _) = take(&mut table, most).expect("free");
+        let (far, _) = take(&mut table, LEAST_BLOCK).expect("free");
+        assert!(far > first);
+        set_back(table.area(), first, Some(far));
+        assert_eq!(back_of(table.area(), first), Some(far));
+        std::alloc::dealloc(at.as_ptr(), laid);
+    }
 }
 
 /// Caches sharing one arena of a session's bytes under a long run of puts of mixed sizes, each

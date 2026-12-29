@@ -182,7 +182,7 @@ pub unsafe extern "C" fn z_hello_clone(
     dst: *mut z_owned_hello_t,
     hello: *const z_loaned_hello_t,
 ) -> ZResult {
-    copy_hello(dst, hello)
+    crate::ffi::guarded(|| copy_hello(dst, hello))
 }
 
 /// Adopt a loaned hello into an owned one (pico `z_hello_take_from_loaned`): the copy
@@ -197,11 +197,13 @@ pub unsafe extern "C" fn z_hello_take_from_loaned(
     dst: *mut z_owned_hello_t,
     src: *mut z_loaned_hello_t,
 ) -> ZResult {
-    let rc = copy_hello(dst, src.cast_const());
-    if rc == crate::result::Z_OK {
-        (*src).handle = core::ptr::null_mut();
-    }
-    rc
+    crate::ffi::guarded(|| {
+        let rc = copy_hello(dst, src.cast_const());
+        if rc == crate::result::Z_OK {
+            (*src).handle = core::ptr::null_mut();
+        }
+        rc
+    })
 }
 
 // ---------------------------------------------------------------------------

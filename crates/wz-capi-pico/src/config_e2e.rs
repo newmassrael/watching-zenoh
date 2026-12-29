@@ -426,12 +426,14 @@ impl SessionE2e {
         // SAFETY: the supervisor lives as long as the table, and `frame` is readable for its
         // length.
         let _ = unsafe {
-            crate::stream_supervision::zext_stream_supervisor_received(
-                supervision.loan(),
-                number,
-                frame.as_ptr(),
-                frame.len(),
-            )
+            crate::ffi::aside(|| {
+                crate::stream_supervision::zext_stream_supervisor_received(
+                    supervision.loan(),
+                    number,
+                    frame.as_ptr(),
+                    frame.len(),
+                )
+            })
         };
     }
 }
@@ -529,15 +531,17 @@ impl Supervision {
         // where the build keeps values, both lent to the supervisor, which the returned value
         // drops before them; `time_base` is null or a loan that stands for the call.
         let code = clock.lend(|time_base| unsafe {
-            zext_stream_supervisor_new(
-                &mut held.supervisor,
-                held._slots.as_ptr().cast::<zext_stream_slot_t>(),
-                count,
-                held._values.as_ptr().cast::<u8>(),
-                value_cell,
-                start_delay_ms,
-                time_base,
-            )
+            crate::ffi::step(|| {
+                zext_stream_supervisor_new(
+                    &mut held.supervisor,
+                    held._slots.as_ptr().cast::<zext_stream_slot_t>(),
+                    count,
+                    held._values.as_ptr().cast::<u8>(),
+                    value_cell,
+                    start_delay_ms,
+                    time_base,
+                )
+            })
         });
         if code != Z_OK {
             return Err(code);
@@ -548,14 +552,16 @@ impl Supervision {
                 // SAFETY: the supervisor `held` holds; its number is not asked for, as it is the
                 // stream's place (`Streams`).
                 let code = unsafe {
-                    zext_stream_supervisor_add(
-                        held.loan(),
-                        row.period_ms,
-                        row.factor,
-                        row.sender,
-                        row.awaited,
-                        core::ptr::null_mut(),
-                    )
+                    crate::ffi::step(|| {
+                        zext_stream_supervisor_add(
+                            held.loan(),
+                            row.period_ms,
+                            row.factor,
+                            row.sender,
+                            row.awaited,
+                            core::ptr::null_mut(),
+                        )
+                    })
                 };
                 if code != Z_OK {
                     return Err(code);

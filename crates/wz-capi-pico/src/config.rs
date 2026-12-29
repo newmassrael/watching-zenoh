@@ -119,7 +119,8 @@ pub const Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY: u8 = 0x55;
 pub const Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY: u8 = 0x56;
 
 /// pico `Z_CONFIG_CONNECT_TIMEOUT_KEY` (unstable API): how long the open tries the locators it
-/// connects to again, in milliseconds, `0` once and `-1` without end
+/// connects to again, in milliseconds, `0` once and `-1` without end, and the longest it stays with
+/// one that does not answer, each being tried once whatever the ones before it took
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_CONNECT_TIMEOUT_KEY 0x57`).
 #[cfg(feature = "unstable-api")]
 pub const Z_CONFIG_CONNECT_TIMEOUT_KEY: u8 = 0x57;
@@ -648,6 +649,12 @@ mod entries {
                 at: self.last_of(key),
             }
             .filter(move |row| row.key() == key)
+        }
+
+        /// The key of each value held, in the order the rows were taken: once a value.
+        #[cfg(feature = "log-sink")]
+        pub(crate) fn keys(&self) -> impl Iterator<Item = u8> + Clone + '_ {
+            self.held_rows().iter().map(|row| row.key())
         }
 
         /// Whether a value is held under a key of `FIRST..=LAST`.

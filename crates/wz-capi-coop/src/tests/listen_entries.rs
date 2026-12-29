@@ -336,6 +336,7 @@ fn a_required_port_held_elsewhere_fails_the_open_and_lets_the_port_before_it_go(
             Some(OpenError::Listen(EndpointRefusal {
                 endpoint: EndpointAt::Listen(1),
                 why: Refusal::Link(_),
+                ..
             }))
         ),
         "the refusal names the second port"
