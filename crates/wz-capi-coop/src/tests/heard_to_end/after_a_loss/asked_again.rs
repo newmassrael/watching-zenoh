@@ -106,8 +106,9 @@ fn put_goes(sim: &Sim, engine: &IpEngine, peer: &StandIn, filter: wz_capi_port::
 }
 
 /// A subscriber whose undeclaration the link lost is let go of once the peer, asked again, does not
-/// say it: the matching listener is told so and the puts on its key stay here. What the peer does
-/// say again, or declares while it answers, stands, and the ask is ended and not made again.
+/// say it: the matching listener is told so, and a put on its key goes as before, over a link no put
+/// is held back from. What the peer does say again, or declares while it answers, stands, and the
+/// ask is ended and not made again.
 /// CONTROL: until the answer is whole the subscriber is read as it was. Turned red by an answer that
 /// lets go of nothing (`SlotObserverOf::let_go_unheard_among`), and by one whose declarations clear
 /// no mark (`RemoteDeclPeer::heard`).
@@ -145,7 +146,10 @@ fn what_a_peer_does_not_say_again_is_let_go_of() {
             sim.rest(&engine);
             let expected: &[bool] = if stays { &[true] } else { &[true, false] };
             assert_eq!(*told.lock().unwrap(), expected, "the answer came, {what}");
-            assert_eq!(put_goes(&sim, &engine, &peer, filter), stays, "{what}");
+            assert!(
+                put_goes(&sim, &engine, &peer, filter),
+                "a link that may lose a declaration is held no put back from, {what}"
+            );
             passes(&sim, &engine, LONG_MS);
             peer.seen(|seen| {
                 assert_eq!(seen.interest_ids[before..], [ask, ask], "{what}");
