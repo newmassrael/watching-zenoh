@@ -4237,12 +4237,12 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         self.open_group(endpoint, group, options, joined)
     }
 
-    /// Whether the groups these links join keep each datagram by the address it was sent to
-    /// ([`GroupJoiner::tells_groups_apart`](crate::group_transport::GroupJoiner::tells_groups_apart)):
-    /// what lets a session join groups that share a port. The provided form does not.
+    /// By what the groups these links join are told apart on a port they share
+    /// ([`GroupJoiner::groups_apart`](crate::group_transport::GroupJoiner::groups_apart)): what lets
+    /// a session join them. The provided form tells nothing.
     #[cfg(feature = "alloc")]
-    fn tells_groups_apart(&self) -> bool {
-        false
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        crate::group_transport::GroupsApart::ByNothing
     }
 }
 

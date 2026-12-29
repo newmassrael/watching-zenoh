@@ -160,7 +160,10 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
         joined: &JoinedGroup<'_>,
     ) -> Result<GroupHalves<Sender>, LinkOpenError> {
         let group = group.udp().ok_or(LinkOpenError::Unsupported)?.group();
-        if joined.port_of(false)?.is_none() {
+        if joined
+            .port_of(wz_runtime_coop::group_transport::GroupsApart::ByNothing)?
+            .is_none()
+        {
             joined.keep(group.port());
         }
         let bound = |port| {

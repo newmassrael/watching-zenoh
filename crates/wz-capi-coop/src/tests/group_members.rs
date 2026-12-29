@@ -15,10 +15,11 @@ use wz_session_core::push_build::build_push_literal;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 
-use super::group_said::{hand_in_from, params, subscribe};
+use super::group_said::subscribe;
 #[cfg(feature = "host-pages")]
 use super::group_stack::capped_config;
 use super::group_stack::{member_config, Network, Turns, GROUP};
+use super::group_wire::{hand_in_from, params};
 
 /// The seed of every world here: one session is stepped, and what it is handed is the test's.
 const SEED: u64 = 0x33_9a0b;

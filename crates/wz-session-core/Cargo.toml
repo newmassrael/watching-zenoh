@@ -1402,9 +1402,11 @@ app-link-lend = ["app-link", "wz-own/threads-let-go"]
 # (`link::LostCause::found`, `link::LostCause::inside`). Without it each is told as before: the peer's
 # close, or a failure with no number. With it, too, why an endpoint came to no link is kept with the
 # number its stack gave, a row for each endpoint of the session (`endpoint_tries`): a dial's refusal
-# holds the host's number, a secure channel's failure its own, and a peer's Close its reason. A build
-# that asks for none keeps no byte of it.
-call-cause = []
+# holds the host's number, a secure channel's failure its own, and a peer's Close its reason. Which
+# links did not take a write, and why the first did not, is kept for the thread that made it in the
+# platform's words of a thread (`write_failure`, `wz-platform`). A build that asks for none keeps no
+# byte of it.
+call-cause = ["dep:wz-platform"]
 
 # resource-snapshot (the observation plane's sampled record of a node's resources) — the session
 # counts the spacing of the transport messages it receives (`SessionCore::rx_intervals`,
