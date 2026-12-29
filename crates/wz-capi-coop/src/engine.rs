@@ -20598,7 +20598,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the drop of a row the session took out of its tables is under way
     /// (`RowReleases::settled`): what a test waits on to see an undeclaration on another thread
     /// past its take of the row, where nothing but a call of the row in flight is left to wait for.
-    #[cfg(all(test, wz_send_lock, wz_push_runs, feature = "push", feature = "listen"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_send_lock,
+        wz_push_runs,
+        feature = "push",
+        feature = "listen"
+    ))]
     pub(crate) fn lets_a_row_go(&self) -> bool {
         !self.releases().settled()
     }
@@ -20607,7 +20614,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send-lock form holds it with, to see a send wait for it and the session go on without it.
     /// `held` is handed whether a thread may be waiting for the hold (`MutexGuard::is_awaited`):
     /// what the test waits on to see another thread stand behind the lock, with no time read.
-    #[cfg(all(test, wz_send_lock))]
+    #[cfg(all(test, feature = "std", wz_send_lock))]
     pub(crate) fn holding_the_send_lock_awaited<R>(
         &self,
         held: impl FnOnce(&dyn Fn() -> bool) -> R,
@@ -28474,17 +28481,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let core = &core.0;
-        if !Self::holds_back_in(core, self.published(), id) {
-            return false;
-        }
+        let held = Self::holds_back_in(core, self.published(), id);
         #[cfg(feature = "query")]
-        if self.tells_links_ahead(core)
-            && Self::filter_row(core, Some(id))
-                .is_some_and(|row| matches!(row.plane(), Plane::Queryables { .. }))
-        {
-            return false;
-        }
-        true
+        let held = held
+            && !(self.tells_links_ahead(core)
+                && Self::filter_row(core, Some(id))
+                    .is_some_and(|row| matches!(row.plane(), Plane::Queryables { .. })));
+        held
     }
 
     /// The session's [`SessionApi::undeclare_write_filter`].
