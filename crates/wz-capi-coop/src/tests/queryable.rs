@@ -2071,6 +2071,119 @@ fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_a
     });
 }
 
+/// Queries on a key past the longest the session names of its own (`caps::MAX_KEYEXPR_BYTES`), read
+/// while a query before them is kept for what the link owes, stand behind it: none is handed while
+/// it is kept, and once the link has room each is handed in the order sent. CONTROL: a short query
+/// is kept when they come. Turned red by a query handed at once because the store cannot keep it
+/// under its key (`DirectSink::keep_request`), which goes before the one kept.
+#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
+#[test]
+fn queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length() {
+    let key = long_order_key();
+    each_seed(|seed| behind_one_kept(seed, None, |rid| Command::Query(rid, key)));
+}
+
+/// [`queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length`] of queries that
+/// name such a key by the id of one the peer declared and the rest of it, which is composed to be
+/// kept. Turned red as that is, by a room taken for a key of the session's own length alone.
+#[cfg(all(feature = "queryable", feature = "push"))]
+#[cfg(wz_owes_answers)]
+#[test]
+fn queries_behind_one_kept_are_handed_in_their_order_though_their_key_is_composed() {
+    let key = long_order_key();
+    each_seed(|seed| {
+        behind_one_kept(seed, Some(Command::DeclareKeyexpr(7, key)), |rid| {
+            Command::QueryById(rid, 7, Some("/x"))
+        });
+    });
+}
+
+/// A key under `demo/order/` longer than the session names of its own, and no longer than it reads of
+/// a peer where the build reads longer ones.
+#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
+fn long_order_key() -> &'static str {
+    use wz_session_core::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
+    const REST: usize = "/x".len();
+    let rest = (MAX_KEYEXPR_BYTES + 150).min(PEER_KEYEXPR_BYTES - REST) - "demo/order/".len();
+    Box::leak(format!("demo/order/{}", "k".repeat(rest)).into_boxed_str())
+}
+
+/// The body of the tests of queries behind one kept: short queries until the link's debt has one
+/// kept, then `ask`'s, more than one read's run of them, then room.
+#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
+fn behind_one_kept(seed: u64, before: Option<Command>, ask: impl Fn(u32) -> Command) {
+    /// More queries than any batch of the build holds.
+    const MOST: u32 = 8192;
+    /// The queries sent behind the one kept, more than one read takes of a link.
+    const BEHIND: u32 = 40;
+    let sim = Sim::new(seed);
+    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+    let engine = sim.open_ip(
+        sim.config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xf6),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
+    let handed: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let into = handed.clone();
+    declare(&engine, "demo/order/**", move |engine, query, row| {
+        into.lock().unwrap().push(row.rid);
+        let _ = reply_own(engine, query, row, b"one");
+    });
+    sim.steps_until(&engine, 0, "the router to see the queryable", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    if let Some(before) = before {
+        router.send(before);
+    }
+    sim.rest(&engine);
+    sim.withhold_room(STAND_IN_AT);
+    let all_handed = || handed.lock().unwrap().len();
+    let mut sent = 0;
+    while all_handed() == sent as usize {
+        assert!(sent < MOST, "a link of no room has a query kept");
+        sent += 1;
+        router.send(Command::Query(sent, "demo/order/a"));
+        sim.turn();
+        sim.steps_until(&engine, 0, "the query to be read", || {
+            sim.waiting_for_the_session() == 0
+        });
+    }
+    let answered = all_handed();
+    assert_eq!(
+        answered + 1,
+        sent as usize,
+        "CONTROL: the last sent is kept"
+    );
+    for _ in 0..BEHIND {
+        sent += 1;
+        router.send(ask(sent));
+        sim.turn();
+        sim.steps_until(&engine, 0, "the query to be read or left", || {
+            sim.waiting_for_the_session() == 0 || engine.reads_stopped_for_room()
+        });
+    }
+    assert_eq!(
+        *handed.lock().unwrap(),
+        (1..=answered as u32).collect::<Vec<_>>(),
+        "none is handed while the one before it is kept (seed {seed:#x})"
+    );
+    sim.give_room(STAND_IN_AT);
+    sim.rest(&engine);
+    assert_eq!(engine.queries_refused(), 0, "none refused");
+    assert_eq!(
+        *handed.lock().unwrap(),
+        (1..=sent).collect::<Vec<_>>(),
+        "each is handed, in the order sent (seed {seed:#x})"
+    );
+    assert_eq!(engine.faces_up(), 1, "the link stays up");
+}
+
 /// A query a link that owes answers brings while other reads hold the room for those they were let
 /// on to is left where the link holds it, the read stopped at it, though the queries kept take less than a
 /// batch; once the link takes bytes again it reaches the callback and has its Final after those

@@ -323,9 +323,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * room, run comes once the session looked at the query's link again and sent
  * what it held for it: the caller makes that reply again, and asks again where
  * it is refused. It comes too once the answer is over. ZEXT_ERR_ENTITY_UNKNOWN
- * says that no room is told of any more: the answer is over, or its link took
- * nothing for as long as a send waits for room. Under ZEXT_AFTER_ANSWER_OVER_SHORT the answer takes no
- * reply from here, whether or not after is taken for it: whoever asked is told
+ * says that no room is told of any more: the answer is over, or its link is
+ * gone. While one waits so, no clock ends what that link is owed, however long
+ * its peer takes nothing: the link's lease alone does.
+ * Under ZEXT_AFTER_ANSWER_OVER_SHORT the answer takes no reply from here, whether or not after is taken for it: whoever asked is told
  * an error and then the final, each once the link has room, so it does not take
  * the answer for whole. No final leaves where the link or the session ended
  * first.

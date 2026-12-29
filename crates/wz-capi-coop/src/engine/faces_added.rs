@@ -893,7 +893,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         let zid = canonical_zid(zid);
         let held = core.faces.placed().find_map(|(at, place)| {
-            let peer = FaceRec::facts(place)?.peer.as_ref()?;
+            let peer = FaceRec::sent_to(place)?.peer.as_ref()?;
             (canonical_zid(peer.as_slice()) == zid).then_some(at)
         });
         held.is_some_and(|at| {
@@ -916,7 +916,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let repeated = self.repeats_link(core, zid, locator);
         #[cfg(not(wz_face_joins))]
         let repeated = core.faces.placed().any(|(_, place)| {
-            FaceRec::facts(place)
+            FaceRec::sent_to(place)
                 .and_then(|facts| facts.peer.as_ref())
                 .is_some_and(|peer| canonical_zid(peer.as_slice()) == canonical_zid(zid))
         });

@@ -95,9 +95,7 @@ use wz_session_core::policy::{
     AggregateFilterMatch, HandshakeCookie, Original, SessionPolicy, SnResolution,
     TxExpiryKeepsSession,
 };
-use wz_session_core::session_init_params::{
-    KeepAliveConf, LinkRxConf, TxQueueConf, WAIT_BEFORE_DROP_US,
-};
+use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::WhatAmI;
 
 /// Open-debt item 913 — whether a `listen` endpoint names a multicast group: a `udp/`
@@ -785,10 +783,14 @@ pub(crate) struct StatedWaits {
     pub(crate) before_close_us: Option<u64>,
 }
 
-/// The window of `tx-no-progress-deadline` a session has that states neither the policy nor the
-/// window.
-const BUILD_WINDOW_US: Option<u64> =
-    TxQueueConf::pico_of_snapshot(&opening_policy(), &opening_limits()).no_progress_us;
+/// The window of `tx-no-progress-deadline` a session under `policy` and `limits` states, apart from
+/// the one its build has: none where the policy is off, or where both are the build's.
+fn stated_window_us(policy: &SessionPolicy, limits: &SessionLimits) -> Option<u64> {
+    let window_us = limits.tx_no_progress_window_us();
+    let built = opening_policy().tx_no_progress_deadline()
+        && window_us == opening_limits().tx_no_progress_window_us();
+    (policy.tx_no_progress_deadline() && !built).then_some(window_us as u64)
+}
 
 impl StatedWaits {
     /// The waits stated here, and those of `held` for each that is not: a document over the one the
@@ -802,21 +804,30 @@ impl StatedWaits {
         }
     }
 
-    /// `queue` with each wait the document states in the place of its own, the wait before a drop
-    /// the build's ([`WAIT_BEFORE_DROP_US`]) where it states none, and of the window the build has
-    /// (`build_window_us`): what a session states is before what its build does, and a link that
-    /// states its own (`send_ms`) before either. A window the session states bounds the wait
-    /// beside `wait_before_close`, the shorter ending it.
-    fn over(self, queue: TxQueueConf, build_window_us: Option<u64>) -> TxQueueConf {
+    /// `queue`, that of a session under `limits`, with each wait the document states in the place of
+    /// its own, the wait before a drop that of `limits` where it states none: the document is before
+    /// the profile, whose limits `limits` holds, and that before the build, and a link that states
+    /// its own (`send_ms`) before all. A `wait_before_close` of the document is in the place of the
+    /// window the build has too, and beside the one the session states (`stated_window_us`), the
+    /// shorter ending the wait.
+    fn over(
+        self,
+        queue: TxQueueConf,
+        limits: &SessionLimits,
+        stated_window_us: Option<u64>,
+    ) -> TxQueueConf {
         TxQueueConf {
-            wait_before_drop_us: self.before_drop_us.unwrap_or(WAIT_BEFORE_DROP_US),
+            wait_before_drop_us: self
+                .before_drop_us
+                .unwrap_or(limits.wait_before_drop_us() as u64),
             max_wait_before_drop_fragments_us: self
                 .drop_fragments_us
                 .unwrap_or(queue.max_wait_before_drop_fragments_us),
             wait_before_close_us: self.before_close_us.unwrap_or(queue.wait_before_close_us),
-            no_progress_us: queue.no_progress_us.filter(|_| {
-                self.before_close_us.is_none() || queue.no_progress_us != build_window_us
-            }),
+            no_progress_us: match self.before_close_us {
+                None => queue.no_progress_us,
+                Some(_) => stated_window_us,
+            },
             ..queue
         }
     }
@@ -7244,10 +7255,10 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         .kept(reading.endpoints.listen_rows.iter().copied())
         .ok_or(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID)?;
     let (tx_queue, sn_resolution) = pico_link_policy(policy, limits);
-    let tx_queue = cfg
-        .policies
-        .document_waits()
-        .over(tx_queue, BUILD_WINDOW_US);
+    let tx_queue =
+        cfg.policies
+            .document_waits()
+            .over(tx_queue, limits, stated_window_us(policy, limits));
     let link_rx = pico_link_rx(policy, limits);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
     // unless it names the group the session joins.
@@ -11694,17 +11705,18 @@ mod build_numbers {
     /// does not state leaves it, or, before a drop, is this library's. Turned red by an open that keeps pico's waits whatever is stated.
     #[test]
     fn the_queue_waits_as_the_document_states() {
-        let (queue, _) = pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults());
+        let limits = SessionLimits::defaults();
+        let (queue, _) = pico_link_policy(&SessionPolicy::defaults(), &limits);
         let over = |before_drop_us, before_close_us| {
             StatedWaits {
                 before_drop_us,
                 before_close_us,
                 ..StatedWaits::default()
             }
-            .over(queue, None)
+            .over(queue, &limits, None)
         };
         let unstated = TxQueueConf {
-            wait_before_drop_us: WAIT_BEFORE_DROP_US,
+            wait_before_drop_us: wz_session_core::caps::WAIT_BEFORE_DROP_US as u64,
             ..queue
         };
         assert_eq!(over(None, None), unstated);
@@ -11728,7 +11740,7 @@ mod build_numbers {
             ..StatedWaits::default()
         };
         assert_eq!(
-            fragments.over(queue, None),
+            fragments.over(queue, &limits, None),
             TxQueueConf {
                 max_wait_before_drop_fragments_us: 70_000,
                 ..unstated
@@ -11746,6 +11758,7 @@ mod build_numbers {
         const BUILD_US: u64 = 400_000;
         const SESSION_US: u64 = 300_000;
         let bounds = |window_us, before_close_us| {
+            let session_us = (window_us != BUILD_US).then_some(window_us);
             let stated = StatedWaits {
                 before_close_us,
                 ..StatedWaits::default()
@@ -11754,7 +11767,7 @@ mod build_numbers {
                 no_progress_us: Some(window_us),
                 ..queue
             };
-            let queue = stated.over(queue, Some(BUILD_US));
+            let queue = stated.over(queue, &SessionLimits::defaults(), session_us);
             (queue.wait_before_close_us, queue.no_progress_us)
         };
         let unstated_us = queue.wait_before_close_us;
@@ -11767,6 +11780,26 @@ mod build_numbers {
                 (wait_us, Some(SESSION_US))
             );
         }
+    }
+
+    /// The window a session states is that of its limits where its policy is on, unless both are the
+    /// build's. Turned red by the build's own window taken for one the session states, which would end
+    /// a longer wait of the document.
+    #[test]
+    fn the_window_a_session_states_is_not_its_builds() {
+        use wz_session_core::policy::TxNoProgressDeadline;
+        let (policy, limits) = (opening_policy(), opening_limits());
+        assert_eq!(stated_window_us(&policy, &limits), None);
+        let mut on = policy;
+        let mut stated = limits;
+        if on
+            .select_tx_no_progress_deadline(TxNoProgressDeadline::On)
+            .is_err()
+            || stated.select_tx_no_progress_window_us(300_000).is_err()
+        {
+            return;
+        }
+        assert_eq!(stated_window_us(&on, &stated), Some(300_000));
     }
 
     /// Pico's group Join states the width the `sn-resolution` policy states, each value its own

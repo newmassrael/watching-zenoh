@@ -999,6 +999,10 @@ impl wz_capi_port::SessionApi for Script {
         Some((from, wz_capi_port::PeerIdentity { zid, whatami: 1 }))
     }
 
+    fn reaches_node(&self, _node: &[u8], _falls_back: bool) -> bool {
+        false
+    }
+
     #[cfg(feature = "link-history-gate")]
     fn watch_face_rows(&self, sink: wz_session_core::face::FaceRowSink) -> Result<u64, Refusal> {
         if !self.tells_faces.load(Ordering::SeqCst) {

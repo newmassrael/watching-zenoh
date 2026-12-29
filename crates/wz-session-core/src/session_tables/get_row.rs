@@ -370,6 +370,12 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         &mut self.owed
     }
 
+    /// Whether it keeps replies back, or what it was handed.
+    #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+    pub fn keeps(&self) -> bool {
+        !self.held.get().is_empty()
+    }
+
     /// When a standing get ends unanswered, in the driver's clock; `u64::MAX` for never.
     pub fn deadline(&self) -> u64 {
         self.until

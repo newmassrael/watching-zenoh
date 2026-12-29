@@ -378,15 +378,22 @@ unsafe fn give_back_lent(
         // SAFETY: the caller's: the count is live and nothing reads it after.
         unsafe { core::ptr::drop_in_place(open.as_ptr()) };
     }
-    // Inside a call its links make into the program the session answers none, and the bytes stay its
-    // subscribers' until the place is lent again.
+    // Once the caches have the place they write over the lender too, so nothing reads it after. Inside a
+    // call its links make into the program the session answers none, and the place stays its
+    // subscribers' until it is lent again.
     #[cfg(feature = "advanced")]
     if lender.kind == wz_session_core::session_tables::EntityKind::AdvancedSubscriber {
         let memory = lender
             .engine
-            .claim_place((), crate::session_places::PicoPlaces::borrowing_memory);
+            .claim_place(at, crate::session_places::PicoPlaces::leave_to_caches);
         if let Some(memory) = memory {
             memory.get().give_place(place);
+            let given = lender.engine.with_places(
+                (lender.kind, place),
+                crate::session_places::PicoPlaces::give_back_object,
+            );
+            debug_assert_eq!(given, Some(true), "a place goes back to its session");
+            return;
         }
     }
     #[cfg(feature = "app-transport")]

@@ -136,6 +136,7 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
         names: Option<(ExprId, &'t str)>,
         key: Option<&'t str>,
         wire: Option<(ExprId, &'t str)>,
+        complete: bool,
     ) -> Self {
         #[cfg(not(any(
             feature = "group",
@@ -144,7 +145,7 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
         )))]
         let _ = key;
         #[cfg(not(feature = "group"))]
-        let _ = wire;
+        let _ = (wire, complete);
         Self::EntityGone {
             kind,
             id,
@@ -157,6 +158,7 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
                     origin: Locality::Remote,
                     key,
                     wire: crate::change::Wire { mapping, suffix },
+                    complete,
                 }),
             #[cfg(feature = "interest-answer")]
             key,

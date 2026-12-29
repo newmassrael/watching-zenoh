@@ -196,6 +196,12 @@ have that end or the spent wait above, whichever comes first.
 | TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO` |
 | any other | what the session reads alone: a read that stands still for a lease ends the link |
 
+A link has no such expiry while the maker of an answer waits for its room to go on with it
+(`Session::owed_until`, the node `ZEXT_AFTER_ANSWER_ROOM` names), nor while a node stands for it: the
+answer of a history cache is whole once the peer reads again, however long it stopped, and the link's
+lease alone ends it before. A reply such a maker goes on from is refused at once and never waited with
+in the query's callback, so it holds up no step of the session.
+
 That expiry is of a message the read owes. What a link owes for frames answered as sent has no expiry:
 the link keeps them while its peer lives, which its lease alone judges, so a peer that speaks while its
 program holds its reader keeps its link and hears every frame. A deployment that would rather lose such
@@ -304,12 +310,23 @@ would end at once. Its own time is served as a face whose input is held back is
 (`ThroughInput::Serve`), so its lease, by what the stack counts of the peer (section 4, "The expiry"),
 and its wait for room are judged.
 
-The store is one per session, fixed when it opens: the batch, and room past it for one Request of
-the most bytes the session reads (a head, the longest key, `caps::MAX_KEYEXPR_BYTES`, and the
-longer of a batch and a message rejoined from its fragments, `caps::PICO_FRAG_MAX_BYTES`). The read
-is asked whether it takes another after every record it hands, so the one Request one read is let on
-to past the batch always fits. Several threads may read several links at once
-(`concurrent-reads`), each let on by the same bytes, so the room of a Request is taken for it
+The store is one per session, fixed when it opens: the batch, and past it a head, a key of the
+session's own bound, `caps::MAX_KEYEXPR_BYTES`, and the longer of a batch and a message rejoined
+from its fragments, `caps::PICO_FRAG_MAX_BYTES`. A key that lies in the Request's own bytes, as one
+written whole does, takes none beside them, whatever its length. One composed of a key the peer
+declared and what the Request says after it takes its own, up to `caps::PEER_KEYEXPR_BYTES`, so a
+Request's room is taken for a key that long, not known before the Request is read. The read is
+asked whether it takes another after every record it hands, so the one Request of a batch one read
+is let on to past the batch fits; a longer one, rejoined beside others kept, may find no room.
+
+A Request read behind others kept is never handed before them: it is kept, or left where its link
+holds it, or, its key past the longest the session composes, refused with an Err and never asked
+of a queryable. The order is of the Requests that name a key: one that names an alias its peer never
+declared is that peer's fault, asks no queryable, and has its Final at once, before what the kept
+ones are answered. The test is
+`tests::queryable::queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length`.
+
+Several threads may read several links at once (`concurrent-reads`), each let on by the same bytes, so the room of a Request is taken for it
 before it is read, in the one hold of the store's lock that says there is some
 (`EventSink::leaves_request`, asked with the most bytes the Request takes): it is kept in that
 room, or the room is given back. One with no room beside what another read took stays where its
@@ -494,7 +511,10 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 What the store holds is sent once the link has room, in the order held. Its wait is the one wait
 in all of this: a link that stays full for `wait_before_close` (`owed_wait_us`), its peer reading
 nothing, has what it owes sent once more as a send whose wait was spent
-(`RoomAsk::Spent`), which the session's expiry policy settles (section 4, "The expiry").
+(`RoomAsk::Spent`), which the session's expiry policy settles (section 4, "The expiry"). Where that
+policy keeps the session, a reply held is not let go of then, as its maker was told it went: it waits
+on for as long as the link lives, as a late Final does, and holds nothing else back
+(`Session::write_owed`). One whose link ends first is counted among the session's lost messages.
 
 ### The least store
 
@@ -546,7 +566,7 @@ one link and one thread, or one whose sends end in their call, has none of this 
   something again.
 - A session its spent wait does not close (`tx-expiry-keeps-session`) refuses that reply alone:
   what is held for the same link was told as sent and keeps a wait of its own, which begins anew once
-  the callback's ends.
+  the callback's ends, and which it outlives as long as the link does.
 - It leaves no link of the session unread but the one its query came by. An owner of the pool is
   marked blocked for the wait, so another reads its other links. Where no thread would be left to
   read them (the last owner of a pool, a session of one thread with two links) the reply is refused at
