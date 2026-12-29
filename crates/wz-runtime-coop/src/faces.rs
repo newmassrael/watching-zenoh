@@ -1136,19 +1136,12 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// closes left before one is made are told as one.
     #[cfg(test)]
     fn close_or_next(&self) {
-        self.close_while(|| true);
+        self.leave_while(NEXT_CLOSE, || true);
     }
 
-    /// Close the link: at once when the place is free now and `may` answers so under it, else by
-    /// its holder as it lets go. Two closes left before one is made are told as one. `false`, with
-    /// nothing closed, where the place was free and `may` answered no.
-    #[inline(always)]
-    fn close_while(&self, may: impl FnOnce() -> bool) -> bool {
-        self.leave_while(NEXT_CLOSE, may)
-    }
-
-    /// [`Self::leave`] made only where `may` answers so under a place that is free now: `false`,
-    /// with nothing made, where it answered no.
+    /// Make the change `bits`: at once when the place is free now and `may` answers so under it,
+    /// else by its holder as it lets go. Two left before one is made are told as one. `false`, with
+    /// nothing made, where the place was free and `may` answered no.
     #[inline(always)]
     fn leave_while(&self, bits: u8, may: impl FnOnce() -> bool) -> bool {
         let Some(held) = self.place.leave(bits) else {
@@ -6313,7 +6306,7 @@ impl<
     /// (`SessionDatagramLink::read_out_turn`), or the link's drop. A drain left with links whose
     /// place another thread holds alone is over, since a holder may be waiting for the session this
     /// end holds, and each such link is closed whole by its holder as it lets go
-    /// (`FaceSite::close_while`). A link whose stack runs timers of its own (QUIC's) bounds the
+    /// (`FaceSite::leave_while`). A link whose stack runs timers of its own (QUIC's) bounds the
     /// wait by the next of them, which its next turn runs. The turn that finds no link owing ends
     /// every link ([`Self::finish_end`]), but for one `leaves` names, which it does not wait for: the
     /// link is left owing, and its session's caller gives it its further turns.
