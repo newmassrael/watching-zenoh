@@ -19870,8 +19870,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// peer reads slowly has as long for all of it as it takes, and one whose peer reads nothing has
     /// one wait. Of a link whose stack counts nothing of its peer, the bytes the stack takes of what it is
     /// owed say it as well as the frames the link took, which are read under the link's send place, where
-    /// each send numbers them, and not while another thread holds it. A link a node stands for waits for
-    /// as long as it lives (`answered::Answered::stands_at`).
+    /// each send numbers them, and not while another thread holds it. A link a node stands for, and one for
+    /// whose room the maker of an answer waits to go on with it, waits for as long as it lives
+    /// (`answered::Answered::stands_at`, `answered::Answered::awaits_room`).
     /// Where not `begins` and no wait stands, none begins and the link is due at once.
     #[cfg(wz_owes_answers)]
     fn owed_until(
@@ -19882,7 +19883,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         begins: bool,
     ) -> u64 {
         #[cfg(feature = "replay-cache")]
-        if self.answered.stands_at(face.words.row, face.generation()) {
+        if self.answered.stands_at(face.words.row, face.generation())
+            || self.answered.awaits_room(face.generation(), None)
+        {
             face.end_owed_wait();
             return u64::MAX;
         }
@@ -20570,11 +20573,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Ask for the room of the link the query `row` names came by, for a program that goes on with its
     /// answer, making the reply it was refused again: whether it will be told (`Self::room_asked`), once
-    /// the link's next look sent what it was owed before. Not where the link's wait for room is spent or the link is gone, nor for a query
-    /// no link brought.
+    /// the link's next look sent what it was owed before. The link's wait for room has no end from here
+    /// on (`Self::owed_until`), one that was spent among them. Not where the link is gone, nor for a
+    /// query no link brought.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     pub(super) fn ask_room(&self, row: wz_capi_port::QueryRow) -> bool {
-        let Some(face) = self.face_answered(row).filter(|face| !face.owed_spent()) else {
+        let Some(face) = self.face_answered(row) else {
             return false;
         };
         if self.answers_owed.ask_room(&face.words.owes) {
@@ -20785,7 +20789,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         wz_session_core::sample::QosLevel::default(),
                     ))
         };
-        if self.answered.awaits_room(row) || self.direct.slots().enumerate().any(holds) {
+        if self.answered.awaits_room(row.generation, Some(row.rid))
+            || self.direct.slots().enumerate().any(holds)
+        {
             return;
         }
         use wz_session_core::tx_deadline::{answer_sender, refused_answer};
