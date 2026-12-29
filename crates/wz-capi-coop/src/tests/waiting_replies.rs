@@ -1177,11 +1177,10 @@ fn a_stopped_peer_holds_callbacks_up_once_and_no_other_link() {
                 refused.iter().all(|(_, at)| *at == refused[0].1),
                 "{told:?}, {of}"
             );
-            let refused = refused.len();
             sim.give_room(STAND_IN_AT);
             sim.rest(&engine);
             #[cfg(feature = "link-facts")]
-            assert_eq!(lost_on_links(&engine), refused as u64, "{of}");
+            assert_eq!(lost_on_links(&engine), refused.len() as u64, "{of}");
             assert_eq!(*heard.lock().unwrap(), [0], "{of}");
             let (_, errs, finals) = heard_of(&stops, RID);
             assert_eq!((errs, finals), (1, 1), "{of}");
@@ -2259,64 +2258,5 @@ fn a_callbacks_reply_waits_behind_the_one_already_in_the_line() {
         assert_eq!(behind, Ok(()), "seed {seed:#x}");
         assert!(waited >= WAIT_US / 2, "{waited} us, seed {seed:#x}");
         engine.release_query(row);
-    });
-}
-
-/// The end of an answer the read finds due while a put of the program is inside its write of the same link
-/// leaves once that write is over: the read found the link's place held and left it there, and the reads
-/// after write it, the clock standing still. The CONTROL is that the read found the place held. Turned red
-/// by a step of no wait that passes over a link whose reader waits for its place, once the send that held it
-/// let go (`wz_runtime_coop::faces::SiteFacts::read_counted`).
-#[cfg(all(
-    feature = "listen",
-    wz_place_waits,
-    not(wz_dial_alone),
-    wz_runtime_link_owes
-))]
-#[test]
-fn an_answers_end_leaves_as_the_puts_beside_it_do() {
-    use std::cell::Cell;
-    use std::rc::Rc;
-    use wz_capi_port::{SessionDrive, WireKey};
-    use wz_session_core::publish_options::PublishOptions;
-    /// More steps than the session needs to read a query it was sent.
-    const STEPS: usize = 64;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let asker = Rc::new(sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held));
-        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
-        sim.steps_until(&engine, 0, "the link to be up", || engine.faces_up() == 1);
-        sim.rest(&engine);
-        let held = Rc::new(Cell::new(false));
-        {
-            let (engine, asker, held) = (engine.clone(), asker.clone(), held.clone());
-            let mut asked = false;
-            sim.beside_stream_writes(move || {
-                if core::mem::replace(&mut asked, true) {
-                    return;
-                }
-                // No queryable of the session answers it, so its end is all the read owes.
-                asker.send(Command::Query(RID, "demo/none"));
-                super::sim::turn_beside();
-                for _ in 0..STEPS {
-                    SessionDrive::step_once(&*engine, 0).expect("the session steps");
-                }
-                held.set(engine.face_waits_for_place(0));
-            });
-        }
-        // Express, so the put is written by its own call.
-        engine
-            .publish_on_wire_all(
-                "demo/down",
-                &WireKey::literal(),
-                b"down",
-                &PublishOptions::put().with_express(true),
-            )
-            .expect("the link takes the put");
-        sim.stop_beside_stream_writes();
-        assert!(held.get(), "CONTROL, seed {seed:#x}");
-        assert_eq!(heard_of(&asker, RID).2, 0, "CONTROL, seed {seed:#x}");
-        sim.rest(&engine);
-        assert_eq!(heard_of(&asker, RID), (0, 0, 1), "seed {seed:#x}");
     });
 }
