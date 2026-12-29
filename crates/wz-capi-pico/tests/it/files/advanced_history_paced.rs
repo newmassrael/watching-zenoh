@@ -33,7 +33,7 @@ use std::sync::Mutex;
 use wz_capi_pico::advanced::*;
 use wz_capi_pico::*;
 
-use crate::streams::{Answers, Streams};
+use crate::streams::{Answers, Dialled, Streams};
 use crate::world::World;
 
 type Told = Mutex<Vec<u32>>;
@@ -313,6 +313,12 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
                 .open_with(&world, &mut cfg, &dials)
                 .expect("the open answers before its links stand");
             world.for_ms(50);
+            let read = (world.faces_up(&hears), streams.dials(from, &at));
+            assert_eq!(
+                read,
+                (1, vec![Dialled::default()]),
+                "CONTROL: one link is up and the other dial is out, {case:?}"
+            );
             let joined = joins(&hears);
             held.extend(joined.0);
             subscriber = joined.1;
