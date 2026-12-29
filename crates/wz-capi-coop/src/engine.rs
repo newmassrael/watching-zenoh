@@ -26622,7 +26622,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// a link holds the link's replies unless the record's `raised` says this turn of the answer
     /// holds them already, and sets it when this one raised the hold, which the turn's end lets go
     /// of ([`Self::answer`]).
+    // In line: the one body that stages a reply calls it (`query::ReplyTo`), under every reply's send.
     #[cfg(feature = "queryable")]
+    #[inline(always)]
     fn send_reply(&self, answer: &query::Answer, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         #[cfg(feature = "app-transport")]
         if answer.in_transport {
