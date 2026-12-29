@@ -495,10 +495,6 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
     let engine = open_as(&sim, limits, policy, config).expect("the session opens");
     let endpoint = super::listened(&engine).pop().expect("one port is bound");
     let engine = sim.hand(engine);
-    let read = || {
-        sim.turns_to_rest();
-        committed().into_iter().sum::<usize>()
-    };
     // One handshake after the other, each batch read whole, so they hold no buffer between them.
     let streams: Vec<_> = (3..)
         .take(links)
@@ -520,7 +516,8 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
         }
     };
     speak(held, &CLOSE[..PART]);
-    let grown = read();
+    sim.turns_to_rest();
+    let grown: usize = committed().into_iter().sum();
     if !ROWS_BESIDE {
         assert_eq!(
             grown, 0,
@@ -537,25 +534,24 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
     // Past what the chunks committed hold.
     answer(Some(0));
     speak(refused, &CLOSE[..PART]);
-    assert_eq!(read(), 0);
-    let found_none = ASKED.with_borrow(|asked| asked.refused);
-    assert!(found_none > 0, "CONTROL: a link asked for a page");
+    // The world does not rest while a stream has input no one can read.
+    sim.turns_until("a link that asks for a page", || {
+        ASKED.with_borrow(|asked| asked.refused > 0)
+    });
     speak(&held[..1], &CLOSE[PART..]);
-    assert_eq!(read(), 0);
-    assert!(
-        closed_by_peer(&held[0]),
-        "a link that held a buffer goes on"
-    );
+    sim.turns_until("a link that held a buffer to go on", || {
+        closed_by_peer(&held[0])
+    });
+    assert_eq!(committed(), [] as [usize; 0]);
     for stream in &streams[1..] {
         assert!(!closed_by_peer(stream), "a link that found none stands");
     }
 
     answer(None);
     speak(&streams[1..], &CLOSE[PART..]);
-    let _ = read();
-    for stream in &streams {
-        assert!(closed_by_peer(stream), "what each sent is read");
-    }
+    sim.turns_until("what each sent to be read", || {
+        streams.iter().all(closed_by_peer)
+    });
     assert_eq!(engine.faces_up(), 0);
 }
 
