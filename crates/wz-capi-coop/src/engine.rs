@@ -2984,14 +2984,15 @@ pub enum OpenError {
     /// The session's `datagram-fragment-pacing` policy is on, and this build cannot pace its
     /// datagram links' fragments, or the session's limits do not state the numbers it paces by:
     /// see [`PacingRefused`]. Nothing was reserved, bound, joined or dialled.
-    #[cfg(feature = "fragment-pacing")]
     FragmentPacing(PacingRefused),
 }
 
-/// Why a build of the `fragment-pacing` feature cannot pace a session's fragments.
-#[cfg(feature = "fragment-pacing")]
+/// Why a build cannot pace a session's fragments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacingRefused {
+    /// No link of the build paces its fragments: neither `fragment-pacing` nor
+    /// `multicast-send-hold`, whose links keep a frame to a time, is in it.
+    NotInBuild,
     /// The build sends only from the slots its links lend (`tx-lend-only`): a sender that finds
     /// a link's paced ring full has no batch kept to send at the due, and its message is lost.
     LendOnly,
@@ -3006,12 +3007,13 @@ pub enum PacingRefused {
 }
 
 /// Whether a session under `policy` and `limits` may pace the fragments of the datagram links
-/// and groups of the stack `L` in this build: refused where the build sends only from lent slots,
-/// where its senders wait in place over a datagram socket that cannot hold them, where the stack
-/// joins groups whose transport cannot hold a sender, which a group's sends wait in to the gap,
-/// and, where the build and the stack can pace, where `limits` leave the burst or the gap
-/// unstated ([`wz_session_core::fragment_pacing::admit`]).
-#[cfg(feature = "fragment-pacing")]
+/// and groups of the stack `L` in this build: refused where no link of the build paces, where the
+/// build sends only from lent slots, in a build of `fragment-pacing` where its senders wait in place
+/// over a datagram socket that cannot hold them or the stack joins groups whose transport cannot
+/// hold a sender, which a group's sends wait in to the gap, and, where the build and the stack can
+/// pace, where `limits` leave the burst or the gap unstated
+/// ([`wz_session_core::fragment_pacing::admit`]). A build of `multicast-send-hold` alone paces by the
+/// links' own hold and tells its stacks nothing of it, so there it asks nothing of the stack.
 pub(crate) fn admit_fragment_pacing<L: SessionLinks<LinkCount>>(
     policy: &SessionPolicy,
     limits: &SessionLimits,
@@ -3019,9 +3021,16 @@ pub(crate) fn admit_fragment_pacing<L: SessionLinks<LinkCount>>(
     if !policy.datagram_fragment_pacing() {
         return Ok(());
     }
+    if !cfg!(any(
+        feature = "fragment-pacing",
+        feature = "multicast-send-hold"
+    )) {
+        return Err(OpenError::FragmentPacing(PacingRefused::NotInBuild));
+    }
     if wz_session_core::tx_buf::TX_LEND_ONLY {
         return Err(OpenError::FragmentPacing(PacingRefused::LendOnly));
     }
+    #[cfg(feature = "fragment-pacing")]
     if (cfg!(wz_links_wait) && !L::DATAGRAMS_HOLD) || !L::GROUPS_HOLD {
         return Err(OpenError::FragmentPacing(PacingRefused::NoHold));
     }
@@ -18077,7 +18086,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         owners::PROCESS
             .configure_from_environment()
             .map_err(OpenError::RuntimeVariable)?;
-        #[cfg(feature = "fragment-pacing")]
         admit_fragment_pacing::<L>(policy, limits)?;
         // What the config states of its links, each bound to where the config lists its endpoint:
         // nothing reads a statement by its endpoint's text from here on, as a row's text may leave a

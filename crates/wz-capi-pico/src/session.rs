@@ -9100,6 +9100,13 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
         // judges it again with the same rule.
         OpenError::KeyWireForm(_) => crate::result::Z_EINVAL,
+        // A policy that paces a datagram link's fragments, by numbers the config left unstated, or in
+        // a build that paces none.
+        OpenError::FragmentPacing(wz_capi_coop::PacingRefused::Unstated(unstated)) => {
+            wz_session_core::diag_warn!("z_open: {unstated}");
+            crate::result::Z_ERR_CONFIG_INVALID_VALUE
+        }
+        OpenError::FragmentPacing(_) => crate::result::ZEXT_ERR_UNSUPPORTED,
         OpenError::Arena(ArenaRefused::Limit { .. })
         | OpenError::SnResolution(_)
         | OpenError::LeaseSpentSilent { .. } => crate::result::Z_ERR_CONFIG_INVALID_VALUE,

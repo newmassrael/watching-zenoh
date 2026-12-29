@@ -9119,6 +9119,9 @@ scope = "session"
 binding_heap = "open"
 binding_fixed = "none"
 read = "snapshot"
+# The watch is the tokio runtime's alone, which names the feature: a build without it has no reader
+# of the window, so a statement of it is refused by name there.
+read_by_feature = "declaration-sync-watch"
 wire = "none"
 help = '''
 How long, in milliseconds, a session waits for the next of its peer's initial
@@ -9129,7 +9132,7 @@ declaration from the peer ends the link as lost, and a reconnecting session
 opens again and redoes the sync, as for a gap on the reliable channel. Each
 declaration the peer sends starts the stretch again. 0 keeps no such watch, as
 upstream keeps none. Only the tokio engine reads it, since only it notes the
-end of the peer's declarations.
+end of the peer's declarations: a build of another engine refuses it by name.
 '''
 
 [limit.pico]
