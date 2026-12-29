@@ -969,6 +969,93 @@ fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
     });
 }
 
+/// A read that sleeps beside a group whose send socket has ended.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "std",
+    feature = "threads"
+))]
+mod ended_send_socket {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::super::sim::{Sim, SESSION_HOST};
+    use super::super::world_group::{open_member_under, MemberEngine, GROUP_AT};
+    use super::*;
+    use wz_runtime_coop::ClockSource as _;
+
+    /// A member of the world's group whose next send of its own is a minute away, its first JOIN
+    /// sent.
+    fn quiet_member(sim: &Sim) -> EngineHold<MemberEngine> {
+        let member = open_member_under(
+            sim,
+            SESSION_HOST,
+            1,
+            |config| {
+                config.groups[0].profile.lease_ms = 180_000;
+                config.groups[0].profile.join_interval_ms = 60_000;
+                config.idle_wait_ms = 5_000;
+            },
+            |_| {},
+        );
+        sim.turns_to_rest();
+        assert!(sim.sent_to_group(GROUP_AT) > 0, "CONTROL: the JOIN left");
+        assert_eq!(sim.joins_of_group(GROUP_AT), 1, "CONTROL: joined once");
+        member
+    }
+
+    /// A put that meets the end of its group's send socket wakes the read that waits, which ends
+    /// the group and joins it again with no time passed, the first try after a loss being made at
+    /// once: nothing comes in by a socket that only sends, so no wait would say so. The put is made
+    /// inside the read's first wait at rest (`Sim::read_task_at_each_rest`). The CONTROL is that the put answers the loss. Turned red by
+    /// a send that finds its group's link lost and leaves the row as it was
+    /// (`GroupTx::arm_if_lost`), whose reader sleeps to the group's next JOIN or KeepAlive. Run
+    /// under each seed of `SEEDS`.
+    #[test]
+    fn a_put_that_meets_the_end_of_its_groups_socket_wakes_the_read_that_waits() {
+        each_seed(|seed| {
+            let sim = Rc::new(Sim::new(seed));
+            let member = quiet_member(&sim);
+            sim.lose_writes_to(GROUP_AT);
+            let found = Rc::new(Cell::new(None));
+            let (putting, net, clock, out) =
+                (member.clone(), sim.clone(), sim.clock(), found.clone());
+            let mut put_us = 0;
+            sim.read_task_at_each_rest(&member, move |rest| {
+                if rest == 0 {
+                    put_us = clock.now_us();
+                    assert_eq!(
+                        putting.publish_on_wire_all(
+                            "demo/group/ended",
+                            &WireKey::literal(),
+                            b"v",
+                            &PublishOptions::put().with_locality(Locality::Remote),
+                        ),
+                        Err(wz_capi_port::FanoutError::LinkLost),
+                        "CONTROL: the put met the end of the group's socket"
+                    );
+                    return true;
+                }
+                // The next rest: of the same wait where the put did not end it.
+                out.set(Some((
+                    net.joins_of_group(GROUP_AT),
+                    clock.now_us() - put_us,
+                )));
+                false
+            });
+            assert_eq!(
+                found.get(),
+                Some((2, 0)),
+                "the group's joins by the read's next rest, and how long after the put it came \
+                 (seed {seed:#x})"
+            );
+        });
+    }
+}
+
 /// A group's endpoint is read once, at the open, into the plan its row holds, and every join of it
 /// is opened from that plan: the session's config counts the group and names none, and the row's
 /// plan holds the endpoint as written, a member joined again is joined by the stack with the
