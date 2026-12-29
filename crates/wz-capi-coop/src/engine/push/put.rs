@@ -4941,7 +4941,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sent => (Answer::Through(keyexpr), sent),
             },
             // A link of the set, or the session, went in the wait, with no face sent the put.
-            NodesPass::Short | NodesPass::Lost if wait.lost() => lost,
+            NodesPass::Short | NodesPass::Lost if wait.gone() => lost,
             NodesPass::Short => {
                 // A droppable put of a sender that waits for no room was counted where its wait
                 // ended (`Self::until_room`).

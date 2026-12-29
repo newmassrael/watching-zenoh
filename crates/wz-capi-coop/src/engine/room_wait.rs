@@ -173,10 +173,11 @@ pub(super) struct SendWait {
     /// ([`Self::failed_on`]).
     #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
     missed: core::cell::Cell<bool>,
-    /// Whether a link the message waited on is gone and did not take it, in a session that answers
-    /// such a send as the failed one it is ([`Session::lost_in_wait`]).
+    /// Whether a link the message waited on is gone and did not take it: `None` for none gone, else
+    /// whether the session answers such a send as the failed one it is
+    /// ([`Session::lost_in_wait`]).
     #[cfg(wz_waits_find_lost)]
-    lost: core::cell::Cell<bool>,
+    lost: core::cell::Cell<Option<bool>>,
     /// The legs offered to the pass at hand that did not say yet what became of them
     /// ([`Self::offered`]).
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
@@ -285,7 +286,7 @@ impl SendWait {
             #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
             missed: core::cell::Cell::new(false),
             #[cfg(wz_waits_find_lost)]
-            lost: core::cell::Cell::new(false),
+            lost: core::cell::Cell::new(None),
             #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
             legs: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
@@ -463,7 +464,13 @@ impl SendWait {
     /// in a session that answers such a send as the failed one it is.
     #[cfg(wz_waits_find_lost)]
     pub(super) fn lost(&self) -> bool {
-        self.lost.get()
+        self.lost.get() == Some(true)
+    }
+
+    /// Whether a link the message waited on, or the session, is gone, whatever the session answers.
+    #[cfg(all(feature = "publish-targets", wz_promises))]
+    pub(super) fn gone(&self) -> bool {
+        self.lost.get().is_some()
     }
 
     /// A pass of the message is made to `legs` faces, those it waited on: each says what became of
@@ -1102,7 +1109,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_waits_find_lost)]
     #[cold]
     pub(super) fn lost_in_wait(&self, wait: &SendWait) {
-        wait.lost.set(self.answers_unsent());
+        wait.lost.set(Some(self.answers_unsent()));
     }
 
     /// One hold of the session of a send that waits for room: its links asked what they owe for
@@ -2198,7 +2205,7 @@ mod tests {
 
             let none = SendWait::of(droppable);
             assert_eq!(none.answer(Ok(0)), Ok(0), "CONTROL: nothing was lost");
-            none.lost.set(true);
+            none.lost.set(Some(true));
             assert_eq!(none.answer(Ok(0)), Err(FanoutError::LinkLost));
             took(&none);
             assert_eq!(none.answer(Ok(0)), Err(FanoutError::TookInPart));
