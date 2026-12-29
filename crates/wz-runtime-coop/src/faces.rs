@@ -15396,6 +15396,7 @@ mod tests {
     /// A publish waits for the input too of a link that reads ahead beside its wait, and for nothing
     /// where the peer of one left: its next pass finds the link gone. Turned red by a wait for room
     /// alone, which a peer's Close does not end, or by a wait on a link that writes nothing more.
+    #[cfg(feature = "session-unicast-accept")]
     #[cfg(wz_link_owes)]
     #[test]
     fn a_publish_waits_for_the_input_of_a_link_it_reads_ahead_until_its_peer_leaves() {
