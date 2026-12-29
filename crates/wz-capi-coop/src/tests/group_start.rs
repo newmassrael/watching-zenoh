@@ -328,9 +328,11 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
 /// Members that open their transports anew at their addresses again and again, each asking the group
 /// right behind its JOIN, are answered by one JOIN an interval, not by one each, and each ask is
 /// answered whole behind it: the three ask under one id for different keys. A member that says its
-/// JOIN again without opening anew is answered by none. The CONTROL is one that opens alone, long
+/// JOIN again without opening anew is answered by none. So it is beside a program that puts all the
+/// while, whose puts take the JOIN ahead. The CONTROL is one that opens alone, long
 /// after the last JOIN, met with one at once. Turned red by a debt paid as it is made
-/// (`multicast_dispatch::JoinDebt::owe`), by one a repeated JOIN makes
+/// (`multicast_dispatch::JoinDebt::owe`), by one for each put (`GroupTx::join_met`), by one a
+/// repeated JOIN makes
 /// (`MulticastDispatcher::meet_join_seated`), by an answer ahead of the JOIN, or by an ask that takes
 /// the place of another member's of its id (`TableViewMut::owe_member_interest`). Run under each
 /// seed of `SEEDS`.
@@ -342,7 +344,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
         (STOCK + 2, "demo/**"),
     ];
     each_seed(|seed| {
-        for reseeds in [true, false] {
+        for (reseeds, puts) in [(true, false), (false, false), (true, true)] {
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             network.keeps.store(true, Ordering::SeqCst);
@@ -381,6 +383,19 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                     opens(stock, key);
                 }
                 let before = joins();
+                #[cfg(feature = "push")]
+                if puts {
+                    members[0]
+                        .publish_on_wire_all(
+                            "demo/said",
+                            &WireKey::literal(),
+                            b"said",
+                            &wz_capi_port::PublishOptions::put(),
+                        )
+                        .expect("a put the group carries");
+                }
+                #[cfg(not(feature = "push"))]
+                let _ = puts;
                 turns.for_ms(TURN_MS);
                 left_ms.extend((before..joins()).map(|_| now_ms));
             }

@@ -6549,6 +6549,50 @@ mod tests {
         assert!(d.returned_at(0), "it stays the one that returned");
     }
 
+    /// A member met is owed a JOIN: at once where the session's last is old enough, once it is where it is
+    /// not, and none where its own answers the one the session opened with, which a member that sent
+    /// before said so soon; the holder is told of each. One that says its JOIN again is owed none, and
+    /// one that opens its transport anew is. Turned red by a JOIN owed at once whenever a member is
+    /// met (`JoinDebt::owe`), by an answer answered (`JoinDebt::answered_by`), or by a member told of
+    /// once alone (`MulticastDispatcher::tells_owed_join`).
+    #[test]
+    fn a_member_met_is_owed_a_join_once_the_last_is_old_enough() {
+        let next = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        let mut d = running_dispatcher::<4>(60_000);
+        d.note_joined(1_000, true);
+        assert_eq!(
+            d.ingest_join(ZID_A, SRC_A, next(3), 1_010),
+            JoinOutcome::Admitted
+        );
+        assert!(!d.tells_owed_join(), "it answers the first");
+        assert_eq!(d.join_due_ms(), u64::MAX);
+        assert_eq!(
+            d.ingest_join(ZID_B, SRC_B, next(0), 1_020),
+            JoinOutcome::Admitted
+        );
+        assert!(d.tells_owed_join() && !d.tells_owed_join(), "once");
+        assert!(!d.take_owed_join(), "not yet");
+        assert_eq!(d.join_due_ms(), 1_000 + JOIN_APART_MS);
+        d.note_joined(1_050, false);
+        assert_eq!(d.join_due_ms(), 1_050 + JOIN_APART_MS, "one met since");
+        d.note_joined(1_150, true);
+        assert_eq!(d.join_due_ms(), u64::MAX);
+
+        let again = d.ingest_join(ZID_B, SRC_B, next(0), 3_000);
+        assert_eq!(again, JoinOutcome::Refreshed);
+        assert_eq!(d.join_due_ms(), u64::MAX, "said again");
+        let heard = d.admit_member_head(SRC_B, frame_head(true, 0), 3_000);
+        assert_eq!(heard.verdict(), Some(RxAdmit::Accept));
+        let anew = d.ingest_join(ZID_B, SRC_B, next(0), 3_010);
+        assert_eq!(anew, JoinOutcome::Refreshed);
+        assert_eq!(d.join_due_ms(), 0, "opened anew, long after the last");
+        assert!(d.tells_owed_join() && d.take_owed_join());
+        assert_eq!(d.join_due_ms(), u64::MAX, "taken");
+    }
+
     /// Tokens are owed by a member whose loss told them gone, by one a number was lost of, and by one
     /// met by a JOIN that says it had sent something before, which is asked for it at that JOIN; one
     /// that stood as the session joined owes some at its third JOIN alone, unanswered, where it had

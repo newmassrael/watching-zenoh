@@ -2850,6 +2850,74 @@ mod tests {
         assert_eq!(dispatcher.active_peers(), 4, "CONTROL: every one admitted");
     }
 
+    /// A holder whose own sends take no JOIN ahead has one owed to a member met leave at the next step,
+    /// however lately the last left, and one a holder sent between two steps is no step's to send
+    /// again: owed still where another member was met since. The CONTROL is the first beacon. Turned
+    /// red by a JOIN kept from such a holder (`GroupStep::settle`), or by one that left unread
+    /// (`GroupHost::joined_beside`).
+    #[test]
+    fn a_join_waits_for_no_holder_that_takes_none_ahead_and_is_sent_once() {
+        /// A holder whose sends take a JOIN ahead where `AHEAD`, and that sent one as it says.
+        struct Holder<const AHEAD: bool>(Option<bool>);
+        impl<const AHEAD: bool> GroupHost<Wire> for Holder<AHEAD> {
+            const JOINS_AHEAD: bool = AHEAD;
+            fn joined_beside(&mut self) -> Option<bool> {
+                self.0.take()
+            }
+            fn offer_held<R: MulticastStatsRecorder + ?Sized>(
+                &mut self,
+                _: &mut Wire,
+                _: &R,
+            ) -> bool {
+                false
+            }
+            fn write_own<R: MulticastStatsRecorder + ?Sized>(
+                &mut self,
+                link: &mut Wire,
+                sends: OwnSends<'_>,
+                stats: &R,
+            ) -> bool {
+                Beacon.write_own(link, sends, stats)
+            }
+        }
+        /// How many JOINs left by the steps at 0, where a member is met, at 1, before which the holder
+        /// sent `beside`, and at `last_ms`.
+        fn sent<const AHEAD: bool>(beside: Option<bool>, last_ms: u64) -> [usize; 3] {
+            let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            wire.inbound.push_back((join_of([0x11; 4]), at(7447)));
+            [(0, None), (1, beside), (last_ms, None)].map(|(now_ms, beside)| {
+                let outcome = step.step(
+                    StepInput {
+                        params: &mine,
+                        now_ms,
+                        most: NonZeroUsize::MIN,
+                        stop: false,
+                    },
+                    StepParts {
+                        table: &mut TableRef::of(&mut dispatcher),
+                        link: &mut wire,
+                        host: &mut Holder::<AHEAD>(beside),
+                        chains: &mut NoChains,
+                    },
+                    &mut |_: IterationEvent<'_, '_>| {},
+                    &(),
+                );
+                assert!(outcome.is_none());
+                wire.sent.len()
+            })
+        }
+        assert_eq!(sent::<false>(None, 2), [1, 2, 2], "at the next step");
+        assert_eq!(sent::<true>(None, JOIN_APART_MS), [1, 1, 2], "at its time");
+        let past = JOIN_APART_MS + 1;
+        assert_eq!(sent::<true>(Some(true), past), [1, 1, 1], "sent beside");
+        assert_eq!(sent::<true>(Some(false), past - 1), [1, 1, 1], "too soon");
+        assert_eq!(sent::<true>(Some(false), past), [1, 1, 2], "one met since");
+    }
+
     /// The session's sink is asked before each datagram of a burst: a sink with room for two ends
     /// the burst at the third, which waits in the socket for a later step. The CONTROL is the same
     /// burst once the sink has room again, which reads the rest. Turned red by a step that asks the
