@@ -290,6 +290,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `told-group-faces` counts the groups' places among those of a row's told set
             # (`session_tables::told::ROW_FACES`), read as `cfg!(feature = ..)` in the number itself.
             "told-group-faces",
+            # A link's own write filter and an endpoint's count of links are members of a link's
+            # statement (`docs/design/link-paths.md`, section 3), switches the engine and the pico
+            # ABI name.
+            "link-capacity", "link-write-filter",
             # `link-pipeline` gates the private lanes of a link's records (`link::lanes`), the
             # private arms and fields of `link::records` that read them and the impl blocks of
             # that module's regions that make them.
@@ -588,6 +592,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-access-acl-multicast",
             "carries-group-tx-coalesce",
             "carries-connect-joins-group",
+            "carries-group-link-once",
             "carries-close-tells-peers",
             "carries-initial-final-every-peer-link",
             "carries-declaration-sync-lose-link",

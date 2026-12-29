@@ -875,6 +875,59 @@ fn a_send_held_back_on_one_face_serves_no_sleeper_beside_it_on_another() {
     assert_eq!(counted(&rooms, 1), (0, 0));
 }
 
+/// The answers the session's reader holds for a link and the one that waits in its line take turns:
+/// those held as that one comes to stand go first, as many as are held once the next of them left, then
+/// the line's, and after an answer of it left those held by then. One the link keeps the chain of goes
+/// before the line whoever's turn it was. The CONTROL is a put that waits, which is no answer. Turned red
+/// by a turn the line never gets, or never gives back (`FaceLine::owed_left`, `answer_leaves`).
+#[cfg(wz_replies_in_line)]
+#[cfg(any(feature = "listen", feature = "group"))]
+#[test]
+fn the_answers_held_for_a_link_and_the_one_in_its_line_take_turns() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    let put = waiting_on(&rooms, &only(0));
+    rooms.owed_left(0, || 0);
+    assert!(
+        !rooms.line_goes_first(0) && !rooms.an_answer_waits(0),
+        "CONTROL: a put's wait is no answer's"
+    );
+    let answer = || {
+        let mut waiting = rooms.waiting();
+        waiting.of_an_answer(true);
+        waiting.stand(&only(0));
+        waiting
+    };
+    let first = answer();
+    let turn = || rooms.line_goes_first(0);
+    assert!(rooms.an_answer_waits(0) && !turn(), "those held go first");
+    rooms.owed_left(0, || 2);
+    assert!(!turn(), "two are held still");
+    // Held meanwhile, they wait for the line's turn.
+    rooms.owed_left(0, || 9);
+    assert!(!turn());
+    rooms.owed_left(0, || 9);
+    assert!(turn(), "then the line's");
+    rooms.owed_goes_on(0);
+    assert!(!turn(), "the link keeps the chain of one");
+    rooms.owed_left(0, || 9);
+    assert!(turn());
+    let second = answer();
+    assert!(turn(), "one more in the line");
+    drop(first);
+    assert!(
+        rooms.an_answer_waits(0) && !turn(),
+        "an answer of the line left: those held by then"
+    );
+    rooms.owed_left(0, || 0);
+    assert!(turn());
+    drop(second);
+    assert!(!rooms.an_answer_waits(0) && !turn(), "none waits");
+    drop(put);
+    assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
+}
+
 /// A send asks the lines of the faces with no read of the table of rooms where no send stands in
 /// any line, and reads the table where one does. No send waits: a send in no line is behind none
 /// and no face is waited on, with the table not read; a send waits on the first face (the

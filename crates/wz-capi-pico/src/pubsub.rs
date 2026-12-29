@@ -125,9 +125,51 @@ fn written(put: FilteredPut, stated: Option<&WriteStatements>) -> ZResult {
 }
 
 /// [`publish_code`] of a publication that was refused, one body for the doors that answer it.
+#[cfg(not(feature = "call-cause"))]
+use code_of_refused as refused_code;
+
+/// [`publish_code`] of a publication that was refused, the cause its code does not say told beside
+/// it.
+#[cfg(feature = "call-cause")]
 #[cold]
 #[inline(never)]
 fn refused_code(refused: FanoutError) -> ZResult {
+    use crate::call_cause::{because, Why};
+    // The links it failed on say why where the engine noted any; a refusal of the call itself met
+    // no link.
+    let links = wz_session_core::write_failure::take();
+    let code = code_of_refused(refused);
+    if code == Z_OK {
+        return code;
+    }
+    let kind = kind_of_refused(refused);
+    let links = links.filter(|_| kind != wz_session_core::link::LinkCauseKind::Unstated);
+    because(code, links.map_or(Why::of(kind), Why::of_links))
+}
+
+/// Why a publication was refused, apart from every other cause its code is answered for.
+#[cfg(feature = "call-cause")]
+fn kind_of_refused(refused: FanoutError) -> wz_session_core::link::LinkCauseKind {
+    use wz_session_core::link::LinkCauseKind;
+    match refused {
+        FanoutError::HeldConduit | FanoutError::Expired | FanoutError::NoRoom => {
+            LinkCauseKind::SendRoom
+        }
+        #[cfg(feature = "publish-retry")]
+        FanoutError::RetrySpent => LinkCauseKind::SendRoom,
+        #[cfg(feature = "replay-cache")]
+        FanoutError::ComesBack => LinkCauseKind::SendRoom,
+        FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
+            LinkCauseKind::Unstated
+        }
+        _ => LinkCauseKind::Other,
+    }
+}
+
+/// The table a refused publication's code is read off ([`publish_code`]).
+#[cold]
+#[inline(never)]
+fn code_of_refused(refused: FanoutError) -> ZResult {
     match refused {
         // A write to a set of nodes one of which nothing reached is sent to none, which its report
         // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
@@ -171,6 +213,11 @@ pub(crate) fn life_refusal(engine: &crate::session::Engine) -> ZResult {
     let life = engine.life();
     #[cfg(feature = "app-transport")]
     if life.is_in_program_call() {
+        #[cfg(feature = "call-cause")]
+        crate::call_cause::because(
+            Z_ERR_TRANSPORT_TX_FAILED,
+            crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::WrongState),
+        );
         return Z_ERR_TRANSPORT_TX_FAILED;
     }
     if life.is_closed() {
@@ -187,6 +234,36 @@ mod publish_code_tests {
     use super::publish_code;
     use crate::result::{Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
     use wz_capi_port::FanoutError;
+
+    /// A write a standing link had no room for, one its link was lost under and one the engine
+    /// carries out none of are told apart, the first two behind one code. Turned red by a want of
+    /// room told as any other failure, or a cause told of a code that has one alone.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_write_with_no_room_is_told_apart_from_any_other_failed_send() {
+        use wz_session_core::link::LinkCauseKind;
+        let told = |refused| {
+            let code = crate::ffi::guarded(|| publish_code(Err(refused)));
+            let last = crate::call_cause::last();
+            assert_eq!(last.result, code);
+            (code, last.why.kind)
+        };
+        for full in [
+            FanoutError::HeldConduit,
+            FanoutError::Expired,
+            FanoutError::NoRoom,
+        ] {
+            assert_eq!(
+                told(full),
+                (Z_ERR_TRANSPORT_TX_FAILED, LinkCauseKind::SendRoom)
+            );
+        }
+        assert_eq!(
+            told(FanoutError::LinkLost),
+            (Z_ERR_TRANSPORT_TX_FAILED, LinkCauseKind::Other)
+        );
+        assert_eq!(told(FanoutError::NoPush).1, LinkCauseKind::Unstated);
+    }
 
     /// A publication dropped behind a held conduit answers pico's code for a failed send; one the
     /// engine sent answers `Z_OK` whatever reached it, and a statement or a publication the engine does

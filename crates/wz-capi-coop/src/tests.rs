@@ -613,6 +613,33 @@ enum Command {
         )
     ))]
     SkipReliable,
+    /// Declare each subscriber and each token named, id and key, as an answer to Interest `ask`, and
+    /// end that answer where `whole`.
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity",
+        feature = "liveliness"
+    ))]
+    SayAgain {
+        ask: u64,
+        subscribers: &'static [(u64, &'static str)],
+        tokens: &'static [(u64, &'static str)],
+        whole: bool,
+    },
+    /// From now on answer each Interest with these entities, each key named by the number it was
+    /// given before and said no more, as zenoh does.
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity",
+        feature = "liveliness"
+    ))]
+    AnswersByNumber(ByNumber),
     /// Close the session and stop, as a router that goes away does.
     Close,
     /// Ask a query of request id `.0` on the key.
@@ -1235,7 +1262,7 @@ struct Seen {
     #[cfg(all(
         wz_owes_answers,
         not(wz_one_link),
-        any(feature = "push", all(wz_answers_go_on, feature = "listen"))
+        any(feature = "push", all(feature = "replay-cache", feature = "listen"))
     ))]
     replies: Vec<(u32, Vec<u8>)>,
     /// The header of each ResponseFinal, in the order they arrived: its Z flag says whether an
@@ -1265,6 +1292,18 @@ struct Seen {
         feature = "queryable"
     ))]
     subscriber_wire: Vec<(bool, wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// How each entity declared in answer to an Interest of the stand-in's named its key on the
+    /// wire: the Interest, the entity's id, the key's id and the rest after it, in the order they
+    /// arrived (the key tests' module reads it).
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    answer_keys: Vec<(u64, u64, wz_session_core::wire_id::ExprId, Option<String>)>,
     /// The queries the session asked.
     #[cfg(feature = "query")]
     queries: usize,
@@ -1658,6 +1697,17 @@ struct StandInSession<C: ClockSource + 'static> {
     /// ([`Command::StrayToken`]).
     #[cfg(feature = "liveliness-get")]
     stray: StrayCell,
+    /// What each Interest is answered with, if anything but what the session core says
+    /// ([`Command::AnswersByNumber`]).
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity",
+        feature = "liveliness"
+    ))]
+    numbered: std::rc::Rc<std::cell::Cell<Option<ByNumber>>>,
     /// The id each Push that reaches the stand-in is answered on at once
     /// ([`Command::AnswerPushes`]).
     #[cfg(all(feature = "threads", feature = "push"))]
@@ -1737,6 +1787,61 @@ fn request_publication(
     }))
 }
 
+/// The entities a stand-in declares, each by its id and the number its key was given on the link.
+#[cfg(all(
+    feature = "push",
+    feature = "udp-listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "connectivity",
+    feature = "liveliness"
+))]
+#[derive(Clone, Copy)]
+struct ByNumber {
+    subscribers: &'static [(u64, wz_session_core::wire_id::ExprId)],
+    tokens: &'static [(u64, wz_session_core::wire_id::ExprId)],
+}
+
+#[cfg(all(
+    feature = "push",
+    feature = "udp-listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "connectivity",
+    feature = "liveliness"
+))]
+impl ByNumber {
+    /// Answer `interest` over `actions` as zenoh answers one once it numbered the keys on the link:
+    /// each entity of a kind it asks for by the number alone, the key said no more
+    /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `if let Some(expr_id) = ctx.local_expr_id {`), then the end. The end of an Interest is
+    /// answered with nothing.
+    fn answer<C: ClockSource + 'static>(
+        self,
+        actions: &SessionHandle<C>,
+        interest: &wz_codecs::interest::InterestView<'_>,
+    ) {
+        use wz_session_core::response_sink::DeclareReplySink as _;
+        use wz_session_core_test_support as fx;
+        let Some(body) = wz_session_core::interest_build::interest_body(&interest.header_c_or_f)
+        else {
+            return;
+        };
+        let say = |declare| {
+            let declare = fx::answering(fx::stamped(declare), interest.interest_id);
+            let declare = NetworkMessage::Declare(Box::new(declare));
+            let _ = actions.send_network_message(declare, true, false);
+        };
+        for &(id, number) in self.subscribers.iter().filter(|_| body.su()) {
+            say(fx::declare(fx::decl_subscriber(id, number, None)));
+        }
+        for &(id, number) in self.tokens.iter().filter(|_| body.to()) {
+            say(fx::declare(fx::decl_token(id, number, None)));
+        }
+        let _ = actions.send_declare_final_reply(interest.interest_id);
+    }
+}
+
 /// The token a stand-in answers each Interest with besides those it asks for.
 #[cfg(feature = "liveliness-get")]
 type StrayCell = std::rc::Rc<std::cell::Cell<Option<(u64, &'static str)>>>;
@@ -1803,6 +1908,24 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let stray: StrayCell = std::rc::Rc::new(std::cell::Cell::new(None));
         #[cfg(feature = "liveliness-get")]
         let (strayed, stray_sink) = (stray.clone(), actions.clone());
+        #[cfg(all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity",
+            feature = "liveliness"
+        ))]
+        let numbered = std::rc::Rc::new(std::cell::Cell::new(None::<ByNumber>));
+        #[cfg(all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity",
+            feature = "liveliness"
+        ))]
+        let (by_number, number_sink) = (numbered.clone(), actions.clone());
         #[cfg(feature = "liveliness")]
         {
             let declared = seen.clone();
@@ -2023,6 +2146,31 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             _ => {}
                         }
+                        #[cfg(all(
+                            feature = "shared-key-ids",
+                            feature = "listen",
+                            feature = "query",
+                            feature = "queryable",
+                            feature = "interest-answer",
+                            feature = "liveliness"
+                        ))]
+                        if let Some(asked) = declare.interest_id.as_option().copied() {
+                            use wz_codecs::declare::DeclareViewVariant as V;
+                            let named = match &declare.body {
+                                V::CodecZenohDeclSubscriber(one) => Some((one.id, &one.keyexpr)),
+                                V::CodecZenohDeclQueryable(one) => Some((one.id, &one.keyexpr)),
+                                V::CodecZenohDeclToken(one) => Some((one.id, &one.keyexpr)),
+                                _ => None,
+                            };
+                            if let Some((entity, keyexpr)) = named {
+                                let (id, rest, _) =
+                                    wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                        &keyexpr.body,
+                                    );
+                                seen.answer_keys
+                                    .push((asked, entity, id, rest.map(str::to_owned)));
+                            }
+                        }
                         #[cfg(feature = "keyexpr-declare-on-use")]
                         if let Some(told) = declare_on_use::named_by(&declare.body) {
                             seen.on_use_wire.push(told);
@@ -2152,7 +2300,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         #[cfg(all(
                             wz_owes_answers,
                             not(wz_one_link),
-                            any(feature = "push", all(wz_answers_go_on, feature = "listen"))
+                            any(
+                                feature = "push",
+                                all(feature = "replay-cache", feature = "listen")
+                            )
                         ))]
                         if let wz_codecs::response::ResponseViewVariant::CodecZenohReply(reply) =
                             &response.body
@@ -2274,6 +2425,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     if silenced.get() && record.request().is_some() {
                         return;
                     }
+                    #[cfg(all(
+                        feature = "push",
+                        feature = "udp-listen",
+                        feature = "query",
+                        feature = "queryable",
+                        feature = "connectivity",
+                        feature = "liveliness"
+                    ))]
+                    if let (Some(entities), Some(interest)) = (by_number.get(), record.interest()) {
+                        entities.answer(&number_sink, interest);
+                        return;
+                    }
                     #[cfg(any(
                         feature = "liveliness-get",
                         all(feature = "std", feature = "push", feature = "declare")
@@ -2315,6 +2478,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             muted: muting,
             #[cfg(feature = "liveliness-get")]
             stray,
+            #[cfg(all(
+                feature = "push",
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "connectivity",
+                feature = "liveliness"
+            ))]
+            numbered,
             #[cfg(all(feature = "threads", feature = "push"))]
             echo,
         }
@@ -2949,6 +3121,40 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     self.actions.negotiated_sn_mask(),
                 );
             }
+            #[cfg(all(
+                feature = "push",
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "connectivity",
+                feature = "liveliness"
+            ))]
+            Command::SayAgain {
+                ask,
+                subscribers,
+                tokens,
+                whole,
+            } => {
+                use wz_session_core::response_sink::DeclareReplySink;
+                for &(id, key) in subscribers {
+                    let _ = self.actions.send_declare_subscriber_reply(id, key, ask);
+                }
+                for &(id, key) in tokens {
+                    let _ = self.actions.send_declare_token_reply(id, key, ask);
+                }
+                if whole {
+                    let _ = self.actions.send_declare_final_reply(ask);
+                }
+            }
+            #[cfg(all(
+                feature = "push",
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "connectivity",
+                feature = "liveliness"
+            ))]
+            Command::AnswersByNumber(entities) => self.numbered.set(Some(entities)),
             Command::Close => {
                 self.actions.send_close_with_reason(CloseReason::Generic);
                 self.local.run_until_idle();
@@ -8550,6 +8756,7 @@ mod path_lease;
 // How a session holds the endpoints it dials: each a peer of its own is a build that listens.
 #[cfg(feature = "listen")]
 mod dial_set;
+// Why an endpoint of a session is no link, and how often it was tried.
 mod direct_receive;
 #[cfg(all(
     feature = "push",
@@ -8558,6 +8765,8 @@ mod direct_receive;
     feature = "declare"
 ))]
 mod direct_receive_host;
+#[cfg(all(feature = "call-cause", feature = "listen-host-names"))]
+mod endpoint_facts;
 #[cfg(feature = "runtime-plan")]
 mod open_walk_time;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
@@ -9009,6 +9218,14 @@ mod quiet_read;
 // A multicast group of the simulated world, joined over its datagram sockets.
 #[cfg(feature = "group")]
 mod world_group;
+// A value one node says both on a link and through a group, handed once.
+#[cfg(all(
+    wz_two_ways,
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
+mod two_ways;
 // The listener entries of a session's listen list, each counting its handshakes against its own
 // budget or the session's.
 #[cfg(all(
@@ -9126,13 +9343,9 @@ mod local;
 mod column;
 #[cfg(feature = "local-queryable")]
 mod local_query;
-// Two links to one node that went opposite ways, kept each or tied by zid (`crossing-links`).
-#[cfg(all(
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads"
-))]
+// Two links to one node that went opposite ways, kept each or tied by zid (`crossing-links`), of
+// sessions the world steps, in a build of one thread too.
+#[cfg(all(feature = "listen", feature = "query", feature = "queryable"))]
 mod crossing_links;
 // A dial role that reaches a node the session holds a link to closes it in its handshake and
 // stands by, whatever the session's policies (`link-admission` carries the handshake's question),

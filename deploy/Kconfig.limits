@@ -793,9 +793,13 @@ config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	  ADVANCED_CACHE_BYTES + MAX_ADVANCED_SUBSCRIBERS * ADVANCED_SUBSCRIBER_PENDING_BYTES
 	  together, as their max_samples ask for. A subscriber's declaration takes its
 	  place's bytes back, and the samples in them move to the bytes left; the pages
-	  samples have reached stay the session's until it closes. No sample longer than
-	  ADVANCED_SUBSCRIBER_PENDING_BYTES is kept in a place, and a value below that many
-	  bytes borrows no more of each place than itself. A cache keeps at most its own
+	  samples have reached stay the session's until it closes. A put under way there
+	  that the rest has no room for goes out and is not kept. Places nobody holds that
+	  touch are borrowed as one, so a sample may be as long as they are together; a
+	  subscriber declared among them parts them. A value so small that the lists of
+	  longer blocks take over an eighth of it borrows no more of each place than
+	  itself, and where it and the places are more than 2 GiB together the caches borrow
+	  none, which the open tells the log. A cache keeps at most its own
 	  max_samples samples, and the caches share the bytes there are evenly: a cache may
 	  keep more than its share, the bytes over as many caches as are declared, while a
 	  block is free, and where none is, for a put or for a sample moved out of a place,
@@ -1239,11 +1243,12 @@ config WZ_LIMIT_WAIT_BEFORE_DROP_US
 	  How long, in microseconds, a message that may be dropped waits in all for room
 	  on the links of its peers before it is dropped on those that have none, where
 	  the session's document states no
-	  transport/link/tx/queue/congestion_control/drop/wait_before_drop; a link that
-	  states its own wait is waited for as long as that. 0 waits for nothing, another
-	  thread's send that is writing to the same peer among them, so a message is
-	  dropped behind it though the peer has room: a program whose threads send beside
-	  one another and that does not want this states a short wait. As built it is
+	  transport/link/tx/queue/congestion_control/drop/wait_before_drop, which stands
+	  over this whichever layer states it; a link that states its own wait is waited
+	  for as long as that. 0 waits for nothing, another thread's send that is writing
+	  to the same peer among them, so a message is dropped behind it though the peer
+	  has room: a program whose threads send beside one another and that does not
+	  want this states a short wait. As built it is
 	  zenoh's 1 millisecond, and 100 milliseconds in a build of the zenoh-pico
 	  interface alone.
 
@@ -1253,12 +1258,16 @@ config WZ_LIMIT_WAIT_BEFORE_CLOSE_US
 	default 5000000
 	help
 	  How long, in microseconds, a message that may not be dropped (a blocking put, a
-	  get, a declaration, an answer) waits for a peer that takes nothing before it is
-	  given up on that link, where the session's document states no
-	  transport/link/tx/queue/congestion_control/block/wait_before_close; a link that
-	  states its own wait is waited for as long as that, and none longer than the
-	  session's lease leaves. 0 waits for nothing: such a message is given up at once
-	  on a link with no room. The window of tx-no-progress-deadline is within it: a
+	  get, a declaration, an answer made in its query's callback) waits for a peer that
+	  takes nothing before it is given up on that link, where the session's document states no
+	  transport/link/tx/queue/congestion_control/block/wait_before_close, which
+	  stands over this whichever layer states it; a link that states its own wait is
+	  waited for as long as that, and none longer than the session's lease leaves. 0
+	  waits for nothing: such a message is given up at once on a link with no room. An
+	  answer made outside its query's callback waits 5 seconds, or as long as its link
+	  states. A peer whose receive buffer filled tells of room again only once about all
+	  of it was read: for one that reads slowly state more than that buffer divided by
+	  the rate it reads at. The window of tx-no-progress-deadline is within it: a
 	  window no shorter than this wait ends with it. As built it is zenoh's 5
 	  seconds.
 

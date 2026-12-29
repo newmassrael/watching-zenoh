@@ -343,6 +343,14 @@ config WZ_CAP_LINK_EVENT_CAUSE
 	  A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_CALL_CAUSE
+	bool "call-cause"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	help
+	  Why a call failed, told apart where zenoh-pico's result code is one for several reasons (ZEXT_CAUSE_*, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_LOG_SINK
 	bool "log-sink"
 	default n
@@ -687,7 +695,7 @@ config WZ_CAP_LINK_TLS_PSK
 	default n
 	select WZ_CAP_TLS_MBEDTLS
 	help
-	  A tls/ endpoint whose two ends prove one pre-shared key in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.3 with the ephemeral exchange beside the key (psk_dhe_ke, RFC 8446) and the one suite TLS_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open.
+	  A tls/ endpoint whose two ends prove one pre-shared key in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.3 with the ephemeral exchange beside the key (psk_dhe_ke, RFC 8446) and the one suite TLS_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open. A min_tls_version key of 1.3 states that version, which one of 1.2 widens (link-tls-psk-legacy-suite).
 	  Exported by: pico.
 
 config WZ_CAP_LINK_TLS_PSK_LEGACY_SUITE
@@ -695,7 +703,7 @@ config WZ_CAP_LINK_TLS_PSK_LEGACY_SUITE
 	default n
 	select WZ_CAP_LINK_TLS_PSK
 	help
-	  A tls/ endpoint of a pre-shared key (link-tls-psk) spoken on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487), in place of TLS 1.3 with the ephemeral exchange beside the key, for a peer that speaks no other: no forward secrecy, and neither end meets an end of a build without it. The keys are read as link-tls-psk reads them.
+	  A tls/ endpoint of a pre-shared key (link-tls-psk) whose min_tls_version is 1.2 meets a peer that speaks no TLS 1.3 on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487); such a link has no forward secrecy. Two ends that speak TLS 1.3 run it whatever either states, and an endpoint that states 1.3, or nothing, takes no other. Without it an endpoint that states 1.2 refuses the open.
 	  Exported by: pico.
 
 config WZ_CAP_LINK_DTLS
@@ -1102,6 +1110,22 @@ config WZ_CAP_LINK_DISPATCH
 	  A path's dispatch task: the samples the links of a path that asks one at zext_config_set_path (zext_path_tasks_t's dispatch_bytes, beside its receive) deliver are copied into a lane of that many bytes, and the subscribers' callbacks run, in the order the samples came, on a thread of the path's own named <path>/dispatch; once the bytes waiting reach the bound the path's read waits for the thread to catch up, so a slow callback holds back the path's peers by flow control and loses nothing. The session task doors count, name, arm, run and withdraw it after the path's other tasks.
 	  Exported by: pico.
 
+config WZ_CAP_LINK_WRITE_FILTER
+	bool "link-write-filter"
+	default n
+	select WZ_CAP_LINK_SETTINGS
+	help
+	  Whether a write is held back from one link by what that link's peer declared, apart from the session's write-filter-scope: the write_filter member of the statement of zext_config_set_link_settings, zext_config_set_node_settings and zext_config_set_path. A link that states none follows the session's. A build without it refuses a statement that names one.
+	  Exported by: pico.
+
+config WZ_CAP_LINK_CAPACITY
+	bool "link-capacity"
+	default n
+	select WZ_CAP_LINK_SETTINGS
+	help
+	  How many links taken on one listened endpoint a session holds at once, apart from the count of the whole session: the max_links member of the statement of zext_config_set_link_settings and zext_config_set_path. An endpoint that states none takes links until the session holds all it may. A build without it refuses a statement that names one.
+	  Exported by: pico.
+
 config WZ_CAP_TASK_ATTRIBUTES
 	bool "task-attributes"
 	default n
@@ -1194,7 +1218,7 @@ config WZ_CAP_ENTITY_LINK_RULES
 	default n
 	select WZ_CAP_SWITCH_DOORS
 	help
-	  How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, or a subscriber that hears every link (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier and zext_declare_publisher, wz-own).
+	  How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, a subscriber that hears every link, or an entity on every link whatever set the key set names for it (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier, zext_declare_publisher and zext_liveliness_declare_token, wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_PEER_SLOTS
@@ -1470,6 +1494,14 @@ config WZ_CAP_CONNECT_JOINS_GROUP
 	select WZ_CAP_MULTICAST_TRANSPORT
 	help
 	  A connect locator that names a group joined as the session's one transport, under the connect-joins-group policy (wz-own). Off, as zenoh-pico's connect has no multicast link, such a locator is dialled as a unicast UDP endpoint and a group is joined only from the listen locator.
+	  Exported by: pico.
+
+config WZ_CAP_GROUP_LINK_ONCE
+	bool "group-link-once"
+	default n
+	select WZ_CAP_MULTICAST_BESIDE_UNICAST
+	help
+	  A put or a delete that leaves on a link and to a group carries one number on both copies, and a session that hears a node both ways hands its program the copy that comes first, for sessions whose group-link-once policy is on (wz-own). Off, or with the policy off, each copy is handed on, as zenoh and zenoh-pico hand on what each transport brings, and no message carries a number.
 	  Exported by: pico.
 
 config WZ_CAP_GROUP_SHARED_PORT

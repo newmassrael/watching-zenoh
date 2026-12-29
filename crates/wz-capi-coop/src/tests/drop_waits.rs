@@ -3,7 +3,7 @@
 
 //! Droppable puts to two peers, one of which reads slowly, stops, or stops for a while: a put waits
 //! for that one once, within `wait_before_drop` in all, and loses its share alone; the puts behind it
-//! wait for it again only once it took what it was behind with then. The session listens and both
+//! wait for it again only once it took a message more. The session listens and both
 //! peers dial it, in the simulated world, under each seed of its list.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -29,6 +29,9 @@ const LOOK_US: u64 = 1_000;
 
 /// The bytes of each put.
 const PUT: usize = 512;
+
+/// The bytes of a put of several frames.
+const LONG: usize = 100_000;
 
 /// More puts than a link holds of its own before one waits.
 const MOST: usize = 4_096;
@@ -100,10 +103,15 @@ impl World {
     /// Put once, droppable, to the peers alone, answered as sent: the peer that takes everything
     /// took it.
     fn put(&self) {
+        self.put_of(PUT);
+    }
+
+    /// [`Self::put`] of `size` bytes.
+    fn put_of(&self, size: usize) {
         let sent = self.engine.publish_on_wire_all(
             "demo/rests",
             &WireKey::literal(),
-            &[0x5a; PUT],
+            &vec![0x5a; size],
             &PublishOptions::put()
                 .with_locality(Locality::Remote)
                 .with_congestion_control(CongestionControl::Drop),
@@ -122,10 +130,26 @@ impl World {
     }
 
     /// Put once: how long the caller was held.
+    #[cfg(wz_behind_waiters)]
     fn held_us(&self) -> u64 {
+        self.held_us_of(PUT)
+    }
+
+    /// [`Self::held_us`] by a put of `size` bytes.
+    fn held_us_of(&self, size: usize) -> u64 {
         let from_us = self.now_us();
-        self.put();
+        self.put_of(size);
         self.now_us() - from_us
+    }
+
+    /// Move the clock on by `us` and step the session.
+    fn for_us(&self, us: u64) {
+        self.sim.advance_us(us);
+        let mut steps = 0;
+        self.sim.steps_until(&self.engine, 0, "a step", || {
+            steps += 1;
+            steps == 2
+        });
     }
 
     fn lost(&self) -> u64 {
@@ -182,60 +206,143 @@ fn a_peer_that_stopped_holds_the_caller_once_and_loses_its_own_share() {
     });
 }
 
-/// A peer that reads slower than it is put to, 100 kB in each second, and whose host tells of room as
-/// it read a lump, is waited for once in the time it takes to read what it was behind with as a put
-/// gave it up, and no put is held longer than its wait: what comes meanwhile is sent where its link
-/// has room and lost there at once where it has none, the other peer hearing all. Turned red by a
-/// wait at each want of room, by a wait made whole again as the peer goes on taking, or by a peer
-/// waited for once and never again.
+/// The first put lost on a peer that takes nothing is the one that waited for it, for a put's whole
+/// wait, be the puts of one frame or of several and whatever a put behind another send's wait is
+/// answered. Turned red by a put refused before it waited, or by a wait answered as sent.
 #[test]
-fn a_slow_peer_is_waited_for_once_in_what_it_is_behind_with() {
+fn the_first_put_lost_on_a_peer_that_stopped_waited_its_whole_wait() {
+    each_seed(|seed| {
+        for held_drop in [HeldDrop::WaitThenTell, HeldDrop::DropAtOnce] {
+            for size in [PUT, LONG] {
+                let case = format!("seed {seed:#x}, {size} bytes, {held_drop:?}");
+                let world = World::under(seed, WAIT_US, held_drop);
+                world.sim.fill_stack_of(world.slow_at, None);
+                let held_us = (1..=MOST)
+                    .map(|_| world.held_us_of(size))
+                    .find(|_| world.lost() != 0)
+                    .expect("CONTROL: the full link loses one");
+                assert!(
+                    (WAIT_US..=WAIT_US + LOOK_US).contains(&held_us),
+                    "{case}: held {held_us} us"
+                );
+            }
+        }
+    });
+}
+
+/// A peer that reads slower than it is put to, 100 kB in each second, and whose host tells of room as
+/// it read a lump, is waited for once for each message it reads: from a put given up on it to the next
+/// that waits for it the peer reads as many bytes as the longest of the messages put to it, be they of
+/// one frame, of several, or of both in turn, so all the puts are held no longer than their wait for
+/// each message it read. What comes meanwhile is sent where its link has room and lost there at once
+/// where it has none, the other peer hearing all. Turned red by a wait at each want of room, by a wait
+/// made whole again as the peer goes on taking, by one made again as it took a short message of a long
+/// one, or by a peer waited for once and never again.
+#[test]
+fn a_slow_peer_is_waited_for_once_for_each_message_it_reads() {
     each_seed(|seed| {
         const US_A_BYTE: u64 = 10;
-        /// The least the peer is behind with as its link has no room: what its stack holds, but for
-        /// what a write past it may take (`FullStack::HOLDS`).
-        const BEHIND_US: u64 = 250_000 * US_A_BYTE;
-        let world = World::new(seed, WAIT_US);
-        world
-            .sim
-            .fill_stack_in_lumps_of(world.slow_at, Some(US_A_BYTE));
-        let from_us = world.now_us();
-        let (mut puts, mut waits) = (0, Vec::new());
-        while world.now_us() - from_us < 3 * BEHIND_US {
-            let at_us = world.now_us();
-            let held_us = world.held_us();
-            puts += 1;
-            assert!(
-                held_us <= WAIT_US + LOOK_US,
-                "seed {seed:#x}: put {puts} held {held_us} us"
-            );
-            if held_us != 0 {
-                waits.push((at_us, held_us));
-            }
-            let next_us = world.now_us() + 1_000;
+        for (sizes, on_us, every_us) in [
+            (&[PUT][..], 2_000_000, 1_000),
+            (&[LONG], 8_000_000, 10_000),
+            (&[LONG, PUT], 8_000_000, 10_000),
+        ] {
+            let case = format!("seed {seed:#x}, {sizes:?}");
+            let world = World::new(seed, WAIT_US);
             world
                 .sim
-                .steps_with_time(&world.engine, 1, "the next put's time", || {
-                    world.now_us() >= next_us
-                });
-        }
-        // The puts that waited in vain, each a backlog of the peer's away from the one before.
-        let vain: Vec<u64> = waits
-            .iter()
-            .filter(|(_, held_us)| *held_us >= WAIT_US)
-            .map(|(at_us, _)| *at_us)
-            .collect();
-        assert!(vain.len() >= 2, "seed {seed:#x}: waited in vain {vain:?}");
-        for pair in vain.windows(2) {
+                .fill_stack_in_lumps_of(world.slow_at, Some(US_A_BYTE));
+            let from_us = world.now_us();
+            let (mut puts, mut vain) = (0, Vec::new());
+            let mut held_in_all_us = 0;
+            while world.now_us() - from_us < on_us {
+                let (at_us, lost) = (world.now_us(), world.lost());
+                world.put_of(sizes[puts % sizes.len()]);
+                let held_us = world.now_us() - at_us;
+                puts += 1;
+                held_in_all_us += held_us;
+                assert!(
+                    held_us <= WAIT_US + LOOK_US,
+                    "{case}: put {puts} held {held_us} us"
+                );
+                if held_us != 0 && world.lost() != lost {
+                    vain.push((at_us, world.now_us()));
+                }
+                world.for_us(every_us);
+            }
+            assert!(vain.len() >= 2, "{case}: waited in vain {vain:?}");
+            let message = *sizes.iter().max().expect("a size") as u64;
+            for pair in vain.windows(2) {
+                assert!(
+                    pair[1].0 - pair[0].1 >= message * US_A_BYTE,
+                    "{case}: waited in vain {vain:?}"
+                );
+            }
+            let read = (world.now_us() - from_us) / US_A_BYTE / message;
             assert!(
-                pair[1] - pair[0] >= BEHIND_US,
-                "seed {seed:#x}: waited in vain {vain:?}"
+                held_in_all_us <= (read + 1) * (WAIT_US + LOOK_US),
+                "{case}: held {held_in_all_us} us for {read} messages"
             );
+            let lost = world.lost() as usize;
+            assert!(lost > vain.len(), "CONTROL: {case}: {lost} lost");
+            // The stand-ins read the messages of one frame.
+            if message == PUT as u64 {
+                world.heard(&world.taking, puts);
+                world.heard(&world.slow, puts - lost);
+            }
         }
-        let lost = world.lost() as usize;
-        assert!(lost > vain.len(), "CONTROL: seed {seed:#x}: {lost} lost");
-        world.heard(&world.taking, puts);
-        world.heard(&world.slow, puts - lost);
+    });
+}
+
+/// A peer that takes nothing for a little longer than a put waits, and then reads as fast as before,
+/// loses only what was put to it until it took one message more, be the messages of one frame or of
+/// several: each put after that waits for its room again and is sent, though the peer has still to
+/// take most of what it was behind with. Turned red by a peer behind until it took all of that.
+#[test]
+fn a_peer_that_stopped_for_a_moment_is_waited_for_again_after_one_message() {
+    /// Longer than the peer takes to read what makes room for a message of either size.
+    const WAIT_US: u64 = 5 * super::drop_waits::WAIT_US;
+    /// How long the peer rests past the wait.
+    const PAST_US: u64 = 20_000;
+    /// How long the caller goes on putting once the peer reads.
+    const ON_US: u64 = 1_000_000;
+    each_seed(|seed| {
+        for size in [PUT, LONG] {
+            let case = format!("seed {seed:#x}, {size} bytes");
+            let world = World::new(seed, WAIT_US);
+            world.sim.fill_stack_of(world.slow_at, Some(1));
+            world.sim.rest_full_stack_for(WAIT_US + PAST_US);
+            let reads_us = world.now_us() + WAIT_US + PAST_US;
+            let mut puts = 0;
+            while world.held_us_of(size) == 0 {
+                puts += 1;
+                assert!(puts < MOST, "CONTROL: {case}: a put waits for the peer");
+            }
+            puts += 1;
+            assert_eq!(world.lost(), 1, "CONTROL: {case}: the put that waited");
+            // A message, and what it is carried in, which is taken for no more than a part of it.
+            let took_one_us = reads_us + (size + size / 8 + 256) as u64;
+            let mut last_us = 0;
+            while world.now_us() < reads_us + ON_US {
+                let lost = world.lost();
+                world.put_of(size);
+                puts += 1;
+                if world.lost() != lost {
+                    last_us = world.now_us();
+                }
+                world.for_us(100);
+            }
+            assert!(
+                last_us <= took_one_us,
+                "{case}: lost one {} us after the peer read on",
+                last_us.saturating_sub(reads_us)
+            );
+            // The stand-ins read the messages of one frame.
+            if size == PUT {
+                world.heard(&world.slow, puts - world.lost() as usize);
+                world.heard(&world.taking, puts);
+            }
+        }
     });
 }
 
@@ -271,7 +378,7 @@ fn a_peer_that_goes_on_within_the_wait_loses_nothing() {
 /// Puts behind another send's wait for the room of the peer that takes nothing wait there once,
 /// whatever is put after, and each is lost on that link, counted there, and reaches the other peer.
 /// Turned red by a wait of each put's own behind the line, or by a drop there that no link counts.
-#[cfg(wz_behind_waiters)]
+#[cfg(all(wz_behind_waiters, wz_held_waits))]
 #[test]
 fn a_put_behind_a_wait_on_a_peer_that_stopped_is_lost_there_alone_and_counted() {
     each_seed(|seed| {
@@ -321,7 +428,8 @@ fn a_put_behind_a_wait_on_a_peer_that_reads_on_is_lost_only_where_it_does_not_wa
             let held_us = world.held_us();
             drop(ahead);
             (0..PUTS).for_each(|_| world.put());
-            let lost = if held_drop.waits() {
+            // A build without the wait behind another send drops there at once, whatever is stated.
+            let lost = if held_drop.waits() && cfg!(wz_held_waits) {
                 assert!(
                     (REST_US..=WAIT_US + LOOK_US).contains(&held_us),
                     "{case}: held {held_us} us"
@@ -340,7 +448,7 @@ fn a_put_behind_a_wait_on_a_peer_that_reads_on_is_lost_only_where_it_does_not_wa
 
 /// A put while another send waits in a link's line, the link having room by then, is sent there and
 /// refused to no one. Turned red by a put dropped for a wait alone.
-#[cfg(wz_behind_waiters)]
+#[cfg(all(wz_behind_waiters, wz_held_waits))]
 #[test]
 fn a_put_beside_a_wait_on_a_link_that_has_room_is_sent_there() {
     each_seed(|seed| {

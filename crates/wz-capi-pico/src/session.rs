@@ -95,9 +95,7 @@ use wz_session_core::policy::{
     AggregateFilterMatch, HandshakeCookie, Original, SessionPolicy, SnResolution,
     TxExpiryKeepsSession,
 };
-use wz_session_core::session_init_params::{
-    KeepAliveConf, LinkRxConf, TxQueueConf, WAIT_BEFORE_DROP_US,
-};
+use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::WhatAmI;
 
 /// Open-debt item 913 — whether a `listen` endpoint names a multicast group: a `udp/`
@@ -247,6 +245,12 @@ impl<'cfg> ReadEndpoints<'cfg> {
         // An address not read here, a group's or a client build's, is none known to be `tcp/`.
         #[cfg(feature = "app-transport")]
         let mut all_tcp = group.is_none() && (open.listen.is_none() || cfg!(feature = "peer"));
+        // A build without the multicast transport refuses every group for its scheme.
+        if let (true, Some(joined)) = (cfg!(feature = "multicast-transport"), group) {
+            if let Err(code) = crate::endpoint::group_judged(joined) {
+                self.refuse(joined, code);
+            }
+        }
         for (at, endpoint) in listens.enumerate() {
             // A client build links no reading of a listener.
             if !cfg!(feature = "peer") {
@@ -785,10 +789,14 @@ pub(crate) struct StatedWaits {
     pub(crate) before_close_us: Option<u64>,
 }
 
-/// The window of `tx-no-progress-deadline` a session has that states neither the policy nor the
-/// window.
-const BUILD_WINDOW_US: Option<u64> =
-    TxQueueConf::pico_of_snapshot(&opening_policy(), &opening_limits()).no_progress_us;
+/// The window of `tx-no-progress-deadline` a session under `policy` and `limits` states, apart from
+/// the one its build has: none where the policy is off, or where both are the build's.
+fn stated_window_us(policy: &SessionPolicy, limits: &SessionLimits) -> Option<u64> {
+    let window_us = limits.tx_no_progress_window_us();
+    let built = opening_policy().tx_no_progress_deadline()
+        && window_us == opening_limits().tx_no_progress_window_us();
+    (policy.tx_no_progress_deadline() && !built).then_some(window_us as u64)
+}
 
 impl StatedWaits {
     /// The waits stated here, and those of `held` for each that is not: a document over the one the
@@ -802,21 +810,30 @@ impl StatedWaits {
         }
     }
 
-    /// `queue` with each wait the document states in the place of its own, the wait before a drop
-    /// the build's ([`WAIT_BEFORE_DROP_US`]) where it states none, and of the window the build has
-    /// (`build_window_us`): what a session states is before what its build does, and a link that
-    /// states its own (`send_ms`) before either. A window the session states bounds the wait
-    /// beside `wait_before_close`, the shorter ending it.
-    fn over(self, queue: TxQueueConf, build_window_us: Option<u64>) -> TxQueueConf {
+    /// `queue`, that of a session under `limits`, with each wait the document states in the place of
+    /// its own, the wait before a drop that of `limits` where it states none: the document is before
+    /// the profile, whose limits `limits` holds, and that before the build, and a link that states
+    /// its own (`send_ms`) before all. A `wait_before_close` of the document is in the place of the
+    /// window the build has too, and beside the one the session states (`stated_window_us`), the
+    /// shorter ending the wait.
+    fn over(
+        self,
+        queue: TxQueueConf,
+        limits: &SessionLimits,
+        stated_window_us: Option<u64>,
+    ) -> TxQueueConf {
         TxQueueConf {
-            wait_before_drop_us: self.before_drop_us.unwrap_or(WAIT_BEFORE_DROP_US),
+            wait_before_drop_us: self
+                .before_drop_us
+                .unwrap_or(limits.wait_before_drop_us() as u64),
             max_wait_before_drop_fragments_us: self
                 .drop_fragments_us
                 .unwrap_or(queue.max_wait_before_drop_fragments_us),
             wait_before_close_us: self.before_close_us.unwrap_or(queue.wait_before_close_us),
-            no_progress_us: queue.no_progress_us.filter(|_| {
-                self.before_close_us.is_none() || queue.no_progress_us != build_window_us
-            }),
+            no_progress_us: match self.before_close_us {
+                None => queue.no_progress_us,
+                Some(_) => stated_window_us,
+            },
             ..queue
         }
     }
@@ -7244,10 +7261,10 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         .kept(reading.endpoints.listen_rows.iter().copied())
         .ok_or(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID)?;
     let (tx_queue, sn_resolution) = pico_link_policy(policy, limits);
-    let tx_queue = cfg
-        .policies
-        .document_waits()
-        .over(tx_queue, BUILD_WINDOW_US);
+    let tx_queue =
+        cfg.policies
+            .document_waits()
+            .over(tx_queue, limits, stated_window_us(policy, limits));
     let link_rx = pico_link_rx(policy, limits);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
     // unless it names the group the session joins.
@@ -9119,8 +9136,16 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         | OpenError::HeapRefused => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         // The host made none of what the session's waits are made of: a refusal of the system's
         // that is no task's and no memory's.
-        #[cfg(windows)]
+        #[cfg(all(windows, not(feature = "call-cause")))]
         OpenError::NoWait { .. } => crate::result::Z_ERR_SYSTEM_GENERIC,
+        #[cfg(all(windows, feature = "call-cause"))]
+        OpenError::NoWait { code } => crate::call_cause::because(
+            crate::result::Z_ERR_SYSTEM_GENERIC,
+            crate::call_cause::Why::with_native(
+                wz_session_core::link::LinkCauseKind::Other,
+                i32::from_ne_bytes(code.to_ne_bytes()),
+            ),
+        ),
         // A peer told to fail on a connect locator it did not reach, which opened something else.
         OpenError::PartialConnectivity => crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY,
         // No address of the node's heads a derived zid: its listener names none (a wildcard, a
@@ -9741,6 +9766,33 @@ mod coop_open_refusal_tests {
         }
     }
 
+    /// A dial the network refused, and one the host had no socket for, answer pico's failed transport
+    /// whether the build tells why (`call-cause`) or not: the code a program branches on is the same,
+    /// and the cause is read beside it. Turned red by a told refusal given a code of its own.
+    #[test]
+    fn a_refused_dial_answers_one_code_whether_or_not_it_is_told_why() {
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        use wz_session_core::transport_refusal::LinkOpenError;
+        for (refused, kind) in [
+            (LinkOpenError::Refused, LinkCauseKind::Refused),
+            (LinkOpenError::Refused, LinkCauseKind::Unreachable),
+            (LinkOpenError::Exhausted, LinkCauseKind::NoSocket),
+        ] {
+            for why in [refused, refused.told_by(|| LinkCause::new(kind, 7))] {
+                let open = OpenError::Unreachable(EndpointRefusal::new(
+                    EndpointAt::Dial(0),
+                    Refusal::Link(why),
+                ));
+                assert_eq!(
+                    coop_open_refusal(&open),
+                    Z_ERR_TRANSPORT_OPEN_FAILED,
+                    "{open:?}"
+                );
+            }
+        }
+    }
+
     /// Two groups on one port that the links cannot tell apart, refused at the later group's join,
     /// answer the code of their own; any other refusal of a group, a group's link the stack
     /// refused among them, is a transport that did not open. Red when the shared port is answered
@@ -10070,7 +10122,14 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
         Ok(()) => Z_OK,
         Err(ReadTaskStartRefused::CalledFromReadTask) => Z_EINVAL,
         Err(ReadTaskStartRefused::Closed) => Z_ERR_SESSION_CLOSED,
+        #[cfg(not(feature = "call-cause"))]
         Err(ReadTaskStartRefused::NoThread) => Z_ERR_SYSTEM_GENERIC,
+        // A code the system's other refusals are answered with too.
+        #[cfg(feature = "call-cause")]
+        Err(ReadTaskStartRefused::NoThread) => crate::call_cause::because(
+            Z_ERR_SYSTEM_GENERIC,
+            crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::NoThread),
+        ),
         Err(ReadTaskStartRefused::NoRoom) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         // What the program stated of the task's threads and the host did not take
         // (`task-attributes`): an attribute it has no form of, a value it does not take, or one
@@ -11694,17 +11753,18 @@ mod build_numbers {
     /// does not state leaves it, or, before a drop, is this library's. Turned red by an open that keeps pico's waits whatever is stated.
     #[test]
     fn the_queue_waits_as_the_document_states() {
-        let (queue, _) = pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults());
+        let limits = SessionLimits::defaults();
+        let (queue, _) = pico_link_policy(&SessionPolicy::defaults(), &limits);
         let over = |before_drop_us, before_close_us| {
             StatedWaits {
                 before_drop_us,
                 before_close_us,
                 ..StatedWaits::default()
             }
-            .over(queue, None)
+            .over(queue, &limits, None)
         };
         let unstated = TxQueueConf {
-            wait_before_drop_us: WAIT_BEFORE_DROP_US,
+            wait_before_drop_us: wz_session_core::caps::WAIT_BEFORE_DROP_US as u64,
             ..queue
         };
         assert_eq!(over(None, None), unstated);
@@ -11728,7 +11788,7 @@ mod build_numbers {
             ..StatedWaits::default()
         };
         assert_eq!(
-            fragments.over(queue, None),
+            fragments.over(queue, &limits, None),
             TxQueueConf {
                 max_wait_before_drop_fragments_us: 70_000,
                 ..unstated
@@ -11746,6 +11806,7 @@ mod build_numbers {
         const BUILD_US: u64 = 400_000;
         const SESSION_US: u64 = 300_000;
         let bounds = |window_us, before_close_us| {
+            let session_us = (window_us != BUILD_US).then_some(window_us);
             let stated = StatedWaits {
                 before_close_us,
                 ..StatedWaits::default()
@@ -11754,7 +11815,7 @@ mod build_numbers {
                 no_progress_us: Some(window_us),
                 ..queue
             };
-            let queue = stated.over(queue, Some(BUILD_US));
+            let queue = stated.over(queue, &SessionLimits::defaults(), session_us);
             (queue.wait_before_close_us, queue.no_progress_us)
         };
         let unstated_us = queue.wait_before_close_us;
@@ -11767,6 +11828,26 @@ mod build_numbers {
                 (wait_us, Some(SESSION_US))
             );
         }
+    }
+
+    /// The window a session states is that of its limits where its policy is on, unless both are the
+    /// build's. Turned red by the build's own window taken for one the session states, which would end
+    /// a longer wait of the document.
+    #[test]
+    fn the_window_a_session_states_is_not_its_builds() {
+        use wz_session_core::policy::TxNoProgressDeadline;
+        let (policy, limits) = (opening_policy(), opening_limits());
+        assert_eq!(stated_window_us(&policy, &limits), None);
+        let mut on = policy;
+        let mut stated = limits;
+        if on
+            .select_tx_no_progress_deadline(TxNoProgressDeadline::On)
+            .is_err()
+            || stated.select_tx_no_progress_window_us(300_000).is_err()
+        {
+            return;
+        }
+        assert_eq!(stated_window_us(&on, &stated), Some(300_000));
     }
 
     /// Pico's group Join states the width the `sn-resolution` policy states, each value its own
@@ -11881,6 +11962,21 @@ mod read_task_start_codes {
         assert_eq!(
             read_task_start_code(Err(ReadTaskStartRefused::Stopping)),
             crate::result::ZEXT_ERR_READ_TASK_RUNS
+        );
+    }
+
+    /// A start that got no thread is told apart from the system's other refusals, which its code is
+    /// answered for too. Turned red by a start whose cause is not said beside its code.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_start_that_got_no_thread_says_so() {
+        let code =
+            crate::ffi::guarded(|| read_task_start_code(Err(ReadTaskStartRefused::NoThread)));
+        let told = crate::call_cause::last();
+        assert_eq!((code, told.result), (-80, -80));
+        assert_eq!(
+            told.why.kind,
+            wz_session_core::link::LinkCauseKind::NoThread
         );
     }
 
@@ -12061,11 +12157,8 @@ mod endpoint_refusal_order_tests {
             (&[unnamed.as_str(), UNKNOWN], Z_ERR_CONFIG_LOCATOR_INVALID),
             (&[TAKEN, UNKNOWN], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             (&[UNKNOWN, TAKEN], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
-            (&["tcp/[::1:7447"], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
-            (
-                &["tcp/127.0.0.256:7447"],
-                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-            ),
+            (&["tcp/[::1:7447"], Z_ERR_GENERIC),
+            (&["tcp/127.0.0.256:7447"], Z_ERR_GENERIC),
         ] {
             let heads: Vec<&str> = dials.iter().map(|dial| &dial[..7]).collect();
             assert_eq!(dialling(dials), code, "{heads:?}");
@@ -12083,8 +12176,8 @@ mod endpoint_refusal_order_tests {
     )]
     fn a_host_no_dial_finds_is_refused_where_the_dials_begin_at_the_first_run() {
         for (dial, code) in [
-            ("tcp/[::1:7447", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
-            ("tcp/127.0.0.256:7447", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("tcp/[::1:7447", Z_ERR_GENERIC),
+            ("tcp/127.0.0.256:7447", Z_ERR_GENERIC),
             ("tcp/localhost:7447", Z_OK),
         ] {
             let dials = [(Z_CONFIG_CONNECT_KEY, dial)];
@@ -12120,6 +12213,28 @@ mod endpoint_refusal_order_tests {
         );
     }
 
+    /// A peer told to join a group on a host no resolver finds is answered as pico's listen answers
+    /// it, and one on a port of 0 as one that names no link, before the open makes anything. Turned
+    /// red by a group left to the join, which answers a link that did not open.
+    #[cfg(all(feature = "peer", feature = "multicast-transport"))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
+    )]
+    fn a_group_on_an_address_no_link_opens_on_is_answered_as_picos_listen_answers_it() {
+        for (group, code) in [
+            ("udp/[::zz]:7447#iface=lo", Z_ERR_GENERIC),
+            (
+                "udp/224.0.0.224:0#iface=lo",
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
+        ] {
+            let entries = [(Z_CONFIG_MODE_KEY, "peer"), (Z_CONFIG_LISTEN_KEY, group)];
+            assert_eq!(answered(&entries), code, "{group}");
+        }
+    }
+
     /// The listen locator is judged before the connect locators, by the same order, and one that is
     /// no address refuses the open beside a locator it takes. Turned red by the connect locators
     /// judged first, a listen text of no scheme left to the engine, or an open that goes on without
@@ -12139,11 +12254,7 @@ mod endpoint_refusal_order_tests {
             (&unnamed, UNKNOWN, Z_ERR_CONFIG_LOCATOR_INVALID),
             ("127.0.0.1:7447", TAKEN, Z_ERR_CONFIG_LOCATOR_INVALID),
             ("tcp/127.0.0.1", TAKEN, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
-            (
-                "tcp/[::zz]:7447",
-                TAKEN,
-                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-            ),
+            ("tcp/[::zz]:7447", TAKEN, Z_ERR_GENERIC),
             (
                 "udp/127.0.0.1:70000",
                 TAKEN,

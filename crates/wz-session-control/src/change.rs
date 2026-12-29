@@ -203,7 +203,8 @@ pub enum Asked {
 }
 
 /// What a group is told of an entity retracted, read off the facts its row handed as it went: the
-/// traffic it took, its key whole and the form the peers were told that key by.
+/// traffic it took, its key whole, the form the peers were told that key by, and what its
+/// declaration said of it, which goes ahead of its end.
 #[cfg(feature = "group")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GroupGone<T> {
@@ -213,6 +214,8 @@ pub struct GroupGone<T> {
     pub key: T,
     /// The form the peers were told the key by.
     pub wire: Wire<T>,
+    /// Whether a queryable answered for the whole of its key.
+    pub complete: bool,
 }
 
 #[cfg(feature = "group")]
@@ -226,6 +229,7 @@ impl<T: Copy> GroupGone<T> {
                 mapping: self.wire.mapping,
                 suffix: texts.rest(key, self.key, self.wire.suffix)?,
             },
+            complete: self.complete,
         })
     }
 }

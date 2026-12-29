@@ -265,7 +265,15 @@ pub fn publication_len(
         return None;
     }
     let qos = meta.qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
-    Some(plain_push_len(mapping_id, suffix, put, value, qos))
+    let len = plain_push_len(mapping_id, suffix, put, value, qos);
+    #[cfg(feature = "group-link-once")]
+    if let Some(number) = body.number().filter(|_| len != 0) {
+        return Some(
+            len.saturating_add(1)
+                .saturating_add(vle_len(u64::from(number))),
+        );
+    }
+    Some(len)
 }
 
 /// The bytes `lay_push` lays out for a Put (`put`) or a Del with no body field, worked out from
@@ -365,9 +373,10 @@ struct BodyParts<'m> {
     source_info: Option<&'m crate::sample::SourceInfo>,
     /// The extension's id, which a Put and a Del number apart, and the bytes.
     attachment: Option<(u8, &'m [u8])>,
-    /// The timestamp stack the publication starts, on the outer chain after the QoS.
-    #[cfg(feature = "pubsub-ts-stack")]
-    stack: Option<&'m crate::ts_stack::TsStack>,
+    /// The metadata whose timestamp stack and number ride the outer chain after the QoS, read where
+    /// they lie; `None` for a write that gives neither.
+    #[cfg(any(feature = "pubsub-ts-stack", feature = "group-link-once"))]
+    outer: Option<&'m crate::metadata::PushMetadata<'m>>,
 }
 
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
@@ -378,8 +387,8 @@ impl<'m> BodyParts<'m> {
         encoding: None,
         source_info: None,
         attachment: None,
-        #[cfg(feature = "pubsub-ts-stack")]
-        stack: None,
+        #[cfg(any(feature = "pubsub-ts-stack", feature = "group-link-once"))]
+        outer: None,
     };
 
     /// Whether no body field rides: a publication whose length is worked out from its parts.
@@ -431,16 +440,16 @@ impl<'m> BodyParts<'m> {
             }),
             #[cfg(not(feature = "pubsub-attachment"))]
             attachment: None,
-            #[cfg(feature = "pubsub-ts-stack")]
-            stack: None,
+            #[cfg(any(feature = "pubsub-ts-stack", feature = "group-link-once"))]
+            outer: None,
         }
     }
 
-    /// The fields of a publication's metadata, with the timestamp stack it starts.
-    fn of(put: bool, meta: &'m crate::metadata::PushMetadata) -> Self {
+    /// The fields of a publication's metadata, with the timestamp stack it starts and its number.
+    fn of(put: bool, meta: &'m crate::metadata::PushMetadata<'m>) -> Self {
         Self {
-            #[cfg(feature = "pubsub-ts-stack")]
-            stack: meta.ts_stack.as_ref(),
+            #[cfg(any(feature = "pubsub-ts-stack", feature = "group-link-once"))]
+            outer: Some(meta),
             ..Self::read(
                 put,
                 meta.timestamp,
@@ -480,11 +489,23 @@ impl<'m> BodyParts<'m> {
             || (put && past_u32(value.len()))
     }
 
+    /// The timestamp stack the publication starts, on the outer chain after the QoS.
+    #[cfg(feature = "pubsub-ts-stack")]
+    fn stack(&self) -> Option<&'m crate::ts_stack::TsStack> {
+        self.outer.and_then(|meta| meta.ts_stack.as_ref())
+    }
+
+    /// The number of a publication sent both on a link and to a group, last on the outer chain.
+    #[cfg(feature = "group-link-once")]
+    fn number(&self) -> Option<u32> {
+        self.outer.and_then(|meta| meta.way_number)
+    }
+
     /// Whether a timestamp stack rides the outer chain.
     fn has_stack(&self) -> bool {
         #[cfg(feature = "pubsub-ts-stack")]
         {
-            self.stack.is_some()
+            self.stack().is_some()
         }
         #[cfg(not(feature = "pubsub-ts-stack"))]
         {
@@ -525,6 +546,44 @@ pub fn write_publication(
         meta.qos.unwrap_or(crate::sample::QosLevel::DEFAULT),
         &BodyParts::of(put, meta),
     )
+}
+
+/// `meta` as a publication of these parts is sent with it on a way whose frames hold `mtu` bytes:
+/// without its number, kept in `bare`, where the number would cost the way a frame
+/// ([`crate::frame_encode::costs_a_frame`]). A way that leaves the number out has its copy told as
+/// one of a session that gives none is, so each way judges its own copy alone.
+#[cfg(all(
+    feature = "group-link-once",
+    feature = "storage-profile",
+    feature = "alloc"
+))]
+#[inline(never)]
+pub fn numbered_within<'p>(
+    mapping_id: crate::wire_id::ExprId,
+    suffix: Option<&str>,
+    kind: crate::sample::SampleKind,
+    value: &crate::byte_run::RunRef<'_>,
+    meta: &'p crate::metadata::PushMetadata<'p>,
+    mtu: usize,
+    bare: &'p mut Option<crate::metadata::PushMetadata<'p>>,
+) -> &'p crate::metadata::PushMetadata<'p> {
+    let Some(number) = meta.way_number else {
+        return meta;
+    };
+    let len = publication_len(mapping_id, suffix, kind, value, meta).unwrap_or_else(|| {
+        crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(&|out: &mut Layout<'_>| {
+            write_publication(out, mapping_id, suffix, kind, value, meta)
+        }))
+    });
+    let more = vle_len(u64::from(number)).saturating_add(1);
+    if crate::frame_encode::costs_a_frame(len, more, mtu) {
+        bare.insert(crate::metadata::PushMetadata {
+            way_number: None,
+            ..meta.clone()
+        })
+    } else {
+        meta
+    }
 }
 
 /// The bytes of a key's suffix at most: its length is the protocol's `u16`.
@@ -572,7 +631,7 @@ fn lay_push(
     // Every refusal comes before the first byte, so a sink in turn holds nothing of a refused Push,
     // in the order the owned builders refuse them.
     #[cfg(feature = "pubsub-ts-stack")]
-    let stack_bytes = body.stack.map(crate::ts_stack::TsStack::encode);
+    let stack_bytes = body.stack().map(crate::ts_stack::TsStack::encode);
     #[cfg(feature = "pubsub-ts-stack")]
     let stack = stack_bytes.as_deref();
     #[cfg(not(feature = "pubsub-ts-stack"))]
@@ -585,9 +644,13 @@ fn lay_push(
     }
 
     // The envelope: the key in the sender's space (`M`), its suffix when one rides (`N`), then
-    // the QoS unless it is the default byte and the timestamp stack.
+    // the QoS unless it is the default byte, the timestamp stack and the number.
     let with_qos = qos_rides(qos);
     let mut left = usize::from(with_qos).saturating_add(usize::from(stack.is_some()));
+    #[cfg(feature = "group-link-once")]
+    {
+        left = left.saturating_add(usize::from(body.number().is_some()));
+    }
     let mut header = wz_codecs::wire_const::N_MID_PUSH | FLAG_PUSH_M;
     if suffix.is_some() {
         header |= FLAG_PUSH_N;
@@ -604,9 +667,17 @@ fn lay_push(
     }
     #[cfg(feature = "pubsub-ts-stack")]
     if let Some(stack) = stack {
-        out.byte(crate::ts_stack::TS_STACK_EXT_HEADER);
+        left = left.saturating_sub(1);
+        out.byte(chained(crate::ts_stack::TS_STACK_EXT_HEADER, left));
         out.zbuf(stack);
     }
+    #[cfg(feature = "group-link-once")]
+    if let Some(number) = body.number() {
+        left = left.saturating_sub(1);
+        out.byte(chained(crate::way_number::WAY_NUMBER_EXT_HEADER, left));
+        out.vle(u64::from(number));
+    }
+    let _ = left;
     lay_fields(out, put, body);
     if put {
         out.zbuf_run(value);
@@ -2205,6 +2276,8 @@ mod tests {
                 // A publication starts no timestamp stack; a build with the slot states it empty.
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack: None,
+                #[cfg(feature = "group-link-once")]
+                way_number: None,
             };
             for (id, suffix) in keys {
                 for kind in [SampleKind::Put, SampleKind::Del] {
@@ -2333,6 +2406,8 @@ mod tests {
                     qos: Some(qos),
                     #[cfg(feature = "pubsub-ts-stack")]
                     ts_stack: None,
+                    #[cfg(feature = "group-link-once")]
+                    way_number: None,
                 };
                 for id in [5u16, 300] {
                     let head = PutHead::new(id, qos).expect("a declared id");
@@ -2535,6 +2610,73 @@ mod tests {
             LENT_PUBLICATION_MAY_DECLINE,
             cfg!(feature = "routing-namespace")
         );
+    }
+
+    /// A publication sent both ways carries its number last on the outer chain, the owned builders'
+    /// bytes, with the QoS and without, a Put and a Del, and its length is the one worked out from
+    /// its parts; with no number it is the bytes of a publication of no number, whatever the build.
+    /// Turned red by a number written in another place, a chain whose `Z` bits disagree with the
+    /// owned one, a length that leaves the number out, and a number laid out where none is given.
+    #[cfg(feature = "group-link-once")]
+    #[test]
+    fn a_numbered_publication_is_the_owned_builders_bytes_and_its_length() {
+        use crate::metadata::PushMetadata;
+        use crate::push_build::{build_push_aliased_with_meta, build_push_del_literal_with_meta};
+        use crate::sample::{QosLevel, SampleKind};
+        let written = |id, suffix, kind, meta: &PushMetadata<'_>| {
+            let value = crate::byte_run::RunRef::of(b"value");
+            let mut got = alloc::vec::Vec::new();
+            crate::tx_buf::over_vec(&mut got, |out| {
+                write_publication(out, id, suffix, kind, &value, meta)
+            })
+            .expect("a Vec grows");
+            assert_eq!(
+                publication_len(id, suffix, kind, &value, meta),
+                Some(got.len()),
+                "{meta:?}"
+            );
+            got
+        };
+        for qos in [None, Some(QosLevel::from_raw(0x1a))] {
+            for number in [0, 127, 128, u32::MAX] {
+                let meta = PushMetadata {
+                    qos,
+                    way_number: Some(number),
+                    ..PushMetadata::default()
+                };
+                let cases: [(u16, Option<&str>, SampleKind); 2] = [
+                    (5, Some("tail"), SampleKind::Put),
+                    (0, Some("demo/ways"), SampleKind::Del),
+                ];
+                for (id, suffix, kind) in cases {
+                    let owned = if id == 0 {
+                        build_push_del_literal_with_meta("demo/ways", &meta)
+                    } else {
+                        build_push_aliased_with_meta(id, suffix, b"value", &meta)
+                    }
+                    .expect("built");
+                    let mut want = alloc::vec::Vec::new();
+                    owned
+                        .try_as_borrowed()
+                        .expect("the owned Push has a view")
+                        .encode(&mut sce_forge_runtime::codec::VecSink::new(&mut want))
+                        .expect("a Vec grows");
+                    let got = written(id, suffix, kind, &meta);
+                    assert_eq!(got, want, "{qos:?} {number} {id} {kind:?}");
+                    let plain = written(
+                        id,
+                        suffix,
+                        kind,
+                        &PushMetadata {
+                            qos,
+                            ..PushMetadata::default()
+                        },
+                    );
+                    let added = got.len().saturating_sub(plain.len());
+                    assert!((2..=crate::way_number::WAY_NUMBER_MOST_BYTES).contains(&added));
+                }
+            }
+        }
     }
 
     /// A publication that starts a timestamp stack carries it on the outer chain after the QoS,

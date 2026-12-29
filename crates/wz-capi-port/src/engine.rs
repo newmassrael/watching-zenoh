@@ -492,7 +492,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
 
     /// Whether filter `id` holds a write back on this session: it says nothing matches, no peer is
     /// still to say it told all it holds, as one on a link that may lose a declaration unseen (udp)
-    /// always is, and the session has no group a write must reach regardless.
+    /// always is, and the session has no group a write must reach regardless. A querier's holds no
+    /// get back that a get of the session would be told of, its links being still to be opened.
     fn write_filter_holds_back(&self, id: FilterId) -> bool;
 
     /// Drop write filter `id`.
@@ -722,7 +723,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// answer once a reply of it was refused for want of it, or for the end of an answer it leaves
     /// short, which is sent no Final ([`Awaited`](crate::Awaited)): one told
     /// [`AfterRefused::Over`](crate::AfterRefused::Over) of the first is told of no room any more: the
-    /// answer is over, or its link's wait for room is spent. A node that puts what its program held
+    /// answer is over, or its link is gone. While one waits for its room no clock ends what the link is
+    /// owed, however long its peer takes nothing: its lease alone does. A node that puts what its program held
     /// back for the answer ([`AfterAnswer::putting`](crate::AfterAnswer::putting)) runs again for a put
     /// a link had no room for, once it has. Refused, it runs nothing for that query
     /// ([`AfterRefused`](crate::AfterRefused)); an engine that keeps no such table answers each as
@@ -1139,6 +1141,24 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         NextNode::Over
     }
 
+    /// How long, in milliseconds, an answer to a get of this session may say nothing before the
+    /// machine that asked takes it for silent and asks once more for what is missing, or zero where
+    /// none falls silent: a link that carries every datagram loses no Final, and a get over it ends
+    /// with its answer. Over a group each may be lost, and the time is a piece of a member's lease,
+    /// the session's keep-alive interval, in which a member that lives is heard. The provided answer
+    /// is zero.
+    fn silence_ms(&self) -> u32 {
+        0
+    }
+
+    /// Tell the machines held as columns by `by_ms`, an instant of [`Self::now_ms`], as of room for
+    /// a get ([`crate::column::Entry::GetRoom`]) whether or not one left: what a machine whose get
+    /// may fall silent ([`Self::silence_ms`]) is walked by where no answer comes. The earliest instant
+    /// asked for is kept, and told once. The provided answer tells nothing.
+    fn tells_by(&self, by_ms: u64) {
+        let _ = by_ms;
+    }
+
     /// A number that moves as a link of the session comes up or goes, or a node it did not reach
     /// comes, by which [`Self::may_declare`] is asked.
     fn links_moved(&self) -> u64 {
@@ -1376,6 +1396,21 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
             at = at.saturating_add(1);
         }
         counts
+    }
+
+    /// What the session tells of the endpoint its links are named by `slot` from
+    /// ([`crate::EndpointFacts`]): how often it was tried, why the last try that came to no link did
+    /// not, and whether it is up, read in one hold of the session with no callback, before any link
+    /// of the session is up as after. `None` for a slot no endpoint of the session's is numbered by,
+    /// and [`Refusal::Closed`] for a closed session. The provided answer is [`Refusal::NotBuilt`],
+    /// for an engine that keeps no such record.
+    #[cfg(feature = "call-cause")]
+    fn endpoint_facts(
+        &self,
+        slot: wz_session_core::link_restriction::LinkSlot,
+    ) -> Result<Option<crate::EndpointFacts>, Refusal> {
+        let _ = slot;
+        Err(Refusal::NotBuilt)
     }
 
     /// What the session counted since its open, with no callback ([`crate::SessionCounts`]),

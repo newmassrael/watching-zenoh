@@ -1,0 +1,14 @@
+summary = '''
+`links.h` said that a reply made outside its query's callback waits for a peer that goes on acknowledging,
+however long that takes. It says now that it waits for as long as the peer's host tells of more it took
+within each wait: one whose receive buffer filled tells of room again only once about all of it was read, so
+a peer that reads without a stop is silent for that buffer divided by the rate it reads at, and is given up
+where that is longer than the wait. For such a peer a program states a longer wait, in `send_ms`, or for a
+put, a get and a declaration in `wait_before_close` too. The wait of such a reply is what it was: `send_ms`,
+or 5 s where the link states none, whatever `wait_before_close` is.
+'''
+change = "meaning"
+reason = '''
+The owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that the wait stays 5 s, and that none is stretched for a peer that read slowly before, are the judgment of the owner's delegate, not of the owner.
+'''
+approved_by = "the owner's delegate, 2026-12-29"

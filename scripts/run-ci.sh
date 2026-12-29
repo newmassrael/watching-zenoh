@@ -22014,11 +22014,11 @@ layer_p_throughput_differential() {
 # `WZ_STABILITY_CYCLES` pairs in sequence. With none of them set it is bounded at a few minutes.
 # What it covers and how to read a red: docs/capi-pico-stability.md.
 #
-# Two legs over the stress executable of wz-capi-pico (`tests/stability.rs`, whose four tests are
+# Two legs over the stress executable of wz-capi-pico (`tests/stability.rs`, whose tests are
 # `#[ignore]`d so that no default sweep runs them), the memory legs and the link legs:
 #
-#   1. The four tests in a debug build: the three storms, and the reading of a storm's refusals
-#      by their cause, which is held with the storms it judges. Worker threads put, get and declare while a chaos thread
+#   1. Its tests in a debug build: the three storms, and those of how a storm reads a refusal by
+#      its cause, which are held with the storms they judge. Worker threads put, get and declare while a chaos thread
 #      closes and reopens the sessions under them, over a transport the program supplies that
 #      blocks, splits, loses and cuts what it is handed (seeded). A watchdog aborts the run with
 #      every thread's state when one stops; the runtime's lock-order checker stops a thread that

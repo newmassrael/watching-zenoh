@@ -820,6 +820,31 @@ pub fn chain_frames(body_len: usize, mtu: usize) -> usize {
     body_len.div_ceil(fragment_chunk_size(mtu, true)).max(1)
 }
 
+/// Whether the last `more` bytes of a `body_len`-byte network message can cost it a frame at `mtu`:
+/// whether it fits one frame, or is cut in fewer fragments, without them. A frame's header is
+/// counted between its shortest and its longest and a chain at both widths of its fragments'
+/// chunk, so what is answered may be yes where the frame at hand would have held them, never no
+/// where it would not.
+#[cfg(feature = "group-link-once")]
+pub fn costs_a_frame(body_len: usize, more: usize, mtu: usize) -> bool {
+    const SHORTEST: usize = 2;
+    // The flags, the widest sequence number and the priority.
+    const LONGEST: usize = 1 + 10 + 2;
+    let without = body_len.saturating_sub(more);
+    if without.saturating_add(SHORTEST) <= mtu && body_len.saturating_add(LONGEST) > mtu {
+        return true;
+    }
+    #[cfg(feature = "transport-fragmentation")]
+    {
+        [false, true].into_iter().any(|qos| {
+            let chunk = fragment_chunk_size(mtu, qos);
+            body_len.div_ceil(chunk) > without.div_ceil(chunk)
+        })
+    }
+    #[cfg(not(feature = "transport-fragmentation"))]
+    false
+}
+
 /// Number of `T_MID_FRAGMENT` frames a `body_len`-byte network message splits
 /// into at this `mtu`. The caller reserves exactly this many consecutive SNs
 /// before calling [`fragment_body`].
@@ -1672,6 +1697,8 @@ mod tests {
             qos: Some(QosLevel::DEFAULT.with_congestion(CongestionControl::Block)),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
+            #[cfg(feature = "group-link-once")]
+            way_number: None,
         };
         let shapes: Vec<(&str, crate::wire::PushOwned)> = vec![
             ("literal", build_push_literal("demo/x", b"payload").unwrap()),

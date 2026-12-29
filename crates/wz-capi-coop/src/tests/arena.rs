@@ -5502,7 +5502,7 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
 fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
     use wz_capi_port::{KindRows, PlaceRow};
     use wz_heap::late_commit::PAGE;
-    use wz_session_core::cache_arena::first_bytes;
+    use wz_session_core::cache_arena::first_bytes_borrowing;
     let rows = [PlaceRow::session_cache(
         core::alloc::Layout::new::<[u64; 3]>(),
     )];
@@ -5513,11 +5513,11 @@ fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
         plan.holding_places(&rows, &kinds).expect("the place fits");
         let at = plan.head_bytes() + plan.places().kept_places_at().offset();
         let waits = plan.waits(false, crate::arena::PlacesWait::of(&rows, &kinds));
-        (at, waits.and_then(|waits| waits.cache))
+        (at, waits.and_then(|waits| waits.places.cache))
     };
     let (at, cache) = waits(64 * PAGE);
     let bytes = 24 + 64 * PAGE;
-    let kept = 24 + first_bytes(bytes);
+    let kept = 24 + first_bytes_borrowing();
     assert_eq!(cache, Some(crate::image::CacheSpan { at, bytes, kept }));
     assert_eq!(waits(1632).1, None);
 }
@@ -5548,7 +5548,7 @@ fn a_plan_leaves_the_places_of_the_abis_tables_waiting() {
         let at = plan.head_bytes() + plan.places().kept_places_at().offset();
         let places = crate::arena::PlacesWait::of(&rows, &kinds);
         let waits = plan.waits(false, places).expect("places wait");
-        (at, [waits.publishers, waits.subscribers])
+        (at, [waits.places.publishers, waits.places.subscribers])
     };
     let slots = |at: usize, stride: usize, room: usize| {
         Some(WaitingSlots {
