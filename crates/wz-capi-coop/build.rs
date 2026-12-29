@@ -808,10 +808,10 @@ fn main() {
     if replies_wait {
         println!("cargo:rustc-cfg=wz_replies_wait");
     }
-    // Such a reply takes its turn among the sends that wait for the same link's room, and asks that
-    // link whether it keeps a chain of its own (`Session::keeps_chain_at`): where another thread's
-    // sends stand in that line and no plan holds the reply's leg.
-    if replies_wait && behind_waiters && !plans {
+    // The answers to a link stand in one line: one that waits for the link's room and those the
+    // session's reader holds for it take turns at that room, where another thread's sends wait beside
+    // the reader (`FaceLine` in `src/engine.rs`).
+    if replies_wait && behind_waiters {
         println!("cargo:rustc-cfg=wz_replies_in_line");
     }
     // The replies of an answer wait in an open frame whose link, where each send ends in its call,

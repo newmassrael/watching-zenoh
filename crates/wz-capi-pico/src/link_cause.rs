@@ -42,8 +42,11 @@ pub struct zext_link_cause_t {
     pub native: i32,
 }
 
-/// The kind of a link's cause (`ZEXT_LINK_CAUSE_*`).
-pub type zext_link_cause_kind_t = u8;
+/// Why something failed, by its kind: `ZEXT_LINK_CAUSE_*` of a link or an endpoint, `ZEXT_CAUSE_*` of
+/// a call.
+pub type zext_cause_kind_t = u8;
+/// The name the kind of a link's cause had first.
+pub type zext_link_cause_kind_t = zext_cause_kind_t;
 /// No cause told.
 pub const ZEXT_LINK_CAUSE_UNSTATED: zext_link_cause_kind_t = LinkCauseKind::Unstated as u8;
 /// The far end refused the connection.
@@ -62,6 +65,50 @@ pub const ZEXT_LINK_CAUSE_CLOSED_BY_PEER: zext_link_cause_kind_t =
 pub const ZEXT_LINK_CAUSE_RESYNC: zext_link_cause_kind_t = LinkCauseKind::Resync as u8;
 /// The session ended the link in order: it sent its peer its Close first.
 pub const ZEXT_LINK_CAUSE_CLOSED_HERE: zext_link_cause_kind_t = LinkCauseKind::ClosedHere as u8;
+/// A transport the program supplies said it wrote more bytes than the place it was lent holds, or
+/// sent more than it was offered: this side ended the link.
+pub const ZEXT_LINK_CAUSE_OVERREAD: zext_cause_kind_t = LinkCauseKind::Overread as u8;
+/// The stream ended inside a unit of its framing: some of the unit's bytes were read and not all.
+/// One that ends between two units is `ZEXT_LINK_CAUSE_CLOSED_BY_PEER`.
+pub const ZEXT_LINK_CAUSE_MID_FRAME: zext_cause_kind_t = LinkCauseKind::MidFrame as u8;
+/// This side found its own record of the link in disagreement and ended the link: a defect of
+/// this side's, no act of the peer's.
+pub const ZEXT_LINK_CAUSE_BROKEN_STATE: zext_cause_kind_t = LinkCauseKind::BrokenState as u8;
+/// The host name stands for no address, or the build has no resolver.
+pub const ZEXT_LINK_CAUSE_NAME_NOT_FOUND: zext_cause_kind_t = LinkCauseKind::NameNotFound as u8;
+/// The secure channel was not agreed: a certificate, a name or a key one side did not take.
+pub const ZEXT_LINK_CAUSE_SECURE: zext_cause_kind_t = LinkCauseKind::Secure as u8;
+/// The peer closed the handshake, holding as many sessions or links as it may.
+pub const ZEXT_LINK_CAUSE_PEER_FULL: zext_cause_kind_t = LinkCauseKind::PeerFull as u8;
+/// The peer closed the handshake for another reason, which the number names.
+pub const ZEXT_LINK_CAUSE_PEER_REFUSED: zext_cause_kind_t = LinkCauseKind::PeerRefused as u8;
+/// This side refused what the peer answered the handshake with.
+pub const ZEXT_LINK_CAUSE_ANSWER_REFUSED: zext_cause_kind_t = LinkCauseKind::AnswerRefused as u8;
+/// The endpoint is none this build dials, listens on or joins.
+pub const ZEXT_LINK_CAUSE_ENDPOINT: zext_cause_kind_t = LinkCauseKind::Endpoint as u8;
+/// The host gave no socket, port or memory for the link, or another socket holds its port.
+pub const ZEXT_LINK_CAUSE_NO_SOCKET: zext_cause_kind_t = LinkCauseKind::NoSocket as u8;
+/// The system or the memory provided had no room.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_NO_MEMORY: zext_cause_kind_t = LinkCauseKind::NoMemory as u8;
+/// A link or a group that stands had no room to send within the wait.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_SEND_ROOM: zext_cause_kind_t = LinkCauseKind::SendRoom as u8;
+/// As many gets wait for their end as the session holds.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_PENDING_LIMIT: zext_cause_kind_t = LinkCauseKind::PendingLimit as u8;
+/// As many entities of the kind are declared as the session holds.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_ENTITY_LIMIT: zext_cause_kind_t = LinkCauseKind::EntityLimit as u8;
+/// The session or the object is in a state the call cannot take.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_WRONG_STATE: zext_cause_kind_t = LinkCauseKind::WrongState as u8;
+/// The handle names an entity undeclared before.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_STALE_HANDLE: zext_cause_kind_t = LinkCauseKind::StaleHandle as u8;
+/// The system gave no thread.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_NO_THREAD: zext_cause_kind_t = LinkCauseKind::NoThread as u8;
 /// Another failure; its number says which.
 pub const ZEXT_LINK_CAUSE_OTHER: zext_link_cause_kind_t = LinkCauseKind::Other as u8;
 
@@ -77,10 +124,11 @@ impl zext_link_cause_t {
         }
     }
 
-    /// The cause the struct names; `None` for a kind no cause has.
+    /// The cause the struct states of a link; `None` for a kind the program's stack states of none
+    /// (`LinkCauseKind::stated`).
     #[cfg(feature = "app-transport")]
     pub(crate) fn cause(&self) -> Option<LinkCause> {
-        wz_session_core::link::LinkCauseKind::from_code(self.kind)
+        wz_session_core::link::LinkCauseKind::stated(self.kind)
             .map(|kind| LinkCause::new(kind, self.native))
     }
 }
@@ -394,7 +442,35 @@ mod tests {
             (ZEXT_LINK_CAUSE_CLOSED_BY_PEER, LinkCauseKind::ClosedByPeer),
             (ZEXT_LINK_CAUSE_RESYNC, LinkCauseKind::Resync),
             (ZEXT_LINK_CAUSE_CLOSED_HERE, LinkCauseKind::ClosedHere),
+            (ZEXT_LINK_CAUSE_OVERREAD, LinkCauseKind::Overread),
+            (ZEXT_LINK_CAUSE_MID_FRAME, LinkCauseKind::MidFrame),
+            (ZEXT_LINK_CAUSE_BROKEN_STATE, LinkCauseKind::BrokenState),
+            (ZEXT_LINK_CAUSE_NAME_NOT_FOUND, LinkCauseKind::NameNotFound),
+            (ZEXT_LINK_CAUSE_SECURE, LinkCauseKind::Secure),
+            (ZEXT_LINK_CAUSE_PEER_FULL, LinkCauseKind::PeerFull),
+            (ZEXT_LINK_CAUSE_PEER_REFUSED, LinkCauseKind::PeerRefused),
+            (ZEXT_LINK_CAUSE_ANSWER_REFUSED, LinkCauseKind::AnswerRefused),
+            (ZEXT_LINK_CAUSE_ENDPOINT, LinkCauseKind::Endpoint),
+            (ZEXT_LINK_CAUSE_NO_SOCKET, LinkCauseKind::NoSocket),
             (ZEXT_LINK_CAUSE_OTHER, LinkCauseKind::Other),
+        ] {
+            assert_eq!(kind.code(), code);
+        }
+    }
+
+    /// The kinds of a call's cause are the table's too. Turned red by a kind renumbered on one side
+    /// alone.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn the_numbers_of_a_calls_kinds_are_the_tables() {
+        for (code, kind) in [
+            (ZEXT_CAUSE_NO_MEMORY, LinkCauseKind::NoMemory),
+            (ZEXT_CAUSE_SEND_ROOM, LinkCauseKind::SendRoom),
+            (ZEXT_CAUSE_PENDING_LIMIT, LinkCauseKind::PendingLimit),
+            (ZEXT_CAUSE_ENTITY_LIMIT, LinkCauseKind::EntityLimit),
+            (ZEXT_CAUSE_WRONG_STATE, LinkCauseKind::WrongState),
+            (ZEXT_CAUSE_STALE_HANDLE, LinkCauseKind::StaleHandle),
+            (ZEXT_CAUSE_NO_THREAD, LinkCauseKind::NoThread),
         ] {
             assert_eq!(kind.code(), code);
         }
