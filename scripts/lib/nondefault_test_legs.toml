@@ -9712,9 +9712,10 @@
 
 # What a write is told of a datagram its stack refused alone (`call-cause`): why, and the number the
 # stack gave.
-"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:6a450fcf" = "wz-runtime-coop|hook|erased_socket::tests::a_datagram_refused_alone_|"
-"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:6a450fcf call-cause" = ""
-"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:6a450fcf session-unicast" = ""
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:37991a77" = "wz-runtime-coop|hook|erased_socket::tests::a_datagram_refused_alone_|"
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:37991a77 alloc" = ""
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:37991a77 call-cause" = ""
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:37991a77 session-unicast" = ""
 
 # The faces of a session where the departures of their links are held for watchers
 # (`connectivity`): the dial role's face whose link was lost reads its departure told before
