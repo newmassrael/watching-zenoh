@@ -76,6 +76,21 @@ const _: () = {
     );
 };
 
+/// The one name of the sends of the puts kept for the end of a link's declarations
+/// (`Session::keep_put`), whichever thread makes them: whoever sends what the link is owed goes on
+/// with the chain of the first of them.
+#[cfg(wz_keeps_puts)]
+pub(super) const KEPT_PUTS: u64 = (u32::MAX as u64) << 32;
+
+/// Past the names of the answers' sends and before the program's, and of many messages, so a chain
+/// kept under it is told by its bytes.
+#[cfg(wz_keeps_puts)]
+const _: () = {
+    use wz_session_core::tx_deadline::{answer_sender, MANY_MESSAGES};
+    assert!(KEPT_PUTS > answer_sender(u32::MAX) && KEPT_PUTS < PROGRAM_SENDER);
+    assert!(KEPT_PUTS & MANY_MESSAGES != 0);
+};
+
 /// Whether `sender` names a send that comes back: one refused where it would be dropped, its chain
 /// kept.
 #[cfg(feature = "replay-cache")]
@@ -171,6 +186,10 @@ pub(super) struct SendWait {
     /// ([`Self::goes_first`]).
     #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
     first: core::cell::Cell<bool>,
+    /// Whether it is longer than any store keeps for the end of a link's declarations
+    /// ([`Self::outlasts_declarations`]).
+    #[cfg(wz_keeps_puts)]
+    past_kept: core::cell::Cell<bool>,
     /// Whether nothing but the loss of its links ends it ([`Self::go_to_the_end`]).
     #[cfg(wz_promises)]
     to_end: core::cell::Cell<bool>,
@@ -412,6 +431,8 @@ impl SendWait {
             began: DropWait::new(),
             #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
             first: core::cell::Cell::new(false),
+            #[cfg(wz_keeps_puts)]
+            past_kept: core::cell::Cell::new(false),
             #[cfg(wz_promises)]
             to_end: core::cell::Cell::new(false),
             #[cfg(wz_promises)]
@@ -630,11 +651,24 @@ impl SendWait {
         self.drops_past_its_wait()
     }
 
+    /// The message is longer than any store keeps for the end of a link's declarations
+    /// (`Session::keep_put`): its wait for room, one that may be dropped among them, counts from
+    /// that end, as it can be sent no sooner.
+    #[cfg(wz_keeps_puts)]
+    pub(super) fn outlasts_declarations(&self) {
+        self.past_kept.set(true);
+    }
+
     /// Whether the time its links take to be told their declarations is none of the message's wait
     /// (`Session::tells_on`): not of one that is dropped past its wait, which waits for the end of
-    /// them no longer than for any other room.
+    /// them no longer than for any other room, but for one no store may keep
+    /// ([`Self::outlasts_declarations`]).
     #[cfg(wz_holds_chains)]
     fn waits_out_declarations(&self) -> bool {
+        #[cfg(wz_keeps_puts)]
+        if self.past_kept.get() {
+            return true;
+        }
         #[cfg(wz_promises)]
         if self.to_end.get() {
             return true;
@@ -1565,7 +1599,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Rest a look, `left_us` at most, for the end of a link's declarations, which leaves at the
     /// time of its turn and which no wait for the link's room or input names.
     #[cfg(wz_holds_chains)]
-    fn rest_a_look(&self, left_us: u64) {
+    pub(super) fn rest_a_look(&self, left_us: u64) {
         #[cfg(wz_behind_waiters)]
         self.rooms.sleep_a_look(left_us);
         #[cfg(not(wz_behind_waiters))]
