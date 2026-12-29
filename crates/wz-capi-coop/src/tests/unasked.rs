@@ -469,7 +469,7 @@ fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
 /// A put that states an admission retry is lost once on each link that had no room on its last
 /// pass, whatever it is answered, and in a session its program drives too: no pass follows it. The
 /// CONTROL is the same put whose link has room again in the pause. Turned red by an offer that
-/// counts nothing where the retry ends with it (`Session::retry_left`), or by one that counts each.
+/// counts nothing where the retry ends with it (`Session::given_up_for`), or by one that counts each.
 #[cfg(all(feature = "link-facts", feature = "admission-retry"))]
 #[test]
 fn what_a_spent_retry_left_no_room_for_is_lost_on_that_link() {

@@ -4484,12 +4484,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     0
                 }
                 pass => {
-                    self.retry_left(pass.is_err(), &no_room);
+                    self.given_up_for(pass.is_err(), &no_room);
                     pass?
                 }
             };
             let after = passes.after_pass();
-            self.retry_left(!matches!(after, AfterPass::Again(_)), &no_room);
+            self.given_up_for(!matches!(after, AfterPass::Again(_)), &no_room);
             #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
             if let Some(report) = leg.report {
                 report.left_waiting(&no_room, !matches!(after, AfterPass::Again(_)));
@@ -4516,11 +4516,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Count what a pass of a retried put left with no room on `no_room` lost on each of those links
-    /// where the pass ends the retry, `over`: an offer counts nothing, as another may follow it.
-    #[cfg(all(feature = "admission-retry", feature = "listen"))]
+    /// Count what a pass of a put left with no room on `no_room` lost on each of those links where
+    /// no pass follows it, `over`: a retried put's offer counts nothing, as another may, and neither
+    /// does an all-or-none put's asking for promises.
+    #[cfg(any(wz_atomic_tx, all(feature = "admission-retry", feature = "listen")))]
     #[inline(always)]
-    fn retry_left(&self, over: bool, no_room: &DroppedOn) {
+    fn given_up_for(&self, over: bool, no_room: &DroppedOn) {
         #[cfg(wz_counts_refused)]
         if over {
             self.count_given_up(no_room);
@@ -4563,17 +4564,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut verdicts = atomic::Verdicts::none();
         let mut promises = atomic::Promises::of_sender(self.promised_sender());
         let mut begun = (Ok(0), DroppedOn::none(reached.as_of()));
+        let mut short = DroppedOn::none(reached.as_of());
         let sent = atomic::passes(
             retry,
             &mut promises,
             |promises| {
+                short = DroppedOn::none(reached.as_of());
                 let (pass, asked) = self.promise_faces(
                     atomic::Promising::AllOrNone,
                     leg,
                     reached,
                     (&mut verdicts, promises),
                     (false, None),
-                    None,
+                    Some(&mut short),
                 );
                 pass?;
                 #[cfg(feature = "group")]
@@ -4606,6 +4609,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         )?;
         if sent.is_none() {
+            self.given_up_for(true, &short);
             return Ok(None);
         }
         let sent = self.chains_to_their_end(
@@ -5087,12 +5091,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut verdicts = atomic::Verdicts::none();
         let mut promises = atomic::Promises::of_sender(self.promised_sender());
         let mut begun = (Ok(0), DroppedOn::none(0));
+        let mut short = DroppedOn::none(0);
         #[cfg(feature = "group")]
         let groups = core::cell::Cell::new(Ok(0));
         let sent = atomic::passes(
             retry,
             &mut promises,
             |promises| {
+                short = DroppedOn::none(0);
                 let mut slot = held.borrow_mut();
                 if slot.is_none() {
                     *slot = self
@@ -5116,7 +5122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     to,
                     (&mut verdicts, promises),
                     None,
-                    None,
+                    Some(&mut short),
                 );
                 #[cfg(feature = "group")]
                 let asked = asked.and_then(|asked| {
@@ -5165,6 +5171,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )?;
         drop(held);
         if sent.is_none() {
+            self.given_up_for(true, &short);
             return Ok(None);
         }
         let sent = self.chains_to_their_end(
@@ -5707,10 +5714,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A link that failed ends the put, which its caller answers as sent where another link or
             // a group took it (`SendWait::answer`).
-            self.retry_left(outcome.is_err(), &no_room);
+            self.given_up_for(outcome.is_err(), &no_room);
             let sent = outcome?;
             let after = passes.after_pass();
-            self.retry_left(!matches!(after, AfterPass::Again(_)), &no_room);
+            self.given_up_for(!matches!(after, AfterPass::Again(_)), &no_room);
             #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
             if let Some(report) = reported {
                 report.left_waiting(&no_room, !matches!(after, AfterPass::Again(_)));
