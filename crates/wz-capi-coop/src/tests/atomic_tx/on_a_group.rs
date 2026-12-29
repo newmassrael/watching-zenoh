@@ -210,6 +210,75 @@ fn a_put_behind_a_begun_all_or_none_put_waits_its_own_wait() {
     }
 }
 
+/// A declaration and a get made behind a begun all-or-none put wait for the group's room as a
+/// blocking put does, with the group's place let go of. CONTROL: the put found no room past its
+/// first datagram, so both came behind it. Turned red by a plan's leg or a get's query dropped
+/// there with nothing waited (`Session::told_past_whole_puts`, `Session::asked_past_whole_puts`).
+#[cfg(all(
+    feature = "multicast-send-hold",
+    feature = "query",
+    wz_plans,
+    wz_behind_waiters
+))]
+#[test]
+fn a_declaration_and_a_get_behind_a_begun_all_or_none_put_wait_for_the_groups_room() {
+    use std::sync::Arc;
+
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback, WireKey};
+    use wz_host_sync::Mutex;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    for asks in [false, true] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let sender = sender(&sim, false, true);
+            let member = receiver(&sim, &sender);
+            let long = longer_than_a_ring();
+            let heard = hearing(&member, "lab/long", &long);
+            sim.turns_to_rest();
+            sim.fill_group_for(GROUP_AT, 3 * WAIT_US);
+            let told = Arc::new(Mutex::new(None));
+            let (beside, session) = (Arc::clone(&told), EngineHold::downgrade(&sender.session));
+            let clock = sim.clock();
+            sender.takes.found_no_room.set(Box::new(move || {
+                let session = session.upgrade().expect("the session that puts");
+                let began_us = clock.now_us();
+                if asks {
+                    let mut opts = QueryOptions::get();
+                    opts.allowed_destination = Locality::Remote;
+                    let issued = session.issue_get(
+                        &GetOrder::plain(
+                            "lab/asked",
+                            &WireKey::literal(),
+                            GetOf::Query(opts.ask()),
+                        ),
+                        None,
+                        ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+                    );
+                    assert_eq!(issued, Ok(1), "CONTROL: the get asks the group");
+                } else {
+                    let _ = counting(&session, "lab/told");
+                }
+                *beside.lock() = Some(clock.now_us() - began_us);
+            }));
+            assert_eq!(put_all_or_none(&*sender, "lab/long", &long), Ok(0));
+            let took_us = told
+                .lock()
+                .take()
+                .expect("CONTROL: the put to every link or none found no room past its first");
+            assert!(
+                (WAIT_US..WAIT_US + DROP_WAIT_US).contains(&took_us),
+                "asks {asks}: waited {took_us} us"
+            );
+            sim.turns_until("the member to hear the put whole", || {
+                heard.load(Ordering::SeqCst) == 1
+            });
+        });
+    }
+}
+
 /// An all-or-none put begun on a group whose socket takes nothing for a whole lease is cut there:
 /// its caller is told that its wait ran out, the drop is counted, the member hears nothing of it,
 /// and the group carries the put after it. Turned red by a cut that closes the group's session, by
@@ -573,7 +642,12 @@ mod searches {
         link: Option<LinkHandle>,
         /// Of each datagram the socket took, in order, whether it is a fragment.
         fragments: Vec<bool>,
+        /// How many of them name [`TOLD`].
+        told: usize,
     }
+
+    /// The key of what a session declares beside a put.
+    const TOLD: &str = "lab/told";
 
     impl Room {
         /// Make room each time a datagram was refused, telling the session, until the puts are over.
@@ -626,6 +700,8 @@ mod searches {
             now.full = now.narrow;
             let fragment = bytes.first().is_some_and(|b| b & 0x1f == T_MID_FRAGMENT);
             now.fragments.push(fragment);
+            let names = bytes.windows(TOLD.len()).any(|at| at == TOLD.as_bytes());
+            now.told += usize::from(names);
             ProgramSend::Wrote(bytes.len())
         }
 
@@ -739,5 +815,60 @@ mod searches {
             assert!(whole.load(Ordering::SeqCst), "CONTROL: keeps {keeps}");
             assert!(!keeps || none.load(Ordering::SeqCst), "CONTROL: none of it");
         }
+    }
+
+    /// A subscriber declared and undeclared beside an all-or-none put reaches the group both times,
+    /// whatever of the group's room that put was promised or keeps a chain in: a group is told a
+    /// change once. Turned red by a plan's leg that does not wait for promised room
+    /// (`Session::told_past_whole_puts`), whose change the group's link drops at once.
+    #[cfg(all(feature = "multicast-send-hold", wz_plans))]
+    #[test]
+    fn what_a_session_declares_beside_an_all_or_none_put_reaches_the_group() {
+        use wz_capi_port::{ListenerAsk, SubscriberSink};
+        use wz_session_core::sink::SampleRef;
+
+        drawn_schedules_of_the_host(|| {
+            let room = Arc::new(Room::default());
+            let (member, transport) = narrow_member(&room, true);
+            room.now.lock().narrow = true;
+            scope(|threads| {
+                let kernel = threads.spawn(|| room.drained(&transport));
+                let beside = threads.spawn(|| {
+                    let subscriber = member
+                        .declare_entity_on_wire(
+                            TOLD,
+                            WireKey::literal(),
+                            None,
+                            ListenerAsk::subscriber(
+                                Locality::Any,
+                                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                            ),
+                        )
+                        .expect("a session with ids left declares")
+                        .id;
+                    member.undeclare_entity(subscriber);
+                });
+                let long = member.publish_on_wire_all(
+                    "lab/long",
+                    &WireKey::literal(),
+                    &[b'x'; 2_100],
+                    &all_or_none(),
+                );
+                assert_eq!(long, Ok(0), "sent or dropped");
+                beside.join();
+                room.over();
+                kernel.join();
+            });
+            // What the link still keeps leaves with the session's reads.
+            for _ in 0..4 {
+                SessionDrive::read(&*member, false).expect("the session reads");
+            }
+            assert_eq!(
+                room.now.lock().told,
+                2,
+                "the declaration and its retraction"
+            );
+            SessionDrive::close(&*member);
+        });
     }
 }

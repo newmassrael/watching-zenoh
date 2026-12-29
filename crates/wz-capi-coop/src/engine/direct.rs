@@ -120,6 +120,8 @@ use wz_runtime_coop::faces::SitePlacing;
 use wz_runtime_coop::faces::SiteSend;
 #[cfg(wz_runtime_link_owes)]
 use wz_runtime_coop::faces::WriteMark;
+#[cfg(all(wz_atomic_tx, wz_plans, wz_behind_waiters, feature = "group"))]
+use wz_runtime_coop::faces::WrittenLink;
 use wz_runtime_coop::faces::{
     EndpointRole, FaceSite, LentLink, LinkEnd, MadeOn, PeerSite, PlacedLink, ReadFacts, ReadTurn,
     SendParts, SiteWire, WireParts,
@@ -21490,7 +21492,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if wait {
             self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
         }
-        let mut send = match hold_written(face, wait) {
+        let lent = hold_written(face, wait);
+        #[cfg(all(wz_atomic_tx, wz_behind_waiters, feature = "group"))]
+        let lent = if legs.slot().is_some() {
+            self.told_past_whole_puts(face, lent)
+        } else {
+            lent
+        };
+        let mut send = match lent {
             Lend::Held => return LegWrite::Held,
             Lend::Empty => None,
             Lend::Lent(send) => Some(send),
@@ -21659,7 +21668,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`group::GroupTx::tell`), the operation's own message through that same part
     /// (`SendTo::answer_group`). A group takes each message or counts it a congestion drop, as a put on
     /// the group is, so its leg never steps aside, and it keeps no list of what it was told, so no
-    /// replay owes it what its leg could not tell.
+    /// replay owes it what its leg could not tell: the leg waits before it is written while the
+    /// room is an all-or-none put's (`Self::told_past_whole_puts`).
     #[cfg(all(wz_plans, feature = "group"))]
     fn write_group_leg(
         &self,
@@ -22706,11 +22716,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Err(answer) => return answer,
         };
         #[cfg(all(wz_atomic_tx, wz_behind_waiters))]
-        if let Some(wait_us) = Self::behind_whole_put(row, &mut send, put, droppable) {
-            send = match self.past_whole_puts(row, at, (send, wait_us), put, droppable) {
-                Ok(send) => send,
-                Err(answer) => return answer,
+        {
+            let message = super::group::GroupMessage {
+                reliable: put.reliable,
+                priority: put.priority,
+                droppable,
             };
+            let behind = |send: &mut DirectSend<'_, L, C, Abi>| {
+                Self::behind_whole_put(row, send.tx()?.group()?, message)
+            };
+            if let Some(wait_us) = behind(&mut send) {
+                if self.waits_for_no_room() || self.is_in_program_call() {
+                    let refused = if droppable {
+                        self.dropped_on_face(self.held_drop.tells())
+                    } else {
+                        Some(FanoutError::NoRoom)
+                    };
+                    return Some(GroupsSent::row(refused.map_or(Ok(0), Err), false));
+                }
+                let retake = || self.group_leg_place(row, at, droppable);
+                send = match self.past_whole_puts(send, wait_us, behind, retake) {
+                    Ok(send) => send,
+                    Err(answer) => return answer,
+                };
+            }
         }
         let group = send.tx()?.group()?;
         // Let go of before the send, so the mark is cleared under the hold.
@@ -22738,62 +22767,112 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// How long `put` waits where the room it needs on the group whose send place `send` holds is
-    /// an all-or-none put's (`GroupTx::behind_whole_put_us`), `None` where it need not.
+    /// How long `message` waits where the room it needs on `group`, the send part the place of
+    /// `row` holds, is an all-or-none put's (`GroupTx::behind_whole_put_us`), `None` where it need
+    /// not.
     #[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters, feature = "group"))]
-    fn behind_whole_put(
+    pub(super) fn behind_whole_put(
         row: &DirectFace<L, C, Abi>,
-        send: &mut DirectSend<'_, L, C, Abi>,
-        put: &GroupPut<'_>,
-        droppable: bool,
+        group: &GroupTxOf<L, C>,
+        message: super::group::GroupMessage,
     ) -> Option<u64> {
-        let promised = row.words.promises.promised() > 0;
-        send.tx()?
-            .group()?
-            .behind_whole_put_us(put, droppable, promised)
+        group.behind_whole_put_us(message, row.words.promises.promised() > 0)
     }
 
-    /// The hold of the send place of the group whose row is `row` once no all-or-none put keeps the
-    /// room `put` needs there, or once `put` waited `wait_us` for it: the send under it then answers
-    /// that its wait is spent. The place `send` holds, and each taken after it, is let go of for the
-    /// wait, since the other put sends under it what it promised. A sender that waits for no room is
-    /// refused instead. A put let past whose group's socket is full waits for that by its send,
-    /// which counts a wait of its own.
-    // Out of line: no put enters it but behind an all-or-none one.
+    /// `held`, a hold of a group's send place, once no all-or-none put keeps the room a message
+    /// needs there, as `behind` reads it of a hold, or once `wait_us` was waited for it: the send
+    /// under the hold then answers that its wait is spent. The place, and each `retake` takes after
+    /// it, is let go of for the wait, since the other put sends under it what it promised. Not for
+    /// a sender that waits for no room. A message let past whose group's socket is full waits for
+    /// that by its send, which counts a wait of its own.
+    // Out of line: no send enters it but behind an all-or-none put.
     #[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters, feature = "group"))]
     #[cold]
     #[inline(never)]
-    fn past_whole_puts<'f>(
+    pub(super) fn past_whole_puts<H, E>(
         &self,
-        row: &'f DirectFace<L, C, Abi>,
-        at: usize,
-        (mut send, wait_us): (DirectSend<'f, L, C, Abi>, u64),
-        put: &GroupPut<'_>,
-        droppable: bool,
-    ) -> Result<DirectSend<'f, L, C, Abi>, Option<GroupsSent>> {
-        if self.waits_for_no_room() || self.is_in_program_call() {
-            let refused = if droppable {
-                self.dropped_on_face(self.held_drop.tells())
-            } else {
-                Some(FanoutError::NoRoom)
-            };
-            return Err(Some(GroupsSent::row(refused.map_or(Ok(0), Err), false)));
-        }
+        mut held: H,
+        wait_us: u64,
+        mut behind: impl FnMut(&mut H) -> Option<u64>,
+        mut retake: impl FnMut() -> Result<H, E>,
+    ) -> Result<H, E> {
         let until_us = self.due.now_us().saturating_add(wait_us);
         loop {
             let left_us = until_us.saturating_sub(self.due.now_us());
             if left_us == 0 {
-                return Ok(send);
+                return Ok(held);
             }
-            drop(send);
+            drop(held);
             self.rooms.sleep_a_look(left_us);
-            send = self.group_leg_place(row, at, droppable)?;
-            if self.shut().is_some()
-                || Self::behind_whole_put(row, &mut send, put, droppable).is_none()
-            {
-                return Ok(send);
+            held = retake()?;
+            if self.shut().is_some() || behind(&mut held).is_none() {
+                return Ok(held);
             }
         }
+    }
+
+    /// `place`, the hold a get's leg to the group whose row is `row` is written under, once the room
+    /// its message, of `qos` (`GroupTx::asked_as`), needs there is no all-or-none put's
+    /// (`Self::past_whole_puts`): a query the group drops is told nobody, so its get would wait out
+    /// its whole time. A thread that waits for no room keeps the hold it has.
+    #[cfg(all(
+        wz_atomic_tx,
+        wz_face_places,
+        wz_behind_waiters,
+        feature = "group",
+        feature = "query"
+    ))]
+    pub(super) fn asked_past_whole_puts<'f>(
+        &self,
+        place: Option<GroupRowHold<'f, L, C, Abi>>,
+        qos: Option<wz_session_core::sample::QosLevel>,
+        row: &'f DirectFace<L, C, Abi>,
+        key: PlaceKey<'f>,
+    ) -> Option<GroupRowHold<'f, L, C, Abi>> {
+        let mut place = place?;
+        let behind = |place: &mut GroupRowHold<'f, L, C, Abi>| {
+            let group = place.tx()?;
+            Self::behind_whole_put(row, group, group.asked_as(qos))
+        };
+        let Some(wait_us) = behind(&mut place) else {
+            return Some(place);
+        };
+        if self.waits_for_no_room() || self.is_in_program_call() {
+            return Some(place);
+        }
+        let retake = || row.group_place(key).ok_or(());
+        self.past_whole_puts(place, wait_us, behind, retake).ok()
+    }
+
+    /// `lent`, the hold a plan's leg to `face` is written under, once the room a group's row needs
+    /// is no all-or-none put's (`Self::past_whole_puts`). The leg keeps its turn meanwhile, so no
+    /// later plan tells the group ahead of it, as a change may name what one before it declared. A
+    /// thread that waits for no room keeps the hold it has, and what the group has no room for is
+    /// dropped and counted.
+    #[cfg(all(wz_atomic_tx, wz_plans, wz_behind_waiters, feature = "group"))]
+    fn told_past_whole_puts<'f>(
+        &self,
+        face: &'f DirectFace<L, C, Abi>,
+        lent: Lend<WrittenLink<'f, DirectLock, DirectParts<L, C, Abi>>>,
+    ) -> Lend<WrittenLink<'f, DirectLock, DirectParts<L, C, Abi>>> {
+        let Lend::Lent(mut send) = lent else {
+            return lent;
+        };
+        let behind = |send: &mut WrittenLink<'f, DirectLock, DirectParts<L, C, Abi>>| {
+            Self::behind_whole_put(face, send.tx()?.group()?, super::group::GroupMessage::TOLD)
+        };
+        let Some(wait_us) = behind(&mut send) else {
+            return Lend::Lent(send);
+        };
+        if self.waits_for_no_room() || self.is_in_program_call() {
+            return Lend::Lent(send);
+        }
+        let retake = || match hold_written(face, true) {
+            Lend::Lent(send) => Ok(send),
+            other => Err(other),
+        };
+        self.past_whole_puts(send, wait_us, behind, retake)
+            .map_or_else(|none| none, Lend::Lent)
     }
 
     /// What a put comes to on a group's row whose place holds no send part: the loss of the
