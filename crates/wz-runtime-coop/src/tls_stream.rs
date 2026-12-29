@@ -895,8 +895,13 @@ where
 
         // The port the channel listens over is its dial's, sized by the endpoint as that dial
         // sizes one.
-        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Self::Listener, LinkOpenError> {
-            self.listen_counted_for(at, endpoint)
+        fn listen_for(
+            &self,
+            at: SocketAddr,
+            endpoint: &str,
+            row: Option<usize>,
+        ) -> Result<Self::Listener, LinkOpenError> {
+            self.listen_counted_for(at, endpoint, row)
         }
     }
 }
@@ -917,7 +922,7 @@ where
         &self,
         at: SocketAddr,
     ) -> Result<CountedTlsListener<D::Listener, P, A>, LinkOpenError> {
-        self.listen_counted_for(at, "")
+        self.listen_counted_for(at, "", None)
     }
 
     /// [`Self::listen_counted`] for `endpoint`, the port listened over handed it
@@ -926,12 +931,13 @@ where
         &self,
         at: SocketAddr,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<CountedTlsListener<D::Listener, P, A>, LinkOpenError> {
         // Checked before the port is bound, so a dial that cannot accept does not take the port.
         if self.accept.is_none() {
             return Err(LinkOpenError::Unsupported);
         }
-        let inner = self.inner.listen_for(at, endpoint)?;
+        let inner = self.inner.listen_for(at, endpoint, row)?;
         self.listener(inner)
     }
 }

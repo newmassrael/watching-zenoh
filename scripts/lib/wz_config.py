@@ -2488,7 +2488,8 @@ def per_derivation_problems(lim: dict, source: dict, each: int, plus: int) -> li
 def validate_limit_presets(data: dict) -> list[str]:
     """A limit's pico preset lowers it to a bound zenoh-pico itself has, a constant or a structure of
     its build: a positive integer the limit admits, under its default, with a reason that cites that
-    bound in zenoh-pico's source in the anchored form. A limit zenoh-pico bounds by no count has
+    bound in zenoh-pico's source in the anchored form. A build constant (`LIMIT_BUILD_CONSTANT`) sizes
+    nothing, so its preset may be over its default too, and its reason cites what zenoh-pico does there. A limit zenoh-pico bounds by no count has
     none, and neither has a limit a zenoh-pico value switch anchors to: its default is pico's own
     constant."""
     import upstream_citation_anchor_gate as anchors
@@ -2519,7 +2520,9 @@ def validate_limit_presets(data: dict) -> list[str]:
                 out.append(f"{where}: its pico preset is derived, and it has no `[limit.derived]`")
         elif not isinstance(value, int) or isinstance(value, bool) or value < 1:
             out.append(f"{where}: `pico_preset.value` is not a positive integer")
-        elif isinstance(default, int) and value >= default:
+        elif isinstance(default, int) and value == default:
+            out.append(f"{where}: its pico preset {value} is its default, so it states nothing")
+        elif isinstance(default, int) and value > default and lim.get("storage") != LIMIT_BUILD_CONSTANT:
             out.append(f"{where}: its pico preset {value} is not under its default {default}; a "
                        f"preset only lowers what the default sizes")
         elif lim.get("kind") == "parameter" and isinstance(lim.get("range"), list) \
@@ -3476,7 +3479,7 @@ _DEFECT_CELL = re.compile(r"[A-Za-z_]\w* \d+ [a-z0-9-]+")
 # ruling covers the policies it names, and no other states its date.
 OWNER_DEFAULT_KEY = "owner_default"
 _OWNER_DEFAULT = re.compile(r"(\d{4}-\d{2}-\d{2}): \S[^\n]*")
-OWNER_DEFAULT_RULINGS = {"2026-12-29": ("held-publish-drop", "keep-alive-pace")}
+OWNER_DEFAULT_RULINGS = {"2026-12-29": ("held-publish-drop", "keep-alive-pace", "tx-held-wait")}
 # The Kconfig symbol under which each policy so ruled defaults to zenoh-pico's own value: that
 # original's defconfig turns it on, so a preset based on it that turns on the capability a policy
 # is carried by keeps zenoh-pico's behaviour until it states another.
@@ -11120,6 +11123,9 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     a case built to state it would state nothing. A policy's allowance
     (`WZ_POLICY_<NAME>_ALLOWS_<VALUE>`, which `resolved_policy_env` writes) is read: it decides
     whether the build's domain keeps its original's own value."""
+    # A capability another ABI exports is no feature of this one's crate, so it carries no policy here.
+    foreign = {cid for cid in decl["order"] if abi not in decl["caps"][cid]["abis"]}
+    features = [name for name in features if name not in foreign]
     limits = {lim["kconfig"]: lim for lim in decl["limits"]}
     policies = {pol["kconfig"]: pol for pol in decl["policies"]}
     allowances = {policy_allows_symbol(pol, value) for pol in decl["policies"] for value in policy_values(pol)}
@@ -11421,8 +11427,12 @@ def default_build_findings(decl: dict, tables: dict[str, dict] | None = None) ->
     from its manifest when not given) against its original's defconfig resolved on the Kconfig tree,
     and, for the Kconfig's ABI, that defconfig against the tree's defaults alone. Each is compared as
     the conformance statement of its build says it: the features both turn on in the crate, and every
-    policy and limit the build runs. Needs the pinned kconfiglib."""
+    policy and limit the build runs. A policy whose default the owner ruled apart from zenoh-pico's
+    (`OWNER_DEFAULT_KEY`) runs that default in zenoh-pico's cargo default and in the tree's defaults
+    alone, and zenoh-pico's own value in its defconfig, and any other pair is named. Needs the pinned
+    kconfiglib."""
     out: list[str] = []
+    ruled = {pol["id"]: pol for pol in decl["policies"] if OWNER_DEFAULT_KEY in pol}
     for abi in UPSTREAM_DEFAULT_ABIS:
         original = ORIGINAL_OF_ABI[abi]
         table = (tables or {}).get(abi) or manifest_features(MANIFESTS[abi])
@@ -11440,7 +11450,12 @@ def default_build_findings(decl: dict, tables: dict[str, dict] | None = None) ->
         cargo = env_statement(decl, abi, sorted(via_cargo), {}, {"kind": "cargo-default"})
         kconfig = env_statement(decl, abi, sorted(via_kconfig), env, {"kind": "defconfig"})
         for mine, theirs in zip(cargo["policies"], kconfig["policies"]):
-            if mine["value"] != theirs["value"]:
+            pol = ruled.get(mine["id"]) if original == kconfig_original() else None
+            if pol is not None and pol.get("capability") in {None, *via_cargo}:
+                if (mine["value"], theirs["value"]) != (pol["default"], original_built_value(pol, original)):
+                    out.append(f"{where}: policy {mine['id']}, whose default the owner ruled, runs "
+                               f"{mine['value']} in the cargo default and {theirs['value']} from the defconfig")
+            elif mine["value"] != theirs["value"]:
                 out.append(f"{where}: policy {mine['id']} runs {mine['value']} in the cargo default "
                            f"and {theirs['value']} from the defconfig")
         for mine, theirs in zip(cargo["limits"], kconfig["limits"]):
@@ -11449,11 +11464,12 @@ def default_build_findings(decl: dict, tables: dict[str, dict] | None = None) ->
                            f"{theirs['value']} from the defconfig")
     plain = resolved_build(decl, KCONFIG_ABI, resolve([]))
     own = resolved_build(decl, KCONFIG_ABI, resolve([], original=kconfig_original()))
-    if plain != own:
+    apart = {f"{pol['kconfig']}={original_built_value(pol, kconfig_original())}" for pol in ruled.values()}
+    if (plain[0], plain[1]) != (own[0], [line for line in own[1] if line not in apart]):
         out.append(f"the Kconfig tree's defaults alone build {' '.join(plain[0])} with "
                    f"{' '.join(plain[1]) or 'nothing stated'}, and {defconfig_path(kconfig_original()).name} "
                    f"builds {' '.join(own[0])} with {' '.join(own[1]) or 'nothing stated'}: every default "
-                   f"of the Kconfig is {kconfig_original()}'s own")
+                   f"of the Kconfig but one the owner ruled is {kconfig_original()}'s own")
     return out
 
 
@@ -13282,7 +13298,13 @@ def cmd_selftest() -> int:
            any("cites no bound of zenoh-pico's own" in p
                for p in preset_problems({"value": 2, "reason": "what its examples hold at once"})))
     expect("a pico preset not under the default is refused",
-           any("not under its default" in p for p in preset_problems({"value": 4, "reason": "r"})))
+           any("not under its default" in p for p in preset_problems({"value": 5, "reason": "r"})))
+    expect("a pico preset that is the default is refused",
+           any("states nothing" in p for p in preset_problems({"value": 4, "reason": "r"})))
+    expect("a pico preset of a constant of the build, which sizes nothing, may be over the default",
+           validate_limit_presets({"limit": [{**sample["limit"][0], "storage": LIMIT_BUILD_CONSTANT,
+                                              "pico_preset": {"value": 5, "reason": pico_bound}}],
+                                   "upstream_switch": []}) == [])
     expect("a pico preset without a reason is refused",
            any("no reason" in p for p in preset_problems({"value": 2})))
     def count_problems(**lim: object) -> list[str]:
@@ -14123,14 +14145,12 @@ Close early.
                                         "`os-default`."),
                                   "wire-mode", {"zenoh": "off"})) == [])
     held = next(p for p in decl["policies"] if p["id"] == "held-publish-drop")
-    expect("held-publish-drop runs every-face in zenoh-pico's own build and held-faces in zenoh's "
-           "and zenoh-c's, as its upstream note says",
-           original_policy_default(held, "zenoh-pico") == "every-face"
-           and original_policy_default(held, "zenoh") == "held-faces"
-           and original_policy_default(held, "zenoh-c") == "held-faces"
-           and "\nCONFIG_WZ_POLICY_HELD_PUBLISH_DROP_HELD_FACES=y\n" in emit_defconfig(decl, "zenoh")
-           and "\nCONFIG_WZ_POLICY_HELD_PUBLISH_DROP_HELD_FACES=y\n" in emit_defconfig(decl, "zenoh-c")
-           and "HELD_PUBLISH_DROP" not in emit_defconfig(decl, "zenoh-pico"))
+    expect("held-publish-drop runs every-face in what is built as zenoh-pico and held-faces in "
+           "zenoh's and zenoh-c's, as its upstream note says, and held-faces, the default the owner "
+           "ruled, where nothing states it, so no defconfig states it",
+           original_built_value(held, "zenoh-pico") == "every-face"
+           and all(original_policy_default(held, original) == "held-faces" for original in BASE_ABI)
+           and all("HELD_PUBLISH_DROP" not in emit_defconfig(decl, original) for original in BASE_ABI))
     odecl = decl_of(with_own(with_policy, "wire-mode", {"zenoh": "off", "zenoh-c": "off"}))
     omode = next(p for p in odecl["policies"] if p["id"] == "wire-mode")
     expect("an original's own value of a policy is the policy's default unless it states its own",
@@ -17135,8 +17155,10 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    and all(carried_by_coop(k) for k in coop_env if k in policy_names)
                    and {k: v for k, v in zenoh_env.items() if k in policy_names and carried_by_both(k)}
                    == {k: v for k, v in coop_env.items() if k in policy_names and carried_by_both(k)}
-                   and all(k != policy_names[k]["kconfig"] and v == "off"
-                           and k != policy_allows_symbol(policy_names[k], policy_names[k]["default"])
+                   and all((v == built_default(policy_names[k], False) != policy_names[k]["default"])
+                           if k == policy_names[k]["kconfig"] else
+                           (v == "off" and k != policy_allows_symbol(
+                               policy_names[k], built_default(policy_names[k], False)))
                            for k, v in coop_env.items() if k in policy_names and not carried_by_both(k)))
             try:
                 stand_in_build_env(decl, zenoh_kconf, "core", "wz-runtime-coop", ["app-link"])

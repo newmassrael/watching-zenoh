@@ -893,6 +893,13 @@ pub const TX_NO_PROGRESS_WINDOW_US: usize = generated::TX_NO_PROGRESS_WINDOW_US;
 #[cfg(feature = "tx-expiry-run")]
 pub const TX_EXPIRY_CLOSE_AFTER: usize = generated::TX_EXPIRY_CLOSE_AFTER;
 
+/// How long, in milliseconds, a stream link may owe its peer bytes of which it takes none before
+/// the session ends it as one whose lease ran out (`crate::transport_timers`). `0`, the default,
+/// never ends one for it. Only a build with `reader-never-waits` has it. A time and not a table
+/// size: it sizes no memory.
+#[cfg(feature = "reader-never-waits")]
+pub const LINK_TX_NO_PROGRESS_MS: usize = generated::LINK_TX_NO_PROGRESS_MS;
+
 /// How long, in microseconds, a stream link's close waits for its peer once its own sending half
 /// has ended behind the last byte, for the peer's stack to have every byte or, over a stack that
 /// cannot tell, for the peer to end its own stream; never less than the keep-alive interval, which
@@ -902,6 +909,18 @@ pub const TX_EXPIRY_CLOSE_AFTER: usize = generated::TX_EXPIRY_CLOSE_AFTER;
 /// constant of its build
 /// (`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `static ref TCP_LINGER_TIMEOUT: i32 = 10;`).
 pub const LINK_CLOSE_LINGER_US: usize = generated::LINK_CLOSE_LINGER_US;
+
+/// How long, in microseconds, a message that may be dropped waits in all for room on the links of its
+/// peers where its session's document states no wait
+/// (`crate::session_init_params::WAIT_BEFORE_DROP_US`); `0` waits for nothing. A time and not a
+/// table size: it sizes no memory, and only the build decides it.
+pub const WAIT_BEFORE_DROP_US: usize = generated::WAIT_BEFORE_DROP_US;
+
+/// How long, in microseconds, a message that may not be dropped waits for a peer that takes nothing
+/// where its session's document states no wait
+/// (`crate::session_init_params::WAIT_BEFORE_CLOSE_US`); `0` waits for nothing. A time and not a
+/// table size: it sizes no memory, and only the build decides it.
+pub const WAIT_BEFORE_CLOSE_US: usize = generated::WAIT_BEFORE_CLOSE_US;
 
 /// How many bytes of a peer's cookie a session keeps on the `session-slot` profile
 /// (`crate::session_init_params::COOKIE_MAX`): each buffer that holds one is this long. The default

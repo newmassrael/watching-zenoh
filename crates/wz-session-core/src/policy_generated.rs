@@ -1596,7 +1596,7 @@ impl HeldPublishDrop {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_HELD_PUBLISH_DROP");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::EveryFace)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::HeldFaces)
     }
 }
 
@@ -1610,28 +1610,29 @@ impl Default for HeldPublishDrop {
 /// `write-filter-scope`: Which links a put, a delete or a get is sent on, of those its
 /// entity may use. `session` is zenoh-pico's: one answer for the whole session, so once a
 /// peer of any link or group declared a match the write goes to every link and every group,
-/// and a multicast group whose members declare nothing to the session sends every write to
-/// every link. A peer that has not said it told all it holds of what the filter asks may
-/// have a match on its way, so until its answer ended the write is sent, and it is held
-/// back for want of a match from then on; a matching status counts what was declared alone.
-/// `link` adds an answer per link: a unicast link is sent the write only when its peer
-/// declared a matching subscriber (for a querier, a matching queryable) or has not ended
-/// its answer, and a group whose members are told the session's declarations only when a
-/// member of that group did; a group whose members declare nothing is always sent the
-/// write, and it alone. The filter's answer for the whole session, which a matching status
-/// reports, is the same under every value. `off` asks no peer what it declared and holds no
-/// write back: every write goes to every link its entity may use, for a deployment whose
-/// peers declare nothing. A session that routes for other nodes sends its own writes so
-/// too, and what another node sends it goes on where a declaration asks for it. `peer-told`
-/// is zenoh's: the filter holds writes back as under `session`, and every put and delete, a
-/// publisher's or not, passes over a unicast link whose peer said it wants none of it. Two
-/// peers tell each other all they hold and then that this was all, so once that end came a
-/// subscriber not declared is not there; a peer that never sends the end, a router, a
-/// client and every group are sent the write. A get is sent as under `session`. It is a
-/// value here and not a policy of its own, because one rule says where a write goes: what a
-/// publisher's filter read of its peers and what a link's peer told are the same
-/// declarations. The tokio engine routes a put so under every value, and reads `peer-told`
-/// as `session`.
+/// and a session that joined a multicast group sends every write to every link: what no
+/// member declared may have been lost with nobody told. A peer that has not said it told
+/// all it holds of what the filter asks may have a match on its way, so until its answer
+/// ended the write is sent, and it is held back for want of a match from then on; a
+/// matching status counts what was declared alone. A peer on a link that may lose a
+/// declaration with neither end told, as a `udp` one, never counts as having told all it
+/// holds, so no write is held back from it. `link` adds an answer per link: a unicast link
+/// is sent the write only when its peer declared a matching subscriber (for a querier, a
+/// matching queryable) or has not ended its answer, and a multicast group is always sent
+/// the write, and it alone. The filter's answer for the whole session, which a matching
+/// status reports, is the same under every value. `off` asks no peer what it declared and
+/// holds no write back: every write goes to every link its entity may use, for a deployment
+/// whose peers declare nothing. A session that routes for other nodes sends its own writes
+/// so too, and what another node sends it goes on where a declaration asks for it.
+/// `peer-told` is zenoh's: the filter holds writes back as under `session`, and every put
+/// and delete, a publisher's or not, passes over a unicast link whose peer said it wants
+/// none of it. Two peers tell each other all they hold and then that this was all, so once
+/// that end came a subscriber not declared is not there; a peer that never sends the end, a
+/// router, a client and every group are sent the write. A get is sent as under `session`.
+/// It is a value here and not a policy of its own, because one rule says where a write
+/// goes: what a publisher's filter read of its peers and what a link's peer told are the
+/// same declarations. The tokio engine routes a put so under every value, and reads
+/// `peer-told` as `session`.
 /// Upstream: zenoh-pico decides a publisher's or a querier's write filter once for the
 /// whole session, open when a peer behind any of its transports declared a match, and then
 /// sends the put or the query to every peer the session holds
@@ -3282,8 +3283,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
         Original::Zenoh,
         "south-on-interest",
     ),
-    ("held-publish-drop", Original::ZenohC, "held-faces"),
-    ("held-publish-drop", Original::Zenoh, "held-faces"),
     ("write-filter-scope", Original::ZenohC, "peer-told"),
     ("write-filter-scope", Original::Zenoh, "peer-told"),
     ("querier-matching-includes", Original::ZenohC, "on"),
@@ -3655,7 +3654,10 @@ pub struct SessionPolicy {
     /// `tx-fragment-credit`. Upstream: zenoh-pico's chain of fragments draws on no budget.
     tx_fragment_credit: TxFragmentCreditBound,
     /// `tx-held-wait`. Upstream: zenoh-pico's dropping send tries its transmit lock and
-    /// drops the message when another send holds it.
+    /// drops the message when another send holds it, in a client and on a group. A peer's
+    /// put takes the lock of its peers first and waits for that with no bound
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_transport_peer_mutex_lock(ztc);`), so there it waits for the put ahead.
     tx_held_wait: TxHeldWaitBound,
     /// `dial-address-reader`. Upstream: zenoh-pico hands every endpoint's host to
     /// getaddrinfo, an address as well as a name, so an address is read by the C library's
@@ -4145,7 +4147,6 @@ impl SessionPolicy {
             crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
             key_declaration_demand: Bound::inside(KeyDeclarationDemand::of_original(original)),
-            held_publish_drop: Bound::inside(HeldPublishDrop::of_original(original)),
             write_filter_scope: Bound::inside(WriteFilterScope::of_original(original)),
             querier_matching_includes: Bound::inside(QuerierMatchingIncludes::of_original(
                 original,
@@ -4240,11 +4241,6 @@ impl SessionPolicy {
             self,
             Self::select_key_declaration_demand,
             KeyDeclarationDemand::STATED,
-        )?;
-        pick.select(
-            self,
-            Self::select_held_publish_drop,
-            HeldPublishDrop::STATED,
         )?;
         pick.select(
             self,
@@ -9980,20 +9976,10 @@ impl PolicyValue for HeldPublishDrop {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
-    )
-    .keeping(
-        option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
-        Self::HeldFaces as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
-        Self::HeldFaces as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::EveryFace,
+        None => Self::HeldFaces,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -10008,35 +9994,8 @@ impl PolicyValue for HeldPublishDrop {
 
 impl HeldPublishDrop {
     /// Whether the build's environment states `held-publish-drop` (`WZ_POLICY_HELD_PUBLISH_DROP`), which
-    /// then holds over every original's own value.
+    /// then holds over the declared default.
     pub const STATED: bool = option_env!("WZ_POLICY_HELD_PUBLISH_DROP").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::HeldFaces,
-            Original::Zenoh => Self::HeldFaces,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
-            Original::Zenoh => option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
-            _ => None,
-        };
-        stated.is_some()
-    }
 }
 
 const _: () = assert!(
@@ -12111,7 +12070,7 @@ impl TxHeldWait {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_TX_HELD_WAIT");
-        policy_bool(stated, false)
+        policy_bool(stated, cfg!(feature = "carries-tx-held-wait"))
     }
 }
 
@@ -12153,7 +12112,7 @@ impl PolicyValue for TxHeldWait {
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -12178,6 +12137,12 @@ impl TxHeldWait {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl TxHeldWait {
+    /// Whether the build's environment states `tx-held-wait` (`WZ_POLICY_TX_HELD_WAIT`), which
+    /// then holds over the declared default.
+    pub const STATED: bool = option_env!("WZ_POLICY_TX_HELD_WAIT").is_some();
 }
 
 const _: () = assert!(
@@ -19845,7 +19810,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("declaration-sync-timeout", "give-up-interest"),
         #[cfg(feature = "carries-keyexpr-declare-on-interest")]
         Statement::new("key-declaration-demand", "every-link"),
-        Statement::new("held-publish-drop", "every-face"),
+        Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
         Statement::new("aggregate-filter-match", "equals"),
@@ -19873,7 +19838,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-tx-fragment-credit")]
         Statement::new("tx-fragment-credit", "off"),
         #[cfg(feature = "carries-tx-held-wait")]
-        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-held-wait", "on"),
         #[cfg(feature = "carries-dial-address-reader")]
         Statement::new("dial-address-reader", "off"),
         #[cfg(feature = "carries-handshake-sieve")]
@@ -20022,7 +19987,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("declaration-sync-timeout", "give-up-interest"),
         #[cfg(feature = "carries-keyexpr-declare-on-interest")]
         Statement::new("key-declaration-demand", "every-link"),
-        Statement::new("held-publish-drop", "every-face"),
+        Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
         Statement::new("aggregate-filter-match", "equals"),
@@ -21162,7 +21127,7 @@ const OWN_ZENOH_C: [OwnValue; 118] = [
     ),
     OwnValue::new(
         "tx-held-wait",
-        "off",
+        "on",
         <TxHeldWait as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21513,7 +21478,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
-        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-held-wait", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
@@ -21875,7 +21840,7 @@ const OWN_ZENOH: [OwnValue; 118] = [
     ),
     OwnValue::new(
         "tx-held-wait",
-        "off",
+        "on",
         <TxHeldWait as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -22226,7 +22191,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
-        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-held-wait", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),

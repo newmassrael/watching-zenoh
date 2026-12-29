@@ -153,18 +153,26 @@ inside a unit counts such a Final with the replies the store had no place for
 
 ### The expiry
 
-A face records when its read stopped (`DirectFace::owed_since_us`), and its walk is due again
-when the wait ends. Past `wait_before_close` the session's
+A face keeps since when its link's peer takes nothing of what it was sent (`DirectWords::progress`),
+and a walk whose read stopped is due again when the wait ends. Past `wait_before_close` the session's
 `tx-expiry-keeps-session` policy settles it as a blocking message's expiry: off, the link is
 closed, as zenoh closes the transport; on, what the face holds is dropped, counted, and the read
 goes on. The lease does not bound this wait, as it bounds a send that waits in its call: nothing is
 held while it runs, so the link's KeepAlive and every other link's work go on.
 
-The wait begins again with each byte the link takes of what it owes. A stack that filled takes none
-until a part of what it holds went, however evenly its peer reads (Linux tells of room once a third
-of the send buffer is free), so a wait that ends asks the stack once more what the peer acknowledged
-(`StreamSocket::acked_by_peer`): where that moved since the wait began, the peer reads, and the wait
-begins again. It is asked as a wait begins and as it ends, never by a send.
+The rest of the peer is one fact of the link, which the read and every send that waits for the link
+(`Session::progress_left_us`) read against a bound of their own: a peer that stopped is waited for
+once, and an answer or a put that comes to it later waits for what is left of that wait, or for
+nothing. The rest counts from when the peer was last found to have taken more. A stack that filled
+takes no byte until a part of what it holds went, however evenly its peer reads (Linux tells of room
+once a third of the send buffer is free), so the read asks the stack what the peer acknowledged
+(`StreamSocket::acked_by_peer`) as its wait begins and as it ends: where that moved, the peer reads,
+and the rest counts anew.
+
+A blocking put that finds the wait over, in a session no other thread reads, has what the link owes
+settled there by the same policy (`Session::settle_owed`), and does not wait for the next read to do
+it. A reader that waited in a callback read nothing of the link meanwhile, and its peer may have
+stopped for that alone: the rest counts anew once the read goes on (`Session::owed_waits_anew`).
 
 | Link | What says that the peer reads |
 |---|---|
@@ -187,6 +195,16 @@ have that end or the spent wait above, whichever comes first.
 | TCP and TLS on Linux and Android | `tcpi_bytes_received` and `tcpi_bytes_acked` of `TCP_INFO` |
 | TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO` |
 | any other | what the session reads alone: a read that stands still for a lease ends the link |
+
+That expiry is of a message the read owes. What a link owes for frames answered as sent has no expiry:
+the link keeps them while its peer lives, which its lease alone judges, so a peer that speaks while its
+program holds its reader keeps its link and hears every frame. A deployment that would rather lose such
+a peer states `LINK_TX_NO_PROGRESS_MS`. The session then asks each link, as it reads its deadlines, how
+long its stream took none of what it is owed (`BoxedLinkDriver::takes_nothing_ms`), and ends one past
+the bound with the one body that ends a link whose lease ran out (`drive::end_as_expired`). A byte taken
+starts the time again. The time counts from the first of those questions that found the stream taking
+none, and one is due within each bound, so the link ends no sooner than the bound and at most as long
+again after it. At 0, the default, no link is asked.
 
 ## 5. The read stops past a batch
 
