@@ -25798,6 +25798,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             lacks: core::cell::Cell::new(false),
             #[cfg(all(wz_owes_answers, feature = "link-facts"))]
             counted: core::cell::Cell::new(false),
+            #[cfg(wz_replies_in_line)]
+            waits: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
             spent: core::cell::Cell::new(false),
         };

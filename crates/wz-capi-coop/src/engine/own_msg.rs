@@ -205,8 +205,11 @@ where
     /// Whether its link's own send refused it, and says what became of it.
     #[cfg(all(wz_owes_answers, feature = "link-facts"))]
     pub(super) counted: Cell<bool>,
-    /// Whether the wait its maker makes for the room (`Session::reply_lacks_room`) is spent, which the
-    /// write then made settles as any other's.
+    /// Whether its maker waits for the room, in its link's line (`Session::reply_lacks_room`).
+    #[cfg(wz_replies_in_line)]
+    pub(super) waits: Cell<bool>,
+    /// Whether the wait its maker makes for the room is spent, which the write then made settles as any
+    /// other's.
     #[cfg(wz_replies_wait)]
     pub(super) spent: Cell<bool>,
 }
