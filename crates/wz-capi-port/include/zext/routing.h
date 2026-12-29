@@ -829,10 +829,13 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * form. A peer that tells of none, another library's or an earlier build's, is
  * read and named to as its endpoint's form says: shared is the deployment's
  * word that the peer holds the dictionary, which stands until the peer declares
- * another key under one of its ids. State declared for the endpoint of a peer
- * that numbers its own keys: a declaration of its lost on the way cannot be
- * told from one it did not need to send, and its id would name the
- * dictionary's key. A count of 0 takes back a dictionary handed before.
+ * another key under one of its ids. Such a peer is sent the declaration of an
+ * entry once, before the first message that names a key by it, and of no other
+ * key: z_declare_keyexpr succeeds, and a key the dictionary does not name goes
+ * whole, as one whose entry the link has no room to declare does. State declared
+ * for the endpoint of a peer that numbers its own keys: a declaration of its
+ * lost on the way cannot be told from one it did not need to send, and its id
+ * would name the dictionary's key. A count of 0 takes back a dictionary handed before.
  * The config's document may state the same as zext/key-ids
  * (zext_config_apply_document): a dictionary handed here replaces the
  * document's, a form stated for an endpoint here replaces the document's
