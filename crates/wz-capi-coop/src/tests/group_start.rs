@@ -161,8 +161,8 @@ fn asks_of(network: &Network, member: u8) -> usize {
 }
 
 /// Members that open together, at once or some turns apart, each asking the group for what stands,
-/// say two JOINs each, the one a member opens with and one that answers every member it met since; apart
-/// by more than `multicast_dispatch::JOIN_SOON_MS` one for each that opens after it, and never one for
+/// say two JOINs each, the one a member opens with and one that answers every member it met since, or
+/// one for each turn it reads theirs over where they are many; apart by more than `multicast_dispatch::JOIN_SOON_MS` one for each that opens after it, and never one for
 /// each ask; at rest the beats alone, however many the members. A member asks again, once, at the next beat of one that opened after
 /// it asked, which heard nothing of that ask; the last to open asks once. The CONTROL is every
 /// member's token told to each member. Turned red by a JOIN ahead of every answer
@@ -188,7 +188,9 @@ fn members_that_open_together_say_no_join_for_each_ask() {
             let opened = said();
             let after = |nth| usize::from(count) - nth;
             let within = if apart_ms == 0 {
-                opened.iter().sum::<usize>() <= 2 * usize::from(count)
+                // The more they are, the more turns a member reads their JOINs over.
+                (opened.iter()).all(|joins| *joins <= 2 + usize::from(count) / 8)
+                    && (count > 8 || opened.iter().sum::<usize>() <= 2 * usize::from(count))
             } else {
                 (opened.iter().enumerate()).all(|(nth, joins)| *joins <= after(nth))
             };
