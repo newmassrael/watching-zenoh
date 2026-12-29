@@ -72,6 +72,14 @@ impl Rows {
         }
     }
 
+    /// Whether `row` is one of these.
+    #[cfg(feature = "call-cause")]
+    fn holds(self, row: u8) -> bool {
+        self.0
+            .get(usize::from(row / 8))
+            .is_some_and(|bits| bits & (1 << (row % 8)) != 0)
+    }
+
     /// Whether these are no rows.
     fn none(self) -> bool {
         self.0.iter().all(|&bits| bits == 0)
@@ -122,6 +130,21 @@ impl Besides {
         matches!(self, Self::Dialled { missing, .. } if !missing.none())
     }
 
+    /// `refused` where it tells of an endpoint dialled that was not reached: the one its cause is of,
+    /// or, that one reached since, the one it refuses.
+    #[cfg(feature = "call-cause")]
+    fn unreached(self, refused: EndpointRefusal) -> Option<EndpointRefusal> {
+        let Self::Dialled { missing, .. } = self else {
+            return None;
+        };
+        let own = EndpointRefusal::new(refused.endpoint, refused.why);
+        [refused, own].into_iter().find(|told| {
+            told.slot.is_some_and(
+                |slot| matches!(slot.kind(), SlotKind::Dial(row) if missing.holds(row)),
+            )
+        })
+    }
+
     /// Whether the endpoints besides the dial role's are owed their faces now, that face's life at
     /// `phase`: it stands up or held, and they were not dialled yet.
     fn owes_at(self, phase: LinkPhase) -> bool {
@@ -162,6 +185,15 @@ impl Besides {
         } else {
             Self::Unowed
         }
+    }
+}
+
+/// Why the last endpoint a face's life tried came to no link, as its place keeps it.
+#[cfg(feature = "call-cause")]
+fn refusal_of(up: &CoreFaceUp) -> Option<EndpointRefusal> {
+    match up.refusal.as_ref()? {
+        TransportRefusal::Unreachable(refused) => Some(*refused),
+        _ => None,
     }
 }
 
@@ -251,6 +283,18 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// (`vendor/zenoh-pico/src/net/session.c` @ `return _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;`).
     /// Read once nothing is pending (`Self::besides_pending`).
     fn besides_short(&self) -> bool;
+
+    /// An endpoint an open that fell short (`Self::besides_short`) did not reach, by what it kept of
+    /// those it lost (`Self::keep_unreached`).
+    #[cfg(feature = "call-cause")]
+    fn unreached(&self) -> Unreached;
+
+    /// Keep why the face at `at`, which goes, came to no link, where its going is an endpoint an
+    /// open told to reach each of them does not. It is kept where the dial role's walk left why the
+    /// endpoints it passed came to none: that open fails, so no later end of the session reads the
+    /// place.
+    #[cfg(feature = "call-cause")]
+    fn keep_unreached(&mut self, at: usize);
 
     /// The row of the next endpoint besides the one the dial role's face settled on to be given a
     /// face, and what the dial role's open leaves it: a dial of its own, and tries after it while
@@ -508,6 +552,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn besides_short(&self) -> bool {
         self.engine.config.persistence.connect_required && self.engine.besides.short()
+    }
+
+    #[cfg(feature = "call-cause")]
+    fn unreached(&self) -> Unreached {
+        let kept = self.faces.get(0).and_then(|dial| refusal_of(&dial.up));
+        Unreached {
+            last: kept.and_then(|kept| self.engine.besides.unreached(kept)),
+        }
+    }
+
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    fn keep_unreached(&mut self, at: usize) {
+        if !self.engine.config.persistence.connect_required {
+            return;
+        }
+        let gone = (self.faces.get(at))
+            .filter(|place| matches!(place.life.role(), LinkRole::Added { .. }))
+            .and_then(|place| refusal_of(&place.up))
+            .and_then(|gone| self.engine.besides.unreached(gone));
+        let Some(gone) = gone else {
+            return;
+        };
+        let told = match self.unreached().last {
+            Some(before) => gone.or_answered(&before),
+            None => gone,
+        };
+        if let Some(dial) = self.faces.get_mut(0) {
+            dial.up.refusal.put(TransportRefusal::Unreachable(told));
+        }
     }
 
     fn next_beside(&mut self) -> Option<(u8, OpenLeft)> {

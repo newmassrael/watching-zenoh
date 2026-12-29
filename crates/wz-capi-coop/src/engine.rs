@@ -2858,6 +2858,29 @@ pub(crate) fn key_interests_kept(policy: &SessionPolicy, limits: &SessionLimits)
         })
 }
 
+/// An endpoint an open told to reach each of them did not ([`OpenError::PartialConnectivity`]): the
+/// last that was answered, or the last tried where none was. It holds nothing in a build without
+/// `call-cause`, which tells no program of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unreached {
+    /// The endpoint, by its row of the config, and why it came to no link; none where the session
+    /// had no place to dial it from.
+    #[cfg(feature = "call-cause")]
+    pub last: Option<EndpointRefusal>,
+}
+
+impl Unreached {
+    /// The endpoint `last` refuses.
+    const fn of(last: EndpointRefusal) -> Self {
+        #[cfg(not(feature = "call-cause"))]
+        let _ = last;
+        Self {
+            #[cfg(feature = "call-cause")]
+            last: Some(last),
+        }
+    }
+}
+
 /// Why no session was opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenError {
@@ -2880,7 +2903,8 @@ pub enum OpenError {
     /// them: it listens and no endpoint answered its dial role, or one dialled besides the dial
     /// role's was not reached, as zenoh-pico's peer fails
     /// (`vendor/zenoh-pico/src/net/session.c` @ `return _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;`).
-    PartialConnectivity,
+    /// An endpoint it did not reach, and why, in a build that keeps it.
+    PartialConnectivity(Unreached),
     /// The platform gave no entropy for the session's zid or its cookie key.
     EntropyUnavailable,
     /// The configured zid is not one: it is not one to sixteen bytes, or its bytes are all zero.
@@ -13577,10 +13601,9 @@ fn walk_ended(refusal: Option<TransportRefusal>) -> OpenError {
 /// `LinkPlan::rest_or_require`), as zenoh-pico's peer whose listener opened maps its failed peers
 /// (`vendor/zenoh-pico/src/net/session.c` @ `if (ret == _Z_ERR_TRANSPORT_OPEN_FAILED) {`).
 fn dial_refusal(why: OpenError, partial: bool) -> OpenError {
-    if partial && matches!(why, OpenError::Unreachable(_)) {
-        OpenError::PartialConnectivity
-    } else {
-        why
+    match why {
+        OpenError::Unreachable(at) if partial => OpenError::PartialConnectivity(Unreached::of(at)),
+        why => why,
     }
 }
 
