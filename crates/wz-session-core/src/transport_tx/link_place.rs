@@ -574,7 +574,7 @@ impl BatchBytes for LinkLend {
 impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
     /// A slot of the link the conduit routes to, held to the batch; where it lends none, or none
     /// that holds the batch, the place's own buffer, except in a build that has none, where the
-    /// batch is refused for want of a slot and the refusal counted. A frame sent whole asks for
+    /// batch is refused for want of a slot ([`BatchLend::unlent`] counts it). A frame sent whole asks for
     /// what its message is bounded to, a fragment for what it can take on the wire (the place
     /// bounds it), and every other batch for the whole budget.
     fn claim(&mut self, wire: &LinkWire<'r, 'a, R>, want: usize, what: BatchFor) -> bool {
@@ -713,10 +713,10 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
     }
 
     /// A lend-only build has no buffer of its own: a batch its link lends no slot for is refused,
-    /// as the claim counted it.
+    /// and the refusal counted.
     #[cfg(feature = "tx-lend-only")]
     fn unlent(&self, wire: &LinkWire<'r, 'a, R>) -> Result<PushOutcome, SendWireError> {
-        let _ = wire;
+        let _ = wire.route.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
         Err(SendWireError::LinkRefused(
             crate::link::LinkDropCause::NoTxSlot,
         ))
@@ -790,7 +790,7 @@ impl LinkLend {
     /// as `what` says, with that link's room for the batch's frame asked in the same ask where
     /// `wait` says how, and how much of the message's wait that spent; where the link lends no slot,
     /// or none that holds the batch, the place's own buffer, except in a build that has none, where the batch
-    /// is refused for want of a slot and the refusal counted. A frame sent whole asks for what its
+    /// is refused for want of a slot ([`BatchLend::unlent`] counts it). A frame sent whole asks for what its
     /// message is bounded to, a fragment for what it can take on the wire (the place bounds it),
     /// and every other batch for the whole budget.
     fn lend<R: SessionRuntime>(
@@ -810,10 +810,7 @@ impl LinkLend {
             }
             SlotAnswer::NoRoom(room) => Reserved::NoRoom(room),
             #[cfg(feature = "tx-lend-only")]
-            SlotAnswer::None | SlotAnswer::Short => {
-                let _ = wire.route.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
-                Reserved::Unlent
-            }
+            SlotAnswer::None | SlotAnswer::Short => Reserved::Unlent,
             #[cfg(not(feature = "tx-lend-only"))]
             SlotAnswer::None => {
                 self.claim_own(want, what, Lent::NoSlot);

@@ -346,7 +346,8 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     }
 
     /// The answer of a push whose batch the lender lent no bytes for: the room it waits for is
-    /// not there.
+    /// not there. A lender that refuses the push for it counts the refusal here, and not as it
+    /// lends nothing: what is claimed for no message is no message refused.
     #[cfg(wz_data_send)]
     fn unlent(&self, wire: &W) -> Result<PushOutcome, SendWireError> {
         let _ = wire;
@@ -2982,8 +2983,9 @@ impl PlaceState {
             more: true,
             first,
         };
+        // One no bytes are lent for is no message refused, and is counted as none
+        // (`BatchLend::unlent`).
         if self.claim_fragment(io, head.lane, &span, RoomAsk::Asked) != Reserved::Claimed {
-            let _ = io.lend.unlent(io.wire);
             return false;
         }
         let ext_qos = ext_qos(head.lane.priority);
