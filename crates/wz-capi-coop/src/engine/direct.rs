@@ -942,18 +942,18 @@ fn answer_awaited<
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 >(
-    held: &mut LiveCore<'_, L, C, Abi>,
+    session: &mut EngineState<L, C, Abi>,
     notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
     tx: &super::group::GroupTx<SinkOf<L>, C>,
 ) {
     let awaited = notes.take_awaited();
     if awaited & super::group::AWAITS_OWN_ASK != 0 {
-        held.0.ask_returned(notes.at(), tx);
+        session.ask_returned(notes.at(), tx);
     }
     #[cfg(feature = "interest-answer")]
     {
         if awaited & super::group::AWAITS_ASKS != 0 {
-            held.0
+            session
                 .hand()
                 .answer_owed_members(notes.face(), &mut |tables, ask| {
                     notes.answer_member(tx, tables, ask);
@@ -2752,7 +2752,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 super::group::LendTx::new(&mut |tx| {
                     if let Some(mut held) = session.live() {
                         // Those kept ahead of a JOIN that left are not this one's to wait with.
-                        answer_awaited(&mut held, notes, tx);
+                        answer_awaited(&mut held.0, notes, tx);
                         let kept = held.0.hand().owe_member_ask(face, record);
                         notes.await_join(if kept {
                             super::group::AWAITS_ASKS
@@ -17174,7 +17174,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
-                    answer_awaited(&mut held, notes, tx);
+                    answer_awaited(&mut held.0, notes, tx);
                     let _ = notes.answer_owed(tx, super::tables(&held.0.app));
                     if self.group_is_written(notes.at()) {
                         notes.tell_untold(tx, super::tables_mut(&mut held.0.app));

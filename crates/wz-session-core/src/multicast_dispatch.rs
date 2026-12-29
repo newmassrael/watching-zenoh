@@ -871,7 +871,7 @@ fn pause_after(now_ms: u64, config: &MulticastConfig) -> u64 {
 /// together, or that open their transports again and again, have ten a second of this one however
 /// many they are. A tenth of a second is past the time programs started together take to open, below
 /// what a person notices, and a twenty-fifth of the 2,500 ms between two beacons, which is how long
-/// a node that is answered nothing waits (`vendor/zenoh-pico/include/zenoh-pico/config.h` @
+/// a node that is answered nothing waits (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
 /// `#define Z_JOIN_INTERVAL 2500`).
 pub const JOIN_APART_MS: u64 = 100;
 
