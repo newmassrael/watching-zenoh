@@ -2774,9 +2774,9 @@ fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
     }
 }
 
-/// [`leaves_last_fragment`] of an answer to a get the host has no place for
+/// [`leaves_last_fragment`] of an answer to a get, or a Declare, the host has no place for
 /// ([`EventSink::leaves_answer`](crate::driver_loop::EventSink::leaves_answer)): what its chain holds
-/// says what it answers, so it is asked of no other message.
+/// says what it is, so it is asked of no other message.
 #[cfg(feature = "reassembly")]
 fn leaves_answer<F: crate::driver_loop::EventSink + ?Sized>(
     may_stop: bool,
@@ -2789,7 +2789,7 @@ fn leaves_answer<F: crate::driver_loop::EventSink + ?Sized>(
         && !more
         && staged
             .first()
-            .is_some_and(|header| crate::network_message::answers(*header))
+            .is_some_and(|header| crate::network_message::may_be_left(*header))
         && on_event.leaves_answer(staged, staged.len().saturating_add(last))
 }
 
@@ -4946,7 +4946,7 @@ mod left_answer_tests {
     }
 
     /// The host is asked of the last fragment of an answer in a unit its link keeps, with what the
-    /// chain holds and the whole length: of a Response, and of a Declare made for an Interest. Of no
+    /// chain holds and the whole length: of a Response, and of a Declare, made for an Interest or not. Of no
     /// other message, no fragment before the last, no chain that begins with it, and no unit the link
     /// does not keep. Turned red by a Push asked of, or a length that leaves out the last fragment.
     #[test]
@@ -4956,12 +4956,18 @@ mod left_answer_tests {
         let mut host = NoPlace::default();
         assert!(leaves_answer(true, false, &response, 5, &mut host));
         assert!(leaves_answer(true, false, &token, 1, &mut host));
-        let asked = [(response.to_vec(), 8), (token.to_vec(), 3)];
+        let declared = [N_MID_DECLARE, 1];
+        assert!(leaves_answer(true, false, &declared, 4, &mut host));
+        let asked = [
+            (response.to_vec(), 8),
+            (token.to_vec(), 3),
+            (declared.to_vec(), 6),
+        ];
         assert_eq!(host.0, asked);
         for (kept, more, staged) in [
             (true, false, &[N_MID_PUSH, 1, 2][..]),
-            (true, false, &[N_MID_DECLARE, 1]),
             (true, true, &response),
+            (true, true, &declared),
             (true, false, &[]),
             (false, false, &response),
         ] {
