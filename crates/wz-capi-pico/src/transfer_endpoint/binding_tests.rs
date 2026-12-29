@@ -1148,6 +1148,35 @@ fn a_bound_endpoint_takes_a_node_s_sample_and_none_of_its_own_session_s() {
     }
 }
 
+/// The drive that puts an offer on a link says when the endpoint is next to be driven: once
+/// the time its answer is awaited is past, so a program that sleeps for as long wakes to an offer
+/// nobody answered. CONTROL: nothing waited before the message was sent.
+#[test]
+fn a_bound_offer_on_a_link_is_awaited_for_its_answer_time() {
+    let world = Sim::new();
+    // SAFETY: every endpoint and session is let go of before the world ends.
+    unsafe {
+        let sender = End::bound(&world, open(&world, true, c"on", 4), 1);
+        let receiver = End::bound(&world, open(&world, false, c"on", 4), 2);
+        ready(&world, &sender, &receiver);
+        let next_ms = || {
+            let mut next_ms = 0u64;
+            assert_eq!(
+                zext_transfer_endpoint_drive(sender.loan(), &mut next_ms),
+                Z_OK
+            );
+            next_ms
+        };
+        assert_eq!(next_ms(), u64::MAX, "CONTROL: nothing waits");
+        let whole = message(50);
+        sender.send(&whole, &receiver);
+        let answer_ms = zext_transfer_endpoint_options_t::default().answer_ms;
+        assert_eq!(next_ms(), u64::from(answer_ms));
+        sender.end(&world);
+        receiver.end(&world);
+    }
+}
+
 /// A transport closed ends the transfer with its node at once: a sender whose receiver's
 /// session closes after the offer is told the receiver is gone, and a receiver holding an
 /// offer whose sender's session closes fails the transfer as gone. Turned red by a binding
