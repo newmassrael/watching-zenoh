@@ -638,12 +638,13 @@ fn what_two_peers_said_during_a_long_callback_is_handed() {
 /// The links of a `udp/` port, though more came while a callback ran than the port's socket holds,
 /// so the host lost some of each peer's and the next frame of each is numbered past them. Under
 /// `until-declarations-synced` a client's link stands, which has no initial declarations to end,
-/// and a peer's once they are over: at their end where the peer sends it, and
-/// DECLARATION_SYNC_FINAL_TIMEOUT_MS after the last of them where it sends none, as
-/// zenoh-pico sends its first transport none. What came after the loss is heard there. The links of peers that declare still end, as every
-/// link does under `always`, the CONTROL. Turned red by a sync only the peer's end ends
-/// (`declaration_sync::peer_sync`), or one awaited of a client
-/// (`SessionLinkActions::peer_declarations_settled`).
+/// and a peer's before its first of them and once they are over: at their end where the peer sends
+/// it, and DECLARATION_SYNC_FINAL_TIMEOUT_MS after the last of them where it sends none, as
+/// zenoh-pico sends its first transport none. What came after the loss is heard there. The links of
+/// peers that declare still end, as every link does under `always`, the CONTROL. Turned red by a
+/// sync only the peer's end ends (`declaration_sync::peer_sync`), one awaited of a client
+/// (`SessionLinkActions::peer_declarations_settled`), or a jump of a datagram link that a peer
+/// which declared nothing loses its link for (`sn::reacts_to_gap`).
 #[cfg(feature = "udp-listen")]
 #[test]
 fn what_a_port_had_no_room_for_ends_no_link_whose_peers_sync_is_over() {
@@ -700,7 +701,7 @@ fn what_a_port_had_no_room_for_ends_no_link_whose_peers_sync_is_over() {
                 STOOD_MS,
                 true,
             ),
-            (Gap::UntilDeclarationsSynced, Peer, Nothing, 0, false),
+            (Gap::UntilDeclarationsSynced, Peer, Nothing, 0, true),
             (Gap::UntilDeclarationsSynced, Peer, Nothing, STOOD_MS, true),
             (Gap::UntilDeclarationsSynced, Peer, ADeclaration, 0, false),
             (

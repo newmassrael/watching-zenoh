@@ -1147,7 +1147,11 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             let mode = actions.params.policy.reliable_gap_reconnect();
             let reacts = head.reliable
                 && !matches!(mode, Mode::Off)
-                && crate::sn::reacts_to_gap(mode, actions.peer_sync());
+                && crate::sn::reacts_to_gap(
+                    mode,
+                    actions.peer_sync(),
+                    actions.link.brings_each_once(),
+                );
             // A gap that ends no link is told where the build writes lines, and judged no further
             // where it writes none.
             if !(reacts || head.reliable && cfg!(feature = "log")) {

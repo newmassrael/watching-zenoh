@@ -283,22 +283,23 @@ impl Default for SendWithoutLink {
 /// DECLARATION_SYNC_FINAL_TIMEOUT_MS with no declaration, counted from the establishment
 /// and again from each of them: a peer need not send that end, as zenoh-pico sends its
 /// first transport none. A router and a client send none ever, so the declarations of
-/// either are over from the start of its link, whichever side dialled. `always` treats
-/// every forward jump on the reliable channel as a lost link. The frame that showed the
-/// jump is dropped, and the supervisor of a reconnecting session opens the session again
-/// and redoes the declaration sync. One number left out before a fragment that carries
-/// nothing is no loss under any value: a sender that dropped the rest of a message for want
-/// of room tells its peer so. A frame that does not advance the number is dropped as
-/// before, and the best-effort channels are not affected. A jump that ends no link is told
-/// in the log, at the first one and at each doubling of the numbers jumped over.
-/// `until-declarations-synced-when-begun` is `until-declarations-synced` on a link this
-/// node dialled; on a link it accepted, a peer that lets DECLARATION_SYNC_RX_NO_PROGRESS_MS
-/// pass without sending any declaration of its initial interest is taken to have none to
-/// send, which ends its sync then, while a peer that began them is waited for as under
-/// `until-declarations-synced`. With that limit at 0 there is no such shorter wait. A
-/// multicast group has no link to reopen: under every value a member whose reliable channel
-/// jumps is kept, the gap is skipped to the new number and the member's later samples are
-/// delivered.
+/// either are over from the start of its link, whichever side dialled. On a link that may
+/// lose what it carries, a datagram or a serial one, a jump before the peer's first
+/// declaration is accepted too. `always` treats every forward jump on the reliable channel
+/// as a lost link. The frame that showed the jump is dropped, and the supervisor of a
+/// reconnecting session opens the session again and redoes the declaration sync. One number
+/// left out before a fragment that carries nothing is no loss under any value: a sender
+/// that dropped the rest of a message for want of room tells its peer so. A frame that does
+/// not advance the number is dropped as before, and the best-effort channels are not
+/// affected. A jump that ends no link is told in the log, at the first one and at each
+/// doubling of the numbers jumped over. `until-declarations-synced-when-begun` is
+/// `until-declarations-synced` on a link this node dialled; on a link it accepted, a peer
+/// that lets DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its
+/// initial interest is taken to have none to send, which ends its sync then, while a peer
+/// that began them is waited for as under `until-declarations-synced`. With that limit at 0
+/// there is no such shorter wait. A multicast group has no link to reopen: under every
+/// value a member whose reliable channel jumps is kept, the gap is skipped to the new
+/// number and the member's later samples are delivered.
 /// Upstream: Accepts a forward jump of the reliable channel's sequence number without a
 /// word: the frames in between are lost, the session stays open and nothing is repaired, so
 /// a peer's declaration lost that way is never noticed.

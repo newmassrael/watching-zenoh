@@ -2489,15 +2489,18 @@ impl<R: SessionRuntime> LinkState<R> {
 
     /// Whether the link brings each message its peer sends once, and its peer its end
     /// ([`LinkKind::brings_each_once`](crate::link::LinkKind::brings_each_once)), as its facts say.
-    #[cfg(all(
-        wz_frame_admission,
-        any(
-            feature = "codec-init-body",
-            all(
-                feature = "codec-open-body",
-                any(
-                    feature = "session-unicast-accept",
-                    all(feature = "link-admission", target_has_atomic = "ptr")
+    #[cfg(any(
+        feature = "codec-frame",
+        all(
+            wz_frame_admission,
+            any(
+                feature = "codec-init-body",
+                all(
+                    feature = "codec-open-body",
+                    any(
+                        feature = "session-unicast-accept",
+                        all(feature = "link-admission", target_has_atomic = "ptr")
+                    )
                 )
             )
         )
