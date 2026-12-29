@@ -11,15 +11,23 @@
 //! get left on: that thread may stand inside a walk of another column, and two that waited for each
 //! other's turn there would never end.
 //!
-//! A machine whose get has no node to ask is told the same way once the session reaches one
-//! (`Session::awaits_node`), however long that takes.
+//! A machine whose get has no node to ask, or whose node went before it answered, is told the same
+//! way once the session reaches one more (`Session::awaits_node`, `Session::awaits_node_after`),
+//! however long that takes.
 
 /// When the session's columns are next told of room for a get.
 pub(super) struct GetRoom {
     /// The instant they are told by, or one of the two words that are none.
     due_us: u64,
+    /// The nodes the session came to reach so far ([`Self::nodes_came`]).
+    nodes: u32,
     /// Whether a column waits for a node to ask.
     awaits_node: bool,
+    /// Whether what an open that waits for its links waits for has not come yet, whether or not
+    /// this session's open waited for it ([`Self::opened`]). Once it came it never stands again:
+    /// a dial made anew is not of the opening.
+    #[cfg(feature = "listen")]
+    opening: bool,
 }
 
 impl GetRoom {
@@ -31,8 +39,32 @@ impl GetRoom {
     pub(super) const fn new() -> Self {
         Self {
             due_us: Self::NONE,
+            nodes: 0,
             awaits_node: false,
+            #[cfg(feature = "listen")]
+            opening: true,
         }
+    }
+
+    /// Whether the session's opening stands.
+    #[cfg(feature = "listen")]
+    pub(super) fn opens(&self) -> bool {
+        self.opening
+    }
+
+    /// The session's opening is over: each of its first dials came to a link or to none.
+    #[cfg(feature = "listen")]
+    pub(super) fn opened(&mut self) {
+        self.opening = false;
+    }
+
+    /// A column that was answered every node that came asks for the next, of the opening alone or,
+    /// `later`, of any: whether one may come still, told as it comes.
+    #[cfg(feature = "listen")]
+    pub(super) fn awaits_next(&mut self, later: bool) -> bool {
+        let waits = later || self.opening;
+        self.awaits_node |= waits;
+        waits
     }
 
     /// A column has no node to ask: it is told once there is one.
@@ -40,8 +72,22 @@ impl GetRoom {
         self.awaits_node = true;
     }
 
-    /// The session reaches a node: whether a column waits for that.
+    /// How many nodes the session came to reach, a word that wraps: only its moving is read.
+    pub(super) fn nodes_came(&self) -> u32 {
+        self.nodes
+    }
+
+    /// A column asks whether a node came since [`Self::nodes_came`] answered `since`: whether it
+    /// waits for the next, told as it comes.
+    pub(super) fn awaits_node_after(&mut self, since: u32) -> bool {
+        let waits = self.nodes == since;
+        self.awaits_node |= waits;
+        waits
+    }
+
+    /// The session reaches one node more: whether a column waits for that.
     pub(super) fn node_came(&mut self) -> bool {
+        self.nodes = self.nodes.wrapping_add(1);
         let waits = core::mem::take(&mut self.awaits_node);
         if waits {
             self.due_us = Self::CAME;
@@ -152,5 +198,40 @@ mod tests {
         assert_eq!(room.take(0), Some(false));
         assert!(!room.node_came(), "told once");
         assert_eq!(room.due_us(), None);
+    }
+
+    /// A column whose node went waits for the next to come and for none that came before it asked,
+    /// two columns that count from different nodes each by its own. Turned red by a count that a
+    /// node's coming does not move, or by a wait noted for a column that is answered no.
+    #[test]
+    fn a_node_that_came_since_is_waited_for_no_more() {
+        let mut room = GetRoom::new();
+        let first = room.nodes_came();
+        assert!(!room.node_came(), "CONTROL: nobody waits");
+        assert!(!room.awaits_node_after(first), "it came already");
+        assert!(!room.node_came(), "a column answered no waits for nothing");
+        let since = room.nodes_came();
+        assert!(room.awaits_node_after(since));
+        assert_eq!(room.due_us(), None);
+        assert!(room.node_came());
+        assert_eq!(room.due_us(), Some(0));
+        assert!(!room.awaits_node_after(since));
+    }
+
+    /// A column waits for the next node of the opening while that stands, and for a later one
+    /// whether it does or not. Turned red by a wait that outlives the opening, or by one for a later
+    /// node that ends with it.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_node_is_waited_for_while_the_opening_stands_and_a_later_one_always() {
+        let mut room = GetRoom::new();
+        assert!(!room.node_came(), "CONTROL: nobody waits");
+        assert!(room.awaits_next(false));
+        assert!(room.node_came());
+        room.opened();
+        assert!(!room.awaits_next(false));
+        assert!(!room.node_came(), "a column answered no waits for nothing");
+        assert!(room.awaits_next(true));
+        assert!(room.node_came());
     }
 }

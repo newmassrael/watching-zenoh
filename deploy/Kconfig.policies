@@ -6,7 +6,15 @@
 
 menu "wz policies"
 
-comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico's own."
+comment "Each policy is behaviour beyond upstream; its default is zenoh-pico's own, but for those WZ_POLICIES_ZENOH_PICO names."
+
+config WZ_POLICIES_ZENOH_PICO
+	bool "Every policy at zenoh-pico's own value"
+	help
+	  The default of keep-alive-pace is not zenoh-pico's own value. With this on it
+	  is, as that of every other policy is either way. The zenoh-pico defconfig
+	  turns it on, so a build based on it behaves as zenoh-pico until it states
+	  another value.
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -3603,17 +3611,16 @@ config WZ_POLICY_EXT_BODY_RULES
 	help
 	  Whether a session holds a peer's extension chains to the rules zenoh's readers
 	  apply. Off, as zenoh-pico's reader, a chain is read as zenoh-pico reads it, and
-	  a message that breaks one of the rules below is admitted. On, an entry of the
-	  reserved encoding is refused, a timestamp stack is read, a zid is held to an
-	  id and an undeclaration's suffix to UTF-8, and the bytes a body's fields leave
-	  over are refused. An encoding's schema is held to 255 bytes either way, by its
-	  codec, as zenoh reads it. A build without the ext-body-rules capability has
-	  only off.
-	  Upstream: zenoh-pico reads an extension entry of the reserved encoding as one
-	  with no body (`vendor/zenoh-pico/src/protocol/codec/ext.c` @
-	  `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),
-	  has no reader of a timestamp stack, and leaves unread the bytes a body's
-	  fields do not read.
+	  a message that breaks one of the rules below is admitted. On, a timestamp
+	  stack is read, a zid is held to an id and an undeclaration's suffix to UTF-8,
+	  and the bytes a body's fields leave over are refused. Either way an entry of
+	  the reserved encoding refuses its message, and an encoding's schema is held to
+	  255 bytes by its codec, as zenoh reads both. A build without the ext-body-rules
+	  capability has only off.
+	  Upstream: zenoh-pico has no reader of a timestamp stack
+	  (`vendor/zenoh-pico/src/protocol/codec/network.c` @
+	  `z_result_t _z_push_decode_ext_cb(_z_msg_ext_t *extension, void *ctx) {`), and
+	  leaves unread the bytes a body's fields do not read.
 
 config WZ_POLICY_EXT_BODY_RULES_ALLOWS_OFF
 	bool "ext-body-rules allows off" if WZ_POLICY_EXT_BODY_RULES
@@ -4449,8 +4456,11 @@ config WZ_POLICY_GET_TELLS_CUT_SHORT
 	  the request to the end of its wait, or refusing it, and "Reply lost" where a reply
 	  that came while the callback ran for another had no room to be kept, and came by
 	  no link whose read could stop before it: of the session's own queryables or
-	  tokens, of a member of a group, or passed on by a router. One is told: the
-	  deadline's where it ended the get, else the first of the other three that came.
+	  tokens, of a member of a group, or passed on by a router; or where a reply was
+	  longer than the longest message the session rejoins, and "Not linked yet" where
+	  the get was made while the session's links were still to be opened, as an open
+	  that returned before them leaves them (`link-activation`). One is told: the
+	  deadline's where it ended the get, else the first of the other four that came.
 	  A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 	  alone and a program that counts what came cannot tell a cut answer from a
 	  whole one. A get the program ended itself, by its cancellation token, its
@@ -4707,7 +4717,10 @@ choice WZ_POLICY_LINK_ACTIVATION
 	  task is withdrawn before it runs, has no link, and its close has none to end.
 	  What the program declared meanwhile goes out in each link's first replay. A
 	  write made meanwhile is answered as on a session with no link where the session
-	  dials, and as on one whose listener waits for a peer where it only listens.
+	  dials, and as on one whose listener waits for a peer where it only listens. A
+	  get made before the session's dials and groups have come up or been given up is
+	  told so by an error reply at its end (`get-tells-cut-short`), under
+	  `dials-at-first-run` too.
 	  `dials-at-first-run` has the open bind the listeners and join the groups, and
 	  fail where one it requires does not come up, and leaves the dials to the first
 	  step, as `at-first-run` leaves all three: a peer reaches the session and a write
@@ -4969,13 +4982,15 @@ config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALLOWS_ALWAYS
 
 choice WZ_POLICY_KEEP_ALIVE_PACE
 	prompt "keep-alive-pace"
-	default WZ_POLICY_KEEP_ALIVE_PACE_TICK
+	default WZ_POLICY_KEEP_ALIVE_PACE_TICK if WZ_POLICIES_ZENOH_PICO
+	default WZ_POLICY_KEEP_ALIVE_PACE_AFTER_LAST_SEND
 	depends on WZ_CAP_KEEP_ALIVE_AFTER_SEND
 	help
 	  When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end
 	  of each keep-alive interval the link sent nothing in, as zenoh-pico does, so a
 	  link that sent just after an interval began is silent for up to two intervals;
-	  that stays within the peer's lease where the lease holds more than two.
+	  that stays within the peer's lease where the lease holds more than two, and an
+	  open refuses a count of keepalives that divides it by two or less.
 	  after-last-send: one interval after the link last sent anything, as zenoh does,
 	  so the link is never silent for longer than an interval, whatever the lease's
 	  division.

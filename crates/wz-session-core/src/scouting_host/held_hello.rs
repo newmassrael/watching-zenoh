@@ -16,7 +16,7 @@
 use wz_codecs::whatami::WhatAmI;
 
 use crate::caps;
-use crate::ext_admit::{ChainRules, ScoutingExtRule};
+use crate::ext_admit::ScoutingExtRule;
 use crate::limit_binding::Quota;
 use crate::limits::RuntimeLimits;
 use crate::scout_initiator::hello_advances_window;
@@ -71,7 +71,6 @@ pub struct HelloMarks {
     /// The length of the Hello staged for the machine, zero for none.
     staged: usize,
     chains: ScoutingExtRule,
-    rules: ChainRules,
 }
 
 impl Default for HelloMarks {
@@ -88,17 +87,14 @@ impl HelloMarks {
             taken: 0,
             staged: 0,
             chains: ScoutingExtRule::Refuse,
-            rules: ChainRules::PICO,
         }
     }
 
-    /// Read each Hello's chain by `chains`, and judge it by `rules`, from the next Hello staged
-    /// on: a host asks it of each window it lends the marks to, `ScoutingExtRule::under` the
-    /// session's `scouting-ext-read-past` policy and `ChainRules::under` its `ext-body-rules`
-    /// policy.
-    pub fn read_chains_by(&mut self, chains: ScoutingExtRule, rules: ChainRules) {
+    /// Read each Hello's chain by `chains`, from the next Hello staged on: a host asks it of each
+    /// window it lends the marks to, `ScoutingExtRule::under` the session's
+    /// `scouting-ext-read-past` policy.
+    pub fn read_chains_by(&mut self, chains: ScoutingExtRule) {
         self.chains = chains;
-        self.rules = rules;
     }
 
     /// Whether a Hello is held.
@@ -114,7 +110,6 @@ impl HelloMarks {
         Some(HeldHello {
             bytes: bytes.get(..self.taken)?,
             chains: self.chains,
-            rules: self.rules,
         })
     }
 
@@ -132,7 +127,7 @@ impl HelloMarks {
 /// where it was read.
 impl HelloRecord for HelloMarks {
     fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
-        let advances = advertised_locators(bytes, self.chains, self.rules)
+        let advances = advertised_locators(bytes, self.chains)
             .is_some_and(|advertised| hello_advances_window(exit_on_first, advertised));
         self.staged = if advances { bytes.len() } else { 0 };
         advances
@@ -144,11 +139,10 @@ impl HelloRecord for HelloMarks {
 }
 
 /// How many locators the Hello `bytes` advertises, or `None` when it is no Hello a window takes:
-/// one that does not read, whose chain `chains` refuses as `rules` judge it, or that names no role
-/// or a zid no node has.
-fn advertised_locators(bytes: &[u8], chains: ScoutingExtRule, rules: ChainRules) -> Option<usize> {
+/// one that does not read, whose chain `chains` refuses, or that names no role or a zid no node has.
+fn advertised_locators(bytes: &[u8], chains: ScoutingExtRule) -> Option<usize> {
     let mut hello = ScoutingHelloView::default();
-    read_hello(bytes, chains, rules, &mut hello)?;
+    read_hello(bytes, chains, &mut hello)?;
     let hello = &hello.body;
     SessionZid::new(hello.zid.into_inner().as_slice()).ok()?;
     Some(
@@ -199,10 +193,9 @@ impl FirstHello {
         }
     }
 
-    /// Read each Hello's chain by `chains` and judge it by `rules`
-    /// ([`HelloMarks::read_chains_by`]).
-    pub fn read_chains_by(&mut self, chains: ScoutingExtRule, rules: ChainRules) {
-        self.marks.read_chains_by(chains, rules);
+    /// Read each Hello's chain by `chains` ([`HelloMarks::read_chains_by`]).
+    pub fn read_chains_by(&mut self, chains: ScoutingExtRule) {
+        self.marks.read_chains_by(chains);
     }
 
     /// The marks a window takes its Hello into, and the bytes each datagram is read into until
@@ -223,8 +216,6 @@ pub struct HeldHello<'a> {
     bytes: &'a [u8],
     /// The rule the marks staged it by, which reads it again.
     chains: ScoutingExtRule,
-    /// The rules the marks judged its chain by, which judge it again.
-    rules: ChainRules,
 }
 
 /// What a Hello held says beside its locators, read by [`HeldHello::read_each`].
@@ -255,7 +246,7 @@ impl<'a> HeldHello<'a> {
         lend: &mut dyn FnMut(&'a str) -> bool,
     ) -> Option<HelloSummary<'a>> {
         let mut hello = ScoutingHelloView::default();
-        let whatami = read_hello(self.bytes, self.chains, self.rules, &mut hello)?;
+        let whatami = read_hello(self.bytes, self.chains, &mut hello)?;
         let hello = &hello.body;
         // Lent, not checked again: `stage` took the Hello only when its zid names a node.
         let zid: &'a [u8] = hello.zid.into_inner().as_slice();

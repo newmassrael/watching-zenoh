@@ -131,7 +131,8 @@ close does not read in its place and does not wait past the due:
 2. The socket stays open: the reader still holds the right, and the row's link goes with the reader as
    it stands up. The peer has read the end of the stream already.
 3. The reader, standing up, reads the mark and ends each link in one turn, with no wait. What its peer
-   had not read may be lost, and the link's loss says so (`LostCause::CloseExpired`).
+   had not read may be lost, and the link's loss says so (`LostCause::CloseExpired`), with a
+   warning in the library's log of the frames and the bytes that never left.
 4. A callback that never returns keeps its socket, as it keeps its row. Nothing is freed under it.
 
 ## 5. Whether a call leaves a packet

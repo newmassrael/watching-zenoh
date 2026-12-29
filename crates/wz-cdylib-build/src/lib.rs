@@ -47,6 +47,11 @@
 //!
 //! [`CARGO_PKG_NAME`]: https://doc.rust-lang.org/cargo/reference/environment-variables.html
 //!
+//! # A C library stays loaded
+//!
+//! [`emit_c_library`] is what each C library's build script calls: the SONAME, and on an ELF target
+//! the link argument that keeps the library loaded past its last `dlclose`.
+//!
 //! # The link of a Windows DLL without an SDK
 //!
 //! [`emit_link_without_sdk`] writes the import libraries of the system DLLs a crate of the
@@ -223,9 +228,52 @@ pub fn emit_soname(lib_name: &str) {
     }
 }
 
+/// The link argument that keeps a shared library loaded past its last `dlclose`
+/// (`DF_1_NODELETE`): a program that opens it again is given the same library, with what it kept.
+const STAYS_LOADED_LINK_ARG: &str = "-Wl,-z,nodelete";
+
+/// Whether `target_os`'s shared libraries are linked to stay loaded: every ELF one's
+/// ([`SONAME_TARGET_OS`]). A Windows library gives back what it kept as it is unloaded.
+fn stays_loaded(target_os: &str) -> bool {
+    SONAME_TARGET_OS.contains(&target_os)
+}
+
+/// What the build script of a C library of wz's emits for its `cdylib`: its SONAME
+/// ([`emit_soname`]) and, on an ELF target, the link argument that keeps it loaded past its last
+/// `dlclose` (`-z nodelete`).
+///
+/// Such a library keeps memory past its sessions for the next one. An ELF image is not told
+/// whether it is unloaded or its process ends, and as a process ends its other threads may still be
+/// in the library, so the library cannot give that memory back then: it stays loaded, and a program
+/// that opens and closes it again and again holds what one load holds. A plugin its host replaces
+/// while it runs is no such library, and takes [`emit_soname`] alone.
+///
+/// # Panics
+///
+/// As [`emit_soname`] does.
+pub fn emit_c_library(lib_name: &str) {
+    emit_soname(lib_name);
+    println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
+    if stays_loaded(&std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default()) {
+        println!("cargo:rustc-cdylib-link-arg={STAYS_LOADED_LINK_ARG}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Turned red by a target of no ELF library handed an argument its linker does not know, or by
+    /// Linux or Android without it.
+    #[test]
+    fn an_elf_library_stays_loaded_and_no_other() {
+        for elf in ["linux", "android"] {
+            assert!(stays_loaded(elf), "{elf}");
+        }
+        for other in ["windows", "macos", "none", ""] {
+            assert!(!stays_loaded(other), "{other}");
+        }
+    }
 
     /// The list is a JUDGEMENT, and the one thing a reader of a build script
     /// cannot check by running it. Pinned as a SET rather than a count: adding

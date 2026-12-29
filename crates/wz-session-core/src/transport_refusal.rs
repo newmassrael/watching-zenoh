@@ -102,6 +102,14 @@ pub enum Refusal {
     /// The endpoints to dial were to be those of the node a lookup finds, and no node answered
     /// its scouting by its timeout.
     NoNodeFound,
+    /// The endpoints to dial were to be those of the node a lookup finds, and no Scout left this
+    /// host to ask for one: no socket opened, or none sent it. No node was asked, so this says
+    /// nothing of the nodes there are.
+    ScoutNotSent,
+    /// The endpoints to dial were to be those of the node a lookup finds, and every socket its
+    /// Scout left by failed before a node answered. An answer had no socket to come in by, so this
+    /// says nothing of the nodes there are.
+    ScoutSocketsLost,
     /// The link was lost and the session dials no endpoint again.
     LinkLost,
     /// The endpoint is one to listen on, and this build does not listen.
@@ -132,9 +140,12 @@ pub enum Refusal {
     /// The group's cap on its members (`transport/multicast/max_sessions`) is more than its
     /// member table's fixed rows hold, and the table does not grow: refused before the group is
     /// joined.
-    // Named and not counted: the cap is the config's, which the refusal is read beside, and the
-    // rows the build's, so the refusal stays a value of a few bytes in every build that moves one.
-    GroupCapBeyondTable,
+    // The cap is the config's, which the refusal is read beside.
+    GroupCapBeyondTable {
+        /// The rows the table holds: `MAX_GROUP_MEMBERS`, or the fewer of a table that is memory
+        /// from the session's open on (`caps::INLINE_GROUP_MEMBERS`).
+        rows: u32,
+    },
 }
 
 /// How a handshake ended ([`Refusal::HandshakeEnded`]): one this end did not close, or one it
@@ -155,17 +166,22 @@ pub enum HandshakeLoss {
     MessageRefused = 4,
     /// This end refused the far end's InitAck, whose patch is newer than the one it was offered.
     PatchRefused = 5,
+    /// This end refused a message only a standing session sends (a Frame, a Fragment, a KeepAlive),
+    /// read where the OpenAck was due: the far end opened, and its OpenAck was lost on the way.
+    OpenAckLost = 6,
 }
 
 impl HandshakeLoss {
     /// Whether this end refused what the far end answered: the same node would answer a second
-    /// dial the same, and the end is told as this and not by the reason its Close carries.
+    /// dial the same, save where its answer was lost ([`Self::OpenAckLost`]), and the end is told
+    /// as this and not by the reason its Close carries.
     pub const fn is_refusal(self) -> bool {
         matches!(
             self,
             HandshakeLoss::SizesRefused
                 | HandshakeLoss::MessageRefused
                 | HandshakeLoss::PatchRefused
+                | HandshakeLoss::OpenAckLost
         )
     }
 
@@ -188,9 +204,14 @@ impl Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::SizesRefused) => "handshake_sizes_refused",
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused) => "handshake_message_refused",
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused) => "handshake_patch_refused",
-            Refusal::HandshakeEnded(_) => "handshake_ended",
+            Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => "handshake_open_ack_lost",
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost) => "handshake_link_lost",
+            Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => "handshake_closed_by_peer",
+            Refusal::HandshakeEnded(HandshakeLoss::Unanswered) => "handshake_unanswered",
             Refusal::NoAnswerInTime => "no_answer_in_time",
             Refusal::NoNodeFound => "no_node_found",
+            Refusal::ScoutNotSent => "scout_not_sent",
+            Refusal::ScoutSocketsLost => "scout_sockets_lost",
             Refusal::LinkLost => "link_lost",
             Refusal::ListeningNotBuilt => "listening_not_built",
             Refusal::GroupsNotBuilt => "groups_not_built",
@@ -202,7 +223,7 @@ impl Refusal {
             Refusal::TextTooLong => "text_too_long",
             Refusal::KeyUnread => "key_unread",
             Refusal::GroupEndpoint(why) => why.as_str(),
-            Refusal::GroupCapBeyondTable => "group_cap_beyond_table",
+            Refusal::GroupCapBeyondTable { .. } => "group_cap_beyond_table",
         }
     }
 }
@@ -315,8 +336,15 @@ impl core::fmt::Display for Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused) => f.write_str(
                 "the peer answered the handshake with a patch newer than the one offered",
             ),
+            Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => {
+                f.write_str("the peer opened and its last answer to the handshake did not come")
+            }
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
+            Refusal::ScoutNotSent => f.write_str("no Scout could be sent to look for a node"),
+            Refusal::ScoutSocketsLost => {
+                f.write_str("the scouting's sockets failed before a node answered")
+            }
             Refusal::LinkLost => f.write_str("the link was lost"),
             Refusal::ListeningNotBuilt => f.write_str("listening is not built"),
             Refusal::GroupsNotBuilt => f.write_str("joining a group is not built"),
@@ -335,11 +363,10 @@ impl core::fmt::Display for Refusal {
             ),
             Refusal::KeyUnread => f.write_str("its config states a key its link does not read"),
             Refusal::GroupEndpoint(why) => write!(f, "{why}"),
-            Refusal::GroupCapBeyondTable => write!(
+            Refusal::GroupCapBeyondTable { rows } => write!(
                 f,
-                "transport/multicast/max_sessions asks more members than a group table of \
-                 MAX_GROUP_MEMBERS = {} rows holds, which this build does not grow",
-                caps::MAX_GROUP_MEMBERS
+                "transport/multicast/max_sessions asks more members than the {rows} rows of a \
+                 group's table (MAX_GROUP_MEMBERS) hold, which this build does not grow"
             ),
         }
     }
@@ -555,6 +582,14 @@ mod tests {
             "endpoint 0 to dial: no node answered the scouting in time"
         );
         assert_eq!(
+            EndpointRefusal::new(EndpointAt::Dial(0), Refusal::ScoutNotSent).to_string(),
+            "endpoint 0 to dial: no Scout could be sent to look for a node"
+        );
+        assert_eq!(
+            EndpointRefusal::new(EndpointAt::Dial(0), Refusal::ScoutSocketsLost).to_string(),
+            "endpoint 0 to dial: the scouting's sockets failed before a node answered"
+        );
+        assert_eq!(
             EndpointRefusal::new(
                 EndpointAt::Dial(0),
                 Refusal::HandshakeEnded(HandshakeLoss::Unanswered)
@@ -606,6 +641,7 @@ mod tests {
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::SizesRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::MessageRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::PatchRefused).retries());
+        assert!(!Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost).retries());
         for why in [
             Refusal::HandshakeClosed(CloseReason::Generic),
             Refusal::Link(LinkOpenError::Exhausted),
@@ -629,11 +665,16 @@ mod tests {
     fn a_refusal_is_told_by_its_cause_in_one_word() {
         let mut causes = std::vec![
             Refusal::HandshakeEnded(HandshakeLoss::LinkLost),
+            Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer),
+            Refusal::HandshakeEnded(HandshakeLoss::Unanswered),
             Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused),
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
+            Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost),
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
+            Refusal::ScoutNotSent,
+            Refusal::ScoutSocketsLost,
             Refusal::LinkLost,
             Refusal::ListeningNotBuilt,
             Refusal::GroupsNotBuilt,
@@ -644,7 +685,7 @@ mod tests {
             Refusal::FacesFull,
             Refusal::TextTooLong,
             Refusal::KeyUnread,
-            Refusal::GroupCapBeyondTable,
+            Refusal::GroupCapBeyondTable { rows: 32 },
             Refusal::GroupEndpoint(GroupLocatorError::TooLong),
             Refusal::GroupEndpoint(GroupLocatorError::NotAGroup),
             Refusal::GroupEndpoint(GroupLocatorError::BadValue("ttl")),
@@ -746,18 +787,21 @@ mod tests {
         assert_eq!(Refusal::Link(refused).told().to_string(), "link_refused");
     }
 
-    /// A group refused for its cap names the key and the build's rows, and the refusal widens no
-    /// refusal: every build moves one as wide as the group endpoint's, whether it joins groups or
-    /// not. Turned red by a refusal that reads as another one, or one that carries its counts.
+    /// A group refused for its cap names the key and the rows its table holds, which may be fewer
+    /// than the build's bound, and the refusal widens no refusal: every build moves one as wide as
+    /// the group endpoint's, whether it joins groups or not. Turned red by a refusal that reads as
+    /// another one, that names the build's bound for the table's rows, or that carries more than a
+    /// refusal's bytes hold.
     #[test]
     fn a_group_refused_for_its_cap_names_the_key_and_widens_no_refusal() {
-        let refused = EndpointRefusal::new(EndpointAt::Group(0), Refusal::GroupCapBeyondTable);
+        let rows = caps::MAX_GROUP_MEMBERS as u32 + 1;
+        let refused =
+            EndpointRefusal::new(EndpointAt::Group(0), Refusal::GroupCapBeyondTable { rows });
         assert_eq!(
             refused.to_string(),
             std::format!(
-                "group 0: transport/multicast/max_sessions asks more members than a group table \
-                 of MAX_GROUP_MEMBERS = {} rows holds, which this build does not grow",
-                caps::MAX_GROUP_MEMBERS
+                "group 0: transport/multicast/max_sessions asks more members than the {rows} rows \
+                 of a group's table (MAX_GROUP_MEMBERS) hold, which this build does not grow"
             )
         );
         assert_eq!(

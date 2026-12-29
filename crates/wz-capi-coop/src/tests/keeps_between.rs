@@ -9,10 +9,13 @@
 //! are turned inside the callbacks and judge the session's lease themselves.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+#[cfg(feature = "keep-alive-after-send")]
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -55,23 +58,32 @@ fn between_two_peers(
     several: bool,
     lease_ms: u64,
 ) -> (EngineHold<IpEngine>, [StandIn; 2]) {
+    beside_peers(sim, several, lease_ms, |_, _| {}, [(3, 0xc1), (4, 0xc2)])
+}
+
+/// [`between_two_peers`], its peers those of the hosts and the numbers `peers`, and what its
+/// config and its policies state changed by `tune`.
+fn beside_peers<const COUNT: usize>(
+    sim: &Sim,
+    several: bool,
+    lease_ms: u64,
+    tune: impl FnOnce(&mut CoopConfig, &mut SessionPolicy),
+    peers: [(u8, u8); COUNT],
+) -> (EngineHold<IpEngine>, [StandIn; COUNT]) {
     let listener = SocketAddr::new(SESSION_HOST, 7447);
-    let config = super::client_config()
+    let mut config = super::client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             lease_ms,
             ..config
         })
         .listen(vec![format!("tcp/{listener}")]);
+    let mut policy = crate::engine::resolve_policy(&config);
     #[cfg(not(wz_leaders))]
-    let engine = {
-        assert!(!several, "a build whose reads are one at a time");
-        sim.open_ip(config)
-    };
+    assert!(!several, "a build whose reads are one at a time");
     #[cfg(wz_leaders)]
-    let engine = {
+    {
         use wz_session_core::policy::ConcurrentReads;
-        let mut policy = crate::engine::resolve_policy(&config);
         policy
             .select_concurrent_reads(if several {
                 ConcurrentReads::On
@@ -79,14 +91,15 @@ fn between_two_peers(
                 ConcurrentReads::Off
             })
             .expect("a build with concurrent reads admits either");
-        sim.open_ip_under(config, policy)
-    };
-    let peers = [(3, 0xc1), (4, 0xc2)].map(|(last, zid)| {
+    }
+    tune(&mut config, &mut policy);
+    let engine = sim.open_ip_under(config, policy);
+    let peers = peers.map(|(last, zid)| {
         let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
         sim.tcp_stand_in_dialling(host, listener, zid, WhatAmI::Client)
     });
     sim.reads_until(&engine, "both peers' links", || {
-        engine.faces_up() == 2 && peers.iter().all(StandIn::established)
+        engine.faces_up() == COUNT && peers.iter().all(StandIn::established)
     });
     (engine, peers)
 }
@@ -167,6 +180,172 @@ fn no_link_ends_for_the_callbacks_of_what_a_read_holds() {
                     "a peer found the session silent past its lease: {shape}"
                 );
                 SessionDrive::close(&*engine);
+            }
+        }
+    });
+}
+
+/// Values that come while the callbacks run leave the session no longer silent than the interval of
+/// its KeepAlives and one callback: a KeepAlive that came due in a callback leaves before the next
+/// begins, whether the next value came with the last one, waits in the link's stack or is read by a
+/// later pass. The session sends two KeepAlives in a lease, each paced after its last send, and hears
+/// a value each `gap_ms`, the first at any place in the KeepAlives' interval; the values' link stands
+/// alone or beside a silent one. CONTROL: the values wait behind one another where they come faster
+/// than their callbacks run, and the session sends KeepAlives. Turned red by a callback begun with no
+/// look at the KeepAlives (`Session::keep_links_at`).
+#[cfg(feature = "keep-alive-after-send")]
+#[test]
+fn no_callback_begins_behind_a_keep_alive_that_came_due() {
+    use std::cell::RefCell;
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::policy::KeepAlivePace;
+    use wz_session_core::session_init_params::KeepAliveConf;
+
+    thread_local! {
+        /// The peer that sends the values, which the callbacks on this thread have send.
+        static SENDS: RefCell<Option<StandIn>> = const { RefCell::new(None) };
+    }
+
+    /// How the test has the session read.
+    #[derive(Clone, Copy, Debug)]
+    enum Read {
+        Step,
+        All,
+        One,
+    }
+
+    const COUNT: usize = 24;
+    const LEASE_MS: u64 = 1_000;
+    const INTERVAL_MS: u64 = 500;
+
+    /// What the session's watcher noted: how many KeepAlives it had sent, when the last left, the
+    /// longest silence at a callback's end and the most values that waited behind one.
+    #[derive(Clone, Copy, Default)]
+    struct Noted {
+        sent: usize,
+        spoke_us: u64,
+        silent_us: u64,
+        waited: usize,
+    }
+
+    /// Have the peer send the values whose time came by `now_us`, a value each `gap_ms` from
+    /// `from_us`: how many it sent so far.
+    fn sends(now_us: u64, from_us: u64, gap_ms: u64, sent: &mut usize) -> usize {
+        SENDS.with_borrow(|peer| {
+            let peer = peer.as_ref().expect("the peer that sends");
+            while *sent < COUNT && from_us + *sent as u64 * gap_ms * 1000 <= now_us {
+                peer.push(KEY, &VALUES[*sent..=*sent]);
+                peer.turn_alone();
+                *sent += 1;
+            }
+        });
+        *sent
+    }
+
+    fn noted<const PEERS: usize>(
+        (seed, several): (u64, bool),
+        (first_ms, callback_ms, gap_ms, by): (u64, u64, u64, Read),
+        peers: [(u8, u8); PEERS],
+    ) -> Noted {
+        let sim = Sim::new(seed);
+        let after_last_send = |config: &mut CoopConfig, policy: &mut SessionPolicy| {
+            config.keep_alive = KeepAliveConf::new(2);
+            policy
+                .select_keep_alive_pace(KeepAlivePace::AfterLastSend)
+                .expect("a build of keep-alive-after-send holds after-last-send");
+        };
+        let (engine, peers) = beside_peers(&sim, several, LEASE_MS, after_last_send, peers);
+        let mut peers = peers.into_iter();
+        SENDS.set(peers.next());
+        let clock = sim.clock();
+        let noted = Arc::<Mutex<Noted>>::default();
+        let sent = Arc::<Mutex<usize>>::default();
+        let from_us = Arc::<Mutex<u64>>::default();
+        let heard = {
+            let (clock, noted) = (clock.clone(), noted.clone());
+            let (sent, from_us) = (sent.clone(), from_us.clone());
+            let session = EngineHold::downgrade(&engine);
+            heard_by(&engine, move |count| {
+                let session = session.upgrade().expect("the session that calls back");
+                let mut noted = noted.lock().unwrap();
+                let keep_alives = session.takes.keep_alives.load(Ordering::SeqCst);
+                if keep_alives != noted.sent {
+                    (noted.sent, noted.spoke_us) = (keep_alives, clock.now_us());
+                }
+                clock.advance_ms(callback_ms);
+                let now_us = clock.now_us();
+                noted.silent_us = noted.silent_us.max(now_us - noted.spoke_us);
+                let sent = sends(
+                    now_us,
+                    *from_us.lock().unwrap(),
+                    gap_ms,
+                    &mut sent.lock().unwrap(),
+                );
+                noted.waited = noted.waited.max(sent - count);
+            })
+        };
+        sim.rest(&engine);
+        *noted.lock().unwrap() = Noted {
+            sent: engine.takes.keep_alives.load(Ordering::SeqCst),
+            spoke_us: clock.now_us(),
+            ..Noted::default()
+        };
+        *from_us.lock().unwrap() = clock.now_us() + first_ms * 1000;
+        while heard.lock().unwrap().len() < COUNT {
+            if sends(
+                clock.now_us(),
+                *from_us.lock().unwrap(),
+                gap_ms,
+                &mut sent.lock().unwrap(),
+            ) == heard.lock().unwrap().len()
+            {
+                clock.advance_ms(1);
+            }
+            match by {
+                Read::Step => drop(SessionDrive::step_once(&*engine, 0)),
+                Read::All => drop(SessionDrive::read(&*engine, false)),
+                Read::One => drop(SessionDrive::read(&*engine, true)),
+            }
+            // What the read sent, it sent by now.
+            let mut noted = noted.lock().unwrap();
+            if engine.takes.keep_alives.load(Ordering::SeqCst) != noted.sent {
+                (noted.sent, noted.spoke_us) = (
+                    engine.takes.keep_alives.load(Ordering::SeqCst),
+                    clock.now_us(),
+                );
+            }
+        }
+        SessionDrive::close(&*engine);
+        SENDS.set(None);
+        let noted = *noted.lock().unwrap();
+        noted
+    }
+    each_way_to_read(|seed, several| {
+        for (callback_ms, gap_ms) in [(300, 100), (400, 100), (200, 50), (450, 200), (400, 400)] {
+            for first_ms in [0, 100, 200, 300, 400] {
+                for by in [Read::Step, Read::All, Read::One] {
+                    let run = (seed, several);
+                    let scene = (first_ms, callback_ms, gap_ms, by);
+                    let alone = noted(run, scene, [(3, 0xc1)]);
+                    let beside = noted(run, scene, [(3, 0xc1), (4, 0xc2)]);
+                    for (noted, links) in [(alone, 1), (beside, 2)] {
+                        let shape = format!(
+                            "a callback of {callback_ms} ms, a value each {gap_ms} ms, the first \
+                             {first_ms} ms after the link was heard, {links} link(s), by {by:?}, \
+                             read by several: {several} (seed {seed:#x})"
+                        );
+                        assert!(noted.sent >= 4, "CONTROL: {} sent: {shape}", noted.sent);
+                        assert!(
+                            gap_ms == callback_ms || noted.waited > 3,
+                            "CONTROL: {shape}"
+                        );
+                        assert!(
+                            noted.silent_us <= (INTERVAL_MS + callback_ms + 2) * 1000,
+                            "silent for {} us: {shape}",
+                            noted.silent_us
+                        );
+                    }
+                }
             }
         }
     });

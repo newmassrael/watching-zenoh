@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: e9d08780eb0f81ca4192a38996b4ef6f0eeee94a4c73a8076870c2733d8723da
+// source-hash: ce18f711ad0c4fe6cf9c9aaed5be47ee5b1020107c564333bbaf67798e476d30
 // source: network_message.scxml
 // SCE-MAP: network_message.scxml:28 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xe9d08780eb0f81ca;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xce18f711ad0c4fe6;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade

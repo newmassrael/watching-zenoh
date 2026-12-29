@@ -97,12 +97,15 @@ pub enum GetFate {
     /// A reply that came while a call of its callback ran had no room to wait for that call's end:
     /// its callback is owed that word after what it held, where nothing cut it before.
     Short = 8,
+    /// No leg is left to send a Final, and the session's links were still to be opened as it was
+    /// asked: its callback is owed the word that a node of theirs was not asked after what it held.
+    Unlinked = 9,
 }
 
 /// Beside the fate it will end with, the byte of a standing get some peer of which will send no
-/// Final ([`GetFate::Lost`], [`GetFate::Unasked`]), or that lost a reply ([`GetFate::Short`]): read as
-/// standing, so the get
-/// goes on for the others, and as that fate once none is left.
+/// Final ([`GetFate::Lost`], [`GetFate::Unasked`], [`GetFate::Unlinked`]), or that lost a reply
+/// ([`GetFate::Short`]): read as standing, so the get goes on for the others, and as that fate once
+/// none is left.
 const CUT: u8 = 0x10;
 
 /// Whether a get of this build may tell its caller that it ended short of a Final
@@ -125,6 +128,7 @@ impl GetFate {
             6 => Self::Lost,
             7 => Self::Unasked,
             8 => Self::Short,
+            9 => Self::Unlinked,
             _ => Self::Standing,
         }
     }
@@ -140,6 +144,7 @@ impl GetFate {
                 | Self::Lost
                 | Self::Unasked
                 | Self::Short
+                | Self::Unlinked
         )
     }
 
@@ -148,7 +153,7 @@ impl GetFate {
     pub const fn cut_short(self) -> bool {
         matches!(
             self,
-            Self::TimedOut | Self::Lost | Self::Unasked | Self::Short
+            Self::TimedOut | Self::Lost | Self::Unasked | Self::Short | Self::Unlinked
         )
     }
 
@@ -164,6 +169,7 @@ impl GetFate {
             | Self::Lost
             | Self::Unasked
             | Self::Short
+            | Self::Unlinked
             | Self::Closed => {
                 matches!(self, Self::Standing)
             }
@@ -205,8 +211,8 @@ impl FateCell {
 /// A get the session waits on, every column of it in one row: the key its replies must
 /// intersect, how they are consolidated over every leg, which faces still owe their Final, when
 /// it ends unanswered, how it stands, whether a reply is
-/// handed with its timestamp, whom it was asked for, and the callback. The request id its legs carry is its handle's
-/// ([`super::request_of`]), so the row keeps none.
+/// handed with its timestamp, whom it was asked for, and the callback. The request id its legs carry
+/// is its handle's ([`super::request_of`]) but where a link keeps the session to a narrower one.
 pub struct GetRow<Key, Cb, L> {
     /// `None` for a get that takes a reply on any key (zenoh-pico's `_anyke`).
     pub(super) gate: Option<Key>,
@@ -220,6 +226,9 @@ pub struct GetRow<Key, Cb, L> {
     /// Whether a reply is handed with its timestamp (`entity-timestamp-opt-in`), read once as the
     /// get is asked.
     pub(super) expose: bool,
+    /// The request id a query's legs carry that is not its handle's
+    /// (`crate::wire_id::NarrowRequests`); 0 for one that carries its handle's, and for a snapshot.
+    pub(super) narrow: u16,
     /// The Interest id a liveliness snapshot is asked under; 0 for a query.
     #[cfg(feature = "liveliness-get")]
     pub(super) interest: crate::wire_id::InterestId,
@@ -278,6 +287,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             until,
             fate: FateCell::standing(),
             expose,
+            narrow: 0,
             #[cfg(feature = "liveliness-get")]
             interest: 0,
             #[cfg(feature = "storage-profile")]
@@ -557,6 +567,7 @@ mod tests {
             GetFate::Lost,
             GetFate::Unasked,
             GetFate::Short,
+            GetFate::Unlinked,
         ] {
             let row = row(None);
             assert!(row.give_fate(ended));
@@ -587,6 +598,7 @@ mod tests {
             GetFate::Lost,
             GetFate::Unasked,
             GetFate::Short,
+            GetFate::Unlinked,
         ] {
             assert_eq!(GetFate::of(fate as u8), fate);
             assert_eq!(GetFate::of(CUT | fate as u8), GetFate::Standing);
@@ -620,6 +632,7 @@ mod tests {
             (GetFate::Lost, GetFate::Unasked),
             (GetFate::Unasked, GetFate::Lost),
             (GetFate::Short, GetFate::Lost),
+            (GetFate::Unlinked, GetFate::Unasked),
         ] {
             let both = row(None);
             both.cut(first);

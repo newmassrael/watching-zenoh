@@ -280,7 +280,7 @@ def decl_items(data: dict) -> list[Item]:
             on = value == pol.get("default")
             items.append(Item(f"policy {pid} {value}", f"[[policy]] {pid}", stated.get(value),
                               "original_default " + ",".join(runs) if runs else None, _words(pol),
-                              not on or wz_config.DEFECT_KEY in pol
+                              not on or wz_config.DEFECT_KEY in pol or wz_config.OWNER_DEFAULT_KEY in pol
                               or (isinstance(own, dict) and own.get("zenoh-pico") == value)))
     for lim in data.get("limit", []):
         up = lim.get("upstream", {})

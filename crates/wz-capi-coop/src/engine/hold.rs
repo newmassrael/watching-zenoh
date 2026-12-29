@@ -339,6 +339,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn read_out(&self, waits: bool) -> bool {
         self.read_out_standing(waits)
     }
+
+    fn is_node(&self, node: &[u8]) -> bool {
+        self.zid.as_slice() == node
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
