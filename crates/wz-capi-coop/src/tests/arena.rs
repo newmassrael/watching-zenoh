@@ -5513,7 +5513,7 @@ fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
         plan.holding_places(&rows, &kinds).expect("the place fits");
         let at = plan.head_bytes() + plan.places().kept_places_at().offset();
         let waits = plan.waits(false, crate::arena::PlacesWait::of(&rows, &kinds));
-        (at, waits.and_then(|waits| waits.cache))
+        (at, waits.and_then(|waits| waits.places.cache))
     };
     let (at, cache) = waits(64 * PAGE);
     let bytes = 24 + 64 * PAGE;
@@ -5548,7 +5548,7 @@ fn a_plan_leaves_the_places_of_the_abis_tables_waiting() {
         let at = plan.head_bytes() + plan.places().kept_places_at().offset();
         let places = crate::arena::PlacesWait::of(&rows, &kinds);
         let waits = plan.waits(false, places).expect("places wait");
-        (at, [waits.publishers, waits.subscribers])
+        (at, [waits.places.publishers, waits.places.subscribers])
     };
     let slots = |at: usize, stride: usize, room: usize| {
         Some(WaitingSlots {
