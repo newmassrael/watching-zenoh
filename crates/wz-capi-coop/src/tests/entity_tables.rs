@@ -646,7 +646,7 @@ fn a_session_that_states_no_limit_takes_every_publisher_and_key_of_the_build() {
         Err(Refusal::TableFull)
     );
     engine.undeclare_write_filter(filters.pop().expect("a publisher"));
-    drop(keys.pop());
+    keys.pop().expect("a key").release(&*engine);
     sim.rest(&engine);
     assert!(engine.acquire_keyexpr("demo/many/past").is_ok());
     assert!(filter(&engine, FilterPlane::Subscribers, "demo/many/past").is_ok());

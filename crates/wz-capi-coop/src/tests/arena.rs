@@ -4725,10 +4725,14 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, StaticBlocks};
 
     static BLOCKS: StaticBlocks<1, { 1 << 22 }> = StaticBlocks::new();
-    // The dial role's one face, an image's room for keys and for those its peer names by id, and the
-    // declarations of a peer a build of such blocks lays rows out for: a block an image holds is
-    // sized by the sessions it opens, and what a host reserves in addresses is no session's here.
+    // The dial role's one face, an image's room for keys and for those its peer names by id, the
+    // gets, publishers and keys of its own, and the declarations of a peer a build of such blocks
+    // lays rows out for: a block an image holds is sized by the sessions it opens, and what a host
+    // reserves in addresses is no session's here.
     let limits = super::entity_tables::lowered(|l| {
+        l.select_max_pending_queries(Quota::at_most(24))?;
+        l.select_max_publishers(Quota::at_most(100))?;
+        l.select_max_declared_keyexprs(Quota::at_most(332))?;
         l.select_max_peer_keyexpr_aliases(Quota::at_most(16))?;
         l.select_max_remote_decls(Quota::at_most(caps::INLINE_REMOTE_DECLS))?;
         l.select_max_inbound_sub_interests(Quota::at_most(caps::INLINE_SUB_INTERESTS))?;

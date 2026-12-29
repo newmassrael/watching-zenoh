@@ -1105,9 +1105,9 @@ mod resident {
     }
 
     /// The gets, publishers and keys a host's session may hold are address alone at its open: over the
-    /// system's fresh pages it makes no more of its block resident than one that states the few of a
-    /// microcontroller's image, though it reserves more. Turned red by an open that writes a row, or by
-    /// a table that lies among what an open writes.
+    /// system's fresh pages it makes the same pages of its block resident as one that states the few of
+    /// a microcontroller's image. Turned red by an open that writes a row, or by a table that lies
+    /// among what an open writes.
     #[cfg(feature = "host-pages")]
     #[test]
     fn the_rows_a_session_may_declare_are_address_alone_at_the_open() {
@@ -1141,18 +1141,20 @@ mod resident {
                 .filter_map(|(at, resident)| resident.then_some(at))
                 .collect();
             drop(engine);
-            (memory.block[1].load(Ordering::SeqCst), pages)
+            pages
         };
-        let (few_bytes, few) = opened(&FEW, few);
-        let (many_bytes, many) = opened(&MANY, SessionLimits::defaults());
-        std::println!("block {few_bytes} B holds {few:?}; block {many_bytes} B holds {many:?}");
-        assert!(many_bytes > few_bytes, "CONTROL: the rows are reserved");
+        let keys = |limits| {
+            crate::arena::entity_rows(limits)
+                .expect("under the build's")
+                .keyexprs
+        };
         assert!(
-            many.len() <= few.len(),
-            "{} pages resident, {} with few rows",
-            many.len(),
-            few.len()
+            keys(&SessionLimits::defaults()) > keys(&few),
+            "CONTROL: the session holds more"
         );
+        let few = opened(&FEW, few);
+        let many = opened(&MANY, SessionLimits::defaults());
+        assert_eq!(many, few, "the pages resident");
     }
 
     /// The rows the peers of a session may declare, or ask it to remember, are address alone at its
