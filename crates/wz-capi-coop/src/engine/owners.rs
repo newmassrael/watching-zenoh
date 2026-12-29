@@ -4041,6 +4041,50 @@ mod tests {
         assert!(matches!(marks(pool, 2, &session), CallbackWait::Marked(_)));
     }
 
+    /// The last owner not marked is given its mark where its wait reads the links on itself, in a pool one
+    /// owner wide too, and says from then on that no owner is left to read: not while another owner that
+    /// runs is unmarked, and no longer once a mark is let go of. The CONTROLS are the wait that reads
+    /// nothing, refused in the same place, and a pool with no owner at work, where none is left either.
+    /// Turned red by a mark refused to the last owner whatever its wait does (`OwnerPool::mark_here`), or
+    /// by a pool that counts an owner whose thread does not run as one left to read.
+    #[cfg(wz_replies_wait)]
+    #[test]
+    fn the_last_owner_not_marked_is_marked_where_its_wait_reads_on() {
+        use super::Marking;
+        let session = Fake::new();
+        let marks_reading = |pool: &'static OwnerPool, member: usize| {
+            let place = &pool.lay().places[member];
+            place.turning.store(session.at(), Ordering::Release);
+            let here = wz_platform::os::current_word();
+            place.word.store(here, Ordering::Release);
+            let answer = pool.mark_here(true);
+            place.word.store(0, Ordering::Release);
+            answer
+        };
+        assert!(pool(2).none_left_to_read(), "CONTROL: none runs");
+        for width in [1, 2] {
+            let pool = owners_by_hand(width);
+            assert!(!pool.none_left_to_read(), "{width} wide");
+            let mut held = Vec::new();
+            for member in 0..width {
+                assert!(!pool.none_left_to_read(), "{width} wide, before {member}");
+                let last = member + 1 == width;
+                if last {
+                    let refused = marks(pool, member, &session);
+                    assert!(matches!(refused, CallbackWait::Refused(_)), "CONTROL");
+                }
+                let Marking::Marked(mark) = marks_reading(pool, member) else {
+                    panic!("{width} wide: the owner {member} is refused its mark");
+                };
+                held.push(mark);
+            }
+            assert!(pool.none_left_to_read(), "{width} wide");
+            assert!(matches!(marks_reading(pool, 0), Marking::MarkedAlready));
+            drop(held.pop());
+            assert!(!pool.none_left_to_read(), "{width} wide, one let go of");
+        }
+    }
+
     /// The wait that would hold the last of the receive buffers a session's links share is refused,
     /// told how many of the session's waits they leave room for, while a turn of another session,
     /// whose links share others, is marked. CONTROL: a session each of whose faces has a buffer of

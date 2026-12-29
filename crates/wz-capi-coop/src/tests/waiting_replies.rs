@@ -251,9 +251,12 @@ fn value(number: usize) -> &'static [u8] {
     &values[number]
 }
 
-/// The numbers of the values the session's subscriber on `demo/beside/**` heard, in order.
+/// The numbers of the values the session's subscriber on `demo/beside/**` heard, in order, and the
+/// subscriber's row.
 #[cfg(all(feature = "listen", wz_reads_on))]
-fn values_heard(engine: &EngineHold<IpEngine>) -> Arc<Mutex<Vec<usize>>> {
+fn values_heard(
+    engine: &EngineHold<IpEngine>,
+) -> (Arc<Mutex<Vec<usize>>>, wz_capi_port::EntityRow) {
     use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
     use wz_session_core::locality::Locality;
     let heard = Arc::<Mutex<Vec<usize>>>::default();
@@ -264,7 +267,7 @@ fn values_heard(engine: &EngineHold<IpEngine>) -> Arc<Mutex<Vec<usize>>> {
         let number = u16::from_le_bytes([value[0], value[1]]);
         into.lock().unwrap().push(usize::from(number));
     });
-    engine
+    let declared = engine
         .declare_entity_on_wire(
             "demo/beside/**",
             WireKey::literal(),
@@ -272,7 +275,7 @@ fn values_heard(engine: &EngineHold<IpEngine>) -> Arc<Mutex<Vec<usize>>> {
             ListenerAsk::subscriber(Locality::Any, hears),
         )
         .expect("the session declares the subscriber");
-    heard
+    (heard, declared.id)
 }
 
 /// What the other peer puts while a reply waits, more than its link's buffer holds, is read off its
@@ -335,7 +338,7 @@ fn what_another_link_brings_beside_a_waiting_reply_is_kept_in_order() {
                 at: beside,
                 closes,
                 made: std::rc::Rc::default(),
-                heard: values_heard(&engine),
+                heard: values_heard(&engine).0,
             };
             let of_puts = puts.clone();
             sim.beside_withheld_room(move || put_more(of_puts));
@@ -353,6 +356,81 @@ fn what_another_link_brings_beside_a_waiting_reply_is_kept_in_order() {
             sim.rest(&engine);
             let up = if closes { 1 } else { 2 };
             assert_eq!(engine.faces_up(), up, "{of}");
+        });
+    }
+}
+
+/// A session closed, or the subscriber undeclared, while a reply waits in a callback with values of
+/// another link's kept: none of them reaches the subscriber then. The close ends the wait, the replies
+/// behind it refused, with no wait for room spent, and the callback returns to a session that is
+/// closed; the subscriber's end leaves every reply told sent. The CONTROL is that values were put
+/// before. Turned red by what was kept handed to a subscriber that is gone, or by a wait that goes on
+/// past the end of its session.
+#[cfg(all(feature = "listen", wz_reads_on))]
+#[test]
+fn an_end_beside_a_waiting_reply_hands_over_nothing_kept() {
+    use wz_capi_port::SessionDrive;
+    /// The values put before the end: past a link's buffer, within what is kept beside it.
+    const PUT: usize = 48;
+    let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    for closes in [true, false] {
+        each_seed(|seed| {
+            let of = format!("closes {closes}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let other = std::rc::Rc::new(sim.tcp_stand_in(beside, 0xc9, CatchAll::None));
+            let (engine, told) = answering(&sim, &[STAND_IN_AT, beside]);
+            let (heard, row) = values_heard(&engine);
+            let ended_us = std::rc::Rc::new(std::cell::Cell::new(None));
+            let (puts, ends, at_us, clock) =
+                (other.clone(), engine.clone(), ended_us.clone(), sim.clock());
+            sim.beside_withheld_room(move || {
+                for number in 0..PUT {
+                    puts.push("demo/beside/a", value(number));
+                    puts.turn_alone();
+                }
+                beside_the_next_withheld_room(move || {
+                    assert_eq!(super::sim::unread_from(beside), 0, "CONTROL: all read");
+                    at_us.set(Some(clock.now_us()));
+                    if closes {
+                        SessionDrive::close(&*ends);
+                    } else {
+                        let _ = ends.undeclare_entity(row);
+                        room_again(STAND_IN_AT);
+                    }
+                });
+            });
+            sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            sim.rest(&engine);
+            sim.withhold_room(STAND_IN_AT);
+            router.send(Command::Query(RID, "demo/long/a"));
+            if closes {
+                sim.steps_until_closed(&engine, "the close");
+            } else {
+                sim.steps_until(&engine, 0, "the callback to return", || {
+                    told.lock().unwrap().len() >= usize::from(REPLIES)
+                });
+                sim.give_room(STAND_IN_AT);
+                sim.rest(&engine);
+            }
+            let ended_us = ended_us.get().expect("CONTROL: a wait was made");
+            let told = told.lock().unwrap().clone();
+            assert_eq!(
+                told.len(),
+                usize::from(REPLIES),
+                "the callback returned, {of}"
+            );
+            let (last, last_us) = told[told.len() - 1];
+            assert_eq!(last.is_err(), closes, "{of}");
+            if closes {
+                assert!(
+                    last_us - ended_us < WAIT_US,
+                    "{last_us} from {ended_us}, {of}"
+                );
+            }
+            assert!(heard.lock().unwrap().is_empty(), "{of}");
         });
     }
 }
@@ -448,11 +526,33 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
     });
 }
 
+/// The peer of the link the session made last was told KeepAlives enough to keep it through the
+/// `took_ms` the session's writes were recorded (`Sim::record_writes_from`).
+#[cfg(all(
+    feature = "listen",
+    any(wz_reads_on, all(wz_runtime_link_owes, not(feature = "threads")))
+))]
+fn the_last_link_was_kept(sim: &Sim, took_ms: u64, seed: u64) {
+    /// A `KeepAlive` as a stream carries it, behind its length.
+    const KEEP_ALIVE: [u8; 3] = [1, 0, 0x04];
+    let streams = sim.recorded_writes();
+    let alive = |stream: &Vec<u8>| {
+        let batches = stream.windows(KEEP_ALIVE.len());
+        batches.filter(|batch| *batch == KEEP_ALIVE).count() as u64
+    };
+    let told = streams.last().map_or(0, alive);
+    assert!(
+        told * super::ROUTER_LEASE_MS > took_ms,
+        "the other link heard {told} in {took_ms} ms, seed {seed:#x}"
+    );
+}
+
 /// Replies whose peer reads slowly wait in their callback for as long as it reads, past the lease and
 /// past every wait for room: each is told sent, the link stays, and the peer has them whole. The
+/// session's other link stays too, its peer told KeepAlives meanwhile and heard by those it sent. The
 /// CONTROL is the time the callback took. Turned red by a wait bounded by the clock and not by what the
-/// peer took (`Session::reply_left_us`), or by a lease that ends the link its own reader could not read
-/// meanwhile.
+/// peer took (`Session::reply_left_us`), by a lease that ends the link its own reader could not read
+/// meanwhile, or by a wait that leaves the other link silent (`Session::keep_links`).
 #[cfg(wz_runtime_link_owes)]
 #[test]
 fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
@@ -462,15 +562,24 @@ fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
     const REPLIES: u8 = 32;
     use wz_session_core::qos::{CongestionControl, Priority};
     use wz_session_core::sample::QosLevel;
+    let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    let dial: &[_] = if cfg!(all(feature = "listen", wz_reads_on)) {
+        &[STAND_IN_AT, beside]
+    } else {
+        &[STAND_IN_AT]
+    };
     each_seed(|seed| {
         for asked in [CongestionControl::Block, CongestionControl::Drop] {
             let sim = Sim::new(seed);
             let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-            let (engine, told) = answering_with(REPLIES, &sim, &[STAND_IN_AT]);
+            let _other = sim.tcp_stand_in(beside, 0xc9, CatchAll::None);
+            let (engine, told) = answering_with(REPLIES, &sim, dial);
             sim.steps_until(&engine, 0, "the router to see the queryable", || {
                 router.seen(|s| s.declares) >= 1
             });
             sim.rest(&engine);
+            #[cfg(all(feature = "listen", wz_reads_on))]
+            sim.record_writes_from(super::sim::SESSION_HOST);
             sim.fill_stack_of(STAND_IN_AT, Some(US_A_BYTE));
             let began = sim.clock().now_us();
             let qos = QosLevel::from_parts(Priority::Data, asked, false);
@@ -482,9 +591,11 @@ fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
             assert!(took_ms > super::ROUTER_LEASE_MS, "CONTROL: {took_ms} ms");
             let came: Vec<_> = told.lock().unwrap().iter().map(|(came, _)| *came).collect();
             assert_eq!(came, [Ok(()); REPLIES as usize], "seed {seed:#x}");
+            #[cfg(all(feature = "listen", wz_reads_on))]
+            the_last_link_was_kept(&sim, took_ms, seed);
             sim.read_full_stack_at(Some(1));
             sim.steps_with_time(&engine, 1, "the answer to be read", || {
-                assert_eq!(engine.faces_up(), 1, "the link stays, seed {seed:#x}");
+                assert_eq!(engine.faces_up(), dial.len(), "each stays, seed {seed:#x}");
                 heard_of(&router, RID).2 == 1
             });
             let came: Vec<_> = heard(&router)
@@ -602,20 +713,7 @@ fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
         let took_ms = (sim.clock().now_us() - began) / 1_000;
         assert!(took_ms > super::ROUTER_LEASE_MS, "CONTROL: {took_ms} ms");
         #[cfg(all(feature = "listen", not(feature = "threads")))]
-        {
-            /// A `KeepAlive` as a stream carries it, behind its length.
-            const KEEP_ALIVE: [u8; 3] = [1, 0, 0x04];
-            let streams = sim.recorded_writes();
-            let alive = |stream: &Vec<u8>| {
-                let batches = stream.windows(KEEP_ALIVE.len());
-                batches.filter(|batch| *batch == KEEP_ALIVE).count() as u64
-            };
-            let told = streams.last().map_or(0, alive);
-            assert!(
-                told * super::ROUTER_LEASE_MS > took_ms,
-                "the other link heard {told} in {took_ms} ms, seed {seed:#x}"
-            );
-        }
+        the_last_link_was_kept(&sim, took_ms, seed);
         engine.release_query(row);
         sim.read_full_stack_at(Some(1));
         sim.steps_with_time(&engine, 1, "the answer to be read", || {

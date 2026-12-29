@@ -15779,6 +15779,70 @@ mod tests {
         assert_eq!(read(site_face_row(None, &end)), Some(false), "no link");
     }
 
+    /// The wait of the reader's own reply waits for the input of every link it reads on, one that owes
+    /// nothing among them, and for the room of those that owe. A link that reads no more now and owes
+    /// nothing is not in it, nor is one whose peer left, whose own end the reader's next step meets;
+    /// the peer of the link the reply waits on ends the wait as it leaves. The CONTROL is the same
+    /// links gathered for a send. Turned red by a wait for the links that owe alone, by one that a
+    /// link with no room for its input ends again and again, or by another link's end that ends it.
+    #[cfg(feature = "session-unicast-accept")]
+    #[cfg(wz_link_owes)]
+    #[test]
+    fn a_readers_wait_waits_for_the_input_of_every_link_it_reads_on() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let placed = |on: usize, owes: bool, ahead: Option<bool>| {
+            let task = local.spawn_local(async { DriverOutcome::Terminated });
+            let on = WaitOn::Socket(on);
+            Link::Placed(wire_over(
+                session(true, None),
+                task,
+                Waited { on, owes, ahead },
+            ))
+        };
+        let mut faces = supervisor(placed(3, true, Some(true)), 4);
+        for (at, ahead) in [(1, None), (2, Some(false)), (3, Some(true))] {
+            let face = TestFace {
+                life: idle_life(),
+                id: FaceId::try_from(at).unwrap_or(FaceId::MAX),
+                link: placed(3 + at, false, ahead),
+            };
+            assert!(faces.place_face(at, face).is_ok(), "room for each face");
+        }
+        let own = LinkWait::input_or_room(WaitOn::Socket(3));
+        let gathered = |reads_on| faces.links.owing_waits(&faces.table, reads_on);
+        assert_eq!(*gathered(None).expect("no peer left"), [own], "CONTROL");
+        let waits = [own, LinkWait::input(WaitOn::Socket(6))];
+        assert_eq!(
+            *gathered(Some(0)).expect("the reply's link stands"),
+            waits[..OwingWaits::ROWS.min(waits.len())]
+        );
+        assert!(gathered(Some(1)).is_none(), "its own link's peer left");
+    }
+
+    /// A row read on into a store says once that its link holds input its read was not told of, and a
+    /// row whose place another holder has, or that holds no link, is neither read on nor taken back
+    /// into, so no step reads its link before what the store keeps. Turned red by a row that says so at
+    /// each look, or by one that answers a link it did not reach as taken back.
+    #[cfg(all(wz_link_owes, any(unix, windows)))]
+    #[test]
+    fn a_row_is_read_on_and_taken_back_into_by_the_holder_of_its_place() {
+        let store = crate::session_drive::KeptInput::of(64);
+        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+        let end = Rc::new(HeldEnd::default());
+        let row = site_face_row(Some(held_parts(&aborted, &ended)), &end);
+        row.site.facts().tell(ReadFacts {
+            established: true,
+            ..ReadFacts::default()
+        });
+        let both = |row: &SiteFaceRow| (read_row_ahead(row, &store), take_row_back(row, &store));
+        let beside = row.site.lend(|_| both(row));
+        assert_eq!(beside, Some((false, false)), "another holder's");
+        assert_eq!(both(row), (true, true));
+        assert_eq!(both(row), (false, true), "told already");
+        assert_eq!(both(site_face_row(None, &end)), (false, false), "no link");
+    }
+
     /// More links owing a write than [`OwingWaits`] holds, each keeping its rest in its own slot,
     /// fill the waits from the first that owes, the wait being for the first, and the rest are left
     /// to the write after it. Turned red by a gathering that names the excess as a fault or loses the
