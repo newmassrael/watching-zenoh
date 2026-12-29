@@ -315,6 +315,13 @@ mod group;
 use group::GroupFaces;
 #[cfg(feature = "group")]
 pub(crate) use group::GROUP_CHAINS;
+#[cfg(all(
+    test,
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness"
+))]
+pub(crate) use group::GROUP_TICK_MS;
 #[cfg(feature = "group")]
 use group::{GroupFace, GroupPut};
 
