@@ -1090,6 +1090,9 @@ pub(super) struct RowCells {
     /// lies. Reached only by the group's notes, which the pump in the row's read slot lends, with
     /// that slot held, and by one of their bodies at a time (`GroupNotes::owed`).
     owed: core::cell::UnsafeCell<Option<OwedAnswer>>,
+    /// The id of the last Interest in what the members declared, asked as a member that was lost
+    /// returned (`GroupNotes::note_asked`): `0`, which no Interest has, before the first.
+    asked_returned: Cell<wz_session_core::wire_id::InterestId>,
     /// Whether the frame the group's read reads put off an answer its end writes
     /// (`GroupNotes::put_off_member`).
     put_off: Cell<super::replay::PutOff>,
@@ -1128,6 +1131,7 @@ impl RowCells {
             #[cfg(feature = "access-acl-multicast")]
             egress: core::cell::OnceCell::new(),
             owed: core::cell::UnsafeCell::new(None),
+            asked_returned: Cell::new(0),
             put_off: Cell::new(super::replay::PutOff::default()),
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
             told: core::sync::atomic::AtomicUsize::new(0),
@@ -2695,9 +2699,44 @@ impl<
     /// (`vendor/zenoh-pico/src/session/interest.c` @
     /// `z_result_t _z_interest_pull_resource_from_peers(_z_session_t *zn) {`).
     pub(super) fn ask_keyexprs(&self, push: &GroupTx<K, C>, interest_id: u64) {
+        self.ask_held(push, interest_id, InterestKinds::KEYEXPRS);
+    }
+
+    /// Ask the group by `interest_id` for all its members declared and hold now, as a member that
+    /// was lost returned: every kind a loss takes back, the keyexprs where the members declare
+    /// them, which they answer ahead of what is named by them. One Interest, so one datagram.
+    /// Whether it was asked: not where the session's egress rules refuse it.
+    pub(super) fn ask_returned(&self, push: &GroupTx<K, C>, interest_id: u64) -> bool {
+        #[cfg(feature = "access-acl-multicast")]
+        if told_refused(
+            push,
+            JudgedKind::Interest {
+                current: true,
+                future: false,
+                tokens: true,
+            },
+            None,
+        ) {
+            return false;
+        }
+        let entities =
+            InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS;
+        let kinds = if self.declarations().declares_keyexprs() {
+            entities | InterestKinds::KEYEXPRS
+        } else {
+            entities
+        };
+        push.join_ahead();
+        self.ask_held(push, interest_id, kinds);
+        true
+    }
+
+    /// Ask the group by `interest_id` for its members' declarations of `kinds` on any key, the
+    /// ones held now.
+    fn ask_held(&self, push: &GroupTx<K, C>, interest_id: u64, kinds: InterestKinds) {
         if let Ok(interest) = interest_exact(
             interest_id,
-            InterestKinds::KEYEXPRS,
+            kinds,
             /*current=*/ true,
             /*future=*/ false,
             None,
@@ -4134,6 +4173,12 @@ impl<T: GroupTransport> GroupPlace<T> {
     }
 }
 
+/// The row of the member whose records are handed under the tag `sender`
+/// (`MulticastDispatcher`'s, the row counted from one); `None` for the tag of no member.
+fn member_row(sender: u64) -> Option<usize> {
+    usize::try_from(sender).ok()?.checked_sub(1)
+}
+
 /// What a group's read notes each event of the group's session against before it is handed out,
 /// as only a group's events ask: the asks of its members, and its members.
 pub(super) struct GroupNotes<
@@ -4208,15 +4253,50 @@ impl<
                 }
             }
             IterationEvent::MulticastPeerLost(lost) => {
-                let row = usize::try_from(lost.sender)
-                    .ok()
-                    .and_then(|tag| tag.checked_sub(1));
+                let row = member_row(lost.sender);
                 if let Some((row, changes)) = row.and_then(|row| Some((row, table.told_at(row)?))) {
                     changes.went(reports, super::told::RowAt::Member(at, row).seat());
                 }
             }
             _ => {}
         }
+    }
+
+    /// Whether the member whose records are handed under the tag `sender` had been let go of while
+    /// it stood, and was met again (`MulticastDispatcher::returned_at`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn returned(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_some_and(|(row, table)| table.returned_at(row))
+    }
+
+    /// The group was asked by `id` for what its members declared, as one that was lost returned
+    /// (`GroupFace::ask_returned`). Under the session's lock.
+    pub(super) fn note_asked(&self, id: wz_session_core::wire_id::InterestId) {
+        self.cells().asked_returned.set(id);
+        if let Some(table) = self.member_table() {
+            table.note_asked();
+        }
+    }
+
+    /// The member whose records are handed under the tag `sender` ended its answer to the Interest
+    /// `id`: the last ask of `Self::note_asked`, or another's, which ends nothing. Under the
+    /// session's lock.
+    pub(super) fn note_answered(&self, sender: u64, id: u64) {
+        if id != u64::from(self.cells().asked_returned.get()) {
+            return;
+        }
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_answered(row);
+        }
+    }
+
+    /// The group's member table, where a join seated one.
+    fn member_table(&self) -> Option<&MemberTable> {
+        // SAFETY: as `Self::tell_member`'s: under the session's lock, and nothing but words shared
+        // for writes is written through it.
+        unsafe { self.slot.members().read() }
     }
 
     /// The member the record being handed came from, by the id its JOIN gave, as the read named it

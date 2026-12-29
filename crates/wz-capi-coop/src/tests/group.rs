@@ -5227,7 +5227,7 @@ mod alive {
         each_seed, member_config, members_know_each_other, open_member, Network, Turns,
         WorldMember, GROUP,
     };
-    use crate::tests::group_said::{beacon, hand_in};
+    use crate::tests::group_said::{beacon, hand_in, walk_datagram};
 
     /// What a liveliness subscriber heard: each sample as its kind and key.
     pub(super) type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
@@ -5726,6 +5726,136 @@ mod alive {
                     SessionDrive::close(&**member);
                 }
             }
+        });
+    }
+
+    /// The ask of a member heard again is one datagram, which the group may lose: it is asked for
+    /// again at a JOIN of the member's until it answers, and its token is told alive once. The
+    /// CONTROL is the return with nothing told while the member hears nothing. Turned red by a
+    /// return asked for once (`MulticastDispatcher::asks_returned`), or by a repeated answer told
+    /// again. Run under each seed of `SEEDS`.
+    #[test]
+    fn a_member_heard_again_that_missed_the_ask_is_asked_again() {
+        use LivelinessSampleKind::{Delete, Put};
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let (members, heard) = three_that_say(&turns, &network, false);
+            *network.unheard.lock().unwrap() = vec![(2, 1)];
+            turns.until("CONTROL: the token of the member not heard to go", || {
+                !heard.lock().unwrap().is_empty()
+            });
+            assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())]);
+            let before = frames_of(&network, 1);
+            // The member is heard again, and hears nothing of the first yet.
+            *network.unheard.lock().unwrap() = vec![(1, 2)];
+            turns.until("the member to return", || {
+                members[0].group_member_zids().len() == 2
+            });
+            turns.for_ms(300);
+            assert!(frames_of(&network, 1) > before, "CONTROL: asked for");
+            assert_eq!(taken(&heard), [], "CONTROL: and answered by nobody");
+            network.unheard.lock().unwrap().clear();
+            turns.until("the token of the member asked again", || {
+                !heard.lock().unwrap().is_empty()
+            });
+            turns.for_ms(200);
+            let asked = frames_of(&network, 1);
+            turns.for_ms(3_000);
+            assert_eq!(taken(&heard), [(Put, OF_TWO.to_owned())]);
+            assert_eq!(frames_of(&network, 1), asked, "heard whole, asked no more");
+            for member in &members {
+                SessionDrive::close(&**member);
+            }
+        });
+    }
+
+    /// An answer of a member heard again that ends with one of its declarations lost is no whole
+    /// one: its frames' numbers say so, and it is asked for again, what it held before told once.
+    /// The CONTROL is the ask at the return. Turned red by a Final read as the end of a whole
+    /// answer though a number before it is missing (`MulticastDispatcher::note_answered`), or by
+    /// one that names an ask before the last (`GroupNotes::note_answered`). Run under each seed of
+    /// `SEEDS`.
+    #[test]
+    fn a_returned_members_answer_with_a_declaration_lost_is_asked_for_again() {
+        use wz_session_core::network_message::NetworkMessage;
+        use LivelinessSampleKind::{Delete, Put};
+        const MEMBER: u8 = 9;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+            hand_in(&network, 1, MEMBER, &says_two(MEMBER, 600, OF_TWO));
+            turns.until("CONTROL: the member's tokens to be told alive", || {
+                heard.lock().unwrap().len() == 2
+            });
+            taken(&heard);
+            turns.until("the member's tokens to go at its lease", || {
+                heard.lock().unwrap().len() == 2
+            });
+            assert!(taken(&heard).iter().all(|(kind, _)| *kind == Delete));
+            // The ids of the Interests in what stands now alone, which the subscriber's is not.
+            let asked = || {
+                let mut ids = Vec::new();
+                for (_, datagram) in &*network.datagrams.lock().unwrap() {
+                    walk_datagram(datagram, |message| {
+                        if let Some(NetworkMessage::Interest(asked)) = message {
+                            ids.extend((asked.c() && !asked.f()).then_some(asked.interest_id));
+                        }
+                    });
+                }
+                ids
+            };
+            assert_eq!(asked(), [], "CONTROL: nothing is asked before the return");
+            let answer = |id: u64, frames: &[u64]| {
+                let token = |of, key| {
+                    fx::declare_envelope_decl_token_with_interest(
+                        fx::decl_token(of, 0, Some(key)),
+                        id,
+                    )
+                };
+                for frame in frames {
+                    let declare = match frame {
+                        0 => token(4, SHARED),
+                        1 => token(5, OF_TWO),
+                        _ => fx::declare_envelope_decl_final_with_interest(id),
+                    };
+                    let datagram = encode_frame_with_declare(*frame, fx::stamped(declare), true);
+                    hand_in(&network, 1, MEMBER, &datagram);
+                }
+            };
+            hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+            turns.until("CONTROL: the ask at the return", || asked().len() == 1);
+            answer(asked()[0], &[0, 2]);
+            turns.until("the token that came", || !heard.lock().unwrap().is_empty());
+            assert_eq!(taken(&heard), [(Put, SHARED.to_owned())]);
+            for _ in 0..2 {
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+            }
+            turns.until("the ask for the answer with a hole", || asked().len() == 2);
+            // The end of the first ask's answer ends none of the second's.
+            let of_the_first =
+                fx::stamped(fx::declare_envelope_decl_final_with_interest(asked()[0]));
+            let datagram = encode_frame_with_declare(0, of_the_first, true);
+            hand_in(&network, 1, MEMBER, &datagram);
+            for _ in 0..4 {
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+            }
+            turns.until("the ask past another's end", || asked().len() == 3);
+            answer(asked()[2], &[0, 1, 2]);
+            turns.until("the token that was lost", || {
+                !heard.lock().unwrap().is_empty()
+            });
+            for _ in 0..8 {
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                turns.for_ms(20);
+            }
+            assert_eq!(taken(&heard), [(Put, OF_TWO.to_owned())]);
+            assert_eq!(asked().len(), 3, "heard whole, asked no more");
+            SessionDrive::close(&*session);
         });
     }
 
