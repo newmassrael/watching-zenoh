@@ -168,7 +168,7 @@ mod by_zid {
                 live.0
                     .faces
                     .placed()
-                    .find(|(_, place)| reaches(FaceRec::facts(place), peer))
+                    .find(|(_, place)| reaches(FaceRec::sent_to(place), peer))
                     .map(|(at, place)| (at, place.id))
             })?;
             if !proven {

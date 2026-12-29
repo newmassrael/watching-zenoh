@@ -220,6 +220,15 @@ pub const ZEXT_WRITE_FALLBACK_NONE: u8 = 0;
 #[cfg(feature = "publication-fallback")]
 pub const ZEXT_WRITE_FALLBACK_GROUP: u8 = 1;
 
+/// `destination_by` of a put's options: the program chose the node `destination` names, which the
+/// session's `targeted-publication` lets it do.
+#[cfg(feature = "publication-fallback")]
+pub const ZEXT_DESTINATION_BY_PROGRAM: u8 = 0;
+/// `destination_by` of a put's options: the library chose the node itself, as a transfer endpoint
+/// does with the one node whose link had no room for what it put to the key.
+#[cfg(feature = "publication-fallback")]
+pub const ZEXT_DESTINATION_BY_LIBRARY: u8 = 1;
+
 /// `targets_mode` of a write's options: the write goes to every node `targets` names or to none.
 #[cfg(feature = "publication-reached-targets")]
 pub const ZEXT_TARGETS_ALL_OR_NONE: u8 = 0;
@@ -342,9 +351,13 @@ pub struct zext_put_options_t {
     /// refuses one by the sized-struct rule.
     #[cfg(feature = "publication-fallback")]
     pub fallback: u8,
+    /// Who chose the one node `destination` names: `ZEXT_DESTINATION_BY_PROGRAM`, or
+    /// `ZEXT_DESTINATION_BY_LIBRARY`, whose choice `targeted-publication` is not asked of.
+    #[cfg(feature = "publication-fallback")]
+    pub destination_by: u8,
     /// Zero.
     #[cfg(feature = "publication-fallback")]
-    pub reserved_fallback: [u8; 7],
+    pub reserved_fallback: [u8; 6],
     /// Where what became of each send of the write is written, link by link; null for no report.
     #[cfg(feature = "publication-fallback")]
     pub link_report: *mut crate::link_report::zext_link_report_t,
@@ -473,18 +486,54 @@ impl QosBytes {
 #[cfg(feature = "publication-options")]
 struct Stated {
     qos: StatedLevels,
-    /// The node the write goes to alone.
-    destination: Option<SessionZid>,
-    /// The nodes the write goes to, all of them or none, or those reached.
+    to: Reach,
+}
+
+/// The nodes a write's options send it to.
+#[cfg(feature = "publication-options")]
+#[derive(Clone, Copy)]
+enum Reach {
+    /// Every node.
+    Everyone,
+    /// One node alone.
+    Node(StatedNode),
+    /// The nodes of a set, all of them or none, or those reached.
     #[cfg(feature = "publication-targets")]
-    targets: Option<Targets>,
-    /// Where a write to one node goes when no established link reaches that node.
+    Set(Targets),
+}
+
+/// The one node a write goes to, and what is said of a write to one node alone.
+#[cfg(feature = "publication-options")]
+#[derive(Clone, Copy)]
+struct StatedNode {
+    zid: SessionZid,
+    /// Where the write goes when no established link reaches the node.
     #[cfg(feature = "publication-fallback")]
     fallback: NodeFallback,
+    /// Whether the library chose the node itself (`ZEXT_DESTINATION_BY_LIBRARY`).
+    #[cfg(feature = "publication-fallback")]
+    by_library: bool,
 }
 
 #[cfg(feature = "publication-options")]
 impl Stated {
+    /// The one node the write goes to alone.
+    fn node(&self) -> Option<&StatedNode> {
+        match &self.to {
+            Reach::Node(node) => Some(node),
+            _ => None,
+        }
+    }
+
+    /// The set of nodes the write goes to.
+    #[cfg(feature = "publication-targets")]
+    fn targets(&self) -> Option<Targets> {
+        match self.to {
+            Reach::Set(targets) => Some(targets),
+            _ => None,
+        }
+    }
+
     /// What `members`, options this build reads whole, state: `ZEXT_ERR_UNSUPPORTED` for a QoS
     /// bit, a fallback or a way to send to a set this build does not know, `Z_EINVAL` for a value
     /// out of its range and for a node stated beside a set of them.
@@ -524,9 +573,13 @@ impl Stated {
         }?;
         // One node and a set of them name the write's reach twice.
         #[cfg(feature = "publication-targets")]
-        if destination.is_some() && targets.is_some() {
-            return Err(Z_EINVAL);
-        }
+        let everyone = match targets {
+            Some(_) if destination.is_some() => return Err(Z_EINVAL),
+            Some(targets) => Reach::Set(targets),
+            None => Reach::Everyone,
+        };
+        #[cfg(not(feature = "publication-targets"))]
+        let everyone = Reach::Everyone;
         // A fallback falls back from the one node a write is addressed to: another value, or one
         // with no node, states nothing this build sends.
         #[cfg(feature = "publication-fallback")]
@@ -535,14 +588,23 @@ impl Stated {
             ZEXT_WRITE_FALLBACK_GROUP if destination.is_some() => NodeFallback::Groups,
             _ => return Err(ZEXT_ERR_UNSUPPORTED),
         };
-        Ok(Self {
-            qos,
-            destination,
-            #[cfg(feature = "publication-targets")]
-            targets,
-            #[cfg(feature = "publication-fallback")]
-            fallback,
-        })
+        // Whose choice the one node was says nothing of a write to none.
+        #[cfg(feature = "publication-fallback")]
+        let by_library = match members.destination_by {
+            ZEXT_DESTINATION_BY_PROGRAM => false,
+            ZEXT_DESTINATION_BY_LIBRARY if destination.is_some() => true,
+            _ => return Err(ZEXT_ERR_UNSUPPORTED),
+        };
+        let to = destination.map_or(everyone, |zid| {
+            Reach::Node(StatedNode {
+                zid,
+                #[cfg(feature = "publication-fallback")]
+                fallback,
+                #[cfg(feature = "publication-fallback")]
+                by_library,
+            })
+        });
+        Ok(Self { qos, to })
     }
 }
 
@@ -671,6 +733,8 @@ struct WriteMembers {
     #[cfg(feature = "publication-fallback")]
     fallback: u8,
     #[cfg(feature = "publication-fallback")]
+    destination_by: u8,
+    #[cfg(feature = "publication-fallback")]
     link_report: *mut crate::link_report::zext_link_report_t,
     #[cfg(feature = "publication-reached-targets")]
     targets_mode: u8,
@@ -678,8 +742,8 @@ struct WriteMembers {
 
 /// Whether the reserved bytes of the members a write's options hold past its set are zero.
 #[cfg(feature = "publication-fallback")]
-fn fallback_reserved_zero<const N: usize>(
-    fallback: &[u8; 7],
+fn fallback_reserved_zero<const F: usize, const N: usize>(
+    fallback: &[u8; F],
     link_report: &[u8; N],
     #[cfg(feature = "publication-reached-targets")] targets_mode: &[u8; 7],
 ) -> bool {
@@ -687,7 +751,7 @@ fn fallback_reserved_zero<const N: usize>(
     if *targets_mode != [0; 7] {
         return false;
     }
-    *fallback == [0; 7] && *link_report == [0; N]
+    *fallback == [0; F] && *link_report == [0; N]
 }
 
 /// The options struct of one write door.
@@ -785,6 +849,8 @@ impl zext_put_options_t {
             #[cfg(feature = "publication-fallback")]
             fallback: self.fallback,
             #[cfg(feature = "publication-fallback")]
+            destination_by: self.destination_by,
+            #[cfg(feature = "publication-fallback")]
             link_report: self.link_report,
             #[cfg(feature = "publication-reached-targets")]
             targets_mode: self.targets_mode,
@@ -854,6 +920,9 @@ impl zext_delete_options_t {
             target_count: self.target_count,
             #[cfg(feature = "publication-fallback")]
             fallback: self.fallback,
+            // No library's own write is a delete or a publisher's.
+            #[cfg(feature = "publication-fallback")]
+            destination_by: ZEXT_DESTINATION_BY_PROGRAM,
             #[cfg(feature = "publication-fallback")]
             link_report: self.link_report,
             #[cfg(feature = "publication-reached-targets")]
@@ -941,18 +1010,6 @@ pub(crate) struct WriteStatements {
     /// (`ZEXT_AFTER_ANSWER_LEFT`).
     #[cfg(feature = "replay-cache")]
     left_to_nodes: Option<wz_capi_port::LeftPut>,
-    /// Whether the node it goes to is the library's own choice ([`put_alone`]), which
-    /// `targeted-publication` is not asked of.
-    #[cfg(all(
-        not(wz_additional_apart),
-        feature = "publication-options",
-        feature = "transfer-endpoint",
-        feature = "publication-fallback",
-        feature = "face-send-places",
-        feature = "link-peer",
-        feature = "connectivity"
-    ))]
-    alone: bool,
 }
 
 impl WriteStatements {
@@ -1008,11 +1065,7 @@ impl WriteStatements {
             #[cfg(feature = "publication-options")]
             stated: Ok(Stated {
                 qos: StatedLevels::NONE,
-                destination: None,
-                #[cfg(feature = "publication-targets")]
-                targets: None,
-                #[cfg(feature = "publication-fallback")]
-                fallback: NodeFallback::Nothing,
+                to: Reach::Everyone,
             }),
             #[cfg(feature = "publication-options")]
             attachment: None,
@@ -1029,16 +1082,6 @@ impl WriteStatements {
             refused: Ok(()),
             #[cfg(feature = "replay-cache")]
             left_to_nodes: None,
-            #[cfg(all(
-                not(wz_additional_apart),
-                feature = "publication-options",
-                feature = "transfer-endpoint",
-                feature = "publication-fallback",
-                feature = "face-send-places",
-                feature = "link-peer",
-                feature = "connectivity"
-            ))]
-            alone: false,
         }
     }
 
@@ -1266,21 +1309,18 @@ impl WriteStatements {
             if self.attachment.is_some() && attaches {
                 return Err(Z_EINVAL);
             }
-            #[cfg(all(
-                not(wz_additional_apart),
-                feature = "transfer-endpoint",
-                feature = "publication-fallback",
-                feature = "face-send-places",
-                feature = "link-peer",
-                feature = "connectivity"
-            ))]
-            if self.alone {
-                return Ok(());
-            }
-            if let Some(node) = &stated.destination {
+            if let Some(node) = stated.node() {
                 let policy = policy.ok_or(ZEXT_ERR_UNSUPPORTED)?;
-                wz_session_core::peer_target::admit_publication_by(Some(node.as_slice()), policy)
-                    .map_err(target_refusal)?;
+                // The policy says what a program may name, and none named this one.
+                #[cfg(feature = "publication-fallback")]
+                if node.by_library {
+                    return Ok(());
+                }
+                wz_session_core::peer_target::admit_publication_by(
+                    Some(node.zid.as_slice()),
+                    policy,
+                )
+                .map_err(target_refusal)?;
             }
             Ok(())
         }
@@ -1317,7 +1357,7 @@ impl WriteStatements {
         addressed: impl FnOnce() -> bool,
     ) -> Result<(), ZResult> {
         let Ok(Stated {
-            targets: Some(_), ..
+            to: Reach::Set(_), ..
         }) = &self.stated
         else {
             return Ok(());
@@ -1342,14 +1382,15 @@ impl WriteStatements {
         {
             if let Ok(stated) = &self.stated {
                 stated.qos.apply(opts);
-                opts.target_peer = stated.destination;
+                let node = stated.node();
+                opts.target_peer = node.map(|node| node.zid);
                 #[cfg(feature = "publication-fallback")]
                 {
-                    opts.node_fallback = stated.fallback;
+                    opts.node_fallback = node.map_or(NodeFallback::Nothing, |node| node.fallback);
                 }
                 #[cfg(feature = "publication-targets")]
                 {
-                    opts.target_nodes = stated.targets.and_then(|targets| {
+                    opts.target_nodes = stated.targets().and_then(|targets| {
                         // SAFETY: the program's ids stand for the call, which `self` is made for.
                         unsafe { targets.nodes() }.ok()
                     });
@@ -1395,15 +1436,15 @@ impl WriteStatements {
         {
             self.stated.as_ref().is_ok_and(|stated| {
                 #[cfg(feature = "publication-reached-targets")]
-                let set = stated.targets.is_some_and(|targets| !targets.reached);
+                let set = stated.targets().is_some_and(|targets| !targets.reached);
                 #[cfg(all(
                     feature = "publication-targets",
                     not(feature = "publication-reached-targets")
                 ))]
-                let set = stated.targets.is_some();
+                let set = stated.targets().is_some();
                 #[cfg(not(feature = "publication-targets"))]
                 let set = false;
-                stated.destination.is_none() && !set
+                stated.node().is_none() && !set
             })
         }
         #[cfg(all(
@@ -1462,7 +1503,7 @@ impl WriteStatements {
         #[cfg(feature = "publication-fallback")]
         {
             let nodes = (self.stated.as_ref().ok())
-                .and_then(|stated| stated.targets)
+                .and_then(Stated::targets)
                 // SAFETY: the program's ids stand for the call, which `self` is made for.
                 .and_then(|targets| unsafe { targets.nodes() }.ok());
             let report = self.link_report.as_ref();
@@ -1498,8 +1539,8 @@ impl WriteStatements {
         self.stated
             .as_ref()
             .ok()
-            .and_then(|stated| stated.destination.as_ref())
-            .map(SessionZid::as_slice)
+            .and_then(Stated::node)
+            .map(|node| node.zid.as_slice())
     }
 
     /// Whether a write to one node no established link reaches goes to the group that holds it:
@@ -1508,9 +1549,11 @@ impl WriteStatements {
     pub(crate) fn falls_back(&self) -> bool {
         #[cfg(feature = "publication-fallback")]
         {
-            self.stated
-                .as_ref()
-                .is_ok_and(|stated| stated.fallback == NodeFallback::Groups)
+            self.stated.as_ref().is_ok_and(|stated| {
+                stated
+                    .node()
+                    .is_some_and(|node| node.fallback == NodeFallback::Groups)
+            })
         }
         #[cfg(not(feature = "publication-fallback"))]
         {
@@ -1541,7 +1584,7 @@ impl WriteStatements {
         &self,
         sent: &Result<usize, wz_capi_port::FanoutError>,
     ) -> Option<zext_send_outcome_t> {
-        let listed = |stated: &Stated| stated.targets.is_some_and(|targets| targets.reached);
+        let listed = |stated: &Stated| stated.targets().is_some_and(|targets| targets.reached);
         self.stated.as_ref().ok().filter(|stated| listed(stated))?;
         let (made, took) = self.link_report.as_ref()?.sends();
         if took == made {
@@ -1836,52 +1879,6 @@ pub unsafe extern "C" fn zext_put(
         unsafe {
             let mut stated = WriteStatements::none();
             stated.read_options(ext);
-            write_stated((zs, keyexpr), payload, WriteOf::put(options), stated)
-        }
-    })
-}
-
-/// Whether [`put_alone`] asks no policy. The core alone holds no endpoint, whose library is the
-/// other one and puts by [`zext_put`].
-#[cfg(all(
-    not(wz_additional_apart),
-    feature = "publication-options",
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer",
-    feature = "connectivity"
-))]
-pub(crate) const ALONE_ASKS_NO_POLICY: bool = true;
-
-/// [`zext_put`] to the destination `ext` states, which the library chose itself: what it put to
-/// the key, on the one link that had no room for it. `targeted-publication` says whether a program
-/// may name a node, and none did.
-///
-/// # Safety
-/// As [`zext_put`]'s.
-#[cfg(all(
-    not(wz_additional_apart),
-    feature = "publication-options",
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer",
-    feature = "connectivity"
-))]
-pub(crate) unsafe extern "C" fn put_alone(
-    zs: *const crate::session::z_loaned_session_t,
-    keyexpr: *const crate::abi::z_loaned_keyexpr_t,
-    payload: *mut z_moved_bytes_t,
-    options: *const crate::pubsub::z_put_options_t,
-    ext: *const zext_put_options_t,
-) -> ZResult {
-    crate::ffi::guarded(|| {
-        // SAFETY: the caller's.
-        unsafe {
-            let mut stated = WriteStatements::none();
-            stated.read_options(ext);
-            stated.alone = true;
             write_stated((zs, keyexpr), payload, WriteOf::put(options), stated)
         }
     })
@@ -3227,7 +3224,7 @@ mod tests {
             "a fallback this library has no meaning for"
         );
         let reserved = zext_put_options_t {
-            reserved_fallback: [0, 0, 1, 0, 0, 0, 0],
+            reserved_fallback: [0, 1, 0, 0, 0, 0],
             ..falling(ZEXT_WRITE_FALLBACK_NONE, &node)
         };
         assert_eq!(answer(&reserved, policy), ZEXT_ERR_UNSUPPORTED);
@@ -3263,6 +3260,41 @@ mod tests {
         assert!(opts.states_link_report());
         assert_eq!(stated.finish(Z_OK), Z_OK);
         assert_eq!((report.count, report.past_capacity), (0, 0));
+    }
+
+    /// A put to a node the library chose itself is made while the session's `targeted-publication`
+    /// is off, which says what a program may name; the CONTROL, the same node of the program's, is
+    /// refused. With no node, or at a value this library has no meaning for, it is
+    /// `ZEXT_ERR_UNSUPPORTED`. Turned red by the policy asked of the library's choice, or by the
+    /// choice read with no node.
+    #[cfg(feature = "publication-fallback")]
+    #[test]
+    fn a_node_the_library_chose_is_put_to_whatever_the_policy_says() {
+        let node = z_id_t {
+            id: [0xc7, 0xd1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let mut off = SessionPolicy::defaults();
+        // A build that holds the policy on refuses the statement, and then admits the CONTROL.
+        let refuses = off
+            .select_targeted_publication(TargetedPublication::Off)
+            .is_ok();
+        let policy = Some(&off);
+        let chosen = |destination_by: u8, destination: *const z_id_t| zext_put_options_t {
+            destination,
+            destination_by,
+            ..zext_put_options_t::default()
+        };
+        if refuses {
+            let named = chosen(ZEXT_DESTINATION_BY_PROGRAM, &node);
+            assert_eq!(answer(&named, policy), ZEXT_ERR_POLICY_OFF, "CONTROL");
+        }
+        assert_eq!(
+            answer(&chosen(ZEXT_DESTINATION_BY_LIBRARY, &node), policy),
+            Z_OK
+        );
+        let nobody = chosen(ZEXT_DESTINATION_BY_LIBRARY, core::ptr::null());
+        assert_eq!(answer(&nobody, policy), ZEXT_ERR_UNSUPPORTED);
+        assert_eq!(answer(&chosen(2, &node), policy), ZEXT_ERR_UNSUPPORTED);
     }
 
     /// Put options naming `count` ids at `at`, nothing else stated.

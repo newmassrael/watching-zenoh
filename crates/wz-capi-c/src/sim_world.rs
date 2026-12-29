@@ -235,6 +235,10 @@ struct State {
     /// The bytes such streams hold, each write's with the end it goes to, in the order they were
     /// sent.
     in_flight: Vec<(End, Vec<u8>)>,
+    /// Whether a thread hands on what the streams hold ([`World::hand_on`]), and whether more came
+    /// to be handed on since it last looked.
+    handing: bool,
+    hands_again: bool,
     /// What the program calls once from inside the next write of a session, and that session's
     /// transport ([`World::calls_inside`]).
     inside: Option<(usize, Box<dyn FnOnce() + Send>)>,
@@ -737,28 +741,27 @@ impl World {
     /// Carry `bytes` from `from` to the other end of its stream: `None` for an end with no
     /// stream, or one the other end's transport refused.
     fn carry(&self, from: End, bytes: &[u8]) -> Option<wz_capi_c_link_result_t> {
-        let (to, wide, behind, lost) = {
+        let (to, wide, lost) = {
             let state = self.state();
             let to = state.peer_of(from)?;
             if state.unread == Some(to.transport) {
                 return Some(WZ_CAPI_C_LINK_WOULD_BLOCK);
             }
-            let behind = state.in_flight.iter().any(|(end, _)| *end == to);
             let lost = state.silent == Some(from.transport);
-            (to, state.wide, behind, lost)
+            (to, state.wide, lost)
         };
         let taken = if lost {
             Z_OK
-        } else if behind {
-            WZ_CAPI_C_E_LINK_FULL
+        } else if wide {
+            // Behind what the stream holds already, which another thread may be handing on.
+            uncounted(|| self.state().in_flight.push((to, bytes.to_vec())));
+            self.hand_on();
+            Z_OK
         } else {
             self.hand(to, bytes)
         };
         match taken {
             Z_OK => {}
-            WZ_CAPI_C_E_LINK_FULL if wide => {
-                uncounted(|| self.state().in_flight.push((to, bytes.to_vec())));
-            }
             // Nothing was taken: the sender waits until the other end is read down (`drained`).
             WZ_CAPI_C_E_LINK_FULL => return Some(WZ_CAPI_C_LINK_WOULD_BLOCK),
             _ => return None,
@@ -792,16 +795,35 @@ impl World {
     }
 
     /// Hand on what the streams hold, in order, as far as the end each write goes to takes it. What
-    /// an end that is gone was sent goes with it.
+    /// an end that is gone was sent goes with it. One thread hands on at a time, as two would hand
+    /// one end's writes out of their order; another leaves it to that one, which looks again.
     fn hand_on(&self) {
-        let held = core::mem::take(&mut self.state().in_flight);
-        let mut full: Vec<End> = Vec::new();
-        for (to, bytes) in held {
-            if full.contains(&to) || self.hand(to, &bytes) == WZ_CAPI_C_E_LINK_FULL {
-                uncounted(|| {
-                    full.push(to);
-                    self.state().in_flight.push((to, bytes));
-                });
+        {
+            let mut state = self.state();
+            state.hands_again = true;
+            if core::mem::replace(&mut state.handing, true) {
+                return;
+            }
+        }
+        loop {
+            let held = {
+                let mut state = self.state();
+                state.hands_again = false;
+                core::mem::take(&mut state.in_flight)
+            };
+            let mut kept: Vec<(End, Vec<u8>)> = Vec::new();
+            for (to, bytes) in held {
+                let behind = kept.iter().any(|(end, _)| *end == to);
+                if behind || self.hand(to, &bytes) == WZ_CAPI_C_E_LINK_FULL {
+                    uncounted(|| kept.push((to, bytes)));
+                }
+            }
+            let mut state = self.state();
+            uncounted(|| kept.append(&mut state.in_flight));
+            state.in_flight = kept;
+            if !state.hands_again {
+                state.handing = false;
+                return;
             }
         }
     }
@@ -827,8 +849,10 @@ impl World {
         }
     }
 
-    /// The link `end`, which refused bytes for being full, was read down: its sender may write.
+    /// The link `end`, which refused bytes for being full, was read down: what its stream holds goes
+    /// on, whichever thread reads it, and its sender may write.
     fn drain(&self, end: End) {
+        self.hand_on();
         let peer = self.state().peer_of(end);
         if let Some(sender) = peer {
             // SAFETY: a loan of the world's transport; a link it no longer holds is refused.
@@ -887,7 +911,7 @@ impl World {
     fn rests(&self) -> bool {
         let (count, stepped) = {
             let state = self.state();
-            if !state.in_flight.is_empty() {
+            if state.handing || !state.in_flight.is_empty() {
                 return false;
             }
             (state.transports.len(), uncounted(|| state.stepped.clone()))
@@ -1359,6 +1383,47 @@ mod tests {
         });
         #[cfg(feature = "time-base")]
         assert!(world.is_up(stranger), "taken by the end it was sent to");
+        world.end([listening]);
+    }
+
+    /// What a stream holds goes on once its end is told read down, as a session that reads on a thread
+    /// of its own has it told, and waits for no turn of the world: the listener's session steps itself
+    /// here. CONTROL: the queue is full, so the stream holds the send, and room in it hands on none by
+    /// itself.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_stream_hands_on_what_it_holds_with_no_turn_of_the_world() {
+        let world = World::new();
+        let listening = world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", format!("[\"{}\"]", World::locator(0))),
+            ],
+            "the listener opens",
+        );
+        world.turns_to_rest();
+        world.carries_all();
+        let Stranger(dialling) = world.stranger_dials(0);
+        let queue = wz_session_core::caps::APP_LINK_QUEUE_BYTES;
+        for len in [queue - queue % 2, 4] {
+            let sent = world.carry(dialling, &vec![0; len]);
+            assert_eq!(sent, Some(WZ_CAPI_C_LINK_OK));
+        }
+        let holds = || world.state().in_flight.len();
+        assert_eq!(holds(), 1, "CONTROL");
+        let end = world.state().peer_of(dialling).expect("the stream stands");
+        let handed_on = (0..TURNS).any(|_| {
+            let mut report = wz_capi_c_session_step_report_t::default();
+            // SAFETY: the session the open wrote, which stands until the world ends, and a report of
+            // this frame.
+            let step =
+                unsafe { wz_capi_c_session_step(z_session_loan(&*listening), 0, &mut report) };
+            assert_eq!(step, Z_OK);
+            assert_eq!(holds(), 1, "CONTROL");
+            world.drain(end);
+            holds() == 0
+        });
+        assert!(handed_on, "held though its end was read down");
         world.end([listening]);
     }
 

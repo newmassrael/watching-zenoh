@@ -74,6 +74,7 @@ fn keyed(key: &[u8]) -> CapiTlsConfig {
         psk: PskMaterial::of(TlsPsk {
             key: key.to_vec().into(),
             identity: b"wz-node".to_vec(),
+            takes_tls12: false,
         }),
         ..CapiTlsConfig::default()
     }
@@ -116,6 +117,7 @@ fn try_open(
                 handshake_timeout_ms: None,
             })
             .collect(),
+        ..SessionTls::default()
     };
     let dtls = HostDtls::from_session((), Ipv4Addr::LOCALHOST.into(), &tls, host::Clock)
         .unwrap_or_else(|_| panic!("the endpoints' keys"));

@@ -42,6 +42,9 @@ use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 // What a session sends on a datagram link whose program's stack is full.
 #[cfg(feature = "udp-listen")]
 mod datagrams;
+// What a put answers and what each link counts where the program's stack of a link is full.
+#[cfg(feature = "link-facts")]
+mod drops;
 
 /// The seed of the sessions' entropy, which no test here reads.
 const SEED: u64 = 0x5eed_57e9;
@@ -82,6 +85,9 @@ struct Net {
     late: Mutex<(bool, Option<(usize, LinkHandle)>)>,
     /// The writes the program still takes of a session that is not here without bound.
     writes_left: Mutex<HashMap<usize, usize>>,
+    /// The links the program's stack takes no write of, each with its session.
+    #[cfg(feature = "link-facts")]
+    full: Mutex<Vec<(usize, LinkHandle)>>,
     /// What the program calls once from inside the next write it is asked, and whose write.
     #[cfg(all(feature = "query", feature = "queryable"))]
     inside: Mutex<Option<(usize, Inside)>>,
@@ -269,6 +275,10 @@ impl AppPort for End {
             }
             *left -= 1;
         }
+        #[cfg(feature = "link-facts")]
+        if net.full.lock().unwrap().contains(&(*session, link)) {
+            return ProgramSend::WouldBlock;
+        }
         let far = net.far.lock().unwrap().get(&(*session, link)).copied();
         let Some((to, at)) = far else {
             return ProgramSend::Closed;
@@ -384,8 +394,9 @@ impl Driven {
     }
 
     /// Put `payload` on [`KEY`]: whether the link took all of it. A session its program drives
-    /// waits for no room, so a put is refused at the fragment its link has no room for, and the
-    /// same put made again goes on from there.
+    /// waits for no room, so a put no link took is told so (`FanoutError::HeldConduit`), one that may
+    /// not be dropped refused (`FanoutError::NoRoom`), at the fragment its link has no room for,
+    /// and the same put made again goes on from there.
     fn try_put(&self, payload: &[u8]) -> bool {
         let remote = PublishOptions::put().with_locality(Locality::Remote);
         match self
@@ -393,7 +404,9 @@ impl Driven {
             .publish_on_wire_all(KEY, &WireKey::literal(), payload, &remote)
         {
             Ok(_) => true,
-            Err(wz_capi_port::FanoutError::NoRoom) => false,
+            Err(wz_capi_port::FanoutError::HeldConduit | wz_capi_port::FanoutError::NoRoom) => {
+                false
+            }
             Err(refused) => panic!("a put the link carries: {refused:?}"),
         }
     }
@@ -905,14 +918,26 @@ fn answers(
 
 /// A reply the program makes from inside its own transport's send, whose link is out on that send,
 /// is refused to it: written there, it waits for good on what the send it is made inside of holds.
-/// CONTROL: the same reply made once the send returned is taken, and is the one the get is handed.
-/// Turned red by `Session::reply_query` asking nothing of the call it is made inside of.
+/// The get is told that its answer was cut unless the program makes the same reply again once the
+/// send returned, as one refused for want of room anywhere else. CONTROL: that reply is taken then,
+/// and is all the get is handed. Turned red by `Session::send_reply` asking nothing of the call it is
+/// made inside of, or by a refusal there that the query's row is told nothing of.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_reply_made_inside_the_transports_own_send_is_refused() {
     use wz_session_core::query_sink::ReplyError;
 
-    for (what, write) in WRITES {
+    // The reply made once the send returned, and the first bytes of what the get is handed, in the
+    // order of the alphabet: an Err's are "the answer was cut short".
+    let after: [(Option<&[u8]>, &[u8]); 3] = [
+        (Some(b"inside"), b"i"),
+        (Some(b"after"), b"at"),
+        (None, b"t"),
+    ];
+    for ((what, write), (made, heard)) in WRITES
+        .into_iter()
+        .flat_map(|of| after.map(|made| (of, made)))
+    {
         let (world, row, replies) = asked();
         let said: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
         let into = Arc::clone(&said);
@@ -927,11 +952,69 @@ fn a_reply_made_inside_the_transports_own_send_is_refused() {
             Some(Err(ReplyError::NoRoom)),
             "a reply made inside {what}"
         );
-        assert_eq!(answers(&world.subject.engine, row, b"after"), Ok(()));
+        if let Some(made) = made {
+            assert_eq!(answers(&world.subject.engine, row, made), Ok(()));
+        }
         world.subject.engine.release_query(row);
         world.settles("the get to end", |_| Arc::strong_count(&replies) == 1);
-        assert_eq!(*replies.lock().unwrap(), b"a", "CONTROL: {what}");
+        let mut told = replies.lock().unwrap().clone();
+        told.sort_unstable();
+        assert_eq!(told, heard, "{what}, then {made:?}");
     }
+}
+
+/// A reply of a session its program steps waits for no room, made in the callback of its query or outside
+/// every callback: only the program's own steps make the room, so it is refused at once and the program
+/// goes on. The CONTROL is that the link took no write. Turned red by a wait that does not ask who drives
+/// the session (`Session::reply_waits`).
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    wz_owes_answers,
+    wz_send_waits,
+    not(wz_one_link)
+))]
+#[test]
+fn a_reply_of_a_session_its_program_steps_waits_for_nothing() {
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::query_sink::ReplyError;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    const INSIDE: &str = "demo/inside";
+
+    let (world, row, _replies) = asked();
+    let engine = &world.subject.engine;
+    let told: Arc<Mutex<Option<ReplyError>>> = Arc::default();
+    let into = Arc::clone(&told);
+    super::queryable::declare(engine, INSIDE, move |engine, query, row| {
+        *into.lock().unwrap() = (0..REPLIES_AT_MOST)
+            .find_map(|_| super::queryable::reply_own(engine, query, row, &[0x5a; 512]).err());
+    });
+    world.settles("the queryable to cross", |_| true);
+    let spent = || {
+        let waits = engine.takes.room_waits.load(Ordering::SeqCst);
+        (waits, world.clock.now_us())
+    };
+    let before = spent();
+    world.net.take_only(SUBJECT, 0);
+    let opts = super::get::remote_get();
+    let issued = world.peers[0].engine.issue_get(
+        &GetOrder::plain(INSIDE, &WireKey::literal(), GetOf::Query(opts.ask())),
+        None,
+        ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+    );
+    assert_eq!(issued, Ok(1), "the get is asked of the session");
+    world.steps_as_reported("the callback to return", |_| told.lock().unwrap().is_some());
+    assert_eq!(*told.lock().unwrap(), Some(ReplyError::NoRoom), "CONTROL");
+    assert_eq!(spent(), before, "in the callback");
+    let refused = (0..REPLIES_AT_MOST).find_map(|_| answers(engine, row, &[0xa5; 512]).err());
+    assert_eq!(refused, Some(ReplyError::NoRoom), "CONTROL");
+    assert_eq!(spent(), before, "outside every callback");
+    world.net.take_again(SUBJECT);
+    engine.release_query(row);
 }
 
 /// A query the program lets go of from inside its own transport's send has its Final: left in the

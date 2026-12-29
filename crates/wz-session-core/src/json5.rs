@@ -28,12 +28,11 @@
 //!
 //! ## What "JSON5" means here
 //!
-//! The subset zenoh's own configs use, which is what the reference file
-//! documents: `//` and `/* */` comments, unquoted (identifier) object keys,
-//! single-quoted strings, and trailing commas. Everything outside that subset
-//! is REFUSED with an offset rather than guessed at — a config parser that
-//! silently accepts what it does not understand is how an operator ends up
-//! running a node that ignored half its own file.
+//! The whole grammar of <https://spec.json5.org>, as [`json5_lex`](crate::json5_lex)
+//! reads it: a document a zenoh node reads its config from is read here too. What
+//! the grammar does not hold is REFUSED with an offset rather than guessed at — a
+//! config parser that silently accepts what it does not understand is how an
+//! operator ends up running a node that ignored half its own file.
 //!
 //! Strict JSON is a subset of JSON5, so this also reads the output of
 //! `Json5Value`'s own emitters and of `to_json5`.
@@ -339,12 +338,9 @@ impl Json5Value {
     /// a finite-looking literal that overflows `f64` (`1e400`). A zenoh node
     /// refuses the whole config for any of them, so a caller honouring the key
     /// has to refuse it too, rather than serve a value the reference node
-    /// never started with. The error names the literal.
-    ///
-    /// ⚠ One spelling goes the OTHER way and is not handled here: `json5`
-    /// reads `NaN` and `Infinity` (which then serialise as `null`), and this
-    /// crate's parser refuses them outright. That strictness is the parser's
-    /// standing policy for every key, not a property of this rendering.
+    /// never started with. The error names the literal. `NaN` and `Infinity`
+    /// are `null`, as `serde_json` writes the floats `json5` reads them as; one
+    /// written with a `+` is the integer refusal, as it is `json5`'s.
     pub fn to_upstream_value_json_text(&self) -> Result<String, UpstreamNumberError> {
         let mut out = String::new();
         self.write_upstream_value(&mut out)?;
@@ -438,7 +434,8 @@ enum Numbers {
 /// zeros. The value is unchanged in every case -- this moves spelling, never
 /// magnitude. A hex literal too wide for 128 bits has no exact JSON integer
 /// here, and is written as the JSON STRING of its source text rather than as a
-/// number rounded on the way.
+/// number rounded on the way. `Infinity` and `NaN`, which JSON has no number for,
+/// are `null`, as upstream's writer has them.
 fn write_json_number<W: TextOut + ?Sized>(text: &str, out: &mut W) {
     let (negative, body) = if let Some(rest) = text.strip_prefix('-') {
         (true, rest)
@@ -447,6 +444,10 @@ fn write_json_number<W: TextOut + ?Sized>(text: &str, out: &mut W) {
     } else {
         (false, text)
     };
+    if matches!(body, "Infinity" | "NaN") {
+        out.push_str("null");
+        return;
+    }
     if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
         match u128::from_str_radix(hex, 16) {
             Ok(n) => {
@@ -539,8 +540,7 @@ impl core::fmt::Display for UpstreamNumberError {
 /// `i64`'s parser, which refuses it.
 fn write_upstream_number(text: &str, out: &mut String) -> Result<(), UpstreamNumberError> {
     // `json5` reads these four as a non-finite `f64`, and `serde_json`'s value
-    // visitor turns a non-finite float into `null`. This crate's parser never
-    // yields them; a value built by hand can.
+    // visitor turns a non-finite float into `null`.
     if matches!(text, "Infinity" | "-Infinity" | "NaN" | "-NaN") {
         out.push_str("null");
         return Ok(());
@@ -994,8 +994,8 @@ mod tests {
             ("{a: 0x}", 4),       // a hex prefix with no digits
             ("{a: -}", 4),        // a sign with no number
             ("{a: 1e}", 4),       // an exponent with no digits
-            ("{a: NaN}", 4),      // JSON5 allows it; a config must not
-            ("{a: \"x\\q\"}", 7), // an unknown escape (offset is the escape CHAR)
+            ("{a: Nan}", 4),      // a word that is no number of JSON5's
+            ("{a: \"x\\1\"}", 7), // an octal escape (offset is the escape CHAR)
             ("{a: /* open", 4),   // an unterminated block comment
             ("{a: 1,, b: 2}", 6), // a hole in a member list
         ] {
@@ -1128,6 +1128,9 @@ mod tests {
             ("0", "0"),
             ("-0", "-0"),
             ("12.25e+2", "12.25e+2"),
+            ("Infinity", "null"),
+            ("-Infinity", "null"),
+            ("+NaN", "null"),
         ] {
             let v = parse(json5).unwrap_or_else(|e| panic!("{json5}: {e}"));
             assert_eq!(v.to_json_text(), json, "{json5}");
@@ -1142,6 +1145,99 @@ mod tests {
             parse(&wide).unwrap().to_json_text(),
             alloc::format!("\"{wide}\"")
         );
+    }
+
+    /// What the grammar of JSON5 holds is read and what it does not hold is refused, by the tree's
+    /// reader and by the walk that steps over a value alike, and each document is one `json5` 0.4.1,
+    /// the reader of a zenoh node's config, takes or refuses with it; but for the last rows, where
+    /// that reader leaves the grammar or this one is read wider than it. Turned red by a form of white
+    /// space, a comment's end, a number, a name or an escape missing from the lexer, or by an
+    /// octal escape taken.
+    #[test]
+    fn a_document_is_read_where_json5_holds_it_and_refused_where_not() {
+        // What `document` is read as, or `None` where it is refused.
+        let read = |document: &str| {
+            let tree = parse(document);
+            let mut lex = Lexer::new(document);
+            let stepped = lex
+                .skip_trivia()
+                .and_then(|()| lex.skip_value(8))
+                .and_then(|()| lex.skip_trivia());
+            assert_eq!(
+                tree.is_ok(),
+                stepped.is_ok() && lex.at_end(),
+                "the two walks: {document:?}"
+            );
+            let value = tree.ok()?.to_upstream_value_json_text();
+            Some(value.unwrap_or_else(|refused| refused.to_string()))
+        };
+        for (document, value) in [
+            // Escapes: a character by two hexadecimal digits, the vertical tab, one that names no
+            // character but its own, and a line continued past each of its ends.
+            (r"'\x70eer'", Some(r#""peer""#)),
+            (r"'\xe9\xFF'", Some("\"\u{e9}\u{ff}\"")),
+            (r"'\v'", Some(r#""\u000b""#)),
+            (r"'\peer\/\a\'\\'", Some(r#""peer/a'\\""#)),
+            ("'\\\u{e9}\\\u{20ac}'", Some("\"\u{e9}\u{20ac}\"")),
+            (r"'\0'", Some(r#""\u0000""#)),
+            ("'a\\\nb\\\rc\\\r\nd'", Some(r#""abcd""#)),
+            ("'a\\\u{2028}b\\\u{2029}c'", Some(r#""abc""#)),
+            (r"'\x7'", None),
+            (r"'\xg0'", None),
+            (r"'\1'", None),
+            (r"'\9'", None),
+            (r"'\u00e'", None),
+            // Bare names: escaped, and of letters past ASCII.
+            (r"{\u006dode: 1}", Some(r#"{"mode":1}"#)),
+            (r"{m\u006fd\u0065: 1}", Some(r#"{"mode":1}"#)),
+            ("{\u{e9}t\u{e9}: 1}", Some("{\"\u{e9}t\u{e9}\":1}")),
+            ("{a\u{c124}: 1}", Some("{\"a\u{c124}\":1}")),
+            ("{\u{e9}\u{a0}: 1}", Some("{\"\u{e9}\":1}")),
+            (r"{a\x62: 1}", None),
+            (r"{a\u62: 1}", None),
+            ("{1\u{e9}: 1}", None),
+            ("{a-b: 1}", None),
+            // Numbers of no digits, which JSON's own writer has as `null`.
+            ("[Infinity, -Infinity, NaN, -NaN]", Some("[null,null,null,null]")),
+            ("{a: {b: Infinity}}", Some(r#"{"a":{"b":null}}"#)),
+            ("Infinit", None),
+            ("[nan]", None),
+            ("[-Inf]", None),
+            // Comments: a line ends at each of its four ends.
+            ("// c\r1", Some("1")),
+            ("// c\u{2028}1", Some("1")),
+            ("// c\u{2029}1", Some("1")),
+            ("// \u{e2}\u{2027}\u{202a}\n1", Some("1")),
+            ("// c\u{85}1", None),
+            // White space, before and after each token.
+            (
+                "\u{b}{\u{c}a\u{a0}:\u{feff}1\u{2028},\u{2029}b\u{3000}:\u{1680}2\u{2003}}\u{202f}\u{205f}",
+                Some(r#"{"a":1,"b":2}"#),
+            ),
+            ("\u{feff}\u{feff}1", Some("1")),
+            ("\u{85}1", None),
+            ("\u{200b}1", None),
+        ] {
+            assert_eq!(read(document).as_deref(), value, "{document:?}");
+            let theirs = json5::from_str::<serde_json::Value>(document).ok();
+            let theirs = theirs.map(|value| value.to_string());
+            assert_eq!(theirs.as_deref(), value, "json5 of {document:?}");
+        }
+        for (document, value) in [
+            // The grammar has no digit after `\0`, which that reader takes.
+            (r"'\07'", None),
+            // The grammar takes these two into a string unescaped, which that reader refuses.
+            ("'a\u{2028}b'", Some("\"a\u{2028}b\"")),
+            // A dash is no letter: a bare name is read wider here (`Lexer::member_name`).
+            ("{a\u{2014}b: 1}", Some("{\"a\u{2014}b\":1}")),
+        ] {
+            assert_eq!(read(document).as_deref(), value, "{document:?}");
+            assert_eq!(
+                json5::from_str::<serde_json::Value>(document).is_ok(),
+                value.is_none(),
+                "json5 of {document:?}"
+            );
+        }
     }
 
     /// §5.23 `adminspace-core` — the upstream-value rendering, graded against
@@ -1193,6 +1289,10 @@ mod tests {
                 UpstreamNumberError::NotAnI64("9223372036854775808".into()),
             ),
             ("[-0x1]", UpstreamNumberError::NotAnI64("-0x1".into())),
+            (
+                "[+Infinity]",
+                UpstreamNumberError::NotAnI64("+Infinity".into()),
+            ),
             ("[1e400]", UpstreamNumberError::OverflowsF64("1e400".into())),
         ];
         for (doc, error) in refused {

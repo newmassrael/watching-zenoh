@@ -820,6 +820,31 @@ pub fn chain_frames(body_len: usize, mtu: usize) -> usize {
     body_len.div_ceil(fragment_chunk_size(mtu, true)).max(1)
 }
 
+/// Whether the last `more` bytes of a `body_len`-byte network message can cost it a frame at `mtu`:
+/// whether it fits one frame, or is cut in fewer fragments, without them. A frame's header is
+/// counted between its shortest and its longest and a chain at both widths of its fragments'
+/// chunk, so what is answered may be yes where the frame at hand would have held them, never no
+/// where it would not.
+#[cfg(feature = "group-link-once")]
+pub fn costs_a_frame(body_len: usize, more: usize, mtu: usize) -> bool {
+    const SHORTEST: usize = 2;
+    // The flags, the widest sequence number and the priority.
+    const LONGEST: usize = 1 + 10 + 2;
+    let without = body_len.saturating_sub(more);
+    if without.saturating_add(SHORTEST) <= mtu && body_len.saturating_add(LONGEST) > mtu {
+        return true;
+    }
+    #[cfg(feature = "transport-fragmentation")]
+    {
+        [false, true].into_iter().any(|qos| {
+            let chunk = fragment_chunk_size(mtu, qos);
+            body_len.div_ceil(chunk) > without.div_ceil(chunk)
+        })
+    }
+    #[cfg(not(feature = "transport-fragmentation"))]
+    false
+}
+
 /// Number of `T_MID_FRAGMENT` frames a `body_len`-byte network message splits
 /// into at this `mtu`. The caller reserves exactly this many consecutive SNs
 /// before calling [`fragment_body`].
@@ -1253,13 +1278,15 @@ pub fn write_fragment(
     Ok(reached)
 }
 
-/// Lay the stop fragment at `sn` out next in `out`: a head alone, M set and the `0x3 Drop` marker,
-/// as it carries none of the message (the bytes [`build_fragment_drop_wire`] composes).
+/// Lay a fragment at `sn` that carries nothing out next in `out`: a head alone, M set, under the
+/// `0x2 First` marker where `first` says so, and else the stop fragment's `0x3 Drop` (the bytes
+/// [`build_fragment_drop_wire`] composes).
 #[cfg(feature = "transport-fragmentation")]
-pub fn write_stop_fragment(
+pub fn write_empty_fragment(
     out: &mut Layout<'_>,
     sn: crate::sn::Sn,
     reliable: bool,
+    first: bool,
     ext_qos: Option<Priority>,
 ) {
     write_fragment_head(
@@ -1267,8 +1294,8 @@ pub fn write_stop_fragment(
         crate::sn::to_wire(sn),
         reliable,
         true,
-        false,
-        true,
+        first,
+        !first,
         ext_qos,
     );
 }
@@ -1670,6 +1697,8 @@ mod tests {
             qos: Some(QosLevel::DEFAULT.with_congestion(CongestionControl::Block)),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
+            #[cfg(feature = "group-link-once")]
+            way_number: None,
         };
         let shapes: Vec<(&str, crate::wire::PushOwned)> = vec![
             ("literal", build_push_literal("demo/x", b"payload").unwrap()),
@@ -2255,7 +2284,7 @@ mod chain_frames_tests {
 mod fragment_tests {
     use super::{
         build_fragment_drop_wire, build_fragment_wire, fragment_body, fragment_count,
-        write_stop_fragment, FragmentChain, FragmentSpan,
+        write_empty_fragment, FragmentChain, FragmentSpan,
     };
     use crate::inbound::{parse_inbound, InboundFrame};
     use crate::qos::Priority;
@@ -2298,22 +2327,32 @@ mod fragment_tests {
         assert!(!plan.cuts(99) && !plan.cuts(101));
     }
 
-    /// The stop fragment's writer writes the bytes the heap composes for one, on both channels,
-    /// with and without `ext_qos`, at numbers that take one VLE byte and more. Turned red by a
-    /// stop fragment whose head differs from the composed one's in any marker or flag.
+    /// The writer of a fragment that carries nothing writes the bytes the heap composes for a stop,
+    /// and for a First with no payload, on both channels, with and without `ext_qos`, at numbers
+    /// that take one VLE byte and more.
     #[test]
     fn a_stop_laid_out_is_the_stop_the_heap_composes() {
         for sn in [0, 1, 0x7f, 0x80, 0x3fff] {
             for reliable in [false, true] {
                 for ext_qos in [None, Some(Priority::InteractiveHigh)] {
-                    let mut stop = Vec::new();
-                    crate::tx_buf::over_vec(&mut stop, |out| {
-                        write_stop_fragment(out, sn, reliable, ext_qos);
-                        Ok(())
-                    })
-                    .expect("a stop fragment encodes");
-                    let want = build_fragment_drop_wire(crate::sn::to_wire(sn), reliable, ext_qos);
-                    assert_eq!(stop, want, "sn {sn}, reliable {reliable}, {ext_qos:?}");
+                    for first in [false, true] {
+                        let mut empty = Vec::new();
+                        crate::tx_buf::over_vec(&mut empty, |out| {
+                            write_empty_fragment(out, sn, reliable, first, ext_qos);
+                            Ok(())
+                        })
+                        .expect("a head alone encodes");
+                        let sn = crate::sn::to_wire(sn);
+                        let want = if first {
+                            build_fragment_wire(sn, &[], reliable, true, true, false, ext_qos)
+                        } else {
+                            build_fragment_drop_wire(sn, reliable, ext_qos)
+                        };
+                        assert_eq!(
+                            empty, want,
+                            "sn {sn}, reliable {reliable}, first {first}, {ext_qos:?}"
+                        );
+                    }
                 }
             }
         }

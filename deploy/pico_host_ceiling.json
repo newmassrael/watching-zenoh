@@ -2572,6 +2572,10 @@
         "commit": "d15c50cbd2e886511f509172819c8d19cc5e000b"
       }
     },
+    "pico-api-windows-x64-with-keep-alive-after-send": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-lease-beside-read": {
       "target": "ratchet",
       "ratio_at_most": null
@@ -2915,6 +2919,10 @@
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070)",
         "commit": "f1692ff68a9247258cebdd3a0893b8c1f6a396f0"
       }
+    },
+    "pico-api-windows-x86-with-keep-alive-after-send": {
+      "target": "ratchet",
+      "ratio_at_most": null
     },
     "pico-api-windows-x86-with-lease-beside-read": {
       "target": "ratchet",

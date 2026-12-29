@@ -60,12 +60,21 @@
 //! bitmap, which the allocator holds itself, says which second-level bitmaps stand, and one that
 //! stands says which heads do. Neither is read before that, so a line of the control is written
 //! with the first free block of a class that lies in it.
+//!
+//! # Spans joined
+//!
+//! An area may take on spans that lie below it, one after another, and give each up again
+//! ([`spans`]): the blocks are counted from below the lowest then, and where the first of them lies is
+//! the holder's to keep ([`Spans`]).
 
 use core::mem::size_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::late_commit::LateRows;
+
+mod spans;
+pub use spans::Spans;
 
 /// The unit every block is cut in and aligned to.
 pub const GRANULE: usize = 16;
@@ -138,7 +147,12 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         } else {
             granules as u32
         };
-        let first = Self::first_levels_of(granules) as usize;
+        Self::control_of(Self::first_levels_of(granules))
+    }
+
+    /// The bytes of a control of `first_levels` classes.
+    const fn control_of(first_levels: u32) -> usize {
+        let first = first_levels as usize;
         let words = first + (first << SLI);
         (words * size_of::<u32>()).div_ceil(GRANULE) * GRANULE
     }
@@ -193,7 +207,12 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// Call `each` with every block, its bytes and whether it is free, in the order they lie, the
     /// untouched tail last as one free block.
     pub fn each_block(&self, each: &mut dyn FnMut(NonNull<u8>, usize, bool)) {
-        let mut at = 0u32;
+        self.each_block_from(0, each);
+    }
+
+    /// [`Self::each_block`] of an area whose first block is the granule `first` ([`Spans::low`]).
+    pub fn each_block_from(&self, first: u32, each: &mut dyn FnMut(NonNull<u8>, usize, bool)) {
+        let mut at = first;
         while at < self.fresh {
             // SAFETY: the blocks lie one after another from the area's start, each as long as its
             // head says, so this one is a block's start.
@@ -204,6 +223,16 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         if self.fresh < self.granules {
             each(self.place(self.fresh), self.tail_bytes(), true);
         }
+    }
+
+    /// The bytes of the block at `place`, its head among them.
+    ///
+    /// # Safety
+    /// `place` is the start of a block, as [`Self::take`] or [`Self::each_block`] answered it.
+    pub unsafe fn bytes_of(&self, place: NonNull<u8>) -> usize {
+        let offset = (place.as_ptr() as usize).wrapping_sub(self.area.as_ptr() as usize);
+        // SAFETY: the caller's.
+        unsafe { self.granules_of((offset / GRANULE) as u32) as usize * GRANULE }
     }
 
     /// The bytes of the untouched tail.
@@ -217,13 +246,15 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     ///
     /// # Safety
     /// A block `moves` answers for is its holder's bytes alone, read and written by nothing while
-    /// this runs, and is reached after it where `moved` said it lies.
+    /// this runs, and is reached after it where `moved` said it lies. The area's first block is the
+    /// granule `first`.
     pub unsafe fn gather(
         &mut self,
+        first: u32,
         moves: impl Fn(NonNull<u8>) -> bool,
         mut moved: impl FnMut(&Self, NonNull<u8>, NonNull<u8>),
     ) -> bool {
-        let (mut at, mut any) = (0u32, false);
+        let (mut at, mut any) = (first, false);
         while at < self.fresh {
             // SAFETY: as in [`Self::each_block`]; the block after a free one is held. The free block is
             // off its list before the held one is written over it, and the granules it had lie after
@@ -302,7 +333,23 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             }
             None => self.walk(granules)?,
         };
-        // SAFETY: a free block of the lists.
+        // SAFETY: a free block of the lists, that long.
+        Some(unsafe { self.cut_free(block, granules, holder) })
+    }
+
+    /// A block of `granules` cut from the front of the free block `block`, and the bytes it has: the
+    /// whole of it where what is left after it is less than a least block.
+    ///
+    /// # Safety
+    /// `block` is a free block of at least `granules`, on its list.
+    #[inline(always)]
+    unsafe fn cut_free(
+        &mut self,
+        block: u32,
+        granules: u32,
+        holder: usize,
+    ) -> (NonNull<u8>, usize) {
+        // SAFETY: the caller's.
         let had = unsafe { self.granules_of(block) };
         // SAFETY: as above.
         unsafe { self.remove(block, had) };
@@ -324,7 +371,67 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
                 Ordering::Relaxed,
             )
         };
-        Some((self.place(block), held as usize * GRANULE))
+        (self.place(block), held as usize * GRANULE)
+    }
+
+    /// Count the blocks from `base`, a granule below the area, instead of from the area's start:
+    /// which granule the area starts at then, or `None`, changing nothing, where `base` lies on no
+    /// granule below it or too far for one block to reach across. A block of all that is counted then
+    /// has a class where the control's `control` bytes hold it. Asked before a block is taken.
+    ///
+    /// # Safety
+    /// The control has so many bytes.
+    unsafe fn count_from(&mut self, base: NonNull<u8>, control: usize) -> Option<u32> {
+        let below = (self.area.as_ptr() as usize).checked_sub(base.as_ptr() as usize)?;
+        let own = u32::try_from(below / GRANULE).ok()?;
+        let granules = self.granules.checked_add(own).filter(|&all| all < NONE)?;
+        if self.fresh != 0 || !below.is_multiple_of(GRANULE) || below > SIZE_MASK {
+            return None;
+        }
+        (self.area, self.granules, self.fresh) = (base, granules, own);
+        // No block was laid, so nothing of the control was written.
+        let levels = Self::first_levels_of(granules);
+        if levels > self.first_levels && Self::control_of(levels) <= control {
+            self.first_levels = levels;
+        }
+        Some(own)
+    }
+
+    /// The granules of the longest block the lists have a class for.
+    pub const fn longest(&self) -> u32 {
+        match 1u32.checked_shl(self.first_levels + Self::SMALL_BITS - 1) {
+            Some(past) => past - 1,
+            None => NONE - 1,
+        }
+    }
+
+    /// Which granule the area counts `place` as.
+    fn index_of(&self, place: NonNull<u8>) -> u32 {
+        ((place.as_ptr() as usize).wrapping_sub(self.area.as_ptr() as usize) / GRANULE) as u32
+    }
+
+    /// [`Self::take`] of a block no span joined holds: at the granule `own`, the area's start, or
+    /// past it. The first free block that long, by a walk of the blocks.
+    ///
+    /// # Safety
+    /// `own` is where the area's own blocks start ([`Spans::own`]).
+    pub unsafe fn take_past(&mut self, own: u32, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        let granules = u32::try_from(bytes.div_ceil(GRANULE)).ok()?.max(LEAST);
+        if granules <= self.granules - self.fresh {
+            return Some(self.cut_from_tail(granules, 0));
+        }
+        let mut at = own;
+        while at < self.fresh {
+            // SAFETY: as in [`Self::each_block_from`].
+            unsafe {
+                let had = self.granules_of(at);
+                if self.is_free(at) && had >= granules {
+                    return Some(self.cut_part(at, at, at + granules));
+                }
+                at += had;
+            }
+        }
+        None
     }
 
     /// A block of `granules` cut from the front of the untouched tail, which holds them, and the
@@ -358,14 +465,17 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// The allocator was made over the column's bytes from the area's start to the column's end
     /// ([`Self::new`]), and `late` is that column's, whose committed part no block has passed.
     pub unsafe fn end_at_committed(&mut self, (rows, room): (NonNull<u8>, usize), late: &LateRows) {
-        let committed = late.committed_rows(1, room);
+        // By where they end: the blocks may be counted from below the column ([`Self::count_from`]).
+        let ends = (rows.as_ptr() as usize).saturating_add(late.committed_rows(1, room));
         // At most the granules the area was made of, a `u32`.
-        self.granules = (committed.saturating_sub(self.past(rows)) / GRANULE) as u32;
+        self.granules = (ends.saturating_sub(self.area.as_ptr() as usize) / GRANULE) as u32;
     }
 
-    /// The bytes from `rows`, the start of the column the area lies in, to the area.
+    /// The bytes from `rows`, the start of the column the area lies in, to the untouched tail.
     fn past(&self, rows: NonNull<u8>) -> usize {
-        (self.area.as_ptr() as usize).wrapping_sub(rows.as_ptr() as usize)
+        (self.area.as_ptr() as usize)
+            .wrapping_add(self.reached_bytes())
+            .wrapping_sub(rows.as_ptr() as usize)
     }
 
     /// [`Self::take_holding`] of an area whose tail ends where it is committed
@@ -391,7 +501,6 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             .div_ceil(GRANULE)
             .max(LEAST as usize)
             .checked_mul(GRANULE)?
-            .checked_add(self.reached_bytes())?
             .checked_add(self.past(rows))?;
         // SAFETY: the caller's: `ends` is within the column.
         if ends > room || !unsafe { late.reach(rows, ends) } {
@@ -405,6 +514,31 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// Whether `place` lies in the blocks' area.
     pub fn holds(&self, place: NonNull<u8>) -> bool {
         (place.as_ptr() as usize).wrapping_sub(self.area.as_ptr() as usize) < self.area_bytes()
+    }
+
+    /// Give back what the held block at `place` has past its first `bytes`; whether that was a block's
+    /// length, which it keeps else.
+    ///
+    /// # Safety
+    /// `place` is the start of a block [`Self::take`] handed out, nothing of it read past `bytes` after.
+    pub unsafe fn trim(&mut self, place: NonNull<u8>, bytes: usize) -> bool {
+        let block = self.index_of(place);
+        let keep = (bytes.div_ceil(GRANULE) as u32).max(LEAST);
+        // SAFETY: the caller's; what is past the granules kept is a held block of its own from the write
+        // of its head, given back at once.
+        unsafe {
+            let past = self.granules_of(block).saturating_sub(keep);
+            if past < LEAST {
+                return false;
+            }
+            let word = self.size_word(block);
+            let marks = word.load(Ordering::Relaxed) & !SIZE_MASK;
+            word.store(marks | room_of(keep), Ordering::Relaxed);
+            self.size_word(block + keep)
+                .store(room_of(past), Ordering::Relaxed);
+            let _ = self.give(self.place(block + keep));
+        }
+        true
     }
 
     /// Give back a block [`Self::take`] handed out, joined with the free blocks beside it, and the
@@ -777,13 +911,25 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     }
 }
 
+/// The bytes of the block whose size word is `word`, its head among them: what a holder that keeps the
+/// block's place alone reads its length by.
+pub const fn bytes_in(word: usize) -> usize {
+    granules_in(word) as usize * GRANULE
+}
+
+/// The size word of a held block of `bytes` bytes, whole granules of them: what a holder that lays a
+/// block's contents in a place of no area writes there, for them to be read as a block's are.
+pub const fn word_of(bytes: usize) -> usize {
+    (bytes / GRANULE).saturating_sub(1) * GRANULE
+}
+
 /// The size word of a block of `granules` granules: its bytes less the head.
 fn room_of(granules: u32) -> usize {
     (granules as usize - 1) * GRANULE
 }
 
 /// The granules of the block whose size word is `word`.
-fn granules_in(word: usize) -> u32 {
+const fn granules_in(word: usize) -> u32 {
     ((word & SIZE_MASK) / GRANULE) as u32 + 1
 }
 

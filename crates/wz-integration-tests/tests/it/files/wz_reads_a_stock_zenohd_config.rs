@@ -72,6 +72,7 @@ use tempfile::NamedTempFile;
 
 use wz_capture::Dissection;
 use wz_codecs::whatami::WhatAmI;
+use wz_host_test_support::stall::{lasted_at_least, until};
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, wz_ap_demo_binary,
     zenohd_binary, ChildGuard, PortReservation,
@@ -2414,36 +2415,18 @@ fn every_key_proven_on_the_wire_is_in_the_frame_zenohd_writes_for_the_same_docum
     );
 }
 
-/// How much sooner than its bound a node may be seen to give an open up: the acceptor polls every
-/// 20 ms, so the link can be older than this leg's clock says by that and the dial.
-const OPEN_BOUND_EARLY: Duration = Duration::from_millis(200);
-
-/// How much later than its bound a node may be seen to give an open up: the timer firing and the
-/// close reaching this end of the link, on a loaded machine.
-const OPEN_BOUND_LATE: Duration = Duration::from_millis(500);
-
-/// The window a node that gives an open up at `bound` is seen to close its link in.
-fn open_bound_window(bound: Duration) -> (Duration, Duration) {
-    (
-        bound.saturating_sub(OPEN_BOUND_EARLY),
-        bound + OPEN_BOUND_LATE,
-    )
-}
-
-/// How long a node held the link it dialled to this leg's silent acceptor, from `accepted`. Its
+/// Read the link a node `who` dialled to this leg's silent acceptor until the node closes it. Its
 /// InitSyn is read first, so the node is known to be inside its handshake, which only a bound of
-/// its own can end; whatever else it writes is read past until the link closes.
-fn held_until_closed(
-    stream: &mut std::net::TcpStream,
-    accepted: std::time::Instant,
-    source: &str,
-    who: &str,
-) -> Duration {
+/// its own can end; whatever else it writes is read past.
+fn until_closed(stream: &mut std::net::TcpStream, source: &str, who: &str) {
+    stream
+        .set_read_timeout(None)
+        .expect("a read that ends with the link alone");
     read_stream_frame(stream, source, &format!("{who}'s InitSyn"));
     let mut sink = [0u8; 256];
     loop {
         match stream.read(&mut sink) {
-            Ok(0) => return accepted.elapsed(),
+            Ok(0) => return,
             Ok(_) => {}
             Err(e)
                 if matches!(
@@ -2451,31 +2434,68 @@ fn held_until_closed(
                     std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
                 ) =>
             {
-                return accepted.elapsed()
+                return
             }
-            Err(e) => panic!(
-                "{who} still held the silent link {:?} after it was accepted ({e})\n{source}",
-                accepted.elapsed()
-            ),
+            Err(e) => panic!("the silent link of {who} could not be read: {e}\n{source}"),
         }
     }
 }
 
+/// Which of its bounds ended a zenohd's dial, as its log names them.
+#[derive(Debug, PartialEq, Eq)]
+enum EndedBy {
+    /// One open's, `transport/unicast/open_timeout` (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `.map_err(|e| zerror!("{e}"))?`, of the elapsed timer).
+    OpenTimeout,
+    /// The connect phase's, `connect/timeout_ms` (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `Unable to connect to any of {:?}. Timeout!`).
+    ConnectTimeout,
+}
+
+/// The first bound the log of a zenohd says ended its dial, waited for until it is said: the link
+/// may be seen closed before the line is written.
+fn zenohds_dial_ended_by(guard: &mut ChildGuard, capture: &mut File, source: &str) -> EndedBy {
+    until("the bound zenohd's dial ended by", || {
+        // Asked first, so what a zenohd that has ended wrote is all there to read.
+        let ended = guard.child_mut().try_wait().expect("zenohd's state");
+        let said = read_captured(capture);
+        let by = said.lines().find_map(|line| {
+            if !line.contains("Unable to connect to") {
+                None
+            } else if line.contains("deadline has elapsed") {
+                Some(EndedBy::OpenTimeout)
+            } else if line.contains("Timeout!") {
+                Some(EndedBy::ConnectTimeout)
+            } else {
+                None
+            }
+        });
+        assert!(
+            by.is_some() || ended.is_none(),
+            "zenohd ended ({ended:?}) and named no bound that ended its dial:\n{said}\n{source}"
+        );
+        by
+    })
+}
+
 // wz-proves: none -- the registration gap the legs above record: `zenoh-config`
 // is not an inventory atom, though zenohd adjudicates every reading here.
-/// `transport/unicast/open_timeout`, read off the far end of the link: a node configured only by
-/// a document dials this leg's acceptor, which takes the connection and never answers the
-/// InitSyn, and the leg times how long the node holds that link before it gives the open up.
-/// Upstream bounds one open, the dial and the handshake, by the key and by nothing shorter
+/// `transport/unicast/open_timeout`, read off a node configured only by a document that dials this
+/// leg's acceptor, which takes the connection and never answers the InitSyn: the bound the node
+/// names as it gives the open up, and that it held the link no shorter than that bound. Upstream
+/// bounds one open, the dial and the handshake, by the key and by nothing shorter
 /// (`io/zenoh-transport/src/unicast/manager.rs` @
 /// `tokio::time::timeout(self.config.unicast.open_timeout, async {`). A real zenohd is brought up
-/// on each document first and must close in that document's window, which is the positive
-/// control; the demo, on the same two documents, must close in the same two.
+/// on each document first, which is the positive control; the demo is handed the same two.
 ///
-/// The two windows are disjoint from each other and from the bound a node keeps when no document
-/// states one, so a demo that ignored the key would close outside both. The second bound lies past
-/// two seconds on purpose: wz once gave an open up when no InitAck came within two seconds,
-/// whatever the document said, and a node with that window closes this leg's link early.
+/// No length read here has an upper end, which a loaded host would move. That a node gives an open
+/// up no later than the document says is read off the reason: the demo names the bound it kept, and
+/// zenohd, whose log names the key and not its value, is brought up once more beside a connect
+/// phase's bound between the document's value and the one a node keeps when no document states one,
+/// where the timer that fires first is the one its log names.
+///
+/// The second bound lies past two seconds on purpose: wz once gave an open up when no InitAck came
+/// within two seconds, whatever the document said, and a node with that window names another reason.
 #[test]
 #[ignore = "binary-dep e2e: needs target/zenohd/zenohd and a wz-ap-demo built with `--features zenoh-config`"]
 fn a_silent_acceptor_is_given_up_at_the_open_timeout_zenohd_keeps_for_the_same_document() {
@@ -2484,56 +2504,56 @@ fn a_silent_acceptor_is_given_up_at_the_open_timeout_zenohd_keeps_for_the_same_d
         ("transport: { unicast: { open_timeout: 300 } }", 300),
         ("transport: { unicast: { open_timeout: 3000 } }", 3000),
     ];
-    let unstated = Duration::from_millis(SessionTimeouts::from_build().opening_ms);
-    let windows: Vec<(Duration, Duration)> = DOCUMENTS
-        .iter()
-        .map(|(_, ms)| open_bound_window(Duration::from_millis(*ms)))
-        .collect();
+    /// The connect phase's bound the control states beside the first document.
+    const CONNECT_MS: u64 = 6000;
+    let unstated = SessionTimeouts::from_build().opening_ms;
     assert!(
-        windows[0].1 < windows[1].0 && windows[1].1 < unstated,
-        "the windows {windows:?} overlap each other or reach the bound a node keeps with no \
-         document ({unstated:?}), so a reading inside one would not say which bound ended the open"
+        DOCUMENTS[0].1 < CONNECT_MS && CONNECT_MS < unstated,
+        "a node that ignored the key would give the open up at {unstated} ms, and the control's \
+         {CONNECT_MS} ms has to come between that and the {} ms the document states",
+        DOCUMENTS[0].1
     );
 
+    let connect = format!("timeout_ms: {CONNECT_MS}, ");
+    let mut control = dial_zenohd_connecting(DOCUMENTS[0].0, RunMode::Client, &connect);
+    until_closed(&mut control.stream, &control.source, "zenohd");
+    assert_eq!(
+        zenohds_dial_ended_by(&mut control.guard, &mut control.capture, &control.source),
+        EndedBy::OpenTimeout,
+        "zenohd did not give the open up at the bound the document states, so it cannot \
+         adjudicate the demo's\n{}",
+        control.source
+    );
+    drop(control);
+
     let mut failures: Vec<String> = Vec::new();
-    for ((fragment, _), (early, late)) in DOCUMENTS.iter().zip(&windows) {
-        let in_window = |held: Duration| (*early..=*late).contains(&held);
+    for (fragment, ms) in DOCUMENTS {
+        let bound = Duration::from_millis(ms);
 
-        let DialledZenohd {
-            guard,
-            mut stream,
-            source,
-            mut capture,
-            config: _config,
-        } = dial_zenohd(fragment, RunMode::Client);
-        let accepted = std::time::Instant::now();
-        let upstream = held_until_closed(&mut stream, accepted, &source, "zenohd");
-        drop(guard);
-        eprintln!("open_timeout `{fragment}`: zenohd closed the silent link after {upstream:?}");
-        assert!(
-            in_window(upstream),
-            "zenohd closed the silent link after {upstream:?}, outside {early:?}..={late:?}, so \
-             this zenohd does not show the bound `{fragment}` states and cannot adjudicate the \
-             demo's\n{}\n{source}",
-            read_captured(&mut capture)
-        );
+        lasted_at_least(format!("zenohd's open under `{fragment}`"), bound, || {
+            let mut node = dial_zenohd(fragment, RunMode::Client);
+            until_closed(&mut node.stream, &node.source, "zenohd");
+            assert_eq!(
+                zenohds_dial_ended_by(&mut node.guard, &mut node.capture, &node.source),
+                EndedBy::OpenTimeout,
+                "no other bound is stated for a client's dial\n{}",
+                node.source
+            );
+        });
 
-        let DialledDemo {
-            guard,
-            mut stream,
-            source,
-            drained,
-            config: _config,
-        } = dial_the_demo(fragment, RunMode::Client, None, &[]);
-        let accepted = std::time::Instant::now();
-        let wz = held_until_closed(&mut stream, accepted, &source, "the demo");
-        drop(guard);
-        eprintln!("open_timeout `{fragment}`: the demo closed the silent link after {wz:?}");
-        if !in_window(wz) {
+        let mut told = String::new();
+        lasted_at_least(format!("the demo's open under `{fragment}`"), bound, || {
+            let mut node = dial_the_demo(fragment, RunMode::Client, None, &[]);
+            until_closed(&mut node.stream, &node.source, "the demo");
+            told = until("the demo's last word", || {
+                let said = (node.drained)();
+                (said != STDERR_STILL_OPEN).then_some(said)
+            });
+        });
+        let reason = format!("OpenTimeout({bound:?})");
+        if !told.contains(&reason) {
             failures.push(format!(
-                "for `{fragment}` the demo closed the silent link after {wz:?} where zenohd closed \
-                 it after {upstream:?}, outside {early:?}..={late:?}:\n{}",
-                drained()
+                "for `{fragment}` the demo gave the open up for another reason than {reason}:\n{told}"
             ));
         }
     }
@@ -2761,6 +2781,9 @@ struct DialledDemo {
     config: NamedTempFile,
 }
 
+/// What [`DialledDemo::drained`] answers while the child holds its stderr.
+const STDERR_STILL_OPEN: &str = "<the child's stderr did not close>";
+
 /// The document a node of the wire legs is brought up on: the arm's `mode`, a dial of this leg's
 /// acceptor at `port`, scouting off, and `fragment`. One template for the demo and for zenohd, so
 /// the differential leg hands both nodes the same bytes.
@@ -2772,6 +2795,11 @@ struct DialledDemo {
 /// supply `tcp/[::]:0`, which is upstream's own default for the mode.
 /// `RouterHat` names one for the opposite reason — see that variant's doc.
 fn wire_document(fragment: &str, run_mode: RunMode, port: u16) -> String {
+    wire_document_connecting(fragment, run_mode, port, "")
+}
+
+/// [`wire_document`], its `connect` object opening with the members `connect`, each with its comma.
+fn wire_document_connecting(fragment: &str, run_mode: RunMode, port: u16, connect: &str) -> String {
     let mode = run_mode.document_mode();
     let listen = match run_mode {
         RunMode::Client | RunMode::PeerMesh => "",
@@ -2780,7 +2808,7 @@ fn wire_document(fragment: &str, run_mode: RunMode, port: u16) -> String {
     format!(
         r#"{{
   mode: "{mode}",
-{listen}  connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+{listen}  connect: {{ {connect}endpoints: ["tcp/127.0.0.1:{port}"] }},
   scouting: {{ multicast: {{ enabled: false }} }},
   {fragment},
 }}
@@ -2881,7 +2909,7 @@ fn dial_the_demo(
     let drained = move || {
         stderr_rx
             .recv_timeout(Duration::from_secs(2))
-            .unwrap_or_else(|_| String::from("<the child's stderr did not close>"))
+            .unwrap_or_else(|_| String::from(STDERR_STILL_OPEN))
     };
     let mut guard = ChildGuard::wrap("wz-ap-demo (wire batch)", child);
 
@@ -3406,12 +3434,17 @@ struct DialledZenohd {
 /// Spawn zenohd on a [`wire_document`] that names `fragment`, and return once it has dialled
 /// this leg's acceptor.
 fn dial_zenohd(fragment: &str, run_mode: RunMode) -> DialledZenohd {
+    dial_zenohd_connecting(fragment, run_mode, "")
+}
+
+/// [`dial_zenohd`] on a [`wire_document_connecting`].
+fn dial_zenohd_connecting(fragment: &str, run_mode: RunMode, connect: &str) -> DialledZenohd {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback acceptor");
     let port = listener
         .local_addr()
         .expect("the acceptor has an address")
         .port();
-    let source = wire_document(fragment, run_mode, port);
+    let source = wire_document_connecting(fragment, run_mode, port, connect);
     let config = staged_config(&source);
     let (mut guard, mut capture) = spawn_on_config("zenohd (wire differential)", config.path());
 

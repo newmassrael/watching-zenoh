@@ -226,6 +226,8 @@ impl ReplySink for ReplyCounter {
 
 struct DeclCounter(&'static AtomicU32);
 impl DeclSink for DeclCounter {
+    type Own = ();
+
     fn on_declared(&mut self, _decl: &dyn DeclView) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }

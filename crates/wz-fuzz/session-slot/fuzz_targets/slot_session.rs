@@ -243,6 +243,9 @@ impl SessionDatagramLink for Feed {
     }
 }
 
+/// The lease each end states, in milliseconds.
+const LEASE_MS: u32 = 10_000;
+
 fn params() -> SessionInitParams {
     SessionInitParams {
         whatami: WhatAmI::Peer,
@@ -250,7 +253,7 @@ fn params() -> SessionInitParams {
         seq_num_res: wz_session_core::policy::SnResolution::Bits32,
         req_id_res: 2,
         batch_size: BATCH,
-        lease_ms: 10_000,
+        lease_ms: LEASE_MS.into(),
         keep_alive: KeepAliveConf::PICO,
         initial_sn: 0,
         cookie: cookie_bytes([]),
@@ -281,7 +284,7 @@ fuzz_target!(|data: &[u8]| {
         Some((pace, stream)) => (u64::from(*pace), stream),
         None => (0, data),
     };
-    let replies = handshake_replies();
+    let replies = handshake_replies(LEASE_MS);
     DATAGRAMS.fill(replies.iter().map(Vec::as_slice).chain(units(stream)));
     let runtime = STARTED.with(Runtime::clone);
     let Ok(claim) = SESSIONS.claim(Nowhere::new(), Counting(0)) else {

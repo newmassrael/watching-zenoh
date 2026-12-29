@@ -237,20 +237,23 @@ fn a_long_reply_not_made_again_leaves_its_link_to_the_others() {
             assert_eq!(
                 lost(&world),
                 0,
-                "the run refused the reply was told, {asks}"
+                "while its answer goes on it may be made again, {asks}"
             );
             assert_eq!(sim.clock().now_us(), started, "no wait was made");
             engine.release_query(row);
             sim.rest(engine);
-            let errs = usize::from(!asks);
-            assert_eq!(heard_of(&world.router, 5), (went.len(), errs, 1));
+            assert_eq!(heard_of(&world.router, 5), (went.len(), 1, 1));
+            #[cfg(feature = "link-facts")]
+            assert_eq!(lost(&world), 1, "the reply made no more, {asks}");
         }
     });
 }
 
 /// A program that comes back with another reply than the one it was refused, as long as that, has it sent
-/// whole, with no byte of the first in it, and the next after it. Turned red by a chain gone on with by
-/// the length of what comes back, or by the query it answers, alone (`PlaceState::resume_chain`).
+/// whole, with no byte of the first in it, and the next after it. The first is lost, though its program
+/// was told so and its link had begun it, and counts as one once the answer ends. Turned red by a chain
+/// gone on with by the length of what comes back, or by the query it answers, alone
+/// (`PlaceState::resume_chain`), and by a reply counted for its chain and for its refusal both.
 #[test]
 fn another_reply_than_the_refused_one_is_sent_as_its_own() {
     each_seed(|seed| {
@@ -266,6 +269,8 @@ fn another_reply_than_the_refused_one_is_sent_as_its_own() {
         sim.steps_until(engine, 0, "a reply to be refused", || {
             begun(engine, &program)
         });
+        #[cfg(feature = "link-facts")]
+        assert_eq!(lost(&world), 0, "it may be made again still");
         let went = payloads(MANY, LONG).len() - program.values.borrow().len();
         let others = [vec![0xee; LONG], vec![0xef; LONG]];
         *program.values.borrow_mut() = others.iter().cloned().collect();
@@ -275,7 +280,7 @@ fn another_reply_than_the_refused_one_is_sent_as_its_own() {
         want.extend(others);
         assert_told(&world, 5, &want, &format!("seed {seed:#x}"));
         #[cfg(feature = "link-facts")]
-        assert_eq!(lost(&world), 0, "the refused one was told of");
+        assert_eq!(lost(&world), 1, "the refused one, made no more");
     });
 }
 

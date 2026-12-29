@@ -12,6 +12,9 @@ use wz_runtime_core::error::SpawnRefusal;
 use crate::caps;
 use crate::close_reason::CloseReason;
 use crate::group_locator::GroupLocatorError;
+use crate::link::LinkCause;
+#[cfg(feature = "call-cause")]
+use crate::link::LinkCauseKind;
 
 /// An endpoint a session could not use, at its open or at a later dial: which endpoint, by its
 /// row of the config, and why.
@@ -102,6 +105,14 @@ pub enum Refusal {
     /// The endpoints to dial were to be those of the node a lookup finds, and no node answered
     /// its scouting by its timeout.
     NoNodeFound,
+    /// The endpoints to dial were to be those of the node a lookup finds, and no Scout left this
+    /// host to ask for one: no socket opened, or none sent it. No node was asked, so this says
+    /// nothing of the nodes there are.
+    ScoutNotSent,
+    /// The endpoints to dial were to be those of the node a lookup finds, and every socket its
+    /// Scout left by failed before a node answered. An answer had no socket to come in by, so this
+    /// says nothing of the nodes there are.
+    ScoutSocketsLost,
     /// The link was lost and the session dials no endpoint again.
     LinkLost,
     /// The endpoint is one to listen on, and this build does not listen.
@@ -132,9 +143,12 @@ pub enum Refusal {
     /// The group's cap on its members (`transport/multicast/max_sessions`) is more than its
     /// member table's fixed rows hold, and the table does not grow: refused before the group is
     /// joined.
-    // Named and not counted: the cap is the config's, which the refusal is read beside, and the
-    // rows the build's, so the refusal stays a value of a few bytes in every build that moves one.
-    GroupCapBeyondTable,
+    // The cap is the config's, which the refusal is read beside.
+    GroupCapBeyondTable {
+        /// The rows the table holds: `MAX_GROUP_MEMBERS`, or the fewer of a table that is memory
+        /// from the session's open on (`caps::INLINE_GROUP_MEMBERS`).
+        rows: u32,
+    },
 }
 
 /// How a handshake ended ([`Refusal::HandshakeEnded`]): one this end did not close, or one it
@@ -155,17 +169,22 @@ pub enum HandshakeLoss {
     MessageRefused = 4,
     /// This end refused the far end's InitAck, whose patch is newer than the one it was offered.
     PatchRefused = 5,
+    /// This end refused a message only a standing session sends (a Frame, a Fragment, a KeepAlive),
+    /// read where the OpenAck was due: the far end opened, and its OpenAck was lost on the way.
+    OpenAckLost = 6,
 }
 
 impl HandshakeLoss {
     /// Whether this end refused what the far end answered: the same node would answer a second
-    /// dial the same, and the end is told as this and not by the reason its Close carries.
+    /// dial the same, save where its answer was lost ([`Self::OpenAckLost`]), and the end is told
+    /// as this and not by the reason its Close carries.
     pub const fn is_refusal(self) -> bool {
         matches!(
             self,
             HandshakeLoss::SizesRefused
                 | HandshakeLoss::MessageRefused
                 | HandshakeLoss::PatchRefused
+                | HandshakeLoss::OpenAckLost
         )
     }
 
@@ -174,6 +193,17 @@ impl HandshakeLoss {
     pub const fn says_more_than_its_close(self) -> bool {
         self.is_refusal() || matches!(self, HandshakeLoss::Unanswered)
     }
+}
+
+/// What a link was told of the end of its handshake ([`Refusal::handshake_cause`]), read before the
+/// link is let go of.
+#[cfg(feature = "call-cause")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HandshakeTold {
+    /// Why the link ended.
+    pub end: LinkCause,
+    /// The reason the peer's Close named, as it came; none where the peer sent none.
+    pub peer_close: Option<u8>,
 }
 
 impl Refusal {
@@ -188,9 +218,14 @@ impl Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::SizesRefused) => "handshake_sizes_refused",
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused) => "handshake_message_refused",
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused) => "handshake_patch_refused",
-            Refusal::HandshakeEnded(_) => "handshake_ended",
+            Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => "handshake_open_ack_lost",
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost) => "handshake_link_lost",
+            Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => "handshake_closed_by_peer",
+            Refusal::HandshakeEnded(HandshakeLoss::Unanswered) => "handshake_unanswered",
             Refusal::NoAnswerInTime => "no_answer_in_time",
             Refusal::NoNodeFound => "no_node_found",
+            Refusal::ScoutNotSent => "scout_not_sent",
+            Refusal::ScoutSocketsLost => "scout_sockets_lost",
             Refusal::LinkLost => "link_lost",
             Refusal::ListeningNotBuilt => "listening_not_built",
             Refusal::GroupsNotBuilt => "groups_not_built",
@@ -202,7 +237,7 @@ impl Refusal {
             Refusal::TextTooLong => "text_too_long",
             Refusal::KeyUnread => "key_unread",
             Refusal::GroupEndpoint(why) => why.as_str(),
-            Refusal::GroupCapBeyondTable => "group_cap_beyond_table",
+            Refusal::GroupCapBeyondTable { .. } => "group_cap_beyond_table",
         }
     }
 }
@@ -227,6 +262,67 @@ impl Refusal {
     /// host's system left in parentheses, where the refusal holds one.
     pub const fn told(self) -> RefusalTold {
         RefusalTold(self)
+    }
+
+    /// Why the endpoint came to no link, as a program is told it. A handshake's end says more with
+    /// what its link was told ([`Self::handshake_cause`]).
+    #[cfg(feature = "call-cause")]
+    pub const fn link_cause(self) -> LinkCause {
+        let kind = match self {
+            Refusal::Link(why) => return why.link_cause(),
+            Refusal::Locator(DialRefused::NoResolver) => LinkCauseKind::NameNotFound,
+            Refusal::Locator(_)
+            | Refusal::ListeningNotBuilt
+            | Refusal::GroupsNotBuilt
+            | Refusal::GroupBesideLinks
+            | Refusal::SecondGroup
+            | Refusal::TextTooLong
+            | Refusal::KeyUnread
+            | Refusal::GroupEndpoint(_)
+            | Refusal::GroupCapBeyondTable { .. } => LinkCauseKind::Endpoint,
+            Refusal::NoAnswerInTime
+            | Refusal::NoNodeFound
+            | Refusal::HandshakeEnded(HandshakeLoss::Unanswered)
+            | Refusal::HandshakeClosed(CloseReason::Expired | CloseReason::Unresponsive) => {
+                LinkCauseKind::Timeout
+            }
+            Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => LinkCauseKind::PeerRefused,
+            Refusal::HandshakeClosed(_) => LinkCauseKind::AnswerRefused,
+            Refusal::HandshakeEnded(how) if how.is_refusal() => LinkCauseKind::AnswerRefused,
+            Refusal::ScoutNotSent => LinkCauseKind::NoSocket,
+            Refusal::HandshakeEnded(_)
+            | Refusal::ScoutSocketsLost
+            | Refusal::LinkLost
+            | Refusal::GroupLinkDidNotOpen
+            | Refusal::SessionClosed
+            | Refusal::FacesFull => LinkCauseKind::Other,
+        };
+        LinkCause::new(kind, 0)
+    }
+
+    /// Why a handshake that ended so came to no link, `told` being what its link was told of the
+    /// end: the reason the peer's Close named, where it sent one and this end refused nothing
+    /// before, and why the link went, where it was lost.
+    #[cfg(feature = "call-cause")]
+    pub fn handshake_cause(self, told: HandshakeTold) -> LinkCause {
+        let of_its_own = self.link_cause();
+        if of_its_own.kind == LinkCauseKind::AnswerRefused {
+            return of_its_own;
+        }
+        if let Some(reason) = told.peer_close {
+            let full =
+                reason == CloseReason::MaxSessions as u8 || reason == CloseReason::MaxLinks as u8;
+            let kind = if full {
+                LinkCauseKind::PeerFull
+            } else {
+                LinkCauseKind::PeerRefused
+            };
+            return LinkCause::new(kind, i32::from(reason));
+        }
+        match self {
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost) if told.end.is_stated() => told.end,
+            _ => of_its_own,
+        }
     }
 
     /// Whether an endpoint refused so is dialled again while the open's retry lasts. A link the
@@ -315,8 +411,15 @@ impl core::fmt::Display for Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused) => f.write_str(
                 "the peer answered the handshake with a patch newer than the one offered",
             ),
+            Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => {
+                f.write_str("the peer opened and its last answer to the handshake did not come")
+            }
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
+            Refusal::ScoutNotSent => f.write_str("no Scout could be sent to look for a node"),
+            Refusal::ScoutSocketsLost => {
+                f.write_str("the scouting's sockets failed before a node answered")
+            }
             Refusal::LinkLost => f.write_str("the link was lost"),
             Refusal::ListeningNotBuilt => f.write_str("listening is not built"),
             Refusal::GroupsNotBuilt => f.write_str("joining a group is not built"),
@@ -335,11 +438,10 @@ impl core::fmt::Display for Refusal {
             ),
             Refusal::KeyUnread => f.write_str("its config states a key its link does not read"),
             Refusal::GroupEndpoint(why) => write!(f, "{why}"),
-            Refusal::GroupCapBeyondTable => write!(
+            Refusal::GroupCapBeyondTable { rows } => write!(
                 f,
-                "transport/multicast/max_sessions asks more members than a group table of \
-                 MAX_GROUP_MEMBERS = {} rows holds, which this build does not grow",
-                caps::MAX_GROUP_MEMBERS
+                "transport/multicast/max_sessions asks more members than the {rows} rows of a \
+                 group's table (MAX_GROUP_MEMBERS) hold, which this build does not grow"
             ),
         }
     }
@@ -371,6 +473,19 @@ impl TransportRefusal {
     /// endpoints keeps of each endpoint it passes, the last of which the session ends with.
     pub const fn unreachable(at: EndpointAt, why: Refusal) -> Self {
         Self::Unreachable(EndpointRefusal::new(at, why))
+    }
+
+    /// Why the endpoint came to no link, as a program is told it ([`Refusal::link_cause`]).
+    #[cfg(feature = "call-cause")]
+    pub const fn link_cause(&self) -> LinkCause {
+        match self {
+            Self::Listen(refused) | Self::Group(refused) | Self::Unreachable(refused) => {
+                refused.why.link_cause()
+            }
+            Self::NoEndpoint => LinkCause::new(LinkCauseKind::Endpoint, 0),
+            Self::EntropyUnavailable => LinkCause::new(LinkCauseKind::Other, 0),
+            Self::NoTask(_) => LinkCause::new(LinkCauseKind::NoSocket, 0),
+        }
     }
 }
 
@@ -438,24 +553,75 @@ pub enum LinkOpenError {
     NoMemory,
     /// The host gave a port listened on no local end, for the code `.0` its system left
     /// ([`Self::with_code`]). Worth trying again, as what it stands in for is. Only a build whose
-    /// log tells it holds one.
-    #[cfg(feature = "log")]
+    /// log or whose program is told it holds one.
+    #[cfg(any(feature = "log", feature = "call-cause"))]
     NotBound(i32),
+    /// The dial came to no link for the cause `.0`, told where [`Self::Refused`] and
+    /// [`Self::Exhausted`] would say less ([`Self::told_by`]). Worth trying again, as those are.
+    #[cfg(feature = "call-cause")]
+    NotMade(LinkCause),
 }
 
 impl LinkOpenError {
     /// This refusal of a port listened on, told by the `code` the host's call left where its own
-    /// word says less: [`Self::NotBound`] for one refused or out of sockets, in a build whose log
-    /// tells it, and this refusal otherwise.
+    /// word says less: `NotBound` for one refused or out of sockets, in a build whose log or
+    /// whose program is told it, and this refusal otherwise.
     #[must_use]
     pub const fn with_code(self, code: Option<i32>) -> Self {
-        #[cfg(feature = "log")]
+        #[cfg(any(feature = "log", feature = "call-cause"))]
         if let (LinkOpenError::Refused | LinkOpenError::Exhausted, Some(code)) = (self, code) {
             return LinkOpenError::NotBound(code);
         }
-        #[cfg(not(feature = "log"))]
+        #[cfg(not(any(feature = "log", feature = "call-cause")))]
         let _ = code;
         self
+    }
+
+    /// This refusal of a dial, told by what `why` reads its stack's failure as, where its own word
+    /// says less: `NotMade` for one refused, and for one out of sockets, whose kind is that whatever
+    /// its number. In a build without `call-cause`, which asks nothing of `why`, and where it tells no
+    /// cause, this refusal as it is.
+    #[must_use]
+    #[inline(always)]
+    pub fn told_by(self, why: impl FnOnce() -> LinkCause) -> Self {
+        #[cfg(feature = "call-cause")]
+        match self {
+            LinkOpenError::Refused => {
+                let told = why();
+                if told.is_stated() {
+                    return LinkOpenError::NotMade(told);
+                }
+            }
+            // A datagram socket meets a network with no way to the address as it is made, where a
+            // stream's dial meets it as refused.
+            LinkOpenError::Exhausted => {
+                let told = why();
+                return LinkOpenError::NotMade(match told.kind {
+                    LinkCauseKind::Unreachable => told,
+                    _ => LinkCause::new(LinkCauseKind::NoSocket, told.native),
+                });
+            }
+            _ => {}
+        }
+        #[cfg(not(feature = "call-cause"))]
+        let _ = why;
+        self
+    }
+
+    /// Why the endpoint came to no link, as a program is told it.
+    #[cfg(feature = "call-cause")]
+    pub const fn link_cause(self) -> LinkCause {
+        let (kind, native) = match self {
+            LinkOpenError::NotMade(cause) => return cause,
+            LinkOpenError::NotBound(code) => (LinkCauseKind::NoSocket, code),
+            LinkOpenError::AddressInUse => (LinkCauseKind::NoSocket, LinkCause::ADDRESS_IN_USE),
+            LinkOpenError::Exhausted | LinkOpenError::NoMemory => (LinkCauseKind::NoSocket, 0),
+            LinkOpenError::Unsupported | LinkOpenError::GroupPortShared => {
+                (LinkCauseKind::Endpoint, 0)
+            }
+            LinkOpenError::Refused => (LinkCauseKind::Refused, 0),
+        };
+        LinkCause::new(kind, native)
     }
 
     /// The cause in the word a log names it with ([`Refusal::cause`]).
@@ -467,8 +633,15 @@ impl LinkOpenError {
             LinkOpenError::AddressInUse => "address_in_use",
             LinkOpenError::GroupPortShared => "group_port_shared",
             LinkOpenError::NoMemory => "link_no_memory",
-            #[cfg(feature = "log")]
+            #[cfg(any(feature = "log", feature = "call-cause"))]
             LinkOpenError::NotBound(_) => "not_bound",
+            #[cfg(feature = "call-cause")]
+            LinkOpenError::NotMade(LinkCause {
+                kind: LinkCauseKind::NoSocket,
+                ..
+            }) => "link_exhausted",
+            #[cfg(feature = "call-cause")]
+            LinkOpenError::NotMade(_) => "link_refused",
         }
     }
 }
@@ -555,6 +728,14 @@ mod tests {
             "endpoint 0 to dial: no node answered the scouting in time"
         );
         assert_eq!(
+            EndpointRefusal::new(EndpointAt::Dial(0), Refusal::ScoutNotSent).to_string(),
+            "endpoint 0 to dial: no Scout could be sent to look for a node"
+        );
+        assert_eq!(
+            EndpointRefusal::new(EndpointAt::Dial(0), Refusal::ScoutSocketsLost).to_string(),
+            "endpoint 0 to dial: the scouting's sockets failed before a node answered"
+        );
+        assert_eq!(
             EndpointRefusal::new(
                 EndpointAt::Dial(0),
                 Refusal::HandshakeEnded(HandshakeLoss::Unanswered)
@@ -606,6 +787,7 @@ mod tests {
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::SizesRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::MessageRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::PatchRefused).retries());
+        assert!(!Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost).retries());
         for why in [
             Refusal::HandshakeClosed(CloseReason::Generic),
             Refusal::Link(LinkOpenError::Exhausted),
@@ -629,11 +811,16 @@ mod tests {
     fn a_refusal_is_told_by_its_cause_in_one_word() {
         let mut causes = std::vec![
             Refusal::HandshakeEnded(HandshakeLoss::LinkLost),
+            Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer),
+            Refusal::HandshakeEnded(HandshakeLoss::Unanswered),
             Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused),
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
+            Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost),
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
+            Refusal::ScoutNotSent,
+            Refusal::ScoutSocketsLost,
             Refusal::LinkLost,
             Refusal::ListeningNotBuilt,
             Refusal::GroupsNotBuilt,
@@ -644,7 +831,7 @@ mod tests {
             Refusal::FacesFull,
             Refusal::TextTooLong,
             Refusal::KeyUnread,
-            Refusal::GroupCapBeyondTable,
+            Refusal::GroupCapBeyondTable { rows: 32 },
             Refusal::GroupEndpoint(GroupLocatorError::TooLong),
             Refusal::GroupEndpoint(GroupLocatorError::NotAGroup),
             Refusal::GroupEndpoint(GroupLocatorError::BadValue("ttl")),
@@ -672,7 +859,7 @@ mod tests {
                 LinkOpenError::AddressInUse,
                 LinkOpenError::GroupPortShared,
                 LinkOpenError::NoMemory,
-                #[cfg(feature = "log")]
+                #[cfg(any(feature = "log", feature = "call-cause"))]
                 LinkOpenError::NotBound(13),
             ]
             .map(Refusal::Link),
@@ -738,7 +925,7 @@ mod tests {
 
     /// A build whose log is not compiled in holds no code. Turned red by a refusal that changes
     /// with one.
-    #[cfg(not(feature = "log"))]
+    #[cfg(not(any(feature = "log", feature = "call-cause")))]
     #[test]
     fn a_build_without_the_log_holds_no_code() {
         let refused = LinkOpenError::Refused.with_code(Some(13));
@@ -746,18 +933,110 @@ mod tests {
         assert_eq!(Refusal::Link(refused).told().to_string(), "link_refused");
     }
 
-    /// A group refused for its cap names the key and the build's rows, and the refusal widens no
-    /// refusal: every build moves one as wide as the group endpoint's, whether it joins groups or
-    /// not. Turned red by a refusal that reads as another one, or one that carries its counts.
+    /// Each reason an endpoint comes to no link is told by its own kind, with its number where one
+    /// was given. Turned red by two of them told alike, or by a number let go of.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn each_refusal_is_told_by_its_kind_and_number() {
+        let cause = LinkCause::new;
+        let refused = cause(LinkCauseKind::Refused, 111);
+        let dial = |why: LinkOpenError, told| Refusal::Link(why.told_by(|| told)).link_cause();
+        assert_eq!(dial(LinkOpenError::Refused, refused), refused);
+        let unreachable = cause(LinkCauseKind::Unreachable, 101);
+        assert_eq!(dial(LinkOpenError::Refused, unreachable), unreachable);
+        assert_eq!(dial(LinkOpenError::Exhausted, unreachable), unreachable);
+        assert_eq!(
+            dial(LinkOpenError::Exhausted, cause(LinkCauseKind::Other, 24)),
+            cause(LinkCauseKind::NoSocket, 24)
+        );
+        assert_eq!(
+            dial(LinkOpenError::Refused, LinkCause::UNSTATED),
+            cause(LinkCauseKind::Refused, 0),
+            "a stack that gave no number"
+        );
+        for (why, kind) in [
+            (
+                Refusal::Locator(DialRefused::NoResolver),
+                LinkCauseKind::NameNotFound,
+            ),
+            (
+                Refusal::Locator(DialRefused::BadAddress),
+                LinkCauseKind::Endpoint,
+            ),
+            (
+                Refusal::Link(LinkOpenError::Unsupported),
+                LinkCauseKind::Endpoint,
+            ),
+            (Refusal::NoAnswerInTime, LinkCauseKind::Timeout),
+            (
+                Refusal::HandshakeEnded(HandshakeLoss::Unanswered),
+                LinkCauseKind::Timeout,
+            ),
+            (
+                Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
+                LinkCauseKind::AnswerRefused,
+            ),
+        ] {
+            assert_eq!(why.link_cause().kind, kind, "{why:?}");
+        }
+        let bound = LinkOpenError::Refused.with_code(Some(13));
+        assert_eq!(bound.link_cause(), cause(LinkCauseKind::NoSocket, 13));
+    }
+
+    /// A handshake's end is told by the reason the peer's Close named, a node that is full apart
+    /// from one that refuses, by why the link went where it was lost, and by this end's own refusal
+    /// of the answer whatever came after. Turned red by a Close of no reason read as none.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_handshakes_end_is_told_by_what_its_link_was_told() {
+        let closed = |reason: CloseReason| HandshakeTold {
+            end: LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+            peer_close: Some(reason as u8),
+        };
+        let by_peer = Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer);
+        for (reason, kind) in [
+            (CloseReason::Generic, LinkCauseKind::PeerRefused),
+            (CloseReason::Unsupported, LinkCauseKind::PeerRefused),
+            (CloseReason::MaxSessions, LinkCauseKind::PeerFull),
+            (CloseReason::MaxLinks, LinkCauseKind::PeerFull),
+        ] {
+            assert_eq!(
+                by_peer.handshake_cause(closed(reason)),
+                LinkCause::new(kind, reason as i32)
+            );
+        }
+        let secure = LinkCause::new(LinkCauseKind::Secure, -7);
+        let lost = HandshakeTold {
+            end: secure,
+            peer_close: None,
+        };
+        assert_eq!(
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost).handshake_cause(lost),
+            secure
+        );
+        assert_eq!(
+            Refusal::HandshakeEnded(HandshakeLoss::PatchRefused)
+                .handshake_cause(closed(CloseReason::Generic))
+                .kind,
+            LinkCauseKind::AnswerRefused
+        );
+    }
+
+    /// A group refused for its cap names the key and the rows its table holds, which may be fewer
+    /// than the build's bound, and the refusal widens no refusal: every build moves one as wide as
+    /// the group endpoint's, whether it joins groups or not. Turned red by a refusal that reads as
+    /// another one, that names the build's bound for the table's rows, or that carries more than a
+    /// refusal's bytes hold.
     #[test]
     fn a_group_refused_for_its_cap_names_the_key_and_widens_no_refusal() {
-        let refused = EndpointRefusal::new(EndpointAt::Group(0), Refusal::GroupCapBeyondTable);
+        let rows = caps::MAX_GROUP_MEMBERS as u32 + 1;
+        let refused =
+            EndpointRefusal::new(EndpointAt::Group(0), Refusal::GroupCapBeyondTable { rows });
         assert_eq!(
             refused.to_string(),
             std::format!(
-                "group 0: transport/multicast/max_sessions asks more members than a group table \
-                 of MAX_GROUP_MEMBERS = {} rows holds, which this build does not grow",
-                caps::MAX_GROUP_MEMBERS
+                "group 0: transport/multicast/max_sessions asks more members than the {rows} rows \
+                 of a group's table (MAX_GROUP_MEMBERS) hold, which this build does not grow"
             )
         );
         assert_eq!(

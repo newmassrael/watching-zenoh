@@ -106,8 +106,11 @@ fn refused(why: OpenRefused) -> Refused {
             "what it states for one link names no endpoint of it, \
              does not fit the session's width, or is what the build's engine does not open"
         }
-        #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-        OpenRefused::NoLocator => "it names no locator and the build does not scout",
+        OpenRefused::NoLocator => "it names no locator and does not scout",
+        OpenRefused::Flags(_) => {
+            "whether it scouts or stamps what it puts is neither true nor false"
+        }
+        OpenRefused::UnreadKey => "it states a key of zext.h this build does not read",
         #[cfg(not(feature = "peer"))]
         OpenRefused::Role => {
             "a listener or the peer mode is a role this build does \
@@ -149,6 +152,9 @@ fn refused(why: OpenRefused) -> Refused {
              closed key set"
         }
         OpenRefused::UnpinnedGroup => "a group to listen on names no interface (#iface=)",
+        OpenRefused::BesideGroup => {
+            "it names a locator beside the group it joins, and this build opens a group alone"
+        }
         #[cfg(feature = "gossip")]
         OpenRefused::GossipTarget => {
             "the gossip target its document states for its role names \
@@ -182,7 +188,8 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let open = open_config(cfg);
     let mut endpoints = ReadEndpoints::unread();
     let reading = read_open(cfg, &open, &mut endpoints, stated.at()).map_err(refused)?;
-    // The material is of every endpoint the open reads, those a group leaves unopened among them.
+    // The material is of every endpoint the open reads, a client's alternatives past the group it
+    // joins among them.
     let read_first = ReadEndpoints::of(
         reading.open,
         reading.group,
@@ -193,10 +200,8 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let dial = Role::Dial {
         reads_addresses: reading.policy.get().dial_address_reader(),
     };
-    // The locator pico opens its one transport on is that transport when it names a group: the
-    // listen locator, or the connect one where the session's policy joins a group it connects to;
-    // a connect locator beside a listened group opens nothing (pico adds a peer to a unicast
-    // transport only).
+    // The group the session joins: the one its listen locator names, or its connect one where the
+    // session's policy joins a group it connects to.
     let group = reading.group;
     // A config naming no locator is one the reading admits only in a build that scouts, and the
     // scout is then the only way to a node.
@@ -205,7 +210,6 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     } else {
         Scouting::Off
     };
-    // Beside a group the open binds nothing else and dials nothing: the reading left neither.
     let (listens, dials) = (&reading.endpoints.listens, &reading.endpoints.dials);
     // Whether the open fails on a dial that reaches nothing, or a listener or a group it cannot
     // open, as the config tells pico's open; the tokio engine's runtime fails on either.
@@ -450,6 +454,30 @@ mod tests {
             got,
             "{\"requires\": [\"entropy\", \"multicast\", \"sockets-udp\", \"threads\"], \
              \"may_require\": [\"interface-list\"], \"unknown\": []}"
+        );
+    }
+
+    /// A dial beside a listened group is asked for with it, or the door refuses the config as the
+    /// open does. Turned red by a door that describes the group alone.
+    #[cfg(all(feature = "multicast-transport", feature = "link-tcp"))]
+    #[test]
+    fn a_dial_beside_a_listened_group_is_described_or_refused() {
+        use crate::config::Z_CONFIG_LISTEN_KEY;
+        let group = (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo");
+        let dial = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        let streams = |entries: &[(u8, &str)]| {
+            requirement_of(&config(entries))
+                .map(|asked| asked.contains("\"sockets-tcp\""))
+                .map_err(|(code, _)| code)
+        };
+        assert_eq!(streams(&[group]), Ok(false), "CONTROL");
+        assert_eq!(
+            streams(&[group, dial]),
+            if crate::session::GROUP_HOLDS_LINKS {
+                Ok(true)
+            } else {
+                Err(crate::result::ZEXT_ERR_UNSUPPORTED)
+            }
         );
     }
 
@@ -915,14 +943,14 @@ mod against_the_open {
     fn a_listener_is_answered_as_the_open_takes_it() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
         assert_eq!(
-            crate::session::on_a_free_port(|at| open(&[(Z_CONFIG_LISTEN_KEY, at)])),
+            crate::session::on_a_kept_port(|at| open(&[(Z_CONFIG_LISTEN_KEY, at)])),
             Z_OK
         );
         assert_eq!(door(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7447")]), Z_OK);
         // A host the text names, and an address the resolver reads alone, as zenoh-pico's listen
         // hands every host to `getaddrinfo`.
         for host in ["localhost", "127.1"] {
-            let opened = crate::session::on_a_free_port(|at| {
+            let opened = crate::session::on_a_kept_port(|at| {
                 open(&[(Z_CONFIG_LISTEN_KEY, &at.replace("127.0.0.1", host))])
             });
             assert_eq!(opened, Z_OK, "{host}");
@@ -954,19 +982,13 @@ mod against_the_open {
     /// names a file that is not there, which the same config over the system's transport is
     /// refused for. Turned red by a reading that resolves the TLS material before it judges the
     /// transport. Only a build with a TLS backend reads that material (`resolve_session_tls` of a
-    /// `tls/` or `quic/` link, or of Mbed TLS on the cooperative engine); one without resolves it
-    /// to none and opens the system's config, so there is no order to hold.
+    /// `tls/` link); one without has no link of such an endpoint, so there is no order to hold.
     #[cfg(all(
         feature = "app-transport",
         feature = "config-document",
-        any(
-            feature = "transport-link-tls",
-            feature = "transport-link-quic",
-            feature = "tls-mbedtls"
-        )
+        any(feature = "transport-link-tls", feature = "tls-mbedtls")
     ))]
     #[test]
-    #[cfg(feature = "link-tcp")]
     #[cfg_attr(
         miri,
         ignore = "the control opens a root certificate file of the host's, which the interpreter keeps from its run"
@@ -982,7 +1004,7 @@ mod against_the_open {
         /// The caller lets go of the config it is handed.
         unsafe fn made(document: &str) -> z_owned_config_t {
             let mut config = config(&[
-                (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+                (Z_CONFIG_CONNECT_KEY, "tls/127.0.0.1:7447"),
                 (
                     Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
                     "/nonexistent/wz-door-root-ca.pem",

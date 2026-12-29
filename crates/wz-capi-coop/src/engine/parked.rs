@@ -13,11 +13,16 @@
 //! The read stops once the Requests kept take more than one batch of the bytes the build's
 //! sessions take (`caps::PICO_UNICAST_BATCH_BYTES`): the Request it would read next stays in the
 //! stream, and the link is read again once it owes nothing or the kept ones are dispatched
-//! (`KeptRequests::takes_another`). The store is that batch and room for one Request of the most
-//! bytes past it, so the Request a read hands before it is asked again is always kept, and none
-//! is refused for want of room; one longer than that, which a build whose chains grow may rejoin, is
-//! not read while its link owes (`too_long`). It is shared by every link of the session; each Request takes its
-//! bytes, its key's and a head's. A Request kept lies where it was
+//! (`KeptRequests::takes_another`). It is shared by every link of the session, whose reads several
+//! threads may make at once, so the room of a Request is taken before it is read, in the one hold of
+//! the lock that says there is some (`KeptRequests::room_for`): one with none is left where its
+//! link holds it. The store is a batch and, past it, a message of the most
+//! bytes on a key of the session's own bound. The room of a Request is that of the longest key it may
+//! be composed under (`KEY_MOST`), as its key is not known before it is read, so one read alone has
+//! room for each Request of a batch it is let on to; one with none, a long one rejoined beside others
+//! kept or one longer than the store, is not read while its link owes or Requests wait before it. No
+//! Request goes before one kept before it. Each takes its bytes, a head's, and its key's where the
+//! key does not lie in those bytes. A Request kept lies where it was
 //! written until it is let go of: the store moves those after one let go of down only while none is
 //! lent to a dispatch, so the bytes a dispatch reads, with the store's lock let go of, are written
 //! by no one.
@@ -29,7 +34,8 @@
 //! (`DirectSink::leaves_request`; the same document, section 5).
 
 use crate::atomic::{AtomicUsize, Ordering};
-use core::mem::MaybeUninit;
+use core::mem::{ManuallyDrop, MaybeUninit};
+use core::num::NonZeroU32;
 use core::ptr::addr_of_mut;
 
 use crate::arena::KeptPlace;
@@ -40,27 +46,25 @@ use wz_session_core::qos::Priority;
 /// most the build's sessions take.
 const BATCH: usize = caps::PICO_UNICAST_BATCH_BYTES;
 
-/// The most bytes one kept Request takes: its head, the longest key the session resolves
+/// The bytes the store has past a batch: a head, a key of the session's own bound
 /// (`caps::MAX_KEYEXPR_BYTES`), and the longest message it reads, a batch or one rejoined from its
 /// fragments (`caps::PICO_FRAG_MAX_BYTES`).
 const REQUEST_MOST: usize = HEAD + caps::MAX_KEYEXPR_BYTES + MESSAGE_MOST;
+/// The longest key a Request is kept under in bytes of its own: one composed of a key its peer declared
+/// and what the Request says after it, as long as the session reads one of a peer. One that lies in
+/// the Request's bytes takes none of its own (`WHERE`).
+const KEY_MOST: usize = caps::PEER_KEYEXPR_BYTES;
+/// The bytes a Request's room has for its head and its key, which are not known before it is read.
+const HEAD_AND_KEY: usize = HEAD + KEY_MOST;
 /// The longest message the store is sized to keep.
-const MESSAGE_MOST: usize = if caps::PICO_FRAG_MAX_BYTES > BATCH {
+pub(super) const MESSAGE_MOST: usize = if caps::PICO_FRAG_MAX_BYTES > BATCH {
     caps::PICO_FRAG_MAX_BYTES
 } else {
     BATCH
 };
 
-/// Whether a Request of `wire` bytes is longer than the store keeps, whatever it holds: one a link
-/// rejoins in a build whose chains go past the store (`caps::REJOINS_PAST_A_STORE`), or whose length
-/// its head has no bits for. Its last fragment is left in the stream while its link owes answers
-/// (`DirectSink::leaves_long_request`), so it is never handed to be kept.
-pub(super) const fn too_long(wire: usize) -> bool {
-    caps::REJOINS_PAST_A_STORE && (wire > MESSAGE_MOST || wire > u16::MAX as usize)
-}
-
-/// The bytes the kept Requests share: a batch, and room past it for the one Request a read hands
-/// before it is asked whether it takes another (`KeptRequests::takes_another`).
+/// The bytes the kept Requests share: a batch, and room past it for the one Request a read is let on
+/// to (`KeptRequests::takes_another`).
 pub(crate) const KEPT_REQUEST_BYTES: usize = BATCH + REQUEST_MOST;
 
 /// The bytes of a kept Request's head: its place, its link's generation, its key's length and its
@@ -73,6 +77,20 @@ const RELIABLE: u8 = 1;
 const LENT: u8 = 2;
 /// The flag of a Request let go of, whose bytes a move down takes back.
 const FREE: u8 = 4;
+/// The flag of a Request whose key lies in its own bytes, in place of which where it starts in them is
+/// kept (`WHERE`).
+const INSIDE: u8 = 8;
+
+/// The bytes of where a key starts in its Request's bytes.
+const WHERE: usize = 2;
+
+/// Where `key` starts in `wire`, where it lies there whole.
+fn starts_in(key: &str, wire: &[u8]) -> Option<u16> {
+    let at = key.as_ptr().addr().checked_sub(wire.as_ptr().addr())?;
+    (at.checked_add(key.len())? <= wire.len())
+        .then(|| u16::try_from(at).ok())
+        .flatten()
+}
 
 /// The priority whose wire byte is `byte`, as a kept Request's head holds it
 /// (`Priority::wire_byte`).
@@ -103,8 +121,17 @@ struct Head {
 impl Head {
     /// The bytes the Request takes with its head.
     fn len(&self) -> usize {
-        HEAD.saturating_add(usize::from(self.key))
+        HEAD.saturating_add(self.key_bytes())
             .saturating_add(usize::from(self.wire))
+    }
+
+    /// The bytes between its head and its wire: its key's, or where in the wire that starts.
+    fn key_bytes(&self) -> usize {
+        if self.flags & INSIDE != 0 {
+            WHERE
+        } else {
+            usize::from(self.key)
+        }
     }
 
     fn of(bytes: &[u8; HEAD]) -> Self {
@@ -138,12 +165,12 @@ pub(super) struct Origin {
     pub(super) priority: Priority,
 }
 
-/// What the store's lock keeps: how far its bytes are written, how many Requests are lent, and
-/// its counts.
+/// What the store's lock keeps: how far its bytes are written, how many past them are taken for
+/// Requests not read yet, how many Requests are lent, and how many went stale.
 struct Kept {
     used: usize,
+    taken: usize,
     lent: usize,
-    refused: u64,
     stale: u64,
 }
 
@@ -183,6 +210,85 @@ impl Drop for LentRequest<'_> {
     }
 }
 
+/// The room of one Request in the store, taken before it is read (`KeptRequests::room_for`): what
+/// the Request is kept in, and given back as this is dropped.
+pub(super) struct Room<'s> {
+    store: &'s KeptRequests,
+    bytes: NonZeroU32,
+}
+
+/// A [`Room`] put by in its bytes alone, for a value that names its store another way: taken still
+/// until it is a room again (`KeptRequests::room_of`), which whoever holds this makes of it.
+#[must_use = "the room is given back by the `Room` made of this"]
+pub(super) struct RoomLeft(NonZeroU32);
+
+impl Drop for Room<'_> {
+    fn drop(&mut self) {
+        let mut kept = self.store.kept.lock();
+        kept.taken = kept.taken.saturating_sub(self.bytes.get() as usize);
+    }
+}
+
+impl Room<'_> {
+    /// The room put by, taken still.
+    pub(super) fn left(self) -> RoomLeft {
+        RoomLeft(ManuallyDrop::new(self).bytes)
+    }
+
+    /// Keep the Request `wire` that came from `from`, its key resolved as `key`, in this room behind
+    /// those kept before it: whether it is kept, which only one longer than the room was taken for
+    /// is not.
+    pub(super) fn keep(self, from: Origin, key: &str, wire: &[u8]) -> bool {
+        let Origin {
+            at,
+            link,
+            reliable,
+            priority,
+        } = from;
+        let (Ok(place), Ok(key_len), Ok(wire_len)) = (
+            u16::try_from(at),
+            u16::try_from(key.len()),
+            u16::try_from(wire.len()),
+        ) else {
+            return false;
+        };
+        let inside = starts_in(key, wire).map(u16::to_le_bytes);
+        let head = Head {
+            place,
+            link,
+            key: key_len,
+            wire: wire_len,
+            flags: if reliable { RELIABLE } else { 0 } | if inside.is_some() { INSIDE } else { 0 },
+            priority: priority.wire_byte(),
+        };
+        let key = inside
+            .as_ref()
+            .map_or(key.as_bytes(), <[u8; WHERE]>::as_slice);
+        let len = head.len();
+        if len > self.bytes.get() as usize {
+            return false;
+        }
+        let room = ManuallyDrop::new(self);
+        let store = room.store;
+        let mut kept = store.kept.lock();
+        let start = kept.used;
+        store.set_head(start, &head);
+        // SAFETY: the bytes from `start` on hold no Request (`used` ends the last), and as many as
+        // the room's lie inside the store: what is written and what is taken never pass it
+        // (`KeptRequests::room_for`), and `len` is no more than the room's. They are written under
+        // the lock.
+        unsafe {
+            let body = store.base().add(start.saturating_add(HEAD));
+            core::ptr::copy_nonoverlapping(key.as_ptr(), body, key.len());
+            core::ptr::copy_nonoverlapping(wire.as_ptr(), body.add(key.len()), wire.len());
+        }
+        kept.used = start.saturating_add(len);
+        kept.taken = kept.taken.saturating_sub(room.bytes.get() as usize);
+        store.count.fetch_add(1, Ordering::AcqRel);
+        true
+    }
+}
+
 impl KeptRequests {
     /// No Request kept, made in `at` field by field, so the store is never whole in a frame; its
     /// Requests are kept in `place`, and none is where there is none.
@@ -204,8 +310,8 @@ impl KeptRequests {
                 |place: &mut MaybeUninit<Kept>| {
                     place.write(Kept {
                         used: 0,
+                        taken: 0,
                         lent: 0,
-                        refused: 0,
                         stale: 0,
                     })
                 },
@@ -287,7 +393,7 @@ impl KeptRequests {
         })
     }
 
-    /// Whether a read may hand one more Request to be kept, whatever its bytes: the Requests kept,
+    /// Whether a read goes on to its next record while its link owes: the Requests kept,
     /// and those let go of whose bytes are not taken back yet, take a batch or less. Those let go
     /// of and those of a link `live` names no more are taken back first, while none is lent, so
     /// bytes no Request holds stop no read. Never in a session that keeps none
@@ -306,62 +412,51 @@ impl KeptRequests {
         kept.used <= BATCH
     }
 
-    /// Keep the Request `wire` that came from `from`, its key resolved as `key`, behind those kept
-    /// before it: whether it is kept. Where its bytes do not fit, and no Request is lent, those let
-    /// go of and those of a link `live` names no more are taken back first, the second counted
-    /// stale. Refused, and counted, where it fits even so nowhere: one handed past a read told to
-    /// stop (`Self::takes_another`), or one whose key is longer than any the store is sized for.
-    pub(super) fn keep(
+    /// Take the room of a Request of `wire` bytes at most, whatever its key, so the read that is let
+    /// on to it keeps it (`Room::keep`) whatever other reads keep meanwhile. Where the bytes do not
+    /// fit, and no Request is lent, those let go of and those of a link `live` names no more are
+    /// taken back first, the second counted stale. `None` where they do not fit even so: the
+    /// Request stays where its link holds it.
+    pub(super) fn room_for(
         &self,
-        from: Origin,
-        key: &str,
-        wire: &[u8],
+        wire: usize,
         live: impl Fn(usize, u16) -> bool,
-    ) -> bool {
-        let Origin {
-            at,
-            link,
-            reliable,
-            priority,
-        } = from;
-        let (Ok(place), Ok(key_len), Ok(wire_len)) = (
-            u16::try_from(at),
-            u16::try_from(key.len()),
-            u16::try_from(wire.len()),
-        ) else {
-            let mut kept = self.kept.lock();
-            kept.refused = kept.refused.saturating_add(1);
-            return false;
-        };
-        let head = Head {
-            place,
-            link,
-            key: key_len,
-            wire: wire_len,
-            flags: if reliable { RELIABLE } else { 0 },
-            priority: priority.wire_byte(),
-        };
-        let len = head.len();
+    ) -> Option<Room<'_>> {
+        // One whose length its head has no bits for fits nowhere.
+        u16::try_from(wire).ok()?;
+        let bytes = HEAD_AND_KEY.saturating_add(wire);
+        let taken = u32::try_from(bytes).ok().and_then(NonZeroU32::new)?;
         let mut kept = self.kept.lock();
-        if kept.used.saturating_add(len) > self.room() && kept.lent == 0 {
+        let free = |kept: &Kept| {
+            self.room()
+                .saturating_sub(kept.used.saturating_add(kept.taken))
+        };
+        if free(&kept) < bytes && kept.lent == 0 {
             self.move_down(&mut kept, &live);
         }
-        if kept.used.saturating_add(len) > self.room() {
-            kept.refused = kept.refused.saturating_add(1);
-            return false;
+        if free(&kept) < bytes {
+            return None;
         }
-        let start = kept.used;
-        self.set_head(start, &head);
-        // SAFETY: the bytes from `start` on hold no Request (`used` ends the last), and lie inside
-        // the store (checked above); they are written under the lock.
-        unsafe {
-            let body = self.base().add(start.saturating_add(HEAD));
-            core::ptr::copy_nonoverlapping(key.as_ptr(), body, key.len());
-            core::ptr::copy_nonoverlapping(wire.as_ptr(), body.add(key.len()), wire.len());
+        kept.taken = kept.taken.saturating_add(bytes);
+        Some(Room {
+            store: self,
+            bytes: taken,
+        })
+    }
+
+    /// The room `left` was of this store (`Room::left`).
+    pub(super) fn room_of(&self, left: RoomLeft) -> Room<'_> {
+        Room {
+            store: self,
+            bytes: left.0,
         }
-        kept.used = start.saturating_add(len);
-        self.count.fetch_add(1, Ordering::AcqRel);
-        true
+    }
+
+    /// Give back the room put by as `left`, in which nothing was kept.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn give_back(&self, left: RoomLeft) {
+        drop(self.room_of(left));
     }
 
     /// Lend the first Request kept for place `at` while it holds the link `link` names, letting go
@@ -412,7 +507,7 @@ impl KeptRequests {
             },
         );
         kept.lent = kept.lent.saturating_add(1);
-        let (key_len, wire_len) = (usize::from(head.key), usize::from(head.wire));
+        let (key_len, wire_len) = (head.key_bytes(), usize::from(head.wire));
         // SAFETY: the Request lies inside the bytes, written under the lock, and is lent now: no
         // one writes its key and wire, nor moves them, until the lend is dropped.
         let (key, wire) = unsafe {
@@ -421,6 +516,14 @@ impl KeptRequests {
                 core::slice::from_raw_parts(body, key_len),
                 core::slice::from_raw_parts(body.add(key_len), wire_len),
             )
+        };
+        let key = match <[u8; WHERE]>::try_from(key) {
+            Ok(at) if head.flags & INSIDE != 0 => {
+                let at = usize::from(u16::from_le_bytes(at));
+                wire.get(at..at.saturating_add(usize::from(head.key)))
+                    .unwrap_or_default()
+            }
+            _ => key,
         };
         Some(LentRequest {
             store: self,
@@ -477,12 +580,6 @@ impl KeptRequests {
         kept.used = to;
     }
 
-    /// How many Requests were refused for want of room among those kept.
-    #[cfg(test)]
-    pub(super) fn refused(&self) -> u64 {
-        self.kept.lock().refused
-    }
-
     /// How many Requests kept were let go of undispatched, their link gone.
     #[cfg(test)]
     pub(super) fn stale(&self) -> u64 {
@@ -525,9 +622,33 @@ mod tests {
         true
     }
 
+    impl KeptRequests {
+        /// Keep a Request as a read does: in the room taken for it before it was read. Whether it
+        /// is kept.
+        fn keep(
+            &self,
+            from: Origin,
+            key: &str,
+            wire: &[u8],
+            live: impl Fn(usize, u16) -> bool,
+        ) -> bool {
+            self.room_for(wire.len(), live)
+                .is_some_and(|room| room.keep(from, key, wire))
+        }
+    }
+
+    /// Fill `kept` with Requests of link 1 at place `at` on the key "k", of `wire`, until there is
+    /// no room for another: how many it took.
+    fn filled(kept: &KeptRequests, at: usize, wire: &[u8]) -> usize {
+        let mut took = 0;
+        while kept.keep(from(at, 1, true, Priority::Data), "k", wire, live) {
+            took += 1;
+        }
+        took
+    }
+
     /// A session of datagram links alone keeps no Request: its store has no bytes, a read hands no
-    /// other while its link owes, and a Request handed all the same is refused and counted. The
-    /// CONTROL is the store of a session of streams, which keeps the same Request. Turned red by a
+    /// other while its link owes, and there is room for no Request in it. The CONTROL is the store of a session of streams, which keeps the same Request. Turned red by a
     /// store that takes a Request with no place for it, or lets the read on.
     #[test]
     fn a_session_of_datagram_links_keeps_no_request_and_stops_its_read() {
@@ -540,8 +661,7 @@ mod tests {
         let none = store_in(None);
         assert!(none.keeps_none());
         assert!(!none.takes_another(live), "the read stops");
-        assert!(!none.keep(from(1, 1, true, Priority::Data), "k", b"w", live));
-        assert_eq!(none.refused(), 1);
+        assert!(none.room_for(0, live).is_none());
         assert!(!none.any() && !none.holds_at(1, 1));
         assert!(none.lend_first(1, 1).is_none());
     }
@@ -584,29 +704,45 @@ mod tests {
         assert!(!kept.any(), "every one let go of");
     }
 
-    /// A Request past the bytes left is refused and counted, and the bytes of those let go of are
-    /// taken back for the next once none is lent, but not while one is. Turned red by a Request kept
-    /// past the store, a refusal not counted, or bytes taken back under a lend.
+    /// A Request whose key lies in its own bytes is kept whatever the key's length, in as many bytes
+    /// more than its own as a head and where the key starts take, and lent under that key; the CONTROL
+    /// is the same key lying elsewhere, which takes its own bytes and is refused past the room. Turned
+    /// red by a key copied beside the Request it lies in (`starts_in`), or read back from elsewhere
+    /// in it.
     #[test]
-    fn a_request_past_the_bytes_left_is_refused_until_bytes_are_let_go_of() {
+    fn a_key_that_lies_in_its_request_takes_no_bytes_of_its_own() {
+        let kept = store();
+        let wire = alloc::format!("head{}/tail", "k".repeat(KEY_MOST + 1));
+        let key = wire
+            .get(4..wire.len() - "tail".len())
+            .expect("the key in the wire");
+        let elsewhere = alloc::string::String::from(key);
+        let from = from(1, 1, true, Priority::Data);
+        assert!(
+            !kept.keep(from, &elsewhere, wire.as_bytes(), live),
+            "CONTROL: a key of its own past the room"
+        );
+        assert!(kept.keep(from, key, wire.as_bytes(), live));
+        assert_eq!(kept.kept.lock().used, HEAD + WHERE + wire.len());
+        let lent = kept.lend_first(1, 1).expect("kept");
+        assert_eq!((lent.key, lent.wire), (key, wire.as_bytes()));
+    }
+
+    /// There is no room for a Request past the bytes left, and the bytes of those let go of are
+    /// taken back for the next once none is lent, but not while one is. Turned red by a Request kept
+    /// past the store, or bytes taken back under a lend.
+    #[test]
+    fn there_is_no_room_past_the_bytes_left_until_bytes_are_let_go_of() {
         let kept = store();
         let wire = [0x5a; 64];
-        let fits = KEPT_REQUEST_BYTES / (HEAD + 1 + wire.len());
-        for _ in 0..fits {
-            assert!(kept.keep(from(1, 1, true, Priority::Data), "k", &wire, live));
+        filled(&kept, 1, &wire);
+        // As many as take the bytes of one on the longest key.
+        for _ in 0..=(HEAD + KEY_MOST + wire.len()) / (HEAD + 1 + wire.len()) {
+            drop(kept.lend_first(1, 1).expect("one let go of"));
         }
+        let held = kept.lend_first(1, 1).expect("the next, lent");
         assert!(
-            !kept.keep(from(1, 1, true, Priority::Data), "k", &wire, live),
-            "past the bytes"
-        );
-        assert_eq!(kept.refused(), 1, "the refusal is counted");
-        let lent = kept.lend_first(1, 1).expect("the first");
-        let next = kept.lend_first(1, 1);
-        assert!(next.is_none(), "CONTROL: the first is lent");
-        drop(lent);
-        let held = kept.lend_first(1, 1).expect("the second, lent");
-        assert!(
-            !kept.keep(from(2, 1, true, Priority::Data), "k", &wire, live),
+            kept.room_for(wire.len(), live).is_none(),
             "nothing moves while one is lent"
         );
         drop(held);
@@ -616,9 +752,87 @@ mod tests {
         );
     }
 
-    /// A read may hand another Request while the Requests kept take a batch or less, and one of the
-    /// most bytes handed then is kept; past a batch it may not, until the bytes past it are let go
-    /// of. Turned red by a store whose room past its batch holds no Request of the most bytes, or
+    /// Two reads let on at once share the room: each Request read has its own, taken before it is
+    /// read, and one there is no room for beside the other's is left, neither refused. The room is
+    /// given back by a read that keeps nothing in it, and what is past the bytes a Request took by
+    /// one that does. The CONTROL is that both reads are let on, the store empty. Turned red by a
+    /// room said and not taken (`KeptRequests::room_for`), by one not given back
+    /// (`Room`'s drop), or by one given back whole beside the Request kept in it.
+    #[test]
+    fn two_reads_let_on_at_once_never_take_the_same_room() {
+        /// What the first read's room leaves, on the longest key.
+        const BESIDE: usize = (KEPT_REQUEST_BYTES - MESSAGE_MOST).saturating_sub(2 * HEAD_AND_KEY);
+        let kept = store();
+        let most = alloc::vec![0xa5; MESSAGE_MOST];
+        assert!(
+            kept.takes_another(live) && kept.takes_another(live),
+            "CONTROL: both let on"
+        );
+        let first = kept.room_for(most.len(), live).expect("the first read's");
+        assert!(
+            kept.room_for(most.len(), live).is_none(),
+            "the second leaves its Request"
+        );
+        let beside = kept
+            .room_for(BESIDE, live)
+            .expect("one that fits beside it is read");
+        assert!(first.keep(from(1, 1, true, Priority::Data), "a", &most));
+        assert!(beside.keep(from(2, 1, true, Priority::Data), "b", &most[..BESIDE]));
+        for (at, len) in [(1, most.len()), (2, BESIDE)] {
+            let lent = kept.lend_first(at, 1).expect("kept whole");
+            assert_eq!(lent.wire, &most[..len]);
+        }
+        assert!(!kept.any());
+        for _ in 0..2 {
+            assert!(
+                kept.room_for(most.len(), live).is_some(),
+                "the room of a read that keeps nothing is given back"
+            );
+        }
+        let whole = KEPT_REQUEST_BYTES - HEAD_AND_KEY;
+        assert_eq!(
+            kept.room_for(whole, live).is_some(),
+            whole <= usize::from(u16::MAX),
+            "nothing is left taken"
+        );
+    }
+
+    /// A room put by stays taken until it is a room again, which keeps a Request as one never put by,
+    /// or until it is given back. Turned red by a room given back as it is put by (`Room::left`), or
+    /// by one put by that is never given back (`KeptRequests::give_back`).
+    #[test]
+    fn a_room_put_by_is_taken_until_it_is_given_back() {
+        let kept = store();
+        let taken = || kept.kept.lock().taken;
+        let left = kept.room_for(5, live).expect("room").left();
+        assert_eq!(taken(), HEAD_AND_KEY + 5, "taken still");
+        assert!(kept
+            .room_of(left)
+            .keep(from(1, 1, true, Priority::Data), "k", b"whole"));
+        assert_eq!(taken(), 0);
+        assert_eq!(kept.lend_first(1, 1).expect("kept").wire, b"whole");
+        let left = kept.room_for(5, live).expect("room").left();
+        kept.give_back(left);
+        assert_eq!(taken(), 0, "given back");
+    }
+
+    /// A Request longer than the room taken for it is not kept, and its room is given back. The
+    /// CONTROL is one as long as it was taken for, on the longest key. Turned red by a Request
+    /// written past its room.
+    #[test]
+    fn a_request_longer_than_its_room_is_not_kept() {
+        let kept = store();
+        let key = "k".repeat(KEY_MOST);
+        let from = from(1, 1, true, Priority::Data);
+        let room = |wire| kept.room_for(wire, live).expect("room");
+        assert!(!room(4).keep(from, &key, &[0; 5]));
+        assert!(!kept.any());
+        assert!(room(5).keep(from, &key, &[0; 5]), "CONTROL");
+    }
+
+    /// A read may hand another Request while the Requests kept take a batch or less, and one that takes
+    /// all that is past it with the longest key is kept then; past a batch it may not, until the bytes
+    /// past it are let go of. Turned red by a store whose room past its batch holds no such Request, or
     /// by a read let on past a batch.
     #[test]
     fn a_read_hands_another_while_a_batch_or_less_is_kept_and_the_most_then_fits() {
@@ -629,11 +843,11 @@ mod tests {
             assert!(kept.keep(from(1, 1, true, Priority::Data), "k", &wire, live));
         }
         assert!(kept.takes_another(live), "a batch or less kept");
-        let key = "k".repeat(caps::MAX_KEYEXPR_BYTES);
-        let most = alloc::vec![0xa5; REQUEST_MOST - HEAD - key.len()];
+        let key = "k".repeat(KEY_MOST);
+        let most = alloc::vec![0xa5; REQUEST_MOST.saturating_sub(HEAD_AND_KEY)];
         assert!(
             kept.keep(from(2, 1, true, Priority::Data), &key, &most, live),
-            "a Request of the most bytes is kept past a batch"
+            "a Request that takes all past a batch is kept"
         );
         assert!(!kept.takes_another(live), "past a batch");
         drop(kept.lend_first(2, 1).expect("the Request past the batch"));
@@ -641,7 +855,6 @@ mod tests {
             kept.takes_another(live),
             "the bytes past the batch let go of"
         );
-        assert_eq!(kept.refused(), 0, "none refused");
     }
 
     /// A Request of a link its place holds no more is let go of undispatched and counted stale:
@@ -659,10 +872,11 @@ mod tests {
         assert!(!kept.any());
         let wire = [0; 32];
         assert!(kept.keep(from(3, 1, true, Priority::Data), "k", &wire, live));
-        let fits = (KEPT_REQUEST_BYTES - (HEAD + 1 + wire.len())) / (HEAD + 1 + wire.len());
-        for _ in 0..fits {
-            assert!(kept.keep(from(4, 1, true, Priority::Data), "k", &wire, live));
+        // Room for the longest key is asked of each, so several of them go with the gone link's.
+        for _ in 0..KEY_MOST / wire.len() {
+            assert!(kept.keep(from(3, 1, true, Priority::Data), "k", &wire, live));
         }
+        filled(&kept, 4, &wire);
         assert!(
             kept.keep(
                 from(4, 1, true, Priority::Data),
@@ -672,6 +886,10 @@ mod tests {
             ),
             "the gone link's bytes are taken back"
         );
-        assert_eq!(kept.stale(), 2, "and counted stale");
+        assert_eq!(
+            kept.stale(),
+            u64::try_from(2 + KEY_MOST / wire.len()).expect("a count"),
+            "and counted stale"
+        );
     }
 }

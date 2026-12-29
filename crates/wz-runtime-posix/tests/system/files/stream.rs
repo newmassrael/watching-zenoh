@@ -572,7 +572,7 @@ fn a_dial_and_a_port_size_their_sockets_as_the_endpoint_states() {
         Some(LinkOpenError::Unsupported)
     );
     let listened = host::TcpDial::DEFAULT
-        .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=16384")
+        .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=16384", None)
         .expect("a sized port through the dial");
     assert_ne!(listened.local().port(), 0);
     #[cfg(unix)]
@@ -582,8 +582,56 @@ fn a_dial_and_a_port_size_their_sockets_as_the_endpoint_states() {
         assert_eq!(buffer(raw(far.input_wait()), sys::SO_RCVBUF), receive);
     }
     assert!(host::TcpDial::DEFAULT
-        .listen_for(at(0), "tcp/127.0.0.1:0#so_sndbuf=-1")
+        .listen_for(at(0), "tcp/127.0.0.1:0#so_sndbuf=-1", None)
         .is_err());
+}
+
+/// A `udp/` dial and port size their sockets as the endpoint's `#config` states, the kernel
+/// reporting what it reports of a socket set to the same sizes directly; an endpoint that states
+/// none (the CONTROL) leaves the system's own, and a value that is no size opens nothing. Turned red
+/// by a dial or a port that opens and leaves the buffers it was asked for unset (`size_socket`).
+#[cfg(feature = "stream-socket-buffers")]
+#[test]
+fn a_udp_dial_and_port_size_their_sockets_as_the_endpoint_states() {
+    use wz_runtime_coop::udp_link::{dial_socket, listen_socket, DatagramSocket as _};
+    use wz_session_core::policy::UdpInterfaceBind;
+
+    let (send, receive) = (
+        reported_of(sys::SO_SNDBUF, 8192),
+        reported_of(sys::SO_RCVBUF, 16384),
+    );
+    let by = UdpInterfaceBind::Address;
+    let listened = |config: &str| {
+        listen_socket::<host::UdpSocket>(&(), at(0), &format!("udp/127.0.0.1:0{config}"), by)
+    };
+    let port = listened("#so_sndbuf=8192;so_rcvbuf=16384").expect("a sized port");
+    assert_eq!(buffer(raw(port.input_wait()), sys::SO_SNDBUF), send);
+    assert_eq!(buffer(raw(port.input_wait()), sys::SO_RCVBUF), receive);
+    let peer = port.local();
+    let dial = |config: &str| {
+        dial_socket::<host::UdpSocket>(
+            &(),
+            LOOPBACK.into(),
+            peer,
+            &format!("udp/{peer}{config}"),
+            by,
+        )
+    };
+    let near = dial("#so_rcvbuf=16384;so_sndbuf=8192").expect("a sized dial");
+    assert_eq!(buffer(raw(near.input_wait()), sys::SO_SNDBUF), send);
+    assert_eq!(buffer(raw(near.input_wait()), sys::SO_RCVBUF), receive);
+
+    let plain = dial("").expect("CONTROL: a dial of an endpoint that states no buffer");
+    assert_ne!(
+        buffer(raw(plain.input_wait()), sys::SO_RCVBUF),
+        receive,
+        "CONTROL: the system's own buffer differs"
+    );
+    assert_eq!(
+        dial("#so_rcvbuf=big").err(),
+        Some(LinkOpenError::Unsupported)
+    );
+    assert!(listened("#so_sndbuf=-1").is_err());
 }
 
 /// A dial of a kind's layer gives each socket it opens the layer where the endpoint states no
@@ -645,7 +693,7 @@ fn a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own() {
         assert_eq!(buffer(raw(far.input_wait()), sys::SO_RCVBUF), receive);
     }
     let listened = layered
-        .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=32768")
+        .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=32768", None)
         .expect("a port of the endpoint over the layer");
     assert_ne!(listened.local().port(), 0);
     #[cfg(unix)]
@@ -670,7 +718,11 @@ fn a_dial_and_a_port_are_placed_as_the_endpoint_states() {
     use wz_host_test_support::socket_place::{of, Place};
 
     let port = host::TcpDial::DEFAULT
-        .listen_for(at(0), "tcp/127.0.0.1:0#iface=lo;bind=127.0.0.9:0;dscp=0x28")
+        .listen_for(
+            at(0),
+            "tcp/127.0.0.1:0#iface=lo;bind=127.0.0.9:0;dscp=0x28",
+            None,
+        )
         .expect("a placed port");
     let to = port.local();
     let placed = |device: &str, class, local: SocketAddr| {
@@ -924,6 +976,33 @@ fn what_a_peer_acknowledged_is_what_its_stack_took() {
     until("every byte acknowledged", || acked() == written);
 }
 
+/// What a stream says its peer has still to acknowledge is what this end's stack was handed and the
+/// peer's did not take: with what was acknowledged it is every byte written, while the peer reads
+/// none and once it read them, and none of them then. Turned red by a count of the bytes on their
+/// way alone, or by one that leaves out what a full stack holds (`StreamSocket::peer_counts`).
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn what_a_peer_has_still_to_take_is_what_was_written_and_not_acknowledged() {
+    let (near, mut far) = pair();
+    let start = near.peer_counts().expect("the system counts it").acked;
+    let written = filled(&near, || true);
+    let sums = || {
+        let counts = near.peer_counts().expect("the system counts it");
+        (counts.acked.wrapping_sub(start) as usize) + counts.held as usize == written
+    };
+    // It comes: what is on its way is acknowledged, and nothing more is sent to a full peer.
+    until("the two to be what was written", sums);
+    let held = near.peer_counts().expect("the system counts it").held;
+    assert_ne!(held, 0, "CONTROL: the peer reads none");
+    // It ends: every byte was written.
+    far.read_exact(&mut vec![0u8; written])
+        .expect("what was written");
+    // It comes: the peer's stack has room for the rest.
+    until("nothing held for the peer", || {
+        near.peer_counts().expect("the system counts it").held == 0
+    });
+}
+
 /// What a stream says came from its peer is what its stack took of it, though no one reads it here,
 /// and stays as it is while the peer sends nothing. Turned red by a count of what was read or of what
 /// was sent (`StreamSocket::peer_counts`), or by a place of the kernel's structure read wrong.
@@ -986,6 +1065,8 @@ fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
     let own = raw(near.input_wait());
     set_buffer(own, sys::SO_SNDBUF, 1 << 20);
     let link = session_link(near);
+    // As a session's link is told: one told none hears a peer's silence as over at once.
+    link.set_lease(10_000);
     let frame = [0x5au8; 1000];
     for _ in 0..FRAMES {
         assert_eq!(

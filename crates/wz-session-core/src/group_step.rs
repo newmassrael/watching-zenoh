@@ -101,6 +101,24 @@ pub struct OwnDues {
     pub alive_ms: u64,
 }
 
+impl OwnDues {
+    /// Whether the group's members may have let go of this node by `now_ms`, its tick that runs
+    /// `interval_ms` long and not ended yet: the longest the node is silent before its keep-alive
+    /// is due, and then what the lease `params` states leaves past that
+    /// ([`crate::lease::lease_left_us`]), which only a node kept from its sends for that long uses
+    /// up. A member that let go of it drops all it sends until its next JOIN, so its next send is
+    /// one. A group that keeps no tick is kept by its beacons, and is judged by the next of them.
+    pub fn may_be_let_go(&self, params: &MulticastParams, interval_ms: u64, now_ms: u64) -> bool {
+        let (due_ms, interval_ms) = match self.alive_ms {
+            u64::MAX => (self.join_ms, params.join_interval_ms),
+            alive_ms => (alive_ms, interval_ms),
+        };
+        let pace = params.policy.keep_alive_pace();
+        let left_us = crate::lease::lease_left_us(params.lease_ms, interval_ms, pace);
+        now_ms >= due_ms.saturating_add(left_us / 1_000)
+    }
+}
+
 /// What the holder of a group's session sends and runs beside the session's own messages, which
 /// the step asks at its fixed points.
 pub trait GroupHost<L: GroupLink + ?Sized> {
@@ -1028,14 +1046,22 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
                 self.alive_due_ms = dues.alive_ms;
             }
             let mut begun_ms = None;
-            let join = (now >= self.beacon_due_ms).then_some(params);
-            if join.is_some() {
-                self.beacon_due_ms = next_due(self.beacon_due_ms, now, params.join_interval_ms);
-            }
-            // The tick ends after the beacon, whose JOIN is speech in it, as zenoh-pico's JOIN task
-            // marks its transport as having transmitted.
             #[cfg(feature = "transport-keepalive")]
             let mut tick = self.alive_tick(now, params, table, held, &mut begun_ms);
+            // A KeepAlive tells a member that let go of this node nothing: a tick that ends that
+            // late ends with a JOIN.
+            #[cfg(feature = "transport-keepalive")]
+            let let_go = (tick.as_ref())
+                .is_some_and(|tick| self.own_dues().may_be_let_go(params, tick.0, now));
+            #[cfg(not(feature = "transport-keepalive"))]
+            let let_go = false;
+            let beacon_due = now >= self.beacon_due_ms;
+            if beacon_due {
+                self.beacon_due_ms = next_due(self.beacon_due_ms, now, params.join_interval_ms);
+            }
+            // The tick ends after the JOIN, which is speech in it, as zenoh-pico's JOIN task marks
+            // its transport as having transmitted.
+            let join = (beacon_due || let_go).then_some(params);
             #[cfg(feature = "transport-keepalive")]
             let end_tick = tick.as_mut().map(|(interval_ms, next_ms)| TickEnd {
                 now_ms: now,
@@ -1125,7 +1151,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
 
     /// Judge the members' leases and the chains at `now_ms`, the step's time come, whatever the
     /// step read, departures told `events`: after the first datagram the step read, as a link's
-    /// lease is judged after the first unit of its turn, so a member heard in it lapses later.
+    /// lease is judged after the first unit of its turn, so a member heard in it lapses later, and
+    /// after the last the socket held where a lease ended by then (`StepReads`).
     pub fn judge<L, H, Q, E, const MAX_PEERS: usize, G, W2>(
         &mut self,
         now_ms: u64,
@@ -1271,7 +1298,8 @@ crate::thin_fn! {
 /// step's reads wait ([`GroupStep::waits_until`]) a wait in the socket's receive between two runs
 /// of those. Where the step's time came its sends leave before anything it reads is handed out
 /// (`FaceRx::begin`, [`GroupStep::begin`]) and the members' leases are judged after the first
-/// datagram (`FaceRx::serve`, [`GroupStep::judge`]), as a link's are, or before the first wait;
+/// datagram (`FaceRx::serve`, [`GroupStep::judge`]), as a link's are, or before the first wait,
+/// each put off while one's lease ended and the socket holds more to read (`Self::judge_owed`);
 /// the walk serves nothing further between two units and reads the step's reading of the clock.
 /// The walk's end settles the step (`FaceRx::end`, [`GroupStep::settle`]).
 pub struct StepReads<
@@ -1339,6 +1367,42 @@ where
         ) != ReadOne::Empty
     }
 
+    /// Judge the members where the step's time came and they are not judged yet. A member whose
+    /// lease ended by then is not judged while the socket holds a datagram this node has not read
+    /// ([`Self::unread`]), as a link's peer is not (`crate::drive::hear_unread`): the silence may be
+    /// this node's own, which was kept from its reads, and the datagram the member's. It is judged
+    /// once the step's reads left the socket empty, or at the next step, which the lease has due.
+    fn judge_owed<F: EventSink>(&mut self, sink: &mut F) {
+        if !self.step.walk.due_came {
+            return;
+        }
+        let now_ms = self.step.walk.now_ms;
+        let first_lapse_ms = {
+            let held = Held::of(&mut *sink);
+            self.parts.table.get(held.hold()).first_lapse_ms()
+        };
+        if first_lapse_ms <= now_ms && self.unread(sink) {
+            return;
+        }
+        self.step.walk.due_came = false;
+        self.step.judge(now_ms, self.parts, sink);
+    }
+
+    /// Whether the socket holds a datagram not read yet, received here and kept for the next read:
+    /// `false` of a socket that keeps none, whose next receive would lose it, and for a `sink` that
+    /// takes no other, which may still hold what the last receive lent.
+    fn unread<F: EventSink>(&mut self, sink: &mut F) -> bool {
+        if self.step.walk.kept {
+            return true;
+        }
+        let link = &mut *self.parts.link;
+        let holds = link.keeps_input() && sink.takes_another() && link.recv_with(&mut |_, _| {});
+        if holds {
+            link.keep();
+        }
+        holds
+    }
+
     /// The next datagram the run's reads take into `sink` after a wait, waited for where the
     /// reads after the last ended and the run goes on: whether one was read.
     fn take_run<F: EventSink>(&mut self, sink: &mut F) -> bool {
@@ -1367,6 +1431,8 @@ where
                         self.step.walk.run = StepRun::Over;
                         return false;
                     };
+                    // Before each wait, which may last to the run's deadline.
+                    self.judge_owed(sink);
                     sink.waits();
                     let walk = &self.step.walk;
                     let left_us = walk.deadline_us.saturating_sub(walk.now_us);
@@ -1382,6 +1448,11 @@ where
                     walk.now_ms = clock.call(ClockAsk::MsAt(now_us));
                     walk.read = 0;
                     walk.run = if kept { StepRun::Reads } else { StepRun::Over };
+                    // The callbacks of the datagram before the wait may have run for long, and the
+                    // step's own sends were made as it began.
+                    if kept {
+                        sink.goes_on(Some(walk.now_ms));
+                    }
                 }
                 StepRun::Over => return false,
             }
@@ -1404,18 +1475,11 @@ where
     // Bounded by the step's own reads (`input.most`), not by the walk's run.
     const RUN: usize = usize::MAX;
 
-    // The begin of a step whose session ended reads nothing after it. A run that waits judges the
-    // members before its first wait, which may last to its deadline: a lapse due at the step's
-    // reading is not held over it.
-    fn begin<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) {
-        {
-            let held = Held::of(&mut *sink);
-            self.step
-                .begin(self.params, self.parts, self.stats, held.hold());
-        }
-        if self.step.walk.run == StepRun::Waits {
-            self.serve(now_ms, sink);
-        }
+    // The begin of a step whose session ended reads nothing after it.
+    fn begin<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) {
+        let held = Held::of(&mut *sink);
+        self.step
+            .begin(self.params, self.parts, self.stats, held.hold());
     }
 
     // A datagram a take, bounded by the step's own reads.
@@ -1427,17 +1491,13 @@ where
         }
     }
 
-    // The members are judged once a step, where its time came, and nothing is served between two
-    // units: the step reads one reading of the clock.
+    // The members are judged once a step at most, where its time came, and nothing is served between
+    // two units: the step reads one reading of the clock.
     fn serve<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
-        let walk = &mut self.step.walk;
-        if walk.ended.is_some() {
+        if self.step.walk.ended.is_some() {
             return true;
         }
-        if core::mem::take(&mut walk.due_came) {
-            let now_ms = walk.now_ms;
-            self.step.judge(now_ms, self.parts, sink);
-        }
+        self.judge_owed(sink);
         false
     }
 
@@ -1452,8 +1512,9 @@ where
 
     // Nothing to settle for a step whose begin found the session ended.
     fn end<F: EventSink>(&mut self, sink: &mut F) {
-        let walk = &self.step.walk;
-        if walk.ended.is_none() {
+        if self.step.walk.ended.is_none() {
+            self.judge_owed(sink);
+            let walk = &self.step.walk;
             let read_to_bound = walk.read == walk.most.get();
             self.step.settle(read_to_bound, self.parts, sink);
         }
@@ -1500,10 +1561,11 @@ mod tests {
 
     /// An in-memory socket: what it was handed to read, what a wait in its receive keeps next,
     /// one a wait, what it sent, and the datagram it lent last, which it keeps for the next read
-    /// where it keeps one its reader stopped inside. It does not open where it `refuses`, and has
-    /// no carrier where that is `gone`.
+    /// where it keeps one its reader stopped inside, which it says it does where it `keeps`. It does
+    /// not open where it `refuses`, and has no carrier where that is `gone`.
     #[derive(Default)]
     struct Wire {
+        keeps: bool,
         refuses: bool,
         gone: bool,
         inbound: VecDeque<(Vec<u8>, SocketAddr)>,
@@ -1536,8 +1598,13 @@ mod tests {
             self.lent = Some((datagram, from));
             true
         }
+        fn keeps_input(&self) -> bool {
+            self.keeps
+        }
         fn keep(&mut self) {
-            self.inbound.extend(self.lent.take());
+            if let Some(lent) = self.lent.take() {
+                self.inbound.push_front(lent);
+            }
         }
         fn await_input(
             &mut self,
@@ -1546,6 +1613,9 @@ mod tests {
             _now_us: &mut dyn FnMut() -> u64,
         ) -> bool {
             self.waits.push((timeout_us, since_us));
+            if self.keeps && !self.inbound.is_empty() {
+                return true;
+            }
             let Some(next) = self.waiting.pop_front() else {
                 return false;
             };
@@ -2016,6 +2086,7 @@ mod tests {
         hand: Count,
         owed_at: u64,
         waits: Vec<usize>,
+        goes_on: Vec<(usize, Option<u64>)>,
     }
 
     #[cfg(feature = "session-unicast")]
@@ -2025,6 +2096,7 @@ mod tests {
                 hand: Count::default(),
                 owed_at: u64::MAX,
                 waits: Vec::new(),
+                goes_on: Vec::new(),
             }
         }
     }
@@ -2045,6 +2117,10 @@ mod tests {
 
         fn owes_turn(&mut self, now_us: u64) -> bool {
             now_us >= self.owed_at
+        }
+
+        fn goes_on(&mut self, now_ms: Option<u64>) {
+            self.goes_on.push((self.hand.seen, now_ms));
         }
 
         fn takes_units(&mut self, _begun: bool) {}
@@ -2186,6 +2262,48 @@ mod tests {
         );
     }
 
+    /// A run tells its hand, at the reading after each wait that kept a datagram and before that
+    /// datagram is walked, that it goes on: what the hand's callbacks of the one before held back by
+    /// the clock leaves ahead of the callbacks of the next, though the reads after each wait count
+    /// from none. CONTROL: a wait that kept nothing tells it nothing. Turned red by a run that reads
+    /// on past a wait untold (`StepReads::take_run` without its `goes_on`), or that tells it once
+    /// the datagram is walked.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_run_tells_its_hand_it_goes_on_before_each_datagram_a_wait_kept() {
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let early = join_of([0x11, 0x22, 0x33, 0x44]);
+        let late = join_of([0x55, 0x66, 0x77, 0x88]);
+        wire.waiting = [(early, at(7447)), (late, at(7448))].into_iter().collect();
+        let mut hand = RunHand::default();
+        let read = run_at(
+            &mut dispatcher,
+            &mut wire,
+            &mut step,
+            NonZeroUsize::MIN,
+            0,
+            4_000_000,
+            &Readings::of(&[100_000, 1_000_000, 1_500_000]),
+            &mut hand,
+        );
+        assert_eq!(read, 2, "one read after each wait that kept one");
+        let [first, second, last] = hand.waits[..] else {
+            panic!("CONTROL: a wait before each datagram and one that kept none");
+        };
+        assert!(
+            first < second && second < last,
+            "each datagram told the hand"
+        );
+        assert_eq!(
+            hand.goes_on,
+            [(first, Some(100)), (second, Some(1_000))],
+            "told at the reading after its wait, before the datagram is walked"
+        );
+    }
+
     /// A run that waits judges the members at the step's reading, before its first wait: a member
     /// whose lease passed by then is told gone before the wait, which may last to the deadline. The
     /// CONTROL is the member heard at the step before. Turned red by a run whose members are judged
@@ -2228,6 +2346,97 @@ mod tests {
             hand.waits,
             hand.hand.seen
         );
+    }
+
+    /// Three members of a group heard at 0, and then a node kept from its reads until 20,000, whose
+    /// socket holds what two of them sent meanwhile.
+    fn held_past_three_leases() -> (
+        MulticastDispatcher<4>,
+        Wire,
+        GroupStep<core::cell::Cell<u64>, core::convert::Infallible>,
+    ) {
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire {
+            keeps: true,
+            ..Wire::default()
+        };
+        let mut step = GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let members = [
+            (join_of([0x11, 0x22, 0x33, 0x44]), at(7447)),
+            (join_of([0x55, 0x66, 0x77, 0x88]), at(7448)),
+            (join_of([0x99, 0x9A, 0x9B, 0x9C]), at(7449)),
+        ];
+        wire.inbound = members.iter().cloned().collect();
+        let mut quiet = |_: IterationEvent<'_, '_>| {};
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 0, 4, &mut quiet).is_none());
+        assert_eq!(dispatcher.active_peers(), 3, "CONTROL: each heard at 0");
+        wire.inbound = members.into_iter().skip(1).collect();
+        (dispatcher, wire, step)
+    }
+
+    /// A node kept from its reads past the members' leases reads what they sent meanwhile before it
+    /// judges them, however few datagrams a step of it reads: those heard stay, never told gone, and
+    /// the one that sent nothing is told gone once, at the step that leaves the socket empty. The
+    /// CONTROL is a socket that keeps no datagram it looked at, judged after the first. Turned red
+    /// by a step that judges after its first datagram whatever the socket holds
+    /// (`StepReads::judge_owed`), or whose judgement is lost at its bound (`StepReads::end`).
+    #[test]
+    fn a_node_held_past_the_leases_reads_what_waits_before_it_judges_its_members() {
+        for (keeps, most, gone) in [(true, 1, 1), (true, 2, 1), (true, 4, 1), (false, 1, 2)] {
+            let (mut dispatcher, mut wire, mut step) = held_past_three_leases();
+            wire.keeps = keeps;
+            let mut lost = 0;
+            while !wire.inbound.is_empty() || step.read_to_bound() {
+                let mut told = |event: IterationEvent<'_, '_>| {
+                    lost += usize::from(matches!(event, IterationEvent::MulticastPeerLost(_)));
+                };
+                assert!(step_at(
+                    &mut dispatcher,
+                    &mut wire,
+                    &mut step,
+                    20_000,
+                    most,
+                    &mut told
+                )
+                .is_none());
+            }
+            assert_eq!(lost, gone, "the socket keeps {keeps}, {most} a step");
+            assert_eq!(dispatcher.active_peers(), 2, "the two that spoke");
+        }
+    }
+
+    /// The same of a run that waits in the socket's receive: what the socket holds is read before
+    /// the members are judged, and they are judged before the wait that finds it empty. Turned red by
+    /// a run that judges before its first wait whatever the socket holds (`StepReads::take_run`).
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_run_that_waits_reads_what_is_held_before_it_judges_its_members() {
+        let (mut dispatcher, mut wire, mut step) = held_past_three_leases();
+        let clock = Readings::of(&[20_010_000, 20_020_000, 21_000_000]);
+        let mut hand = RunHand::default();
+        let read = run_at(
+            &mut dispatcher,
+            &mut wire,
+            &mut step,
+            NonZeroUsize::MIN,
+            20_000_000,
+            21_000_000,
+            &clock,
+            &mut hand,
+        );
+        assert_eq!(read, 2, "both the socket held");
+        let left: Vec<SocketAddr> = dispatcher.members().map(|m| m.addr).collect();
+        assert_eq!(left, [at(7448), at(7449)], "the two that spoke");
+        assert_eq!(
+            hand.waits.len(),
+            2,
+            "one for both, and the one that ran out"
+        );
+        assert_eq!(
+            hand.hand.seen, hand.waits[1],
+            "the third told gone before the last wait"
+        );
+        assert!(hand.waits[1] > hand.waits[0], "and after the datagrams");
     }
 
     /// A run with no time to wait, the step of a read that does not wait in the socket's receive,
@@ -3278,6 +3487,106 @@ mod tests {
         at(&mut host, &mut wire, 2 * tick);
         assert_eq!(keep_alives(&wire), 1, "CONTROL: the tick the step ended");
         assert_eq!(host.told[2..], [(dues(3 * tick), Some(tick))]);
+    }
+
+    /// A tick that ends so late that a member may have let go of this node meanwhile ends with a
+    /// JOIN, which the member meets it by again, and with no KeepAlive, which it would drop. The
+    /// CONTROL is the tick that ends a millisecond sooner, with its KeepAlive alone. Turned red by a
+    /// step that beacons at its beacon's due alone (`GroupStep::own_sends` without `let_go`), or by
+    /// a tick counted late from another instant (`OwnDues::may_be_let_go`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_tick_that_ends_past_what_the_lease_leaves_ends_with_a_join() {
+        let mine = MulticastParams {
+            lease_ms: 3_000,
+            join_interval_ms: 60_000,
+            ..params([0xAA, 0xBB, 0xCC, 0xDD])
+        };
+        let conf = mine.keep_alive().expect("a pico group keeps alive");
+        let tick = conf.interval_ms(mine.lease_ms);
+        let pace = mine.policy.keep_alive_pace();
+        let left = crate::lease::lease_left_us(mine.lease_ms, tick, pace) / 1_000;
+        for (late, sent) in [(left - 1, (2, 1)), (left, (2, 0))] {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            let mut host = Alive::default();
+            for now_ms in [0, tick, 2 * tick + late] {
+                alive_at(
+                    &mine,
+                    &mut dispatcher,
+                    &mut wire,
+                    &mut step,
+                    &mut host,
+                    now_ms,
+                );
+            }
+            assert_eq!(
+                (wire.sent.len(), keep_alives(&wire)),
+                sent,
+                "the first JOIN, and what a tick {late} ms late ended with"
+            );
+            assert_eq!(
+                step.own_dues().join_ms,
+                mine.join_interval_ms,
+                "the beacon stays due where it was"
+            );
+        }
+    }
+
+    /// A group that keeps no tick is judged by its beacon: its members may have let go of it once
+    /// the lease leaves nothing past the beacon it owes. The CONTROL is the millisecond before, and
+    /// a group that left, which owes nothing for good. Turned red by a judgement that reads the
+    /// tick alone, which never comes in such a group (`OwnDues::may_be_let_go`).
+    #[test]
+    fn a_group_that_keeps_no_tick_is_let_go_of_by_its_overdue_beacon() {
+        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+        let pace = mine.policy.keep_alive_pace();
+        let left = crate::lease::lease_left_us(mine.lease_ms, mine.join_interval_ms, pace) / 1_000;
+        let dues = |join_ms| OwnDues {
+            join_ms,
+            alive_ms: u64::MAX,
+        };
+        assert!(!dues(7_000).may_be_let_go(&mine, 0, 7_000 + left - 1));
+        assert!(dues(7_000).may_be_let_go(&mine, 0, 7_000 + left));
+        assert!(!dues(u64::MAX).may_be_let_go(&mine, 0, u64::MAX - 1));
+    }
+
+    /// A tick of a group that keeps one tells of the lease no later than a member may let go of the
+    /// node: a lease past the send that began the longest silence its pace allows before the tick
+    /// ends, in every number of keep-alives a lease the pace takes. The CONTROL is the millisecond
+    /// before. Turned red by a judgement that waits longer than what the lease leaves past that
+    /// silence (`OwnDues::may_be_let_go`).
+    #[test]
+    fn a_group_that_keeps_a_tick_is_judged_let_go_of_no_later_than_its_lease_ends() {
+        use crate::policy::KeepAlivePace;
+        const LEASE_MS: u64 = 12_000;
+        let mut judged = 0;
+        for (pace, per_lease, silent) in [
+            (KeepAlivePace::Tick, 3, 2),
+            (KeepAlivePace::Tick, 4, 2),
+            (KeepAlivePace::AfterLastSend, 2, 1),
+            (KeepAlivePace::AfterLastSend, 4, 1),
+        ] {
+            let mut mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+            mine.lease_ms = LEASE_MS;
+            // A pace the build leaves out is no group's.
+            if mine.policy.select_keep_alive_pace(pace).is_err() {
+                continue;
+            }
+            judged += 1;
+            let interval_ms = LEASE_MS / per_lease;
+            let spoke_ms = 7_000;
+            let dues = OwnDues {
+                join_ms: 1_000_000,
+                alive_ms: spoke_ms + silent * interval_ms,
+            };
+            let ends_ms = spoke_ms + LEASE_MS;
+            assert!(!dues.may_be_let_go(&mine, interval_ms, ends_ms - 1));
+            assert!(dues.may_be_let_go(&mine, interval_ms, ends_ms));
+        }
+        assert!(judged >= 2, "CONTROL: the build's pace was judged");
     }
 
     /// A group whose steps come late, each by less than a tick, beacons and ends its ticks where one

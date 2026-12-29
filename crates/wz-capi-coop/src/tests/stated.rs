@@ -219,6 +219,8 @@ impl Stated {
             .iter()
             .map(|join| join.with_endpoint(String::as_str))
             .collect();
+        let ahead = places.ahead;
+        let places = places.lent();
         let input = crate::open_source::OpenInput::of(
             self.config,
             places.config,
@@ -227,10 +229,7 @@ impl Stated {
             &listen,
         )
         .joining(&groups);
-        let input = crate::open_source::OpenInput {
-            ahead: places.ahead,
-            ..input
-        };
+        let input = crate::open_source::OpenInput { ahead, ..input };
         #[cfg(feature = "link-settings")]
         let input = crate::open_source::OpenInput {
             link_settings: Some(&self.statements),

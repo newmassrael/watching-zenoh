@@ -22,11 +22,18 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::lent::GiveBack;
 use wz_capi_port::Tickers as _;
 use wz_capi_port::{EntityRow, QueryRow, Tick, TickerId};
-#[cfg(feature = "advanced-time-grammar")]
-use wz_ext_pubsub::advanced_cache::ChosenTime;
-use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheIn, Overflow};
+// How the cache reads a query's `_time`: either way, chosen per query, or in a build without zenoh's
+// grammar as zenoh-pico's cache reads it.
 #[cfg(feature = "advanced-lent-storage")]
-use wz_ext_pubsub::advanced_cache::{CacheMemory, CacheMemoryAt};
+use wz_ext_pubsub::advanced_cache::CacheMemory;
+use wz_ext_pubsub::advanced_cache::CacheMemoryAt;
+#[cfg(feature = "advanced-time-grammar")]
+use wz_ext_pubsub::advanced_cache::ChosenTime as CacheTime;
+#[cfg(not(feature = "advanced-time-grammar"))]
+use wz_ext_pubsub::advanced_cache::PicoTimeReader as CacheTime;
+#[cfg(feature = "replay-cache")]
+use wz_ext_pubsub::advanced_cache::{Answer, Owes};
+use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheIn, Overflow};
 use wz_ext_pubsub::advanced_contract::AdvancedContract;
 use wz_ext_pubsub::advanced_publisher::{
     heartbeat_due, publish_sample, AdvancedPutOptions, NumberOrder, OnePut, SamplePayload,
@@ -386,6 +393,16 @@ pub(crate) struct AdvPubKept {
     next: AtomicU32,
     /// The heartbeat's beacon, taken out by the job's let-go ([`beacon_let_go`]).
     beacon: Option<Beacon>,
+    /// The node the session runs once a link has room for the rest of an answer of the cache's
+    /// ([`cache_room_came`]), one for all of them, written before the queryable stands.
+    #[cfg(feature = "replay-cache")]
+    room: Option<wz_capi_port::AfterAnswer>,
+    /// Whose turn it is to go on with those answers ([`cache_room_came`]).
+    #[cfg(feature = "replay-cache")]
+    turn: wz_session_core::after_answer::RoomTurn,
+    /// The publisher was let go of: its cache owes nothing from here ([`Block::end_answers`]).
+    #[cfg(feature = "replay-cache")]
+    ended: AtomicBool,
 }
 
 // The cache and the counter are plain data, and the beacon goes with the job that reads it; the
@@ -449,10 +466,10 @@ impl PendingCache {
 
 /// A cache of `config` in the memory `engine`'s session keeps for its caches, declared there before
 /// anything else is (`Z_ERR_SYSTEM_OUT_OF_MEMORY` when the session keeps none or it has no block
-/// free for the cache's queue), or over the bytes `storage` lends ([`cache_over_lent`]).
+/// free for the cache's queue), or over the bytes `storage` lends ([`memory_over_lent`]).
 ///
 /// # Safety
-/// As [`cache_over_lent`]'s, for lent bytes.
+/// As [`memory_over_lent`]'s, for lent bytes.
 unsafe fn cache_of(
     engine: &EngineHold,
     config: CacheConfig,
@@ -462,33 +479,55 @@ unsafe fn cache_of(
     #[cfg(feature = "advanced-lent-storage")]
     if let Some(storage) = storage {
         // SAFETY: the caller's.
-        return unsafe { cache_over_lent(config, storage, lent_at) };
+        let (memory, overflow, back) = unsafe { memory_over_lent(storage, lent_at) }?;
+        return cache_in(memory, config, overflow, Some(back), Z_EINVAL);
     }
     let memory = EngineHold::as_ref(engine)
         .claim_place((), crate::session_places::PicoPlaces::cache_memory)
         .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     // zenoh-pico's cache lets its own oldest sample go for a new one.
-    let rows = memory.get().declare(config, Overflow::EvictOldest);
-    Ok(MadeCache {
-        store: CacheIn::new(rows.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?, memory),
+    cache_in(
+        memory,
+        config,
+        Overflow::EvictOldest,
         #[cfg(feature = "advanced-lent-storage")]
-        back: None,
+        None,
+        Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    )
+}
+
+/// A cache of `config` declared in `memory`, refused with `full` where it has no block for the
+/// cache's queue; the bytes the program lent for it go back through `back`, on a refusal at once.
+// Out of line: a cache in the session's memory and one over lent bytes are declared by this one body.
+#[inline(never)]
+fn cache_in(
+    memory: CacheMemoryAt,
+    config: CacheConfig,
+    overflow: Overflow,
+    #[cfg(feature = "advanced-lent-storage")] back: Option<GiveBack>,
+    full: ZResult,
+) -> Result<MadeCache, ZResult> {
+    let rows = memory.get().declare(config, overflow).ok_or(full)?;
+    Ok(MadeCache {
+        store: CacheIn::new(rows, memory),
+        #[cfg(feature = "advanced-lent-storage")]
+        back,
     })
 }
 
-/// A cache of `config` over the bytes `storage` lends (`Z_EINVAL` for bytes too few for a sample,
-/// which are given back). The memory over them is made in `lent_at`, where the place keeps it, so
-/// the cache reaches it there from the first.
+/// The memory over the bytes `storage` lends (`Z_EINVAL` for bytes too few for a sample, which are
+/// given back), with what the cache there does with a sample it has no room for and what gives the
+/// bytes back. It is made in `lent_at`, where the place keeps it, so the cache reaches it there from
+/// the first.
 ///
 /// # Safety
 /// `lent_at` lies in the place of the publisher the cache is of and holds none; the memory made
 /// there stands, unmoved, while the cache is reached.
 #[cfg(feature = "advanced-lent-storage")]
-unsafe fn cache_over_lent(
-    config: CacheConfig,
+unsafe fn memory_over_lent(
     storage: HistoryStorage,
     lent_at: &mut Option<CacheMemory>,
-) -> Result<MadeCache, ZResult> {
+) -> Result<(CacheMemoryAt, Overflow, GiveBack), ZResult> {
     let HistoryStorage {
         lent,
         overflow,
@@ -497,13 +536,9 @@ unsafe fn cache_over_lent(
     // SAFETY: the door's contract: the bytes are the library's until `back` gives them back,
     // which goes after the memory let them go (`let_go_of`).
     let memory = lent_at.insert(unsafe { CacheMemory::lent(lent.span()) }.ok_or(Z_EINVAL)?);
-    let rows = memory.declare(config, overflow).ok_or(Z_EINVAL)?;
     // SAFETY: the caller's: the memory stays where it was made just above while it is reached.
     let memory = unsafe { CacheMemoryAt::new(NonNull::from(memory)) };
-    Ok(MadeCache {
-        store: CacheIn::new(rows, memory),
-        back: Some(back),
-    })
+    Ok((memory, overflow, back))
 }
 
 /// Let the samples of `cache` go, so their blocks and its queue's come back to the session's other
@@ -545,6 +580,12 @@ unsafe fn declare_cache_queryable(
         (*kept).cache = Some(cache);
         (*kept).key = Some(sample_key);
         (*kept).time_grammar = options.time_grammar;
+        #[cfg(feature = "replay-cache")]
+        core::ptr::addr_of_mut!((*kept).room).write(Some(wz_capi_port::AfterAnswer::awaiting(
+            cache_room_came,
+            place.cast::<c_void>(),
+            wz_capi_port::Awaited::Room,
+        )));
         let _parted =
             crate::object_slot::keep_entity::<AdvPubState, AdvPubKept>(place).into_place();
         crate::callbacks::PicoQueryable::raw(
@@ -571,15 +612,15 @@ unsafe fn answer_cache(context: *mut c_void, view: &QueryRef<'_>, row: QueryRow)
     // One answer for both readings, the one this cache reads chosen per query.
     #[cfg(feature = "advanced-time-grammar")]
     let filter = if grammar {
-        ChosenTime::Grammar(wz_ext_pubsub::advanced_cache::TimeGrammar(time_number))
+        CacheTime::Grammar(wz_ext_pubsub::advanced_cache::TimeGrammar(time_number))
     } else {
-        ChosenTime::Pico(wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head))
+        CacheTime::Pico(wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head))
     };
     #[cfg(not(feature = "advanced-time-grammar"))]
     let filter = {
         // A build without the grammar never asks for it (`reads_time_grammar`).
         debug_assert!(!grammar);
-        wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head)
+        CacheTime(time_head)
     };
     // SAFETY: the caller's.
     unsafe { answer_cache_with(place, view, row, &filter) };
@@ -589,11 +630,11 @@ unsafe fn answer_cache(context: *mut c_void, view: &QueryRef<'_>, row: QueryRow)
 ///
 /// # Safety
 /// As [`answer_cache`]'s, for `place`.
-unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
+unsafe fn answer_cache_with(
     place: *mut AdvPubState,
     view: &QueryRef<'_>,
     row: QueryRow,
-    filter: &F,
+    filter: &CacheTime,
 ) {
     // SAFETY: the caller's: the kept part is read through a shared borrow, and the engine is the
     // one the place's lender holds, which stands with the place.
@@ -610,9 +651,207 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
         return;
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
+    #[cfg(not(feature = "replay-cache"))]
     let _ = wz_capi_port::answer_query(&**engine, row, view.keyexpr, &mut |out| {
         cache.answer(key, view, &mut *out, now, filter);
     });
+    #[cfg(feature = "replay-cache")]
+    {
+        use wz_capi_port::SessionApi;
+        let engine: &crate::session::Engine = engine;
+        // SAFETY: the caller's, as above.
+        let kept = unsafe { &*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place) };
+        let mut went = Answer::Whole;
+        let _ = wz_capi_port::answer_query(engine, row, view.keyexpr, &mut |out| {
+            went = cache.answer_owing(
+                &|| kept.stands(),
+                key,
+                view,
+                &mut *out,
+                (now, filter),
+                // Called in the query's callback, where a keep of it is made.
+                &|| SessionApi::keep_query(engine, row).ok().flatten(),
+            );
+        });
+        // SAFETY: the caller's, and this turn's.
+        unsafe { answer_later(place, engine, row, went) };
+    }
+}
+
+/// See to the rest of an answer to the query `row` names, which `went` as far as its link took it: the
+/// cache goes on with it in the runs the session makes once that link has room ([`cache_room_came`]). A
+/// query whose room the session tells nothing of (no link brought it, or its link is gone) is sent here
+/// what it takes, each sample refused passed over. An answer whose rest is not kept is given up, and its
+/// requester told so.
+///
+/// # Safety
+/// As [`answer_cache`]'s, for `place`, whose session's engine is `engine`.
+#[cfg(feature = "replay-cache")]
+unsafe fn answer_later(
+    place: *mut AdvPubState,
+    engine: &crate::session::Engine,
+    row: QueryRow,
+    went: Answer,
+) {
+    use wz_capi_port::SessionApi;
+    match went {
+        Answer::Whole => {}
+        Answer::Owed(held) => {
+            // SAFETY: the caller's: the kept part is read through a shared borrow.
+            let ended = unsafe {
+                let kept = &*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place);
+                !wait_for_room(place, engine, held) && kept.go_on(engine, held, false).is_some()
+            };
+            if ended {
+                SessionApi::release_query(engine, held);
+            }
+        }
+        Answer::Short(held) => {
+            SessionApi::give_up_answer(engine, held.unwrap_or(row));
+            if let Some(held) = held {
+                SessionApi::release_query(engine, held);
+            }
+        }
+    }
+}
+
+/// Have the session run [`cache_room_came`] once the link of the query `row` names has room again, or is
+/// gone; `false` where it runs nothing for it.
+///
+/// # Safety
+/// As [`answer_cache`]'s, for `place`, whose session's engine is `engine`.
+#[cfg(feature = "replay-cache")]
+unsafe fn wait_for_room(
+    place: *mut AdvPubState,
+    engine: &crate::session::Engine,
+    row: QueryRow,
+) -> bool {
+    use wz_capi_port::AfterRefused;
+    // SAFETY: the caller's: the node lies in the place, which the keep parted here holds until the run
+    // made for this wait takes it back, or this does where none is made.
+    unsafe {
+        let kept = &*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place);
+        let Some(node) = kept.room.as_ref().map(NonNull::from) else {
+            return false;
+        };
+        let _parted =
+            crate::object_slot::keep_entity::<AdvPubState, AdvPubKept>(place).into_place();
+        let waits = wz_capi_port::SessionApi::after_answer(engine, row, node);
+        if waits.is_err() {
+            drop(crate::object_slot::adopt_keep::<AdvPubState, AdvPubKept>(
+                place,
+            ));
+        }
+        // Refused as waited for already: another link's room came first, and this one's comes yet.
+        matches!(waits, Ok(()) | Err(AfterRefused::Waits))
+    }
+}
+
+/// A run the session makes once a link has room for the rest of an answer of the cache's: every answer it
+/// owes goes on, as the session does not say whose link it is. One made while another is under way, from
+/// inside it or on another thread, is left to that one, and what came past its rounds is handed on by an
+/// ask for the room of each answer left ([`RoomTurn`](wz_session_core::after_answer::RoomTurn)).
+///
+/// # Safety
+/// `context` is the object of an advanced publisher's place, a keep of which was parted for this run
+/// ([`wait_for_room`]).
+#[cfg(feature = "replay-cache")]
+unsafe extern "C" fn cache_room_came(context: *mut c_void) {
+    let place = context.cast::<AdvPubState>();
+    // SAFETY: the caller's: the keep holds the place, its kept part and its lender for the run, whose
+    // engine is the one that makes it.
+    let _held = unsafe { crate::object_slot::adopt_keep::<AdvPubState, AdvPubKept>(place) };
+    // SAFETY: as above.
+    let (kept, engine): (_, &crate::session::Engine) = unsafe {
+        (
+            &*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place),
+            crate::object_slot::entity_engine(place.cast_const()),
+        )
+    };
+    // SAFETY: as above, for both.
+    let go_on = |hands| unsafe { answers_go_on(place, kept, engine, hands) };
+    if kept.turn.rounds(|| go_on(false)) {
+        go_on(true);
+    }
+}
+
+/// Go on with every answer the cache of `kept` owes, as far as the link of each has room
+/// ([`cache_room_came`]); with `hands`, those alone whose link's room the session does not tell of, the
+/// others left to the runs it makes for them.
+///
+/// # Safety
+/// `place` is an advanced publisher's, held by the caller, `kept` its kept part and `engine` its session's.
+#[cfg(feature = "replay-cache")]
+unsafe fn answers_go_on(
+    place: *mut AdvPubState,
+    kept: &AdvPubKept,
+    engine: &crate::session::Engine,
+    hands: bool,
+) {
+    use wz_capi_port::SessionApi;
+    let Some(cache) = kept.cache else {
+        return;
+    };
+    let stands = || kept.stands();
+    let mut came = true;
+    while let Some(row) = cache.next_ready(&stands, came) {
+        came = false;
+        // SAFETY: the caller's.
+        if hands && unsafe { wait_for_room(place, engine, row) } {
+            continue;
+        }
+        // The replies are made with the cache's memory held, which a run of the program's may put into.
+        let mut went = None;
+        // SAFETY: the caller's.
+        SessionApi::answer_kept(engine, row, &mut || {
+            went = unsafe { kept.go_on(engine, row, true) }
+        });
+        let ended = match went {
+            Some(Owes::Nothing) => true,
+            Some(Owes::Still) => {
+                // SAFETY: the caller's.
+                let waits = unsafe { wait_for_room(place, engine, row) };
+                let over = !waits && cache.owes_no_more(&stands, row);
+                if over {
+                    SessionApi::give_up_answer(engine, row);
+                }
+                over
+            }
+            None => false,
+        };
+        if ended {
+            SessionApi::release_query(engine, row);
+        }
+    }
+}
+
+#[cfg(feature = "replay-cache")]
+impl AdvPubKept {
+    /// Whether the publisher's cache stands, read under its memory's lock.
+    fn stands(&self) -> bool {
+        !self.ended.load(Ordering::Relaxed)
+    }
+
+    /// Go on with what the cache owes the query `row` names ([`CacheIn::go_on`]).
+    ///
+    /// # Safety
+    /// The kept part is of an advanced publisher's place, whose session's engine is `engine`.
+    unsafe fn go_on(
+        &self,
+        engine: &crate::session::Engine,
+        row: QueryRow,
+        stops: bool,
+    ) -> Option<Owes> {
+        let cache = self.cache?;
+        let key = self.key.as_ref()?.literal();
+        let mut owes = None;
+        // A reply names the publisher's key, which the query's was found to meet as the answer began.
+        let _ = wz_capi_port::answer_query(engine, row, key, &mut |out| {
+            // SAFETY: `answer_cache_with` alone has the cache owe, with this reading.
+            owes = unsafe { cache.go_on::<CacheTime>(&|| self.stands(), key, row, out, stops) };
+        });
+        owes
+    }
 }
 
 /// Whether the cache of the advanced publisher at `place` reads a query's `_time` with zenoh's
@@ -909,6 +1148,22 @@ impl Block {
                 .map_err(|_| Z_ERR_FAILED_TO_SPAWN_TASK)?,
         );
         Ok(())
+    }
+
+    /// End every answer the block's cache still owes a query of `engine`, its session, by `kept`, its
+    /// place's: what is left of each is not sent, its requester is told so, and the cache owes nothing from
+    /// here. Before [`Self::retract`], as the samples go with it.
+    #[cfg(feature = "replay-cache")]
+    pub(crate) fn end_answers(&self, kept: &AdvPubKept, engine: &crate::session::Engine) {
+        use wz_capi_port::SessionApi;
+        let Some(cache) = &self.cache else {
+            return;
+        };
+        let ends = || kept.ended.store(true, Ordering::Relaxed);
+        while let Some(row) = cache.store.owed_at_end(&ends) {
+            SessionApi::give_up_answer(engine, row);
+            SessionApi::release_query(engine, row);
+        }
     }
 
     /// Retract `publisher` and everything the block declared on `engine`, their session, in

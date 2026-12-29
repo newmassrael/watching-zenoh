@@ -452,7 +452,7 @@ fn a_session_lies_in_the_block_its_config_was_read_into() {
 #[test]
 fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
     use super::CatchAll;
-    use crate::open_ahead::{read_into, OpenAhead};
+    use crate::open_ahead::{read_into, OpenAhead, ReadPlaces};
     use core::mem::MaybeUninit;
 
     static PAGES: Paged = Paged(Counted::new());
@@ -480,9 +480,12 @@ fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
         let block = block..block + PAGES.0.last.load(Ordering::SeqCst);
         let mut room_at = None;
         let engine = read_into(&mut ahead, |places| {
-            let limits_at = places.limits.as_ptr() as usize;
+            let (ahead, lent) = (places.ahead, places.lent());
+            let limits_at = lent.limits.as_ptr() as usize;
             assert!(block.contains(&limits_at), "CONTROL: the limits do");
-            let room: *mut [MaybeUninit<u8>; BYTES] = places.room.as_mut_ptr();
+            let room: *mut [MaybeUninit<u8>; BYTES] = lent.room.as_mut_ptr();
+            let mut places = ReadPlaces::apart(lent.limits, lent.config, lent.room);
+            places.ahead = ahead;
             // SAFETY: the place of the room, as long.
             unsafe { room.cast::<u8>().write_bytes(0xa5, BYTES) };
             room_at = Some(room.cast::<u8>());

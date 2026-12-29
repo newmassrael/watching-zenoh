@@ -60,9 +60,10 @@ checked file by file.
   word of a camel-case name; and the repository's name in any case and spelling. A text is read line
   by line, any other file (a library, an import library) in its maximal runs of the characters a
   name is written in, four bytes or more, as ASCII and as UTF-16LE (`token_runs`), so its exports,
-  its imports and its strings alike. The code sections of a PE image, of an ELF and of each member of
-  a static or an import library are not read, their instructions being no text (`outside_code`);
-  an overlay is, and a file whose code cannot be told apart from the rest (code over its headers or
+  its imports and its strings alike, and, for `wz` as a word of a sentence (`wz: the link ...`), which
+  is no such run, beside a space and the word next to it (`sentence_names`). The code sections of a PE
+  image, of an ELF and of each member of a static or an import library are not read, their
+  instructions being no text (`outside_code`); an overlay is, and a file whose code cannot be told apart from the rest (code over its headers or
   another section, or holding a directory a name is read from) is read whole. Nor is one of AES's eight
   round tables read (`outside_aes_tables`), which Mbed TLS keeps as constants
   (`MBEDTLS_AES_ROM_TABLES`) among an image's strings: their words are public arithmetic on the cipher's
@@ -71,6 +72,11 @@ checked file by file.
   over any byte of one, or beside it, leaves bytes that are no table or stands outside it, and is read.
   Only the package's own words are no finding: the names its maker gives it (its libraries, its header,
   its crate) and the licence it carries.
+  A file a text carries in a `data:` URI is read as what the URI decodes to and not as the letters it
+  is written in (`text_parts`), here and by the three rules below: a PNG in its texts, as they are or
+  compressed, and in every chunk that is not its pixels or a number of its own (`png_texts`); a text,
+  an SVG image among them, as any text of the package is, the URIs it carries in turn too. One that does
+  not decode, or decodes to anything else, is a finding, since nothing says what it holds.
 * In a text the core writes for a package (`design_word_path_findings`): a word of the core's own
   design (`DESIGN_WORDS`): a rule's id, 'door' for a function, a path of its design documents.
   Another project's text the package carries (zenoh-pico's headers) is not read.
@@ -105,7 +111,10 @@ Exit 0 when nothing is found, 1 on a finding, 2 on a refusal.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import functools
+import hashlib
 import json
 import os
 import pathlib
@@ -113,8 +122,10 @@ import re
 import struct
 import sys
 import tempfile
+import zlib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from urllib.parse import unquote_to_bytes
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build_normalization  # noqa: E402  (the packaging rule and the library's graph)
@@ -253,6 +264,13 @@ CORE_NAME_KIND = "a name of the core"
 #: (two characters there).
 _TOKEN_RUN = re.compile(rb"[A-Za-z0-9_.:$-]{4,}")
 _TOKEN_RUN_UTF16 = re.compile(rb"(?:[A-Za-z0-9_.:$-]\x00){2,}")
+#: `wz` as a word of a sentence a file that is not text holds: a space and two letters of the next
+#: word on one side of it (of the two next, after an article), punctuation between them or not. The
+#: word alone is under the four bytes a run of `_TOKEN_RUN` takes, and a compiler lays one string
+#: right after another with nothing between them, so a letter before the name (`the interfacewz: `)
+#: does not end it; bytes that are no text hold a space and a word there by no chance worth counting.
+_SENTENCE_NAME = re.compile(r"(?<![_.:$-])[Ww][Zz](?=[.:,;)]{0,2} [(\[{<`'\"#]{0,2}(?:[A-Za-z]{2}|[AaI] [A-Za-z]))"
+                            r"|(?<=[A-Za-z]{2} )[(\[{<`'\"]?[Ww][Zz](?![A-Za-z0-9_$-]|[.:][A-Za-z0-9])")
 #: The directories of the source tree a citation in a packaged text names; the ones every packaged
 #: file is held to (`PATH_RULES`) are found there already.
 SOURCE_DIRECTORY = re.compile(r"(?<![A-Za-z0-9_.-])(?:vendor|docs|deploy)[\\/][A-Za-z0-9_.-]")
@@ -568,6 +586,13 @@ def token_runs(data: bytes) -> list[str]:
     return found
 
 
+def sentence_names(data: bytes) -> list[tuple[str, str]]:
+    """Each `wz` that is a word of a sentence in the bytes of a file that is not text (`_SENTENCE_NAME`),
+    with the words it stands among, in the runs of printable characters `runs` reads."""
+    return [(match.group()[-2:], run[max(0, match.start() - 40):match.end() + 60])
+            for run in runs(data) for match in _SENTENCE_NAME.finditer(run)]
+
+
 def is_text(data: bytes) -> bool:
     """Whether a file is text, read line by line: UTF-8 with no NUL byte."""
     if b"\x00" in data:
@@ -577,6 +602,118 @@ def is_text(data: bytes) -> bool:
     except UnicodeDecodeError:
         return False
     return True
+
+
+#: The start of a `data:` URI (RFC 2397) up to the comma its content follows: a media type and its
+#: parameters, either left out, the last `base64` where the content is written so.
+DATA_URI = re.compile(r"(?<![A-Za-z0-9_-])data:(?P<head>(?:[\w.+-]+/[\w.+-]+)?(?:;[\w.+-]+(?:=[^\s;,\"'<>()]*)?)*),",
+                      re.ASCII | re.IGNORECASE)
+#: Where the content of a URI ends that no quote opens; what is past it is read as the text it is.
+DATA_URI_END = re.compile(r"[\s\"'`<>()&\\]")
+UNREAD_URI_KIND = "a data: URI whose content cannot be read for names"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+#: The chunks of a PNG that hold its pixels or numbers about them, and no text.
+PNG_WORDLESS = frozenset({b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"cHRM", b"gAMA", b"sBIT", b"sRGB", b"cICP",
+                          b"bKGD", b"hIST", b"pHYs", b"tIME", b"acTL", b"fcTL", b"fdAT"})
+#: The most bytes a compressed text of an image is taken to, far past any an image of a manual has.
+INFLATED_MOST = 1 << 26
+
+
+def _inflated(data: bytes) -> bytes:
+    """The whole zlib stream `data` decompressed; a ValueError where it is not one, whole and alone, or
+    is past `INFLATED_MOST`."""
+    stream = zlib.decompressobj()
+    try:
+        out = stream.decompress(data, INFLATED_MOST)
+    except zlib.error as err:
+        raise ValueError(f"a compressed text of the PNG does not decompress ({err})") from None
+    if not stream.eof or stream.unused_data:
+        raise ValueError("a compressed text of the PNG is cut short, too long or followed by other bytes")
+    return out
+
+
+def png_texts(data: bytes) -> list[str]:
+    """The texts of the PNG `data`, each after its chunk's type: of `tEXt`, `zTXt` and `iTXt` the keyword and
+    the text, decompressed where it is compressed; of any other chunk but those of `PNG_WORDLESS` its
+    token runs (`token_runs`), a colour profile's decompressed. A ValueError where the chunks do not read
+    to the end of the file by their lengths and check sums."""
+    out: list[str] = []
+    at, kind = len(PNG_MAGIC), b""
+    while kind != b"IEND":
+        if at + 12 > len(data):
+            raise ValueError("the PNG ends before its IEND chunk")
+        size, kind = struct.unpack_from(">I4s", data, at)
+        body = data[at + 8:at + 8 + size]
+        if at + 12 + size > len(data) or zlib.crc32(kind + body) != struct.unpack_from(">I", data, at + 8 + size)[0]:
+            raise ValueError("a chunk of the PNG does not match its length or its check sum")
+        at += 12 + size
+        if kind in PNG_WORDLESS:
+            continue
+        name = kind.decode("latin-1")
+        keyword, _, rest = body.partition(b"\0")
+        if kind == b"tEXt":
+            texts = [keyword.decode("latin-1"), rest.decode("latin-1")]
+        elif kind == b"zTXt":
+            texts = [keyword.decode("latin-1"), _inflated(rest[1:]).decode("latin-1")]
+        elif kind == b"iTXt":
+            language, _, more = rest[2:].partition(b"\0")
+            translated, _, text = more.partition(b"\0")
+            text = _inflated(text) if rest[:1] == b"\1" else text
+            texts = [keyword.decode("latin-1"), language.decode("latin-1"), translated.decode("utf-8", "replace"),
+                     text.decode("utf-8", "replace")]
+        elif kind == b"iCCP":
+            texts = [keyword.decode("latin-1"), *token_runs(_inflated(rest[1:]))]
+        else:
+            texts = token_runs(body)
+        out += [f"{name}: {line}" for text in texts for line in text.splitlines()]
+    if at != len(data):
+        raise ValueError("bytes follow the PNG's IEND chunk")
+    return out
+
+
+def _uri_content(head: str, written: str) -> bytes:
+    """The bytes the content `written` of a `data:` URI of the head `head` stands for, read as a browser
+    reads it: percent codes first, then base64 past its white space, its padding there or not. A
+    ValueError where it is no base64."""
+    data = unquote_to_bytes(written)
+    if not head.lower().endswith(";base64"):
+        return data
+    letters = b"".join(data.split()).rstrip(b"=")
+    try:
+        return base64.b64decode(letters + b"=" * (-len(letters) % 4), validate=True)
+    except binascii.Error as err:
+        raise ValueError(f"it is no base64 ({err})") from None
+
+
+def text_parts(text: str) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+    """(parts, unread) of a packaged text. The parts, each after the line of 'text' it stands at: the text
+    itself with the content of each `data:` URI left out, its lines where they were, then the texts each
+    URI holds: a PNG's (`png_texts`), or the parts of a text. The unread: the line of each URI whose content
+    is neither or does not decode, with why. A URI a quote opens ends at the next one like it."""
+    kept: list[str] = []
+    held: list[tuple[int, str]] = []
+    unread: list[tuple[int, str]] = []
+    at = 0
+    while (uri := DATA_URI.search(text, at)) is not None:
+        opened = text[uri.start() - 1:uri.start()]
+        ends = re.compile(f"[{opened}\\\\]") if opened in ("'", '"', "`") else DATA_URI_END
+        end = found.start() if (found := ends.search(text, uri.end())) else len(text)
+        written = text[uri.end():end]
+        kept += [text[at:uri.end()], "\n" * written.count("\n")]
+        line, at = text.count("\n", 0, uri.start()) + 1, end
+        try:
+            content = _uri_content(uri["head"], written)
+            if content.startswith(PNG_MAGIC):
+                held += [(line, said) for said in png_texts(content)]
+            elif is_text(content):
+                parts, left = text_parts(content.decode("utf-8"))
+                held += [(line, part) for _, part in parts]
+                unread += [(line, why) for _, why in left]
+            else:
+                raise ValueError("it is neither a PNG nor a text")
+        except ValueError as err:
+            unread.append((line, f"{uri.group()[:80]!r}: {err}"))
+    return [(1, "".join([*kept, text[at:]])), *held], unread
 
 
 #: The characteristics of a PE or COFF section that say it holds the machine's instructions
@@ -774,18 +911,21 @@ def outside_aes_tables(data: bytes) -> bytes:
 def core_name_findings(data: bytes, what: str, own: Iterable[str] = (), *, content: bool = True) -> list[str]:
     """The core's names in the packaged file named `what` (its path in the package): in that name,
     and, when `content` (not for a file whose words are its maker's own, as the licence it carries),
-    in its bytes, a text line by line and any other file in its token runs (`token_runs`), a PE
-    image's less its code (`outside_code`) and any one's less AES's tables (`outside_aes_tables`). The
-    package's own words `own` apart; past `SHOWN` counted."""
+    in its bytes, a text line by line, with the files its `data:` URIs carry read as those files are
+    (`text_parts`) and one that cannot be read a finding, and any other file in its token runs (`token_runs`) and its
+    sentences (`sentence_names`), a PE image's less its code (`outside_code`) and any one's less AES's
+    tables (`outside_aes_tables`). The package's own words `own` apart; past `SHOWN` counted."""
     own = tuple(own)
     out = [f"{what}: {CORE_NAME_KIND} in the file's name: {name!r}" for name in core_names(what, own)]
     if not content:
         return out
     if is_text(data):
-        found = _core_names_of_text(data, own)
+        found, unread = _core_names_of_text(_Read(data), own)
+        out += [f"{what}:{line}: {UNREAD_URI_KIND}: {why}" for line, why in unread]
     else:
-        found = tuple((name, unit) for unit in token_runs(outside_aes_tables(outside_code(data)))
-                      for name in core_names(unit, own))
+        read = outside_aes_tables(outside_code(data))
+        found = (*((name, unit) for unit in token_runs(read) for name in core_names(unit, own)),
+                 *sentence_names(read))
     out += [f"{what}: {CORE_NAME_KIND}: {name!r} in {unit.strip()[:120]!r}" for name, unit in found[:SHOWN]]
     if len(found) > SHOWN:
         out.append(f"{what}: {CORE_NAME_KIND}: {len(found) - SHOWN} more")
@@ -841,17 +981,52 @@ def verification_words(text: str) -> list[tuple[int, str, str]]:
 WORD_READINGS_KEPT = 512
 
 
+class _Read:
+    """A text of a reading that is kept, known by its digest alone: a cache holds what it was asked by, and
+    the texts of a package's stages are many times what was found in them. The text itself is there for
+    the reading that is made, and let go with it."""
+
+    __slots__ = ("digest", "held")
+
+    def __init__(self, text: bytes):
+        self.digest = hashlib.sha256(text).digest()
+        self.held: bytes | None = text
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Read) and self.digest == other.digest
+
+    def __hash__(self) -> int:
+        return hash(self.digest)
+
+    def take(self) -> str:
+        """The text, once: the reading asks for it, and a kept one never does."""
+        text, self.held = self.held, None
+        assert text is not None
+        return text.decode("utf-8")
+
+
 @functools.lru_cache(maxsize=WORD_READINGS_KEPT)
-def _words_of(words: Callable[[str], list[tuple[int, str, str]]], text: str) -> tuple[tuple[int, str, str], ...]:
+def _words_of(words: Callable[[str], list[tuple[int, str, str]]], text: _Read) -> tuple[tuple[int, str, str], ...]:
     """`words` of `text`, read once for every stage that holds the text."""
-    return tuple(words(text))
+    return tuple(words(text.take()))
 
 
 @functools.lru_cache(maxsize=WORD_READINGS_KEPT)
-def _core_names_of_text(data: bytes, own: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
-    """Each name of the core a line of the text `data` holds (`core_names`), with the line, read once for every
-    stage that holds the text."""
-    return tuple((name, line) for line in data.decode("utf-8").splitlines() for name in core_names(line, own))
+def _core_names_of_text(data: _Read, own: tuple[str, ...]) -> tuple[tuple[tuple[str, str], ...],
+                                                                    tuple[tuple[int, str], ...]]:
+    """Each name of the core a line of the text `data` holds (`core_names`), with the line, and each `data:` URI
+    of it that cannot be read (`text_parts`), read once for every stage that holds the text."""
+    parts, unread = text_parts(data.take())
+    return (tuple((name, line) for _, part in parts for line in part.splitlines() for name in core_names(line, own)),
+            tuple(unread))
+
+
+def _words_in(words: Callable[[str], list[tuple[int, str, str]]], text: str,
+              spaced: bool = False) -> list[tuple[int, str, str]]:
+    """`words` of each part of `text` (`text_parts`), each underscore a space where `spaced`, at the lines of
+    `text`: a word a `data:` URI holds at the URI's line, and none in the letters the URI is written in."""
+    (_, own), *held = [(line, part.replace("_", " ") if spaced else part) for line, part in text_parts(text)[0]]
+    return [*_words_of(words, _Read(own.encode("utf-8"))), *((line, word, why) for line, part in held for _, word, why in words(part))]
 
 
 def _spaced_word_path_findings(path: pathlib.Path, root: pathlib.Path | None, upstream: tuple[str, ...],
@@ -873,7 +1048,7 @@ def _spaced_word_path_findings(path: pathlib.Path, root: pathlib.Path | None, up
     if not is_text(data):
         return []
     return [f"{name}:{line}: {kind}: {word!r}, {why}"
-            for line, word, why in _words_of(words, data.decode("utf-8").replace("_", " "))]
+            for line, word, why in _words_in(words, data.decode("utf-8"), spaced=True)]
 
 
 def implementation_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
@@ -909,7 +1084,7 @@ def design_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = No
     if not is_text(data):
         return []
     return [f"{name}:{line}: {DESIGN_WORD_KIND}: {word!r}, {why}"
-            for line, word, why in _words_of(design_words, data.decode("utf-8"))]
+            for line, word, why in _words_in(design_words, data.decode("utf-8"))]
 
 
 def text_run_findings(run: str, absent: Iterable[str] = ()) -> list[tuple[str, str]]:
@@ -1475,6 +1650,22 @@ def selftest() -> int:
            [len(core_name_findings(binary + extra, "bin/p.dll", ("pinned_pico",)))
             for extra in (b"\x00wz_open\x00", b"\x00wz_capi_pico.dll\x00", b"\x00by watching-zenoh\x00",
                           "WzCore".encode("utf-16-le"))] == [1, 1, 1, 1])
+    # Red when a binary is read in token runs alone, in which the name before a space is two or three bytes.
+    expect("the core's name as a word of a sentence of a library's is found once, wherever the string before it "
+           "ends, in ASCII and in UTF-16LE",
+           [core_name_findings(binary + extra, "p.dll", ("pinned_pico",)) for extra in
+            (b"\x00wz: locator #iface=\x00", b"the interfacewz: a link\x00", b"\x00a member wz does not read\x00",
+             b"\x00no part of wz\x00", b"\x00no part of wz.\x00",
+             b"\x00\x00" + "linkwz: locator".encode("utf-16-le"))]
+           == [[f"p.dll: {CORE_NAME_KIND}: 'wz' in {told!r}"] for told in
+               ("wz: locator #iface=", "the interfacewz: a link", "a member wz does not read", "no part of wz",
+                "no part of wz.", "linkwz: locator")])
+    expect("two bytes that spell the core's name beside no word are none of a sentence, and a name read in its "
+           "token run is not found again",
+           [len(sentence_names(extra)) for extra in
+            (b"\x00wz\x00", b"\x01wz \x01ab", b"\x00%wz: 4\x00", b"\x00wzx: ab\x00", b"\x00the wz_open call\x00",
+             b"\x00the x-wz: call\x00")] == [0] * 6
+           and len(core_name_findings(b"\x00the wz_open call\x00", "p.dll")) == 1)
     def pe_image(sections: list[tuple[bytes, int, bytes, int | None]],
                  directories: dict[int, tuple[int, int]] | None = None, overlay: bytes = b"",
                  count: int | None = None) -> bytes:
@@ -1602,6 +1793,69 @@ def selftest() -> int:
     expect("a file whose words are its maker's, as the licence it carries, is read for its name alone",
            core_name_findings(b"wz\n", "LICENSE", content=False) == []
            and len(core_name_findings(b"x\n", "wz-LICENSE", content=False)) == 1)
+
+    # The files a text carries in data: URIs. Red where a URI is read as the letters it is written in, or
+    # what it holds is not read.
+    def png(*chunks: tuple[bytes, bytes], tail: bytes = b"") -> bytes:
+        return PNG_MAGIC + b"".join(struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+                                    for kind, body in ((b"IHDR", bytes(13)), *chunks, (b"IEND", b""))) + tail
+
+    def uri(data: bytes, kind: str = "image/png") -> str:
+        return f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"
+
+    def page(source: str, words: str = "The link.", quote: str = '"') -> list[str]:
+        return core_name_findings(f"<html>\n<p>{words}</p>\n<img src={quote}{source}{quote}>\n</html>\n".encode("utf-8"), "a.html")
+
+    spelled = [data for data in (png((b"IDAT", bytes(pad) + base64.b64decode("/wz/"))) for pad in range(3))
+               if "/wz/" in uri(data)]
+    expect("a page whose picture's base64 spells the core's name by chance holds no name of the core, though the "
+           "letters it is written in do",
+           len(spelled) == 1 and core_names(uri(spelled[0])) == ["wz"] and page(uri(spelled[0])) == []
+           and page(uri(spelled[0]).replace("/wz/", "/w\nz/")) == [])
+    expect("the core's name in the page's own words is found beside such a picture, and right after its URI",
+           page(uri(spelled[0]), "What wz adds.") == [f"a.html: {CORE_NAME_KIND}: 'wz' in '<p>What wz adds.</p>'"]
+           and len(page(uri(spelled[0]) + '" alt="of wz')) == 1
+           and len(page(uri(spelled[0]) + " of wz", quote="")) == 1)
+    expect("the core's name in a text of a picture is found, plain, compressed or of the international kind, in its "
+           "keyword, in a colour profile and in a chunk of another kind",
+           [page(uri(png(chunk))) for chunk in (
+               (b"tEXt", b"Comment\0drawn by wz"), (b"zTXt", b"Comment\0\0" + zlib.compress(b"drawn by wz")),
+               (b"iTXt", b"Comment\0\0\0en\0\0drawn by wz"),
+               (b"iTXt", b"Comment\0\1\0en\0\0" + zlib.compress(b"drawn by wz")), (b"tEXt", b"by wz\0x"),
+               (b"iCCP", b"icc\0\0" + zlib.compress(bytes(4) + b"wz_profile" + bytes(4))), (b"eXIf", b"\0\0wz_draw\0"))]
+           == [[f"a.html: {CORE_NAME_KIND}: 'wz' in {told!r}"] for told in
+               ("tEXt: drawn by wz", "zTXt: drawn by wz", "iTXt: drawn by wz", "iTXt: drawn by wz", "tEXt: by wz",
+                "iCCP: wz_profile", "eXIf: wz_draw")])
+    svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>%s</text></svg>'
+    percent = "data:image/svg+xml,%3Csvg%3E%3Ctext%3E{}%3C/text%3E%3C/svg%3E"
+    expect("an SVG picture is read as the text it is, in base64 or in percent codes, and a picture it carries is read",
+           [len(page(source)) for source in
+            (uri((svg % "a link").encode("utf-8"), "image/svg+xml"), uri((svg % "wz").encode("utf-8"), "image/svg+xml"),
+             percent.format("link"), percent.format("%77z"),
+             uri(f'<svg><image href="{uri(png((b"tEXt", b"a" + bytes(1) + b"wz")))}"/></svg>'.encode("utf-8"),
+                 "image/svg+xml"))] == [0, 1, 0, 1, 1])
+    whole = png((b"tEXt", b"a\0b"))
+    broken = {"no base64": "data:image/png;base64,%%%%", "no base64 of its length": "data:image/png;base64,AAAAA",
+              "a picture of another kind": uri(b"\xff\xd8\xff\xe0"), "a PNG cut short": uri(whole[:-12]),
+              "a chunk whose check sum is another's": uri(whole.replace(b"a\0b", b"a\0c")),
+              "bytes after the picture": uri(whole + b"wz"),
+              "a compressed text that is none": uri(png((b"zTXt", b"a\0\0wz"))),
+              "a compressed text cut short": uri(png((b"zTXt", b"a\0\0" + zlib.compress(b"wz" * 9)[:-3])))}
+    for name, source in broken.items():
+        told = page(source)
+        expect(f"a URI that cannot be read ({name}) is a finding at its line",
+               len(told) == 1 and told[0].startswith(f"a.html:3: {UNREAD_URI_KIND}: 'data:"))
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp)
+        by_chance = next(data for data in (png((b"IDAT", bytes(pad) + base64.b64decode("a/CI/aaa"))) for pad in range(3))
+                         if "/CI/" in uri(data))
+        (tree / "a.html").write_text(f'<img src="{uri(by_chance)}">\n<img src="{uri(png((b"tEXt", b"a" + bytes(1) + b"our CI")))}">\n',
+                                     encoding="utf-8")
+        found = verification_word_path_findings(tree, tree)
+        expect("the other word rules read a picture by its texts as well, at the line it stands at, and not the letters "
+               "it is written in",
+               [w for _, w, _ in verification_words(uri(by_chance))] == ["CI"]
+               and len(found) == 1 and found[0].startswith("a.html:2: ") and "'CI'" in found[0])
     many = core_name_findings(b"\n".join([b"wz"] * (SHOWN + 2)), "t")
     expect("past the shown names of a file, the rest are counted",
            len(many) == SHOWN + 1 and many[-1] == f"t: {CORE_NAME_KIND}: 2 more")

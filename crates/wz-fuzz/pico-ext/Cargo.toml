@@ -103,6 +103,7 @@ default = [
     "group-answer-resume",
     "multicast-loopback",
     "multicast-beside-unicast",
+    "group-link-once",
     "connect-joins-group",
     "group-shared-port",
     "session-groups",
@@ -121,6 +122,7 @@ default = [
     "accept-cookie",
     "handshake-sieve",
     "interface-list-no-heap",
+    "keep-alive-after-send",
     "face-send-places",
     "reader-never-waits",
     "prepared-group-puts",
@@ -256,6 +258,7 @@ group-join-retry = ["wz-capi-pico/group-join-retry"]
 group-answer-resume = ["wz-capi-pico/group-answer-resume"]
 multicast-loopback = ["wz-capi-pico/multicast-loopback"]
 multicast-beside-unicast = ["wz-capi-pico/multicast-beside-unicast"]
+group-link-once = ["wz-capi-pico/group-link-once"]
 connect-joins-group = ["wz-capi-pico/connect-joins-group"]
 group-shared-port = ["wz-capi-pico/group-shared-port"]
 session-groups = ["wz-capi-pico/session-groups"]
@@ -274,6 +277,7 @@ link-admission = ["wz-capi-pico/link-admission"]
 accept-cookie = ["wz-capi-pico/accept-cookie"]
 handshake-sieve = ["wz-capi-pico/handshake-sieve"]
 interface-list-no-heap = ["wz-capi-pico/interface-list-no-heap"]
+keep-alive-after-send = ["wz-capi-pico/keep-alive-after-send"]
 face-send-places = ["wz-capi-pico/face-send-places"]
 reader-never-waits = ["wz-capi-pico/reader-never-waits"]
 prepared-group-puts = ["wz-capi-pico/prepared-group-puts"]
@@ -337,7 +341,9 @@ publication-reached-targets = ["wz-capi-pico/publication-reached-targets"]
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+keep-alive-after-send = "upstream: zenoh's link writer sends a KeepAlive an interval after the last batch it wrote (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`)"
 lease-beside-read = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
+group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
 
 [dependencies]
 libfuzzer-sys = "0.4.10"

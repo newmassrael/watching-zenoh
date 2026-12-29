@@ -5,13 +5,13 @@
 //! forms of the engine's calls: each member's datagram is handed to every other member with the
 //! address the sender is known by, as a group socket hands it in.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
-    AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
+    AppLinkKind, AppLinkTable, InboundRefusal, LinkHandle, ProgramOpen, ProgramSend,
 };
 use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 use wz_session_core::program_storage::Loose;
@@ -60,6 +60,22 @@ pub(super) struct Network {
     pub(super) probe: Mutex<Option<Probe>>,
     /// What the probe answered at each datagram its member sent, in order.
     pub(super) probed: Mutex<Vec<bool>>,
+    /// Whether a member's stack keeps what its session's link has no room for and hands it in
+    /// again once told the link was read down (`AppPort::drained`), as a socket's receive buffer
+    /// keeps it; the stack drops it otherwise, as a socket whose buffer is full does. What a test
+    /// whose sender writes more in one call than a link queues (`APP_LINK_QUEUE_BYTES`, one batch
+    /// at zenoh-pico's limits) asks for.
+    pub(super) keeps: AtomicBool,
+    /// What the members' stacks keep, in the order it was sent.
+    pub(super) kept: Mutex<Vec<Kept>>,
+}
+
+/// A datagram a member's stack keeps until its session reads `link` down ([`Network::keeps`]).
+pub(super) struct Kept {
+    member: u8,
+    link: LinkHandle,
+    from: String,
+    bytes: Vec<u8>,
 }
 
 /// A member and what its stack asks as it sends each datagram ([`Network::probe`]).
@@ -229,7 +245,7 @@ impl AppPort for MemberStack {
             }
         }
         let unheard = self.network.unheard.lock().unwrap().clone();
-        let others: Vec<(LinkHandle, TransportHold)> = self
+        let others: Vec<(u8, LinkHandle, TransportHold)> = self
             .network
             .joined
             .lock()
@@ -240,12 +256,35 @@ impl AppPort for MemberStack {
             })
             // SAFETY: a row names a transport whose storage stands (`Joined::transport`), and it
             // is held before the lock that keeps the row is let go.
-            .filter_map(|joined| Some((joined.link, unsafe { joined.transport.hold() }?)))
+            .filter_map(|joined| {
+                let transport = unsafe { joined.transport.hold() }?;
+                Some((joined.member, joined.link, transport))
+            })
             .collect();
         let from = source(self.member);
-        for (link, transport) in others {
-            // A member that cannot take it now drops it, as a group socket does.
-            let _ = transport.received(link, bytes, Some(from.as_str()));
+        let keeps = self.network.keeps.load(Ordering::SeqCst);
+        for (member, link, transport) in others {
+            // Behind what the member's stack keeps already, or it would overtake it.
+            let waits = self
+                .network
+                .kept
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|kept| kept.member == member && kept.link == link);
+            // Of a stack that keeps nothing, a member that cannot take it now drops it, as a group
+            // socket does.
+            let full = waits
+                || transport.received(link, bytes, Some(from.as_str()))
+                    == Err(InboundRefusal::Full);
+            if full && keeps {
+                self.network.kept.lock().unwrap().push(Kept {
+                    member,
+                    link,
+                    from: from.clone(),
+                    bytes: bytes.to_vec(),
+                });
+            }
         }
         ProgramSend::Wrote(bytes.len())
     }
@@ -257,6 +296,33 @@ impl AppPort for MemberStack {
             .unwrap()
             .retain(|joined| !(joined.member == self.member && joined.link == link));
         self.network.leaves.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The session read `link` down after it refused a datagram: what the stack keeps for it is
+    /// handed in, in its order, until the link is full again, which is told here again.
+    fn drained(&self, link: LinkHandle) {
+        // SAFETY: the transport calls its own port, so its storage stands.
+        let own = (*self.transport.lock().unwrap()).and_then(|own| unsafe { own.hold() });
+        let Some(transport) = own else {
+            return;
+        };
+        loop {
+            let next = {
+                let mut kept = self.network.kept.lock().unwrap();
+                let at = kept
+                    .iter()
+                    .position(|kept| kept.member == self.member && kept.link == link);
+                at.map(|at| (at, kept.remove(at)))
+            };
+            let Some((at, next)) = next else {
+                return;
+            };
+            let took = transport.received(link, &next.bytes, Some(next.from.as_str()));
+            if took == Err(InboundRefusal::Full) {
+                self.network.kept.lock().unwrap().insert(at, next);
+                return;
+            }
+        }
     }
 }
 
@@ -473,7 +539,8 @@ impl Turns {
             feature = "listen",
             feature = "multicast-beside-unicast",
             feature = "threads"
-        )
+        ),
+        all(feature = "shared-key-ids", feature = "threads", feature = "push")
     ))]
     pub(super) fn open_links_begun(
         &self,
@@ -519,6 +586,24 @@ impl Turns {
         self.open_links(member_links(network, member, &config), config)
     }
 
+    /// [`Self::open`], the session holding `key_ids`.
+    #[cfg(all(feature = "shared-key-ids", feature = "threads", feature = "push"))]
+    pub(super) fn open_holding(
+        &self,
+        network: &Arc<Network>,
+        member: u8,
+        config: crate::tests::Stated,
+        key_ids: crate::OpenKeyIds,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.open_links_begun(
+            member_links(network, member, &config),
+            config,
+            policy,
+            key_ids,
+        )
+    }
+
     /// [`Self::open`] under `policy`, the session's policies in place of the build's defaults.
     #[cfg(any(
         feature = "access-acl-multicast",
@@ -532,7 +617,21 @@ impl Turns {
         config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
-        let links = member_links(network, member, &config);
+        self.open_links_under(member_links(network, member, &config), config, policy)
+    }
+
+    /// Open a session of `config` over `links` under `policy`, stepped by each turn from here.
+    #[cfg(any(
+        feature = "access-acl-multicast",
+        feature = "listen",
+        feature = "threads"
+    ))]
+    pub(super) fn open_links_under(
+        &self,
+        links: AppLinks<super::sim::SeededEntropy>,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
         let engine = WorldMember::open_stated_under(
             links,
             self.sim.clock(),
@@ -587,6 +686,12 @@ impl Turns {
         all(feature = "multicast-beside-unicast", feature = "threads"),
         all(
             feature = "keep-alive-after-send",
+            any(feature = "listen", feature = "threads")
+        ),
+        all(
+            feature = "app-transport",
+            feature = "multicast-send-hold",
+            feature = "push",
             any(feature = "listen", feature = "threads")
         )
     ))]

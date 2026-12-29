@@ -20,7 +20,10 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{SendWithoutLink, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
+#[cfg(wz_kept_reports)]
+use wz_session_core::publish_options::{QosLevels, WriteAsks, WriteOwn};
 use wz_session_core::qos::{CongestionControl, Priority};
+use wz_session_core::sample::SampleKind;
 use wz_session_core::sink::SampleRef;
 
 #[cfg(feature = "local-subscriber")]
@@ -68,6 +71,9 @@ fn hearing(session: &IpEngine) -> Heard {
     heard
 }
 
+/// Every way a write is made.
+const WRITES: [Write; 4] = [Write::Put, Write::Declared, Write::Delete, Write::Fragments];
+
 /// How a write is made.
 #[derive(Clone, Copy, Debug)]
 enum Write {
@@ -94,6 +100,9 @@ struct World {
     /// dropped.
     publisher: FilterId,
     _key: KeyHold,
+    /// The links the last write was not taken by.
+    #[cfg(feature = "call-cause")]
+    noted: Cell<Option<wz_session_core::write_failure::WriteFailure>>,
 }
 
 /// A write to every link and to the session's own subscribers.
@@ -190,6 +199,8 @@ impl World {
             reads_at,
             publisher,
             _key: key,
+            #[cfg(feature = "call-cause")]
+            noted: Cell::new(None),
         }
     }
 
@@ -200,12 +211,74 @@ impl World {
         congestion: CongestionControl,
         n: usize,
     ) -> (Vec<u8>, Result<usize, FanoutError>) {
+        self.write_stating(write, options(congestion), n)
+    }
+
+    /// [`Self::write`], the write stating `opts`. With `call-cause` a write that failed notes the
+    /// links that did not take it, and one answered as sent notes none, whichever of its links
+    /// failed.
+    fn write_stating(
+        &self,
+        write: Write,
+        opts: PublishOptions<'_>,
+        n: usize,
+    ) -> (Vec<u8>, Result<usize, FanoutError>) {
+        #[cfg(feature = "call-cause")]
+        wz_session_core::write_failure::forget();
+        let made = self.make(write, opts, n);
+        #[cfg(feature = "call-cause")]
+        {
+            let noted = wz_session_core::write_failure::take();
+            assert_eq!(noted.is_some(), made.1.is_err(), "{:?}: {noted:?}", made.1);
+            self.noted.set(noted);
+        }
+        made
+    }
+
+    /// The write [`Self::write_stating`] makes.
+    fn make(
+        &self,
+        write: Write,
+        mut opts: PublishOptions<'_>,
+        n: usize,
+    ) -> (Vec<u8>, Result<usize, FanoutError>) {
         let mut payload = format!("write {n}").into_bytes();
-        let mut opts = options(congestion);
         match write {
             Write::Put => {}
             Write::Declared => {
-                let put = super::put_by_door(&*self.listener, self.publisher, &payload, &opts).0;
+                // A report is asked beside the entity's own way where the build keeps it.
+                #[cfg(wz_kept_reports)]
+                let own = opts.states_link_report().then(|| {
+                    use super::DoorPut;
+                    let asks = WriteAsks::NONE.with_link_report(opts.link_report);
+                    let own = WriteOwn {
+                        asks: Some(&asks),
+                        ..WriteOwn::NONE
+                    };
+                    let facts = super::facts_of(QosLevels::of_options(&opts));
+                    let write = wz_capi_port::FilteredWrite::Bare(facts, own);
+                    self.listener.put_as_door(self.publisher, &payload, write)
+                });
+                // One the session's own subscriber hears too goes the general way, as a door makes
+                // it.
+                #[cfg(wz_kept_reports)]
+                let own = own.map(|put| match put {
+                    FilteredPut::NotPlain => {
+                        let write = wz_capi_port::FilteredWrite::Options(&opts);
+                        self.listener
+                            .publish_filtered(self.publisher, &payload, write)
+                    }
+                    put => put,
+                });
+                #[cfg(not(wz_kept_reports))]
+                let own = opts.states_link_report().then(|| {
+                    let write = wz_capi_port::FilteredWrite::Options(&opts);
+                    self.listener
+                        .publish_filtered(self.publisher, &payload, write)
+                });
+                let put = own.unwrap_or_else(|| {
+                    super::put_by_door(&*self.listener, self.publisher, &payload, &opts).0
+                });
                 let FilteredPut::Sent(sent) = put else {
                     panic!("CONTROL: the clients' subscribers opened the filter");
                 };
@@ -214,9 +287,7 @@ impl World {
             // A delete carries nothing.
             Write::Delete => {
                 payload.clear();
-                opts = PublishOptions::del()
-                    .with_locality(Locality::Any)
-                    .with_congestion_control(congestion);
+                opts.kind = SampleKind::Del;
             }
             Write::Fragments => payload.resize(1200, 0x5a),
         }
@@ -241,7 +312,7 @@ impl World {
 /// is full. Turned red by a miss another link's taking hides (`SendWait::answer`).
 #[test]
 fn a_write_that_may_not_be_dropped_is_told_that_a_standing_link_missed_it() {
-    for write in [Write::Put, Write::Declared, Write::Delete, Write::Fragments] {
+    for write in WRITES {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let world = World::up(&sim);
@@ -262,6 +333,12 @@ fn a_write_that_may_not_be_dropped_is_told_that_a_standing_link_missed_it() {
             assert_eq!(told, FanoutError::TookInPart, "{at}");
             assert!(took_us >= WAIT_US, "{at}: told after {took_us} us");
             assert_eq!(world.listener.faces_up(), 2, "{at}: both links stand");
+            #[cfg(feature = "call-cause")]
+            assert_eq!(
+                world.noted.get(),
+                Some(super::listen::full(1)),
+                "{at}: told of the full link alone"
+            );
             #[cfg(feature = "link-facts")]
             assert_eq!(world.lost(), 1, "{at}: lost on the full link alone");
             let mut every = sent.clone();
@@ -374,6 +451,10 @@ enum Ends {
     /// The program closes the listener's session.
     #[cfg(not(wz_in_place))]
     Closed,
+    /// The link stands and has no room to the end, the session kept through that or ending the link
+    /// for it.
+    #[cfg(wz_write_reports)]
+    Spent { keeps: bool },
 }
 
 /// Every end a wait of this build meets on the thread that waits: a send that waits in place holds
@@ -390,13 +471,13 @@ const ENDS: &[Ends] = &[
     Ends::Closed,
 ];
 
-/// What the write made as `write` says is answered where `ends` ends its wait for the first
-/// client's link, the second client's having taken it, the listener answering a write a link lost
-/// as `unsent` says; and whether the second client, which `asks` or not, heard it. The CONTROL is
-/// that a write waited, and that each before it was answered as sent.
+/// What the write `make` makes is answered where `ends` ends its wait for the first client's link,
+/// the second client's having taken it, the listener answering a write a link lost as `unsent`
+/// says; and whether the second client, which `asks` or not, heard it. The CONTROL is that a write
+/// waited, and that each before it was answered as sent.
 fn answered_as_its_wait_ends(
     seed: u64,
-    (write, congestion): (Write, CongestionControl),
+    make: impl Fn(&World, usize) -> (Vec<u8>, Result<usize, FanoutError>),
     (unsent, asks): (SendWithoutLink, bool),
     ends: Ends,
 ) -> (Result<(), FanoutError>, bool) {
@@ -406,6 +487,12 @@ fn answered_as_its_wait_ends(
         policy
             .select_send_without_link(unsent)
             .expect("the test build's domain holds every value");
+        #[cfg(wz_write_reports)]
+        if matches!(ends, Ends::Spent { keeps: false }) {
+            policy
+                .select_tx_expiry_keeps_session(wz_session_core::policy::TxExpiryKeepsSession::Off)
+                .expect("the test build's domain holds every value");
+        }
         policy
     };
     let world = World::up_under(&sim, policy, asks);
@@ -427,12 +514,19 @@ fn answered_as_its_wait_ends(
             }
             #[cfg(not(wz_in_place))]
             Ends::Closed => wz_capi_port::SessionDrive::close(&*beside),
+            #[cfg(wz_write_reports)]
+            Ends::Spent { .. } => {}
         }
     });
-    let at = format!("{write:?} {congestion:?} {unsent:?} {ends:?}, seed {seed:#x}");
+    let at = format!("{unsent:?} {ends:?}, seed {seed:#x}");
     for n in 0..WRITES_AT_MOST {
-        let (payload, answer) = world.write(write, congestion, n);
+        let (payload, answer) = make(&world, n);
         if ended.get() {
+            // A link left without room owes its bytes, and the world does not rest.
+            #[cfg(wz_write_reports)]
+            if matches!(ends, Ends::Spent { .. }) {
+                sim.give_room(full);
+            }
             sim.turns_to_rest();
             let heard = world.heard[1].lock().unwrap();
             return (
@@ -455,7 +549,7 @@ fn answered_as_its_wait_ends(
 #[test]
 fn a_write_whose_wait_ends_with_its_link_gone_is_told_in_part() {
     let mut wrong = Vec::new();
-    for write in [Write::Put, Write::Declared, Write::Delete, Write::Fragments] {
+    for write in WRITES {
         for congestion in [CongestionControl::Block, CongestionControl::Drop] {
             for &ends in ENDS {
                 let part = Err(FanoutError::TookInPart);
@@ -468,7 +562,7 @@ fn a_write_whose_wait_ends_with_its_link_gone_is_told_in_part() {
                     each_seed(|seed| {
                         let found = answered_as_its_wait_ends(
                             seed,
-                            (write, congestion),
+                            |world, n| world.write(write, congestion, n),
                             (unsent, asks),
                             ends,
                         );
@@ -482,6 +576,63 @@ fn a_write_whose_wait_ends_with_its_link_gone_is_told_in_part() {
                              {found:?} (seed {seed:#x})"
                         ));
                     }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The report of a write that waited names the full link by what ended the wait, and the other link
+/// as one that took it: cut off by its link's end where the link is gone, however its client left
+/// or its session closed, whichever way the write is made and whether or not it may be dropped; and
+/// dropped where the link stood without room to the end, whether or not the session ends the link
+/// for that. Turned red by an entry left as its take noted it where no pass comes to the lost link
+/// (`ReportedLegs::left_waiting`), or by one read off a link its own spent wait ended
+/// (`ReportedLegs::settle_on`).
+#[cfg(wz_write_reports)]
+#[test]
+fn a_waiting_writes_report_names_the_full_link_by_what_ended_the_wait() {
+    use wz_session_core::link_report::LinkOutcome;
+    let spent = [true, false].map(|keeps| Ends::Spent { keeps });
+    let mut wrong = Vec::new();
+    for write in WRITES {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            for ends in ENDS.iter().copied().chain(spent) {
+                let full = match ends {
+                    Ends::Spent { .. } => LinkOutcome::Dropped,
+                    _ => LinkOutcome::Aborted,
+                };
+                let seen = Cell::new(None);
+                each_seed(|seed| {
+                    let noted = Cell::default();
+                    let _ = answered_as_its_wait_ends(
+                        seed,
+                        |world, n| {
+                            let report = crate::tests::Reported::with_room(3);
+                            let opts = options(congestion).with_link_report(&report);
+                            let made = world.write_stating(write, opts, n);
+                            noted.set(report.entries());
+                            made
+                        },
+                        (SendWithoutLink::Refuse, true),
+                        ends,
+                    );
+                    let noted = noted.take();
+                    let of = |byte| {
+                        let zid = super::config_zid(byte);
+                        let of_it: Vec<_> = noted.iter().filter(|entry| entry.1 == zid).collect();
+                        of_it.first().map(|entry| entry.2)
+                    };
+                    let found = (of(0xc1), of(0xc2), noted.len());
+                    if found != (Some(full), Some(LinkOutcome::Sent), 2) {
+                        seen.set(Some((seed, found)));
+                    }
+                });
+                if let Some((seed, found)) = seen.get() {
+                    wrong.push(format!(
+                        "{write:?} {congestion:?} {ends:?}: {found:?} (seed {seed:#x})"
+                    ));
                 }
             }
         }
@@ -543,6 +694,60 @@ fn a_write_one_link_of_which_goes_while_it_waits_for_another_is_told_in_part() {
     }
 }
 
+/// What the first put `make` makes that pauses for its admission retry is answered, the full link
+/// going in that pause where it `goes` and having room again there where not.
+#[cfg(all(
+    not(wz_in_place),
+    feature = "admission-retry",
+    any(feature = "model", all(debug_assertions, wz_face_places))
+))]
+fn answered_as_its_retry_pauses(
+    seed: u64,
+    goes: bool,
+    make: impl Fn(&World) -> Result<usize, FanoutError>,
+) -> Option<Result<(), FanoutError>> {
+    let sim = Sim::new(seed);
+    let policy = |config: &CoopConfig| {
+        let mut policy = listener_policy(config);
+        policy
+            .select_publisher_admission_retry(wz_session_core::policy::PublisherAdmissionRetry::On)
+            .expect("the test build's domain holds every value");
+        policy
+    };
+    let world = World::up_under(&sim, policy, true);
+    let full = world.reads_at[0];
+    sim.withhold_room(full);
+    let paused = Rc::new(Cell::new(false));
+    let mark = Rc::clone(&paused);
+    let beside = world.listener.holder().clone();
+    sim.beside_a_retry_pause(move || {
+        mark.set(true);
+        if goes {
+            leave_stream_beside(full, Leaves::Reset);
+            while beside.faces_up() > 1 {
+                turn_beside();
+            }
+        } else {
+            room_again(full);
+        }
+    });
+    (0..WRITES_AT_MOST)
+        .map(|_| make(&world))
+        .find(|_| paused.get())
+        .map(|sent| sent.map(drop))
+}
+
+/// The retry of these tests: three further passes.
+#[cfg(all(
+    not(wz_in_place),
+    feature = "admission-retry",
+    any(feature = "model", all(debug_assertions, wz_face_places))
+))]
+fn three_passes() -> wz_session_core::admission_retry::AdmissionRetry {
+    wz_session_core::admission_retry::AdmissionRetry::new(3, 1_000)
+        .expect("a retry of three further passes")
+}
+
 /// A put that states an admission retry, one of whose links goes in the pause before it is offered
 /// the put again, is told it was taken in part where the other took it. The CONTROL is a put whose
 /// link has room again after the pause, answered as sent. Turned red by a retry that ends at a
@@ -554,54 +759,73 @@ fn a_write_one_link_of_which_goes_while_it_waits_for_another_is_told_in_part() {
 ))]
 #[test]
 fn a_retried_put_whose_link_goes_in_a_pause_is_told_in_part() {
-    let retry = wz_session_core::admission_retry::AdmissionRetry::new(3, 1_000)
-        .expect("a retry of three further passes");
     for congestion in [CongestionControl::Block, CongestionControl::Drop] {
-        for goes in [true, false] {
+        for (goes, told) in [(true, Err(FanoutError::TookInPart)), (false, Ok(()))] {
             each_seed(|seed| {
-                let sim = Sim::new(seed);
-                let policy = |config: &CoopConfig| {
-                    let mut policy = listener_policy(config);
-                    policy
-                        .select_publisher_admission_retry(
-                            wz_session_core::policy::PublisherAdmissionRetry::On,
-                        )
-                        .expect("the test build's domain holds every value");
-                    policy
-                };
-                let world = World::up_under(&sim, policy, true);
-                let full = world.reads_at[0];
-                sim.withhold_room(full);
-                let paused = Rc::new(Cell::new(false));
-                let mark = Rc::clone(&paused);
-                let beside = world.listener.holder().clone();
-                sim.beside_a_retry_pause(move || {
-                    mark.set(true);
-                    if goes {
-                        leave_stream_beside(full, Leaves::Reset);
-                        while beside.faces_up() > 1 {
-                            turn_beside();
-                        }
-                    } else {
-                        room_again(full);
-                    }
+                let answer = answered_as_its_retry_pauses(seed, goes, |world| {
+                    let options = options(congestion).with_admission_retry(three_passes());
+                    (world.listener).publish_on_wire_all(KEY, &WireKey::literal(), b"v", &options)
                 });
-                let options = options(congestion).with_admission_retry(retry);
-                let answer = (0..WRITES_AT_MOST)
-                    .map(|_| {
-                        world
-                            .listener
-                            .publish_on_wire_all(KEY, &WireKey::literal(), b"v", &options)
-                    })
-                    .find(|_| paused.get());
-                let told = if goes {
-                    Err(FanoutError::TookInPart)
-                } else {
-                    Ok(())
-                };
                 assert_eq!(
-                    answer.map(|sent| sent.map(drop)),
+                    answer,
                     Some(told),
+                    "{congestion:?}, goes: {goes}, seed {seed:#x}"
+                );
+            });
+        }
+    }
+}
+
+/// The report of such a put to a list of the two clients' nodes names the link that went as one cut
+/// off by its end, and not as one that had no room, though it had none before the pause. The CONTROL
+/// is the link that has room again after it, which took the put. Turned red by an entry a retry
+/// leaves as its last pass over the link did (`Session::offer_face_legs`).
+#[cfg(all(
+    wz_write_reports,
+    not(wz_in_place),
+    feature = "admission-retry",
+    feature = "publish-reached-targets",
+    any(feature = "model", all(debug_assertions, wz_face_places))
+))]
+#[test]
+fn a_retried_puts_report_names_the_link_that_went_in_a_pause_by_its_end() {
+    use wz_session_core::link_report::LinkOutcome;
+    use wz_session_core::peer_target::{TargetNodes, MAX_PEER_ID_BYTES};
+    let both = [0xc1, 0xc2].map(|byte| {
+        let zid = super::config_zid(byte).expect("the config's id");
+        let mut node = [0; MAX_PEER_ID_BYTES];
+        node[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
+        node
+    });
+    for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+        for (goes, full) in [(true, LinkOutcome::Aborted), (false, LinkOutcome::Sent)] {
+            each_seed(|seed| {
+                let noted = Cell::default();
+                let _ = answered_as_its_retry_pauses(seed, goes, |world| {
+                    let report = crate::tests::Reported::with_room(3);
+                    let options = options(congestion)
+                        .with_admission_retry(three_passes())
+                        .with_target_nodes(TargetNodes::reached(&both).expect("a list of nodes"))
+                        .with_link_report(&report);
+                    let sent = (world.listener).publish_on_wire_all(
+                        KEY,
+                        &WireKey::literal(),
+                        b"v",
+                        &options,
+                    );
+                    noted.set(report.entries());
+                    sent
+                });
+                let mut noted: Vec<_> = (noted.take().iter())
+                    .map(|entry| (entry.1, entry.2))
+                    .collect();
+                noted.sort_by_key(|entry| entry.0 != super::config_zid(0xc1));
+                assert_eq!(
+                    noted,
+                    [
+                        (super::config_zid(0xc1), full),
+                        (super::config_zid(0xc2), LinkOutcome::Sent)
+                    ],
                     "{congestion:?}, goes: {goes}, seed {seed:#x}"
                 );
             });

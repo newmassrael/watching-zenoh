@@ -78,6 +78,7 @@ impl RingLend {
     /// The claimed record committed to its link (`TxRoute::commit_record`), or, where `parks`, left
     /// in its ring for the batches behind it, answered as the place makes of what the link made of
     /// it (`TransportTx::told`); a link that went took the record with it, and the batch is lost.
+    // The record goes on from its place: by value it is copied to this frame, under every send.
     fn hand_on<R: SessionRuntime>(
         &mut self,
         wire: &LinkWire<'_, '_, R>,
@@ -86,16 +87,18 @@ impl RingLend {
         reliable: bool,
         parks: bool,
     ) -> PlaceOffer {
-        let Some(record) = self.claim.take() else {
-            return PlaceOffer::Failed;
-        };
+        #[cfg(feature = "link-loss-count")]
+        if let Some(record) = &mut self.claim {
+            record.carry(wire.carried.get());
+        }
         let link = wire.route.own;
         let Some(driver) = link.hold() else {
+            self.claim = None;
             return PlaceOffer::Failed;
         };
         let reliability = Reliability::from_reliable_bool(reliable);
         wire.route
-            .commit_record(&*driver, record, len, reliability, priority, parks)
+            .commit_record(&*driver, &mut self.claim, len, reliability, priority, parks)
             .offer()
     }
 

@@ -210,6 +210,142 @@ fn a_source_identity_set_on_a_put_comes_back_on_the_sample() {
     world.end([session]);
 }
 
+/// The label of a sample's encoding.
+#[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
+unsafe fn label_of(sample: *const z_loaned_sample_t) -> String {
+    use crate::string::{z_string_data, z_string_drop, z_string_len, z_string_loan};
+    // SAFETY: the sample is live for the call, and what it lends with it; the text is a local.
+    unsafe {
+        let mut text: crate::abi::z_owned_string_t = std::mem::zeroed();
+        crate::encoding::z_encoding_to_string(crate::sample::z_sample_encoding(sample), &mut text);
+        let lent = z_string_loan(&text);
+        let label = std::slice::from_raw_parts(z_string_data(lent).cast(), z_string_len(lent));
+        let label = String::from_utf8(label.to_vec()).expect("a label is text");
+        z_string_drop((&raw mut text).cast());
+        label
+    }
+}
+
+/// What an advanced publisher's declaration states, its encoding, its priority, its congestion
+/// control, its express flag and its reliability, goes out with each of its puts and, but for the
+/// encoding, each of its deletes; a put that states an encoding carries its own. Turned red by a
+/// field of the declaration that is not read, or an encoding laid over a put's.
+#[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
+#[test]
+fn what_an_advanced_publisher_is_declared_with_goes_out_with_each_sample() {
+    use crate::abi::{z_owned_encoding_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT};
+    use crate::advanced::{
+        ze_advanced_publisher_delete, ze_advanced_publisher_loan,
+        ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
+        ze_advanced_publisher_put, ze_advanced_publisher_put_options_default,
+        ze_advanced_publisher_put_options_t, ze_declare_advanced_publisher,
+        ze_owned_advanced_publisher_t, ze_undeclare_advanced_publisher,
+    };
+    use crate::encoding::z_encoding_from_str;
+    use crate::publisher::{
+        Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_REAL_TIME, Z_RELIABILITY_BEST_EFFORT,
+    };
+    use crate::sample::{
+        z_sample_congestion_control, z_sample_express, z_sample_kind, z_sample_priority,
+        z_sample_reliability,
+    };
+
+    /// A sample's encoding's label, and its kind, priority, congestion control, reliability and
+    /// express flag.
+    type Stated = (String, [std::ffi::c_int; 4], bool);
+
+    unsafe fn stated(sample: *const z_loaned_sample_t) -> Stated {
+        // SAFETY: the sample is live for the call.
+        unsafe {
+            (
+                label_of(sample),
+                [
+                    z_sample_kind(sample),
+                    z_sample_priority(sample),
+                    z_sample_congestion_control(sample),
+                    z_sample_reliability(sample),
+                ],
+                z_sample_express(sample),
+            )
+        }
+    }
+    let levels_of = |kind| {
+        [
+            kind,
+            Z_PRIORITY_REAL_TIME,
+            Z_CONGESTION_CONTROL_BLOCK,
+            Z_RELIABILITY_BEST_EFFORT,
+        ]
+    };
+
+    let (world, session) = alone();
+    let (subscriber, said) = noting(&session, stated);
+    let heard = || said.last.lock().unwrap().take().expect("a sample");
+    // SAFETY: every handle and every option is a local of the test's, live for its calls.
+    unsafe {
+        let encoding_of = |label: &std::ffi::CStr| {
+            let mut encoding: z_owned_encoding_t = std::mem::zeroed();
+            assert_eq!(z_encoding_from_str(&mut encoding, label.as_ptr()), Z_OK);
+            encoding
+        };
+        let mut encoding = encoding_of(c"text/plain");
+        let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+        ze_advanced_publisher_options_default(&mut options);
+        let plain = &mut options.publisher_options;
+        plain.encoding = (&raw mut encoding).cast();
+        plain.priority = Z_PRIORITY_REAL_TIME;
+        plain.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+        plain.is_express = true;
+        plain.reliability = Z_RELIABILITY_BEST_EFFORT;
+        let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+        let declared = on_key(KEY, |ke| {
+            ze_declare_advanced_publisher(
+                z_session_loan(&*session),
+                &mut publisher,
+                ke,
+                &mut options,
+            )
+        });
+        assert_eq!(declared, Z_OK);
+        let lent = ze_advanced_publisher_loan(&publisher);
+        let put = |options: *mut ze_advanced_publisher_put_options_t| {
+            let mut payload = payload_of(3);
+            ze_advanced_publisher_put(lent, (&raw mut payload).cast(), options)
+        };
+
+        assert_eq!(put(std::ptr::null_mut()), Z_OK);
+        let put_levels = levels_of(Z_SAMPLE_KIND_PUT);
+        assert_eq!(heard(), ("text/plain".to_owned(), put_levels, true));
+
+        let mut own = encoding_of(c"text/json");
+        let mut own_options: ze_advanced_publisher_put_options_t = std::mem::zeroed();
+        ze_advanced_publisher_put_options_default(&mut own_options);
+        own_options.put_options.encoding = (&raw mut own).cast();
+        assert_eq!(put(&mut own_options), Z_OK);
+        assert_eq!(heard(), ("text/json".to_owned(), put_levels, true));
+
+        assert_eq!(put(std::ptr::null_mut()), Z_OK);
+        assert_eq!(
+            heard(),
+            ("text/plain".to_owned(), put_levels, true),
+            "a put's own encoding is that put's alone"
+        );
+
+        assert_eq!(
+            ze_advanced_publisher_delete(lent, std::ptr::null_mut()),
+            Z_OK
+        );
+        let (_, levels, express) = heard();
+        assert_eq!((levels, express), (levels_of(Z_SAMPLE_KIND_DELETE), true));
+        assert_eq!(
+            ze_undeclare_advanced_publisher((&raw mut publisher).cast()),
+            Z_OK
+        );
+    }
+    undeclare_subscriber(subscriber);
+    world.end([session]);
+}
+
 /// A put that states the default encoding is sent with it over its publisher's own, and one that
 /// states none is sent with the publisher's: the options' second put is one that states none, the
 /// first having taken what they pointed at. Turned red by a moved default read as nothing stated,
@@ -287,8 +423,8 @@ fn a_default_encoding_a_put_states_goes_over_its_publishers() {
 #[test]
 fn what_an_advanced_publication_states_comes_back_on_the_sample() {
     use crate::abi::{
-        z_moved_encoding_t, z_owned_encoding_t, z_owned_string_t, z_sample_kind_t,
-        Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
+        z_moved_encoding_t, z_owned_encoding_t, z_sample_kind_t, Z_SAMPLE_KIND_DELETE,
+        Z_SAMPLE_KIND_PUT,
     };
     use crate::advanced::{
         ze_advanced_publisher_delete, ze_advanced_publisher_delete_options_default,
@@ -298,31 +434,22 @@ fn what_an_advanced_publication_states_comes_back_on_the_sample() {
         ze_loaned_advanced_publisher_t, ze_moved_advanced_publisher_t,
         ze_owned_advanced_publisher_t, ze_undeclare_advanced_publisher,
     };
-    use crate::encoding::{z_encoding_from_str, z_encoding_to_string, z_internal_encoding_check};
+    use crate::encoding::{z_encoding_from_str, z_internal_encoding_check};
     use crate::result::Z_ENULL;
-    use crate::sample::{
-        z_sample_attachment, z_sample_encoding, z_sample_kind, z_sample_timestamp,
-    };
-    use crate::string::{z_string_data, z_string_drop, z_string_len, z_string_loan};
+    use crate::sample::{z_sample_attachment, z_sample_kind, z_sample_timestamp};
     use crate::timestamp::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t};
 
     /// A sample's kind, its encoding's label, its attachment's length and its timestamp's time.
     type Stated = (z_sample_kind_t, String, Option<usize>, Option<u64>);
 
     unsafe fn stated(sample: *const z_loaned_sample_t) -> Stated {
-        // SAFETY: the sample is live for the call, and what it lends with it; the text is a local.
+        // SAFETY: the sample is live for the call, and what it lends with it.
         unsafe {
-            let mut text: z_owned_string_t = std::mem::zeroed();
-            z_encoding_to_string(z_sample_encoding(sample), &mut text);
-            let lent = z_string_loan(&text);
-            let label = std::slice::from_raw_parts(z_string_data(lent).cast(), z_string_len(lent));
-            let label = String::from_utf8(label.to_vec()).expect("a label is text");
-            z_string_drop((&mut text as *mut z_owned_string_t).cast());
             let attachment = z_sample_attachment(sample);
             let stamp = z_sample_timestamp(sample);
             (
                 z_sample_kind(sample),
-                label,
+                label_of(sample),
                 (!attachment.is_null()).then(|| crate::bytes::z_bytes_len(attachment)),
                 (!stamp.is_null()).then(|| z_timestamp_ntp64_time(stamp)),
             )

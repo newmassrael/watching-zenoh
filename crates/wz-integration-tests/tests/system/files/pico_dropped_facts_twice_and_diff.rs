@@ -7,9 +7,10 @@
 //! `ze_advanced_publisher_delete 0 scene-timestamp`, and a session's own liveliness tokens, the cell
 //! `z_liveliness_declare_subscriber 0 scene-own-token`, the cell
 //! `z_liveliness_get 0 scene-own-token` and the cell
-//! `ze_advanced_subscriber_detect_publishers 0 scene-own-publisher`. Each program states the same
-//! fact where zenoh-pico does tell it too, so a line that differs is that fact dropped and not a
-//! session that heard nothing.
+//! `ze_advanced_subscriber_detect_publishers 0 scene-own-publisher`; and the data of a publisher
+//! that started again, the cell `ze_declare_advanced_subscriber 0 scene-publisher-restarted`. Each
+//! program states the same fact where zenoh-pico does tell it too, so a line that differs is that
+//! fact dropped and not a session that heard nothing.
 
 use std::path::Path;
 use std::process::Command;
@@ -297,6 +298,77 @@ int main(int argc, char **argv) {
 }
 "#;
 
+/// The puts of a publisher that started again under its session's id, three of its first life and
+/// four of its next, stated by the program as a peer's: each by the one source, its count from zero
+/// and its time, the second life a minute after the first. A plain subscriber and an advanced one of
+/// one session hear them, each up to the last, whose number passes those of the first life.
+const RESTARTED_PUBLISHER: &str = r#"
+static int hear(const char *of, const z_loaned_fifo_handler_sample_t *samples) {
+    printf("%s=", of);
+    bool last = false;
+    while (!last) {
+        z_owned_sample_t sample;
+        if (z_recv(samples, &sample) != Z_OK) { printf(" ended\n"); return 1; }
+        z_owned_string_t text;
+        z_bytes_to_string(z_sample_payload(z_loan(sample)), &text);
+        printf(" %.*s", (int)z_string_len(z_loan(text)), z_string_data(z_loan(text)));
+        last = z_string_len(z_loan(text)) == 5 && memcmp(z_string_data(z_loan(text)), "new-3", 5) == 0;
+        z_drop(z_move(text));
+        z_drop(z_move(sample));
+    }
+    printf("\n");
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    z_owned_session_t srv, cli;
+    TRY(open_session(&srv, Z_CONFIG_LISTEN_KEY, argv[1]));
+    z_view_keyexpr_t key;
+    TRY(z_view_keyexpr_from_str(&key, "wz/pico/restarted"));
+    z_owned_closure_sample_t heard;
+    z_owned_fifo_handler_sample_t plain_heard, advanced_heard;
+    z_owned_subscriber_t plain;
+    TRY(z_fifo_channel_sample_new(&heard, &plain_heard, 16));
+    TRY(z_declare_subscriber(z_loan(srv), &plain, z_loan(key), z_move(heard), NULL));
+    ze_owned_advanced_subscriber_t advanced;
+    TRY(z_fifo_channel_sample_new(&heard, &advanced_heard, 16));
+    TRY(ze_declare_advanced_subscriber(z_loan(srv), &advanced, z_loan(key), z_move(heard), NULL));
+
+    TRY(open_session(&cli, Z_CONFIG_CONNECT_KEY, argv[1]));
+    z_entity_global_id_t source;
+    memset(&source, 0, sizeof source);
+    source.zid = z_info_zid(z_loan(cli));
+    source.eid = 7;
+    z_timestamp_t first;
+    TRY(z_timestamp_new(&first, z_loan(cli)));
+    const char *const sent[] = {"old-0", "old-1", "old-2", "new-0", "new-1", "new-2", "new-3"};
+    for (uint32_t at = 0; at < 7; at++) {
+        bool again = at >= 3;
+        z_source_info_t info = z_source_info_new(&source, again ? at - 3 : at);
+        z_timestamp_t stamp = first;
+        stamp.time += ((uint64_t)(at + (again ? 60 : 0))) << 32;
+        z_put_options_t with;
+        z_put_options_default(&with);
+        with.source_info = &info;
+        with.timestamp = &stamp;
+        with.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+        z_owned_bytes_t body;
+        z_bytes_copy_from_str(&body, sent[at]);
+        TRY(z_put(z_loan(cli), z_loan(key), z_move(body), &with));
+    }
+    if (hear("plain", z_loan(plain_heard)) || hear("advanced", z_loan(advanced_heard))) return 1;
+    z_drop(z_move(advanced));
+    z_drop(z_move(plain));
+    z_drop(z_move(advanced_heard));
+    z_drop(z_move(plain_heard));
+    z_drop(z_move(cli));
+    z_drop(z_move(srv));
+    printf("done\n");
+    return 0;
+}
+"#;
+
 /// What `program` prints on each of the two libraries.
 struct Said {
     wz: String,
@@ -468,5 +540,29 @@ fn a_sessions_own_liveliness_tokens_are_told_to_it_by_wz_alone() {
                 on_wz: "own",
             },
         ],
+    );
+}
+
+/// An advanced subscriber hears a publisher that started again under its session's id from its
+/// first sample on wz; zenoh-pico's hears none of the new life until its count passes the old one's
+/// (the cell `ze_declare_advanced_subscriber 0 scene-publisher-restarted`). The plain subscriber
+/// beside it hears every put on both.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
+            whose ignored-test sweep carries no --skip token this file matches"]
+fn a_publisher_that_started_again_is_heard_from_its_first_sample_by_wz_alone() {
+    zenoh_pico_shared_library();
+    let said = said_by_each(RESTARTED_PUBLISHER);
+    let every = " old-0 old-1 old-2 new-0 new-1 new-2 new-3";
+    assert_eq!(line(&said.pico, "plain="), every);
+    hold(
+        &said,
+        &[Apart {
+            cell: JudgedCell::named("ze_declare_advanced_subscriber 0 scene-publisher-restarted"),
+            judged: "advanced=",
+            on_pico: " old-0 old-1 old-2 new-3",
+            on_wz: every,
+        }],
     );
 }

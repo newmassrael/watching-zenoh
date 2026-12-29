@@ -69,24 +69,75 @@ fn check(rc: c_int) -> Result<c_int, TlsError> {
     }
 }
 
+/// The first certificate of `pem` the library reads no algorithm of (`crate::refusal::Unread`).
+#[cfg(feature = "vendored")]
+pub(crate) fn unread_in(pem: &CStr) -> ffi::Unread {
+    let pem = pem.to_bytes_with_nul();
+    let mut unread = ffi::Unread::default();
+    // SAFETY: a NUL-terminated buffer read for its length, and a place for the answer.
+    unsafe { ffi::wz_tls_pem_unread(pem.as_ptr(), pem.len(), &mut unread) };
+    unread
+}
+
 /// Start the library: every Mbed TLS allocation from here on comes from `arena`, and PSA Crypto
 /// is initialised. Once per program; a second call is [`TlsError::State`].
 pub fn start(arena: &'static mut [u8]) -> Result<(), TlsError> {
+    start_on(arena, false)
+}
+
+/// [`start`] on memory that is zero in every byte, as an allocation's bytes must be: what an
+/// allocation takes of it the first time is not written, so a page of a buffer the library keeps
+/// but does not fill is not resident on a host with paging.
+///
+/// # Safety
+/// Every byte of `arena` is zero.
+pub unsafe fn start_zeroed(arena: &'static mut [u8]) -> Result<(), TlsError> {
+    start_on(arena, true)
+}
+
+/// [`start`] on a block of `bytes` bytes of addresses at `base`, of which a host with paging has
+/// given no page yet: `door` commits the pages the library's allocations reach, as they first reach
+/// them, so what the library does not use is neither resident nor charged to the system's commit
+/// limit. An allocation `door` refuses the pages of is refused, and the next asks it again.
+/// [`TlsError::State`], with nothing of the block touched, where the library has started.
+///
+/// # Safety
+/// `base` lies on a page and starts a block the memory of `door` reserved, which reads zero once it
+/// is committed, lives for the program and is reached by nothing else.
+#[cfg(all(feature = "vendored", feature = "host-lock"))]
+pub unsafe fn start_reserved(
+    base: NonNull<u8>,
+    bytes: usize,
+    door: wz_heap::late_commit::CommitDoor,
+) -> Result<(), TlsError> {
+    // SAFETY: the caller's.
+    start_laid(|| unsafe { crate::arena::lay_reserved(base, bytes, door) })
+}
+
+/// Start the library on the arena `lay` lays, asked only where the library will take it, so the
+/// memory a started library refuses is handed back as it came.
+#[cfg(feature = "vendored")]
+fn start_laid(lay: impl FnOnce() -> Option<NonNull<crate::arena::Head>>) -> Result<(), TlsError> {
+    // SAFETY: no argument; the library's own state.
+    if unsafe { ffi::wz_tls_started() } != 0 {
+        return Err(TlsError::State);
+    }
+    let head = lay().ok_or(TlsError::OutOfMemory)?;
+    // SAFETY: the head laid at the arena's start, which lives for the program and which the
+    // library keeps the only reference to from here on.
+    check(unsafe { ffi::wz_tls_start(head.as_ptr().cast(), 0) }).map(drop)
+}
+
+/// Start the library on `arena`, whose bytes are all zero where `zeroed` says so.
+fn start_on(arena: &'static mut [u8], zeroed: bool) -> Result<(), TlsError> {
     #[cfg(feature = "vendored")]
     {
-        // Laid only where the library will take it, so the memory a started library refuses is
-        // handed back as it came.
-        // SAFETY: no argument; the library's own state.
-        if unsafe { ffi::wz_tls_started() } != 0 {
-            return Err(TlsError::State);
-        }
-        let head = crate::arena::lay(arena).ok_or(TlsError::OutOfMemory)?;
-        // SAFETY: the head laid at the arena's start, which lives for the program and which the
-        // library keeps the only reference to from here on (the slice is consumed).
-        check(unsafe { ffi::wz_tls_start(head.as_ptr().cast(), 0) }).map(drop)
+        start_laid(|| crate::arena::lay(arena, zeroed))
     }
     #[cfg(not(feature = "vendored"))]
     {
+        // The platform's allocator writes every allocation zero itself.
+        let _ = zeroed;
         // SAFETY: `arena` is writable for its length and lives for the program, and the library
         // keeps the only reference to it from here on (the slice is consumed).
         check(unsafe { ffi::wz_tls_start(arena.as_mut_ptr(), arena.len()) }).map(drop)
@@ -123,8 +174,9 @@ impl<const N: usize> Arena<N> {
             return Err(TlsError::State);
         }
         // SAFETY: the flag above lets exactly one caller here, so this is the only reference to
-        // the bytes that will ever exist, and they live for the program.
-        start(unsafe { &mut *self.bytes.get() })
+        // the bytes that will ever exist, they live for the program, and nothing has written them
+        // since `new` made them zero.
+        unsafe { start_zeroed(&mut *self.bytes.get()) }
     }
 }
 
@@ -540,6 +592,31 @@ pub const PSK_KEY_MAX: usize = 32;
 #[cfg(feature = "psk")]
 pub const PSK_IDENTITY_MAX: usize = 128;
 
+/// The versions of TLS a stream session of a pre-shared key offers and takes
+/// ([`Session::open_psk`]).
+#[cfg(feature = "psk")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PskVersions {
+    /// TLS 1.3 alone.
+    Tls13,
+    /// TLS 1.3, and TLS 1.2 with a peer that speaks no TLS 1.3: a session on TLS 1.2 has no
+    /// forward secrecy. Two ends that speak TLS 1.3 run it whichever of these each states.
+    #[cfg(feature = "psk-legacy-suite")]
+    FromTls12,
+}
+
+#[cfg(feature = "psk")]
+impl PskVersions {
+    /// `key` as the C side reads it for a session of these versions.
+    fn stated_of(self, key: ffi::PskRef) -> ffi::PskRef {
+        match self {
+            Self::Tls13 => key,
+            #[cfg(feature = "psk-legacy-suite")]
+            Self::FromTls12 => ffi::PskRef { tls12: 1, ..key },
+        }
+    }
+}
+
 /// A pre-shared key (RFC 4279) and the identity it is named by, each held in a buffer of its own
 /// (nothing here allocates). The key's bytes are wiped when the value is dropped.
 #[cfg(feature = "psk")]
@@ -603,6 +680,8 @@ impl Psk {
             key_len: self.key_len,
             identity: self.identity.as_ptr(),
             identity_len: self.identity_len,
+            #[cfg(feature = "psk-legacy-suite")]
+            tls12: 0,
         }
     }
 
@@ -846,9 +925,9 @@ pub(crate) enum Answer<'id, 'n> {
         name: Option<ServerName<'n>>,
         check_name: bool,
     },
-    /// A pre-shared key both ends prove ([`Session::open_psk`]).
+    /// A pre-shared key both ends prove, on one of the versions ([`Session::open_psk`]).
     #[cfg(feature = "psk")]
-    Psk(&'n Psk),
+    Psk(&'n Psk, PskVersions),
 }
 
 /// The bytes of `at` in network order, as a certificate's IP address holds them, and how many
@@ -920,16 +999,16 @@ impl<'id, T: Handed> Session<'id, T> {
 
     /// A session of `role` whose ends prove the pre-shared key `psk` and present no certificate:
     /// TLS 1.3's external key with the ephemeral exchange beside it (`psk_dhe_ke`) and the suite
-    /// TLS_AES_128_GCM_SHA256 alone; a hello of the key alone (`psk_ke`) is refused. A build of
-    /// `psk-legacy-suite` opens it on TLS 1.2 and TLS_PSK_WITH_AES_128_GCM_SHA256 alone instead,
-    /// and neither end meets an end of the other build. The open copies the key and
+    /// TLS_AES_128_GCM_SHA256 alone; a hello of the key alone (`psk_ke`) is refused. Under
+    /// `PskVersions::FromTls12` a peer that speaks no TLS 1.3 is met on TLS 1.2 and
+    /// TLS_PSK_WITH_AES_128_GCM_SHA256. The open copies the key and
     /// its identity, so the session borrows neither. A client names the key by its identity and
     /// a server requires that identity; a peer of another key or identity fails the handshake.
     /// The peer has no zid of a key ([`Session::peer_zid`] is
     /// [`TlsError::NoPeerCertificate`]): the key it proved is the verdict.
     #[cfg(feature = "psk")]
-    pub fn open_psk(role: Role, psk: &Psk) -> Result<Self, TlsError> {
-        Self::open_by(role, Answer::Psk(psk))
+    pub fn open_psk(role: Role, psk: &Psk, versions: PskVersions) -> Result<Self, TlsError> {
+        Self::open_by(role, Answer::Psk(psk, versions))
     }
 
     /// A stream session of `role` that answers who the peer is by `answer`: the one opening every
@@ -970,8 +1049,8 @@ impl<'id, T: Handed> Session<'id, T> {
                 how.name = raw_name.as_ref().map_or(ptr::null(), ptr::from_ref);
             }
             #[cfg(feature = "psk")]
-            Answer::Psk(psk) => {
-                key = psk.raw();
+            Answer::Psk(psk, versions) => {
+                key = versions.stated_of(psk.raw());
                 how.answer = ffi::BY_PSK;
                 how.psk = &key;
             }
@@ -1054,6 +1133,15 @@ impl<'id, T: Handed> Session<'id, T> {
             Step::Done(_) => Step::Done(()),
             Step::Wait(want) => Step::Wait(want),
         })
+    }
+
+    /// Why the handshake that just failed with `error` ended, where one end refused the other.
+    #[cfg(feature = "vendored")]
+    pub(crate) fn refusal(&self, error: TlsError) -> Option<crate::refusal::Refusal> {
+        let mut seen = ffi::Refused::default();
+        // SAFETY: a live session, and a place for the answer.
+        unsafe { ffi::wz_tls_session_refused(self.raw.as_ptr(), &mut seen) };
+        crate::refusal::Refusal::of(error, &seen)
     }
 
     /// The zid of the key the peer's certificate carries, once the handshake is done.

@@ -1544,7 +1544,7 @@ impl fmt::Display for KeyIdsReason<'_> {
             ),
             Self::UnknownMember { member } => write!(
                 f,
-                "states `{KEY_IDS}/{member}`, which wz does not read (it reads `dictionary` and \
+                "states `{KEY_IDS}/{member}`, which this build does not read (it reads `dictionary` and \
                  `links`)"
             ),
             Self::NotAnArray { member } => {
@@ -1694,7 +1694,7 @@ impl fmt::Display for Refusal<'_> {
             }
             Reason::UnknownMember { member } => write!(
                 f,
-                "{layer} states `{EXT_MEMBER}/{member}`, which wz does not read (it reads \
+                "{layer} states `{EXT_MEMBER}/{member}`, which this build does not read (it reads \
                  `{EXT_MEMBER}/version`, `{EXT_MEMBER}/profile`, `{EXT_MEMBER}/policies`, \
                  `{EXT_MEMBER}/limits`, `{EXT_MEMBER}/key-ids`, `{EXT_MEMBER}/owned-address` \
                  and `{EXT_MEMBER}/transport`)"
@@ -3052,7 +3052,7 @@ mod tests {
     use super::*;
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::limits::MaxSubscriptions;
-    use crate::policy::{EventRingFull, KeySet, SubscriberOverload};
+    use crate::policy::{EventRingFull, HeldPublishDrop, KeySet, SubscriberOverload};
     use crate::policy_binding::{
         Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope,
         SelectError, Wire,
@@ -4272,6 +4272,25 @@ mod tests {
         }
     }
 
+    /// A build whose links owe nothing between two sends has no `LINK_TX_NO_PROGRESS_MS`, and
+    /// refuses a statement of it by name, whatever its value. Turned red by the limit in this
+    /// build's table: the declaration's `capability` of the limit dropped.
+    #[cfg(not(feature = "reader-never-waits"))]
+    #[test]
+    fn a_build_whose_links_keep_nothing_refuses_the_bound_on_a_peer_that_takes_nothing() {
+        let limit = "LINK_TX_NO_PROGRESS_MS";
+        for value in [LimitValue::Integer(0), LimitValue::Integer(3_000)] {
+            let stated = [LimitStatement::new(limit, value)];
+            let refusals =
+                resolve_under(SessionPolicy::defaults(), limits_alone(&stated)).unwrap_err();
+            assert_eq!(
+                only(&refusals).reason,
+                Reason::UnknownLimit { limit },
+                "{value:?}"
+            );
+        }
+    }
+
     /// A build that counts the run of expiries reads `TX_EXPIRY_CLOSE_AFTER` from the snapshot:
     /// the build's own count, stated, is selected and recorded as the open's. Turned red by the
     /// limit's `READ_FROM_SNAPSHOT` reading `false` in this build: the declaration's
@@ -5152,7 +5171,7 @@ mod tests {
             assert_eq!(refusal.reason, Reason::UnknownMember { member: "colour" });
             assert_eq!(
                 format!("{refusal}"),
-                "the document states `zext/colour`, which wz does not read (it reads \
+                "the document states `zext/colour`, which this build does not read (it reads \
                  `zext/version`, `zext/profile`, `zext/policies`, `zext/limits`, `zext/key-ids`, \
                  `zext/owned-address` and `zext/transport`)"
             );
@@ -6009,7 +6028,9 @@ mod tests {
     /// whatever snapshot it starts from: the original's profile states every policy a document may
     /// state at that original's own value. A build is built at the default of each policy only the
     /// build decides, zenoh-pico's own, so it holds the profile of `zenoh-pico`; one that serves
-    /// zenoh's or zenoh-c's ABI alone is built at that original's value and holds its profile.
+    /// zenoh's or zenoh-c's ABI alone is built at that original's value and holds its profile. The
+    /// one policy whose default is not zenoh-pico's, `held-publish-drop`, is at zenoh-pico's under
+    /// its profile, where its ABI opens at the default.
     #[test]
     fn a_session_opened_under_an_originals_id_behaves_as_that_original() {
         let held = match (
@@ -6021,7 +6042,11 @@ mod tests {
             (false, false, true) => Original::Zenoh,
             _ => Original::ZenohPico,
         };
-        let own = SessionPolicy::of_original(held);
+        let mut own = SessionPolicy::of_original(held);
+        if held == Original::ZenohPico {
+            own.select_held_publish_drop(HeldPublishDrop::EveryFace)
+                .expect("a build that holds zenoh-pico's profile holds its drop");
+        }
         for base in [
             SessionPolicy::defaults(),
             SessionPolicy::of_original(Original::Zenoh),

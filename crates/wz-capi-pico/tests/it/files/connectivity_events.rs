@@ -543,6 +543,79 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
     assert_eq!(deaf.released.load(Ordering::SeqCst), 1);
 }
 
+/// A link cut in the send of the OpenAck that the peer's open returns by leaves the peer in no
+/// list, and its arrival and its departure told once each. What a program on another thread is
+/// answered in that send is the model checker's (`tests/model_sessions.rs` @
+/// `fn a_watcher_declared_as_an_open_returns_hears_the_peer_once() {`). Turned red by an ended
+/// handshake that keeps what its link said.
+#[test]
+#[cfg(feature = "link-tcp")]
+fn a_link_cut_as_its_open_ack_goes_is_told_come_and_gone_and_is_listed_no_more() {
+    let _program = crate::programs::admit();
+    /// The listener's second send of a handshake: the OpenAck, behind its InitAck.
+    const OPEN_ACK: usize = 2;
+    /// More steps of both ends than a handshake takes, two each way.
+    const HANDSHAKE_STEPS: usize = 16;
+
+    let world = World::new();
+    let streams = Streams::new();
+    streams.record_next();
+    // SAFETY: closed once, below.
+    let session = unsafe { open_c_listener(&world, &streams) };
+    let live = sink();
+    // SAFETY: the open session above, which lets go of both at its close.
+    let _transport = unsafe { transport_listener(&session, false, live) };
+    // SAFETY: as above.
+    let (rc, _link) = unsafe { link_listener(&session, false, std::ptr::null_mut(), live) };
+    assert_eq!(rc, Z_OK);
+
+    let net = Arc::downgrade(&streams);
+    let sends = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::clone(&sends);
+    streams.before_each_send(move |_| {
+        if sent.fetch_add(1, Ordering::SeqCst) + 1 == OPEN_ACK {
+            net.upgrade().expect("the test holds the streams").cut();
+        }
+    });
+
+    // The open returns with its dial begun; the handshake is the turns'.
+    // SAFETY: closed once, below.
+    let peer = unsafe { open_peer(&world, &streams) };
+    // Stepped by hand and not in turns: a client whose handshake is cut ends, and its step in
+    // the turn the listener cuts it in would be refused.
+    for _ in 0..HANDSHAKE_STEPS {
+        if sends.load(Ordering::SeqCst) >= OPEN_ACK {
+            break;
+        }
+        world.faces_up(&peer);
+        world.faces_up(&session);
+    }
+    assert!(sends.load(Ordering::SeqCst) >= OPEN_ACK, "no OpenAck went");
+
+    // The cut is read by the listener's next step.
+    assert_eq!(world.faces_up(&session), 0, "no link came up");
+    let after = sink();
+    // SAFETY: the session is open.
+    unsafe {
+        assert_eq!(list_transports(&session, after), Z_OK);
+        assert_eq!(list_links(&session, std::ptr::null_mut(), after), Z_OK);
+    }
+    assert!(seen(after).is_empty(), "still listed: {:?}", seen(after));
+    // The listener learns of the cut from its link and not from the send, so the link it had
+    // shaken hands on came and went: each is told, and told once.
+    let told = seen(live);
+    let kinds = ["transport PUT", "link PUT", "link DEL", "transport DEL"];
+    assert_eq!(told.len(), kinds.len(), "{told:?}");
+    assert!(
+        told.iter()
+            .zip(kinds)
+            .all(|(line, kind)| line.starts_with(kind)),
+        "{told:?}"
+    );
+    world.close(peer);
+    world.close(session);
+}
+
 /// A listener refused for want of a session, a NULL one or a closed one, takes its closure and
 /// releases it once: the program moved it, and a function that accepts a moved value takes
 /// ownership of it (`vendor/zenoh-pico/docs/concepts.rst` @

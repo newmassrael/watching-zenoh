@@ -121,7 +121,7 @@ impl<T> Slot<T> {
     /// session's entities never take another's: `None` when every one is held, or the kind or `T`
     /// is not one the session keeps places for.
     ///
-    /// The place is zeroed whole as it is lent and the lender written in it, so the slot is the
+    /// The object's bytes of the place are zeroed as it is lent and the lender written in it, so the slot is the
     /// place alone and its fill writes of the object only what is not empty.
     // The advanced entities take their places here; a test of the get plane's places asks it too.
     #[cfg(any(
@@ -139,6 +139,12 @@ impl<T> Slot<T> {
             place: place.cast(),
             lent: true,
         })
+    }
+
+    /// The first byte of the place.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn base(&self) -> NonNull<u8> {
+        self.place.cast()
     }
 
     /// The place, the slot given up: what lies there is its holder's to let go of.
@@ -246,8 +252,30 @@ impl Lender {
         if needed.size() > laid.size() || needed.align() > laid.align() {
             return None;
         }
+        #[cfg(not(feature = "advanced"))]
         let base = crate::session::EngineHold::as_ref(engine)
             .claim_place(entity, crate::session_places::PicoPlaces::claim_object)?;
+        #[cfg(feature = "advanced")]
+        let base = {
+            let Some((base, memory)) = crate::session::EngineHold::as_ref(engine)
+                .claim_place(entity, crate::session_places::PicoPlaces::claim_lent)
+            else {
+                if wz_session_core::diag::Doublings::TELLS {
+                    tell_unplaced(engine, entity);
+                }
+                return None;
+            };
+            // Told with the session's lock let go of: the caches' memory is held while an answer out
+            // of it is sent, which takes that lock.
+            if memory.is_some_and(|memory| !memory.get().hold_place(base)) {
+                crate::session::EngineHold::as_ref(engine).with_places(
+                    (entity, base),
+                    crate::session_places::PicoPlaces::give_back_object,
+                );
+                return None;
+            }
+            base
+        };
         let lender = Self {
             // SAFETY: the lender lies in a place of the engine's session's own, which its owner's
             // release gives back, or the engine's last holder retires before the engine goes.
@@ -274,6 +302,35 @@ impl Lender {
         #[cfg(not(feature = "advanced"))]
         let _ = at;
         Some(base)
+    }
+}
+
+/// Say in the log why `engine`'s session gave an entity of `entity` no place, by the limit that
+/// bounds them where every one is held: the call answers the one code of a system out of memory for
+/// either cause. A call made inside one of the session's own calls into the program is not told of,
+/// as its refusal is of the call and of no place.
+#[cfg(feature = "advanced")]
+#[cold]
+#[inline(never)]
+fn tell_unplaced(
+    engine: &crate::session::EngineHold,
+    entity: wz_session_core::session_tables::EntityKind,
+) {
+    use wz_session_core::session_tables::EntityKind;
+    let (limit, what) = match entity {
+        EntityKind::AdvancedPublisher => ("MAX_ADVANCED_PUBLISHERS", "publisher"),
+        _ => ("MAX_ADVANCED_SUBSCRIBERS", "subscriber"),
+    };
+    let held = crate::session::EngineHold::as_ref(engine)
+        .with_places(entity, crate::session_places::PicoPlaces::all_held);
+    match held {
+        Some(Some(admitted)) => wz_session_core::diag_warn!(
+            "an advanced {what} is refused: the session holds {admitted}, as many as {limit} admits"
+        ),
+        Some(None) => wz_session_core::diag_warn!(
+            "an advanced {what} is refused: the system gave its place no memory"
+        ),
+        None => {}
     }
 }
 
@@ -320,6 +377,24 @@ unsafe fn give_back_lent(
     if let Some(open) = open {
         // SAFETY: the caller's: the count is live and nothing reads it after.
         unsafe { core::ptr::drop_in_place(open.as_ptr()) };
+    }
+    // Once the caches have the place they write over the lender too, so nothing reads it after. Inside a
+    // call its links make into the program the session answers none, and the place stays its
+    // subscribers' until it is lent again.
+    #[cfg(feature = "advanced")]
+    if lender.kind == wz_session_core::session_tables::EntityKind::AdvancedSubscriber {
+        let memory = lender
+            .engine
+            .claim_place(at, crate::session_places::PicoPlaces::leave_to_caches);
+        if let Some(memory) = memory {
+            memory.get().give_place(place);
+            let given = lender.engine.with_places(
+                (lender.kind, place),
+                crate::session_places::PicoPlaces::give_back_object,
+            );
+            debug_assert_eq!(given, Some(true), "a place goes back to its session");
+            return;
+        }
     }
     #[cfg(feature = "app-transport")]
     lender
@@ -448,6 +523,14 @@ pub(crate) unsafe fn give_back_orphan<T, K: KeptPast>(object: *mut T) {
     unsafe { give_back_answering::<T, K>(NonNull::new_unchecked(object.cast())) }
 }
 
+/// The place of an advanced subscriber's object, its lender with it, and the bytes it holds samples
+/// back in past them.
+#[cfg(feature = "advanced")]
+pub(crate) const SUBSCRIBER_PLACE: wz_session_core::held_place::HoldBackPlace =
+    wz_session_core::held_place::HoldBackPlace::past(
+        InSession::<crate::advanced::AdvSubPlace>::LAYOUT,
+    );
+
 /// The layout of the place the object of an entity of `entity` takes, its lender with it: of no
 /// bytes for a kind whose object keeps none, whose handle is its engine and its row, or one the
 /// build leaves out. The one table both the rows of this ABI's places (`crate::session_places`)
@@ -462,7 +545,7 @@ pub(crate) const fn object_place(
         #[cfg(feature = "advanced")]
         EntityKind::AdvancedPublisher => InSession::<crate::advanced::AdvPubPlace>::LAYOUT,
         #[cfg(feature = "advanced")]
-        EntityKind::AdvancedSubscriber => InSession::<crate::advanced::AdvSubPlace>::LAYOUT,
+        EntityKind::AdvancedSubscriber => SUBSCRIBER_PLACE.layout(),
         _ => core::alloc::Layout::new::<()>(),
     }
 }

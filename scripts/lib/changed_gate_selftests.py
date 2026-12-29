@@ -979,9 +979,23 @@ def recorder(write, parts):
 '''
 
 
+#: What stands for `os.stat` in an arm whose looks are asked for: no audit event tells of one, and what asks
+#: whether a file is there asks os.stat for it. An object and no function, as os.stat is none of python's: a
+#: class that keeps it as its own, as pathlib of 3.10 does, binds it to nothing.
+LOOKER = r'''
+def looker(write, stat, os):
+    class Look:
+        def __call__(self, path, *args, **kwargs):
+            if isinstance(path, (str, bytes, os.PathLike)):
+                write("look " + os.path.abspath(os.fsdecode(path)))
+            return stat(path, *args, **kwargs)
+    return Look()
+'''
+
+
 #: Run as `python3 -c AUDIT <module> <arm>`: the arm, with what it reads and starts written (`RECORDER`) to
 #: `$WZ_ARM_READS_OUT`; where looks are asked for a part of a file is the file, as it is to bx.
-AUDIT = RECORDER + r'''
+AUDIT = RECORDER + LOOKER + r'''
 import os, runpy, sys
 _out = open(os.environ["WZ_ARM_READS_OUT"], "w", encoding="utf-8")
 def _write(line, _out=_out):
@@ -989,13 +1003,7 @@ def _write(line, _out=_out):
     _out.flush()
 sys.addaudithook(recorder(_write, not os.environ.get("WZ_ARM_LOOKS")))
 if os.environ.get("WZ_ARM_LOOKS"):
-    # No audit event tells of a look, and what asks whether a file is there asks os.stat for it.
-    def _look(path, *args, _stat=os.stat, _out=_out, _os=os, **kwargs):
-        if isinstance(path, (str, bytes, _os.PathLike)):
-            _out.write("look " + _os.path.abspath(_os.fsdecode(path)) + "\n")
-            _out.flush()
-        return _stat(path, *args, **kwargs)
-    os.stat = _look
+    os.stat = looker(_write, os.stat, os)
 _module, *_arm = sys.argv[1:]
 sys.path.insert(0, os.path.dirname(os.path.abspath(_module)))
 sys.argv = [_module, *_arm]
@@ -1368,6 +1376,16 @@ def selftest() -> int:
     # Red when every audit takes a look for a read, or none can.
     expect("a look is told where it is asked for alone", (given["WZ_ARM_LOOKS"], audited(
         "scripts/lib/a.py", "--arm", "python3", {}, "/scratch/reads", True)[1]["WZ_ARM_LOOKS"]) == ("", "1"))
+    of_looks: dict[str, Callable] = {}
+    exec(LOOKER, of_looks)
+    seen: list[str] = []
+
+    class Keeps:
+        stat = of_looks["looker"](seen.append, lambda path, follow_symlinks: (path, follow_symlinks), os)
+
+    # Red when os.stat is told by a function, which a class that keeps it hands itself to.
+    expect("a class that keeps os.stat as its own looks as it did, and is told",
+           (Keeps().stat("/w/looked", follow_symlinks=True), seen) == (("/w/looked", True), ["look /w/looked"]), seen)
     reads, spawned = tracked_reads(
         ["/w/tree/deploy/a.toml", "/w/tree/./configs/p.conf", "/usr/lib/python3/json/__init__.py",
          "/w/tree/scripts/lib/__pycache__/x.pyc", "/w/tree/vendor/sub/include/a.h", "/w/treeish/deploy/a.toml",
@@ -1595,23 +1613,23 @@ def selftest() -> int:
 
     # The two changes of 2026-12-12, on this tree's own declarations. Red while the module that
     # judged each declares nothing of what it reads.
+    # Each text is read as it is asked for: those of every module together are most of what this holds.
     modules = lib_modules_on_disk()
-    on_disk = {rel: read_tracked(rel) for rel in [*modules, "scripts/wz-verify.sh", "scripts/run-ci.sh"]}
     for name, changed, arm in INCIDENTS:
-        got = [(a.module, a.arm) for a in selection(list(changed), on_disk.get, modules)]
+        got = [(a.module, a.arm) for a in selection(list(changed), read_tracked, modules)]
         expect(f"{name} selects {arm[0]} {arm[1]}", arm in got, got)
-    got = [(a.module, a.arm) for a in selection(["scripts/wz-verify.sh", "scripts/run-ci.sh"], on_disk.get, modules)
+    got = [(a.module, a.arm) for a in selection(["scripts/wz-verify.sh", "scripts/run-ci.sh"], read_tracked, modules)
            if a.module.endswith(".sh")]
     expect("the script the landing's gates are run by is selected where it changes, and the lanes' is not",
            got == [("scripts/wz-verify.sh", SELFTEST)], got)
     # Red once the lane of the static gates is called or written otherwise, so that no importer is asked.
-    ledger = on_disk["scripts/lib/gate_ledger.py"] or ""
+    ledger = read_tracked("scripts/lib/gate_ledger.py") or ""
     changed_class = {"scripts/lib/gate_ledger.py": re.sub(r"(?m)^(class \w+[^\n]*:)$", r"\1\n    ANOTHER = 1", ledger)}
-    got = {arm.module for arm in importers(["scripts/lib/gate_ledger.py"], on_disk.get, modules, changed_class.get)[0]}
+    got = {arm.module for arm in importers(["scripts/lib/gate_ledger.py"], read_tracked, modules, changed_class.get)[0]}
     expect("a change of the ledger's classes asks what stands on them (f4c0d61a446)", "scripts/lib/dll_lanes.py" in got, got)
-    unknown = LONG - {Path(rel).stem for rel in static_legs(on_disk[RUNCI] or "")}
+    unknown = LONG - {Path(rel).stem for rel in static_legs(read_tracked(RUNCI) or "")}
     expect("each selftest left out for its length is a leg of the static gates", not unknown, unknown)
-    got = selection(["LICENSE"], on_disk.get, modules)
+    got = selection(["LICENSE"], read_tracked, modules)
     expect("CONTROL: a change no arm reads selects nothing", got == [], got)
 
     if failures:

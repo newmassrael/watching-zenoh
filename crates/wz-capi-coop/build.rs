@@ -88,10 +88,10 @@
 //! what its peers were told of its declarations and sends each change as it is made, as the cfg
 //! `wz_told_at_once` reads it.
 //! The engine's own tables whose rows no open writes (`src/engine/table_rows.rs`) are built as the
-//! cfg `wz_engine_tables` reads it, and their rows lie in the session's arena, apart from the fields
-//! the open writes, as the cfg `wz_rows_apart` reads it: where the block is the system's pages
-//! (`host-pages`) and the open reserves the arena in it. Those the open is handed the rows of, every
-//! one but the queries held, are built as the cfg `wz_rows_handed` reads it.
+//! cfg `wz_rows_handed` reads it, the open being handed the rows of every one but the queries held,
+//! and their rows lie in the session's arena, apart from the fields the open writes, as the cfg
+//! `wz_rows_apart` reads it: where the block is the system's pages (`host-pages`) and the open
+//! reserves the arena in it.
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -240,6 +240,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_keeps_between)");
     println!("cargo:rustc-check-cfg=cfg(wz_group_beside)");
+    println!("cargo:rustc-check-cfg=cfg(wz_group_rings)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_turns)");
@@ -248,6 +249,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_request_after_take)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_passes)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_places)");
+    println!("cargo:rustc-check-cfg=cfg(wz_request_planned)");
     println!("cargo:rustc-check-cfg=cfg(wz_issue_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
@@ -270,6 +272,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_face_writes)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_up_wires)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_reach)");
+    println!("cargo:rustc-check-cfg=cfg(wz_two_ways)");
     println!("cargo:rustc-check-cfg=cfg(wz_reaches)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_face_sets)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_sets)");
@@ -283,13 +286,18 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_puts_let_go)");
     println!("cargo:rustc-check-cfg=cfg(wz_lane_finds_lost)");
     println!("cargo:rustc-check-cfg=cfg(wz_waits_find_lost)");
+    println!("cargo:rustc-check-cfg=cfg(wz_counts_refused)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_unsent)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
-    println!("cargo:rustc-check-cfg=cfg(wz_answers_go_on)");
+    println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
+    println!("cargo:rustc-check-cfg=cfg(wz_peer_progress)");
+    println!("cargo:rustc-check-cfg=cfg(wz_links_end_apart)");
+    println!("cargo:rustc-check-cfg=cfg(wz_drop_marks)");
+    println!("cargo:rustc-check-cfg=cfg(wz_replies_in_line)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaves_answers)");
@@ -592,6 +600,15 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_group_beside");
     }
+    // Where the thread that keeps the groups beside the read may find one's place held by a send,
+    // each face's place a lock of its own: that send rings it as it lets go
+    // (`Session::keep_groups_beside`).
+    if set("CARGO_FEATURE_GROUP")
+        && plans
+        && (set("CARGO_FEATURE_LEASE_BESIDE_READ") || set("CARGO_FEATURE_PACED_WINDOW"))
+    {
+        println!("cargo:rustc-cfg=wz_group_rings");
+    }
     // The dial role's one face, whose sends hold its own place (on one thread too): a blocking
     // send holds that place and lets go of it, and not of the session's lock, for its wait for the
     // link's room.
@@ -643,13 +660,15 @@ fn main() {
     // droppable send that reaches a marked face is dropped there, where another thread's sends
     // can take the room the wait is for: a read task beside the program's calls, in every form of
     // its locks. A send that waits in place holds the send lock, which a droppable one tries.
-    if pushes && threads && !in_place {
+    let behind_waiters = pushes && threads && !in_place;
+    if behind_waiters {
         println!("cargo:rustc-cfg=wz_behind_waiters");
     }
     // Where a face's send place is held apart from the session's lock (not one place for every
     // face, not the one-lock form's flag, not one thread's one link), a droppable publish that
     // finds the place held waits for its turn on it (`Session::place_in_turn`): a send that waits
-    // for its link's room holds no place, so every holder lets go once its write is done.
+    // for its link's room holds no place, so every holder of a link's lets go once its write is
+    // done. A group's send waits for its socket with the place held, which the turn's own bound ends.
     let place_turns = pushes && !one_lock && !one_send_place && (threads || takes_faces);
     if place_turns {
         println!("cargo:rustc-cfg=wz_place_turns");
@@ -685,8 +704,13 @@ fn main() {
     let send_legs = pushes || request_passes || request_after_take;
     // A get's issue that waits for its links' room with nothing of the session held, where a link
     // may be taken apart meanwhile, keeps the get standing by a leg of its own.
-    if (request_passes || request_after_take) && !in_place {
+    // The dial role's one face is told a request by the plan of the take that decides the get.
+    let request_planned = queries && dial_alone && plans && !in_place;
+    if ((request_passes || request_after_take) && !in_place) || request_planned {
         println!("cargo:rustc-cfg=wz_issue_waits");
+    }
+    if request_planned {
+        println!("cargo:rustc-cfg=wz_request_planned");
     }
     // A get's request is written to each face once the take that decided the get is let go of, as
     // a put's leg is, where another thread can stand behind the session's lock and each face's
@@ -721,10 +745,15 @@ fn main() {
         && (set("CARGO_FEATURE_ROUTER")
             || plans
             || (send_lock && (send_legs || set("CARGO_FEATURE_QUERYABLE"))));
-    if sends_lend
-        || set("CARGO_FEATURE_SESSION_CLOSE_INGRESS")
-        || set("CARGO_FEATURE_TRANSPORT_STATS")
-    {
+    // The second kind walks every face, under the session's lock where it keeps each place
+    // (`Session::under_places`).
+    println!("cargo:rustc-check-cfg=cfg(wz_reads_links)");
+    let reads_links =
+        set("CARGO_FEATURE_SESSION_CLOSE_INGRESS") || set("CARGO_FEATURE_TRANSPORT_STATS");
+    if reads_links {
+        println!("cargo:rustc-cfg=wz_reads_links");
+    }
+    if sends_lend || reads_links {
         println!("cargo:rustc-cfg=wz_lends_actions");
     }
     // A pass of such a send asks of a face it finds by its place whether another send's wait stands
@@ -744,19 +773,47 @@ fn main() {
     let owes_answers = queryables && !in_place;
     if owes_answers {
         println!("cargo:rustc-cfg=wz_owes_answers");
+        // Each link keeps those replies in a store of its own where the open may reserve the stores'
+        // addresses and touch none of their pages; elsewhere the links share the session's one
+        // (`src/engine/owed.rs`).
+        if set("CARGO_FEATURE_HOST_PAGES") {
+            println!("cargo:rustc-cfg=wz_replies_by_link");
+        }
     }
-    // An answer longer than its link's room goes on from the fragment that found none as its maker comes
-    // back with it (`Session::answer_sender`): where a program can wait for that room, and the sends
-    // beside it come back to a link that keeps such a chain. The one link of a session of one thread
-    // is waited for under its place, where no maker could.
-    if owes_answers && !one_link && set("CARGO_FEATURE_REPLAY_CACHE") {
-        println!("cargo:rustc-cfg=wz_answers_go_on");
+    // A send that may not be dropped and waits with nothing held waits for as long as each link's peer
+    // takes what it was sent (`Session::progress_left_us`): where the session answers queries, and
+    // where a stack may leave its links owing and their send places are held apart from what the
+    // session's lock and a lock of every send hold. The one link of a session of one thread waits for
+    // its own room.
+    let links_owe = stated(LINK_OWES) == Some(true);
+    let peer_progress =
+        send_waits && !one_link && (owes_answers || (links_owe && (plans || !threads)));
+    if peer_progress {
+        println!("cargo:rustc-cfg=wz_peer_progress");
     }
-    // A reply of the program's own thread waits with nothing held for as long as its link's peer
-    // acknowledges what it was sent (`Session::reply_left_us`): where such a write is made after the
-    // take that decided it, on links a stack may leave owing.
-    if owes_answers && plans && stated(LINK_OWES) == Some(true) {
+    // The wait on one link of a send may end before the wait on another.
+    if peer_progress || set("CARGO_FEATURE_LINK_SETTINGS") {
+        println!("cargo:rustc-cfg=wz_links_end_apart");
+    }
+    // A link that a message that may be dropped waited for in vain keeps where its peer took one
+    // message more, until which none waits for it again (`PeerProgress::falls_behind`): read
+    // under a send place held apart from what the session's lock and a lock of every send hold.
+    if peer_progress && pushes && links_owe && (plans || !threads) {
+        println!("cargo:rustc-cfg=wz_drop_marks");
+    }
+    // A reply waits as such a send does: one its link has no room for and the session no place to
+    // hold, made in its query's callback or, where its write is made in the take that decided it, by
+    // the program's own thread (`Session::reply_lacks_room`), and each of that thread where the write
+    // comes after it.
+    let replies_wait = owes_answers && peer_progress;
+    if replies_wait {
         println!("cargo:rustc-cfg=wz_replies_wait");
+    }
+    // The answers to a link stand in one line: one that waits for the link's room and those the
+    // session's reader holds for it take turns at that room, where another thread's sends wait beside
+    // the reader (`FaceLine` in `src/engine.rs`).
+    if replies_wait && behind_waiters {
+        println!("cargo:rustc-cfg=wz_replies_in_line");
     }
     // The replies of an answer wait in an open frame whose link, where each send ends in its call,
     // keeps none it has no room for: a query whose held reply was lost so is ended with no Final.
@@ -765,8 +822,8 @@ fn main() {
     }
     // Whether a send of the calling thread may wait for its links' room
     // (`Session::waits_for_no_room`): asked by every send that waits for room with nothing held,
-    // by a queryable's reply and by a put.
-    if !in_place && ((send_waits && !one_link) || pushes || owes_answers) {
+    // by a queryable's reply, by a put, and by a get on the one link of one thread.
+    if !in_place && ((send_waits && !one_link) || pushes || owes_answers || (queries && one_link)) {
         println!("cargo:rustc-cfg=wz_room_asks");
     }
     // A flush or a stop of a client waits after its step for what its link still owes its stack
@@ -776,6 +833,15 @@ fn main() {
         (send_waits || one_link || in_place || owes_answers) && stated(LINK_OWES) == Some(true);
     if window_waits {
         println!("cargo:rustc-cfg=wz_window_waits");
+    }
+    // A message its last pass left with no room on a link is lost on that link by no send of the
+    // link's own: a sender's that waits for none, and a retried put's or an all-or-none put's, whose
+    // offers and askings count nothing.
+    let gives_up = pushes
+        && set("CARGO_FEATURE_LISTEN")
+        && (set("CARGO_FEATURE_ADMISSION_RETRY") || set("CARGO_FEATURE_ATOMIC_TX"));
+    if set("CARGO_FEATURE_LINK_FACTS") && !one_link && (send_waits || gives_up) {
+        println!("cargo:rustc-cfg=wz_counts_refused");
     }
     // A put that passes a face again, after a wait for its room or a retry's pause, may find the
     // link it waited on gone, and is then the send that link failed.
@@ -868,10 +934,18 @@ fn main() {
     // A walk of the wires of the faces a reach takes (`EngineState::up_wires_on`): the walk of every
     // face up, a get asked under the take that decides it, and a put sent under one send place, on
     // the dial role's one face, under its promises or to the nodes of a set. A write or a get whose
-    // legs go out past its take reads its faces from the kept set (`Session::faces_reached`).
+    // legs go out past its take reads its faces from the kept set (`Session::faces_reached`). A put
+    // that goes both on a link and to a group is given its number under that take
+    // (`Session::number_both_ways`).
+    let two_ways = pushes && set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_GROUP_LINK_ONCE");
+    if two_ways {
+        // A build that joins no group, or puts nothing, says nothing two ways.
+        println!("cargo:rustc-cfg=wz_two_ways");
+    }
     let asks_in_take = queries && !request_after_take;
     let puts_on_wires = pushes
         && (set("CARGO_FEATURE_PUBLISH_TARGETS")
+            || two_ways
             || !(face_places || send_lock)
             || (!face_places
                 && set("CARGO_FEATURE_LISTEN")
@@ -990,39 +1064,31 @@ fn main() {
         println!("cargo:rustc-cfg=wz_face_set_reads");
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
-    // queries held (where the rows lie apart alone), the answers owed, the periodic jobs, the
-    // queries waited for, the lists published, the plans, the marks of the faces' owners and the
-    // slots of the prepared puts.
+    // queries held (where the rows lie apart alone), the periodic jobs, the queries waited for, the
+    // lists published, the plans, the marks of the faces' owners and what the write filters keep.
     // Their rows lie apart from the fields the open writes where the session's block is the system's
     // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
-    println!("cargo:rustc-check-cfg=cfg(wz_engine_tables)");
     println!("cargo:rustc-check-cfg=cfg(wz_rows_apart)");
-    // Those of them that are tables of rows, made of `UnmadeRows`: the marks and the slots are not.
+    // Those of them that are tables of rows, made of `UnmadeRows`: the marks and what the write
+    // filters keep are not.
     println!("cargo:rustc-check-cfg=cfg(wz_row_tables)");
-    let row_tables = plans
-        || pushes_apart
-        || owes_answers
-        || set("CARGO_FEATURE_TICKER")
-        || set("CARGO_FEATURE_REPLAY_CACHE");
+    let row_tables =
+        plans || pushes_apart || set("CARGO_FEATURE_TICKER") || set("CARGO_FEATURE_REPLAY_CACHE");
     if row_tables {
         println!("cargo:rustc-cfg=wz_row_tables");
     }
     // Those whose rows the open is handed for their makers: every one but the queries held, whose
     // table is made over its rows as they are lent.
     println!("cargo:rustc-check-cfg=cfg(wz_rows_handed)");
-    // Only where their rows lie apart: elsewhere the queries held and the puts hold their rows
-    // themselves.
+    // Only where their rows lie apart: elsewhere the queries held and what the write filters keep
+    // hold their rows themselves.
     let host_pages = set("CARGO_FEATURE_HOST_PAGES");
-    let rows_handed = row_tables || owners || (prepared_puts && host_pages);
+    let rows_handed = row_tables || owners || host_pages;
     if rows_handed {
         println!("cargo:rustc-cfg=wz_rows_handed");
     }
-    let engine_tables = rows_handed || (queryables && host_pages);
-    if engine_tables {
-        println!("cargo:rustc-cfg=wz_engine_tables");
-        if host_pages {
-            println!("cargo:rustc-cfg=wz_rows_apart");
-        }
+    if host_pages {
+        println!("cargo:rustc-cfg=wz_rows_apart");
     }
     println!(
         "cargo:engine_rows={}",

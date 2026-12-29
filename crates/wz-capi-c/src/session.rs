@@ -815,12 +815,11 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 26] = [
+        const MOVED: [(&str, &str); 25] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
             ("handshake-cookie", "stateless"),
-            ("held-publish-drop", "held-faces"),
             ("aggregate-filter-match", "intersects"),
             ("lookup-after-loss", "off"),
             ("scout-multicast-interfaces", "on"),

@@ -3,9 +3,8 @@
 
 //! A filtered write and a querier's get under each value of `write-filter-scope`: `session`, one
 //! verdict for the session and every face and group sent the write; `link`, a face sent it only
-//! where its peer declared a match, a group the filters ask only where a member did, and a group
-//! they do not ask always; `off`, no Interest asked and nothing held back; `peer-told`, any put
-//! sent to every face but one whose peer ended its initial declarations and wants none of it.
+//! where its peer declared a match, and every group; `off`, no Interest asked and nothing held
+//! back; `peer-told`, any put sent to every face but one whose peer ended its initial declarations and wants none of it.
 //!
 //! Each test runs in the simulated world (`tests::sim`). The faces' tests open a session to one
 //! router stand-in, which dials a second beside it; each router counts every Push, Interest and
@@ -61,14 +60,19 @@ fn on_two_faces(sim: &Sim, policy: SessionPolicy) -> (StandIn, StandIn, EngineHo
 
 /// A publisher's write filter on [`KEY`] that asks its peers.
 fn publisher_filter(engine: &Engine) -> wz_capi_port::FilterId {
+    publisher_filter_on(engine, KEY)
+}
+
+/// A publisher's write filter on `key` that asks its peers.
+fn publisher_filter_on(engine: &Engine, key: &str) -> wz_capi_port::FilterId {
     engine
         .declare_write_filter(
             FilterPlane::Subscribers,
-            KEY,
+            key,
             &WireKey::literal(),
             Some(InterestAsk {
                 mapping_id: 0,
-                suffix: Some(KEY),
+                suffix: Some(key),
                 aggregate: false,
             }),
             Locality::Remote,
@@ -561,21 +565,7 @@ fn under_link_a_put_on_a_pattern_within_a_chunk_reaches_the_face_it_takes_in() {
         ] {
             let sim = Sim::new(seed);
             let (first, second, engine) = on_two_faces(&sim, under(scope));
-            let filter = engine
-                .declare_write_filter(
-                    FilterPlane::Subscribers,
-                    WITHIN_A_CHUNK,
-                    &WireKey::literal(),
-                    Some(InterestAsk {
-                        mapping_id: 0,
-                        suffix: Some(WITHIN_A_CHUNK),
-                        aggregate: false,
-                    }),
-                    Locality::Remote,
-                    None,
-                )
-                .expect("a session with ids left declares")
-                .id;
+            let filter = publisher_filter_on(&engine, WITHIN_A_CHUNK);
             first.send(Command::DeclareSubscriber(1, TAKEN_IN));
             sim.reads_until(
                 &engine,
@@ -603,6 +593,67 @@ fn under_link_a_put_on_a_pattern_within_a_chunk_reaches_the_face_it_takes_in() {
                 "{scope:?}: (first, second) puts"
             );
             SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// Under `link` a `$*` beside a `*` and a `**` picks the face as it does alone: of two peers that
+/// both subscribed, the put goes to the one whose key meets the filter's and not to the one whose
+/// key fails it in the `$*` chunk alone. The pattern is the filter's, the subscribers', or both;
+/// under `session`, the CONTROL, both peers are sent the put. Turned red by a match that takes `$*`
+/// for a whole chunk's `*`, or that leaves the `$*` chunk unread beside a `**`
+/// (`FilterMatch::declared_on`).
+#[test]
+fn under_link_a_key_of_every_wildcard_reaches_the_face_it_meets_and_no_other() {
+    // The filter's key, a key that meets it, and one that does not.
+    let cases = [
+        ("demo/*/$*b/**", "demo/x/ab/c/d", "demo/x/ba/c/d"),
+        ("demo/x/ab/c/d", "demo/*/$*b/**", "demo/*/$*c/**"),
+        ("demo/**/$*a/*", "demo/x/b$*/y", "demo/x/$*b/y"),
+    ];
+    each_seed(|seed| {
+        for (key, met, missed) in cases {
+            for (scope, expected) in [
+                (WriteFilterScope::Link, (1, 0)),
+                (WriteFilterScope::Session, (1, 1)),
+            ] {
+                let sim = Sim::new(seed);
+                let (first, second, engine) = on_two_faces(&sim, under(scope));
+                let filter = publisher_filter_on(&engine, key);
+                second.send(Command::DeclareSubscriber(1, missed));
+                sim.rest(&engine);
+                assert!(
+                    engine.write_filter_active(filter),
+                    "{key}: a subscriber on {missed} opens the filter"
+                );
+                first.send(Command::DeclareSubscriber(1, met));
+                sim.reads_until(
+                    &engine,
+                    "the first router's subscriber to open the filter",
+                    || !engine.write_filter_active(filter),
+                );
+                sim.rest(&engine);
+                let put = engine.publish_filtered(
+                    filter,
+                    b"x",
+                    wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+                );
+                assert!(
+                    matches!(put, FilteredPut::Sent(Ok(_))),
+                    "{key} under {scope:?}: {put:?}"
+                );
+                barrier(&engine);
+                sim.reads_until(&engine, "both routers to receive the barrier", || {
+                    first.seen(|s| s.pushes) > expected.0 && second.seen(|s| s.pushes) > expected.1
+                });
+                sim.rest(&engine);
+                assert_eq!(
+                    (first.seen(|s| s.pushes) - 1, second.seen(|s| s.pushes) - 1),
+                    expected,
+                    "{key} under {scope:?}: puts to the subscribers on {met} and on {missed}"
+                );
+                SessionDrive::close(&*engine);
+            }
         }
     });
 }
@@ -786,12 +837,12 @@ fn with_the_filter_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_th
         for (policy, sent, interests) in [(fixed, 1, 0), (control, 0, 1)] {
             let sim = Sim::new(seed);
             let scope = policy.write_filter_scope();
-            let router = sim.stand_in(CatchAll::None);
+            let router = sim.stream_stand_in();
             let dictionary = KeyIds::new([(40, "demo/fixed")]).expect("a valid dictionary");
             let engine = sim
                 .open_ip_keyed(
                     super::sim::SESSION_HOST,
-                    sim.config(),
+                    sim.stream_config(),
                     policy,
                     crate::OpenKeyIds::shared(dictionary),
                 )
@@ -896,9 +947,10 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
 
 /// Beside a link whose peer declared nothing, a group no filter asks is sent a filtered put under
 /// `link`, and the link is not: the group's place says nothing of a face. Under `session`, the
-/// CONTROL, the filter's one answer sends it to both. Turned red by a face let in by the group no
+/// CONTROL, the filter's one answer sends it to both. The link brings each message once, so its
+/// peer's silence is an answer. Turned red by a face let in by the group no
 /// filter asks, or a group held back by what the link's peer did not declare
-/// (`FilterMatch::group`, `FilterMatch::takes`).
+/// (`Reach::group`, `FilterMatch::takes`).
 #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
 #[test]
 fn under_link_a_group_the_filters_do_not_ask_opens_no_face_beside_it() {
@@ -908,12 +960,12 @@ fn under_link_a_group_the_filters_do_not_ask_opens_no_face_beside_it() {
     each_seed(|seed| {
         for (scope, on_the_link) in [(WriteFilterScope::Link, 0), (WriteFilterScope::Session, 1)] {
             let sim = Sim::new(seed);
-            let router = sim.stand_in(CatchAll::None);
+            let router = sim.stream_stand_in();
             let engine = open_member_under(
                 &sim,
                 SESSION_HOST,
                 0xa1,
-                |config| config.set_dial([format!("udp/{STAND_IN_AT}")]),
+                |config| config.set_dial([format!("tcp/{STAND_IN_AT}")]),
                 |policy| {
                     policy
                         .select_write_filter_scope(scope)
@@ -962,6 +1014,336 @@ fn under_link_a_group_the_filters_do_not_ask_opens_no_face_beside_it() {
 }
 
 /// The groups: members of one in-memory group, stepped by the turns of [`Turns`].
+/// A session a link of which states a rule of its own for the write filters
+/// (`wz_session_core::link_settings::LinkWriteFilter`).
+#[cfg(feature = "link-write-filter")]
+mod by_link {
+    use wz_capi_port::{FilteredPut, SessionDrive};
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements, LinkWriteFilter};
+    use wz_session_core::policy::WriteFilterScope;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::WhatAmI;
+
+    use super::super::sim::{each_seed, IpEngine as Engine, Sim, StandIn, STAND_IN_AT};
+    use super::super::{CatchAll, Command, ROUTER_ZID};
+    use super::{
+        barrier, publisher_filter, pushes_of, put_each_way, sent_since, under, HEARD_BY_BOTH, KEY,
+        SECOND_AT, SECOND_ROUTER_ZID,
+    };
+    use crate::EngineHold;
+
+    /// A statement of `rule` alone.
+    fn ruling(rule: LinkWriteFilter) -> LinkSettings {
+        LinkSettings::default().with_write_filter(Some(rule))
+    }
+
+    /// What a session states of its two links: `first` for the endpoint the first is dialled at,
+    /// `second` for the node at the second's end.
+    fn statements([first, second]: [Option<LinkWriteFilter>; 2]) -> LinkStatements {
+        let mut statements = LinkStatements::new();
+        if let Some(rule) = first {
+            statements
+                .state(&format!("tcp/{STAND_IN_AT}"), ruling(rule))
+                .expect("a link's statement");
+        }
+        if let Some(rule) = second {
+            statements
+                .state_node(&[SECOND_ROUTER_ZID; 4], ruling(rule))
+                .expect("a node's statement");
+        }
+        statements
+    }
+
+    /// A peer under `scope` on two faces whose links state `rules`, the peers at their ends
+    /// subscribed to [`HEARD_BY_BOTH`], the first to [`KEY`] too where `wanted`, each having ended
+    /// its initial declarations and its answer to the publisher's filter on [`KEY`].
+    fn on_two_links(
+        sim: &Sim,
+        scope: WriteFilterScope,
+        rules: [Option<LinkWriteFilter>; 2],
+        wanted: bool,
+    ) -> ([StandIn; 2], EngineHold<Engine>, wz_capi_port::FilterId) {
+        let far = WhatAmI::Peer;
+        let first = sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, far, CatchAll::None);
+        let second = sim.tcp_stand_in_announcing(SECOND_AT, SECOND_ROUTER_ZID, far, CatchAll::None);
+        let config = sim
+            .stream_config()
+            .with(|config| crate::CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .stating(statements(rules));
+        let engine = sim.open_ip_under(config, under(scope));
+        engine
+            .attach_face(&format!("tcp/{SECOND_AT}"))
+            .expect("the second node is dialled");
+        sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
+        let levels = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let (_hold, filter) = super::super::plain_put::way_with(&*engine, KEY, levels, |_| {});
+        if wanted {
+            first.send(Command::DeclareSubscriber(1, KEY));
+        }
+        for node in [&first, &second] {
+            node.send(Command::DeclareSubscriber(2, HEARD_BY_BOTH));
+            node.send(Command::FinishInitial);
+        }
+        sim.rest(&engine);
+        ([first, second], engine, filter)
+    }
+
+    /// Each link is sent a publisher's put as it states, and as the session's scope says where it
+    /// states nothing: `On` holds it back from a link whose own peer wants none of it, under
+    /// `session` and `off` too, and `Off` sends it there under `link` and `peer-told`. A put no filter
+    /// names is held back by none of them, as the scope alone says. The CONTROL of each scope is
+    /// the pair of links that state nothing. Each put is made with options and bare, decided and
+    /// as it was kept. Turned red by a face asked by the session's scope whatever its link states
+    /// (`FilterMatch::link_takes`), a rule never said to the face's row (`say_facts`), or a scope
+    /// of `off` whose filter asks the peers nothing (`DeclareRules::filters_ask_none`).
+    #[test]
+    fn a_put_goes_to_each_link_as_the_link_states() {
+        use WriteFilterScope::{Link, Off, PeerTold, Session};
+        let (on, off) = (Some(LinkWriteFilter::On), Some(LinkWriteFilter::Off));
+        // Of four puts, one named by no filter.
+        for (scope, rules, to_second) in [
+            (Session, [None, None], 4),
+            (Session, [None, on], 1),
+            (Session, [on, None], 4),
+            (Session, [None, off], 4),
+            (Link, [None, None], 1),
+            (Link, [None, off], 4),
+            (Link, [on, None], 1),
+            (Off, [None, None], 4),
+            (Off, [None, on], 1),
+            (Off, [on, None], 4),
+            (PeerTold, [None, None], 0),
+            (PeerTold, [None, off], 4),
+            (PeerTold, [None, on], 1),
+            (PeerTold, [on, None], 0),
+        ] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (nodes, engine, filter) = on_two_links(&sim, scope, rules, true);
+                let before = pushes_of(&nodes);
+                assert_eq!(put_each_way(&engine, filter, scope), 4);
+                let sent = sent_since(&sim, &engine, &nodes, before);
+                assert_eq!(sent, [4, to_second], "{scope:?} {rules:?}");
+                SessionDrive::close(&*engine);
+            });
+        }
+    }
+
+    /// Where no peer wants a put, a link that states `Off` is sent it and the other is not, under
+    /// `session` and `link` alike, and the entity's matching status says nothing matches; where no
+    /// link states it, the CONTROL, the put is held back and goes nowhere. Turned red by a
+    /// verdict that reads no link's rule (`Peers::unfiltered`), a status that reads one, or a link
+    /// sent the put because the other's rule opened the filter (`EachLink::open`).
+    #[test]
+    fn a_link_that_states_no_filter_is_sent_a_put_nobody_wants_alone() {
+        for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
+            for (rules, to_second) in [
+                ([None, None], 0),
+                ([None, Some(LinkWriteFilter::On)], 0),
+                ([None, Some(LinkWriteFilter::Off)], 1),
+            ] {
+                each_seed(|seed| {
+                    let sim = Sim::new(seed);
+                    let (nodes, engine, filter) = on_two_links(&sim, scope, rules, false);
+                    let before = pushes_of(&nodes);
+                    let put = engine.publish_filtered(
+                        filter,
+                        b"x",
+                        wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+                    );
+                    match to_second {
+                        0 => assert!(
+                            matches!(put, FilteredPut::Suppressed),
+                            "{scope:?} {rules:?}: {put:?}"
+                        ),
+                        _ => assert!(
+                            matches!(put, FilteredPut::Sent(Ok(_))),
+                            "{scope:?} {rules:?}: {put:?}"
+                        ),
+                    }
+                    assert!(
+                        engine.write_filter_active(filter),
+                        "{scope:?} {rules:?}: nothing matches"
+                    );
+                    let sent = sent_since(&sim, &engine, &nodes, before);
+                    assert_eq!(sent, [0, to_second], "{scope:?} {rules:?}");
+                    SessionDrive::close(&*engine);
+                });
+            }
+        }
+    }
+
+    /// A link that states `On` is sent every put until its peer ends its answer to the filter's
+    /// Interest, and none from the first put after it ended with nothing declared: the put kept for
+    /// both is forgotten as the end arrives. Turned red by a peer asked its declarations before it
+    /// told all it holds (`FilterMatch::link_takes`).
+    #[test]
+    fn a_link_that_states_a_filter_is_sent_every_put_until_its_peer_told_all() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let first = sim.stream_stand_in();
+            let second = sim.tcp_stand_in(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
+            let config = sim
+                .stream_config()
+                .stating(statements([None, Some(LinkWriteFilter::On)]));
+            let engine = sim.open_ip_under(config, under(WriteFilterScope::Session));
+            engine
+                .attach_face(&format!("tcp/{SECOND_AT}"))
+                .expect("the second router is dialled");
+            sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
+            second.send(Command::MuteInterests);
+            sim.rest(&engine);
+            let filter = publisher_filter(&engine);
+            first.send(Command::DeclareSubscriber(1, KEY));
+            sim.rest(&engine);
+            let nodes = [first, second];
+            let puts = || {
+                let before = pushes_of(&nodes);
+                for _ in 0..2 {
+                    let put = engine.publish_filtered(
+                        filter,
+                        b"x",
+                        wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+                    );
+                    assert!(matches!(put, FilteredPut::Sent(Ok(_))), "{put:?}");
+                }
+                sim.rest(&engine);
+                let now = pushes_of(&nodes);
+                [0, 1].map(|at| now[at] - before[at])
+            };
+            assert_eq!(puts(), [2, 2], "the second has not told");
+            let asked = nodes[1].seen(|s| s.interest_ids.last().copied());
+            nodes[1].send(Command::EndAnswer(asked.expect("it was asked")));
+            sim.rest(&engine);
+            assert_eq!(puts(), [2, 0], "the second told of nobody");
+            barrier(&engine);
+            SessionDrive::close(&*engine);
+        });
+    }
+
+    /// A querier's get is asked on each link as the link states: under `session` of the link whose
+    /// peer answers alone where the other states `On`, and under `link` of both where the other
+    /// states `Off`. The CONTROLS are the links that state nothing. Turned red by a get that reads
+    /// the session's scope alone (`Session::issue_order`).
+    #[cfg(all(feature = "query", feature = "key-matching-listener"))]
+    #[test]
+    fn a_queriers_get_is_asked_on_each_link_as_the_link_states() {
+        use wz_capi_port::{FilterPlane, ReplyCallback, WireKey};
+        use wz_session_core::declare_form::InterestAsk;
+        use wz_session_core::locality::Locality;
+        use wz_session_core::reply_sink::ReplyRef;
+
+        for (scope, rule, legs) in [
+            (WriteFilterScope::Session, None, 2),
+            (WriteFilterScope::Session, Some(LinkWriteFilter::On), 1),
+            (WriteFilterScope::Link, None, 1),
+            (WriteFilterScope::Link, Some(LinkWriteFilter::Off), 2),
+        ] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (nodes, engine, _) = on_two_links(&sim, scope, [None, rule], false);
+                let filter = engine
+                    .declare_write_filter(
+                        FilterPlane::Queryables {
+                            complete_required: false,
+                        },
+                        KEY,
+                        &WireKey::literal(),
+                        Some(InterestAsk {
+                            mapping_id: 0,
+                            suffix: Some(KEY),
+                            aggregate: false,
+                        }),
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("a session with ids left declares")
+                    .id;
+                nodes[0].send(Command::DeclareQueryable(3, KEY, false));
+                sim.rest(&engine);
+                let issued = engine.issue_get(
+                    &wz_capi_port::GetOrder {
+                        filter: Some(filter),
+                        ..wz_capi_port::GetOrder::plain(
+                            KEY,
+                            &WireKey::literal(),
+                            wz_capi_port::GetOf::Query(super::super::get::remote_get().ask()),
+                        )
+                    },
+                    None,
+                    ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+                );
+                assert_eq!(issued, Ok(legs), "{scope:?} {rule:?}: the legs of the get");
+                SessionDrive::close(&*engine);
+            });
+        }
+    }
+
+    /// The links a filter's writes go to are answered as the writes go: under `session` the link
+    /// that states `On` and whose peer wants none is left out of them. Turned red by an answer that
+    /// reads the session's scope alone (`Session::row_match`).
+    #[cfg(feature = "filter-links")]
+    #[test]
+    fn the_links_a_filter_answers_are_those_its_puts_go_to() {
+        each_seed(|seed| {
+            for (rule, unnamed) in [(None, true), (Some(LinkWriteFilter::On), false)] {
+                let sim = Sim::new(seed);
+                let scope = WriteFilterScope::Session;
+                let (_nodes, engine, filter) = on_two_links(&sim, scope, [None, rule], true);
+                let links = engine
+                    .write_filter_links(filter)
+                    .expect("the filter stands");
+                assert_eq!(links.routed_unnamed, unnamed, "{rule:?}: {links:?}");
+                SessionDrive::close(&*engine);
+            }
+        });
+    }
+
+    /// A session that routes for other nodes sends its writes by its routing tables, so its open
+    /// refuses a rule stated for a link or a node; one that states none, the CONTROL, is not
+    /// refused for it. Turned red by an open that admits a rule no router reads (`admit_config`).
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_session_that_routes_is_refused_a_links_rule() {
+        use wz_session_core::link_settings::LinkSettingsRefused;
+        let refused = |rules| {
+            let sim = Sim::new(1);
+            let _node = sim.stream_stand_in();
+            let config = sim
+                .stream_config()
+                .with(|config| crate::CoopConfig {
+                    whatami: WhatAmI::Router,
+                    ..config
+                })
+                .stating(statements(rules));
+            let opened = sim.open_ip_keyed(
+                super::super::sim::SESSION_HOST,
+                config,
+                under(WriteFilterScope::Session),
+                crate::OpenKeyIds::none(),
+            );
+            matches!(
+                opened.map(|engine| SessionDrive::close(&*engine)),
+                Err(crate::OpenError::LinkSettings(
+                    LinkSettingsRefused::RoutedWriteFilter
+                ))
+            )
+        };
+        assert!(!refused([None, None]), "CONTROL: nothing stated");
+        for rules in [
+            [Some(LinkWriteFilter::Off), None],
+            [None, Some(LinkWriteFilter::On)],
+        ] {
+            assert!(refused(rules), "{rules:?}");
+        }
+    }
+}
+
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod groups {
     use std::sync::Arc;
@@ -1023,7 +1405,7 @@ mod groups {
     /// Under `link` a group the filters do not ask, whose members declare nothing to the session,
     /// is sent a filtered put no member declared a match for, as under `session`, the CONTROL:
     /// the filter's answer, which says nothing matches, holds nothing back there. Turned red by a
-    /// match that leaves out a group no filter asks (`FilterMatch::group`).
+    /// match that leaves out a group no filter asks (`Reach::group`).
     #[test]
     fn under_link_a_group_the_filters_do_not_ask_gets_every_put() {
         each_seed(|seed| {
@@ -1052,66 +1434,97 @@ mod groups {
         });
     }
 
-    /// Under `link` a group the filters ask (`Mapped`) is sent a filtered put once a member of
-    /// it declared a match, and held back before: the CONTROL is the put before the member's
-    /// subscriber, which the filter holds back. Turned red by a match that leaves out every group
-    /// the filters ask, or reads a group's members off another face (`FilterMatch::group`).
+    /// A group whose endpoint states a rule for the write filters is sent every filtered put under
+    /// each, as one that states none: no member of it speaks for the others. Turned red by a match
+    /// that asks a group by its row's rule (`Reach::group`), or an open that refuses the statement.
+    #[cfg(feature = "link-write-filter")]
     #[test]
-    fn under_link_a_group_whose_member_declared_gets_the_put() {
+    fn a_group_that_states_a_rule_gets_every_put() {
+        use wz_session_core::link_settings::{LinkSettings, LinkStatements, LinkWriteFilter};
         each_seed(|seed| {
-            let turns = Turns::new(seed);
-            let network = Arc::new(Network::default());
-            let publisher = member(
-                &turns,
-                &network,
-                1,
-                WriteFilterScope::Link,
-                GroupDeclarations::Mapped,
-            );
-            let subscriber = member(
-                &turns,
-                &network,
-                2,
-                WriteFilterScope::Link,
-                GroupDeclarations::Mapped,
-            );
-            let filter = filter_of(&publisher);
-            let opts = PublishOptions::put().with_locality(Locality::Remote);
-            assert_eq!(
-                publisher.publish_filtered(
+            for rule in [LinkWriteFilter::On, LinkWriteFilter::Off] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let mut statements = LinkStatements::new();
+                statements
+                    .state(GROUP, LinkSettings::default().with_write_filter(Some(rule)))
+                    .expect("a group's statement");
+                let config = member_config(1, GROUP).stating(statements);
+                let publisher = turns
+                    .open_under(&network, 1, config, under(WriteFilterScope::Session))
+                    .expect("it joins");
+                let filter = filter_of(&publisher);
+                let put = publisher.publish_filtered(
                     filter,
-                    b"scope-held-put",
-                    wz_capi_port::FilteredWrite::Options(&opts)
-                ),
-                FilteredPut::Suppressed,
-                "CONTROL: no member declared a match yet"
-            );
-            subscriber
-                .declare_entity_on_wire(
-                    KEY,
-                    WireKey::literal(),
-                    None,
-                    wz_capi_port::ListenerAsk::subscriber(
-                        Locality::Any,
-                        wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    b"scope-ruled-put",
+                    wz_capi_port::FilteredWrite::Options(
+                        &PublishOptions::put().with_locality(Locality::Remote),
                     ),
-                )
-                .expect("a session with ids left declares");
-            turns.until("the member's subscriber to open the filter", || {
-                !publisher.write_filter_active(filter)
-            });
-            let put = publisher.publish_filtered(
-                filter,
-                b"scope-mapped-put",
-                wz_capi_port::FilteredWrite::Options(&opts),
-            );
-            assert!(matches!(put, FilteredPut::Sent(_)), "{put:?}");
-            turns.until("the put to leave on the group", || {
-                carried(&network, 1, b"scope-mapped-put")
-            });
-            assert!(!carried(&network, 1, b"scope-held-put"));
-            SessionDrive::close(&*subscriber);
-            SessionDrive::close(&*publisher);
+                );
+                assert!(matches!(put, FilteredPut::Sent(_)), "{rule:?}: {put:?}");
+                turns.until("the put to leave on the group", || {
+                    carried(&network, 1, b"scope-ruled-put")
+                });
+                SessionDrive::close(&*publisher);
+            }
+        });
+    }
+
+    /// A group the filters ask (`Mapped`) is sent every filtered put, before a member of it declared
+    /// a match and after, under each scope that judges by declarations: what a member declared may
+    /// be lost unseen, so nothing declared is no proof that no member wants it. The CONTROL is the
+    /// matching status, which counts what was declared alone and says so at both puts. Turned red by a
+    /// filter that holds a put back from a group for want of a member's declaration
+    /// (`FilterJudging::grouped`, `Reach::group`).
+    #[test]
+    fn a_group_the_filters_ask_gets_every_put_whatever_its_members_declared() {
+        each_seed(|seed| {
+            for scope in [
+                WriteFilterScope::Session,
+                WriteFilterScope::Link,
+                WriteFilterScope::PeerTold,
+            ] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let [publisher, subscriber] =
+                    [1, 2].map(|id| member(&turns, &network, id, scope, GroupDeclarations::Mapped));
+                let filter = filter_of(&publisher);
+                let sent = |payload: &'static [u8]| {
+                    let put = publisher.publish_filtered(
+                        filter,
+                        payload,
+                        wz_capi_port::FilteredWrite::Options(
+                            &PublishOptions::put().with_locality(Locality::Remote),
+                        ),
+                    );
+                    assert!(matches!(put, FilteredPut::Sent(_)), "{scope:?}: {put:?}");
+                    turns.until("the put to leave on the group", || {
+                        carried(&network, 1, payload)
+                    });
+                };
+                assert!(
+                    publisher.write_filter_active(filter),
+                    "CONTROL: {scope:?}: no member declared a match yet"
+                );
+                sent(b"scope-undeclared-put");
+                subscriber
+                    .declare_entity_on_wire(
+                        KEY,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::subscriber(
+                            Locality::Any,
+                            wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        ),
+                    )
+                    .expect("a session with ids left declares");
+                turns.until("the member's subscriber to be counted", || {
+                    !publisher.write_filter_active(filter)
+                });
+                sent(b"scope-declared-put");
+                SessionDrive::close(&*subscriber);
+                SessionDrive::close(&*publisher);
+            }
         });
     }
 }

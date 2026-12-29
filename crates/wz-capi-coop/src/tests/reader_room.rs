@@ -162,9 +162,8 @@ fn assert_refused(answers: &Answers, told: FanoutError, arrived: &[Vec<u8>], who
 /// stand-in, whose link then takes nothing more, and is handed [`COUNT`] samples in one frame,
 /// each answered by its callback with a put under `congestion`: the session is kept and its reader
 /// waits for nothing. Once the peer reads again the session rests, and what reached the peer is
-/// exactly the puts answered as sent, every other told as `told`. Each droppable put with no room
-/// is lost on the link once, a callback's as the program's own put after them, and a refused one is
-/// its caller's still.
+/// exactly the puts answered as sent, every other told as `told` and lost on the link once, a
+/// callback's droppable one as the program's own put after them.
 fn callbacks_on_a_full_link(
     seed: u64,
     keeps: bool,
@@ -208,11 +207,9 @@ fn callbacks_on_a_full_link(
     {
         let lost =
             || wz_capi_port::SessionApi::session_link_counts(&*publisher).messages_lost_this_life;
-        let drops = congestion == CongestionControl::Drop;
-        let dropped = answers.lock().unwrap().refused.len() as u64;
-        let by_callbacks = if drops { dropped } else { 0 };
-        assert_eq!(lost(), by_callbacks, "each callback's put dropped, once");
-        if drops {
+        let by_callbacks = answers.lock().unwrap().refused.len() as u64;
+        assert_eq!(lost(), by_callbacks, "each callback's refused put, once");
+        if congestion == CongestionControl::Drop {
             let own = publisher.publish_on_wire_all(
                 "demo/own",
                 &WireKey::literal(),
@@ -441,6 +438,9 @@ fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
             peer.seen(|seen| seen.declares) > declares_before
         });
         sim.rest(&publisher);
+        // A sleep in the line ends with the next look at the KeepAlives where a send makes them
+        // (`Session::keep_in_wait`), and at the clock's first instant that look is due at once.
+        sim.clock().advance_ms(5);
         let ahead = publisher.waits_in_line(0);
         let app = {
             let behind = EngineHold::clone(&publisher);
@@ -449,13 +449,15 @@ fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
             })
         };
         let bound = Instant::now() + Duration::from_secs(30);
-        // Passed over on its one face, it sleeps for what is left of its wait and not for a look.
+        // Passed over on its one face, it sleeps for what is left of its wait, or until the next look at
+        // the KeepAlives, a quarter of a second away, and not for a look at its link's room.
+        const PAST_A_LOOK_US: u64 = 100_000;
         let sleep_us = || publisher.last_sleep_us();
-        while !app.is_finished() && sleep_us() <= 1_000_000 && Instant::now() < bound {
+        while !app.is_finished() && sleep_us() <= PAST_A_LOOK_US && Instant::now() < bound {
             std::thread::yield_now();
         }
         assert!(
-            sleep_us() > 1_000_000,
+            sleep_us() > PAST_A_LOOK_US,
             "a send passed over sleeps until the line moves, not {} us",
             sleep_us()
         );

@@ -52,16 +52,6 @@ pub(super) const fn past_arena<Abi: EngineCallbacks>(limits: &SessionLimits) -> 
     }
 }
 
-/// The rows of each of the application's tables an open under `limits` commits, a guarantee of every
-/// row being all of them.
-#[cfg(feature = "commit-rows")]
-const fn rows_kept(limits: &SessionLimits) -> usize {
-    match limits.open_committed_rows().most() {
-        Some(kept) => kept,
-        None => usize::MAX,
-    }
-}
-
 /// Whether an open under `limits` leaves rows of a table or far blocks of its keys to commit later:
 /// one that leaves none takes its block whole.
 #[cfg(wz_rows_late)]
@@ -73,11 +63,8 @@ pub(super) const fn rows_wait<
     limits: &SessionLimits,
 ) -> bool {
     let keys = limits.key_arena_bytes();
-    #[cfg(feature = "commit-rows")]
-    if rows_kept(limits) < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM {
-        return true;
-    }
-    KeySpace::near_bytes(keys) < keys
+    RegistryRegion::<FaceRec<C, L, Abi>, Abi>::app_rows_wait(limits)
+        || KeySpace::near_bytes(keys) < keys
 }
 
 /// Judge, before the open takes anything, that the span its plan laid out for the faces' table
@@ -250,6 +237,8 @@ pub(in crate::engine) fn reserve_session<
         #[cfg(any(feature = "app-transport", feature = "lookup-walk"))]
         config,
         limits,
+        #[cfg(wz_rows_late)]
+        kinds,
         texts,
         judged,
         #[cfg(all(feature = "grow-with-peers", feature = "reassembly-router"))]
@@ -288,9 +277,12 @@ pub(in crate::engine) fn reserve_session<
     ))]
     super::watch_rows::<Abi>(limits)?;
     #[cfg(feature = "commit-rows")]
-    let rows_kept = rows_kept(limits);
+    let rows_kept = registry::placed::rows_kept(limits);
     #[cfg(wz_rows_late)]
-    let waits = plan.waits(rows_wait::<L, C, Abi>(limits));
+    let waits = plan.waits(
+        rows_wait::<L, C, Abi>(limits),
+        crate::arena::PlacesWait::of(<Abi::Places as wz_capi_port::AbiPlaces>::ROWS, kinds),
+    );
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key space's state), the place its engine is written in,
     // the arena of what the open sizes at run time after it and last the rows its application's half's
@@ -537,9 +529,9 @@ pub(in crate::engine) unsafe fn lend_session<
             },
             counts.kinds,
             #[cfg(wz_rows_late)]
-            wz_session_core::cache_arena::CacheLate::of((*core).holds._state.cache_late()),
+            (*core).holds._state.places_late(),
             #[cfg(not(wz_rows_late))]
-            wz_session_core::cache_arena::CacheLate::WHOLE,
+            wz_capi_port::PlacesLate::WHOLE,
         ));
     }
     // The span of the session's runtime, made in it with its tables, which the plan laid out of the
@@ -593,6 +585,20 @@ pub(in crate::engine) unsafe fn lend_session<
     let engine_rows = table_rows::EngineTableRows::laid(&laid, plan.places().engine_rows_at());
     #[cfg(all(wz_rows_handed, not(wz_rows_apart)))]
     let engine_rows = table_rows::EngineTableRows::inline();
+    // The stores of the unsent replies, one for each place a link may take of those the plan counts.
+    #[cfg(wz_replies_by_link)]
+    let reply_stores = owed::LinkStores::laid(
+        &laid,
+        plan.session().reply_stores_at(),
+        plan.reply_stores(),
+        plan.transport().groups_counted(),
+        // SAFETY: the state's hold was written by the prepare, and nothing else reaches it until the
+        // engine is handed out.
+        #[cfg(wz_rows_late)]
+        unsafe {
+            (*core).holds._state.replies_late()
+        },
+    );
     // The faces' plane, the queryables' plane, the declaration watches and the plain tables' rows
     // lie in the region, each in a field of it no other owner reaches.
     // SAFETY: the state was placed above, and nothing reaches its places' fields but this open,
@@ -690,6 +696,18 @@ pub(in crate::engine) unsafe fn lend_session<
     let links =
         unsafe { &mut *LinkSupervisor::links_at(addr_of_mut!((*core).engine.transport.links)) };
     let records = plan.transport().links_from(&laid);
+    #[cfg(all(wz_rows_late, wz_links_lent))]
+    let records = {
+        let mut records = records;
+        // SAFETY: the block's count was made for the cells of the plan's receive pool, which are the
+        // tables', lent to no link yet, and lies in the block's head as long as they do.
+        unsafe {
+            if let Some(late) = (*core).holds._state.receive_late() {
+                records.tables.leave_rx(late);
+            }
+        }
+        records
+    };
     // The links' receive cells, which the engine shares, and their transmit slots, read before the
     // links are lent the records.
     #[cfg(all(feature = "push", wz_links_lent))]
@@ -783,6 +801,8 @@ pub(in crate::engine) unsafe fn lend_session<
         claim_room,
         #[cfg(wz_rows_handed)]
         engine_rows,
+        #[cfg(wz_replies_by_link)]
+        reply_stores,
         room,
         #[cfg(feature = "connectivity")]
         watchers,

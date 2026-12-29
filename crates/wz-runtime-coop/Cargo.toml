@@ -387,8 +387,8 @@ multicast-send-hold = ["fragment-pacing"]
 # end, which is no loss to a session that says nothing at its end.
 close-tells-peers = ["session-unicast"]
 
-# The two buffers of a stream socket (`so_sndbuf`, `so_rcvbuf`) a `tcp/` or `tls/` endpoint's
-# `#config` states, as upstream's tcp and tls links read them: the reader takes the part where it
+# The two buffers of a socket (`so_sndbuf`, `so_rcvbuf`) a `tcp/` or `tls/` endpoint's
+# `#config` states, as upstream's tcp and tls links read them, and a `udp/` one's: the reader takes the part where it
 # names those keys alone, and a dial or a listener that sizes no socket refuses an endpoint that
 # states one (`stream_link::refuse_stated_options`), so no stack opens a link and leaves a key
 # unapplied. Without it the reader refuses the part as every `#config` of an IP endpoint.
@@ -468,7 +468,11 @@ resource-snapshot = ["dep:wz-session-core", "wz-session-core/resource-snapshot"]
 # (`faces::FaceSession::link_loss`), and a handle on the place of a link's parts reads them through
 # the count it keeps, with no lend of the place (`faces::FaceAt::counted_by`). Without it no face
 # says, and a handle keeps no count for it.
-link-loss-count = []
+link-loss-count = ["wz-session-core?/link-loss-count"]
+# Why a socket refused a send, noted for the write that made it (`wz-session-core`'s
+# `write_failure`): a refused datagram's link stands, so nothing else tells the stack's number.
+# Without it the number goes no further than the log.
+call-cause = ["dep:wz-session-core", "wz-session-core/call-cause"]
 # What each link of a session counted over its life, kept past it (`faces::LinkTotals`): its loss
 # (`link-loss-count`) and its transport counters (`wz-session-core`'s `transport-stats`), read
 # through the count its record keeps and retired into the supervisor's totals when the link is let
@@ -546,6 +550,10 @@ handshake-sieve = []
 # whose one thread reads every session, and `ws`, whose client's frames wait for the answer to its
 # opening request.
 keeps-rest = []
+# `reader-never-waits`: such a link says how long its stream took none of what it is owed
+# (`stream_link::rest`), which the session bounds where `LINK_TX_NO_PROGRESS_MS` is stated. Named by
+# the pico ABI's capability of the same name.
+reader-never-waits = ["keeps-rest", "session-unicast", "wz-session-core/reader-never-waits"]
 # No `session-close-ingress` here: the lifecycle verbs compile only beside a
 # secure channel (decision D2 of docs/session-lifecycle-intent.md), and this
 # runtime cannot promise one, so a feature naming the verbs here would name a
@@ -720,6 +728,9 @@ link-settings = ["dep:wz-session-core", "wz-session-core/link-settings"]
 # The times a link states apart from the session's (`wz-session-core`'s `link-times`): its wait for
 # room and its handshake's exchanges, told to the link as it is made.
 link-times = ["link-settings", "wz-session-core/link-times"]
+# What a link states of the write filters apart from the session's (`wz-session-core`'s
+# `link-write-filter`), told to the link as it is made.
+link-write-filter = ["link-settings", "wz-session-core/link-write-filter"]
 queryable = []
 connectivity = ["wz-session-core?/face-departures"]
 # Each link keeps the subject it was made with: the NICs its stack says its own end sits on
@@ -867,6 +878,7 @@ app-link-lend = "use: A program whose stack receives into a buffer handed to it 
 link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: An address whose handshakes are as many as it admits takes no further link while the other addresses of the node go on taking theirs."
 placed-reads = "use: A stream that holds what it received in memory of its own has its link read it there, and only a batch split between two pieces is copied."
+reader-never-waits = "use: A link that keeps what its peer has not taken says how long that peer has taken nothing, so its session can bound it."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made

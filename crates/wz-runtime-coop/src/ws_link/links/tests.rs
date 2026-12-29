@@ -179,6 +179,17 @@ impl SessionLinks for NoLinks {
         Err(LinkOpenError::AddressInUse)
     }
 
+    fn open_listener_for(
+        &self,
+        _at: Locator,
+        endpoint: &str,
+        row: Option<usize>,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        Err(crate::session_drive::listen_row_tests::answer(
+            endpoint, row,
+        ))
+    }
+
     const RESOLVES: bool = true;
 
     fn resolve(
@@ -606,6 +617,12 @@ fn a_listener_leaves_a_connection_queued_while_its_table_is_full() {
     let mut expected = [0u8; 256];
     let expected_len = write_response(&mut expected, &accept_value(&key)).expect("room");
     assert_eq!(&nets[2].outbox.borrow()[..], &expected[..expected_len]);
+}
+
+/// The stack beside is handed the endpoint and the row of a port that is not this link's.
+#[test]
+fn the_stack_beside_is_handed_an_endpoint_and_its_row() {
+    crate::session_drive::listen_row_tests::the_stack_beside_is_handed_the_row(&stack().0);
 }
 
 /// A listener of no rows takes no connection. Turned red by a listener that takes one its table

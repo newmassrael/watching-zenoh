@@ -17,9 +17,12 @@
 //! (`owed::OwesMark`) to be looked at with what it is owed. The node keeps its turn, and the walk
 //! that looked at them runs it again, whose first put goes to those links alone, from the fragment
 //! a link stopped at. A link that went meanwhile is looked at too, and the put then goes to the links
-//! that stand. A put of the run that nothing takes, a link of the session's or a subscriber of its own,
-//! is answered as one its link lost (`FanoutError::LinkLost`), though one a peer makes by itself with
-//! no link is answered as sent: it was held back, and its program was told it would go.
+//! that stand. A run makes `MOST_PUTS` puts and is then told the same of the next one, to come again
+//! behind a look at one link of the session's: its program may be given more to put meanwhile, and the
+//! thread it is on may be the one that reads that link. A put of the run that nothing takes, a link of
+//! the session's or a subscriber of its own, is answered as one its link lost
+//! (`FanoutError::LinkLost`), though one a peer makes by itself with no link is answered as sent: it
+//! was held back, and its program was told it would go.
 //!
 //! A node may stand for the link its query came by instead (`AfterLink`): while it does, the puts of its
 //! publisher that its program keeps for it (`LeftPut`) pass that link over, and a put of its run
@@ -39,6 +42,8 @@ use wz_platform::os::{self, Mutex};
 #[cfg(wz_owes_answers)]
 use wz_session_core::after_answer::{AfterLink, LinkAsk, LinkOf, LinkRun, MOST_PUTS};
 use wz_session_core::after_answer::{AnswerWaits, LeftPut};
+#[cfg(wz_owes_answers)]
+use wz_session_core::wire_id::RequestId;
 
 #[cfg(wz_owes_answers)]
 use super::room_wait::{link_sender, COMES_BACK};
@@ -72,7 +77,7 @@ pub(super) enum PutBegins {
     #[cfg(wz_owes_answers)]
     ToLink,
     /// The run's last put waits for its links, so this one, behind it, is sent nowhere; nor is one past
-    /// the count of a run that stands for a link ([`LinkRun::begins`]).
+    /// the count of a run ([`LinkRun::begins`], `PutStands::pauses`).
     #[cfg(wz_owes_answers)]
     Behind,
 }
@@ -175,11 +180,11 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         kept
     }
 
-    /// Whether a node waits for the room to go on with the answer to `row` (`AnswerWaits::awaits_room`).
-    #[cfg(wz_answers_go_on)]
-    pub(super) fn awaits_room(&self, row: QueryRow) -> bool {
-        self.waits.load(Ordering::SeqCst)
-            && self.nodes.lock().awaits_room((row.generation, row.rid))
+    /// Whether a node waits for the room to go on with the answer to the query `rid` of the link of
+    /// `generation`, or to any of that link for none (`AnswerWaits::awaits_room`).
+    #[cfg(wz_owes_answers)]
+    pub(super) fn awaits_room(&self, generation: u64, rid: Option<RequestId>) -> bool {
+        self.waits.load(Ordering::SeqCst) && self.nodes.lock().awaits_room(generation, rid)
     }
 
     /// Have `node` stand for the link `of` names, `answers` saying whether its query is answered still
@@ -248,13 +253,17 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// Run each node of a query `over` answers for, once for the query, asked with whether the node
     /// waits for its room and not for its end. A run that puts and found links with no room has `ask`
     /// mark their faces, and runs again once `looked` answers that each was looked at; so does one that
-    /// made its count of puts, which `ask` is told, as its link's room brings no such look. One that came
-    /// again and did not make that put has `leave` let go of what the links keep of it. `call` calls the
-    /// program with each. A node that stands for a link runs as `link` says, asked for and left by the
-    /// same calls. The runs of those make as many puts as one may ([`MOST_PUTS`]) and then no more, but for
+    /// made its count of puts, which `ask` is told, as its link's room brings no such look, and which
+    /// whoever looks runs, not this call. One that came again and did not make that put has `leave` let go
+    /// of what the links keep of it. `call` calls the program with each. A node that stands for a link
+    /// runs as `link` says, asked for and left by the same calls. The runs of those make as many puts as one may ([`MOST_PUTS`]) and then no more, but for
     /// the last of a node whose link went: whoever calls this is stepping a link or in a put of the
     /// program's, and other threads make nodes due meanwhile. Those that are due still then have `ask`
-    /// bring a look at the link of each, which goes on from there. Called with nothing of the session held.
+    /// bring a look at the link of each, which goes on from there.
+    ///
+    /// Nor does it run more of the nodes that put nothing than waited as it began: one that comes due
+    /// meanwhile is run by the call that whoever brought it makes, which counts it among its own, so the
+    /// last of the calls leaves none. Called with nothing of the session held.
     pub(super) fn run(
         &self,
         over: &dyn Fn(bool, QueryRow) -> bool,
@@ -265,18 +274,20 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         #[cfg(wz_owes_answers)] link: &LinkAsk<'_>,
     ) {
         #[cfg(wz_owes_answers)]
-        let mut left = MOST_PUTS;
+        let (mut left, mut rests) = (MOST_PUTS, false);
+        let mut runs = None;
         while self.waits.load(Ordering::SeqCst) {
             let mut nodes = self.nodes.lock();
             #[cfg(wz_owes_answers)]
             nodes.links_looked(&|place| looked(&one_face(place)));
+            let runs = runs.get_or_insert_with(|| nodes.runs_kept());
             let taken = nodes.take_over(
-                &|room, generation, rid| over(room, QueryRow { generation, rid }),
+                &|room, generation, rid| *runs > 0 && over(room, QueryRow { generation, rid }),
                 &|| {
                     #[cfg(wz_owes_answers)]
                     {
                         let faces = *self.stands.lock().faces();
-                        looked(&faces)
+                        !rests && looked(&faces)
                     }
                     // No run of it asked to come again.
                     #[cfg(not(wz_owes_answers))]
@@ -295,6 +306,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                 return;
             };
             let Some(turn) = after.puts() else {
+                *runs = runs.saturating_sub(1);
                 self.outside_run(|| call(after));
                 continue;
             };
@@ -302,13 +314,19 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             call(after);
             self.run_on.store(0, Ordering::Relaxed);
             #[cfg(wz_owes_answers)]
+            let mut paused = None;
+            #[cfg(wz_owes_answers)]
             let again = match self.run_ended() {
+                Some((faces, true, true)) => {
+                    paused = Some(faces);
+                    true
+                }
                 // Asked before the node waits: a look that comes first is read at the next turn here.
-                Some((faces, true)) => {
+                Some((faces, true, false)) => {
                     ask(&faces, false);
                     true
                 }
-                Some((faces, false)) => {
+                Some((faces, false, _)) => {
                     leave(&faces, COMES_BACK);
                     false
                 }
@@ -319,6 +337,14 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             let mut nodes = self.nodes.lock();
             nodes.end_run(turn, again);
             self.tell(&nodes);
+            #[cfg(wz_owes_answers)]
+            if let Some(faces) = paused {
+                // Asked once the node waits, as whoever looks runs it and not this call.
+                drop(nodes);
+                ask(&faces, true);
+                // Looked at already, or its link went: no look comes.
+                rests |= !looked(&faces);
+            }
         }
     }
 
@@ -378,10 +404,15 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         true
     }
 
-    /// What the put of the run that ended stands on (`PutStands::end_run`).
+    /// What the put of the run that ended stands on, and whether that comes again (`PutStands::end_run`)
+    /// and for its count alone.
     #[cfg(wz_owes_answers)]
-    fn run_ended(&self) -> Option<(PutFaces, bool)> {
-        self.stands.lock().end_run()
+    fn run_ended(&self) -> Option<(PutFaces, bool, bool)> {
+        let mut stands = self.stands.lock();
+        let paused = stands.paused();
+        stands
+            .end_run()
+            .map(|(faces, again)| (faces, again, paused))
     }
 
     /// Whether a put has anything to ask of the nodes: a run that puts is under way, on this thread or
@@ -398,6 +429,14 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     pub(super) fn stands_at(&self, at: usize, generation: u64) -> bool {
         self.asks()
             && u32::try_from(at).is_ok_and(|at| self.nodes.lock().stands_for(at, generation))
+    }
+
+    /// Whether no run that puts is under way, on any thread, a callback made in one of its puts among it.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn is_idle(&self) -> bool {
+        self.run_on.load(Ordering::Relaxed) == 0
+            && !self.in_put.load(Ordering::Relaxed)
+            && self.link.load(Ordering::Relaxed).is_null()
     }
 
     /// Whether the calling thread is in a run that puts.
@@ -453,18 +492,31 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         self.runs_here() && self.in_put.load(Ordering::Relaxed)
     }
 
-    /// Begin a put of the calling thread, through the write filter `filter` reads.
+    /// Begin a put of the calling thread, through the write filter `filter` reads. `a_link` answers the face
+    /// of a link that is up, by a look at which a run past its count comes again, or none.
     #[inline(always)]
-    pub(super) fn begin_put(&self, filter: impl FnOnce() -> Option<u32>) -> PutBegins {
+    pub(super) fn begin_put(
+        &self,
+        filter: impl FnOnce() -> Option<u32>,
+        #[cfg(wz_owes_answers)] a_link: &dyn Fn() -> PutFaces,
+    ) -> PutBegins {
         if !self.asks() {
             return PutBegins::Ordinary;
         }
-        self.begin_put_asked(filter())
+        self.begin_put_asked(
+            filter(),
+            #[cfg(wz_owes_answers)]
+            a_link,
+        )
     }
 
     #[cold]
     #[inline(never)]
-    fn begin_put_asked(&self, filter: Option<u32>) -> PutBegins {
+    fn begin_put_asked(
+        &self,
+        filter: Option<u32>,
+        #[cfg(wz_owes_answers)] a_link: &dyn Fn() -> PutFaces,
+    ) -> PutBegins {
         if !self.runs_here() || self.in_put.load(Ordering::Relaxed) {
             return PutBegins::Ordinary;
         }
@@ -482,8 +534,17 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         #[cfg(not(wz_owes_answers))]
         let _ = filter;
         #[cfg(wz_owes_answers)]
-        if self.stands.lock().lacked() {
-            return PutBegins::Behind;
+        {
+            let counted_out = self.stands.lock().counted_out();
+            // Read with nothing taken.
+            let up = counted_out.then(a_link).filter(|up| !up.is_empty());
+            let mut stands = self.stands.lock();
+            if let Some(up) = up {
+                stands.pauses(&up);
+            }
+            if !stands.begins() {
+                return PutBegins::Behind;
+            }
         }
         self.in_put.store(true, Ordering::Relaxed);
         PutBegins::OfRun
@@ -831,6 +892,82 @@ mod tests {
         assert_eq!(keep(4, true), Ok(()));
         drop(table);
         assert_eq!(ran.get(), 2, "the drop ran what waited");
+    }
+
+    /// A call that runs what waits for room comes back though the room of each it ran comes again at
+    /// once, as the looks of other readers bring it: it runs no more than waited as it began, what came
+    /// due meanwhile is left to the next call, and that one runs it. Turned red by a call that goes on
+    /// while a node is due, whose thread reads its own link no more, or by one that leaves what waited.
+    #[test]
+    fn a_call_that_runs_what_waits_for_room_ends_while_room_comes() {
+        const ENOUGH: u32 = 500;
+        struct Program {
+            table: *const Answered<PortCallbacks>,
+            node: Cell<*const AfterAnswer>,
+            ran: Cell<u32>,
+        }
+        impl Program {
+            fn waits(&self, rid: wz_session_core::wire_id::RequestId) {
+                let node = NonNull::new(self.node.get().cast_mut()).expect("the node");
+                let row = QueryRow { generation: 1, rid };
+                // SAFETY: the table stands while a run of its is under way, and the node outlives it.
+                let _ = unsafe { (*self.table).keep(node, row, |_| true) };
+            }
+        }
+        unsafe extern "C" fn waits_again(context: *mut core::ffi::c_void) {
+            // SAFETY: the program below, which outlives the table, as its node does.
+            let program = unsafe { &*context.cast::<Program>() };
+            program.ran.set(program.ran.get() + 1);
+            if program.ran.get() < ENOUGH {
+                for rid in [1, 2, 3] {
+                    program.waits(rid);
+                }
+            }
+        }
+        let place = Box::into_raw(Box::new(
+            core::mem::MaybeUninit::<Answered<PortCallbacks>>::uninit(),
+        ));
+        let place = place.cast::<Answered<PortCallbacks>>();
+        // SAFETY: the box's memory is a table's, and stays where it is until the box is dropped.
+        let table = unsafe {
+            Answered::init_at(NonNull::new_unchecked(place), UnmadeRows::for_a_test(0xa5));
+            Box::from_raw(place)
+        };
+        let program = Program {
+            table: core::ptr::from_ref(&*table),
+            node: Cell::new(core::ptr::null()),
+            ran: Cell::new(0),
+        };
+        let context = core::ptr::from_ref(&program).cast_mut().cast();
+        let node = AfterAnswer::awaiting(waits_again, context, wz_capi_port::Awaited::Room);
+        program.node.set(&node);
+        let run = |came: bool| {
+            table.run(
+                &|room, _| room && came,
+                &PortCallbacks::run_after,
+                #[cfg(wz_owes_answers)]
+                &|_| true,
+                #[cfg(wz_owes_answers)]
+                &|_, _| unreachable!("no run of the table puts"),
+                #[cfg(wz_owes_answers)]
+                &|_, _| unreachable!("no run of the table puts"),
+                #[cfg(wz_owes_answers)]
+                &LinkAsk {
+                    over: &|_, _| unreachable!("no node stands for a link"),
+                    stands: &|_, _| unreachable!("no node stands for a link"),
+                    asks: &|_| unreachable!("no node stands for a link"),
+                    lost: &|_, _, _| unreachable!("no node stands for a link"),
+                },
+            );
+            program.ran.replace(0)
+        };
+        program.waits(1);
+        assert_eq!(run(false), 0, "CONTROL: no room came");
+        assert_eq!(run(true), 1, "one waited");
+        assert_eq!(run(true), 3, "as many as waited");
+        program.ran.set(ENOUGH);
+        drop(table);
+        assert_eq!(program.ran.get(), ENOUGH + 3, "the drop ran what waited");
     }
 
     /// A call that runs the nodes of links comes back though each run finds another due, as the puts of
