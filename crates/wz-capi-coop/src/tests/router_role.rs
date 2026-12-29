@@ -5234,18 +5234,17 @@ mod node_shared_key_ids {
         });
     }
 
-    /// The CONTROL of the test above: the same world with a node that holds no dictionary, which B's
-    /// `shared` vouches for, reads none of B's ids, and routes the literal alone.
+    /// The same world with a node that holds no dictionary, which B's `shared` vouches for: B
+    /// declares it each entry before the put that names a key by it, so the node reads and routes all
+    /// three. Turned red by an entry a silent peer is not told (`LinkKeys::owes_entry`): the node and
+    /// C hear the mark alone.
     #[test]
-    fn a_node_without_the_dictionary_routes_no_put_by_shared_ids() {
+    fn a_node_without_the_dictionary_is_told_the_entries_and_routes_the_puts_by_them() {
         each_seed(|seed| {
             let [at_node, at_c] = heard_from_a_face_taken(seed, false);
-            assert_eq!(
-                at_node,
-                [b"mark".to_vec()],
-                "the node hears the literal alone"
-            );
-            assert_eq!(at_c, [b"mark".to_vec()], "C hears the literal alone");
+            let all = [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()];
+            assert_eq!(at_node, all, "the node's own subscriber hears all three");
+            assert_eq!(at_c, all, "C hears all three, routed to its face");
         });
     }
 
@@ -5356,12 +5355,15 @@ mod node_shared_key_ids {
         });
     }
 
-    /// The CONTROL of the test above: a node that holds no dictionary attaches the same face and
-    /// reads the literal alone.
+    /// A node that holds no dictionary attaches the same face, is told each entry before the put that
+    /// names a key by it and reads all three. Turned red as the test of a face such a node took is.
     #[test]
-    fn a_node_without_the_dictionary_reads_no_put_by_shared_ids_on_a_face_it_attached() {
+    fn a_node_without_the_dictionary_is_told_the_entries_on_a_face_it_attached() {
         each_seed(|seed| {
-            assert_eq!(heard_on_a_face_attached(seed, false), [b"mark".to_vec()]);
+            assert_eq!(
+                heard_on_a_face_attached(seed, false),
+                [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()],
+            );
         });
     }
 
