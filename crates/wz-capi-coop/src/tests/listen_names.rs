@@ -12,6 +12,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use wz_capi_port::SessionDrive;
+use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::transport_refusal::{DialRefused, LinkOpenError};
 use wz_session_core::WhatAmI;
 
@@ -71,6 +72,11 @@ fn refused(why: Refusal) -> Option<OpenError> {
     )))
 }
 
+/// The refusal of a host the resolver answers no address of.
+fn nowhere() -> Refusal {
+    Refusal::Link(LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::NameNotFound, 0)))
+}
+
 /// The port is bound on the first address the resolver answers, and on the next where the first
 /// is held; with both held the open is refused as the last was. Turned red by a listener that
 /// tries the first address alone, or one that reads an address alone (`TransportState::listen_row`).
@@ -113,7 +119,7 @@ fn a_port_whose_host_resolves_later_is_bound_by_the_opens_retry() {
     sim.name_host_after(1, "node.lab", &[SESSION_HOST]);
     assert_eq!(
         listening_on(&sim, NAMED).err(),
-        refused(Refusal::Link(LinkOpenError::Refused)),
+        refused(nowhere()),
         "CONTROL: tried once"
     );
     sim.name_host_after(1, "node.lab", &[SESSION_HOST]);
@@ -217,10 +223,7 @@ fn a_host_resolved_later_is_dialled_by_the_opens_retry() {
 #[test]
 fn a_host_nothing_answers_refuses_the_open() {
     let sim = Sim::new(1);
-    assert_eq!(
-        listening_on(&sim, NAMED).err(),
-        refused(Refusal::Link(LinkOpenError::Refused))
-    );
+    assert_eq!(listening_on(&sim, NAMED).err(), refused(nowhere()));
     sim.name_host("node.lab", &[SESSION_HOST]);
     let config = client_config()
         .with(|config| CoopConfig {
