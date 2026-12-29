@@ -3169,13 +3169,18 @@ fn what_an_answers_end_runs_waits_for_no_room() {
         waited: core::cell::Cell<Option<bool>>,
     }
     impl Runs<'_> {
-        /// Whether a reply past those held for the link waited before it was refused.
+        /// Whether the first reply past those held for the link waited before it was refused. The one
+        /// after it says nothing: in a wait outside the run the replies held may spend their own,
+        /// and a query that lost one refuses the rest at once.
         fn waits_when_full(&self) -> bool {
-            while reply_kept(self.engine, self.row, "demo/run/b", &[0x5a; 512]).is_ok() {}
-            let _ = self.sim.take_waits();
-            let past = reply_kept(self.engine, self.row, "demo/run/b", &[0x5a; 512]);
-            assert_eq!(past, Err(ReplyError::NoRoom));
-            self.sim.take_waits().iter().any(|&wait| wait > 0)
+            loop {
+                let _ = self.sim.take_waits();
+                if let Err(refused) = reply_kept(self.engine, self.row, "demo/run/b", &[0x5a; 512])
+                {
+                    assert_eq!(refused, ReplyError::NoRoom);
+                    return self.sim.take_waits().iter().any(|&wait| wait > 0);
+                }
+            }
         }
     }
     unsafe extern "C" fn run(context: *mut core::ffi::c_void) {
