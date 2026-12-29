@@ -3497,16 +3497,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         core: &mut EngineState<L, C, Abi>,
         declare: LentDeclare<'_, '_, '_>,
     ) -> bool {
-        use wz_codecs::declare::DeclareViewVariant as Body;
         // One no member said names the very row it takes away.
         let Some(group) = self.group.as_ref().filter(|group| !group.left) else {
             return false;
         };
         let (at, sender) = (self.records.face.at(), declare.sender());
-        let (id, asks) = match &declare.view().body {
-            Body::CodecZenohDeclToken(decl) => (decl.id, group.notes.stands_beside(sender)),
-            Body::CodecZenohUndeclToken(undecl) => (undecl.id, undecl.id != 0),
-            _ => return false,
+        let named = wz_session_core::declare::remote::named_token(declare.view());
+        let Some((id, taken_back)) = named else {
+            return false;
+        };
+        let asks = if taken_back {
+            id != 0
+        } else {
+            group.notes.stands_beside(sender)
         };
         let id = wz_session_core::wire_id::sender_entity_id(sender, id);
         let place = core.faces.get(at).filter(|_| asks);

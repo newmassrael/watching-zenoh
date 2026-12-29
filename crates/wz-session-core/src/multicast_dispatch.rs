@@ -887,7 +887,9 @@ impl NodeDebt {
             self.tokens.store(tokens, Ordering::Relaxed);
             // Asked for its tokens after all, whichever member they were asked for.
             self.set(self.at(), self.why() & !Self::WHY_BESIDE);
-        } else if self.why() == Self::WHY_JOINED | Self::WHY_MISSED {
+        } else if self.why() == Self::WHY_JOINED | Self::WHY_MISSED
+            && self.tokens.load(Ordering::Relaxed) == 0
+        {
             // Asked at another member's JOIN: its answer is none to the session's own asks for
             // tokens, whose answer it may have said ahead of the JOIN it was met by.
             self.step(Self::OWED, Self::HOLED);
