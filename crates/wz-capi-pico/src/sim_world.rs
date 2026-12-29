@@ -548,10 +548,21 @@ impl World {
     /// call that waits on this thread for room no turn brings ends its wait.
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "segment-sender",
-        feature = "transfer-sender",
-        feature = "replay-cache",
-        feature = "link-facts",
+        any(
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            ),
+            all(
+                feature = "multi-thread",
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            )
+        ),
         feature = "config-policy",
         feature = "config-limits"
     ))]
@@ -660,6 +671,19 @@ impl World {
                 self.reading()
             )
         })
+    }
+
+    /// The listening session, driven by the application (`zext_config_set_drive`): a put a link of
+    /// its has no room for waits for none.
+    #[cfg(all(
+        feature = "multi-thread",
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer"
+    ))]
+    pub(crate) fn listening_driven(self: &Arc<Self>) -> Node {
+        self.open(Z_CONFIG_LISTEN_KEY, true)
     }
 
     /// The listening session, driven by the application, whose listener's open the program answers
@@ -866,10 +890,21 @@ impl World {
     /// [`Self::read_again`].
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "segment-sender",
-        feature = "transfer-sender",
-        feature = "replay-cache",
-        feature = "link-facts",
+        any(
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            ),
+            all(
+                feature = "multi-thread",
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            )
+        ),
         feature = "config-policy",
         feature = "config-limits"
     ))]
@@ -887,10 +922,21 @@ impl World {
     /// ends that send to it writable.
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "segment-sender",
-        feature = "transfer-sender",
-        feature = "replay-cache",
-        feature = "link-facts",
+        any(
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            ),
+            all(
+                feature = "multi-thread",
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            )
+        ),
         feature = "config-policy",
         feature = "config-limits"
     ))]

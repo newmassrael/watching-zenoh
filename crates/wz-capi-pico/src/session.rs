@@ -8883,11 +8883,15 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
         Refusal::KeyUnread => crate::result::Z_ERR_CONFIG_LOCATOR_INVALID,
         // A lookup that found no node in its window, as pico's open that scouted nobody
         // (`vendor/zenoh-pico/src/net/session.c` @ `ret = _Z_ERR_SCOUT_NO_RESULTS;`), and one whose
-        // Scout did not leave, which pico's scout answers with no Hello as well
-        // (`vendor/zenoh-pico/src/session/scout.c` @
-        // `if (_z_scout_send(&scout, what, &zid) != _Z_RES_OK) {`). The log names which.
+        // Scout did not leave, or whose sockets failed after it did, which pico's scout answers
+        // with no Hello as well (`vendor/zenoh-pico/src/session/scout.c` @
+        // `if (_z_scout_send(&scout, what, &zid) != _Z_RES_OK) {` and
+        // `_Z_ERROR("Failed to receive scouting message from link %zu: %d", i, ret);`). The log
+        // names which.
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-        Refusal::NoNodeFound | Refusal::ScoutNotSent => crate::result::Z_ERR_SCOUT_NO_RESULTS,
+        Refusal::NoNodeFound | Refusal::ScoutNotSent | Refusal::ScoutSocketsLost => {
+            crate::result::Z_ERR_SCOUT_NO_RESULTS
+        }
         // A node the lookup found whose locators name no link this build carries: the endpoints a
         // config states are judged before the open (`crate::endpoint::checked`), so only
         // a found one reaches the walk so, and pico's open answers it as it answers a stated one
@@ -9277,7 +9281,11 @@ mod coop_open_refusal_tests {
             Z_ERR_TRANSPORT_OPEN_FAILED,
             "CONTROL"
         );
-        for none in [Refusal::NoNodeFound, Refusal::ScoutNotSent] {
+        for none in [
+            Refusal::NoNodeFound,
+            Refusal::ScoutNotSent,
+            Refusal::ScoutSocketsLost,
+        ] {
             assert_eq!(
                 first(none),
                 crate::result::Z_ERR_SCOUT_NO_RESULTS,
@@ -9442,7 +9450,9 @@ mod coop_open_refusal_tests {
 /// dropped one, or one never opened) has nothing to close and answers `Z_OK`, as zenoh-pico's
 /// does (`vendor/zenoh-pico/src/api/api.c` @
 /// `z_result_t z_close(z_loaned_session_t *zs, const z_close_options_t *options) {`); a null pointer, which
-/// zenoh-pico reads through, answers `Z_ERR_NULL`.
+/// zenoh-pico reads through, answers `Z_ERR_NULL`. Returns once every drop of a closure of the
+/// session is over, one that runs on another thread too, except when called from inside such a drop:
+/// the caller must hold no lock that a drop waits for.
 #[no_mangle]
 pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c_void) -> ZResult {
     // SAFETY: the caller's: `zs` is null or a live loan, whose word is read here alone.
@@ -9647,7 +9657,7 @@ pub unsafe extern "C" fn z_session_take(dst: *mut z_owned_session_t, src: *mut z
 }
 
 /// Drop an owned session (pico `z_session_drop`): closes (if not already) and
-/// frees the `SessionState`.
+/// frees the `SessionState`. Waits for the drops of the session's closures as [`z_close`] does.
 #[no_mangle]
 pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
     crate::abi::owned_row!(drop z_owned_session_t, z_session_drop);

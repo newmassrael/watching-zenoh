@@ -52,6 +52,11 @@ mod owed;
     feature = "multicast-send-hold"
 ))]
 mod turns;
+#[cfg(all(
+    feature = "liveliness",
+    any(feature = "app-transport", feature = "multicast-send-hold")
+))]
+mod untold;
 
 /// What a droppable put waits for room, at most, in microseconds.
 const DROP_WAIT: u64 = 20_000;
@@ -484,6 +489,111 @@ fn a_put_that_states_a_retry_is_sent_to_its_group_once_and_pauses_for_nothing() 
     });
 }
 
+/// The group socket of a program's stack, which takes every datagram until it is full, and then
+/// none, answering would-block.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+#[derive(Default)]
+struct ProgramSocket {
+    full: std::sync::atomic::AtomicBool,
+    /// The group's link, once it was joined.
+    #[cfg(feature = "liveliness")]
+    link: std::sync::Mutex<Option<wz_session_core::app_link_table::LinkHandle>>,
+    /// What it took, in order.
+    #[cfg(feature = "liveliness")]
+    took: std::sync::Mutex<Vec<Vec<u8>>>,
+}
+
+/// The links of a session over a program's stack, whose entropy is the world's.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+type ProgramLinks = crate::tests::AppLinks<super::sim::SeededEntropy>;
+
+/// A member of the world `sim` whose group a program's stack carries, the socket it carries it by
+/// and its transport: holding what the full socket refuses where the build has the hold and `holds` turns it on.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+fn open_on_program_socket(
+    sim: &Sim,
+    holds: bool,
+) -> (
+    std::sync::Arc<ProgramSocket>,
+    wz_session_core::app_transport::TransportHold,
+    EngineHold<crate::Session<ProgramLinks, super::sim::SetClock>>,
+) {
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    use super::group_stack::{member_config, GROUP};
+    use crate::tests::app_links;
+    use wz_session_core::app_link_table::{
+        AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
+    };
+    use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+
+    struct Filling(Arc<ProgramSocket>);
+
+    impl AppPort for Filling {
+        fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
+            if kind == AppLinkKind::Group && locator == GROUP {
+                #[cfg(feature = "liveliness")]
+                {
+                    *self.0.link.lock().unwrap() = Some(link);
+                }
+                #[cfg(not(feature = "liveliness"))]
+                let _ = link;
+                ProgramOpen::Up
+            } else {
+                ProgramOpen::Refused
+            }
+        }
+
+        fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+            if self.0.full.load(Ordering::SeqCst) {
+                return ProgramSend::WouldBlock;
+            }
+            #[cfg(feature = "liveliness")]
+            self.0.took.lock().unwrap().push(bytes.to_vec());
+            ProgramSend::Wrote(bytes.len())
+        }
+
+        fn close(&self, _link: LinkHandle) {}
+    }
+
+    let socket = Arc::<ProgramSocket>::default();
+    let transport =
+        AppTransport::over_port(AppLinkTable::new(), Filling(Arc::clone(&socket)), None);
+    let mut config = member_config(1, GROUP);
+    config.groups[0].profile.join_interval_ms = 60_000;
+    let policy = crate::engine::resolve_policy(&config);
+    #[cfg(feature = "multicast-send-hold")]
+    let policy = {
+        let mut policy = policy;
+        policy
+            .select_multicast_send_hold(MulticastSendHold::from(holds))
+            .expect("a build carrying multicast-send-hold admits it on");
+        policy
+    };
+    #[cfg(not(feature = "multicast-send-hold"))]
+    assert!(!holds, "a build with no hold holds nothing");
+    let links: ProgramLinks = app_links(SessionTransport::new(transport.clone(), &config.limits));
+    let member = crate::Session::<_, super::sim::SetClock>::open_stated_under(
+        links,
+        sim.clock(),
+        sim.entropy(),
+        config,
+        policy,
+    )
+    .expect("the member joins");
+    (socket, transport, member)
+}
+
 /// The replies written to a group under its row's send place are offered at once, with no wait
 /// for the socket, which a sender of the group may wait on with that place held: on a full socket
 /// each is dropped and charged to the transport's drops, as the tokio engine's group charges every
@@ -494,43 +604,10 @@ fn a_put_that_states_a_retry_is_sent_to_its_group_once_and_pauses_for_nothing() 
 #[cfg(all(feature = "app-transport", feature = "transport-stats"))]
 #[test]
 fn replies_the_full_socket_has_no_room_for_are_the_transports_drops() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
-    use super::group_stack::{member_config, GROUP};
-    use super::sim::{SeededEntropy, SetClock};
-    use crate::tests::{app_links, AppLinks};
-    use wz_session_core::app_link_table::{
-        AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
-    };
-    use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+    use std::sync::atomic::Ordering;
     use wz_session_core::owned_send::OwnedSend;
 
     const REPLIES: usize = 3;
-
-    /// A program's stack whose group socket takes every datagram until it is full, and then none,
-    /// answering would-block.
-    struct Filling(Arc<AtomicBool>);
-
-    impl AppPort for Filling {
-        fn open(&self, _link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-            if kind == AppLinkKind::Group && locator == GROUP {
-                ProgramOpen::Up
-            } else {
-                ProgramOpen::Refused
-            }
-        }
-
-        fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-            if self.0.load(Ordering::SeqCst) {
-                ProgramSend::WouldBlock
-            } else {
-                ProgramSend::Wrote(bytes.len())
-            }
-        }
-
-        fn close(&self, _link: LinkHandle) {}
-    }
 
     let reply = || {
         let push = wz_session_core::push_build::build_push_literal_with_meta(
@@ -543,36 +620,14 @@ fn replies_the_full_socket_has_no_room_for_are_the_transports_drops() {
     };
     let on_a_full_socket = |seed, holds: bool| {
         let sim = Sim::new(seed);
-        let full = Arc::new(AtomicBool::new(false));
-        let transport =
-            AppTransport::over_port(AppLinkTable::new(), Filling(Arc::clone(&full)), None);
-        let config = member_config(1, GROUP);
-        let policy = crate::engine::resolve_policy(&config);
-        #[cfg(feature = "multicast-send-hold")]
-        let policy = {
-            let mut policy = policy;
-            policy
-                .select_multicast_send_hold(MulticastSendHold::from(holds))
-                .expect("a build carrying multicast-send-hold admits it on");
-            policy
-        };
-        let links: AppLinks<SeededEntropy> =
-            app_links(SessionTransport::new(transport, &config.limits));
-        let member = crate::Session::<_, SetClock>::open_stated_under(
-            links,
-            sim.clock(),
-            sim.entropy(),
-            config,
-            policy,
-        )
-        .expect("the member joins");
+        let (socket, _transport, member) = open_on_program_socket(&sim, holds);
         member.stage_group_replies(1, reply);
         assert_eq!(
             member.transport_stats().tx.n_dropped,
             0,
             "CONTROL: a socket with room takes a reply"
         );
-        full.store(true, Ordering::SeqCst);
+        socket.full.store(true, Ordering::SeqCst);
         member.stage_group_replies(REPLIES, reply);
         assert_eq!(
             member.transport_stats().tx.n_dropped,

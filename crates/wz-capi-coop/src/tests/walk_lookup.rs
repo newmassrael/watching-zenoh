@@ -231,11 +231,13 @@ std::thread_local! {
     static SPENT: RefCell<Option<SetClock>> = const { RefCell::new(None) };
 }
 
-/// The world's lookup socket on a host that takes `TAKES_MS` to open it and, where not `SENDS`,
-/// sends nothing by it.
-struct Opening<const TAKES_MS: u64, const SENDS: bool>(LookSocket<SimUdpSocket>);
+/// The world's lookup socket on a host that takes `TAKES_MS` to open it, sends nothing by it where
+/// not `SENDS`, and loses it before it is read where not `KEEPS`.
+struct Opening<const TAKES_MS: u64, const SENDS: bool, const KEEPS: bool>(LookSocket<SimUdpSocket>);
 
-impl<const TAKES_MS: u64, const SENDS: bool> LookupSockets for Opening<TAKES_MS, SENDS> {
+impl<const TAKES_MS: u64, const SENDS: bool, const KEEPS: bool> LookupSockets
+    for Opening<TAKES_MS, SENDS, KEEPS>
+{
     fn open(ask: &ScoutAsk, sockets: &AskSockets<'_>) -> Option<Self> {
         SPENT.with(|clock| {
             if let Some(clock) = &*clock.borrow() {
@@ -250,11 +252,13 @@ impl<const TAKES_MS: u64, const SENDS: bool> LookupSockets for Opening<TAKES_MS,
     }
 
     fn drain(&mut self, buffer: &mut [u8], taker: &mut Taker<'_>) {
-        self.0.drain(buffer, taker);
+        if KEEPS {
+            self.0.drain(buffer, taker);
+        }
     }
 
     fn gone(&self) -> bool {
-        self.0.gone()
+        !KEEPS || self.0.gone()
     }
 
     fn wait(&mut self, ms: u32) {
@@ -282,29 +286,42 @@ fn a_walk_whose_sockets_open_slowly_opens_to_the_node_that_answers() {
     SPENT.with(|clock| *clock.borrow_mut() = Some(sim.clock()));
     let _router = sim.stand_in(CatchAll::None);
     let node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
-    let slow = LookupPort::of::<Opening<{ BUDGET_MS + 20 }, true>>();
+    let slow = LookupPort::of::<Opening<{ BUDGET_MS + 20 }, true, true>>();
     let engine = opened(&sim, looking_by(&sim, slow)).expect("the walk opens to the node found");
     assert_eq!((engine.faces_up(), node.scouts()), (1, 1));
     SPENT.with(|clock| *clock.borrow_mut() = None);
 }
 
-/// An open whose Scout no socket sent is refused as one that asked nobody, not as one nobody
-/// answered, though a node was there to answer. Turned red by the two kept as one refusal.
+/// An open whose Scout no socket sent, and one whose socket is lost after its Scout left, are each
+/// refused as that, not as one nobody answered, though a node was there to answer. Turned red by
+/// either kept as `NoNodeFound`.
 #[test]
-fn a_walk_whose_scout_is_not_sent_says_so() {
-    let sim = Sim::new(SEED);
-    let _router = sim.stand_in(CatchAll::None);
-    let node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
-    let mute = LookupPort::of::<Opening<0, false>>();
-    let refused = opened(&sim, looking_by(&sim, mute)).err();
-    assert_eq!(
-        refused,
-        Some(OpenError::Unreachable(EndpointRefusal::new(
-            EndpointAt::Dial(0),
-            Refusal::ScoutNotSent
-        )))
-    );
-    assert_eq!(node.scouts(), 0, "CONTROL: no Scout left");
+fn a_walk_that_could_hear_no_node_does_not_say_that_nobody_answered() {
+    for (port, why, scouts) in [
+        (
+            LookupPort::of::<Opening<0, false, true>>(),
+            Refusal::ScoutNotSent,
+            0,
+        ),
+        (
+            LookupPort::of::<Opening<0, true, false>>(),
+            Refusal::ScoutSocketsLost,
+            1,
+        ),
+    ] {
+        let sim = Sim::new(SEED);
+        let _router = sim.stand_in(CatchAll::None);
+        let node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
+        let refused = opened(&sim, looking_by(&sim, port)).err();
+        assert_eq!(
+            refused,
+            Some(OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                why
+            )))
+        );
+        assert_eq!(node.scouts(), scouts, "CONTROL: {why:?}");
+    }
 }
 
 /// A node that answers for another node than the one reached where it says is not opened to: the
