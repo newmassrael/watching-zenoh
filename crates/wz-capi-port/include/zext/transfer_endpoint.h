@@ -277,7 +277,9 @@ typedef struct zext_transfer_endpoint_options_t {
                             its place, each from its node up to the one
                             that says it is the last, where the protocol
                             has one say so, and named for that long since
-                            it failed too. That last one is told ZEXT_TRANSFER_EVENT_FAILED
+                            it failed too. Its node is the one at the far
+                            end of the link a sample came over, where the
+                            program names it. That last one is told ZEXT_TRANSFER_EVENT_FAILED
                             again, of 0 bytes: what it ended may have been
                             the next message, sent again under the name */
   uint32_t put_bytes;    /* the most bytes of one sample it puts; 0 the

@@ -1340,6 +1340,13 @@ mod tests {
             assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_FAILED));
             assert_eq!(event.failure, ZEXT_TRANSFER_FAILURE_LEASE);
             hand(1, b"ready", late_ms);
+            // Told once more, as what was passed over may have been another message.
+            let told = zext_transfer_endpoint_next_event(this, &mut event);
+            assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_FAILED));
+            assert_eq!(
+                (event.failure, event.bytes),
+                (ZEXT_TRANSFER_FAILURE_LEASE, 0)
+            );
             let told = zext_transfer_endpoint_next_event(this, &mut event);
             assert_ne!(told, Z_OK, "{:?}", event.kind);
             hand(1, b"stop", late_ms);
