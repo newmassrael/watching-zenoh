@@ -3337,6 +3337,96 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// A session of a host's library holds more advanced publishers and subscribers at once than a
+    /// microcontroller's image keeps, a cache and a miss detection of its own to each publisher and a
+    /// hold-back to each subscriber: every one is declared, takes a put and is undeclared, its closure
+    /// let go of once. Turned red by a host's count of either under the pairs held here.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    #[cfg(feature = "link-tcp")]
+    fn a_session_holds_many_advanced_publishers_and_subscribers() {
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use wz_session_core::caps;
+
+        /// Pairs of a publisher and a subscriber, each pair on a key of its own: a host's, or as many
+        /// as a build whose caches are a microcontroller's admits.
+        const PAIRS: usize = if caps::ADVANCED_CACHE_BYTES >= 1 << 20 {
+            32
+        } else {
+            caps::MAX_ADVANCED_SUBSCRIBERS
+        };
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: an options struct is plain data, filled with pico's defaults here.
+        let mut asked: ze_advanced_subscriber_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: `asked` is live.
+        unsafe { ze_advanced_subscriber_options_default(&mut asked) };
+        asked.recovery.is_enabled = true;
+        let mut options = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        options.cache.is_enabled = true;
+        let dropped: [AtomicUsize; PAIRS] = core::array::from_fn(|_| AtomicUsize::new(0));
+        let held: Vec<_> = dropped
+            .iter()
+            .enumerate()
+            .map(|(pair, dropped)| {
+                let key = std::ffi::CString::new(format!("demo/adv/many/{pair}")).expect("no NUL");
+                // SAFETY: a view is plain data, and the text outlives the declarations.
+                let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+                // SAFETY: as above.
+                let viewed =
+                    unsafe { crate::keyexpr::z_view_keyexpr_from_str(&mut view, key.as_ptr()) };
+                assert_eq!(viewed, Z_OK);
+                let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+                let mut callback = counted_sample_closure(dropped);
+                // SAFETY: every pointer is live for the declaration, which copies the key and takes
+                // the closure.
+                let code = unsafe {
+                    ze_declare_advanced_subscriber(
+                        loaned,
+                        &mut subscriber,
+                        crate::keyexpr::z_view_keyexpr_loan(&view),
+                        &mut callback,
+                        &mut asked,
+                    )
+                };
+                assert_eq!(code, Z_OK, "subscriber {pair}");
+                let publisher = declared_advanced_publisher(loaned, &key, &options);
+                (publisher, subscriber)
+            })
+            .collect();
+        for (publisher, _) in &held {
+            assert_eq!(put_through_door(publisher), Z_OK);
+        }
+        for (mut publisher, mut subscriber) in held {
+            // SAFETY: both are live and owned here, and given up by these calls.
+            unsafe {
+                assert_eq!(
+                    ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
+                    Z_OK
+                );
+                assert_eq!(
+                    ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
+                    Z_OK
+                );
+            }
+        }
+        assert!(dropped
+            .iter()
+            .all(|dropped| dropped.load(Ordering::SeqCst) == 1));
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// The `@adv` key a publisher's metadata ends is declared as it is made of keys already judged,
     /// as zenoh-pico declares it, one a zenoh-pico peer's canonizer stops on included. Turned red
     /// by a judgement of the `@adv` key where it is declared (`advanced_block.rs`,

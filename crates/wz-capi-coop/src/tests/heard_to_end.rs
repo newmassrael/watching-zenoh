@@ -807,3 +807,222 @@ fn a_peer_is_heard_by_the_parts_of_a_batch() {
         assert_eq!(engine.faces_up(), 0, "a lease after (seed {seed:#x})");
     });
 }
+
+/// A peer that lost its link and comes back on a new one speaks after itself: what the old link
+/// still holds unread is handed before anything the new link carries, though the peer dials, ends
+/// its handshake and puts while the old values are read. Read by one thread, by several where the
+/// build has both, and in a build of one thread by reads of one unit too. Turned red by a session
+/// that reads a link of a node while an ended one of the same node still holds input.
+#[test]
+fn a_peers_new_link_speaks_after_what_its_old_one_left() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_capi_port::SessionDrive;
+    use wz_session_core::WhatAmI;
+
+    /// The values the old link holds, more than several passes take, and the new link's.
+    const OLD: usize = 200;
+    const NEW: usize = 40;
+    static NUMBERED: [u8; OLD + NEW] = {
+        let mut values = [0; OLD + NEW];
+        let mut at = 0;
+        while at < OLD + NEW {
+            values[at] = at as u8;
+            at += 1;
+        }
+        values
+    };
+    const PEER: u8 = 0xc1;
+    let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let ways: &[(bool, bool)] = if cfg!(wz_leaders) {
+        &[(false, false), (true, false)]
+    } else if cfg!(feature = "threads") {
+        &[(false, false)]
+    } else {
+        &[(false, false), (false, true)]
+    };
+    each_seed(|seed| {
+        for &(several, one_unit) in ways {
+            for leaves in [Leaves::End, Leaves::CloseThenEnd, Leaves::ResetBehind] {
+                let sim = Sim::new(seed);
+                let config = super::client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{listener}")]);
+                #[cfg(not(wz_leaders))]
+                let engine = sim.open_ip(config);
+                #[cfg(wz_leaders)]
+                let engine = {
+                    use wz_session_core::policy::ConcurrentReads;
+                    let mut policy = crate::engine::resolve_policy(&config);
+                    policy
+                        .select_concurrent_reads(if several {
+                            ConcurrentReads::On
+                        } else {
+                            ConcurrentReads::Off
+                        })
+                        .expect("a build with concurrent reads admits either");
+                    sim.open_ip_under(config, policy)
+                };
+                let old = sim.tcp_stand_in_dialling(host, listener, PEER, WhatAmI::Client);
+                sim.reads_until(&engine, "the peer's first link", || {
+                    engine.faces_up() == 1 && old.established()
+                });
+                let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+                let into = Arc::clone(&heard);
+                engine
+                    .declare_entity_on_wire(
+                        KEY,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                                into.lock().unwrap().push(sample.payload[0]);
+                            }),
+                        ),
+                    )
+                    .expect("the session declares the subscriber");
+                sim.rest(&engine);
+                for at in 0..OLD {
+                    old.push(KEY, &NUMBERED[at..=at]);
+                    old.turn_alone();
+                }
+                old.freeze();
+                let bound = sim
+                    .dialled_from(host, listener)
+                    .expect("the peer dialled from its host");
+                leave_stream_beside(bound, leaves);
+                let new = sim.tcp_stand_in_dialling(host, listener, PEER, WhatAmI::Client);
+                let mut put = false;
+                let mut held_at_put = 0;
+                for _ in 0..4 * (OLD + NEW) {
+                    if heard.lock().unwrap().len() == OLD + NEW {
+                        break;
+                    }
+                    if !put && new.established() {
+                        put = true;
+                        held_at_put = OLD.saturating_sub(heard.lock().unwrap().len());
+                        for at in OLD..OLD + NEW {
+                            new.push(KEY, &NUMBERED[at..=at]);
+                            new.turn_alone();
+                        }
+                    }
+                    let _ = SessionDrive::read(&*engine, one_unit);
+                    super::sim::turn_beside();
+                }
+                assert_eq!(
+                    *heard.lock().unwrap(),
+                    NUMBERED,
+                    "{leaves:?}, read by several: {several}, of one unit: {one_unit}, \
+                     {held_at_put} of the old link's unread as the new one spoke (seed {seed:#x})"
+                );
+                SessionDrive::close(&*engine);
+            }
+        }
+    });
+}
+
+/// A new link of a peer whose older one stands is read at once where the older one holds nothing, and
+/// where that one is never read dry it is read once its own lease ran, and no later for good. Turned
+/// red by a hold of the new link with no bound (`Session::waits_for_older`), by one that lasts a
+/// lease whatever the older link holds, and, in the busy case, by no hold at all.
+#[test]
+fn a_new_link_waits_for_an_older_one_that_is_never_dry_a_lease_at_most() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::WhatAmI;
+
+    const PEER: u8 = 0xc1;
+    const STEPS_A_LEASE: u64 = 8;
+    /// The values the older link brings before each read, more than a run of a walk takes.
+    const FEED: usize = 2 * MOST;
+    const OLD: u8 = 1;
+    const NEW: u8 = 2;
+    let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    each_seed(|seed| {
+        for busy in [false, true] {
+            let sim = Sim::new(seed);
+            let engine = sim.open_ip(
+                super::client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{listener}")]),
+            );
+            let old = sim.tcp_stand_in_dialling(host, listener, PEER, WhatAmI::Client);
+            sim.reads_until(&engine, "the peer's first link", || {
+                engine.faces_up() == 1 && old.established()
+            });
+            let heard: Arc<Mutex<[usize; 3]>> = Arc::default();
+            let into = Arc::clone(&heard);
+            engine
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap()[usize::from(sample.payload[0])] += 1;
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            sim.rest(&engine);
+            let feed = || {
+                for _ in 0..FEED {
+                    old.push(KEY, &[OLD]);
+                    old.turn_alone();
+                }
+            };
+            if busy {
+                feed();
+            }
+            let new = sim.tcp_stand_in_dialling(host, listener, PEER, WhatAmI::Client);
+            for _ in 0..4 * MOST {
+                if new.established() {
+                    break;
+                }
+                if busy {
+                    feed();
+                }
+                let _ = SessionDrive::read(&*engine, false);
+                super::sim::turn_beside();
+            }
+            assert!(new.established(), "busy: {busy} (seed {seed:#x})");
+            new.push(KEY, &[NEW]);
+            new.turn_alone();
+            if !busy {
+                for _ in 0..4 {
+                    let _ = SessionDrive::read(&*engine, false);
+                }
+                assert_eq!(heard.lock().unwrap()[usize::from(NEW)], 1, "seed {seed:#x}");
+                assert_eq!(engine.faces_up(), 2, "CONTROL (seed {seed:#x})");
+                continue;
+            }
+            let mut steps = 0;
+            while heard.lock().unwrap()[usize::from(NEW)] == 0 && steps < 4 * STEPS_A_LEASE {
+                feed();
+                let _ = SessionDrive::read(&*engine, false);
+                sim.advance_ms(ROUTER_LEASE_MS / STEPS_A_LEASE);
+                steps += 1;
+            }
+            let [_, olds, news] = *heard.lock().unwrap();
+            assert!(
+                news == 1 && (STEPS_A_LEASE - 1..=2 * STEPS_A_LEASE).contains(&steps),
+                "{news} heard after {steps} steps, {olds} of the older link's (seed {seed:#x})"
+            );
+            assert_eq!(engine.faces_up(), 2, "both stand (seed {seed:#x})");
+        }
+    });
+}

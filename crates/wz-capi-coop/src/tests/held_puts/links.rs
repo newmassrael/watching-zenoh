@@ -390,6 +390,62 @@ fn a_run_that_always_has_more_to_put_lets_its_link_be_read() {
     });
 }
 
+/// The runs a program asks for send the link all that waits once it has room, though the session's read
+/// task is armed for a thread that does not run it: no thread reads the session, so each ask looks at the
+/// link itself. The CONTROLS are the session with no task armed and the step refused beside one that is.
+/// Turned red by an ask that leaves the look to a task no thread runs.
+#[cfg(feature = "threads")]
+#[test]
+fn a_run_asked_for_beside_a_task_no_thread_runs_looks_at_its_link() {
+    /// More asks than the puts take, each run making as many as one may.
+    const ASKS: usize = 32;
+    each_seed(|seed| {
+        for armed in [false, true] {
+            let world = Dialled::new(seed);
+            let (sim, engine) = (&world.sim, &world.engine);
+            let publisher = Publisher::on(engine, Door::Options, CongestionControl::Block);
+            world.router.send(Command::DeclareSubscriber(1, "demo/**"));
+            sim.steps_until(engine, 0, "the filter to open", || {
+                !engine.write_filter_active(publisher.filter)
+            });
+            let program = Beside::on(engine, publisher);
+            let node = program.node();
+            let _closes = Closes(engine);
+            let row = asked_row(sim, engine, &world.kept);
+            // SAFETY: both stand until the session is closed.
+            assert_eq!(unsafe { program.stands(engine, row, &node) }, Ok(()));
+            let waits = payloads(MANY, LONG);
+            program.waits.borrow_mut().extend(waits.iter().cloned());
+            sim.withhold_room(STAND_IN_AT);
+            assert_eq!(engine.link_again(NonNull::from(&node)), Ok(()));
+            assert!(program.came_back() >= 1, "CONTROL: the link filled");
+            sim.give_room(STAND_IN_AT);
+            // Nothing between fails the test: the session's close waits for the arm to be withdrawn.
+            if armed {
+                engine.arm_program_reader().expect("no read task runs");
+            }
+            let stepped = armed.then(|| SessionDrive::step_once(&**engine, 0));
+            let mut asked = Ok(());
+            for _ in 0..ASKS {
+                asked = asked.and(engine.link_again(NonNull::from(&node)));
+                sim.turn();
+            }
+            if armed {
+                engine.cancel_program_reader().expect("no run of it began");
+            }
+            let refused = armed.then_some(Err(wz_capi_port::StepRefused::ReadTaskRuns));
+            assert_eq!(stepped, refused, "CONTROL");
+            assert_eq!(asked, Ok(()));
+            let left = program.waits.borrow().len();
+            assert_eq!(left, 0, "armed {armed}: the asks sent the link the rest");
+            program.lets_go.set(true);
+            engine.release_query(row);
+            sim.rest(engine);
+            assert!(world.heard() == waits, "armed {armed}: once and in order");
+        }
+    });
+}
+
 /// A node its program lets go of from outside its run leaves the link to the others, though the link
 /// keeps a part of the long put the node's run could not end: the next put goes there whole. Turned red
 /// by a kept part that refuses every other sender, or by a node that runs once it was let go of.
@@ -785,6 +841,64 @@ fn an_answer_whose_link_a_node_stands_for_waits_with_no_end() {
                 let (replies, _, finals) = crate::tests::queryable::heard_of(&two.nodes[0].0, 9);
                 assert_eq!((replies, finals), (made, 1));
             }
+        }
+    });
+}
+
+/// A reply made in the callback of another query waits for no room on a link a node stands for: it is
+/// refused at once, and the link is read on, whose room the node's runs wait for. The CONTROL is the same
+/// callback on a link no node stands for, which waits. Turned red by a wait that asks nothing of the
+/// nodes (`Session::reply_waits`).
+#[cfg(wz_replies_wait)]
+#[test]
+fn a_callbacks_reply_waits_for_no_room_beside_a_node_of_its_link() {
+    use crate::tests::queryable::{declare, reply_own};
+    /// More than the session holds of replies this long.
+    const MADE: usize = 12;
+    each_seed(|seed| {
+        for stands in [true, false] {
+            let world = Dialled::new(seed);
+            let (sim, engine) = (&world.sim, &world.engine);
+            let publisher = Publisher::on(engine, Door::Plain, CongestionControl::Drop);
+            let program = Beside::on(engine, publisher);
+            let node = program.node();
+            let _closes = Closes(engine);
+            let row = asked_row(sim, engine, &world.kept);
+            let told: std::sync::Arc<std::sync::Mutex<Vec<bool>>> = Default::default();
+            let into = told.clone();
+            declare(engine, "demo/many", move |engine, query, row| {
+                for _ in 0..MADE {
+                    let went = reply_own(engine, query, row, &[0x5a; 3_500]).is_ok();
+                    into.lock().unwrap().push(went);
+                }
+            });
+            sim.steps_until(engine, 0, "the router to see both queryables", || {
+                world.router.seen(|seen| seen.declares) >= 2
+            });
+            sim.rest(engine);
+            if stands {
+                // SAFETY: both stand until the session is closed.
+                assert_eq!(unsafe { program.stands(engine, row, &node) }, Ok(()));
+            }
+            sim.withhold_room(STAND_IN_AT);
+            let waited = std::rc::Rc::new(Cell::new(false));
+            let waits = waited.clone();
+            sim.beside_withheld_room(move || {
+                waits.set(true);
+                crate::tests::sim::room_again(STAND_IN_AT);
+            });
+            world.router.send(Command::Query(6, "demo/many"));
+            sim.steps_until(engine, 0, "the callback to return", || {
+                told.lock().unwrap().len() == MADE
+            });
+            let whole = told.lock().unwrap().iter().all(|went| *went);
+            let of = format!("stands {stands}, seed {seed:#x}");
+            assert_eq!((waited.get(), whole), (!stands, !stands), "{of}");
+            program.lets_go.set(true);
+            engine.release_query(row);
+            sim.give_room(STAND_IN_AT);
+            sim.rest(engine);
+            assert_eq!(engine.faces_up(), 1, "{of}");
         }
     });
 }
