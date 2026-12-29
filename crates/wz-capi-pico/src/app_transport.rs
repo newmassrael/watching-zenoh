@@ -1384,6 +1384,12 @@ mod tests {
             ZEXT_LINK_OK
         }
 
+        unsafe extern "C" fn leave(context: *mut c_void, _link: zext_link_t) {
+            // SAFETY: as in `join`.
+            let side = unsafe { &*context.cast::<Side>() };
+            side.wire.ends.lock().unwrap()[side.node] = None;
+        }
+
         unsafe extern "C" fn heard(_: *const crate::z_loaned_sample_t, context: *mut c_void) {
             // SAFETY: the test's counter, alive for the test.
             unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
@@ -1402,7 +1408,7 @@ mod tests {
                 context: side.cast(),
                 open: Some(join),
                 send: Some(send),
-                close: Some(ignore_close),
+                close: Some(leave),
                 drained: None,
                 drop: None,
                 datagram_facts: wire.facts,
