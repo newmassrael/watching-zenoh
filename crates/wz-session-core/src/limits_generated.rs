@@ -1867,7 +1867,7 @@ impl LimitSpec for DeclarationSyncRxNoProgressMs {
     type Value = usize;
     const LIMIT: &'static str = "DECLARATION_SYNC_RX_NO_PROGRESS_MS";
     const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = true;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "declaration-sync-watch");
     const CAPACITY: Option<usize> = None;
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);

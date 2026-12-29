@@ -301,7 +301,7 @@ fn a_put_the_rest_has_no_room_for_gives_way_to_a_subscriber() {
         assert_eq!(kept(&session, &cache, 4_000), [2]);
         let moved = session.memory.get().with_table(|table| {
             records::recount(table);
-            table.puts_moved()
+            records::puts_moved(table)
         });
         assert_eq!(moved, Some(0));
         cache.retract();
@@ -342,6 +342,48 @@ fn a_declaration_touches_no_more_samples_than_its_place_has() {
     for sizes in [&[2_000][..], &[2_000, 5_000, 12_000]] {
         let (few, many) = (touched(4, sizes), touched(24, sizes));
         assert!(many <= few + few / 2, "{sizes:?}: {few} {many}");
+    }
+}
+
+/// What a put does under the memory's lock is as much as its own length asks, however many samples the
+/// caches of its session keep: here the puts of a cache that comes to its share of a memory another
+/// filled, a third's samples between those that go for it, which lose none. Turned red by a put that walks
+/// every sample, or moves them all together, to find room.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "thousands of puts; the random test reads the same bodies"
+)]
+fn a_put_touches_no_more_samples_than_its_length_asks() {
+    const SHORT: usize = 900;
+    const BETWEEN: usize = 60;
+    let touched = |places: usize, long: usize| {
+        let session = Session::of(places, 4 * HOLD_BACK_BYTES);
+        let [fills, between, comes] = [(); 3].map(|()| session.declare(1_000_000));
+        let whole = session.free() + places * session.room();
+        let puts = (whole / SHORT) as u32;
+        for sn in 0..puts {
+            put(&fills, sn, SHORT);
+            if sn % 2 == 0 {
+                put(&between, sn, BETWEEN);
+            }
+        }
+        let mut most = 0;
+        let comes_to = whole / 3 / long * 9 / 10;
+        for sn in 0..comes_to {
+            let before = records::tests::TOUCHED.get();
+            put(&comes, sn as u32, long);
+            most = most.max(records::tests::TOUCHED.get() - before);
+        }
+        let came = kept(&session, &comes, long);
+        assert_eq!(came, newest(comes_to as u32, comes_to), "its share");
+        let stay = kept(&session, &between, BETWEEN).len();
+        assert_eq!(stay, puts.div_ceil(2) as usize, "within its share");
+        most
+    };
+    for long in [2_000, 11_000] {
+        let (few, many) = (touched(4, long), touched(20, long));
+        assert!(many <= few + few / 2, "{long}: {few} {many}");
     }
 }
 
@@ -453,7 +495,10 @@ fn a_put_under_way_keeps_its_room_as_its_place_is_taken() {
         let second = admit(&other, 0, SIZE);
         let third = admit(&other, 0, 90);
         session.hold(0);
-        let moved = session.memory.get().with_table(|table| table.puts_moved());
+        let moved = session
+            .memory
+            .get()
+            .with_table(|table| records::puts_moved(table));
         assert!(moved >= Some(round + 2), "CONTROL: {moved:?}");
         if round != 1 {
             other.withdraw(second);
@@ -467,7 +512,10 @@ fn a_put_under_way_keeps_its_room_as_its_place_is_taken() {
         keep_in(&cache, first, 1_000 + round as u32, SIZE);
         other.withdraw(third);
     }
-    let moved = session.memory.get().with_table(|table| table.puts_moved());
+    let moved = session
+        .memory
+        .get()
+        .with_table(|table| records::puts_moved(table));
     assert_eq!(moved, Some(0));
     let numbers = kept(&session, &cache, SIZE);
     assert_eq!(numbers[numbers.len() - 3..], [1_000, 1_001, 1_002]);
@@ -543,7 +591,10 @@ fn what_a_cache_says_it_keeps_is_what_its_samples_take() {
                     session.give(index);
                 } else {
                     session.hold(index);
-                    let puts = session.memory.get().with_table(|table| table.puts_moved());
+                    let puts = session
+                        .memory
+                        .get()
+                        .with_table(|table| records::puts_moved(table));
                     moved += puts.unwrap_or(0);
                 }
                 held[index] = !held[index];
