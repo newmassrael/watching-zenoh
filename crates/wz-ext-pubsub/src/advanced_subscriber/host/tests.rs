@@ -30,7 +30,7 @@ use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
 use wz_session_core::row_callback::EntityCallback;
-use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo};
+use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo, TimestampHint};
 use wz_session_core::serde_codec::z_serialize;
 use wz_session_core::session_tables::{KeyLoan, KEY_LOAN_WORDS};
 use wz_session_core::session_zid::SessionZid;
@@ -5849,6 +5849,60 @@ fn a_source_row_zeroed_runs_no_job_and_hands_back_the_one_it_ran() {
     assert_eq!(row.take(), None, "a taken row runs none");
 }
 
+/// Sample `sn` of the publisher `(0x02, 7)`, put at the second `secs` of its clock.
+fn put_at(sn: u32, secs: u64, v: u8) -> Sample {
+    let mut sample = sample(sn, v);
+    sample.timestamp = TimestampHint::new(secs << 32, &[0x02u8]);
+    sample
+}
+
+/// The reply that carries [`put_at`]'s sample.
+fn reply_at(sn: u32, secs: u64, v: u8) -> InboundReply {
+    let mut answered = reply(sn, v);
+    if let InboundReplyBody::Put { timestamp, .. } = &mut answered.body {
+        *timestamp = TimestampHint::new(secs << 32, &[0x02u8]);
+    }
+    answered
+}
+
+/// A publisher that started again under its session's fixed id is heard on an engine: its
+/// history as its token comes anew, with no live sample, and its live samples once the one held
+/// back of its life before went on, its hole told. Turned red by a reply or a live sample whose
+/// walk admits it once, to a source that still holds samples back (`step_of`).
+#[test]
+fn a_restarted_publisher_is_heard_on_an_engine() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (_subscriber, delivered, misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let mut live = script.callback(0);
+    live(&put_at(0, 100, 1).record());
+    live(&put_at(1, 101, 2).record());
+    let mut token = script.token_callback(0);
+    token(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        token_id: 2,
+    });
+    assert_eq!(script.get_count(), 2, "the token asks the history");
+    script.reply(1, 0, &reply_at(0, 200, 3));
+    script.reply(1, 0, &reply_at(1, 201, 4));
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4]);
+
+    live(&put_at(3, 203, 5).record());
+    assert_eq!(script.get_count(), 3, "the hole is asked for");
+    live(&put_at(0, 300, 6).record());
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5]);
+    assert_eq!(*misses.lock().unwrap(), [1]);
+    script.end_leg(2, 0);
+    live(&put_at(1, 301, 7).record());
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(*misses.lock().unwrap(), [1]);
+}
+
 /// The gate of each link a subscriber's live samples come over: a link that comes up asks the
 /// history of its node alone, and its live samples are DROPPED until that get ends, where upstream
 /// holds a new source's samples while a history get is out and hands them on after it.
@@ -5969,6 +6023,33 @@ mod link_gates {
         over(&mut live, &sample(6, 16), node(0x0B));
         assert_eq!(*delivered.lock().unwrap(), [99, 14, 16]);
         assert_eq!(*misses.lock().unwrap(), [1], "the sample dropped is a hole");
+    }
+
+    /// A node that went and came again has its history asked by its link's gate, and where its
+    /// publisher started again the answer is handed on, with no token and no live sample; where it is
+    /// the same publisher, the CONTROL, nothing is handed on twice. Turned red by a gate that closes
+    /// and does not say that its node's sources came anew (`State::node_came_anew`).
+    #[test]
+    fn a_restarted_publishers_history_passes_its_links_gate() {
+        for (secs, expected) in [(200, &[1, 2, 3, 4][..]), (100, &[1, 2])] {
+            let script = Script::new(1);
+            let (_subscriber, delivered, misses) = gating(&script);
+            script.face(FaceEventKind::Up, node(0x02), false);
+            script.end_leg(1, 0);
+            let mut live = script.callback(0);
+            for (sn, v) in [(0, 1), (1, 2)] {
+                over(&mut live, &put_at(sn, 100 + u64::from(sn), v), node(0x02));
+            }
+            script.face(FaceEventKind::Down, node(0x02), false);
+            script.face(FaceEventKind::Up, node(0x02), false);
+            assert_eq!(script.get_count(), 3);
+            for (sn, v) in [(0, 3), (1, 4)] {
+                script.reply(2, 0, &reply_at(sn, secs + u64::from(sn), v));
+            }
+            script.end_leg(2, 0);
+            assert_eq!(*delivered.lock().unwrap(), expected);
+            assert!(misses.lock().unwrap().is_empty());
+        }
     }
 
     /// Turned red by a sample of an unknown link that passes (`Admission::Unknown` answered
