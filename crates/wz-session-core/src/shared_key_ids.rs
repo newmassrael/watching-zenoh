@@ -2157,72 +2157,6 @@ mod tests {
     use alloc::string::ToString;
     use alloc::vec;
 
-    /// Whether an id the peer never declared is read in the dictionary, and whether a key is named
-    /// by it, by what the peer announced, its role and the link's form: the same dictionary is read
-    /// whatever the form and the role and named only as the form says, another is neither read nor
-    /// named, and a peer that announced none is what the form says of a peer that is no router. A
-    /// later Init stands in place of an earlier one, the link's log is told of another dictionary
-    /// once, and the CONTROL is a link that holds none. Turned red by a reading that leaves out the
-    /// announcement, the role or the form.
-    #[test]
-    fn what_the_peer_announced_says_who_reads_and_names_by_the_dictionary() {
-        let own = dictionary().digest();
-        let other = KeyIds::new([(40, "lab/rig")]).expect("valid").digest();
-        assert!(own.is_some() && other.is_some() && own != other);
-        for form in [
-            KeyWireForm::Shared,
-            KeyWireForm::Declared,
-            KeyWireForm::Literal,
-        ] {
-            let shared = form == KeyWireForm::Shared;
-            let mut keys = LinkKeys::new(Some(dictionary()), form, NOTED);
-            let mut judged = |digest: Option<u64>| {
-                let told = keys.admit_peer_ids(digest);
-                let asked = |router| {
-                    (
-                        keys.reads_by_ids(router),
-                        keys.names_by_ids(router).is_some(),
-                    )
-                };
-                (told, asked(false), asked(true))
-            };
-            let by_form = (false, (shared, shared), (false, false));
-            assert_eq!(judged(None), by_form, "{form:?}: it announced none");
-            let same = (false, (true, shared), (true, false));
-            assert_eq!(judged(own), same, "{form:?}: the same");
-            let apart = |told| (told, (false, false), (false, false));
-            assert_eq!(judged(other), apart(shared), "{form:?}: another");
-            assert_eq!(judged(other), apart(false), "{form:?}: told once");
-            assert_eq!(judged(own), same, "{form:?}: the last Init's stands");
-            let mut without = LinkKeys::new(None, form, NOTED);
-            assert!(!without.admit_peer_ids(own), "{form:?}");
-            assert!(!without.reads_by_ids(false), "CONTROL {form:?}: none held");
-        }
-    }
-
-    /// Two dictionaries announce the same where they number the same keys by the same ids, whatever
-    /// order they were given in, and one of an entry more, of a key under another id or of two ids
-    /// changed about does not; one of no entry announces nothing. Turned red by a digest that leaves
-    /// out the ids or takes the entries by their places.
-    #[test]
-    fn a_dictionarys_digest_is_its_entries() {
-        let digest = |entries: &[(ExprId, &str)]| {
-            KeyIds::new(entries.iter().copied())
-                .expect("valid")
-                .digest()
-        };
-        let own = digest(&[(3, "lab/a"), (5, "lab/b")]);
-        assert_eq!(own, digest(&[(5, "lab/b"), (3, "lab/a")]));
-        for other in [
-            &[(3, "lab/a")][..],
-            &[(3, "lab/a"), (6, "lab/b")],
-            &[(5, "lab/a"), (3, "lab/b")],
-        ] {
-            assert_ne!(own, digest(other), "{other:?}");
-        }
-        assert_eq!(digest(&[]), None);
-    }
-
     /// A list keeps each value once, ascending, whatever order they come in. Turned red by a value
     /// put anywhere but at its place, or one put twice.
     #[test]
@@ -3061,6 +2995,72 @@ mod link_keys_tests {
 
     fn dictionary() -> KeyIds {
         KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid")
+    }
+
+    /// Whether an id the peer never declared is read in the dictionary, and whether a key is named
+    /// by it, by what the peer announced, its role and the link's form: the same dictionary is read
+    /// whatever the form and the role and named only as the form says, another is neither read nor
+    /// named, and a peer that announced none is what the form says of a peer that is no router. A
+    /// later Init stands in place of an earlier one, the link's log is told of another dictionary
+    /// once, and the CONTROL is a link that holds none. Turned red by a reading that leaves out the
+    /// announcement, the role or the form.
+    #[test]
+    fn what_the_peer_announced_says_who_reads_and_names_by_the_dictionary() {
+        let own = dictionary().digest();
+        let other = KeyIds::new([(40, "lab/rig")]).expect("valid").digest();
+        assert!(own.is_some() && other.is_some() && own != other);
+        for form in [
+            KeyWireForm::Shared,
+            KeyWireForm::Declared,
+            KeyWireForm::Literal,
+        ] {
+            let shared = form == KeyWireForm::Shared;
+            let mut keys = LinkKeys::new(Some(dictionary()), form, NOTED);
+            let mut judged = |digest: Option<u64>| {
+                let told = keys.admit_peer_ids(digest);
+                let asked = |router| {
+                    (
+                        keys.reads_by_ids(router),
+                        keys.names_by_ids(router).is_some(),
+                    )
+                };
+                (told, asked(false), asked(true))
+            };
+            let by_form = (false, (shared, shared), (false, false));
+            assert_eq!(judged(None), by_form, "{form:?}: it announced none");
+            let same = (false, (true, shared), (true, false));
+            assert_eq!(judged(own), same, "{form:?}: the same");
+            let apart = |told| (told, (false, false), (false, false));
+            assert_eq!(judged(other), apart(shared), "{form:?}: another");
+            assert_eq!(judged(other), apart(false), "{form:?}: told once");
+            assert_eq!(judged(own), same, "{form:?}: the last Init's stands");
+            let mut without = LinkKeys::new(None, form, NOTED);
+            assert!(!without.admit_peer_ids(own), "{form:?}");
+            assert!(!without.reads_by_ids(false), "CONTROL {form:?}: none held");
+        }
+    }
+
+    /// Two dictionaries announce the same where they number the same keys by the same ids, whatever
+    /// order they were given in, and one of an entry more, of a key under another id or of two ids
+    /// changed about does not; one of no entry announces nothing. Turned red by a digest that leaves
+    /// out the ids or takes the entries by their places.
+    #[test]
+    fn a_dictionarys_digest_is_its_entries() {
+        let digest = |entries: &[(ExprId, &str)]| {
+            KeyIds::new(entries.iter().copied())
+                .expect("valid")
+                .digest()
+        };
+        let own = digest(&[(3, "lab/a"), (5, "lab/b")]);
+        assert_eq!(own, digest(&[(5, "lab/b"), (3, "lab/a")]));
+        for other in [
+            &[(3, "lab/a")][..],
+            &[(3, "lab/a"), (6, "lab/b")],
+            &[(5, "lab/a"), (3, "lab/b")],
+        ] {
+            assert_ne!(own, digest(other), "{other:?}");
+        }
+        assert_eq!(digest(&[]), None);
     }
 
     #[test]

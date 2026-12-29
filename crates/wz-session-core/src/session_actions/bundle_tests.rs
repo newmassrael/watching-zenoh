@@ -10700,6 +10700,7 @@ mod facts_lock {
     ))]
     #[test]
     fn an_init_announces_the_dictionary_only_where_the_session_holds_one() {
+        use crate::ext_chain_role::ExtChainRole;
         use crate::extkeytable::DICTIONARY_EXT_HEADER;
         use crate::policy::KeyWireForm;
         use crate::shared_key_ids::{KeyIds, LinkKeys};
