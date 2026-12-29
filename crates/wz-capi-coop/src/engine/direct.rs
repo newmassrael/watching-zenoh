@@ -19286,7 +19286,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
-        if self.answered.asks() {
+        if self.answered.asks_for_looks() {
             self.puts_come_again(face, debts);
         }
         #[cfg(wz_leaves_answers)]
