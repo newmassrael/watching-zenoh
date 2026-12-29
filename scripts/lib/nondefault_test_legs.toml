@@ -7569,6 +7569,25 @@
 "wz-capi-pico:gossip:::6a346b52 config-document" = ""
 "wz-capi-pico:gossip:::6a346b52 gossip" = ""
 "wz-capi-pico:gossip:::6a346b52 tls-mbedtls" = ""
+
+# What a channel of that arm does with an element there is no memory for, in the row's own build: a
+# fifo gives it up at once, and a program that pulls is told of the replies it lost.
+"wz-capi-pico:handlers::refused_take_tests:::015a9756" = "wz-capi-pico|lane|handlers::refused_take_tests::|"
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 -default" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 app-transport" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 config-drive" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 connectivity" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 link-tcp" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 link-udp" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 object-pool" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 os-host" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 peer" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 query" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 session-step" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 time-base" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 udp-listen" = ""
+
+# The channels' own tests in it.
 "wz-capi-pico:handlers::tests:::015a9756" = "wz-capi-pico|lane|handlers::tests::|"
 "wz-capi-pico:handlers::tests:::015a9756 -default" = ""
 "wz-capi-pico:handlers::tests:::015a9756 app-transport" = ""
