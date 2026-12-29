@@ -194,8 +194,9 @@ program holds its reader keeps its link and hears every frame. A deployment that
 a peer states `LINK_TX_NO_PROGRESS_MS`. The session then asks each link, as it reads its deadlines, how
 long its stream took none of what it is owed (`BoxedLinkDriver::takes_nothing_ms`), and ends one past
 the bound with the one body that ends a link whose lease ran out (`drive::end_as_expired`). A byte taken
-starts the time again. It is asked once a bound, so the link ends no sooner than the bound and at most
-as long again after it. At 0, the default, no link is asked.
+starts the time again. The time counts from the first of those questions that found the stream taking
+none, and one is due within each bound, so the link ends no sooner than the bound and at most as long
+again after it. At 0, the default, no link is asked.
 
 ## 5. The read stops past a batch
 
