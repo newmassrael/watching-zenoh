@@ -1658,9 +1658,9 @@ impl<Q: Waits> AnswerLine<Q> {
         let ready =
             |at: &usize| matches!(self.rows.get(*at), Some(Row::Stopped { waits: false, .. }));
         let at = (0..MOST_ANSWERS)
-            .map(|past| (self.next + past) % MOST_ANSWERS)
+            .map(|past| self.next.wrapping_add(past) % MOST_ANSWERS)
             .find(ready)?;
-        self.next = at + 1;
+        self.next = at.wrapping_add(1);
         match core::mem::replace(self.rows.get_mut(at)?, Row::Sent) {
             Row::Stopped {
                 pieces,
