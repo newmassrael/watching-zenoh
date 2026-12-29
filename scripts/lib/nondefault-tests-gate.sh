@@ -384,6 +384,8 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_listener_lists_a_peer_whose_open_returned|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::what_a_listener_puts_as_a_peers_open_returns_reaches_that_peer|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_watcher_declared_as_an_open_returns_hears_the_peer_once|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::two_closes_both_wait_for_the_read_tasks_running_callback|\
