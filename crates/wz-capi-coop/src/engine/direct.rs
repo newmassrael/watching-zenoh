@@ -2131,12 +2131,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// Whether `declare` answers an Interest with what a member that returned holds: the answer to
     /// this session's ask at its return (`Self::ask_returned`), or one another member asked for
-    /// that it heard first. What a member says of an entity as it ends it answers none.
+    /// that it heard first.
     #[cfg(all(feature = "group", feature = "liveliness"))]
     fn answers_a_return(&self, declare: LentDeclare<'_, '_, '_>) -> bool {
         let named = declare.view().interest_id.as_option().copied();
         wz_session_core::extbound::answers_current_interest(named)
-            && named != Some(wz_session_core::extbound::UNASKED_INTEREST_ID)
             && self
                 .group
                 .as_ref()
@@ -2291,6 +2290,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(declare) = record.lent_declare() else {
             return false;
         };
+        // What a member says of an entity ahead of its end keeps a zenoh-pico member's group up and
+        // tells this session nothing: the end names the key it is told by, held here or not.
+        #[cfg(feature = "group")]
+        if self.group.is_some()
+            && declare.view().interest_id.as_option().copied()
+                == Some(wz_session_core::extbound::UNASKED_INTEREST_ID)
+        {
+            return false;
+        }
         let quiet = self.begins_quiet();
         // Used in the place it is taken to: a hold moved is written again and asked again whether
         // it is one, for each Declare of a peer's run.
