@@ -2297,11 +2297,11 @@ pub(super) fn noted() -> Option<(u16, wz_session_core::link::LinkCauseKind)> {
     wz_session_core::write_failure::take().map(|noted| (noted.links, noted.cause.kind))
 }
 
-/// The one link of a session whose writer the world took (`Sim::lose_writes_to`), as [`noted`]
-/// tells it.
+/// The one link of a session whose writer the world took (`Sim::lose_writes_to`), which says
+/// nothing of why, as [`noted`] tells it.
 #[cfg(feature = "call-cause")]
 pub(super) const WRITER_GONE: (u16, wz_session_core::link::LinkCauseKind) =
-    (1, wz_session_core::link::LinkCauseKind::Reset);
+    (1, wz_session_core::link::LinkCauseKind::Other);
 
 /// What a client's session declares, or undeclares, behind a key its link was still owed for want of
 /// room, as the link's writer is lost: the owed key is written ahead of it and takes the failure,
