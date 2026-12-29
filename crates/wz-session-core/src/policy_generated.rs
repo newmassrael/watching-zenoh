@@ -3653,7 +3653,10 @@ pub struct SessionPolicy {
     /// `tx-fragment-credit`. Upstream: zenoh-pico's chain of fragments draws on no budget.
     tx_fragment_credit: TxFragmentCreditBound,
     /// `tx-held-wait`. Upstream: zenoh-pico's dropping send tries its transmit lock and
-    /// drops the message when another send holds it.
+    /// drops the message when another send holds it, in a client and on a group. A peer's
+    /// put takes the lock of its peers first and waits for that with no bound
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_transport_peer_mutex_lock(ztc);`), so there it waits for the put ahead.
     tx_held_wait: TxHeldWaitBound,
     /// `dial-address-reader`. Upstream: zenoh-pico hands every endpoint's host to
     /// getaddrinfo, an address as well as a name, so an address is read by the C library's

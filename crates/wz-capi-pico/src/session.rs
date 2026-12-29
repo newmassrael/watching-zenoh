@@ -95,7 +95,9 @@ use wz_session_core::policy::{
     AggregateFilterMatch, HandshakeCookie, Original, SessionPolicy, SnResolution,
     TxExpiryKeepsSession,
 };
-use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
+use wz_session_core::session_init_params::{
+    KeepAliveConf, LinkRxConf, TxQueueConf, WAIT_BEFORE_DROP_US,
+};
 use wz_session_core::WhatAmI;
 
 /// Open-debt item 913 — whether a `listen` endpoint names a multicast group: a `udp/`
@@ -788,16 +790,22 @@ pub(crate) struct StatedWaits {
 const BUILD_WINDOW_US: Option<u64> =
     TxQueueConf::pico_of_snapshot(&opening_policy(), &opening_limits()).no_progress_us;
 
-/// How long a message that may be dropped waits in all for the room of its peers' links, in
-/// microseconds, where the config states none: long beside a round trip of a network whose peer
-/// reads, and short beside what a caller may be held for one that does not. A judgement of this
-/// library's: zenoh-pico's put stands in the socket for as long as the peer takes nothing.
-const WAIT_BEFORE_DROP_US: u64 = 100_000;
-
 impl StatedWaits {
+    /// The waits stated here, and those of `held` for each that is not: a document over the one the
+    /// config was handed before it.
+    #[cfg(feature = "config-document")]
+    pub(crate) fn else_held(self, held: Self) -> Self {
+        Self {
+            before_drop_us: self.before_drop_us.or(held.before_drop_us),
+            drop_fragments_us: self.drop_fragments_us.or(held.drop_fragments_us),
+            before_close_us: self.before_close_us.or(held.before_close_us),
+        }
+    }
+
     /// `queue` with each wait the document states in the place of its own, the wait before a drop
-    /// [`WAIT_BEFORE_DROP_US`] where it states none, and of the window the build has (`build_window_us`): what a session states is before what its build does, and a link
-    /// that states its own (`send_ms`) before either. A window the session states bounds the wait
+    /// the build's ([`WAIT_BEFORE_DROP_US`]) where it states none, and of the window the build has
+    /// (`build_window_us`): what a session states is before what its build does, and a link that
+    /// states its own (`send_ms`) before either. A window the session states bounds the wait
     /// beside `wait_before_close`, the shorter ending it.
     fn over(self, queue: TxQueueConf, build_window_us: Option<u64>) -> TxQueueConf {
         TxQueueConf {
