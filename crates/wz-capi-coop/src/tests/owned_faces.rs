@@ -413,6 +413,70 @@ fn a_reply_waiting_in_the_last_owner_reads_the_other_sessions_links() {
     });
 }
 
+/// A room asked for in one owner's turn on the link another owner reads wakes the reader of that link,
+/// whose wait looks for no room of it yet; asked for again before that link was looked at, it wakes no
+/// one. The CONTROL is that each face had an owner. Turned red by an ask on a reader's thread that wakes
+/// nobody, where the answer it is made for stands until something else ends that owner's wait
+/// (`Session::ask_room`). Run under each seed of `SEEDS`.
+#[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+#[test]
+fn room_asked_for_on_another_owners_link_wakes_its_reader() {
+    use super::get::{ask, remote_get};
+    use super::queryable::declare;
+    use wz_capi_port::{AfterAnswer, AfterRefused, Awaited, QueryRow};
+
+    /// The node, which the callback shares.
+    struct Shared(AfterAnswer);
+    // SAFETY: the world turns every thread of its on the test's own.
+    unsafe impl Sync for Shared {}
+    unsafe extern "C" fn nothing(_: *mut core::ffi::c_void) {}
+    each_seed(|seed| {
+        // Kept for good: the session's close runs what waits still.
+        let node: &'static Shared = Box::leak(Box::new(Shared(AfterAnswer::awaiting(
+            nothing,
+            core::ptr::null_mut(),
+            Awaited::Room,
+        ))));
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 2, ConcurrentReads::On);
+        let near = world_client(&sim, &endpoint, 3, 0xd3);
+        let far = world_client(&sim, &endpoint, 4, 0xd4);
+        sim.turns_until("CONTROL: both faces owned", || owned(&listener) == 2);
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let rung: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let (rows, rings) = (kept.clone(), rung.clone());
+        declare(&listener.engine_hold(), KEY, move |engine, _, row| {
+            let row = engine.keep_query(row).expect("room to keep the query");
+            let mut rows = rows.lock().unwrap();
+            rows.push(row.expect("a query of a link"));
+            let [others, _] = rows[..] else {
+                return;
+            };
+            for told in [Ok(()), Err(AfterRefused::Waits)] {
+                let before = wakes_rung();
+                // SAFETY: the node stands for good, and is kept in this session alone.
+                let waits =
+                    unsafe { engine.after_answer(others, core::ptr::NonNull::from(&node.0)) };
+                assert_eq!(waits, told);
+                rings.lock().unwrap().push(wakes_rung() > before);
+            }
+        });
+        sim.turns_to_rest();
+        for peer in [&near, &far] {
+            let before = kept.lock().unwrap().len();
+            let (asked, _leg) = ask(&**peer, KEY, &remote_get(), None);
+            asked.expect("the get is sent");
+            sim.turns_until("the query to be kept", || {
+                kept.lock().unwrap().len() > before
+            });
+        }
+        assert_eq!(*rung.lock().unwrap(), [true, false], "seed {seed:#x}");
+        for row in kept.lock().unwrap().drain(..) {
+            listener.release_query(row);
+        }
+    });
+}
+
 /// A turn of the driver's made while a program's blocking put waits for its link's room waits for
 /// nothing, as no turn does whatever a peer does (`wz_capi_port::DrivenSession::turn`): the clock
 /// stands where it stood, on the live session and once its links ended it, whose turn lets go of

@@ -1854,7 +1854,6 @@
 "limit ADVANCED_CACHE_BYTES" = "use"
 "limit ADVANCED_SUBSCRIBER_PENDING_BYTES" = "use"
 "limit APP_LINK_QUEUE_BYTES" = "use"
-"limit CALLBACK_THREADS" = "use"
 "limit CATALOG_REPLAY_DEPTH_MAX" = "use"
 "limit CLOCK_MAX_FORWARD_STEP_MS" = "upstream"
 "limit CLOCK_SOURCES" = "use"

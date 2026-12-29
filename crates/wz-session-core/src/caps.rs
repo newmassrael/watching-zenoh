@@ -342,11 +342,6 @@ pub const MAX_DECLARED_KEYEXPRS: usize = generated::MAX_DECLARED_KEYEXPRS;
 /// sessions, reserved at the library's first object when the program reserved none.
 pub const HELD_SESSIONS: usize = generated::HELD_SESSIONS;
 
-/// How many threads may be inside the program's callbacks at once in a C ABI library without
-/// `std` and with threads: the entries of the table that marks each one, which has no
-/// thread-local storage to do it. A callback a thread past it would run is not run, and counted.
-pub const CALLBACK_THREADS: usize = generated::CALLBACK_THREADS;
-
 /// The sessions open at once in a process on the fixed storage policy: the rows of the one table a
 /// reach of a session's engine names it by (the cooperative engine's `reach`), which lie in static
 /// memory; the open of one more is refused. On the heap policy it bounds nothing: an open takes a
@@ -914,6 +909,18 @@ pub const LINK_TX_NO_PROGRESS_MS: usize = generated::LINK_TX_NO_PROGRESS_MS;
 /// constant of its build
 /// (`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `static ref TCP_LINGER_TIMEOUT: i32 = 10;`).
 pub const LINK_CLOSE_LINGER_US: usize = generated::LINK_CLOSE_LINGER_US;
+
+/// How long, in microseconds, a message that may be dropped waits in all for room on the links of its
+/// peers where its session's document states no wait
+/// (`crate::session_init_params::WAIT_BEFORE_DROP_US`); `0` waits for nothing. A time and not a
+/// table size: it sizes no memory, and only the build decides it.
+pub const WAIT_BEFORE_DROP_US: usize = generated::WAIT_BEFORE_DROP_US;
+
+/// How long, in microseconds, a message that may not be dropped waits for a peer that takes nothing
+/// where its session's document states no wait
+/// (`crate::session_init_params::WAIT_BEFORE_CLOSE_US`); `0` waits for nothing. A time and not a
+/// table size: it sizes no memory, and only the build decides it.
+pub const WAIT_BEFORE_CLOSE_US: usize = generated::WAIT_BEFORE_CLOSE_US;
 
 /// How many bytes of a peer's cookie a session keeps on the `session-slot` profile
 /// (`crate::session_init_params::COOKIE_MAX`): each buffer that holds one is this long. The default

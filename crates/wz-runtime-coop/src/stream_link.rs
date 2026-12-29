@@ -2610,9 +2610,11 @@ mod stream_state {
         /// hold after.
         quiet: C::Word,
         /// What the stack counted of the peer when the link's close last asked ([`Self::counted`]),
-        /// read and written under a hold; and before the close begins, when the session's look first
-        /// found the stream taking nothing of what it is owed ([`Self::nothing_taken_ms`]), which
-        /// the close that begins forgets: no one asks both at once, so the two share the word.
+        /// read and written under a hold, from the first time the close hears of the peer on (the low
+        /// half of [`Self::quiet`]). Before it, when the session's look first found the stream taking
+        /// nothing of what it is owed ([`Self::nothing_taken_ms`]): a session looks at no link told
+        /// its end, and the close hears its peer anew at its first count whatever the word held
+        /// ([`Self::quiet_from_us`]), so neither reads what the other wrote.
         counted: AtomicU32,
         /// The Close the link keeps for its ring of one record until the frame in it is written
         /// ([`Self::keep_close`]), its header first: none at zero, which no Close's header is.
@@ -2826,8 +2828,6 @@ mod stream_state {
         pub(in crate::stream_link) fn begin_close(&self, _tx: &TxHold<'_, C>) -> bool {
             !self.closing.load(Ordering::Relaxed) && {
                 self.closing.store(true, Ordering::Relaxed);
-                #[cfg(feature = "reader-never-waits")]
-                self.counted.store(0, Ordering::Relaxed);
                 true
             }
         }
@@ -13265,8 +13265,7 @@ mod tests {
 
     /// A link says how long its stream took nothing of what it is owed, from the first look that found
     /// it so: naught once a byte is taken, and while nothing is owed, and beside the other asker of
-    /// what was taken, whose question leaves it its answer. A close that begins forgets it, so its
-    /// first count of the peer is one the link never saw. Turned red by a look that keeps its start
+    /// what was taken, whose question leaves it its answer. Turned red by a look that keeps its start
     /// past a byte taken, that starts while nothing is owed, or that shares the mark
     /// (`TxHalf::take_took`).
     #[cfg(feature = "reader-never-waits")]
@@ -15267,9 +15266,11 @@ mod tests {
                 // SAFETY: the copy is read while the link's parts, which hold its sink, live.
                 let link = unsafe { held.pump().reference() };
                 assert_eq!(leased_us(&link, &actions), 4_000_000, "CONTROL");
-                pipe(&link)
-                    .counts
-                    .set(Some(PeerCounts { acked: 1, came: 1 }));
+                pipe(&link).counts.set(Some(PeerCounts {
+                    acked: 1,
+                    came: 1,
+                    held: 0,
+                }));
                 pipe(&link).acknowledged.set(true);
                 actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
                 if said {
@@ -15294,6 +15295,44 @@ mod tests {
                     );
                 }
                 assert_eq!(link.read_out_turn(left_us), CloseTurn::Ended, "{case}");
+            }
+        }
+
+        /// How long the stream took nothing as the session last looked is no count of the peer to the
+        /// close that begins then, though the two numbers are equal: a peer the close is told nothing
+        /// of has its lease from the first turn, and one told silent before it what that left of it.
+        /// CONTROL: the look did leave its start, which the next look counts from. Turned red by a
+        /// first turn that takes the number kept for the peer's last count, or by a close that
+        /// begins by forgetting the count the silence was told with (`StreamState::begin_close`).
+        #[cfg(all(feature = "codec-close", feature = "reader-never-waits"))]
+        #[test]
+        fn a_close_reads_no_look_at_what_the_stream_took_as_a_count_of_its_peer() {
+            use crate::session_drive::{CloseTurn, PeerCounts, SessionDatagramLink};
+            const LOOKED_MS: u32 = 1_000;
+            for (silent_us, left_us) in [(None, 4_000_000), (Some(1_000_000), 3_000_000)] {
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, held) = established(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                assert_eq!(leased_us(&link, &actions), 4_000_000, "CONTROL");
+                pipe(&link).counts.set(Some(PeerCounts {
+                    acked: LOOKED_MS - 1,
+                    came: 1,
+                    held: 0,
+                }));
+                pipe(&link).takes.set(Some(0));
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                let looks = |now_ms| {
+                    wz_session_core::link::BoxedLinkDriver::takes_nothing_ms(&*link, now_ms)
+                };
+                assert_eq!(looks(u64::from(LOOKED_MS)), 0, "the first look");
+                assert_eq!(looks(u64::from(LOOKED_MS) + 700), 700, "CONTROL");
+                if let Some(silent_us) = silent_us {
+                    SessionDatagramLink::silent_for(&*link, silent_us);
+                }
+                let owes = CloseTurn::Owes { due_us: left_us };
+                assert_eq!(link.close_turn(0), owes, "silent for {silent_us:?}");
+                assert_eq!(link.close_turn(1_000), owes, "silent for {silent_us:?}");
             }
         }
 

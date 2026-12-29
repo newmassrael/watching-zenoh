@@ -668,6 +668,30 @@ struct DocumentSaid {
     gossip: crate::gossip::DocumentGossip,
 }
 
+#[cfg(feature = "config-document")]
+impl DocumentSaid {
+    /// What stands once this, a document's, is taken over `held`, that of the document before it:
+    /// what the `zext` member states is this document's alone, and each value a member beside it
+    /// states stands until a document states it again, as a key of the config does.
+    fn over(self, held: Self) -> Self {
+        // Every value is named, so one added is judged here.
+        let Self {
+            profile: _,
+            transport: _,
+            owned_address: _,
+            waits,
+            #[cfg(feature = "gossip")]
+            gossip,
+        } = held;
+        Self {
+            waits: self.waits.else_held(waits),
+            #[cfg(feature = "gossip")]
+            gossip: self.gossip.else_held(gossip),
+            ..self
+        }
+    }
+}
+
 /// The tables a document states, which its rows own.
 #[cfg(all(
     feature = "config-document",
@@ -1630,7 +1654,8 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// lent, which sets the program lends replace. In a build with the `gossip` capability its
 /// `scouting/gossip` is read too, the keys a peer gossips under (`crate::gossip`), and a shape of
 /// them zenoh does not read is refused. A second call replaces what the first's `zext` member
-/// stated. Its other members are read by the table of
+/// stated, all of it, one that states no `zext` member among them, and leaves what the first's other
+/// members stated and it does not. Its other members are read by the table of
 /// `crate::config_members` (`docs/design/pico-config-file.md`): `mode`, the endpoints, the
 /// timeouts, the scouting and the timestamping are written to the numbered keys of pico's config
 /// that spell them, when the door is called, as `zp_config_insert` writes them, so the config
@@ -1691,8 +1716,9 @@ fn apply_document(state: &mut ConfigState, text: &[u8]) -> Result<(), ZResult> {
     taken
 }
 
-/// The document `text` in place of the one `state` holds, which is set aside while the text's is
-/// read and put back by a refusal. A frame of its own: the first document sets nothing aside.
+/// The document `text` over the one `state` holds ([`DocumentSaid::over`]), which is set aside while
+/// the text's is read and put back by a refusal. A frame of its own: the first document sets nothing
+/// aside.
 #[cfg(feature = "config-document")]
 #[cold]
 #[inline(never)]
@@ -1704,6 +1730,10 @@ fn replace_document(state: &mut ConfigState, text: &[u8]) -> Result<(), ZResult>
     if taken.is_err() {
         state.policies.document = document;
         state.policies.stated = stated;
+    } else {
+        // Past the reading, which keeps what the text alone states (`kept`).
+        let said = &mut state.policies.document.said;
+        *said = said.over(document.said);
     }
     taken
 }
@@ -3371,8 +3401,9 @@ mod tests {
     }
 
     /// The document's waits of a congested queue are kept for the open and state no policy; a
-    /// refused document leaves those the config held, and one that states none takes them back.
-    /// Turned red by a door that drops what the walk handed it.
+    /// refused document leaves those the config held, and so does one that states none, each wait
+    /// apart. Turned red by a door that drops what the walk handed it, or what a document before
+    /// stated.
     #[cfg(feature = "config-document")]
     #[test]
     fn the_document_door_keeps_the_waits_of_a_congested_queue() {
@@ -3409,11 +3440,169 @@ mod tests {
             waits(&config),
             StatedWaits {
                 before_close_us: Some(9),
-                ..StatedWaits::default()
+                ..stated
             }
         );
-        assert_eq!(config.document("{ mode: \"client\" }"), Z_OK);
-        assert_eq!(waits(&config), StatedWaits::default());
+        for silent in ["{ mode: \"client\" }", "{ zext: { version: 1 } }"] {
+            assert_eq!(config.document(silent), Z_OK);
+            assert_eq!(
+                waits(&config),
+                StatedWaits {
+                    before_close_us: Some(9),
+                    ..stated
+                },
+                "{silent}"
+            );
+        }
+    }
+
+    /// A document that states `value` for the member at `path`, whose names a `/` parts.
+    #[cfg(feature = "config-document")]
+    fn stating(path: &str, value: &str) -> String {
+        path.rsplit('/').fold(String::from(value), |inner, name| {
+            format!("{{ \"{name}\": {inner} }}")
+        })
+    }
+
+    /// Two values of the member at `path` of a document, each stating something of a config; none
+    /// of one the build refuses whatever it states.
+    #[cfg(feature = "config-document")]
+    fn two_values(path: &str) -> Option<[String; 2]> {
+        let two = |one: &str, other: &str| Some([String::from(one), String::from(other)]);
+        match path {
+            "mode" => two("\"peer\"", "\"client\""),
+            "connect/endpoints" | "listen/endpoints" => {
+                two("[\"tcp/192.0.2.1:7447\"]", "[\"tcp/192.0.2.2:7447\"]")
+            }
+            "connect/timeout_ms" | "listen/timeout_ms" | "scouting/timeout" => two("100", "200"),
+            "connect/exit_on_failure"
+            | "listen/exit_on_failure"
+            | "scouting/multicast/enabled"
+            | "scouting/gossip/enabled"
+            | "scouting/gossip/multihop"
+            | "timestamping/enabled" => two("true", "false"),
+            "scouting/multicast/address" => two("\"224.0.0.225:7446\"", "\"224.0.0.226:7446\""),
+            "scouting/gossip/target" => two("[\"router\"]", "{ peer: [\"peer\"] }"),
+            "scouting/gossip/autoconnect" => two("[\"router\"]", "{ peer: [\"peer\"] }"),
+            "scouting/gossip/autoconnect_strategy" => {
+                two("\"always\"", "{ peer: \"greater-zid\" }")
+            }
+            "transport/link/tx/queue/congestion_control/drop/wait_before_drop"
+            | "transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments"
+            | "transport/link/tx/queue/congestion_control/block/wait_before_close" => two("0", "7"),
+            "zext/version" => two("1", "1"),
+            "zext/transport" => two("\"system\"", "\"system\""),
+            "zext/profile" => standard_allowed().and(two("\"standard\"", "\"standard\"")),
+            "zext/policies" => {
+                let (entry, value) = one_allowed();
+                let stated = format!("{{ \"{}\": \"{value}\" }}", entry.id());
+                two(&stated, &stated)
+            }
+            "zext/limits" => two("{ MAX_SUBSCRIPTIONS: 1 }", "{ MAX_SUBSCRIPTIONS: 1 }"),
+            "zext/owned-address" => two("\"192.0.2.7\"", "\"192.0.2.8\""),
+            "zext/key-ids" => {
+                let links =
+                    "{ links: [ { locator: \"tcp/192.0.2.7:7447\", form: \"declared\" } ] }";
+                two(links, links)
+            }
+            "zext/link-sets" => two("[ { links: [1] } ]", "[ { links: [0] } ]"),
+            "zext/groups" => two(
+                "[ { endpoint: \"udp/239.10.0.3:7452#iface=lo\" } ]",
+                "[ { endpoint: \"udp/239.10.0.4:7452#iface=lo\" } ]",
+            ),
+            #[cfg(feature = "config-e2e")]
+            "zext/e2e" => {
+                let catalog = crate::config_e2e::SYNTHETIC_CATALOG;
+                let [dst, src] =
+                    ["dst", "src"].map(|node| format!("{{ node: '{node}', catalog: {catalog} }}"));
+                Some([dst, src])
+            }
+            other => panic!("the document's {other} has no value here: state two"),
+        }
+    }
+
+    /// Every member of a document that states something of a config, by its path, against a second
+    /// document. What one of `zext` states goes with that member, whatever the second states; what
+    /// any other states stands until a document states that member again. The members are the
+    /// table's, so one it gains fails here until its values are written. Turned red by a member
+    /// beside `zext` whose value goes with the document, or one of `zext` that outlives it.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_second_document_leaves_every_member_it_does_not_state_but_the_whole_of_zext() {
+        /// What a config holds: its keys' values, and what its document states beside them.
+        fn held(config: &Config) -> (Vec<(u8, String)>, String) {
+            let state = config.state();
+            let mut keys = Vec::new();
+            for key in 0..=u8::MAX {
+                let values = state.values(key);
+                keys.extend(values.iter().map(|value| (key, String::from(value))));
+            }
+            let said = &state.policies.document.said;
+            let beside = format!("{:?}", said.waits);
+            #[cfg(feature = "gossip")]
+            let beside = format!("{beside} {:?}", said.gossip);
+            let zext = said.profile.is_some()
+                || said.transport.is_some()
+                || said.owned_address.is_some()
+                || !state.policies.document.limits.is_empty()
+                || state.policies.stated.document_states();
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "entity-link-table",
+                feature = "session-groups",
+                feature = "config-e2e"
+            ))]
+            let zext = zext || state.policies.document.tables.is_some();
+            (keys, format!("{beside} zext: {zext}"))
+        }
+        let mut stated = 0;
+        for path in crate::config_members::stating_members() {
+            // Its members are read by the reader of rows, so they are named here.
+            let paths = if path == "scouting/gossip" {
+                [
+                    "enabled",
+                    "multihop",
+                    "target",
+                    "autoconnect",
+                    "autoconnect_strategy",
+                ]
+                .map(|key| format!("{path}/{key}"))
+                .to_vec()
+            } else {
+                vec![path]
+            };
+            for path in paths {
+                // Stated of the listen list and kept with it, which a test of its own reads.
+                if path == "zext/listen-entries" {
+                    continue;
+                }
+                let Some([one, other]) = two_values(&path) else {
+                    continue;
+                };
+                stated += 1;
+                let of_zext = path.starts_with("zext/");
+                let nothing = held(&Config::new());
+                for second in ["{ zext: { version: 1 } }", "{ metadata: {} }", "{}"] {
+                    let mut config = Config::new();
+                    assert_eq!(config.document(&stating(&path, &one)), Z_OK, "{path}");
+                    let first = held(&config);
+                    if path != "zext/version" {
+                        assert_ne!(first, nothing, "CONTROL: {path} states something");
+                    }
+                    assert_eq!(config.document(second), Z_OK, "{path}, then {second}");
+                    let kept = if of_zext { &nothing } else { &first };
+                    assert_eq!(&held(&config), kept, "{path}, then {second}");
+                }
+                if !of_zext {
+                    let mut config = Config::new();
+                    assert_eq!(config.document(&stating(&path, &one)), Z_OK, "{path}");
+                    let first = held(&config);
+                    assert_eq!(config.document(&stating(&path, &other)), Z_OK, "{path}");
+                    assert_ne!(held(&config), first, "{path} is stated again");
+                }
+            }
+        }
+        assert!(stated > 0, "no member was read");
     }
 
     /// The door reads `zext/owned-address` as the tree reader does: the address of a node is kept
@@ -4852,8 +5041,9 @@ mod tests {
             }
         }
 
-        /// A second document replaces what the first stated. Turned red by a reader that keeps the
-        /// keys of the document before.
+        /// A second document replaces the keys of the first it states, each role's apart, and leaves
+        /// the others. Turned red by a reader that lets go of the keys of the document before, or
+        /// that keeps one stated again.
         #[test]
         fn a_second_document_replaces_the_gossip_keys_of_the_first() {
             let mut config = Config::new();
@@ -4861,8 +5051,23 @@ mod tests {
                 config.document(r#"{ scouting: { gossip: { enabled: false } } }"#),
                 Z_OK
             );
+            let target =
+                r#"{ scouting: { gossip: { target: { router: ["peer"], peer: ["peer"] } } } }"#;
+            assert_eq!(config.document(target), Z_OK);
             assert_eq!(config.document(r#"{ zext: {} }"#), Z_OK);
-            assert_eq!(gossip_of(&config), DocumentGossip::default());
+            let mut held = DocumentGossip {
+                enabled: Some(false),
+                ..DocumentGossip::default()
+            };
+            *held.target.row_mut(WhatAmI::Router) = Some(NONE.peer());
+            *held.target.row_mut(WhatAmI::Peer) = Some(NONE.peer());
+            assert_eq!(gossip_of(&config), held);
+            let again =
+                r#"{ scouting: { gossip: { enabled: true, target: { peer: ["router"] } } } }"#;
+            assert_eq!(config.document(again), Z_OK);
+            held.enabled = Some(true);
+            *held.target.row_mut(WhatAmI::Peer) = Some(NONE.router());
+            assert_eq!(gossip_of(&config), held);
         }
 
         /// A document's `scouting` states its gossip and pico's scouting keys at once, each read by
@@ -5412,7 +5617,15 @@ mod tests {
         );
         assert_eq!(config.document("{}"), Z_OK);
         assert_eq!(config.keys(), every_member_written());
-        assert!(config.state().policies.holds_no_document());
+        let statements = &config.state().policies;
+        assert!(statements.document.limits.is_empty() && !statements.stated.document_states());
+        let mut alone = Config::new();
+        assert_eq!(alone.document(EVERY_MEMBER), Z_OK);
+        assert_eq!(
+            statements.document_waits(),
+            alone.state().policies.document_waits(),
+            "what no key holds stands as the keys do"
+        );
     }
 
     /// A byte order mark, which an editor on Windows writes first, is white space of JSON5's.

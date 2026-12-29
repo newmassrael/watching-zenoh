@@ -1163,6 +1163,14 @@ struct Seen {
         feature = "liveliness"
     ))]
     undeclared_tokens: Vec<u64>,
+    /// Each token's declaration (`true`) and retraction (`false`) the router was told, by id, in
+    /// the one order they arrived in (`tests::congestion` reads it).
+    #[cfg(all(
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    token_changes: Vec<(bool, u64)>,
     #[cfg(any(feature = "push", all(feature = "connectivity", feature = "listen")))]
     pushes: usize,
     /// The sequence number of the frame each Push the router was sent came in, in the order they
@@ -1994,6 +2002,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclToken(token) => {
                                 seen.tokens_told
                                     .push((declare.interest_id.as_option().copied(), token.id));
+                                seen.token_changes.push((true, token.id));
                             }
                             #[cfg(all(
                                 feature = "listen",
@@ -2002,6 +2011,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclToken(gone) => {
                                 seen.undeclared_tokens.push(gone.id);
+                                seen.token_changes.push((false, gone.id));
                             }
                             _ => {}
                         }
@@ -3754,13 +3764,17 @@ fn delivering_locally(opening: &CoopConfig) -> wz_session_core::policy::SessionP
     policy
 }
 
-/// Step `engine` until `done`, for at most five seconds.
+/// Step `engine` until `done`, with no bound of its own (`wz_host_test_support::stall::until`): a
+/// wait that is never over says what it is for, and no host is too slow for one that is.
+#[track_caller]
 fn until(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        let _ = SessionDrive::read(engine, false);
-    }
+    let mut looked = false;
+    wz_host_test_support::stall::until(what, || {
+        if std::mem::replace(&mut looked, true) {
+            let _ = SessionDrive::read(engine, false);
+        }
+        done()
+    });
 }
 
 // Told by the stages of the tests whose runs have stopped on a host: a listening peer's dials
@@ -4451,20 +4465,15 @@ mod interest_past_a_held_place {
                         entries() > entries_before
                     });
                     // Reads that come back to the answer while the place is still held.
-                    let reads_until = Instant::now() + Duration::from_millis(200);
-                    while Instant::now() < reads_until {
+                    for _ in 0..3 {
                         let _ = SessionDrive::read(engine, false);
                     }
                     read_on.store(true, Ordering::SeqCst);
                 });
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while !read_on.load(Ordering::SeqCst) {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the read waits for the place another send holds"
-                    );
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                wz_host_test_support::stall::until(
+                    "the read to go on past the place another send holds",
+                    || read_on.load(Ordering::SeqCst),
+                );
                 assert!(
                     !answered(),
                     "no answer reaches the peer while the place is held"
@@ -4859,7 +4868,7 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
 
 /// Each operation lets the session go as it ends, its lock let go in the drop of its hold: the same
 /// operation on another thread right after takes the session at once. Turned red by a hold whose
-/// drop leaves the lock held, where the other thread waits past the bound.
+/// drop leaves the lock held, where the other thread waits for good and the test says what for.
 ///
 /// The other thread is joined before the session is let go of: a thread that outlived the test's
 /// own hold would close the session itself, beside whichever test runs by then.
@@ -4869,16 +4878,13 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
     let engine = open(&router);
     let _ = engine.declarations_synced();
     let other = engine.clone();
-    let (done, finished) = channel();
     let asker = std::thread::spawn(move || {
         let _ = other.declarations_synced();
-        let _ = done.send(());
     });
-    // The bound comes before the join, which has none: a lock left held fails the test here.
-    assert!(
-        finished.recv_timeout(Duration::from_secs(10)).is_ok(),
-        "the hold before let the session go"
-    );
+    // Waited for before the join, which would say nothing of a lock left held.
+    wz_host_test_support::stall::until("the hold before to let the session go", || {
+        asker.is_finished()
+    });
     asker.join().expect("the other thread ends");
     let _ = engine.declarations_synced();
 }
@@ -5133,11 +5139,7 @@ fn the_samples_of_one_batch_are_handed_in_the_read_that_hands_the_first() {
         router.seen(|s| s.declares) > declares_before
     });
     router.send(Command::PushBatch("demo/batch", SAMPLES));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while got.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "timed out waiting for the batch");
-        let _ = SessionDrive::read(&*engine, false);
-    }
+    until(&engine, "the batch", || !got.lock().unwrap().is_empty());
     let sent: Vec<Vec<u8>> = (0..SAMPLES).map(|index| vec![index]).collect();
     assert_eq!(
         *got.lock().unwrap(),
