@@ -342,6 +342,9 @@ pub struct PeerCounts {
     pub acked: u32,
     /// The bytes that came from the peer, read here or not.
     pub came: u32,
+    /// How many bytes the stack was handed for the peer and the peer has yet to acknowledge: once
+    /// [`Self::acked`] grew by them, the peer has all it was sent until now.
+    pub held: u32,
 }
 
 /// Where the input of a link waits that its own buffer has no room for, while the thread that reads
@@ -613,6 +616,15 @@ pub trait SessionDatagramLink: LinkReadiness {
         None
     }
 
+    /// The link's peer has said nothing and taken nothing for `silent_us` as the link's close
+    /// begins, which counts the peer's silence from there: told before the close's first turn, where a
+    /// receive of the link and a send on it may be made both. What the peer said unread is read
+    /// here, and a peer that did is heard now. The provided form has no peer to wait for.
+    #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        let _ = silent_us;
+    }
+
     /// Write what the link owes its stack, as far as the stack takes it now, without waiting: what
     /// [`Self::service`] writes before it waits. A publish that finds every slot of its session's
     /// pool held asks it of every link, so a link whose stack has room by now gives its slot back
@@ -649,6 +661,14 @@ pub trait SessionDatagramLink: LinkReadiness {
     fn take_back(&self, store: &dyn InputStore) -> bool {
         let _ = store;
         true
+    }
+
+    /// Whether what either end sends over the link may be lost on its way with nothing told to
+    /// either, as a datagram socket's is: a dial of the endpoint is then not left to wait for an
+    /// answer that may never come (`UnicastLink::ask_in_turns`). The provided form says it is not: a
+    /// stream carries what it took or ends.
+    fn loses_untold(&self) -> bool {
+        false
     }
 
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
@@ -1545,6 +1565,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     }
 
     #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        (**self).silent_for(silent_us);
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1557,6 +1582,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     #[cfg(wz_link_owes)]
     fn take_back(&self, store: &dyn InputStore) -> bool {
         (**self).take_back(store)
+    }
+
+    fn loses_untold(&self) -> bool {
+        (**self).loses_untold()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -1681,6 +1710,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        (**self).silent_for(silent_us);
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1693,6 +1727,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_owes)]
     fn take_back(&self, store: &dyn InputStore) -> bool {
         (**self).take_back(store)
+    }
+
+    fn loses_untold(&self) -> bool {
+        (**self).loses_untold()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -1817,6 +1855,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        (**self).silent_for(silent_us);
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1829,6 +1872,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_owes)]
     fn take_back(&self, store: &dyn InputStore) -> bool {
         (**self).take_back(store)
+    }
+
+    fn loses_untold(&self) -> bool {
+        (**self).loses_untold()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -6750,6 +6797,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     }
 
     #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        self.0.silent_for(silent_us);
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
     }
@@ -6762,6 +6814,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(wz_link_owes)]
     fn take_back(&self, store: &dyn InputStore) -> bool {
         self.0.take_back(store)
+    }
+
+    fn loses_untold(&self) -> bool {
+        self.0.loses_untold()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

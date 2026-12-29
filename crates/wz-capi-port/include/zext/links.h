@@ -194,7 +194,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * links is still to say it told all it holds, and none otherwise; under link
  * the links of matching within its set, those of its set whose peer is still
  * to say so and each group of the set the filters do not ask; under off every
- * link of its set that is up. The *_unnamed
+ * link of its set that is up. The peer of a link that may lose a declaration
+ * without either end told (udp) is always still to say so. The *_unnamed
  * flags say the same of the links no slot names. The session's own
  * entities are on no link: z_*_get_matching_status counts them. Sized: the
  * whole struct is its base. */
@@ -443,11 +444,17 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * a blocking put does. Since revision
  * @abi-revision(refused-reply-told), whoever asked a query one of whose replies
  * was refused for want of room, in the callback or once its wait was spent, is
- * told an error before the final, though the program made that reply again.
- * Since revision @abi-revision(oversized-reply-told), so is whoever asked a
- * query one of whose replies, its payload or its attachment, was longer than
- * the session's bound on a reply. A message sent on several links waits on each
- * for that link's: one whose wait is spent is settled as the session settles an
+ * told an error before the final. Since revision
+ * @abi-revision(oversized-reply-told), so is whoever asked a query one of whose
+ * replies, its payload or its attachment, was longer than the session's bound
+ * on a reply. Since revision @abi-revision(remade-reply-whole), a program that
+ * was refused replies for want of room and makes each again, the same in all it
+ * states, until it goes has answered the whole, and no error is told; one that
+ * lets the query go without one of them, though it asked for the room, has not.
+ * The library knows four such replies of one query at once, two in a build for
+ * a target with no operating system: with one more refused before any of them
+ * went, the error is told though each goes after all. A message sent on several
+ * links waits on each for that link's: one whose wait is spent is settled as the session settles an
  * expired wait, and the message goes on waiting on the rest. A put to a set of
  * nodes, all of them or none,
  * ends at the first. retry_ms is how long the session waits after a first try
@@ -544,7 +551,9 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * the session's (a group's: its own), a member cap past the group's, a
  * keep_alive, handshake_ms, init_phase_ms, open_phase_ms, first_open_ms or
  * crossing stated for a group or a join_interval_ms, max_members or
- * group_keep_alive for a link, and the program's transport stated for a link of
+ * group_keep_alive for a link, a keep_alive or a group_keep_alive of 1 or 2 where
+ * the session's keep-alive-pace is tick, which leaves a line that lives silent
+ * for its whole lease, and the program's transport stated for a link of
  * a config handed none; a link a statement moves to the system's sockets or to
  * the program's transport is judged as the same locator over that stack is.
  * A session whose links ride both stacks is opened over both, each link on

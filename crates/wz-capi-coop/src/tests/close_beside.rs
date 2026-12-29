@@ -200,6 +200,8 @@ fn the_first_to_close_waits_for_no_peer_and_the_others_steps_read_it_out() {
 /// Turned red, where a link keeps what its stream did not take, by a close that drains a link to a
 /// session of its own thread before it returns, which waits out the linger and lets go of the rest
 /// (`Session::drain_links`).
+// Where the world bounds its streams (`Sim::bound_streams`).
+#[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_close_leaves_what_a_full_link_took_to_the_steps_of_a_peer_on_its_thread() {
     const MOST: usize = 4_096;

@@ -105,6 +105,9 @@ fn every_block_is_walked_in_the_order_they_lie() {
             (rest, area - 64 - 48 - 96, true)
         ]
     );
+    // SAFETY: each a block's start, as the walk answered it.
+    let of_each = [a, b, c].map(|block| unsafe { tlsf.bytes_of(block) });
+    assert_eq!(of_each, [64, 48, 96]);
 }
 
 /// The blocks that move lie one after another with their bytes and their holder's bits, the ones

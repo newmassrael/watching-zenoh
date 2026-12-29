@@ -3984,7 +3984,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them. A link that took none of the message in that time lets go of it, which the session settles as tx-expiry-keeps-session says, and until it takes a byte again each message behind is offered to it once and waits for nothing; a link that took a part of it and no more is closed, as its peer would read what follows as the rest. The library then links none of the held answers', the kept Requests' or the owed declarations' bodies."
+help = "The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them. A link that took none of the message in that time lets go of it, which the session settles as tx-expiry-keeps-session says, and until it takes a byte again each message behind is offered to it once and waits for nothing; a link that took a part of it and no more is left the rest, which its next send or its KeepAlive writes on first. The library then links none of the held answers', the kept Requests' or the owed declarations' bodies."
 
 [[capability]]
 id = "prepared-group-puts"
@@ -6435,7 +6435,7 @@ open_count = true
 driven = "remote"
 on_heap = "advisory"
 # As many as the gets a host's session waits for at once (`MAX_PENDING_QUERIES`), so a node that is
-# asked by one keeps them all. A row is 16 bytes: 16 KiB a host's session reserves
+# asked by one keeps them all. A row is 24 bytes: 24 KiB a host's session reserves
 # and writes only as queries are kept. A reply finds its query by a walk of the rows kept, so more
 # would cost every answer of a program that keeps them.
 default = 1024
@@ -6839,9 +6839,11 @@ The bytes the caches of a session's advanced publishers keep their samples in
 together, reserved when the session opens: one arena, each cache a queue in a
 block of its own and each sample a block as long as what it has: its header,
 encoding schema, payload and attachment. A cache keeps at most its own
-max_samples samples; a sample that finds no block free lets that cache's own
-oldest samples go, never another cache's. A put its cache cannot hold even with
-all of its own let go is sent all the same and not kept, as zenoh-pico's is. A
+max_samples samples, and the caches share the bytes evenly: a cache may keep more
+than its share, the bytes over as many caches as are declared, while a block is
+free, and where none is the cache furthest past its share lets its oldest samples
+go. A cache within its share loses no sample to another's put. A put its cache
+cannot hold even so is sent all the same and not kept, as zenoh-pico's is. A
 sample a cache loses either way below its max_samples is told to the log, at the
 first and at each doubling of their count. A cache a program lent bytes of its
 own with the choice to refuse what it has no room for refuses the put instead,
@@ -6857,7 +6859,7 @@ reason = "zenoh-pico keeps each sample its caches keep on its heap, bounded by n
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in one arena of the session's memory, each cache a queue of its own, so a put allocates nothing and a cache lets go of its own oldest samples alone, as upstream's does past a cache's max_samples. The bytes a depth of samples takes are known only as they are put, so the arena is a budget, as zenoh-pico's heap is: the default, KEY_ARENA_BYTES's, holds about 2,000 samples of 2 KB, and an open writes none of it."
+reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in one arena of the session's memory, each cache a queue of its own, so a put allocates nothing, and a cache lets go of its own oldest past its max_samples, as upstream's does. Where the arena is full the caches hold an even share of it each, for no cache of upstream's is in another's way. The bytes a depth of samples takes are known only as they are put, so the arena is a budget, as zenoh-pico's heap is: the default, KEY_ARENA_BYTES's, holds about 2,000 samples of 2 KB, and an open writes none of it."
 
 [limit.no_os]
 value = 1632
@@ -9402,7 +9404,10 @@ wire = "timing"
 help = '''
 How many keepalives a session of the zenoh-pico interface sends in one lease,
 as zenoh-pico's Z_TRANSPORT_LEASE_EXPIRE_FACTOR: whenever the line has been
-idle for the adopted lease divided by this, the session sends one. At least 1.
+idle for the adopted lease divided by this, the session sends one. At least 1,
+and at least 3 where keep-alive-pace is tick: a line sends none in an interval
+it spoke in, so 1 or 2 may leave it silent for its whole lease, and the open
+refuses them.
 The lease is the smaller of the two the peers advertised.
 '''
 
@@ -9549,9 +9554,10 @@ zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, whose stream window is quinn's own receive window, held on the heap."
 
 # A policy is behaviour one upstream original has and another has not; it is declared with what
-# upstream does and defaults to zenoh-pico's own value, the core's default (owner, 2026-12-15), so
-# a build that states nothing behaves as zenoh-pico, and an original whose own value differs
-# states it in `[policy.original_default]`. `kind` is `bool` or `choice` (`choices`, one of
+# upstream does and defaults to zenoh-pico's own value, the core's default (owner, 2026-12-15),
+# unless a judged defect (`defect`) or a ruling of the owner's (`owner_default`: its date and one
+# line of why) gives it another, so a build that states nothing behaves as zenoh-pico in every other
+# policy, and an original whose own value differs states it in `[policy.original_default]`. `kind` is `bool` or `choice` (`choices`, one of
 # them the default). Each is a field of `SessionPolicy` (crates/wz-session-core/src/policy_generated.rs,
 # generated) and a Kconfig symbol; a build states it as `WZ_POLICY_<NAME>`. A policy enters in its
 # own change, with a pair of tests that name each of its values.
@@ -13739,7 +13745,8 @@ id = "keep-alive-pace"
 kind = "choice"
 kconfig = "WZ_POLICY_KEEP_ALIVE_PACE"
 choices = ["tick", "after-last-send"]
-default = "tick"
+default = "after-last-send"
+owner_default = "2026-12-29: The owner approved the structure and its defaults on 2026-12-29. A link is then silent for one interval at most, so its peer's lease of it holds whatever number of intervals it has."
 capability = "keep-alive-after-send"
 upstream = "zenoh's link writer restarts its keep-alive at each batch it writes and sends a KeepAlive when it runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`), so the line is never silent for longer than an interval. zenoh-pico's keep-alive task wakes every interval and sends one only where nothing was sent since its last wake (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`)."
 scope = "session"
@@ -13753,7 +13760,8 @@ help = '''
 When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end
 of each keep-alive interval the link sent nothing in, as zenoh-pico does, so a
 link that sent just after an interval began is silent for up to two intervals;
-that stays within the peer's lease where the lease holds more than two.
+that stays within the peer's lease where the lease holds more than two, and an
+open refuses a count of keepalives that divides it by two or less.
 after-last-send: one interval after the link last sent anything, as zenoh does,
 so the link is never silent for longer than an interval, whatever the lease's
 division.
@@ -13763,11 +13771,12 @@ wait of nothing would keep no lease and only fail the send.
 A build without the keep-alive-after-send capability has only tick.
 '''
 
+[policy.basis]
+after-last-send = "upstream: zenoh's link writer, and so zenoh-c's, sends a KeepAlive an interval after the last batch it wrote (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`)"
+
 [policy.original_default]
-# zenoh's link writer and zenoh-c's, which is zenoh's, send a KeepAlive an interval after the last
-# batch (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`).
-zenoh = "after-last-send"
-zenoh-c = "after-last-send"
+# zenoh-pico's keep-alive task marks what was sent since its last turn and stamps no send
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`).
 zenoh-pico = "tick"
 
 # zenoh writes a link's KeepAlive from the link's transmit task, apart from the receive task that
@@ -13822,17 +13831,18 @@ on = "upstream: zenoh sends a link's keep-alives from a task apart from the one 
 # Every profile states every policy a document may state, so a document that names one opens the
 # same session even where the build states other defaults (`WZ_POLICY_<NAME>`), and a policy
 # declared later is stated in each profile in the change that declares it. `standard` states each
-# at its `default`, zenoh-pico's own value, so a document that names it behaves as the core's
+# at its `default`, so a document that names it behaves as the core's
 # default build; `wz_config.py --check` holds every profile to every policy and `standard` to
 # every default; every other profile states `standard`'s value of each policy it does not set
 # apart, so it moves with the core's defaults.
 [[profile]]
 id = "standard"
 help = '''
-Every policy at its default, zenoh-pico's own value, stated explicitly, so a
-document that names it behaves as the core's default build whatever the build
-states as its defaults. Where zenoh-pico has no such behaviour, the value is the
-one wz had before the policy existed.
+Every policy at its default, stated explicitly, so a document that names it
+behaves as the core's default build whatever the build states as its defaults.
+A default is zenoh-pico's own value, or what the policy says of itself where it
+has another; where zenoh-pico has no such behaviour, it is the one wz had before
+the policy existed.
 '''
 
 [profile.policies]
@@ -13912,7 +13922,7 @@ reconnect = "as-mode"
 client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
-keep-alive-pace = "tick"
+keep-alive-pace = "after-last-send"
 lease-beside-read = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
@@ -14039,7 +14049,7 @@ reconnect = "as-mode"
 client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
-keep-alive-pace = "tick"
+keep-alive-pace = "after-last-send"
 lease-beside-read = "off"
 accept-pending-close = "on"
 concurrent-reads = "on"

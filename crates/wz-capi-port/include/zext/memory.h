@@ -581,8 +581,10 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
  * In a library built with the tls-mbedtls capability (ZEXT_FEATURE_TLS_MBEDTLS
  * of the build's config: the tls/ link over Mbed TLS), the first tls/ link of
  * the process starts the TLS library on an
- * arena: by default a block of the heap the library sizes (4 MiB on a host),
- * or the memory the program placed before then. Once the library has started
+ * arena: by default addresses the library reserves on a host for a TLS
+ * session on each link its limits admit (4 MiB at the least), whose pages are
+ * the process's memory only as the sessions reach them, or the memory the
+ * program placed before then. Once the library has started
  * on placed memory, the memory is the library's for the process: its
  * allocator is process-wide and what it made from it is lent for the
  * program's life. A build without the capability declares neither function. */
@@ -596,7 +598,7 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_place(void *base, size_t len);
 
 /* Give the placed memory back while the library has not started on it, so
- * that the first start takes the heap's block, or after a start the program
+ * that the first start takes a block of its own, or after a start the program
  * made itself, which left it unused. Z_OK; Z_EINVAL with no memory placed,
  * and once the library has started on the placed memory, which it keeps. */
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
@@ -796,9 +798,12 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * An advanced publisher's cache keeps whole samples (key, payload, encoding,
  * attachment, timestamp, source info, kind) and answers zenoh's cache
  * queries with them on the reply QoS of its cache options. By default it
- * keeps them in its session's cache memory (ADVANCED_CACHE_BYTES), fixed
- * chunks every cache of the session takes from, each cache a queue of its
- * own that lets go of its own oldest samples alone, never another cache's.
+ * keeps them in its session's cache memory (ADVANCED_CACHE_BYTES), which the
+ * caches of the session share evenly: a cache may keep more than its share
+ * (the bytes, over as many caches as are declared) while the memory has room,
+ * and where it has none the cache that is furthest past its share lets its
+ * oldest samples go. A cache within its share loses no sample to another's
+ * put.
  * A program can lend a cache bytes of its own instead, sized for that
  * publisher's depth, and choose what a full cache does with a new sample.
  * It can also set the clock one session's history stamps are read
@@ -812,6 +817,11 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * advanced-lent-storage capability too, off by default as zenoh-pico has no
  * such function. Their types stand in every build, so every program compiles
  * by one layout.
+ *
+ * THE LAST SAMPLE. A subscriber learns that a sample was lost from what comes
+ * after it: turn on the publisher's heartbeat (sample_miss_detection) and the
+ * subscriber's last_sample_miss_detection, or the last sample a publisher
+ * puts may be lost untold.
  *
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.

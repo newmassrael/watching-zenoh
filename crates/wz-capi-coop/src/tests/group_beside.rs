@@ -414,6 +414,7 @@ mod by_the_lease_task {
     #[cfg(all(wz_group_rings, feature = "app-transport"))]
     #[test]
     fn a_group_whose_place_is_held_is_kept_as_it_is_let_go_of() {
+        use super::super::own_lease::others_run_for;
         use super::super::sim::addressed_beside;
         use super::super::world_group::GROUP_AT;
 
@@ -453,7 +454,8 @@ mod by_the_lease_task {
                         (TICKS..=2 * TICKS + 1).contains(&turned),
                         "{turned} turns in {TICKS} ticks of a hold"
                     );
-                    wz_host_sync::sleep_ms(1);
+                    // Shorter than a tick: the task sends what it was rung for, and no tick is due.
+                    others_run_for(1);
                     assert!(
                         addressed_beside(other_at) > sent,
                         "kept as it was let go of"

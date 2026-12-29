@@ -658,7 +658,8 @@ impl TimeFilter for ChosenTime {
 /// It holds no reach of the table ([`CacheIn`] adds it): each call is handed the table, under the
 /// one take of its lock the caller makes, so the cache is data of its publisher's row, which the
 /// publisher's put and its queryable's answer read alike, as zenoh-pico's cache is read under its
-/// one mutex. Its samples are the cache's alone: a put of another cache never lets one go.
+/// one mutex. A put of another cache lets one of its samples go only where it keeps more than its share
+/// of a full table.
 #[derive(Clone, Copy, Debug)]
 pub struct CacheRows {
     queue: RecordQueue,
@@ -896,7 +897,8 @@ fn read_query<R: HeldSamples + ?Sized, F: TimeFilter>(
 
 /// Send the samples `asked` holds of those at `span` in `ring`, oldest first, but for the first
 /// `skip`. With `stops`, one the query's link had no room for ends the walk, `span` left to begin with
-/// it: whether one did. Every other refusal is warned about and the walk goes on.
+/// it: whether one did, which the walk's caller goes on from or gives the answer up at
+/// ([`ReplyOut::goes_on`]). Every other refusal is warned about and the walk goes on.
 // Out of line: an answer begun and one gone on with are sent by this one body.
 #[cfg(feature = "owed-answers")]
 #[inline(never)]
@@ -910,6 +912,7 @@ fn send_span<F: TimeFilter>(
     stops: bool,
 ) -> bool {
     let mut stopped = false;
+    out.goes_on(stops);
     ring.each_from(span.next, &mut |s| {
         if span.next >= span.end {
             return false;
@@ -929,6 +932,7 @@ fn send_span<F: TimeFilter>(
         span.next += 1;
         true
     });
+    out.goes_on(false);
     stopped
 }
 

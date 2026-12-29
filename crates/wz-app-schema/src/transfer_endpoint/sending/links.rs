@@ -43,8 +43,6 @@ pub struct ListenerSlot {
 pub(in super::super) struct Links {
     /// How many nodes are told apart.
     named: usize,
-    /// Whether the session puts to one node.
-    addresses: bool,
     /// Whether a link no node is named of took a piece.
     unnamed: bool,
     /// Whether one missed a piece for good.
@@ -94,13 +92,11 @@ pub(super) enum Rest {
 impl Endpoint<'_, '_> {
     /// [`Self::settle`] of a put to the key, with what each of its links came to: the node at its
     /// far end where one is named, and what came of the put on it. A piece some of the links took is
-    /// put again to the nodes of the others alone, where the session `addresses` one node; one that
-    /// takes none for `stall_ms` is given up. Where it does not, they are given up at once.
+    /// put again to the nodes of the others alone; one that takes none for `stall_ms` is given up.
     #[inline(never)]
     pub fn settle_links(
         &mut self,
         outcome: Outcome,
-        addresses: bool,
         links: &mut dyn Iterator<Item = (Option<Node>, Outcome)>,
         now_ms: u64,
     ) {
@@ -110,7 +106,7 @@ impl Endpoint<'_, '_> {
         };
         self.tell_time(now_ms);
         self.written = None;
-        self.hear_links(at, addresses, links, now_ms);
+        self.hear_links(at, links, now_ms);
         if self.owes_listener(at) {
             self.turn = at.wrapping_add(1);
             for slot in self.receivers.iter_mut().flatten() {
@@ -158,7 +154,6 @@ impl Endpoint<'_, '_> {
     fn hear_links(
         &mut self,
         at: usize,
-        addresses: bool,
         links: &mut dyn Iterator<Item = (Option<Node>, Outcome)>,
         now_ms: u64,
     ) {
@@ -171,7 +166,6 @@ impl Endpoint<'_, '_> {
             true => Links::default(),
             false => message.links,
         };
-        heard.addresses = addresses;
         let slots = self.listeners_at(at);
         for slot in slots.iter_mut().take(heard.named) {
             if slot.stand == Stand::Served {
@@ -226,12 +220,9 @@ impl Endpoint<'_, '_> {
             message.links = heard;
         }
         for listener in 0..heard.named {
-            match self.listeners(at).get(listener).map(|l| l.stand) {
-                Some(Stand::Unsaid) => self.lose(at, listener, PeerEvent::PeerGone),
-                Some(Stand::Owed) if !addresses => {
-                    self.lose(at, listener, PeerEvent::PeerStalled);
-                }
-                _ => {}
+            let stand = self.listeners(at).get(listener).map(|l| l.stand);
+            if stand == Some(Stand::Unsaid) {
+                self.lose(at, listener, PeerEvent::PeerGone);
             }
         }
         self.after_loss(at);
@@ -294,7 +285,7 @@ impl Endpoint<'_, '_> {
         // A link no node is named of is put to by the key alone, which the ones lost hear.
         links.unknown |= arrives && links.unnamed;
         let goes_on = match arrives {
-            true => live && links.addresses,
+            true => live,
             false => live || links.unnamed,
         };
         let event = match live || links.stalled {
@@ -327,7 +318,7 @@ impl Endpoint<'_, '_> {
             true => links.lost || (last && !links.unnamed),
             false => links.lost && !links.unnamed,
         };
-        if !(alone && links.addresses && message.offset != 0) {
+        if !(alone && message.offset != 0) {
             return;
         }
         for listener in self.listeners_mut(at) {

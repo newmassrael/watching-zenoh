@@ -346,6 +346,7 @@ fn refusal_code(refused: LinkSettingsRefused) -> ZResult {
         LinkSettingsRefused::Zero(_)
         | LinkSettingsRefused::NotOfItsKind(_)
         | LinkSettingsRefused::PastOuter { .. }
+        | LinkSettingsRefused::LeaseSpentSilent { .. }
         | LinkSettingsRefused::NoNode => Z_EINVAL,
     }
 }

@@ -4345,9 +4345,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // or a wait stands ahead of it there, as its queue profile drops it
         // (`Self::on_face_legs`); a pass after it is of a put that waits, as a blocking
         // one's is, and takes the place as one does.
-        let first_droppable = legs.droppable && again.is_none();
+        let first_drops = (legs.droppable && again.is_none()).then(|| legs.wait.began());
         let pass = self.walk_face_legs(
-            first_droppable,
+            first_drops,
             whole,
             legs.reached,
             again.map(Again::faces),
@@ -4460,7 +4460,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wait.offered(again.len());
             }
             let pass = self.offer_face_legs(
-                droppable,
+                droppable.then(|| wait.began()),
                 reached,
                 again.as_ref().map(|again| (again, wait)),
                 &mut no_room,
@@ -4483,9 +4483,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     told = Err(FanoutError::HeldConduit);
                     0
                 }
-                pass => pass?,
+                pass => {
+                    self.given_up_for(pass.is_err(), &no_room);
+                    pass?
+                }
             };
             let after = passes.after_pass();
+            self.given_up_for(!matches!(after, AfterPass::Again(_)), &no_room);
             #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
             if let Some(report) = leg.report {
                 report.left_waiting(&no_room, !matches!(after, AfterPass::Again(_)));
@@ -4510,6 +4514,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             again = Some(no_room);
             ask.set(EgressAsk::Qos);
         }
+    }
+
+    /// Count what a pass of a put left with no room on `no_room` lost on each of those links where
+    /// no pass follows it, `over`: a retried put's offer counts nothing, as another may, and neither
+    /// does an all-or-none put's asking for promises.
+    #[cfg(any(wz_atomic_tx, all(feature = "admission-retry", feature = "listen")))]
+    #[inline(always)]
+    fn given_up_for(&self, over: bool, no_room: &DroppedOn) {
+        #[cfg(wz_counts_refused)]
+        if over {
+            self.count_given_up(no_room);
+        }
+        #[cfg(not(wz_counts_refused))]
+        let _ = (over, no_room);
     }
 
     /// The faces' legs of a put that states the all-or-none form (`Self::put_on_faces`), in the
@@ -4546,17 +4564,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut verdicts = atomic::Verdicts::none();
         let mut promises = atomic::Promises::of_sender(self.promised_sender());
         let mut begun = (Ok(0), DroppedOn::none(reached.as_of()));
+        let mut short = DroppedOn::none(reached.as_of());
         let sent = atomic::passes(
             retry,
             &mut promises,
             |promises| {
+                short = DroppedOn::none(reached.as_of());
                 let (pass, asked) = self.promise_faces(
                     atomic::Promising::AllOrNone,
                     leg,
                     reached,
                     (&mut verdicts, promises),
-                    (false, None),
-                    None,
+                    (None, None),
+                    Some(&mut short),
                 );
                 pass?;
                 #[cfg(feature = "group")]
@@ -4589,6 +4609,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         )?;
         if sent.is_none() {
+            self.given_up_for(true, &short);
             return Ok(None);
         }
         let sent = self.chains_to_their_end(
@@ -4713,7 +4734,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One pass of a put sent under promises (`Self::atomic_on_faces`, `Self::nodes_on_faces`):
     /// each face the take that read `reached` found up is asked, under its send place, for its
     /// promise of room for its own Push (`LinkLeg::promise_on`), the place dropped where
-    /// `dropping` and another sender holds it. A face with no link of its own takes no part. The
+    /// `drops` and another sender holds it. A face with no link of its own takes no part. The
     /// all-or-none form ends the pass at the first face short of room; a set asks every face, one
     /// a wait ahead of it stands on (`Self::passes_over` of `again`) short of room as one with
     /// none, and puts each face short of room in `no_room`. Each promise is kept in `promises`.
@@ -4725,7 +4746,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: &LinkLeg<'_>,
         reached: &DroppedOn,
         (verdicts, promises): (&mut atomic::Verdicts, &mut atomic::Promises),
-        (dropping, again): (bool, Option<&Again>),
+        (drops, again): (Option<&crate::engine::room_wait::DropWait>, Option<&Again>),
         mut no_room: Option<&mut DroppedOn>,
     ) -> (Result<usize, FanoutError>, Result<Rooms, FanoutError>) {
         let mut asked = Rooms::default();
@@ -4754,7 +4775,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             None
         };
-        let pass = self.walk_lent_legs(dropping, false, reached, None, &mut reserve);
+        let pass = self.walk_lent_legs(drops, false, reached, None, &mut reserve);
         (pass.map_or(Ok(0), Err), refused.map_or(Ok(asked), Err))
     }
 
@@ -4790,7 +4811,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             leg.send_under_promise_at(actions, at, promises, pass, rest, false)
                 .err()
         };
-        self.walk_lent_legs(false, false, reached, Some(on), &mut send)
+        self.walk_lent_legs(None, false, reached, Some(on), &mut send)
             .map_or(Ok(0), Err)
     }
 
@@ -4887,7 +4908,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the put's sends came to, once every link promised it room: it then goes on to the
         // end of every chain its links began.
         let mut begun: Option<Result<usize, FanoutError>> = None;
-        #[cfg(any(feature = "link-settings", feature = "link-facts"))]
+        #[cfg(any(wz_links_end_apart, feature = "link-facts"))]
         wait.every_face_or_none();
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let first = begun.is_none();
@@ -4898,7 +4919,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     leg,
                     reached,
                     (&mut verdicts, &mut promises),
-                    (first_droppable, again),
+                    (first_droppable.then(|| wait.began()), again),
                     Some(no_room),
                 );
                 let unsent = match asked {
@@ -4969,7 +4990,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn nodes_dropped_whole(&self, droppable: bool) -> bool {
         let dropped = droppable
             && self.drops_whole()
-            && BehindWaiters::new(true, self.wait_before_drop_us).judges_whole(&self.rooms);
+            && BehindWaiters::new(true, None).judges_whole(&self.rooms);
         if dropped {
             self.count_unsent_drop();
         }
@@ -5070,12 +5091,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut verdicts = atomic::Verdicts::none();
         let mut promises = atomic::Promises::of_sender(self.promised_sender());
         let mut begun = (Ok(0), DroppedOn::none(0));
+        let mut short = DroppedOn::none(0);
         #[cfg(feature = "group")]
         let groups = core::cell::Cell::new(Ok(0));
         let sent = atomic::passes(
             retry,
             &mut promises,
             |promises| {
+                short = DroppedOn::none(0);
                 let mut slot = held.borrow_mut();
                 if slot.is_none() {
                     *slot = self
@@ -5099,7 +5122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     to,
                     (&mut verdicts, promises),
                     None,
-                    None,
+                    Some(&mut short),
                 );
                 #[cfg(feature = "group")]
                 let asked = asked.and_then(|asked| {
@@ -5148,6 +5171,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )?;
         drop(held);
         if sent.is_none() {
+            self.given_up_for(true, &short);
             return Ok(None);
         }
         let sent = self.chains_to_their_end(
@@ -5393,7 +5417,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the put's sends came to, once every link promised it room: it then goes on to the
         // end of every chain its links began.
         let mut begun: Option<Result<usize, FanoutError>> = None;
-        #[cfg(any(feature = "link-settings", feature = "link-facts"))]
+        #[cfg(any(wz_links_end_apart, feature = "link-facts"))]
         wait.every_face_or_none();
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let ended = 'pass: {
@@ -5690,8 +5714,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A link that failed ends the put, which its caller answers as sent where another link or
             // a group took it (`SendWait::answer`).
+            self.given_up_for(outcome.is_err(), &no_room);
             let sent = outcome?;
             let after = passes.after_pass();
+            self.given_up_for(!matches!(after, AfterPass::Again(_)), &no_room);
             #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
             if let Some(report) = reported {
                 report.left_waiting(&no_room, !matches!(after, AfterPass::Again(_)));
@@ -6378,7 +6404,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // by a droppable put, as each face's leg is where the places are held apart: the room the
         // wait is for is not given to the droppable send that happens to look first.
         #[cfg(wz_one_lock)]
-        let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
+        let mut behind = BehindWaiters::new(fan.droppable, fan.wait.map(SendWait::began));
         #[cfg(not(wz_one_lock))]
         let _ = fan.droppable;
         // Under `every-face` a put that may be dropped is judged once before any face is sent,
@@ -6434,9 +6460,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             #[cfg(wz_one_lock)]
-            if behind.drops(&self.rooms, self.held_drop, at, |left_us| {
-                self.at_most_stated(Some(at), left_us)
-            }) {
+            if behind.drops(
+                &self.rooms,
+                self.held_drop,
+                at,
+                |wait| {
+                    let whole_us = self.wait_before_drop_us;
+                    let left_us =
+                        wait.map_or(whole_us, |wait| wait.left_us(whole_us, core.now_us()));
+                    self.at_most_stated(Some(at), left_us)
+                },
+                |_| {},
+            ) {
+                #[cfg(feature = "link-facts")]
+                crate::engine::room_wait::count_dropped_in(core, at);
                 continue;
             }
             // A pass of a put that may not be dropped stands back from a face another's wait for

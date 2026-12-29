@@ -9,7 +9,7 @@
 //! reply may be held. A reply let go of moves those after it down, so the free bytes are always the
 //! tail.
 
-use crate::bounded::{BoundedVec, SeqsGrow, Static};
+use crate::bounded::{BoundedVec, Static};
 use crate::caps;
 use crate::query_rows::UnsentFinal;
 use crate::query_sink::ReplyError;
@@ -45,36 +45,33 @@ const fn shared_bytes(pending: usize, one_reply: usize) -> usize {
     }
 }
 
-/// What one held reply is beside its bytes, a row of the store's ([`UnsentReplies::over`]): where
-/// it goes, and what its writer said of it, its length among it.
+/// What one held reply is beside its bytes, a row of the store's: where it goes, and what its writer
+/// said of it, its length among it.
 #[derive(Clone, Copy)]
 pub struct UnsentReply {
     to: UnsentFinal,
     written: WrittenReply,
 }
 
-/// The rows of the replies a store of the policy `P` holds.
-pub type UnsentRows<P> = BoundedVec<UnsentReply, UNSENT_ROWS, P>;
-/// The bytes a store of the policy `P` holds them in.
-pub type UnsentBytes<P> = BoundedVec<u8, UNSENT_BYTES, P>;
-
-/// The replies held, in the store itself or in rows lent to it by the policy `P`: the rows name
-/// them, the oldest first, and their bytes lie end to end in that order from the start of `bytes`,
-/// `used` of it.
-pub struct UnsentReplies<P: SeqsGrow = Static> {
-    rows: UnsentRows<P>,
+/// The replies held, in the store itself: the rows name them, the oldest first, and their bytes lie
+/// end to end in that order from the start of `bytes`, `used` of it. Memory of all zero bytes is a
+/// store that holds none, so stores laid out side by side are made by writing nothing.
+pub struct UnsentReplies {
+    rows: BoundedVec<UnsentReply, UNSENT_ROWS, Static>,
     /// None until the first reply is held, which writes them whole (`Self::bytes_mut`): most
     /// sessions hold no reply, and a store that wrote its bytes as it was made paid for every one.
-    bytes: UnsentBytes<P>,
+    bytes: BoundedVec<u8, UNSENT_BYTES, Static>,
     used: usize,
 }
 
-impl<P: SeqsGrow> UnsentReplies<P> {
-    /// No reply held, over `rows` and `bytes` that hold none: neither is written here.
-    pub fn over(rows: UnsentRows<P>, bytes: UnsentBytes<P>) -> Self {
+crate::zero_empty!(UnsentReplies { rows, bytes, used });
+
+impl UnsentReplies {
+    /// No reply held: the bytes are not written here.
+    pub const fn none_held() -> Self {
         Self {
-            rows,
-            bytes,
+            rows: BoundedVec::new_static(),
+            bytes: BoundedVec::new_static(),
             used: 0,
         }
     }
@@ -186,7 +183,7 @@ mod tests {
     }
 
     fn store() -> UnsentReplies {
-        UnsentReplies::over(BoundedVec::new_static(), BoundedVec::new_static())
+        UnsentReplies::none_held()
     }
 
     /// A reply of `len` bytes, each `byte`, written into the place it is handed where it fits.
@@ -199,6 +196,20 @@ mod tests {
                 class: NetworkStatsClass::unread(),
             })
         }
+    }
+
+    /// A store in memory of all zero bytes holds none and takes a reply of every byte it shares, as one
+    /// made on its own does. Turned red by a field whose empty value is another.
+    #[test]
+    fn a_store_of_zero_bytes_holds_none_and_takes_a_reply() {
+        let mut place = core::mem::MaybeUninit::<UnsentReplies>::zeroed();
+        // SAFETY: a store of all zero bytes is a valid one (`ZeroEmpty`).
+        let held = unsafe { place.assume_init_mut() };
+        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        assert!(held.first_at(3).is_none() && !held.holds_for(&to));
+        assert!(held.hold(to, reply(UNSENT_BYTES, 7)).is_ok());
+        let first = held.first_at(3).map(|(_, _, bytes)| bytes);
+        assert_eq!(first, Some(&[7; UNSENT_BYTES][..]));
     }
 
     /// A store writes its bytes as its first reply is held, and none as it is made. Turned red by a
