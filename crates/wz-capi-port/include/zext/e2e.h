@@ -152,9 +152,12 @@ typedef uint8_t zext_e2e_has_t;
  * the program's time base given at creation (zext/node.h), or reads from its
  * own monotonic clock when the program gives none.
  *
- * THE POLL is the program's to call on its own cadence, which is how a
- * program of one thread and a program that steps its sessions drive it; a
- * build with tasks can have the library poll on a task of its own.
+ * THE POLL is the program's to call on its own cadence, as a program that
+ * steps its sessions does.
+ * @arm(multi-threaded)
+ * zext_stream_supervisor_start_task has the library poll on a task of its own
+ * instead.
+ * @arm-end
  *
  * THREADS. One supervisor may be called from several threads, each function
  * under its lock. The time base and the closure run inside that lock on the

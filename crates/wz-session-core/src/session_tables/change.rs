@@ -142,6 +142,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let (wire, names) = retraction_names::<P>(self.keyexprs(), &found.key);
             ToldChange::Withdrawn(Retracting {
                 origin,
+                complete,
                 wire,
                 names,
                 key: found.key.key.clone(),

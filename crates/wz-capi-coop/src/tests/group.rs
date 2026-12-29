@@ -3413,6 +3413,7 @@ fn until_members_know_each_other(first: &Engine, second: &Engine) {
     });
 }
 
+mod ended;
 #[cfg(feature = "routing-namespace")]
 mod namespace;
 
@@ -5611,14 +5612,13 @@ mod alive {
             };
             let (first, second) = (joins(1), joins(2));
             members_know_each_other(&turns, &first, &second);
-            let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+            let heard: Arc<wz_host_sync::Mutex<Vec<Vec<u8>>>> = Arc::default();
             let into = heard.clone();
             let options = AdvancedSubscriberOptions::default()
                 .with_history(HistoryConfig::new().detect_late_publishers());
             let _subscriber =
                 EngineSubscriber::declare(&second, "demo/data", options, move |sample| {
                     into.lock()
-                        .unwrap()
                         .push(sample.with_view(|view| view.payload.to_vec()));
                 })
                 .expect("the subscriber declares on the cooperative engine");
@@ -5626,7 +5626,7 @@ mod alive {
             let before = frames_of(&network, 2);
             publish(&first, 1, 5, b"standing");
             turns.for_ms(200);
-            assert_eq!(*heard.lock().unwrap(), [b"standing".to_vec()], "CONTROL");
+            assert_eq!(*heard.lock(), [b"standing".to_vec()], "CONTROL");
             assert_eq!(frames_of(&network, 2), before, "CONTROL: nothing is asked");
 
             let third = joins(3);
@@ -5672,11 +5672,9 @@ mod alive {
             turns.for_ms(200);
             network.unheard.lock().unwrap().clear();
             publish(&third, 3, 1, b"newer");
-            turns.until("the late member's value", || {
-                heard.lock().unwrap().len() >= 2
-            });
+            turns.until("the late member's value", || heard.lock().len() >= 2);
             turns.for_ms(200);
-            let heard = heard.lock().unwrap();
+            let heard = heard.lock();
             assert_eq!(
                 (asked.load(SeqCst), heard.as_slice()),
                 (
@@ -7048,7 +7046,7 @@ mod mapped {
     /// read off the facts the row handed as it went. No read task runs, so each datagram is
     /// written on this thread before the call returns. CONTROL: the announcement names the key by
     /// the declaration too. Turned red by a retraction that reads the key's form off the tables
-    /// once the row and the declaration went (the whole key), or by `Retracting::wire_form`
+    /// once the row and the declaration went (the whole key twice), or by `Retracting::wire_form`
     /// dropping the rest's length.
     #[test]
     fn an_entity_named_by_a_declaration_is_retracted_by_it_after_the_declaration_went() {
@@ -7110,10 +7108,14 @@ mod mapped {
             told.iter().any(|datagram| carries(datagram, b"/tail")),
             "the retraction names the rest of the key"
         );
-        assert!(
-            told.iter()
-                .all(|datagram| !carries(datagram, b"mapped/k/tail")),
-            "and the key by the declaration, not whole"
+        let whole = told.iter().map(|datagram| {
+            let at = datagram.windows(b"mapped/k/tail".len());
+            at.filter(|bytes| *bytes == b"mapped/k/tail").count()
+        });
+        assert_eq!(
+            whole.sum::<usize>(),
+            1,
+            "and the key by the declaration, whole in the entity's declaration ahead of it alone"
         );
         SessionDrive::close(&*member);
     }
@@ -10358,6 +10360,87 @@ mod in_place {
             assert_eq!(counted.records.borrow().len(), 3, "each Put lent once");
         }
     }
+}
+
+/// A member of a group puts by an id of the dictionary its session holds, takes back what it
+/// declared under it and puts by it again: the first put is on the key the member declared, or the
+/// dictionary's where it declared none, and the next on the dictionary's. The CONTROL is an id the
+/// dictionary does not name, whose put past the retraction is dropped, as the put on a literal key
+/// after it shows. Turned red by a retraction that hides the dictionary's entry on a group, or by a
+/// key kept for the id past the declaration it was read from. Run under each seed of `SEEDS`, the
+/// session stepped by the test's turns.
+#[cfg(all(feature = "shared-key-ids", feature = "push"))]
+#[test]
+fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
+    use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
+    use wz_session_core::push_build::{build_push_aliased, build_push_literal};
+    use wz_session_core::shared_key_ids::KeyIds;
+    use wz_session_core_test_support as fx;
+
+    use super::group_said::{beacon, hand_in};
+
+    const NAMED: &str = "demo/dictionary/key";
+    const OWN: &str = "demo/member/key";
+    const BEFORE: &[u8] = b"before";
+    const AFTER: &[u8] = b"after";
+    each_seed(|seed| {
+        for (id, declared, own, named) in [
+            (41, None, vec![], vec![BEFORE, AFTER]),
+            (41, Some(OWN), vec![BEFORE], vec![AFTER]),
+            (7, Some(OWN), vec![BEFORE], vec![]),
+        ] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let ids = KeyIds::new([(41, NAMED)]).expect("a valid dictionary");
+            let session = turns
+                .open_holding(
+                    &network,
+                    1,
+                    member_config(1, GROUP),
+                    crate::OpenKeyIds::shared(ids),
+                )
+                .expect("the member joins");
+            let (on_own, on_named) = (subscribe(&session, OWN), subscribe(&session, NAMED));
+            let mark = subscribe(&session, "demo/mark");
+            hand_in(&network, 1, 9, &beacon(9));
+            let mut sn = 0u64;
+            if let Some(key) = declared {
+                let declare = fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)));
+                hand_in(
+                    &network,
+                    1,
+                    9,
+                    &encode_frame_with_declare(sn, declare, true),
+                );
+                sn += 1;
+            }
+            let by_id = |value| build_push_aliased(id, None, value).expect("a put by the id");
+            let retract = fx::stamped(fx::declare(fx::undecl_kexpr(id.into())));
+            let literal = build_push_literal("demo/mark", b"mark").expect("a put by the key");
+            for frame in [
+                encode_frame_with_push(sn, by_id(BEFORE), true),
+                encode_frame_with_declare(sn + 1, retract, true),
+                encode_frame_with_push(sn + 2, by_id(AFTER), true),
+                encode_frame_with_push(sn + 3, literal, true),
+            ] {
+                hand_in(&network, 1, 9, &frame);
+            }
+            turns.until("the put on the literal key", || {
+                !mark.lock().unwrap().is_empty()
+            });
+            assert_eq!(
+                *on_own.lock().unwrap(),
+                own,
+                "on the member's own key, {declared:?} declared under {id} (seed {seed:#x})"
+            );
+            assert_eq!(
+                *on_named.lock().unwrap(),
+                named,
+                "on the dictionary's key, {declared:?} declared under {id} (seed {seed:#x})"
+            );
+            SessionDrive::close(&*session);
+        }
+    });
 }
 
 /// The keyexprs the members of a group declare, read member by member (`multicast-declarations`):

@@ -74,7 +74,8 @@ where
             }
             reply.waits.set(true);
             let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
-                // The room the link makes is that of a send ahead of this one in its line.
+                // The room the link makes is that of what goes ahead of this one in its line: another's
+                // send, or the answers held for the link before it.
                 #[cfg(wz_replies_in_line)]
                 {
                     let keeps = || {
@@ -131,11 +132,15 @@ where
     /// Whether the maker of a reply of `answer` waits for its link's room: a thread of the program's
     /// outside every callback, as each send of its own waits, and the session's reader in the callback
     /// of the query, on a link its peer still takes bytes from, where the wait leaves every other link
-    /// read. The reader does not where a node of the program stands for the link, whose run comes back
-    /// with what it was refused.
+    /// read. No reply is waited with whose maker goes on from it (`ReplyFrom::goes_on`), nor on the
+    /// reader one of a link a node of the program stands for, whose run comes back with it.
     #[cfg(wz_replies_wait)]
     fn reply_waits(&self, answer: &Answer) -> Option<LeavesReads> {
         if self.program_drives() || self.comes_back() {
+            return None;
+        }
+        #[cfg(feature = "replay-cache")]
+        if answer.goes_on {
             return None;
         }
         // Nor on a link that is gone, whose place lends none.
