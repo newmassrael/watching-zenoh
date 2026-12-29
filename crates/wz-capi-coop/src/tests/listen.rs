@@ -3163,8 +3163,8 @@ fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
 
 /// A put of a listener with two clients takes the session once, to answer it and read the faces
 /// it goes to, and sends each face its leg with that face's send place alone held
-/// (`Session::put_on_faces`): a droppable put that finds one face's place held by another
-/// sender is dropped on that face alone, the listener opened under
+/// (`Session::put_on_faces`): a droppable put whose wait for its turn on one face's place is
+/// spent while another sender holds it is dropped on that face alone, the listener opened under
 /// `held-publish-drop = held-faces`, and the other face is sent it once; its caller is answered as
 /// sent, so a caller that sends again on a failure hands that face no second copy.
 /// With the place free, a blocking put takes the session once too and reaches each face once. The
@@ -3190,7 +3190,8 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
     );
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = two_face_listener_dropping(&sim, HeldPublishDrop::HeldFaces);
+        let (listener, endpoint) =
+            two_face_listener_dropping(&sim, HeldPublishDrop::HeldFaces, no_wait_for_a_turn);
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -3250,8 +3251,17 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
     });
 }
 
-/// A listener opened under `held-publish-drop = drop`, with room for two faces, handed to the
-/// world.
+/// No wait of a droppable put for its turn on a held place: it finds one held and is dropped there.
+#[cfg(all(
+    feature = "push",
+    all(debug_assertions, feature = "std", wz_face_places)
+))]
+fn no_wait_for_a_turn(config: &mut crate::tests::Stated) {
+    config.tx_queue.wait_before_drop_us = 0;
+}
+
+/// A listener opened under `held-publish-drop = drop`, with room for two faces and what `tune`
+/// states, handed to the world.
 #[cfg(all(
     feature = "push",
     all(debug_assertions, feature = "std", wz_face_places)
@@ -3259,11 +3269,15 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
 fn two_face_listener_dropping(
     sim: &Sim,
     drop: wz_session_core::policy::HeldPublishDrop,
+    tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (HandedSession, String) {
     let (engine, endpoint) = world_listener_under(
         sim,
         SESSION_HOST,
-        |config| config.max_faces = 2,
+        |config| {
+            config.max_faces = 2;
+            tune(config);
+        },
         |config| {
             let mut policy = crate::engine::resolve_policy(config);
             policy
@@ -3275,26 +3289,26 @@ fn two_face_listener_dropping(
     (sim.hand(engine), endpoint)
 }
 
-/// Under `held-publish-drop = every-face` a droppable put of a listener with two clients that
-/// finds one face's send place held by another sender is dropped on every face, as zenoh-pico's
-/// put that finds its one transmit lock held reaches none of its peers, and its caller is told,
-/// whichever face it is: the first it reaches, judged by the try its leg is sent under, or the one
-/// after it, judged before (`Session::held_past_first`). With the place free a blocking put
-/// reaches each face once. The place is held by the test's own thread, as a send
-/// holds it, the put made inside that hold barred from a wait on a face (`NoFaceWait`). Turned
-/// red by the other face sent the put before the held one dropped it, or a drop answered as sent.
+/// Under `held-publish-drop = every-face` a droppable put of a listener with two clients whose
+/// wait for its turn on the first face it reaches is spent while another sender holds that face's
+/// place is dropped on every face, and its caller is told: the first leg of the walk ends it
+/// (`Session::send_on_place`). With the place free a blocking put reaches each face once. The
+/// place is held by the test's own thread, as a send holds it, the put made inside that hold
+/// barred from a wait on a face (`NoFaceWait`). Turned red by the other face sent the put past
+/// the drop on the first, or a drop answered as sent.
 /// Run under each seed of `SEEDS`, every session handed to the world.
 #[cfg(all(
     feature = "push",
     all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole)
 ))]
 #[test]
-fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
+fn under_every_face_a_listeners_put_spent_on_its_first_face_reaches_no_face() {
     use wz_session_core::policy::HeldPublishDrop;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace);
+        let (listener, endpoint) =
+            two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace, no_wait_for_a_turn);
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -3315,22 +3329,16 @@ fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
                     .with_congestion_control(congestion),
             )
         };
-        for held in [0, 1] {
-            let dropped = listener
-                .holding_the_send_place_of(held, || publish(CongestionControl::Drop))
-                .expect("a client's face holds its link at each place");
-            assert_eq!(
-                dropped,
-                Err(wz_capi_port::FanoutError::HeldConduit),
-                "dropped on every face, and told, the place {held} held"
-            );
-            sim.turns_to_rest();
-            assert_eq!(
-                heard_each(),
-                [0, 0],
-                "no face was sent it, the place {held} held"
-            );
-        }
+        let dropped = listener
+            .holding_the_send_place_of(0, || publish(CongestionControl::Drop))
+            .expect("a client's face holds its link at the first place");
+        assert_eq!(
+            dropped,
+            Err(wz_capi_port::FanoutError::HeldConduit),
+            "dropped on every face, and told"
+        );
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), [0, 0], "no face was sent it");
         assert!(
             publish(CongestionControl::Block).is_ok(),
             "a blocking put is sent"
@@ -3339,25 +3347,24 @@ fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
     });
 }
 
-/// Under `held-publish-drop = every-face` a droppable put takes the send place of the face it is
-/// sent on first once, as the put of a build whose peers share one transmit lock takes that lock
-/// once: the try its leg is sent under is that face's judgement, so a put to one face costs no
-/// judgement apart, and one to two faces takes one place more than a blocking put, the second
-/// face's judged before any is sent. A put whose links had room reads nothing of what they kept of
-/// its chain (`Session::kept_before`). Turned red by a face judged under a hold its leg is not
-/// sent under, or by a first pass that reads a chain no link can have kept. Run under each seed of
-/// `SEEDS`, every session handed to the world.
+/// Under `held-publish-drop = every-face` a droppable put takes the send place of each face it is
+/// sent on once, as a blocking put does: the judgement of its faces together reads whether a send
+/// waits for room (`Session::dropped_before_any`) and takes no place. A put whose links had room
+/// reads nothing of what they kept of its chain (`Session::kept_before`). Turned red by a
+/// judgement that takes a face's place its leg is not sent under, or by a first pass that reads a
+/// chain no link can have kept. Run under each seed of `SEEDS`, every session handed to the world.
 #[cfg(all(
     feature = "push",
     all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole)
 ))]
 #[test]
-fn under_every_face_a_put_takes_the_first_faces_place_once() {
+fn under_every_face_a_put_takes_each_faces_place_once() {
     use wz_session_core::policy::HeldPublishDrop;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace);
+        let (listener, endpoint) =
+            two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace, |_| {});
         let mut heard = Vec::new();
         // What a put takes of the faces' places, and the chains it reads.
         let cost = |congestion| {
@@ -3395,8 +3402,8 @@ fn under_every_face_a_put_takes_the_first_faces_place_once() {
             );
             assert_eq!(
                 cost(CongestionControl::Drop),
-                (2 * faces - 1, 0),
-                "a droppable put judges each face past the first apart, with {faces} up"
+                (faces, 0),
+                "a droppable put takes each place once too, with {faces} up"
             );
             sim.turns_to_rest();
         }
@@ -3426,7 +3433,8 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace);
+        let (listener, endpoint) =
+            two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace, |_| {});
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -3786,7 +3794,10 @@ fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
         let (listener, endpoint) = world_listener_under(
             &sim,
             SESSION_HOST,
-            |config| config.max_faces = 2,
+            |config| {
+                config.max_faces = 2;
+                no_wait_for_a_turn(config);
+            },
             |config| {
                 let mut policy = crate::engine::resolve_policy(config);
                 policy
@@ -3980,6 +3991,7 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
                 config.tx_queue.batching = false;
                 config.tx_queue.no_progress_us = None;
                 config.tx_queue.expiry_keeps_session = true;
+                no_wait_for_a_turn(config);
             },
             |config| {
                 let mut policy = crate::engine::resolve_policy(config);
@@ -4097,7 +4109,10 @@ fn a_listeners_droppable_put_held_on_both_faces_is_told_and_heard_by_none() {
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.max_faces = 2;
+            no_wait_for_a_turn(config);
+        });
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -4737,7 +4752,10 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
         let (listener, endpoint) = world_listener_under(
             &sim,
             SESSION_HOST,
-            |config| config.max_faces = 2,
+            |config| {
+                config.max_faces = 2;
+                no_wait_for_a_turn(config);
+            },
             |config| {
                 let mut policy = crate::engine::resolve_policy(config);
                 policy
