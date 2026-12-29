@@ -264,10 +264,12 @@ fn meet<D, W>(
     ([first, second], declared, watched)
 }
 
-/// The end of a token a member never held, whether it joined after the token was declared or lost
-/// the declaration, tells a liveliness subscriber without history of none come alive: of the end
-/// alone in a build that tells one of a token not held (`unheld-token-retraction`), as zenoh does,
-/// and of nothing in any other, as zenoh-pico does. The CONTROLs are the member that heard the declaration, told both, and a token
+/// The end of a token that no liveliness subscriber was told alive tells one without history of none
+/// come alive. A member that joined after the token was declared holds it by the ask it made as it
+/// joined (`GroupFace::ask_returned`), so it is told the end alone, as either upstream tells the
+/// end of a token it holds; one that lost the declaration holds none, and is told the end alone in
+/// a build that tells one of a token not held (`unheld-token-retraction`), as zenoh does, and
+/// nothing in any other, as zenoh-pico does. The CONTROLs are the member that heard the declaration, told both, and a token
 /// declared next, told alive to each. Turned red by the token said ahead of its end as news
 /// (`UNASKED_INTEREST_ID` left out of its envelope). Run under each seed of `SEEDS`.
 #[cfg(feature = "liveliness")]
@@ -295,6 +297,7 @@ fn a_tokens_end_tells_a_member_that_never_held_it_of_none_come_alive() {
             let (alive, gone) = ((Put, "demo/ended/0"), (Delete, "demo/ended/0"));
             let expected = match heard {
                 Heard::All => vec![alive, gone],
+                Heard::JoinedLate => vec![gone],
                 _ if cfg!(feature = "unheld-token-retraction") => vec![gone],
                 _ => vec![],
             };
