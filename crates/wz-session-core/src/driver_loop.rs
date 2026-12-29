@@ -607,19 +607,16 @@ impl KeyTableReading {
     /// The table read where `agreed`, and no dictionary.
     #[cfg(feature = "static-key-ids")]
     pub const fn of_agreement(agreed: bool) -> Self {
-        Self {
-            agreed,
-            ..Self::UNAGREED
-        }
+        let mut reading = Self::UNAGREED;
+        reading.agreed = agreed;
+        reading
     }
 
     /// The same, the session's dictionary read where `read`.
     #[cfg(feature = "shared-key-ids")]
-    pub const fn with_dictionary(self, read: bool) -> Self {
-        Self {
-            dictionary: read,
-            ..self
-        }
+    pub const fn with_dictionary(mut self, read: bool) -> Self {
+        self.dictionary = read;
+        self
     }
 
     /// Whether the session's dictionary is read.
