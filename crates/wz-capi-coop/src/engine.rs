@@ -10385,8 +10385,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         }
     }
 
+    // Its due is read anew, so its own next step takes it off the node's books at once
+    // (`SessionLinkActions::leave_books_told`): the books are that step's to reach, as they were
+    // the handshake's, and the teller may be another face's reader.
     fn tell_end(&self) {
         self.actions.tell_link_end(CloseReason::Generic);
+        #[cfg(feature = "link-admission")]
+        self.actions.begins_to_owe();
     }
 
     fn close_reason(&self) -> Option<CloseReason> {
