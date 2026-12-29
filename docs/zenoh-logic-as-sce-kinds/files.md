@@ -436,6 +436,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/warnings.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/advanced.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/aggregation.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/answers_end.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/app_dial.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/app_listen.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/app_step.rs` | excluded: test | Test-only file by its name. |
