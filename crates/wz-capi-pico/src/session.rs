@@ -9130,8 +9130,16 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         | OpenError::HeapRefused => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         // The host made none of what the session's waits are made of: a refusal of the system's
         // that is no task's and no memory's.
-        #[cfg(windows)]
+        #[cfg(all(windows, not(feature = "call-cause")))]
         OpenError::NoWait { .. } => crate::result::Z_ERR_SYSTEM_GENERIC,
+        #[cfg(all(windows, feature = "call-cause"))]
+        OpenError::NoWait { code } => crate::call_cause::because(
+            crate::result::Z_ERR_SYSTEM_GENERIC,
+            crate::call_cause::Why::with_native(
+                wz_session_core::link::LinkCauseKind::Other,
+                i32::from_ne_bytes(code.to_ne_bytes()),
+            ),
+        ),
         // A peer told to fail on a connect locator it did not reach, which opened something else.
         OpenError::PartialConnectivity => crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY,
         // No address of the node's heads a derived zid: its listener names none (a wildcard, a
@@ -10081,7 +10089,14 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
         Ok(()) => Z_OK,
         Err(ReadTaskStartRefused::CalledFromReadTask) => Z_EINVAL,
         Err(ReadTaskStartRefused::Closed) => Z_ERR_SESSION_CLOSED,
+        #[cfg(not(feature = "call-cause"))]
         Err(ReadTaskStartRefused::NoThread) => Z_ERR_SYSTEM_GENERIC,
+        // A code the system's other refusals are answered with too.
+        #[cfg(feature = "call-cause")]
+        Err(ReadTaskStartRefused::NoThread) => crate::call_cause::because(
+            Z_ERR_SYSTEM_GENERIC,
+            crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::NoThread),
+        ),
         Err(ReadTaskStartRefused::NoRoom) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         // What the program stated of the task's threads and the host did not take
         // (`task-attributes`): an attribute it has no form of, a value it does not take, or one
@@ -11915,6 +11930,26 @@ mod read_task_start_codes {
             read_task_start_code(Err(ReadTaskStartRefused::Stopping)),
             crate::result::ZEXT_ERR_READ_TASK_RUNS
         );
+    }
+
+    /// A start that got no thread is told apart from the system's other refusals, which its code is
+    /// answered for too. Turned red by a start whose cause is not said beside its code.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_start_that_got_no_thread_says_so() {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let code = crate::ffi::guarded(|| {
+                    read_task_start_code(Err(ReadTaskStartRefused::NoThread))
+                });
+                let told = crate::call_cause::last();
+                assert_eq!((code, told.result), (-80, -80));
+                assert_eq!(
+                    told.why.kind,
+                    wz_session_core::link::LinkCauseKind::NoThread
+                );
+            });
+        });
     }
 
     /// Each answer of a stop of the read task: from a callback `_Z_ERR_INVALID`, as zenoh-pico's,
