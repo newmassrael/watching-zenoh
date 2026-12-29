@@ -6046,7 +6046,13 @@ mod alive {
     /// ends it with.
     fn beacon_at(member: u8, next: u8) -> Vec<u8> {
         let mut join = beacon(member);
-        let patch = 2 * usize::from(cfg!(feature = "reassembly"));
+        // The header of the extension that carries the level, and the level.
+        let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
+        let patch = if join.ends_with(&level) {
+            level.len()
+        } else {
+            0
+        };
         let at = join.len() - patch - 2;
         assert_eq!(join[at..at + 2], [0, 0], "CONTROL: the numbers' place");
         join[at..at + 2].fill(next);
