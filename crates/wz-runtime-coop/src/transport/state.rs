@@ -1314,6 +1314,15 @@ impl<T: TransportFaces> TransportState<T> {
         {
             let dialled = matches!(role, SessionRole::Initiator);
             actions.install_placed_link_admission(self.admission, dialled, dial_role && dialled);
+            // How many links the endpoint it was taken on holds at once, where that states so.
+            #[cfg(feature = "link-capacity")]
+            if let Some((EndpointAt::Listen(port), most)) = endpoint
+                .map(|on| on.at)
+                .zip(stated.as_ref().and_then(LinkSettings::max_links))
+            {
+                // A row is below `MAX_ADMIN_LOCATORS`, which a byte holds.
+                actions.state_taken_on(u8::try_from(port).unwrap_or(u8::MAX), most);
+            }
         }
         #[cfg(not(feature = "link-admission"))]
         let _ = dial_role;
