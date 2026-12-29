@@ -5447,10 +5447,10 @@ mod tests {
     }
 
     /// A snapshot the session's own tokens answer too is handed each key once, the session's own
-    /// first, and reads the tokens again only for its own and for those a token of another id says too:
-    /// of the peers' tokens, the one on a key of the session's own, until that one goes. Turned red by a walk
-    /// that hands a key each time a token on it is read, by one that takes a peer's token for the
-    /// only one on a key the session's own is on (`first_by_its_id`), and by one that reads every
+    /// first, and reads the tokens again only for its own and for those a token of another id says
+    /// too: of the peers' tokens, the one on a key of the session's own, until that one goes. Turned
+    /// red by a walk that hands a key each time a token on it is read, by one that takes a peer's
+    /// token for the only one on a key the session's own is on (`first_by_its_id`), and by one that reads every
     /// token again for each.
     #[cfg(all(wz_own_snapshot, feature = "std", feature = "listen"))]
     #[test]

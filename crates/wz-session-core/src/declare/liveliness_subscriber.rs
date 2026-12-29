@@ -403,10 +403,10 @@ impl TokenNews {
         self.others == 0
     }
 
-    /// How many other rows of tokens, a peer's or the session's own, said the token's key as the news was written, by the
-    /// count the one block a session's key arena keeps a text in holds of them, whatever else holds
-    /// the key: a number the peer declared it under, a subscriber on it. So a walk that found as
-    /// many reads no further. One a node took back over another link counts until it goes.
+    /// How many other rows of tokens, a peer's or the session's own, said the token's key as the news
+    /// was written, by the count the one block a session's key arena keeps a text in holds of them,
+    /// whatever else holds the key: a number the peer declared it under, a subscriber on it. So a walk
+    /// that found as many reads no further. One a node took back over another link counts until it goes.
     /// `usize::MAX` where nothing counts them, as under a policy that keeps each row its own copy.
     pub fn others(&self) -> usize {
         counted(self.others)
