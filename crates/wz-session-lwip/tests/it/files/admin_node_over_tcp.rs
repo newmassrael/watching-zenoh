@@ -29,7 +29,7 @@
     feature = "tcp"
 ))]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use wz_admin::adminspace::SessionAdminRow;
@@ -64,13 +64,19 @@ use wz_session_mcu::slot_admin::AcceptingAdminNode;
 use wz_session_mcu::slot_dial::{EventsOf, SessionFactory};
 use wz_session_mcu::slot_host::SessionHost;
 
-/// A clock that never moves: no deadline fires, so a dial nobody answers waits its period for ever
-/// and the sessions do only what the other end asks of them.
+thread_local! {
+    /// The time of a test's nodes, in milliseconds.
+    static NOW_MS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A clock that moves only where a test moves it ([`NOW_MS`]): in one that does not no deadline
+/// fires, so a dial nobody answers waits its period for ever and the sessions do only what the other
+/// end asks of them.
 #[derive(Clone, Default)]
 struct Frozen;
 impl ClockSource for Frozen {
     fn now_us(&self) -> u64 {
-        0
+        NOW_MS.get() * 1_000
     }
 }
 
@@ -231,6 +237,9 @@ impl<const S: usize> Statics<S> {
     }
 }
 
+/// The lease each node states.
+const LEASE_MS: u64 = 10_000;
+
 fn params(zid: u8) -> SessionInitParams {
     SessionInitParams {
         whatami: WhatAmI::Peer,
@@ -238,7 +247,7 @@ fn params(zid: u8) -> SessionInitParams {
         seq_num_res: wz_session_core::policy::SnResolution::Bits32,
         req_id_res: 2,
         batch_size: 1024,
-        lease_ms: 10_000,
+        lease_ms: LEASE_MS,
         keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
         initial_sn: 0,
         cookie: cookie_bytes([]),
@@ -399,7 +408,7 @@ impl<const S: usize> Rig<S> {
     /// One turn: every task runs once, then the node ticks.
     fn turn(&mut self) {
         self.local.run_until_idle();
-        self.node.tick(0);
+        self.node.tick(NOW_MS.get());
     }
 
     /// Tell this node, as a config write would, to hold sessions with `endpoints`.
@@ -579,4 +588,35 @@ fn every_query_of_one_read_is_answered_whole_however_little_the_link_takes() {
         ((1, 0), (0, 1)),
         "the session stands"
     );
+}
+
+/// A node whose peer reads nothing and sends nothing ends the session within two of its leases,
+/// though it holds queries of that peer unread for want of room. CONTROL: it stands half a lease in.
+/// Turned red by a lease that hears a peer whose input waits unread.
+#[test]
+fn a_peer_that_stops_with_its_queries_unread_ends_by_its_lease() {
+    static A: Statics<N> = Statics::new();
+    static B: Statics<N> = Statics::new();
+    const ASKED: u32 = 8;
+    let (_serial, link) = wz_link_lwip::lwip_test_link();
+    let link: LinkRef = Box::leak(Box::new(link));
+    let mut a = rig(&A, link, 0xa5, 47_805);
+    let mut b = rig(&B, link, 0xb6, 47_806);
+    b.write_endpoints("[\"tcp/127.0.0.1:47805\"]");
+    run(&mut a, &mut b, "each node reports the other", |a, b| {
+        a.s.status.session_count() == 1 && b.s.status.session_count() == 1
+    });
+
+    b.ask(&format!("@/{}/peer/**", a.zid_hex), ASKED as usize);
+    // B runs no more. A's time moves in steps no longer than a keepalive's period.
+    let mut run_a_for = |ms: u64| {
+        for _ in 0..ms / 500 {
+            NOW_MS.set(NOW_MS.get() + 500);
+            a.turn();
+        }
+        a.established()
+    };
+    assert_eq!(run_a_for(LEASE_MS / 2), (1, 0), "CONTROL: A holds it");
+    assert_eq!(run_a_for(2 * LEASE_MS), (0, 0), "A let it go");
+    assert!(b.s.heard.finals() < ASKED, "CONTROL: B was not answered");
 }
