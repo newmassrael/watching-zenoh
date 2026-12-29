@@ -774,28 +774,53 @@ fn a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh() {
     assert_eq!(seq_mut(&mut state, &src(&[0x0F], 3)).pending_queries, 1);
 }
 
-/// Under zenoh-pico a source nothing of which was delivered asks on every beacon, a get of it
-/// out or not, each ask one more get counted; once something of it is delivered, a beacon with
-/// a get out asks nothing, as under zenoh.
-#[cfg(feature = "advanced-recovery")]
+/// A source nothing of which was delivered is asked for by a beacon only with nothing out that
+/// brings it: under zenoh-pico neither while a history get is out, whether the source was met by a
+/// sample held for it or not, nor while a get of its own is, and once by the first beacon after. Its
+/// sample is handed on as the history and the get it asked itself end. Turned red by a beacon that
+/// asks under a get that is out: the sample then waits for that one's end too.
+#[cfg(feature = "advanced-history")]
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
-fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh_pico() {
-    let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 0);
-    let first = state
+fn a_beacon_asks_nothing_more_of_a_source_whose_history_is_out_under_zenoh_pico() {
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |sample: Sample| sink.lock().unwrap().push(sample.payload[0])),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    )
+    .with_contract(crate::advanced_contract::AdvancedContract::ZenohPico);
+    let own = state
+        .ingest(sequenced(5, 0xA5), true, NOW)
+        .expect("the first sample asks its source");
+    assert!(has(&state, &src(&[0x02], 7)), "CONTROL: met by its sample");
+    for hb in [5, 6, 7] {
+        assert!(state.handle_heartbeat(&[0x02], 7, hb, NOW).is_none());
+    }
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "CONTROL: held for the history"
+    );
+    state.finish_recovery(own.tag);
+    assert!(
+        state.handle_heartbeat(&[0x02], 7, 8, NOW).is_none(),
+        "its own get over, the history still brings it"
+    );
+    state.finish_history();
+    assert_eq!(*delivered.lock().unwrap(), [0xA5]);
+
+    let asked = state
         .handle_heartbeat(&[0x10], 3, 5, NOW)
         .expect("nothing out, the beacon asks from no number");
-    assert_eq!((first.from_sn, first.to_sn), (None, Some(5)));
-    let second = state
-        .handle_heartbeat(&[0x10], 3, 6, NOW)
-        .expect("nothing delivered, the beacon asks with the first get out");
-    assert_eq!((second.from_sn, second.to_sn), (None, Some(6)));
-    assert_eq!(seq_mut(&mut state, &src(&[0x10], 3)).pending_queries, 2);
-
-    seq_mut(&mut state, &src(&[0x10], 3)).last_delivered = Some(2u64);
+    assert_eq!((asked.from_sn, asked.to_sn), (None, Some(5)));
+    assert!(state.handle_heartbeat(&[0x10], 3, 6, NOW).is_none());
+    state.finish_recovery(asked.tag);
     assert!(
-        state.handle_heartbeat(&[0x10], 3, 7, NOW).is_none(),
-        "something delivered, a get out holds the beacon back"
+        state.handle_heartbeat(&[0x10], 3, 7, NOW).is_some(),
+        "its get over with nothing brought, the next beacon asks"
     );
 }
 
