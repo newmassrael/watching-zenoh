@@ -709,7 +709,9 @@ fn a_frame_begun_ends_no_link_in_a_long_callback_and_the_lease_alone_ends_one() 
                 puts.map(|put| put.1.clone()).collect::<Vec<_>>()
             })
         };
-        sim.waits_block();
+        // Asleep on the search's clock: a wait that only gave way would pass the peer's lease on the
+        // session's while the thread that stops the read is still to be run.
+        sim.waits_sleep();
         let over = Arc::<Parker>::default();
         {
             let (clock, over) = (sim.clock(), over.clone());
