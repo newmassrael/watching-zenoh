@@ -1163,6 +1163,12 @@ impl Held {
         }
     }
 
+    /// Whether what the calling thread sends waits for the program's next step
+    /// ([`AppTransport::left_to_step`]).
+    fn left_to_step(&self) -> Option<bool> {
+        self.transport.left_to_step(self.handle)
+    }
+
     /// Whether the program still carries the link: neither closing nor closed.
     fn carries(&self) -> bool {
         self.transport
@@ -1758,6 +1764,10 @@ impl StreamSocket for AppStreamSocket {
         self.held.room_within(timeout_us)
     }
 
+    fn left_to_step(&self) -> Option<bool> {
+        self.held.left_to_step()
+    }
+
     fn try_read_by(
         &self,
         _right: crate::read_right::ReadRight<'_>,
@@ -2032,6 +2042,10 @@ impl DatagramSocket for AppDatagramSocket {
 
     fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), AppLinkError> {
         self.held.send_kept(bytes)
+    }
+
+    fn left_to_step(&self) -> Option<bool> {
+        self.held.left_to_step()
     }
 
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
@@ -2368,6 +2382,10 @@ impl DatagramSocket for AppGroupSocket {
             0 => self.held.send_whole(bytes),
             wait_us => self.held.send_held(bytes, wait_us),
         }
+    }
+
+    fn left_to_step(&self) -> Option<bool> {
+        self.held.left_to_step()
     }
 
     fn wait_readable(&self, _timeout_ms: c_int) {}
