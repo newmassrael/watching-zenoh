@@ -62,6 +62,9 @@ pub(in crate::engine) struct ReserveAsks<'a, C> {
     pub(in crate::engine) config: &'a CoopConfig,
     /// The session limits the tables are held to.
     pub(in crate::engine) limits: &'a SessionLimits,
+    /// What counts the ABI's places, which the memory may commit as they are first used.
+    #[cfg(wz_rows_late)]
+    pub(in crate::engine) kinds: &'a wz_capi_port::KindRows,
     /// The texts of the endpoints, counted against the rows the plan laid out for them.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
     /// What judging the texts found before the open's frame was entered, answered where the rows
