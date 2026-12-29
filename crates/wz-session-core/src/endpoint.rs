@@ -479,30 +479,40 @@ impl EndpointText<'_> {
 
 /// An endpoint's text as a log line, an error or a `Debug` form shows it: as it is written, but for
 /// the value of each `name=value` whose name the build does not know to hold no secret
-/// (`shows_the_value_of`), which is replaced by its length in bytes. Its name is shown. A pair is
-/// looked for after any of the text's separators and not after its `#` alone, since the texts most
-/// often shown are the ones no reader could cut, and at the start of a text that names no address.
+/// (`shows_the_value_of`), which is replaced by its length in bytes, its name shown, and for each
+/// piece of no name that is not itself a name the build knows, which may be a key written bare. A
+/// piece is looked for after any of the text's separators and not after its `#` alone, since the
+/// texts most often shown are the ones no reader could cut, and a pair at the start of a text that
+/// names no address too.
 #[derive(Clone, Copy)]
 pub struct ShownEndpoint<'a>(pub &'a str);
 
 impl core::fmt::Display for ShownEndpoint<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut rest = self.0;
-        // The address, whose `=` is its own.
-        let mut addressed = rest
-            .split(['?', '#', ';', '='])
-            .next()
-            .is_some_and(|start| start.contains('/'));
+        let mut first = true;
         loop {
-            let pair = rest.find(['?', '#', ';']).unwrap_or(rest.len());
-            let hidden = rest[..pair]
-                .split_once('=')
-                .filter(|(name, _)| !addressed && !shows_the_value_of(name.trim()));
-            addressed = false;
-            if let Some((name, _)) = hidden {
-                let value = &rest[name.len().saturating_add(1)..];
+            let piece = rest.find(['?', '#', ';']).unwrap_or(rest.len());
+            let piece = &rest[..piece];
+            // Where in `rest` what is not shown begins.
+            let hidden = match piece.split_once('=') {
+                // The address, whose `=` is its own.
+                Some((name, _)) if first && name.contains('/') => None,
+                Some((name, value)) => match shows_the_value_of(name.trim()) {
+                    Some(true) => None,
+                    // The `=` of a base64 text's padding names nothing.
+                    None if value.bytes().all(|byte| byte == b'=') => Some(0),
+                    Some(false) | None => Some(name.len().saturating_add(1)),
+                },
+                None if first || piece.is_empty() || shows_the_value_of(piece).is_some() => None,
+                None => Some(0),
+            };
+            first = false;
+            if let Some(from) = hidden {
+                let (name, value) = rest.split_at(from);
                 let len = value.find(';').unwrap_or(value.len());
-                write!(f, "{name}=<{len} bytes>")?;
+                let unnamed = if name.is_empty() { "no name, " } else { "" };
+                write!(f, "{name}<{unnamed}{len} bytes>")?;
                 rest = &value[len..];
             }
             let Some(at) = rest.find(['?', '#', ';']) else {
@@ -1183,6 +1193,32 @@ mod tests {
         }
     }
 
+    /// A piece of no name is shown by its length alone, one whose only `=` are the padding of its
+    /// base64 among them; a name the build knows, written with no value, is shown. Turned red by a
+    /// piece shown for having no `=`, or by a padded one taken for a name.
+    #[test]
+    fn a_shown_endpoint_holds_no_piece_of_no_name() {
+        for (text, shown) in [
+            ("tls/h:1#SECRET", "tls/h:1#<no name, 6 bytes>"),
+            (
+                "tls/h:1#iface=lo;SEC#R?ET;tout=5",
+                "tls/h:1#iface=lo;<no name, 8 bytes>;tout=5",
+            ),
+            ("tls/h:1?SECRET", "tls/h:1?<no name, 6 bytes>"),
+            ("tls/h:1;SECRET", "tls/h:1;<no name, 6 bytes>"),
+            ("tls/h:1#SECRET=", "tls/h:1#<no name, 7 bytes>"),
+            (
+                "tls/h:1#SECRET==;tout=5",
+                "tls/h:1#<no name, 8 bytes>;tout=5",
+            ),
+            ("tls/h:1#iface;tout", "tls/h:1#iface;tout"),
+            ("tls/h:1#IFACE", "tls/h:1#<no name, 5 bytes>"),
+            ("tls/h:1#iface=", "tls/h:1#iface="),
+        ] {
+            assert_eq!(alloc::format!("{}", ShownEndpoint(text)), shown);
+        }
+    }
+
     /// A text of names known to hold no secret is shown as it is written, an address that holds a
     /// `=` among them, and its `Debug` is the text's own.
     #[test]
@@ -1194,7 +1230,8 @@ mod tests {
             "udp/224.0.0.224:7447?rel=0;prio=1-3#iface=lo;join=239.0.0.1",
             "unixsock-stream//tmp/a=b",
             "unixsock-stream//tmp/a=b#iface=lo",
-            "tcp/h:1;;?#\"'\\\n\u{e9}",
+            "tcp/h:1;;?#",
+            "\"'\\\n\u{e9}",
         ] {
             assert_eq!(alloc::format!("{}", ShownEndpoint(text)), text);
             assert_eq!(
