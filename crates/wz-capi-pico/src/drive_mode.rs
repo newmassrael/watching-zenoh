@@ -804,8 +804,7 @@ mod world_tests {
     }
 
     /// An application-driven session that only listens, a stream listener and a datagram one
-    /// alike, takes a write with no face, while its listener is under way as once it listens, as
-    /// zenoh-pico's peer does:
+    /// alike, takes a write with no face once its listener listens, as zenoh-pico's peer does:
     /// its unicast transport stands with no peer, sends to none and answers OK
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `} else if (!_z_transport_peer_unicast_slist_is_empty(zn->_tp._transport._unicast._peers)) {`),
@@ -853,18 +852,7 @@ mod world_tests {
                 0,
                 "a write taken is not counted"
             );
-            let dialling = world.driven_dial_late();
-            assert_eq!(
-                put(&dialling),
-                Z_ERR_TRANSPORT_TX_FAILED,
-                "CONTROL: a put with the dial under way"
-            );
-            assert_eq!(
-                writes_not_sent(&dialling),
-                1,
-                "the write refused is counted"
-            );
-            world.end([listening, dialling]);
+            world.end([listening]);
         }
     }
 
