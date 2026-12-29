@@ -503,7 +503,7 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
     assert_eq!(told(), [], "CONTROL: a document that states nothing unread");
 
     const UNREAD: &str = "{ adminspace: { enabled: true }, \
-                            transport: { unicast: { accept_pending: 4711 } } }";
+                            transport: { unicast: { accept_pending: 4711, bogus: 1 } } }";
     for session in 0..2 {
         assert_ne!(open(UNREAD, &[]), Z_OK, "the chain is refused");
         assert_eq!(handed.get(), session, "the document alone tells nothing");
@@ -514,7 +514,7 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
             Some(&(
                 ZEXT_LOG_LEVEL_WARN,
                 "z_open: the config's document states what this session does not read: \
-                 adminspace, transport/unicast"
+                 transport/unicast, transport/unicast/accept_pending, adminspace/enabled"
                     .to_owned()
             ))
         );
@@ -1149,6 +1149,99 @@ fn an_open_whose_chain_no_message_holds_tells_the_sink_why() {
             *level == ZEXT_LOG_LEVEL_ERROR && message.contains("the certificate chain this end")
         }),
         "the refusal reached the sink by the open's return: {told:?}"
+    );
+    unset();
+}
+
+/// A secret written in a key's place, of the letters a key is written in, is in no record at any
+/// level where it is longer than every key its link knows: not of an endpoint refused for it, of one
+/// that is dialled past it, of one no reader could cut, nor of a document. CONTROL: a key misspelled is
+/// named, and so is what stands in the secret's place. Turned red by a door of the log that names a
+/// word of the config's by another judgement than the one of all.
+#[cfg(all(feature = "tls-mbedtls", feature = "config-document"))]
+#[test]
+fn the_records_name_no_word_longer_than_the_keys_of_its_link() {
+    use wz_capi_pico::config_policy::zext_config_apply_document;
+    use wz_capi_pico::log_sink::ZEXT_LOG_LEVEL_TRACE;
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        z_owned_session_t, z_session_drop, z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    };
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_TRACE), Z_OK);
+    let every = || -> Vec<String> {
+        wz_session_core::diag::flush();
+        let seen = kept.records.lock().expect("the records");
+        seen.iter().map(|seen| seen.message.clone()).collect()
+    };
+    // The records of an open of `endpoint` with `document`, whatever it answers.
+    let records = |endpoint: &str, document: &str| {
+        let text = |text: &str| std::ffi::CString::new(text).expect("no NUL");
+        let before = every().len();
+        // SAFETY: a fresh config, moved into the open, texts live for their calls, and a session let
+        // go of once, or left unopened by the failed open.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            let loaned = z_config_loan_mut(&mut cfg);
+            let applied = zext_config_apply_document(loaned, text(document).as_ptr());
+            assert_eq!(applied, Z_OK, "{document}");
+            let inserted = zp_config_insert(loaned, Z_CONFIG_CONNECT_KEY, text(endpoint).as_ptr());
+            assert_eq!(inserted, Z_OK, "{endpoint}");
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
+                z_session_drop(z_session_move(&mut session));
+            }
+        }
+        every().split_off(before)
+    };
+    let shown = |records: &[String], word: &str| records.iter().any(|one| one.contains(word));
+
+    let mut told = Vec::new();
+    for word in [
+        "a_secret_of_small_letters_and_of_no_digit",
+        &"s".repeat(150),
+    ] {
+        for endpoint in [
+            format!("tls/127.0.0.1:1#{word}=1"),
+            format!("tls/127.0.0.1:1#enable_mtls=true;{word}=1"),
+            format!("dtls/127.0.0.1:1#{word}=1"),
+            format!("tcp/127.0.0.1:1#{word}=1"),
+            format!("tcp/127.0.0.1:1?{word}=1"),
+            format!("tcp/127.0.0.1#{word}=1"),
+        ] {
+            let records = records(&endpoint, "{}");
+            if shown(&records, word) {
+                told.push(endpoint);
+            } else {
+                let named = shown(&records, "(a word)") || shown(&records, "<no name, ");
+                assert!(
+                    named || endpoint.contains('?'),
+                    "CONTROL: {endpoint}: {records:?}"
+                );
+            }
+        }
+        let document = format!("{{ transport: {{ unicast: {{ {word}: 1 }} }} }}");
+        if shown(&records("tcp/127.0.0.1:1", &document), word) {
+            told.push(document);
+        }
+    }
+    // Shorter than the longest key of a `tls/` link, and longer than any of a `dtls/` one.
+    #[cfg(feature = "link-dtls")]
+    if shown(
+        &records("dtls/127.0.0.1:1#a_shorter_secret=1", "{}"),
+        "a_shorter_secret",
+    ) {
+        told.push("dtls: a_shorter_secret".to_owned());
+    }
+    assert_eq!(told, [] as [String; 0]);
+    let misspelled = records("tls/127.0.0.1:1#enable_mlts=true", "{}");
+    assert!(
+        shown(&misspelled, "`enable_mlts`"),
+        "CONTROL: {misspelled:?}"
     );
     unset();
 }

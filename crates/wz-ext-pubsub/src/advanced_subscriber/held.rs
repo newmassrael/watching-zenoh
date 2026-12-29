@@ -390,6 +390,52 @@ impl Held {
         Some(self.unhang(tree, place))
     }
 
+    /// How much of the share `tree` holds, about: as if each record were as long as its root, one of
+    /// them drawn at random ([`rank`]).
+    pub(crate) fn weight(&self, tree: &Tree) -> usize {
+        let Some(root) = tree.root else {
+            return 0;
+        };
+        // SAFETY: a record of the hold-back's, whose block stands while its tree names it, and no
+        // operation runs meanwhile.
+        let one = unsafe { self.table.as_ref().bytes_of(at(self.area, root).cast()) };
+        one.saturating_mul(tree.len())
+    }
+
+    /// Let go of the newest sample but one of those `tree` holds, read in `order`, and the one under
+    /// `key`, where one is named, which it does not hold: the key of what went, `key` itself where
+    /// that is the one. `None` where there is no such sample.
+    pub(crate) fn let_go_newest_but_one(
+        &mut self,
+        tree: &mut Tree,
+        order: Order,
+        key: Option<u64>,
+    ) -> Option<u64> {
+        let (mut before, mut last) = (None, tree.root?);
+        while let Some(after) = Chain::next(self.area, last) {
+            (before, last) = (Some(last), after);
+        }
+        if let Some(mut id) = back_of(self.area, last) {
+            while let Some(after) = Chain::next(self.area, id) {
+                id = after;
+            }
+            before = Some(id);
+        }
+        let last = self.key_at(last, order);
+        let before = before.map(|id| self.key_at(id, order));
+        let goes = match key {
+            Some(key) if order.follows(last, key) => last,
+            Some(key) => before
+                .filter(|&before| order.follows(key, before))
+                .unwrap_or(key),
+            None => before?,
+        };
+        if let Some(kept) = self.take_at(tree, order, goes) {
+            self.let_go(kept);
+        }
+        Some(goes)
+    }
+
     /// The key `order` reads off the record `kept` holds.
     pub(crate) fn key_of(&self, kept: &Kept, order: Order) -> u64 {
         self.key_at(kept.0, order)
@@ -455,7 +501,7 @@ impl Order {
     /// Whether the key `later` comes after `earlier` read in this order: a sequence number on its
     /// ring ([`sn_follows`]), so samples held across `u32::MAX` keep the order their source sent
     /// them in; a time as a plain number.
-    fn follows(self, earlier: u64, later: u64) -> bool {
+    pub(crate) fn follows(self, earlier: u64, later: u64) -> bool {
         match self {
             // The two keys were read off a record's `u32` (`Held::key_at`).
             Self::Sn => sn_follows(earlier as u32, later as u32),
@@ -538,6 +584,45 @@ mod tests {
     fn a_share_of_none_makes_no_hold_back() {
         // SAFETY: the share is the test's and holds no arena.
         assert!(unsafe { Held::over(&mut None) }.is_none());
+    }
+
+    /// The newest record but one goes, whichever way the records hang, the one to be held counted among
+    /// them. Turned red by the last let go of, or by one before the one that is to go.
+    #[test]
+    fn the_newest_but_one_goes() {
+        let cases: [(&[u32], Option<u64>, Option<u64>); 8] = [
+            (&[], Some(1), None),
+            (&[1], None, None),
+            (&[1, 2, 3, 4], None, Some(3)),
+            (&[1, 2, 3, 4], Some(5), Some(4)),
+            (&[1, 2, 3, 5], Some(4), Some(4)),
+            (&[1, 2, 4, 6], Some(3), Some(4)),
+            (&[7], Some(3), Some(3)),
+            (&[u32::MAX, 0], Some(1), Some(0)),
+        ];
+        for (numbers, key, went) in cases {
+            for backwards in [false, true] {
+                let mut span = Span::of(8 * block());
+                let (mut held, mut tree) = (span.held(), Tree::default());
+                let mut order = numbers.to_vec();
+                if backwards {
+                    order.reverse();
+                }
+                for sn in order {
+                    assert!(hold(&mut held, &mut tree, &numbered(sn)));
+                }
+                let gone = held.let_go_newest_but_one(&mut tree, Order::Sn, key);
+                assert_eq!(gone, went, "{numbers:?} and {key:?}");
+                let stays = numbers.iter().map(|sn| u64::from(*sn));
+                let stays: Vec<u64> = stays.filter(|sn| went != Some(*sn)).collect();
+                assert_eq!(
+                    handed(&mut held, &mut tree),
+                    stays,
+                    "{numbers:?} and {key:?}"
+                );
+                assert_eq!(held.free(), 8 * block(), "every record was let go");
+            }
+        }
     }
 
     /// A held record reads back every part it came with, its key included, and is reached by its

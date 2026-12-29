@@ -7,12 +7,15 @@
 //!
 //! It is read once, when the face registers, and kept on the face's runtime, which every version
 //! of the tables and every route that holds the face share: the engine installs a link's key ids
-//! before the link carries anything, so they do not change while the face is up.
+//! before the link carries anything, so they do not change while the face is up. What the peer
+//! declares on the face may still show that it does not hold them (`FaceKeyForm::numbers_own`).
 //!
 //! The tables keep every key as text, and the router builds what it sends under the literal; only
 //! the last step toward a face names the key by the dictionary, where the face's form is `shared`
 //! and its peer is no router. `declared` and `literal` are one form for the router, which
 //! declares no key expression: what it sends under `declared` is the literal.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use wz_codecs::wireexpr::{WireexprFrom, WireexprOwned, WireexprOwnedVariant, WireexprStorage};
 use wz_session_core::encoded_push::{EncodedPush, PushHead};
@@ -21,20 +24,27 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::shared_key_ids::{reply_key, KeyIds, KeyWire, LinkKeys, ReplyKey, RequestKey};
 use wz_session_core::transport_profile::owned::DeclareOwnedVariant;
+use wz_session_core::wire_id::ExprId;
 use wz_session_core::wireexpr_build::{aliased_wireexpr, MAPPING_FLAG, NAMED_FLAG};
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 /// The key ids of one face's link and how the router names a key to it, fixed while the face is
-/// up.
+/// up but for what the peer's own declarations say of them ([`Self::hear_key_declared`]).
 pub(super) struct FaceKeyForm {
     /// The dictionary the link holds: an id the peer sends that its own declarations on the link
     /// do not hold is read in it where the link says its peer holds it too
     /// (`KeyTableReading::reads_dictionary`).
     ids: Option<KeyIds>,
-    /// Whether a key sent to the face is named by the dictionary: the link's form is `shared`,
-    /// which it is only to a peer that announced the same one (`LinkKeys::form`), and the peer did not announce itself a router, which keeps the mappings it was declared
-    /// and is sent the declared form (the rule of `wz_session_core::shared_key_ids`).
+    /// Whether a key sent to the face is named by the dictionary: the link's form is `shared`
+    /// (`LinkKeys::form`), and the peer did not announce itself a router, which keeps the mappings it
+    /// was declared and is sent the declared form (the rule of `wz_session_core::shared_key_ids`).
     names_by_ids: bool,
+    /// Whether the peer is taken to hold the dictionary on the deployment's word alone
+    /// (`LinkKeys::vouches`), which its declarations may show wrong.
+    vouched: bool,
+    /// Whether they did: no id of the peer's is read in the dictionary, and it is sent every key
+    /// whole. Set by the face's declarations, read by every send to the face.
+    numbers_own: AtomicBool,
 }
 
 impl FaceKeyForm {
@@ -44,11 +54,33 @@ impl FaceKeyForm {
         let shared = keys
             .as_ref()
             .is_some_and(|keys| keys.form() == KeyWireForm::Shared);
+        let vouched = keys.as_ref().is_some_and(LinkKeys::vouches);
         let ids = keys.and_then(|keys| keys.ids().cloned());
         Self {
             names_by_ids: shared && !peer_is_router && ids.is_some(),
+            vouched,
+            numbers_own: AtomicBool::new(false),
             ids,
         }
+    }
+
+    /// Take the peer's declaration of `key` under `id`, as `LinkKeys::hear_key_declared` takes one
+    /// on a link: another key than the dictionary's under one of its ids shows that a peer vouched
+    /// for numbers keys of its own.
+    pub(super) fn hear_key_declared(&self, id: ExprId, key: &str) {
+        let against = self.vouched
+            && self
+                .ids
+                .as_ref()
+                .is_some_and(|ids| ids.names_another(id, key));
+        if against {
+            self.numbers_own.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the peer's declarations showed that it numbers keys of its own.
+    pub(super) fn numbers_own(&self) -> bool {
+        self.numbers_own.load(Ordering::Relaxed)
     }
 
     /// The dictionary, when the face's link holds one.
@@ -59,12 +91,12 @@ impl FaceKeyForm {
     /// The dictionary the keys sent to the face are named by, `None` for a face sent every key
     /// whole.
     pub(super) fn naming_ids(&self) -> Option<&KeyIds> {
-        self.ids.as_ref().filter(|_| self.names_by_ids)
+        self.ids.as_ref().filter(|_| self.names_by_ids())
     }
 
     /// Whether the keys sent to the face are named by the dictionary.
     pub(super) fn names_by_ids(&self) -> bool {
-        self.names_by_ids
+        self.names_by_ids && !self.numbers_own()
     }
 
     /// `msg` with its key named as the face is sent it: a literal key of a Push, a Request, a

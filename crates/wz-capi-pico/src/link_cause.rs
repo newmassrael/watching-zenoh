@@ -15,7 +15,7 @@
 
 #[cfg(feature = "link-event-cause")]
 use core::ffi::c_void;
-#[cfg(any(feature = "link-event-cause", feature = "app-transport"))]
+#[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
 use wz_session_core::link::LinkCause;
 use wz_session_core::link::LinkCauseKind;
 

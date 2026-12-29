@@ -6437,6 +6437,71 @@ fn a_listener_undeclared_from_its_own_call_returns_and_is_told_no_more() {
     assert_eq!(after_second, 1);
 }
 
+/// A hole met while no listener stands is counted lost until the first listener declared after is told
+/// it, from inside its declaration, once a publisher however many its holes; the next listener is told
+/// none of it, and a hole a listener is told is not counted. Turned red by a hole that goes with
+/// neither, or with both.
+#[test]
+fn a_hole_no_listener_stood_for_is_counted_and_told_to_the_next() {
+    let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    let lent = lent_core_over(
+        &mut core,
+        &mut words,
+        hold_back_bytes(4, 10).expect("a span of room"),
+        crate::advanced_cache::Overflow::EvictOldest,
+        &given,
+    );
+    // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+    let mut place = core::mem::MaybeUninit::uninit();
+    let _ = EngineSubscriber::declare_in(
+        &mut place,
+        &engine(&script),
+        "demo/data",
+        &AdvancedSubscriberOptions::new(),
+        &Literal,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(|_| {})),
+            scope: None,
+        },
+        lent,
+    )
+    .expect("the subscriber declares in the lent core");
+    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
+    let subscriber = unsafe { place.assume_init_read() };
+    let mut live = script.callback(0);
+    for sn in [0, 3, 4, 6] {
+        live(&sample(sn, 0).record());
+    }
+    assert_eq!(losses.load(Ordering::SeqCst), 3, "sn 1, 2 and 5");
+    let told: Arc<Mutex<Vec<(u8, u32)>>> = Arc::default();
+    let listen = |name| {
+        let told = Arc::clone(&told);
+        subscriber.sample_miss_listener(move |miss| told.lock().unwrap().push((name, miss.nb())))
+    };
+    let first = listen(1);
+    assert_eq!(*told.lock().unwrap(), [(1, 3)], "before the door answers");
+    assert_eq!(losses.load(Ordering::SeqCst), 0, "each was told");
+    let second = listen(2);
+    live(&sample(8, 0).record());
+    assert_eq!(*told.lock().unwrap(), [(1, 3), (1, 1), (2, 1)]);
+    drop((first, second));
+    for sn in [10, 12] {
+        live(&sample(sn, 0).record());
+    }
+    assert_eq!(losses.load(Ordering::SeqCst), 2, "sn 9 and 11, and not 7");
+    drop(listen(3));
+    assert_eq!(told.lock().unwrap().last(), Some(&(3, 2)));
+    assert_eq!(losses.load(Ordering::SeqCst), 0);
+    drop(live);
+    drop(subscriber);
+    drop(script);
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
 /// A listener whose subscriber went first retracts nothing: the subscriber's undeclare let go of
 /// its closure, and the listener's own undeclare after it finds nothing and holds nothing. Turned
 /// red by a teardown that leaves the listener's closure standing.
