@@ -9,6 +9,7 @@ use core::mem::zeroed;
 use core::ptr::{null, null_mut};
 
 use wz_session_core::link::LinkCauseKind;
+use wz_session_core::link_restriction::LinkSlot;
 
 use crate::abi::{z_loaned_keyexpr_t, z_owned_keyexpr_t};
 use crate::call_cause::{last, Failure, Why};
@@ -20,6 +21,12 @@ use crate::liveliness::{
     z_liveliness_token_move, z_owned_liveliness_token_t,
 };
 use crate::pubsub::{z_declare_publisher, z_owned_publisher_t, z_publisher_drop, z_publisher_move};
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+use crate::pubsub::{
+    z_delete, z_delete_options_default, z_delete_options_t, z_publisher_loan,
+    z_publisher_options_default, z_publisher_options_t, z_publisher_put, z_put_options_default,
+    z_put_options_t,
+};
 use crate::querier::{z_declare_querier, z_owned_querier_t, z_querier_drop, z_querier_move};
 use crate::query::{
     z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
@@ -30,6 +37,8 @@ use crate::result::{
     Z_OK,
 };
 use crate::sim_world::{Fault, World};
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+use crate::z_bytes_drop;
 use crate::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
     z_declare_subscriber, z_loaned_session_t, z_owned_bytes_t, z_owned_closure_sample_t,
@@ -241,10 +250,122 @@ fn a_declaration_refused_tells_its_limit_and_its_sessions_state() {
     world.end([node]);
 }
 
+/// A write to a peer that reads nothing, whose link has no more room, is told the want of room, the
+/// link's slot and that one link did not take it, whether it waits for room or is dropped at once,
+/// alone or beside a link that takes it, and whichever call makes it; the same peer reading again takes the next. The CONTROL is that writes
+/// left before it. Turned red by a refusal for want of room that notes no link
+/// (`wz_session_core::write_failure`), or a door whose answer leaves with no cause.
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+#[test]
+fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
+    /// More writes than a link of any test build holds unsent.
+    const FILL_AT_MOST: usize = 5_000;
+    /// How far the world's time moves at each look.
+    const STEP_MS: u64 = 1;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Door {
+        Put,
+        Delete,
+        PublisherPut,
+    }
+    for (waits, others) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
+        for door in [Door::Put, Door::Delete, Door::PublisherPut] {
+            let congestion = if waits {
+                crate::qos::Z_CONGESTION_CONTROL_BLOCK
+            } else {
+                crate::qos::Z_CONGESTION_CONTROL_DROP
+            };
+            let world = World::moving(STEP_MS);
+            let sending = world.listening();
+            let stopped = world.dialling();
+            let reading: Vec<_> = (0..others).map(|_| world.dialling()).collect();
+            world.turns_to_rest();
+            // SAFETY: an open session of the world's; every value is this frame's, and the publisher
+            // is let go of before its session closes.
+            unsafe {
+                let zs = z_session_loan(sending.place());
+                let on = key("demo/full");
+                let mut publisher: z_owned_publisher_t = zeroed();
+                let mut stated: z_publisher_options_t = zeroed();
+                z_publisher_options_default(&mut stated);
+                stated.congestion_control = congestion;
+                assert_eq!(z_declare_publisher(zs, &mut publisher, &on, &stated), Z_OK);
+                world.turns_to_rest();
+                let write = || {
+                    let mut payload: z_owned_bytes_t = zeroed();
+                    let copied = z_bytes_copy_from_str(&mut payload, c"x".as_ptr());
+                    assert_eq!(copied, Z_OK);
+                    match door {
+                        Door::Put => {
+                            let mut options: z_put_options_t = zeroed();
+                            z_put_options_default(&mut options);
+                            options.congestion_control = congestion;
+                            z_put(zs, &on, z_bytes_move(&mut payload), &options)
+                        }
+                        Door::Delete => {
+                            z_bytes_drop(z_bytes_move(&mut payload));
+                            let mut options: z_delete_options_t = zeroed();
+                            z_delete_options_default(&mut options);
+                            options.congestion_control = congestion;
+                            z_delete(zs, &on, &options)
+                        }
+                        Door::PublisherPut => {
+                            let from = z_publisher_loan(&publisher);
+                            z_publisher_put(from, z_bytes_move(&mut payload), null())
+                        }
+                    }
+                };
+                world.stop_reading(&stopped, 0);
+                let before = fail_for_a_key();
+                let mut taken = 0;
+                let refused = loop {
+                    let code = write();
+                    if code != Z_OK {
+                        break code;
+                    }
+                    assert_eq!(last(), before, "{door:?}: a write taken leaves the record");
+                    taken += 1;
+                    assert!(
+                        taken < FILL_AT_MOST,
+                        "{door:?}, {waits}, {others}: the link fills"
+                    );
+                };
+                let slot = LinkSlot::listener(0).map(LinkSlot::get);
+                let native = last().why.native;
+                assert_eq!(
+                    (refused, last()),
+                    (
+                        Z_ERR_TRANSPORT_TX_FAILED,
+                        Failure {
+                            serial: before.serial.wrapping_add(1),
+                            result: Z_ERR_TRANSPORT_TX_FAILED,
+                            why: Why {
+                                kind: LinkCauseKind::SendRoom,
+                                native,
+                                links_lost: 1,
+                                slot,
+                            },
+                        }
+                    ),
+                    "{door:?}, waits: {waits}, other links: {others}, after {taken} taken"
+                );
+                world.read_again();
+                world.turns_to_rest();
+                if !waits {
+                    assert_eq!(write(), Z_OK, "{door:?}: a link read again takes a write");
+                }
+                z_publisher_drop(z_publisher_move(&mut publisher));
+            }
+            world.end(reading.into_iter().chain([stopped, sending]));
+        }
+    }
+}
+
 /// A put on a session whose one link the network reset tells the reset and its number, as the
 /// link's own end does, whether the put meets the link before the session read its end or after,
 /// its dial refused since. The CONTROL is the put its link takes. Turned red by a put refused for
-/// a link gone that is told as another failure with no number.
+/// a link gone that is told as another failure with no number. A declaration made after the end was
+/// read is told it too, whatever code its kind answers.
 #[test]
 fn a_put_after_its_link_was_reset_tells_the_reset() {
     let put = |zs| {
@@ -270,18 +391,32 @@ fn a_put_after_its_link_was_reset_tells_the_reset() {
         if read_first {
             world.turns_to_rest();
         }
+        let ended = |code| Failure {
+            serial: last().serial,
+            result: code,
+            why: Why {
+                kind: LinkCauseKind::Reset,
+                native: 104,
+                links_lost: 1,
+                slot: LinkSlot::dial(0).map(LinkSlot::get),
+            },
+        };
         assert_eq!(put(zs), Z_ERR_TRANSPORT_TX_FAILED);
-        let told = last();
+        assert_eq!(last().serial, before.serial.wrapping_add(1));
         assert_eq!(
-            (told.serial, told.result, told.why.kind, told.why.native),
-            (
-                before.serial.wrapping_add(1),
-                Z_ERR_TRANSPORT_TX_FAILED,
-                LinkCauseKind::Reset,
-                104
-            ),
+            last(),
+            ended(Z_ERR_TRANSPORT_TX_FAILED),
             "the end read first: {read_first}"
         );
+        if read_first {
+            for kind in KINDS {
+                fail_for_a_key();
+                // SAFETY: an open session of the world's, and nothing is made of a refused one.
+                let (code, _) = unsafe { declare(kind, zs, "demo/lost") };
+                assert!(code < 0, "{kind:?} with no link left: {code}");
+                assert_eq!(last(), ended(code), "{kind:?} with no link left");
+            }
+        }
         world.end([client, listening]);
     }
 }

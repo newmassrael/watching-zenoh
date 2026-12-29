@@ -424,7 +424,7 @@ fn exits(tokens: &[Token], body: Range<usize>) -> Vec<Exit> {
         }
         if is(tokens, at, "return") {
             let mut end = at + 1;
-            while end < before && !is(tokens, end, ";") && !is(tokens, end, "}") {
+            while end < before && ![";", ",", "}"].contains(&tokens[end].text.as_str()) {
                 end = if ["(", "[", "{"].contains(&tokens[end].text.as_str()) {
                     closing(tokens, end) + 1
                 } else {
@@ -482,14 +482,18 @@ impl Source {
         self.path.split('/').any(|part| part == name)
     }
 
-    /// Whether the file names `name` in a `use`.
-    fn imports(&self, name: &str) -> bool {
-        (0..self.tokens.len()).any(|at| {
-            is(&self.tokens, at, "use")
-                && self.tokens[at..item_past_use(&self.tokens, at)]
-                    .iter()
-                    .any(|token| token.text == name)
-        })
+    /// The words of each `use` of the file that names `name`.
+    fn used_with(&self, name: &str) -> BTreeSet<&str> {
+        let mut out = BTreeSet::new();
+        for at in 0..self.tokens.len() {
+            if is(&self.tokens, at, "use") {
+                let used = &self.tokens[at..item_past_use(&self.tokens, at)];
+                if used.iter().any(|token| token.text == name) {
+                    out.extend(used.iter().map(|token| token.text.as_str()));
+                }
+            }
+        }
+        out
     }
 }
 
@@ -518,60 +522,100 @@ fn read(sources: &[(String, String)]) -> Vec<Source> {
     files
 }
 
+/// A function by its file and its place there.
+type Place = (usize, usize);
+
+/// The functions of `files` the call of the name at `at` in file `of` may be of: those of the
+/// module its path names; else the file's own; else those of the files its `use` names; else the
+/// exported ones. A function each build has its own body of is there once for each.
+fn called(files: &[Source], of: usize, at: usize) -> Vec<Place> {
+    let file = &files[of];
+    let name = file.tokens[at].text.as_str();
+    let path = at
+        .checked_sub(2)
+        .filter(|_| is(&file.tokens, at - 1, "::"))
+        .map_or("", |at| file.tokens[at].text.as_str());
+    let named = |lies: &dyn Fn(usize, &Source, &Function) -> bool| -> Vec<Place> {
+        files
+            .iter()
+            .enumerate()
+            .flat_map(|(at, file)| {
+                let of_file = file.functions.iter().enumerate();
+                of_file
+                    .filter(move |(_, function)| function.name == name && lies(at, file, function))
+                    .map(move |(function, _)| (at, function))
+            })
+            .collect()
+    };
+    if !["", "crate", "super", "self", "$crate"].contains(&path)
+        && !path.starts_with(char::is_uppercase)
+        && path != "Self"
+    {
+        return named(&|_, lies, _| lies.lies_in(path));
+    }
+    let own = named(&|at, _, _| at == of);
+    if !own.is_empty() || path.starts_with(char::is_uppercase) {
+        return own;
+    }
+    let used = file.used_with(name);
+    let used = named(&|_, lies, _| {
+        lies.path
+            .rsplit('/')
+            .next()
+            .is_some_and(|module| used.contains(module))
+    });
+    if !used.is_empty() {
+        return used;
+    }
+    named(&|_, _, function| function.exported)
+}
+
+/// Whether the call at `at` is one of the boundary's own (`TELLS`).
+fn is_boundary(tokens: &[Token], at: usize) -> bool {
+    TELLS.contains(&tokens[at].text.as_str())
+}
+
 /// Each breach of the two rules in `files`, and how many exported functions answer a code.
 fn breaches(files: &[Source]) -> (Vec<String>, usize) {
-    // The names whose every function that answers a code answers told ones alone, to a fixed point.
-    let mut by_name: BTreeMap<&str, Vec<Vec<Exit>>> = BTreeMap::new();
-    for file in files {
-        for function in file.functions.iter().filter(|f| f.answers_code) {
-            by_name
-                .entry(&function.name)
-                .or_default()
-                .push(exits(&file.tokens, function.body.clone()));
+    let mut codes: BTreeMap<Place, Vec<Exit>> = BTreeMap::new();
+    for (of, file) in files.iter().enumerate() {
+        for (at, function) in file.functions.iter().enumerate() {
+            if function.answers_code {
+                codes.insert((of, at), exits(&file.tokens, function.body.clone()));
+            }
         }
     }
-    let mut told: BTreeSet<&str> = TELLS.into_iter().collect();
-    let is_told = |told: &BTreeSet<&str>, exit: &Exit| match exit {
-        Exit::Call(_, name) => told.contains(name.as_str()),
+    // The functions that answer a code and answer told ones alone, to a fixed point.
+    let mut told: BTreeSet<Place> = BTreeSet::new();
+    let is_told = |told: &BTreeSet<Place>, of: usize, exit: &Exit| match exit {
+        Exit::Call(at, _) => {
+            is_boundary(&files[of].tokens, *at) || {
+                let may_be = called(files, of, *at);
+                !may_be.is_empty() && may_be.iter().all(|place| told.contains(place))
+            }
+        }
         Exit::Value(value) => value == "Z_OK",
     };
     loop {
-        let more: Vec<&str> = by_name
+        let more: Vec<Place> = codes
             .iter()
-            .filter(|(name, bodies)| {
-                !told.contains(*name)
-                    && bodies.iter().flatten().all(|exit| is_told(&told, exit))
-                    && bodies
-                        .iter()
-                        .all(|body| body.iter().any(|exit| matches!(exit, Exit::Call(..))))
+            .filter(|(place, exits)| {
+                !told.contains(*place)
+                    && exits.iter().all(|exit| is_told(&told, place.0, exit))
+                    && exits.iter().any(|exit| matches!(exit, Exit::Call(..)))
             })
-            .map(|(name, _)| *name)
+            .map(|(place, _)| *place)
             .collect();
         if more.is_empty() {
             break;
         }
         told.extend(more);
     }
-    // Where each told function stands: whether it is exported, and its file.
-    let mut stands: BTreeMap<&str, Vec<(bool, &Source)>> = BTreeMap::new();
-    for file in files {
-        for function in file.functions.iter().filter(|f| f.answers_code) {
-            if told.contains(function.name.as_str()) {
-                stands
-                    .entry(&function.name)
-                    .or_default()
-                    .push((function.exported, file));
-            }
-        }
-    }
     let (mut out, mut exported) = (Vec::new(), 0);
-    for file in files {
-        for function in &file.functions {
-            let whole = if function.answers_code {
-                exits(&file.tokens, function.body.clone())
-            } else {
-                Vec::new()
-            };
+    for (of, file) in files.iter().enumerate() {
+        for (at, function) in file.functions.iter().enumerate() {
+            let own = (of, at);
+            let whole = codes.get(&own).map_or(&[][..], Vec::as_slice);
             let place = |line| format!("{}.rs:{line} {}", file.path, function.name);
             if function.exported && function.answers_code {
                 exported += 1;
@@ -579,52 +623,43 @@ fn breaches(files: &[Source]) -> (Vec<String>, usize) {
                     out.extend(
                         whole
                             .iter()
-                            .filter(|exit| !is_told(&told, exit))
+                            .filter(|exit| !is_told(&told, of, exit))
                             .map(|exit| format!("{} answers {exit:?}", place(function.line))),
                     );
                 }
             }
-            // A told answer is no more than the function's own where the function is told.
-            let answers = told.contains(function.name.as_str());
+            // What the boundary is made of is no call of it.
+            if TELLS.contains(&function.name.as_str()) {
+                continue;
+            }
             for at in function.body.clone() {
-                let name = file.tokens[at].text.as_str();
-                if !told.contains(name) || !is(&file.tokens, at + 1, "(") {
+                let before = at.checked_sub(1).map_or("", |at| &file.tokens[at].text);
+                if !is(&file.tokens, at + 1, "(") || ["fn", "."].contains(&before) {
                     continue;
                 }
-                let before = |back: usize| {
-                    at.checked_sub(back)
-                        .map_or("", |at| file.tokens[at].text.as_str())
-                };
-                if ["fn", "."].contains(&before(1)) {
+                if !is_boundary(&file.tokens, at)
+                    && !called(files, of, at)
+                        .iter()
+                        .any(|place| told.contains(place))
+                {
                     continue;
                 }
-                let of = if before(1) == "::" { before(2) } else { "" };
-                if of == "Self" || of.starts_with(char::is_uppercase) {
-                    continue;
-                }
-                let named = TELLS.contains(&name)
-                    || stands.get(name).is_some_and(|stands| {
-                        stands.iter().any(|(exported, lies)| match of {
-                            "" | "crate" | "super" | "$crate" => {
-                                *exported || lies.path == file.path || file.imports(name)
-                            }
-                            module => lies.lies_in(module),
-                        })
-                    });
                 let nested = file.functions.iter().any(|inner| {
                     inner.body.start > function.body.start
                         && inner.body.end < function.body.end
                         && inner.body.contains(&at)
                 });
-                let whole = answers
+                // A told answer is no more than the function's own where the function is told.
+                let whole = told.contains(&own)
                     && whole
                         .iter()
                         .any(|exit| matches!(exit, Exit::Call(called, _) if *called == at));
-                if named && !nested && !whole && !within(&file.tokens, &function.body, at) {
-                    let line = file.tokens[at].line;
+                if !nested && !whole && !within(&file.tokens, &function.body, at) {
+                    let token = &file.tokens[at];
                     out.push(format!(
-                        "{} calls {name} for no answer of its own",
-                        place(line)
+                        "{} calls {} for no answer of its own",
+                        place(token.line),
+                        token.text
                     ));
                 }
             }
@@ -702,6 +737,8 @@ fn the_reading_finds_each_way_a_failure_is_not_told() {
         "#[no_mangle] pub extern \"C\" fn a() -> ZResult { let f = |x| { return x; }; own(f(1)) }",
         "#[cfg(test)] mod tests { fn b() { own(1); } }",
         "#[no_mangle] pub extern \"C\" fn a() -> bool { false }",
+        "#[no_mangle] pub extern \"C\" fn a() -> ZResult { match x { 1 => return own(1), _ => {} } own(2) }",
+        "fn judge(x: u8) -> bool { x == 1 } #[no_mangle] pub extern \"C\" fn a() -> ZResult { guarded(|| { judge(1); 2 }) }",
     ] {
         assert_eq!(breaches_in(&format!("{told} {kept}")), [""; 0], "{kept}");
     }
