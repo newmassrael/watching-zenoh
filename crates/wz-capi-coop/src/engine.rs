@@ -9636,13 +9636,11 @@ type FaceLocked<C, L, Abi> = PeerLocked<FaceRec<C, L, Abi>>;
 impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> registry::FaceNodes
     for FaceTable<FaceRec<C, L, Abi>>
 {
-    fn names(&self, face: FaceId, node: &[u8]) -> bool {
-        self.placed().any(|(_, place)| {
-            place.id == face
-                && FaceRec::facts(place)
-                    .and_then(|facts| facts.peer.as_ref())
-                    .is_some_and(|zid| wz_session_core::peer_target::names_node(node, zid))
-        })
+    fn names(&self, at: usize, node: &[u8]) -> bool {
+        self.face(at)
+            .and_then(FaceRec::facts)
+            .and_then(|facts| facts.peer.as_ref())
+            .is_some_and(|zid| wz_session_core::peer_target::names_node(node, zid))
     }
 }
 
