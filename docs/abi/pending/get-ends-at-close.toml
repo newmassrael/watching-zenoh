@@ -1,0 +1,10 @@
+summary = '''
+A get still asking its nodes, as one that waits for a link's room does, while another thread calls
+`z_close` answers -73 (`_Z_ERR_SESSION_CLOSED`) though it had asked some of them; before, it answered
+0, and since a close hands no error to the reply closure, nothing told that the get was cut short. A
+get that had asked none answered -73 before too. The same holds of a querier's get and of a
+liveliness get. The closure is dropped once, as before.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a get cut short by the close answers that close however many nodes it had asked is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-29"

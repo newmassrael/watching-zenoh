@@ -15,6 +15,7 @@ use wz_session_core::policy::{
     DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy, WriteFilterScope,
 };
 use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn};
@@ -122,7 +123,11 @@ fn told(peer: &StandIn) -> (Vec<u64>, Vec<u64>) {
 /// How each put that reached `peer` named its key.
 fn named(peer: &StandIn) -> Vec<(u16, Option<String>)> {
     peer.seen(|s| {
-        assert_eq!(s.undeclared_pushes, [], "a put the peer cannot resolve");
+        assert_eq!(
+            s.undeclared_pushes,
+            [] as [ExprId; 0],
+            "a put the peer cannot resolve"
+        );
         s.push_keys.clone()
     })
 }
@@ -220,7 +225,7 @@ fn a_key_is_told_to_the_links_whose_peer_declared_it_alone() {
         let later = dials(&sim, &listener, to, 5, 3);
         assert_eq!(
             told(&later).0,
-            [],
+            [] as [u64; 0],
             "a link that comes up later is told none"
         );
         puts(&sim, &listener, &wire);
@@ -596,7 +601,11 @@ fn a_key_of_the_dictionary_waits_where_a_peer_does_not_hold_it() {
         sim.rest(&listener);
         let before = told(&router).0;
         declares(&sim, &listener, &router, 1, "lab/**");
-        assert_eq!(told(&peer).0, [], "a peer that holds the dictionary");
+        assert_eq!(
+            told(&peer).0,
+            [] as [u64; 0],
+            "a peer that holds the dictionary"
+        );
         (before, told(&router).0)
     };
     let id = vec![u64::from(DICTIONARY_ID)];
@@ -666,7 +675,7 @@ fn a_dictionarys_key_is_asked_for_by_its_id_where_its_peer_holds_it() {
         );
         publishes(&listener, "lab/x");
         sim.rest(&listener);
-        assert_eq!(told(&peer).0, []);
+        assert_eq!(told(&peer).0, [] as [u64; 0]);
         assert_eq!((asked(&peer), asked(&router)), ((id, None), (id, None)));
     });
 }
@@ -692,7 +701,11 @@ fn a_dictionarys_key_is_told_a_router_that_comes_up_later() {
     each_seed(|seed| {
         for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
             let here = ran(seed, scope, DeclaredKeyAnnounce::AtFirstMatch);
-            assert_eq!(here.0, [], "{scope:?}: a peer that holds the dictionary");
+            assert_eq!(
+                here.0,
+                [] as [u64; 0],
+                "{scope:?}: a peer that holds the dictionary"
+            );
             assert_eq!(here.1, [u64::from(DICTIONARY_ID)], "{scope:?}");
             let there = ran(seed, scope, DeclaredKeyAnnounce::AtDeclare);
             assert_eq!(here, there, "{scope:?}");
@@ -807,7 +820,7 @@ fn a_get_names_the_key_by_its_id_once_each_link_was_told_it() {
         asks();
         let asked = |peer: &StandIn| {
             peer.seen(|s| {
-                assert_eq!(s.undeclared_requests, []);
+                assert_eq!(s.undeclared_requests, [] as [ExprId; 0]);
                 s.request_wire.clone()
             })
         };

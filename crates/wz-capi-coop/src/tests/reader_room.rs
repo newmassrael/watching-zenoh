@@ -162,9 +162,8 @@ fn assert_refused(answers: &Answers, told: FanoutError, arrived: &[Vec<u8>], who
 /// stand-in, whose link then takes nothing more, and is handed [`COUNT`] samples in one frame,
 /// each answered by its callback with a put under `congestion`: the session is kept and its reader
 /// waits for nothing. Once the peer reads again the session rests, and what reached the peer is
-/// exactly the puts answered as sent, every other told as `told`. Each droppable put with no room
-/// is lost on the link once, a callback's as the program's own put after them, and a refused one is
-/// its caller's still.
+/// exactly the puts answered as sent, every other told as `told` and lost on the link once, a
+/// callback's droppable one as the program's own put after them.
 fn callbacks_on_a_full_link(
     seed: u64,
     keeps: bool,
@@ -208,11 +207,9 @@ fn callbacks_on_a_full_link(
     {
         let lost =
             || wz_capi_port::SessionApi::session_link_counts(&*publisher).messages_lost_this_life;
-        let drops = congestion == CongestionControl::Drop;
-        let dropped = answers.lock().unwrap().refused.len() as u64;
-        let by_callbacks = if drops { dropped } else { 0 };
-        assert_eq!(lost(), by_callbacks, "each callback's put dropped, once");
-        if drops {
+        let by_callbacks = answers.lock().unwrap().refused.len() as u64;
+        assert_eq!(lost(), by_callbacks, "each callback's refused put, once");
+        if congestion == CongestionControl::Drop {
             let own = publisher.publish_on_wire_all(
                 "demo/own",
                 &WireKey::literal(),

@@ -277,7 +277,7 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * A CUT ANSWER. A get, z_get's and a liveliness get's too, that ends before
  * every node it was to ask ended its answer calls the reply closure once
  * more, after the last reply and before ended and the drop, with an error
- * reply (z_reply_is_ok is false) whose payload is one of four fixed texts
+ * reply (z_reply_is_ok is false) whose payload is one of five fixed texts
  * under the encoding zenoh/string:
  *   "Timeout"    its deadline passed, as zenoh tells it;
  *   "Link lost"  a link it was asked on, or whose room it waited for, ended,
@@ -285,18 +285,28 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *   "Link full"  a node it was to ask was not, while others were: its link
  *                had no room for the request to the end of the send's wait, or
  *                refused it;
- *   "Reply lost" a reply came while the closure ran for another, the session
- *                had no room to keep it till that call returned, and no
- *                link brought it whose read could stop before it: it is of
+ *   "Reply lost" a reply was longer than the longest message the session
+ *                rejoins; or it came while the closure ran for another, the
+ *                session had no room to keep it till that call returned, and
+ *                no link brought it whose read could stop before it: it is of
  *                a queryable or a token of the session itself, of a member
  *                of a group, or passed on by the session as a router. A
- *                reply a link brings is not lost so (A SLOW CLOSURE).
+ *                reply a link brings is not lost for want of that room (A
+ *                SLOW CLOSURE).
+ *   "Not linked yet" the get was made while the session's links were still to
+ *                be opened, as an open that returned before them leaves them
+ *                (zext/session.h, link-activation): a node one of them
+ *                reaches was not asked. A get made after that node is linked
+ *                asks it.
  * One is told: "Timeout" where the deadline ended the get, else the first of
- * the other three that came. A z_close made after the get ended changes nothing
- * of it. Not told: a get with no node to ask as it was made, whose
+ * the other four that came. A z_close made after the get ended changes nothing
+ * of it. Not told: a get with no node to ask as it was made on a session whose
+ * links were opened, or that has none to dial and no group to join, whose
  * closure is dropped alone; a get the call answers an error for, which that
  * code tells; and a get the program ended itself, by z_close, its querier's
- * undeclaration or z_cancellation_token_cancel. A session whose policy
+ * undeclaration or z_cancellation_token_cancel. A call still asking its nodes
+ * as another thread calls z_close answers ZEXT_ERR_SESSION_CLOSED, whether or
+ * not it had asked some of them. A session whose policy
  * get-tells-cut-short is off ends each by the drop alone, as zenoh-pico does.
  *
  * A SLOW CLOSURE. The reply closure of one get is called for one reply at a

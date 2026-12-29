@@ -166,15 +166,15 @@ so the path stays unmerged as it would with no driver. --merge ends 0 or 1, neve
 `.gitattributes` names the driver `wz-derived` for these paths; git config keeps a driver's
 command, so each clone registers it once
 with `python3 scripts/lib/merge_drivers.py --install`, which registers each merge bx.toml
-declares: its command, then
-`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`.
+declares: its command, then the second half `merge_drivers.py` states.
 
 %L is the size of the conflict markers git asks the merge for: two more than the outer merge's
 where git first merges a history's two merge bases into one, so that inner merge's conflicts stay
 inside the outer conflict's ancestor part. A text merge this driver leaves is written at that size.
 
 git runs the program of our side's tree, and where that tree predates this program or its
---marker-size python exits 2: the second half then gives that merge git's text merge. The landing queue's integrator installs
+--marker-size python exits 2: the second half then leaves git's text merge there with the path
+unmerged. The landing queue's integrator installs
 the driver from `[land.merge.derived]` of bx.toml, which lists the paths one by one, since a path
 pattern there may not cover a path another merge covers. --check holds both lists to the files
 this tree derives, read off git and the declaration, so a new workspace or a new generated file is
