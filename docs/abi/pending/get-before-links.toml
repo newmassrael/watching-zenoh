@@ -4,9 +4,11 @@ an open that returned before them leaves them (`link-activation` `at-first-run` 
 `dials-at-first-run`), is told so: its reply closure is called once more, after the last reply and
 before the drop, with an error reply, `Not linked yet`, where no other cause of a cut answer came
 before. Before, such a get ended by the drop alone, as one asked of every node and answered by none.
-Once the opening is over, a get of a session with no neighbour ends by the drop alone, as before, and
-so does one of a session that has nothing to dial and no group to join. A session under the default,
-`at-open`, is told nothing new. The session policy `get-tells-cut-short` stated `off` tells none.
+Once each first dial was answered or refused, a get is told so only where it had no link and no group
+to ask and the session still dials an endpoint that never answered; one asked of a linked node is its
+replies alone, though another endpoint never answers. A get of a session with no neighbour ends by the
+drop alone, as before, where each of its endpoints was linked once or is given up, and where it has
+nothing to dial and no group to join. A session under the default, `at-open`, is told nothing new. The session policy `get-tells-cut-short` stated `off` tells none.
 '''
 change = "meaning"
 reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a get no node could be asked yet is told apart from one nobody answered is the judgment of the owner's delegate, not of the owner.'''

@@ -4466,7 +4466,9 @@ config WZ_POLICY_GET_TELLS_CUT_SHORT
 	  tokens, of a member of a group, or passed on by a router; or where a reply was
 	  longer than the longest message the session rejoins, and "Not linked yet" where
 	  the get was made while the session's links were still to be opened, as an open
-	  that returned before them leaves them (`link-activation`). One is told: the
+	  that returned before them leaves them (`link-activation`): until its first dials
+	  were answered or refused, and after that where no link or group was there to ask
+	  and an endpoint that never answered is still dialled. One is told: the
 	  deadline's where it ended the get, else the first of the other four that came.
 	  A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 	  alone and a program that counts what came cannot tell a cut answer from a
