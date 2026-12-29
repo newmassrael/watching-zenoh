@@ -28226,8 +28226,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// here, its Final sent by this call. Without one, what waits for any query of a link whose
     /// answer is over: where a Final a link had no room for waits in its row, its row going is what
     /// says it left. A query no row says that of (the session's own get's, the router's) is named by
-    /// the call that ends it alone. What waits for the room to go on with an answer runs at either,
-    /// once its link was looked at again. Called with nothing of the session held.
+    /// the call that ends it alone, and once: a node of it that waits for another's turn then is taken
+    /// after that by any call (`OverAsk::Ended`). What waits for the room to go on with an answer runs
+    /// at either, once its link was looked at again. Called with nothing of the session held.
     #[cfg(feature = "replay-cache")]
     pub(crate) fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
         self.run_waiting(query, true);
@@ -28238,6 +28239,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "replay-cache")]
     #[inline(never)]
     fn run_waiting(&self, query: Option<wz_capi_port::QueryRow>, quiet: bool) {
+        use wz_session_core::after_answer::OverAsk;
         let names = |row: wz_capi_port::QueryRow| match query {
             Some(query) => row == query,
             None => !is_of_no_link(row),
@@ -28246,8 +28248,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         let roomed = core::cell::Cell::new(None);
         self.answered.run(
-            &|room, row| {
-                if room {
+            &|asks, row| match asks {
+                OverAsk::Room => {
                     #[cfg(wz_owes_answers)]
                     let asked = self.room_asked(row);
                     #[cfg(not(wz_owes_answers))]
@@ -28258,9 +28260,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         roomed.set(Some(row));
                     }
                     over
-                } else {
-                    names(row) && !self.answers(row)
                 }
+                OverAsk::End => names(row) && !self.answers(row),
+                OverAsk::Ended => true,
             },
             // As any call into the program: what it sends waits for no link's room, whatever thread
             // it is on, so an answer that goes on here holds up none behind it for a link that is

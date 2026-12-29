@@ -52,6 +52,18 @@ pub enum Awaited {
     Turn = Self::Room as u32 | PUTS,
 }
 
+/// What [`AnswerWaits::take_over`] asks its caller of a query a node waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverAsk {
+    /// Whether it has room ([`Awaited::Room`]).
+    Room,
+    /// Whether its answer is over.
+    End,
+    /// Whether the caller takes a node of it still: its answer was said over before, by a caller that may
+    /// have been the only one to know.
+    Ended,
+}
+
 /// Added to the number of an answer's end by a node whose run puts what waited for it
 /// ([`AfterAnswer::putting`]).
 pub const PUTS: u32 = 4;
@@ -297,6 +309,10 @@ pub struct AnswerWaits<P: SeqsGrow = Static> {
     rooms: u32,
     /// The places whose query's Final left behind the whole of its answer ([`Self::went_whole`]).
     whole: u32,
+    /// The places whose query was over with a node of it left where it was, for another's turn or to a
+    /// caller that runs it: that is over for good, whatever a later caller of [`Self::take_over`] knows
+    /// of the query.
+    ended: u32,
     /// The query of each place given one yet ([`Self::place_for`]), waited for while `used` holds
     /// its place: the places are given from the first on, so one past them all is the next row.
     queries: WaitedQueries<P>,
@@ -324,6 +340,7 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             used: 0,
             rooms: 0,
             whole: 0,
+            ended: 0,
             queries,
             comes_again: core::ptr::null(),
             putting: false,
@@ -369,6 +386,7 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             self.rooms & !mask
         };
         self.whole &= !mask;
+        self.ended &= !mask;
         Some(mask)
     }
 
@@ -531,17 +549,17 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         Some(run)
     }
 
-    /// Take one run of a node that waits for a query `over` answers for, asked with whether the node
-    /// waits for its room and not for its end, in no order a caller may count on, `None` once no more
-    /// is to run. The caller runs it with the table let go of, and asks again; a run that puts it
+    /// Take one run of a node that waits for a query `over` answers for, asked with what the node waits
+    /// for of it, in no order a caller may count on, `None` once no more is to run. The caller runs it with the table let go of, and asks again; a run that puts it
     /// ends first ([`Self::end_run`]). The node that has the turn runs again where `again` says the
     /// links its put lacked were looked at, and until it is through no other that puts is taken. So one
     /// that puts is left, by whoever finds the turn taken, to the caller that has it: that one takes it
     /// whatever `quiet` says, which is whether a node whose run puts nothing is taken. One that waits for
-    /// its turn alone ([`Awaited::Turn`]) is taken as the turn is free.
+    /// its turn alone ([`Awaited::Turn`]) is taken as the turn is free. The query of one so left is over
+    /// from here on, and `over` is told so as it is asked of it again ([`OverAsk::Ended`]).
     pub fn take_over(
         &mut self,
-        over: &dyn Fn(bool, u64, RequestId) -> bool,
+        over: &dyn Fn(OverAsk, u64, RequestId) -> bool,
         again: &dyn Fn() -> bool,
         quiet: bool,
     ) -> Option<AfterRun> {
@@ -573,12 +591,22 @@ impl<P: SeqsGrow> AnswerWaits<P> {
                 continue;
             };
             let room = self.rooms & mask != 0;
+            let asks = if room {
+                OverAsk::Room
+            } else if self.ended & mask != 0 {
+                OverAsk::Ended
+            } else {
+                OverAsk::End
+            };
             // One that waits for room puts nothing.
-            if (room && !quiet) || (!self.closed && !over(room, generation, rid)) {
+            if (room && !quiet) || (!self.closed && !over(asks, generation, rid)) {
                 continue;
             }
             if let Some(run) = self.take_of(mask, quiet) {
                 return Some(run);
+            }
+            if !room {
+                self.ended |= mask;
             }
         }
         None
@@ -1173,9 +1201,11 @@ mod tests {
         assert_eq!(keep(&mut waits, &room, (1, 7)), Ok(()));
         assert_eq!(keep(&mut waits, &end, (1, 7)), Ok(()));
         let run = |waits: &mut AnswerWaits, room: bool| {
-            while let Some(run) =
-                waits.take_over(&|for_room, _, _| for_room == room, &|| false, true)
-            {
+            while let Some(run) = waits.take_over(
+                &|asks, _, _| (asks == OverAsk::Room) == room,
+                &|| false,
+                true,
+            ) {
                 run.run();
             }
         };
@@ -1211,7 +1241,8 @@ mod tests {
             assert_eq!(keep(&mut waits, of, (1, 7)), Ok(()));
         }
         let mut take = |quiet| {
-            let over = |room: bool, _: u64, _: RequestId| {
+            let over = |asks: OverAsk, _: u64, _: RequestId| {
+                let room = asks == OverAsk::Room;
                 assert!(quiet || !room, "asked of a room it runs nothing for");
                 true
             };
@@ -1481,6 +1512,42 @@ mod tests {
         assert!(waits.is_empty());
     }
 
+    /// A node that puts, passed over for another's turn as its answer ended, runs once the turn is free,
+    /// though who asks then knows nothing of its query, as where a call that ended the session's own
+    /// get is the one that knows it over. A caller that takes no more leaves it, the end told or not. The
+    /// query that takes its place after is asked of anew. The CONTROL is the same asker before the end was
+    /// told. Turned red by an end forgotten with the call that told it, by one that takes the node
+    /// unasked, or by one the place keeps for the next query.
+    #[test]
+    fn a_node_passed_over_as_its_answer_ended_runs_once_the_turn_is_free() {
+        let ran: [Cell<u32>; 2] = Default::default();
+        let nodes = ran.each_ref().map(|ran| node(ran).putting());
+        let mut waits = table();
+        let take = |waits: &mut AnswerWaits, over: Option<RequestId>| {
+            let knows =
+                |asks: OverAsk, _: u64, rid: RequestId| asks == OverAsk::Ended || Some(rid) == over;
+            let run = waits.take_over(&knows, &|| false, true)?;
+            let puts = run.puts();
+            run.run();
+            puts
+        };
+        assert_eq!(keep(&mut waits, &nodes[0], (1, 7)), Ok(()));
+        let first = take(&mut waits, Some(7)).expect("the first has the turn");
+        assert_eq!(keep(&mut waits, &nodes[1], (0, 8)), Ok(()));
+        assert!(take(&mut waits, None).is_none(), "CONTROL: answered yet");
+        assert!(take(&mut waits, Some(8)).is_none(), "not its turn");
+        waits.end_run(first, false);
+        let none = waits.take_over(&|_, _, _| false, &|| false, true);
+        assert!(none.is_none(), "left by one that takes no more");
+        let second = take(&mut waits, None).expect("over, and its turn");
+        waits.end_run(second, false);
+        assert_eq!(ran.each_ref().map(Cell::get), [1, 1]);
+        assert!(take(&mut waits, None).is_none() && waits.is_empty());
+        assert_eq!(keep(&mut waits, &nodes[1], (0, 9)), Ok(()));
+        assert!(take(&mut waits, None).is_none(), "another query's end");
+        assert_eq!(ran[1].get(), 1);
+    }
+
     /// A put stands on the links that had no room for it from the run that made it to the one that ends
     /// it: it is answered as one that comes back, goes to those of them that are up alone, and is sent
     /// once something took it, whatever the last link came to. One whose links all went untaken is made
@@ -1720,7 +1787,7 @@ mod tests {
         assert_eq!(keep(&mut waits, &many, (2, 0)), full, "CONTROL");
         // SAFETY: as `keep`'s.
         let kept = |waits: &mut AnswerWaits| unsafe { waits.keep_past(NonNull::from(&turn)) };
-        let first_over = |_: bool, _: u64, rid: RequestId| rid == 0;
+        let first_over = |_: OverAsk, _: u64, rid: RequestId| rid == 0;
         let take = |waits: &mut AnswerWaits| waits.take_over(&first_over, &|| false, false);
 
         assert_eq!(kept(&mut waits), Ok(()));
