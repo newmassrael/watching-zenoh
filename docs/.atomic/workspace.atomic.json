@@ -5273,6 +5273,42 @@
       "carry_forward_bullets": [
         "two ports read at once may both see the last free slot and drop the datagram that lost it: a read that claims its slot before it takes the datagram is the next item"
       ]
+    },
+    "Round 8530": {
+      "decision_summary": "A host presents a certificate chain of any length the protocol carries in one message, up to 16,383 bytes, as a listener and as a dial under mutual TLS; it was 1,500, so an RSA end certificate under an intermediate made no session. A longer chain refuses the open.",
+      "changes_bullets": [
+        "The send buffer of a host's build (the one that takes RSA keys) is 16,383 bytes. It is one under the protocol's 2^14 because the library pads a record to a multiple of 16, and a full 2^14 would go out past what a peer takes. A device keeps 1,500. A chain that does not fit is refused where the certificate is read, with -75 from the open and a line in the log; every refusal of TLS material now writes that line. PSA no longer copies the buffers it is given (MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS): every call into the library is under one lock, each buffer is the session's own, a local, or a slice lent for the call, and the one overlap is AES-GCM in place, which it takes."
+      ],
+      "verification_bullets": [
+        "A chain that fills the longest message, from a server and from a client under mutual TLS, failed before the fix and passes after it; the other new tests were not run on the old code. They are: a chain one byte longer is refused as it is read; two RSA-2048 certificates from a listener and from a mutual dial; three RSA-4096 certificates of a peer are taken; through the C ABI a chain of six opens both ends and one of 64 answers -75, and the log says why. The whole tls_coop_roundtrip file passed (18). A chain client's peak of the arena is 39,657 bytes on a host, 56,085 with the copy, and 23,398 with a device's buffer, 26,656 with the copy; 48 sessions take 1,750,007 bytes of the 4 MiB. Both shipped forms check, and clippy passed on the three crates."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Each TLS link holds 14,883 bytes more on a host, its longer send buffer, and all of it is resident because the arena fills a block with zeros as it hands it out; a branch of its own is to leave bytes no block has reached untouched. A node that uses no TLS takes no arena. Sizes of the images and mutants are not measured. A chain signed with SHA-384 or SHA-512, or of P-384 keys, is refused still: the build has SHA-256 and P-256 alone."
+      ]
+    },
+    "Round 8531": {
+      "decision_summary": "Two builds of the cooperative engine compile again where warnings are errors. The judge of a lease turn kept when the own sends of the session's groups are due in every build with a group and the tasks of links, while the turns that read it stand only with the lease task beside the read or the paced window; it is kept where one of those stands. The mark a send makes of the face it writes was imported under a condition of its own, and a build of one thread that listens had the import and no use left of it; each send names it where it makes the mark. The library that ships compiled throughout, and nothing it does has changed. A defect fix.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/keep_alive_judge.rs: OnLease::groups_due and OnLease::now_ms stand under the features of the two turns that call them, paced-window and lease-beside-read",
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs, engine/push/put.rs: the import of mark_of_place and its condition are gone, and its users name it by its path"
+      ],
+      "verification_bullets": [
+        "cargo check -p wz-capi-pico with link-tasks, multicast-beside-unicast and session-groups, without lease-beside-read and paced-window: exit 101 before, exit 0 after",
+        "cargo clippy -p wz-capi-coop --all-targets -D warnings without default features, with face-send-places, key-matching-listener, listen, push, query, queryable and std (form wz-capi-coop.378ebddd, the build of the legs direct_receive and one_thread::listen): exit 0",
+        "The same clippy in the default form and with every feature: exit 0",
+        "cargo check -p wz-capi-pico in the shipped profiles host-peer-ext-admin and host-peer-ext-admin-st: exit 0",
+        "land_preflight --tip, 14 static gates of scripts/lib and the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner: exit 0",
+        "No test was run: no code of a build that compiled before does anything else now"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The builds of land-compiles hold neither form: those before a landing are the shipped library, the engine's defaults and its tests by default, and the wide ones after it turn lease-beside-read on. Each form is held by a leg of Layer C1bnl and by the forms after a landing that touches its lines"
+      ]
     }
   },
   "inventory_entries": {
