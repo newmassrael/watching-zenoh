@@ -500,54 +500,107 @@ impl Group {
 
     /// What tells this group from another, for all that comes after.
     fn print(&self) -> u64 {
-        let mut into = std::collections::hash_map::DefaultHasher::new();
         let (rows, tokens, rest) = self.session.group_print();
-        for (addr, zid, state, joins, asks, stated, expected) in rows {
-            let at = AT.iter().position(|at| at.ends_with(&format!(":{}", addr)));
-            let whose = zid.map(|zid| usize::from(zid) - 11);
-            let current = whose.is_some_and(|node| at.is_some() && self.nodes[node].at == at);
-            (at, whose, state, joins, asks).hash(&mut into);
-            if current {
-                let next = self.nodes[whose.unwrap()].next;
-                (
-                    u64::from(next).wrapping_sub(expected),
-                    u64::from(next).wrapping_sub(stated),
-                )
-                    .hash(&mut into);
-            } else {
-                (expected.min(1), stated.min(1)).hash(&mut into);
+        let mut least = u64::MAX;
+        for nodes in [[0, 1], [1, 0]] {
+            for keys in [[0, 1], [1, 0]] {
+                for at in [
+                    [0, 1, 2],
+                    [0, 2, 1],
+                    [1, 0, 2],
+                    [1, 2, 0],
+                    [2, 0, 1],
+                    [2, 1, 0],
+                ] {
+                    least = least.min(self.print_as(&rows, &tokens, rest, nodes, keys, at));
+                }
             }
         }
-        (tokens, rest, self.whose, self.puts, self.alive).hash(&mut into);
-        let latest = self
+        least
+    }
+
+    /// [`Self::print`] with the nodes, the keys and the addresses named by these in their stead.
+    fn print_as(
+        &self,
+        rows: &[(u16, Option<u8>, u8, u8, u8, u64, u64)],
+        tokens: &[(u64, String, bool, bool)],
+        rest: (u8, u16),
+        nodes: [usize; 2],
+        keys: [usize; 2],
+        ats: [usize; 3],
+    ) -> u64 {
+        let mut into = std::collections::hash_map::DefaultHasher::new();
+        let place = |port: u16| {
+            let at = AT.iter().position(|at| at.ends_with(&format!(":{port}")));
+            at.map(|at| ats[at])
+        };
+        let mut said: Vec<_> = rows
+            .iter()
+            .map(|&(port, zid, state, joins, asks, stated, expected)| {
+                let at = AT.iter().position(|at| at.ends_with(&format!(":{port}")));
+                let whose = zid.map(|zid| usize::from(zid) - 11);
+                let node = whose.map(|node| &self.nodes[node]);
+                let current = node.filter(|node| at.is_some() && node.at == at);
+                let ahead = match current {
+                    Some(node) => (
+                        u64::from(node.next).wrapping_sub(expected),
+                        u64::from(node.next).wrapping_sub(stated),
+                    ),
+                    None => (expected.min(1), stated.min(1)),
+                };
+                let whose = whose.map(|node| nodes[node]);
+                (place(port), whose, state, joins, asks, ahead)
+            })
+            .collect();
+        said.sort_unstable();
+        let mut held: Vec<_> = tokens
+            .iter()
+            .map(|(id, key, holds, unheard)| {
+                let row = (id >> 32) as usize - 1;
+                let key = KEYS.iter().position(|held| held == key).unwrap();
+                let id = *id as u32;
+                (place(rows[row].0), id, keys[key], *holds, *unheard)
+            })
+            .collect();
+        held.sort_unstable();
+        (said, held, rest).hash(&mut into);
+        let mut whose = [None; 3];
+        for (at, node) in self.whose.iter().enumerate() {
+            whose[ats[at]] = node.map(|node| nodes[node]);
+        }
+        let mut told = [(0, false); 2];
+        for key in 0..2 {
+            told[keys[key]] = (self.puts[key], self.alive[key]);
+        }
+        (whose, told).hash(&mut into);
+        let asks = self.nodes.iter().flat_map(|n| n.asked.iter());
+        let latest = asks.map(|asked| asked.id).max();
+        let mut said: Vec<_> = self
             .nodes
             .iter()
-            .flat_map(|n| n.asked.iter().map(|a| a.id))
-            .max();
-        for node in &self.nodes {
-            let asked: Vec<_> = node
-                .asked
-                .iter()
-                .map(|a| (latest.unwrap() - a.id, a.tokens))
-                .collect();
-            (
-                node.at,
-                node.next != 0,
-                &node.tokens,
-                node.ids,
-                node.next - node.stated,
-                node.knows,
-                asked,
-                node.loses,
-                node.unheard,
-                node.tokens
-                    .iter()
-                    .map(|t| node.heard.contains(&t.0))
-                    .collect::<Vec<_>>(),
-                node.hidden,
-            )
-                .hash(&mut into);
-        }
+            .enumerate()
+            .map(|(at, node)| {
+                let asked = node.asked.iter();
+                let asked: Vec<_> = asked.map(|a| (latest.unwrap() - a.id, a.tokens)).collect();
+                let tokens = node.tokens.iter();
+                let tokens: Vec<_> = tokens
+                    .map(|t| (t.0, keys[t.1], node.heard.contains(&t.0)))
+                    .collect();
+                let words = (node.knows, node.loses, node.unheard, node.hidden);
+                (
+                    nodes[at],
+                    node.at.map(|at| ats[at]),
+                    node.next != 0,
+                    tokens,
+                    node.ids,
+                    node.next - node.stated,
+                    asked,
+                    words,
+                )
+            })
+            .collect();
+        said.sort_unstable();
+        said.hash(&mut into);
         into.finish()
     }
 }
@@ -596,7 +649,7 @@ fn every_way_explore() {
     'worlds: for replays in [false, true] {
         let mut seen: HashSet<u64> = HashSet::new();
         let mut frontier: Vec<Vec<Does>> = vec![Vec::new()];
-        for depth in 1..=6 {
+        for depth in 1..=7 {
             let at = AtomicUsize::new(0);
             let threads = if cfg!(feature = "threads") { 16 } else { 1 };
             let found: Vec<(Vec<Does>, u64, Option<(String, Vec<String>)>)> =
@@ -611,7 +664,7 @@ fn every_way_explore() {
                                     else {
                                         break found;
                                     };
-                                    if started.elapsed().as_secs() > 420 {
+                                    if started.elapsed().as_secs() > 2400 {
                                         break found;
                                     }
                                     let walks = || {
@@ -681,10 +734,10 @@ fn every_way_explore() {
                 started.elapsed()
             );
             frontier = next;
-            if started.elapsed().as_secs() > 420 {
+            if started.elapsed().as_secs() > 2400 {
                 break 'worlds;
             }
-            if started.elapsed().as_secs() > 210 && !replays {
+            if started.elapsed().as_secs() > 1200 && !replays {
                 continue 'worlds;
             }
         }
