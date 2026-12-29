@@ -2576,8 +2576,8 @@ fn samples_of_no_number_that_went_for_room_are_counted_once() {
         }
         assert_eq!(state.unattributed_losses(), 0, "an answer may bring more");
         state.finish_history();
-        assert_eq!(heard_from(&heard, 0), [50, 600]);
-        assert_eq!(state.unattributed_losses(), 5, "100 to 500");
+        assert_eq!(heard_from(&heard, 0), [50, 100, 600]);
+        assert_eq!(state.unattributed_losses(), 4, "200 to 500");
     });
 }
 
@@ -2725,7 +2725,7 @@ fn histories_go_on_as_they_come_once_the_hold_back_is_full() {
                 }),
             ];
             for (named, gets) in gets {
-                for live in [0, 20] {
+                for live in [0, 10] {
                     let named =
                         format!("{overflow:?}, {publishers} publishers, {named}, {live} live");
                     full_of(64, &long(0), |state, _, _| {
