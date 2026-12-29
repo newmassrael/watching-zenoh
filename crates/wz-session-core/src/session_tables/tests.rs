@@ -6447,20 +6447,9 @@ pub(crate) fn placed<F: RowCallbacks>(
     (tables, space)
 }
 
-/// Tables that keep every row in themselves, in a block of their own: the rows of a host's bounds
-/// are more than a test thread's stack holds.
+/// Tables that keep every row in themselves.
 fn fixed_tables() -> std::boxed::Box<SessionTables<Calls, Static>> {
-    fn empty<T: ZeroEmpty>() -> std::boxed::Box<T> {
-        let layout = std::alloc::Layout::new::<T>();
-        // SAFETY: the layout is of a type of some bytes; the zeroed block is a whole value of it
-        // (`ZeroEmpty`), given back by the box as it was taken.
-        unsafe {
-            let block = std::alloc::alloc_zeroed(layout).cast::<T>();
-            assert!(!block.is_null(), "the test allocator answers");
-            std::boxed::Box::from_raw(block)
-        }
-    }
-    empty()
+    crate::bounded::boxed_empty()
 }
 
 fn small_rows() -> TableRows {
