@@ -1041,11 +1041,12 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * wait: the hole that the source holding the most waits on is told to the miss
  * listeners and what follows it is delivered, in order, until there is room.
  * A source whose history is still on its way gives up its newest samples
- * instead, but for the last, so none of the history is left behind: they are
- * holes, recovered or told as any other. Under ZEXT_HISTORY_REFUSE_NEW it is
- * neither held nor delivered and what is held stays: a sequenced source's
- * sample is then a hole its recovery asks for again, or tells the miss
- * listeners of once given up. Under either, a timestamped source, which is
+ * instead, but for the last, so none of the history is left behind. Under
+ * ZEXT_HISTORY_REFUSE_NEW it is neither held nor delivered and what is held
+ * stays. Under either, what a sequenced source let go of or was refused while
+ * it waited is asked of its publisher's cache as the wait ends, with recovery
+ * on or off, and again as long as more went meanwhile: only what that cache
+ * has no more is told to the miss listeners. Under either, a timestamped source, which is
  * every publisher of its node that numbers nothing, delivers what its
  * history's answers bring as they come once the bytes are full: each
  * publisher's in order, though no longer in one order of time across them.

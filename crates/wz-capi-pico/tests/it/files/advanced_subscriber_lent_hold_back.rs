@@ -10,9 +10,9 @@
 //!
 //! - Bytes sized for the whole history (`zext_advanced_subscriber_storage_size(4, ..)`) under
 //!   `ZEXT_HISTORY_EVICT_OLDEST` deliver the four samples in the order they were put.
-//! - Bytes sized for one sample under `ZEXT_HISTORY_REFUSE_NEW` hold the first history sample and
-//!   refuse the rest: the get's end delivers that one alone, and a put after it is delivered live
-//!   past the hole the refused ones left.
+//! - Bytes sized for one sample under `ZEXT_HISTORY_REFUSE_NEW` deliver the four in order too, by a
+//!   subscriber with no recovery: what they refused is asked of the publisher's cache as the get
+//!   ends, and a put after it follows the last.
 //! - The same bytes under `ZEXT_HISTORY_REFUSE_NEW`, for a publisher that stamps its samples with
 //!   a time and no sequence number, deliver the four in order: what had no room is asked for again
 //!   until it is in, and none is counted lost (`zext_advanced_subscriber_get_losses`).
@@ -349,7 +349,7 @@ fn lent_bytes_sized_for_the_history_deliver_it_whole_and_in_order() {
 }
 
 #[test]
-fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
+fn lent_bytes_that_refuse_new_ask_again_for_what_they_refused() {
     let _program = crate::programs::admit();
     unsafe {
         let world = World::new();
@@ -370,23 +370,16 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
             &mut words,
             ZEXT_HISTORY_REFUSE_NEW,
             &released,
-            1,
-        );
-        // Whatever else the get's end would deliver has arrived by now.
-        world.for_ms(300);
-        assert_eq!(
-            *delivered.lock().unwrap(),
-            ["one"],
-            "the bytes held the first sample and refused the rest"
+            HISTORY.len(),
         );
         put(&publisher, "five");
         world.until("the live put to arrive", || {
-            delivered.lock().unwrap().len() >= 2
+            delivered.lock().unwrap().len() > HISTORY.len()
         });
         assert_eq!(
             *delivered.lock().unwrap(),
-            ["one", "five"],
-            "a live sample goes on past the hole the refused ones left"
+            ["one", "two", "three", "four", "five"],
+            "what the bytes refused is asked for again, once each and in order"
         );
         assert_eq!(
             ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
