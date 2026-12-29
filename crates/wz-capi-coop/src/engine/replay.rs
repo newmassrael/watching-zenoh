@@ -118,7 +118,7 @@ use wz_session_core::wireexpr_resolve::KeyexprBuf;
 use wz_session_core::response_sink::DeclareReplySink;
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::response_sink::ResponseSink;
-#[cfg(any(feature = "interest-answer", feature = "group", wz_told_at_once, test))]
+#[cfg(any(wz_told_at_once, feature = "interest-answer", feature = "group", test))]
 use wz_session_core::session_actions::DeclaredKind;
 use wz_session_core::session_actions::{InterestAsk, KeyBeside, RoomAsk};
 #[cfg(any(wz_told_at_once, test))]

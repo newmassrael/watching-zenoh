@@ -2366,6 +2366,11 @@ const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 /// (`StreamFlow::close_turn`).
 const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
+/// Where the clock of a peer's reader begins among the times its link's close last heard the peer at,
+/// in microseconds (`StreamState::quiet_from_us`): half of what they reach, so a silence that began
+/// before the close is a time as well.
+const CLOSE_BEGINS_AT: u64 = 1 << 31;
+
 /// Tell the library's log that a close let go of its link before the link's peer ended its stream,
 /// with what the stream never took. How much of the rest the peer's program had not read, this end
 /// cannot tell.
@@ -2548,7 +2553,7 @@ mod stream_state {
     use super::ReadingThrough;
     #[cfg(feature = "close-tells-peers")]
     use super::CLOSE_BYTES;
-    use super::{Lost, StreamFraming, TxHold, CLOSE_UNTIMED};
+    use super::{Lost, StreamFraming, TxHold, CLOSE_BEGINS_AT, CLOSE_UNTIMED};
     #[cfg(feature = "close-tells-peers")]
     use crate::atomic::AtomicU16;
     use crate::atomic::{AtomicU32, Ordering};
@@ -2590,9 +2595,10 @@ mod stream_state {
         /// however many turns wait for its delivery. Read and written under a hold.
         shut: C,
         /// How long the link's close listens to a peer whose stack has every byte
-        /// ([`Self::keep_quiet`]), in microseconds, in the high half, and one past when it last
-        /// heard of it on the clock of the peer's reader in the low, naught before the first turn
-        /// that reads it. Told once, before any close reads it, and written under a hold after.
+        /// ([`Self::keep_quiet`]), in microseconds, in the high half, and when it last heard of it
+        /// in the low, on the clock of the peer's reader begun at `CLOSE_BEGINS_AT`, naught before
+        /// the first turn that reads it. Told once, before any close reads it, and written under a
+        /// hold after.
         quiet: C::Word,
         /// What the stack counted of the peer when the link's close last asked ([`Self::counted`]).
         /// Read and written under a hold.
@@ -2690,13 +2696,9 @@ mod stream_state {
         ) -> u64 {
             let word = self.quiet.load(core::sync::atomic::Ordering::Relaxed);
             let (quiet_us, heard) = (word >> 32, word & u64::from(u32::MAX));
-            let heard = if spoke || heard == 0 || heard > now_us.saturating_add(1) {
-                let heard = now_us.saturating_add(1).min(u64::from(u32::MAX));
-                self.quiet.store(
-                    (quiet_us << 32) | heard,
-                    core::sync::atomic::Ordering::Relaxed,
-                );
-                heard
+            let now = now_us.saturating_add(CLOSE_BEGINS_AT);
+            let heard = if spoke || heard == 0 || heard > now {
+                self.keep_heard(now)
             } else {
                 heard
             };
@@ -2704,8 +2706,26 @@ mod stream_state {
             if quiet_us == 0 {
                 return u64::MAX;
             }
-            // Neither wraps: a time heard at is one at least, and each half is half a word.
-            heard.wrapping_sub(1).wrapping_add(quiet_us)
+            // The sum does not wrap: each half is half a word.
+            heard.wrapping_add(quiet_us).saturating_sub(CLOSE_BEGINS_AT)
+        }
+
+        /// The link last heard of its peer at `heard`, which begins at `CLOSE_BEGINS_AT`: as kept.
+        fn keep_heard(&self, heard: u64) -> u64 {
+            let heard = heard.clamp(1, u64::from(u32::MAX));
+            let quiet = self.quiet.load(core::sync::atomic::Ordering::Relaxed);
+            self.quiet.store(
+                (quiet & !u64::from(u32::MAX)) | heard,
+                core::sync::atomic::Ordering::Relaxed,
+            );
+            heard
+        }
+
+        /// The peer was silent for `silent_us` as the close begins, under `_tx`: its silence counts
+        /// from there ([`Self::quiet_from_us`]).
+        #[cfg(feature = "keeps-rest")]
+        pub(in crate::stream_link) fn silent_for(&self, _tx: &TxHold<'_, C>, silent_us: u64) {
+            self.keep_heard(CLOSE_BEGINS_AT.saturating_sub(silent_us));
         }
 
         /// Whether what the stack counts of the peer, `counts`, moved since this was last asked, under
@@ -5682,8 +5702,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // The session's Close frame has been handed over behind everything the ring holds. The link
     // writes it all, waiting for the stream's room between its turns (`Self::close_turn`) on a
-    // clock of the time its waits took, each wait counted at least a tick of the link's service
-    // so a stream whose answer of room its writes do not bear out still runs the clock on. A
+    // clock of the time its stack says its waits took (`CloseClock`), a wait that took none counted
+    // a tick, so a stream whose answer of room its writes do not bear out still runs the clock on. A
     // close another closer began and left owing is given its whole time again on this clock, and one
     // it left to the link's reader keeps the time it has. The
     // close waits for room alone: once all is written the peer is the link's reader's to read to
@@ -5714,13 +5734,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 state.set_close_due_us(&tx, CLOSE_UNTIMED);
             }
         }
-        // A turn answers a wait only before its due, and the clock starts at naught and moves by
-        // the waits alone (`CloseClock`), so neither step of it below wraps.
+        // A turn answers a wait only before its due, and the clock starts at naught and goes on
+        // alone (`CloseClock`), so neither step of it below wraps.
         let mut clock = CloseClock::default();
+        let mut stack_us = 0u64;
         // When the stream last took bytes, as a close that waits for room alone counts its wait.
         let mut took_at_us = 0;
         let last = loop {
-            let now_us = clock.now_us();
+            let now_us = clock.at(stack_us);
             let mut took = false;
             let due_us = match self.close_turn_by(None, now_us, &mut took) {
                 CloseTurn::Owes { due_us } => due_us,
@@ -5738,7 +5759,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 }
                 bound_us = bound_us.min(left_us);
             }
-            clock.waited(self.stream_socket().wait_writable(bound_us).1);
+            stack_us = stack_us.saturating_add(self.stream_socket().wait_writable(bound_us).1);
+            clock.waited(CloseClock::TICK_US);
         };
         // Ended, or the peer's to end, which the link's reader reads (`Self::read_out_turn`) by a
         // clock of its own, so it is left the rest of the close's time. Told to
@@ -5807,7 +5829,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     // A tick's wait for the peer's input between two turns of `Self::read_out_turn`, which the
-    // caller counts whole. It reaches nothing of the send half.
+    // caller times by the session's clock. It reaches nothing of the send half.
     pub(crate) fn wait_to_read_out(&self) {
         if let Some(mut reading) = self.free_reading() {
             self.stream_socket()
@@ -5954,6 +5976,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return 0;
         }
         if wrote.done && read.is_none() {
+            // Its reader counts the peer's silence from the bytes it took here.
+            if wrote.took {
+                state.quiet_from_us(tx, now_us, true);
+            }
             return u64::MAX;
         }
         let held = !wrote.done || read == Some(PeerRead::More) || self.stream_socket().holds_sent();
@@ -5998,6 +6024,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // The end of a link that is dropped: the turns of its reader (`Self::read_out_turn`) made here,
     // where a close left its peer to one. The link is borrowed alone, so nothing reads it beside.
+    // A drop is handed no clock, and what ends a wait for input, a byte or its bound, does not say how
+    // long it took: each is counted whole, the most it took, so a peer that never stops sending
+    // holds the drop for its linger at most, and one that ends each wait early for less.
     // Out of line: every link's drop calls it.
     #[inline(never)]
     fn read_out(&mut self) {
@@ -6019,8 +6048,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // SAFETY: the link is borrowed alone, so no other right reads its socket meanwhile.
         let mut right = unsafe { ReadRight::of_one_socket() };
         let mut clock = CloseClock::default();
-        while self.close_turn_by(Some(right.lend()), clock.now_us(), &mut false) != CloseTurn::Ended
-        {
+        while self.close_turn_by(Some(right.lend()), clock.at(0), &mut false) != CloseTurn::Ended {
             self.stream_socket()
                 .wait_readable_by(right.lend(), SERVICE_WAIT_MS);
             clock.waited(SERVICE_WAIT_US);
@@ -6964,6 +6992,8 @@ mod tests {
         /// What every wait for room leaves the writes that do not wait taking, the peer reading
         /// that much by the end of the whole wait; `None` leaves them as they were.
         trickle: Cell<Option<usize>>,
+        /// How long a wait that finds room says it took, in microseconds.
+        room_took_us: Cell<u64>,
         /// The most one frame of its link takes, as the link last told it; `None` before.
         low_water: Cell<Option<usize>>,
         /// How many shutdowns the stream was asked.
@@ -7113,7 +7143,12 @@ mod tests {
                 self.takes.set(Some(takes));
             }
             let room = !self.full.get() && self.takes.get() != Some(0);
-            (room, if room { 0 } else { timeout_us })
+            let took_us = if room {
+                self.room_took_us.get()
+            } else {
+                timeout_us
+            };
+            (room, took_us)
         }
 
         fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
@@ -14239,9 +14274,11 @@ mod tests {
                 let link = unsafe { held.pump().reference() };
                 wz_session_core::link::BoxedLinkDriver::set_lease(&*link, LEASE_MS);
                 let counts = |acked, came| {
-                    pipe(&link)
-                        .counts
-                        .set(counted.then_some(PeerCounts { acked, came }));
+                    pipe(&link).counts.set(counted.then_some(PeerCounts {
+                        acked,
+                        came,
+                        held: 0,
+                    }));
                 };
                 counts(1, 1);
                 pipe(&link).takes.set(Some(0));
@@ -14767,6 +14804,59 @@ mod tests {
             );
         }
 
+        /// A peer silent for a while as its close begins is waited for the rest of its lease alone, and
+        /// one of which none is left is let go of at the reader's first turn. The CONTROLs are the peer
+        /// that had said something unread, whose lease begins with the close, and the turn a
+        /// microsecond before the rest is over, which waits.
+        /// Turned red by a close that counts the silence from its first turn
+        /// (`StreamState::silent_for`), or by one that leaves what the peer said unread unheard
+        /// (`StreamFlow::silent_for`).
+        #[cfg(all(feature = "codec-close", feature = "keeps-rest"))]
+        #[test]
+        fn a_close_waits_what_the_silence_before_it_left_of_the_lease() {
+            use crate::session_drive::{CloseTurn, PeerCounts, SessionDatagramLink};
+            for (silent_us, said, left_us) in [
+                (1_000_000, false, 3_000_000),
+                (4_000_000, false, 0),
+                (9_000_000, false, 0),
+                (1_000_000, true, 4_000_000),
+            ] {
+                let case = std::format!("silent for {silent_us}, said {said}");
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, held) = established(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                assert_eq!(leased_us(&link, &actions), 4_000_000, "CONTROL");
+                pipe(&link)
+                    .counts
+                    .set(Some(PeerCounts { acked: 1, came: 1 }));
+                pipe(&link).acknowledged.set(true);
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                if said {
+                    pipe(&link)
+                        .pieces
+                        .borrow_mut()
+                        .push_back(std::vec![3u8; 64]);
+                }
+                SessionDatagramLink::silent_for(&*link, silent_us);
+                let due_us = close_linger_us(&actions);
+                assert_eq!(link.close_turn(0), CloseTurn::Reads { due_us }, "{case}");
+                if left_us != 0 {
+                    assert_eq!(
+                        link.read_out_turn(0),
+                        CloseTurn::Reads { due_us: left_us },
+                        "{case}"
+                    );
+                    assert_eq!(
+                        link.read_out_turn(left_us - 1),
+                        CloseTurn::Reads { due_us: left_us },
+                        "CONTROL {case}"
+                    );
+                }
+                assert_eq!(link.read_out_turn(left_us), CloseTurn::Ended, "{case}");
+            }
+        }
+
         /// The silence of a peer that said no lease lets go of nothing: its close holds what the stack
         /// has for it, and a peer that has it all, to the linger, as nothing tells how long a live one
         /// is silent. The CONTROL is the turn a microsecond before the linger's end, which waits.
@@ -14781,9 +14871,11 @@ mod tests {
                 // SAFETY: the copy is read while the link's parts, which hold its sink, live.
                 let link = unsafe { held.pump().reference() };
                 wz_session_core::link::BoxedLinkDriver::set_lease(&*link, 0);
-                pipe(&link)
-                    .counts
-                    .set(Some(PeerCounts { acked: 1, came: 1 }));
+                pipe(&link).counts.set(Some(PeerCounts {
+                    acked: 1,
+                    came: 1,
+                    held: 0,
+                }));
                 pipe(&link).acknowledged.set(acknowledged);
                 actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
                 let due_us = 5 + close_linger_us(&actions);
@@ -15070,6 +15162,29 @@ mod tests {
                 link.lost(),
                 Some(wz_session_core::link::LostCause::CloseExpired),
                 "the link gave up on its delivery"
+            );
+        }
+
+        /// A link's own close goes by the time its stack says its waits took: one whose stack answers
+        /// room after a tenth of a tick each time, its peer never told to have every byte, waits ten
+        /// times as often, for its linger all the same. Turned red by a close that counts such a wait
+        /// a tick (`StreamFlow::close`), which gives up on its peer in a tenth of its linger.
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_whose_waits_room_ends_early_lasts_its_linger() {
+            use crate::session_drive::CloseClock;
+            const TOOK_US: u64 = CloseClock::TICK_US / 10;
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).undelivered.set(u32::MAX);
+            pipe(&link).room_took_us.set(TOOK_US);
+            actions.end_link(wz_session_core::close_reason::CloseReason::Generic);
+            assert_eq!(
+                pipe(&link).room_waits.borrow().len() as u64 * TOOK_US,
+                close_linger_us(&actions),
+                "the time its waits took in all"
             );
         }
 
