@@ -2146,6 +2146,11 @@ impl SessionDatagramLink for SimEnd {
         self.kept.get()
     }
 
+    #[cfg(wz_runtime_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        WORLD.with(|world| world.timed.get())
+    }
+
     wz_runtime_coop::with_heap_link_seams! {
         fn input_wait(&self) -> Option<WaitOn> {
             self.owner_waits.then_some(WaitOn::Socket(self.id))
@@ -4558,6 +4563,10 @@ pub(super) type IpEngine = Session<SimIpLinks, SetClock>;
 #[derive(Default)]
 struct World {
     live: Cell<bool>,
+    /// Whether the datagram links placed from here on keep a timer of their stack's
+    /// (`Sim::links_keep_a_timer`).
+    #[cfg(wz_runtime_link_steps)]
+    timed: Cell<bool>,
     /// Whether each step of a session is a read of its own (`Sim::reads_for_itself`).
     own_reads: Cell<bool>,
     /// The network of the simulation on this thread, which a socket bound here reaches.
@@ -8147,6 +8156,13 @@ impl Sim {
         WORLD.with(|world| world.own_reads.set(itself));
     }
 
+    /// Whether the stack under each datagram link placed from here on keeps a timer of its own, as
+    /// the link says once where it is placed.
+    #[cfg(all(wz_runtime_link_steps, feature = "listen", feature = "push"))]
+    pub(super) fn links_keep_a_timer(&self, timed: bool) {
+        WORLD.with(|world| world.timed.set(timed));
+    }
+
     /// Step `engine` with the bound `most_ms` and turn the world after each step, until
     /// `done`, the clock standing still.
     pub(super) fn steps_until<L: CoopLinks + 'static>(
@@ -8410,6 +8426,8 @@ impl Drop for Sim {
         // a session, whose close writes to it, which the thread's end could no longer reach.
         let handed = WORLD.with(|world| {
             world.live.set(false);
+            #[cfg(wz_runtime_link_steps)]
+            world.timed.set(false);
             world.net.borrow_mut().take();
             (
                 world.engines.take(),

@@ -342,6 +342,10 @@ impl DatagramSocket for Sealing {
         Some(5)
     }
 
+    fn keeps_timer(&self) -> bool {
+        true
+    }
+
     fn forget_peer(&self, peer: SocketAddr) {
         self.forgotten.borrow_mut().push(peer);
     }
@@ -384,7 +388,7 @@ fn a_lane_beside_another_socket_type_reads_the_port_and_an_own_socket_answers_fo
     let (_hold, lane) = port.reserve_lane(A).expect("a lane for a");
     let mut lane = lane.beside::<Sealing>();
     assert_eq!(lane.sealed(), Ok(true));
-    assert_eq!(lane.step_due_ms(), None);
+    assert_eq!((lane.step_due_ms(), lane.keeps_timer()), (None, false));
     let queue = port.socket().expect("the port's socket");
     queue.arrive(b"for a", A);
     let mut buf = [0u8; 8];
@@ -395,7 +399,7 @@ fn a_lane_beside_another_socket_type_reads_the_port_and_an_own_socket_answers_fo
 
     let own = LaneSocket::<Queue, Sealing>::bind(&(), PORT).expect("a socket of its own");
     assert_eq!(own.sealed(), Ok(false), "its handshake is under way");
-    assert_eq!(own.step_due_ms(), Some(5));
+    assert_eq!((own.step_due_ms(), own.keeps_timer()), (Some(5), true));
     let LaneSocket::Own(sealing) = &own else {
         panic!("a bound socket is the link's own");
     };
