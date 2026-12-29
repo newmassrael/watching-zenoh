@@ -457,15 +457,17 @@ const LEAVES: [Leaves; 4] = [
 ];
 
 /// A client's flush that waits for its link to write the window returns as the link's peer leaves,
-/// however it leaves, and answers its puts unwritten, or written in a session that accepts a message
-/// no link sent. CONTROL: the flush waited. Turned red by a flush that waits for the room of a link
+/// however it leaves, and answers its puts unwritten. A session that accepts a message no link sent
+/// answers them written while the failed link stands, and unwritten where its read took the link
+/// apart beside the flush, as a flush of a session with no transport is. CONTROL: the flush waited. Turned red by a flush that waits for the room of a link
 /// whose peer left to the end of its wait (`Session::batch_written`).
 #[test]
 fn a_flush_whose_peer_leaves_in_its_wait_returns_then() {
+    let stands = !cfg!(all(feature = "threads", not(wz_in_place)));
     let wrong = core::cell::RefCell::new(Vec::new());
     for (unsent, answer) in [
         (SendWithoutLink::Refuse, Some(false)),
-        (SendWithoutLink::Accept, Some(true)),
+        (SendWithoutLink::Accept, Some(stands)),
     ] {
         for leaves in LEAVES {
             each_seed(|seed| {
