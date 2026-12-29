@@ -658,8 +658,9 @@ one link, the rule of the room holds.
 - A peer whose answers are taken so slowly that its link has no room for the length of a send's wait is
   refused by its own session. One batch of many short replies may take longer to hand than that.
 - A datagram link holds nobody back: what its socket has no room for is lost.
+- An answer longer than the longest message the session rejoins is let go of, whoever sent it: no room
+  would hold it. Its first bytes name the get, which is told `Reply lost`, and a router sends the error
+  back to whoever asked.
 - A reply that no link's read can stop before is still let go of where the hold is full, and its get told
   `Reply lost`: one of the session's own queryables or tokens, of a group's member, or passed on by the
   engine's router.
-- So is one longer than the longest message the session rejoins, whoever sent it: no room would hold it.
-  Its first bytes name the get, and a router sends the error back to whoever asked.
