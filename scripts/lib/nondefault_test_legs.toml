@@ -4131,13 +4131,13 @@
 # A droppable put beside a send of another thread, on a form whose sends wait for room with no
 # place held (`reader-never-waits`), under each schedule the model checker searches (`model`).
 # Scope `lane`: the searches took 183 s.
-"wz-capi-coop:tests::place_turn:::5f770310" = "wz-capi-coop|lane|tests::place_turn::|"
-"wz-capi-coop:tests::place_turn:::5f770310 listen" = ""
-"wz-capi-coop:tests::place_turn:::5f770310 local-queryable" = ""
-"wz-capi-coop:tests::place_turn:::5f770310 model" = ""
-"wz-capi-coop:tests::place_turn:::5f770310 query" = ""
-"wz-capi-coop:tests::place_turn:::5f770310 queryable" = ""
-"wz-capi-coop:tests::place_turn:::5f770310 reader-never-waits" = ""
+"wz-capi-coop:tests::place_turn:::ff708fc7" = "wz-capi-coop|lane|tests::place_turn::|"
+"wz-capi-coop:tests::place_turn:::ff708fc7 listen" = ""
+"wz-capi-coop:tests::place_turn:::ff708fc7 local-queryable" = ""
+"wz-capi-coop:tests::place_turn:::ff708fc7 model" = ""
+"wz-capi-coop:tests::place_turn:::ff708fc7 query" = ""
+"wz-capi-coop:tests::place_turn:::ff708fc7 queryable" = ""
+"wz-capi-coop:tests::place_turn:::ff708fc7 reader-never-waits" = ""
 
 # Puts at rest and in a batch window over links that lend their one ring record (`PUSHES_AT_REST`):
 # `tx-lend-only` where each face has its own send place, as the C library builds it, its puts
