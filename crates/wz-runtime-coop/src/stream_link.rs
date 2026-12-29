@@ -6650,6 +6650,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    pub(crate) fn behind_another(&self) -> bool {
+        #[cfg(feature = "udp-listen")]
+        let behind = self.datagram().is_some() && self.datagram_socket().behind_another();
+        #[cfg(not(feature = "udp-listen"))]
+        let behind = false;
+        behind
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
     pub(crate) fn waits_for_buffer(&self) -> bool {
         let starved = self.starved();
         // A source the read took off a socket the link shares with its port waits for the port,
@@ -12979,6 +12988,41 @@ mod tests {
                 );
             }
             assert_eq!(link.read_ahead(ReadBy::Sender), Some(true), "room again");
+        }
+
+        /// A link whose full buffer is moved up to read it ahead hands over each batch it still holds,
+        /// whole and in order, where that read finds the stream's end or a failure. The CONTROL is that
+        /// the read ended the link. Turned red by a move whose new place is told only once a read
+        /// brought more (`StreamFlow::look_ahead`).
+        #[test]
+        fn a_link_read_ahead_as_its_stream_ends_hands_over_what_it_moved_up() {
+            let numbered = |one: u8| [wz_session_core::wire_const::T_MID_FRAME, one];
+            for fails in [false, true] {
+                let link = trying();
+                // To the buffer's last byte, so a move is all that makes room.
+                let whole = link.rx.len() / batch(&numbered(0)).len();
+                let sent = u8::try_from(whole).expect("a batch's number is a byte");
+                for one in 0..sent {
+                    queue(&link, &batch(&numbered(one)));
+                }
+                let left = link.rx.len() - whole * batch(&numbered(0)).len();
+                queue(&link, &batch(&[0; 8])[..left]);
+                while link.read_ahead(ReadBy::Sender) == Some(true) {}
+                assert_eq!(link.rx.held.get(), link.rx.len(), "CONTROL: it is full");
+                assert_eq!(received(&link).as_deref(), Some(&numbered(0)[..]));
+                match fails {
+                    true => link.pipe().fails.set(true),
+                    false => link.pipe().ends.set(true),
+                }
+                assert_eq!(link.read_ahead(ReadBy::Sender), None, "fails {fails}");
+                for one in 1..sent {
+                    assert_eq!(
+                        received(&link).as_deref(),
+                        Some(&numbered(one)[..]),
+                        "batch {one} of {sent}, fails {fails}"
+                    );
+                }
+            }
         }
 
         /// A link read ahead tells that its peer left, by its Close or the end of its stream, and is

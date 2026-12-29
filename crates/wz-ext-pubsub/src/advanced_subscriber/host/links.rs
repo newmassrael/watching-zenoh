@@ -40,7 +40,7 @@ use core::ptr::NonNull;
 use alloc::sync::Arc;
 
 use wz_capi_port::column::Entry;
-use wz_capi_port::{EntityRow, Refusal, SessionApi};
+use wz_capi_port::{EntityRow, GetOutcome, Refusal, SessionApi};
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use wz_session_core::link_gate::{Admission, GateKey, GateTicket, LinkGates};
 use wz_session_core::session_zid::SessionZid;
@@ -76,7 +76,9 @@ pub(super) unsafe fn gates<E: SubscriberHost>(shared: &Shared<E>) -> bool {
 
 /// Whether `entry` stops at the gates of `shared` at the engine's time `now`: a live sample of
 /// a link whose gate is closed, which is dropped, and the end of a link's history get, which opens
-/// its gate. A sample of a link no gate names closes one and asks its history, and is dropped.
+/// its gate, or asks once more where the link took no request, having had no room for it
+/// ([`GetOutcome::Unasked`]). A sample of a link no gate names closes one and asks its history, and is
+/// dropped.
 ///
 /// # Safety
 /// In the column's turn: from a walk of the column, the one around it included.
@@ -102,7 +104,12 @@ pub(super) unsafe fn stops<E: SubscriberHost>(
                 Admission::Unknown => unsafe { close(shared, peer, now) },
             }
         }
-        Entry::GetEnd { tag, .. } => match Finish::of_tag(*tag) {
+        Entry::GetEnd { tag, end } => match Finish::of_tag(*tag) {
+            Finish::Link(ticket) if *end == GetOutcome::Unasked => {
+                // SAFETY: the caller's.
+                unsafe { ask_now(shared, ticket) };
+                true
+            }
             Finish::Link(ticket) => {
                 // SAFETY: the caller's.
                 unsafe { with_gates(shared, |gates| gates.open(ticket)) };
