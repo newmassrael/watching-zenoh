@@ -2291,8 +2291,10 @@ unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
 }
 
 /// The samples an advanced subscriber lost that no miss listener was told of yet: a sample of no
-/// source (a timestamped source's, or one with neither) that it had no room to hold back or that the engine could no longer hand on, and those of a sequenced source's hole met while no miss
-/// listener stood, until the first declared after is told them. wz's own door, declared in `zext.h`.
+/// source (a timestamped source's, or one with neither) that it had no room to hold back and no cache
+/// gave again, or that the engine could no longer hand on, and those of a sequenced source's hole met
+/// while no miss listener stood, until the first declared after is told them. wz's own door, declared
+/// in `zext.h`.
 ///
 /// `Z_OK` and the count; `Z_ERR_NULL` for a NULL `out` or subscriber; `Z_EINVAL` for a
 /// `struct_size` short of the struct; `Z_ERR_SESSION_CLOSED` for a subscriber whose session went,

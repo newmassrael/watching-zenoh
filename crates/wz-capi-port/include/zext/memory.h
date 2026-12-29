@@ -1036,12 +1036,13 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * listeners and what follows it is delivered, in order, until there is room.
  * A source whose history is still on its way gives up its newest samples
  * instead, but for the last, so none of the history is left behind: they are
- * holes, recovered or told as any other, or counted for a timestamped source.
- * Under ZEXT_HISTORY_REFUSE_NEW it is
+ * holes, recovered or told as any other. Under ZEXT_HISTORY_REFUSE_NEW it is
  * neither held nor delivered and what is held stays: a sequenced source's
  * sample is then a hole its recovery asks for again, or tells the miss
- * listeners of once given up; a timestamped source's is lost, and counted
- * (zext_advanced_subscriber_get_losses).
+ * listeners of once given up. Under either, a timestamped source lets its own
+ * newest go so, asks for its history again as the wait ends until what went
+ * is in, and delivers nothing of a later time before it; what no answer
+ * brings back is lost, and counted (zext_advanced_subscriber_get_losses).
  *
  * With link_history, each link that comes up after the declaration has the
  * history of the node at its far end asked of that node alone, and the live
@@ -1073,8 +1074,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
 
 /* The samples sub lost that no miss listener was told of yet: a sample of no
  * source (a timestamped publisher's, or one with neither a sequence number
- * nor a time) that it had no room to hold back or that could no longer be
- * handed on, and each sample of a sequenced source's hole
+ * nor a time) that it had no room to hold back and no cache gave again, or
+ * that could no longer be handed on, and each sample of a sequenced source's hole
  * met while no miss listener stood, as one met before the declaration of sub
  * returned. A miss listener is told a hole by its source, which the former
  * have none of, so they stay counted. The latter are told to the first
