@@ -24120,7 +24120,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass(false, None, &mut no_room);
         #[cfg(wz_request_planned)]
         if let Some(own) = own.filter(|_| !no_room.is_empty()) {
-            super::replay::SendTo::on_wait(own);
+            super::replay::SendTo::on_wait(own, &no_room);
         }
         let wait = SendWait::of(false).says_no_leg();
         #[cfg(all(wz_behind_waiters, wz_replies_wait))]
