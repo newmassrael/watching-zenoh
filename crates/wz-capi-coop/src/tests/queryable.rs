@@ -2277,7 +2277,7 @@ fn holding_long_replies(
     use wz_session_core::session_init_params::TxQueueConf;
     /// Past the bytes the stack is read of in a step, and past a frame.
     const LEN: usize = 1_500;
-    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let engine = sim.open_ip(
         sim.config()
             .with(|config| CoopConfig {
