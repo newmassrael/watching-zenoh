@@ -59,6 +59,16 @@ typedef uint8_t zext_link_crossing_t;
 #define ZEXT_LINK_CROSSING_KEEP_EACH ((zext_link_crossing_t)2)  /* each link
                                        is a peer of its own */
 
+/* How a write filter answers on one link (the write_filter member of
+ * zext_link_settings_t). */
+typedef uint8_t zext_link_write_filter_t;
+#define ZEXT_LINK_WRITE_FILTER_SESSION ((zext_link_write_filter_t)0) /* the
+                                       session's: its write-filter-scope */
+#define ZEXT_LINK_WRITE_FILTER_ON ((zext_link_write_filter_t)1)  /* held back
+                                       by what the link's own peer declared */
+#define ZEXT_LINK_WRITE_FILTER_OFF ((zext_link_write_filter_t)2) /* never held
+                                       back */
+
 /* The loopback of a group's sockets (zext_group_options_t). */
 typedef uint8_t zext_group_loopback_t;
 #define ZEXT_GROUP_LOOPBACK_SESSION ((zext_group_loopback_t)0)    /* the
@@ -486,7 +496,19 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * A program built before send_ms hands a struct that ends at reserved_link. A
  * build without link-times has none of the members from send_ms on: a
  * statement that names one is refused there (ZEXT_ERR_UNSUPPORTED), and each is
- * the session's. */
+ * the session's.
+ *
+ * Since revision @abi-revision(link-write-filter), write_filter says whether a
+ * put, a delete or a get of an entity with a write filter is held back from
+ * this link while its peer declared no match. SESSION: as the session's
+ * write-filter-scope says. ON: held back from this link by what this link's
+ * peer declared, once that peer said it told all it holds. OFF: never held back
+ * from this link, whatever its peer declared. The entity's matching status is
+ * the same under each. A node's statement may state it, over its endpoint's,
+ * and a group's; a group is sent every write under each, as no member of it
+ * speaks for the others. z_open refuses one stated in a session that routes for
+ * other nodes (ZEXT_ERR_CONFIG_INVALID_VALUE), whose routing tables decide
+ * where its writes go. */
 typedef struct zext_link_settings_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -517,6 +539,10 @@ typedef struct zext_link_settings_t {
   bool first_open_stated;   /* true: first_open_ms is the endpoint's */
   uint8_t reserved_open[3]; /* zero */
   uint32_t group_keep_alive; /* 0: the group's; a group's alone */
+  /* Past group_keep_alive, since revision @abi-revision(link-write-filter): */
+  uint32_t max_links;       /* 0: the session's; a listener's alone */
+  zext_link_write_filter_t write_filter; /* ZEXT_LINK_WRITE_FILTER_* */
+  uint8_t reserved_filter[3]; /* zero */
 } zext_link_settings_t;
 
 /* Fill in the default statement, no further than its struct_size: the
@@ -534,8 +560,10 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * struct_size under the struct; ZEXT_ERR_UNSUPPORTED for a longer one with a
  * byte set past this library's, for ZEXT_LINK_CARRIER_PROGRAM in a build
  * without the app-transport capability, and for a member from send_ms on in one
- * without link-times; Z_EINVAL for a locator that is
- * empty or not UTF-8, a width, carrier or crossing code no constant names, an
+ * without link-times, for a write_filter in one without link-write-filter and
+ * for a max_links; Z_EINVAL for a locator that is
+ * empty or not UTF-8, a width, carrier, crossing or write_filter code no
+ * constant names, an
  * initial_sn_stated or first_open_stated byte other than false or true, a
  * first_open_ms without it, a reserved byte set, a retry_most_ms with no
  * retry_ms, and an origin past the ring of the width the

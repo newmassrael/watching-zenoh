@@ -1290,6 +1290,27 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         })
     }
 
+    // Out of line, as `any_untold` is.
+    #[cfg(feature = "link-write-filter")]
+    #[inline(never)]
+    fn any_unfiltered(
+        &self,
+        links: wz_session_core::link_restriction::RowLinks,
+        asked: impl Fn(usize) -> bool,
+    ) -> bool {
+        standing(self).any(|(at, place)| {
+            place.held
+                && matches!(
+                    place.life.phase(),
+                    wz_session_core::link_life::LinkPhase::Up
+                )
+                && links.admits(super::link_sets::face_link(&place.row))
+                && place.row.write_filter
+                    == Some(wz_session_core::link_settings::LinkWriteFilter::Off)
+                && asked(at)
+        })
+    }
+
     // Out of line: asked of a token whose key another row of the session holds, which few are.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     #[inline(never)]
@@ -1396,6 +1417,15 @@ pub(super) trait FaceSets {
         &self,
         links: wz_session_core::link_restriction::RowLinks,
         told_all: ToldAll,
+        asked: impl Fn(usize) -> bool,
+    ) -> bool;
+
+    /// Whether a face that is up, whose link `links` admits and whose place `asked` takes, is on a
+    /// link that states no write is held back from it (`FaceRow::write_filter`).
+    #[cfg(feature = "link-write-filter")]
+    fn any_unfiltered(
+        &self,
+        links: wz_session_core::link_restriction::RowLinks,
         asked: impl Fn(usize) -> bool,
     ) -> bool;
 
@@ -2412,6 +2442,28 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
             #[cfg(feature = "publish-target")]
             Some(node) => self.names.is_some_and(|names| names(self.faces, at, node)),
             // No face is any node's where the engine reads no node.
+            #[cfg(not(feature = "publish-target"))]
+            Some(_) => {
+                let _ = at;
+                false
+            }
+        })
+    }
+
+    #[cfg(feature = "link-write-filter")]
+    fn unfiltered(
+        &self,
+        links: wz_session_core::link_restriction::RowLinks,
+        node: Option<&[u8]>,
+    ) -> bool {
+        #[cfg(feature = "router")]
+        if self.routed.is_some() {
+            return false;
+        }
+        self.faces.any_unfiltered(links, |at| match node {
+            None => true,
+            #[cfg(feature = "publish-target")]
+            Some(node) => self.names.is_some_and(|names| names(self.faces, at, node)),
             #[cfg(not(feature = "publish-target"))]
             Some(_) => {
                 let _ = at;
@@ -4406,6 +4458,16 @@ pub(super) mod test_faces {
                         && !super::face_told_all(face, at, told_all)
                         && asked(at)
                 })
+        }
+
+        /// The sets a test lays out are of no link.
+        #[cfg(feature = "link-write-filter")]
+        fn any_unfiltered(
+            &self,
+            _: wz_session_core::link_restriction::RowLinks,
+            _: impl Fn(usize) -> bool,
+        ) -> bool {
+            false
         }
 
         /// The sets a test lays out name no node.
