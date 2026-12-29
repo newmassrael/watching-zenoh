@@ -167,8 +167,8 @@ fn synced() -> SessionPolicy {
 }
 
 /// How a session may be opened beside a peer that holds no dictionary of key ids: with none itself,
-/// and with one whose id 1, the first number such a peer gives a key of its own, is another key's,
-/// under each form that keeps the declarations of its own keys apart from that.
+/// and with one whose ids 1 and 3, numbers such a peer gives keys of its own, are other keys', under
+/// the form that names no key by them and the one that does.
 fn dictionaries() -> Vec<(SessionPolicy, crate::OpenKeyIds)> {
     #[cfg(feature = "shared-key-ids")]
     let held = [
@@ -180,7 +180,10 @@ fn dictionaries() -> Vec<(SessionPolicy, crate::OpenKeyIds)> {
         policy
             .select_key_wire_form(form)
             .expect("a test build carries every value");
-        let ids = wz_session_core::shared_key_ids::KeyIds::new([(1, "demo/dictionary")]);
+        let ids = wz_session_core::shared_key_ids::KeyIds::new([
+            (1, "demo/dictionary"),
+            (3, "demo/dictionary/too"),
+        ]);
         (
             policy,
             crate::OpenKeyIds::shared(ids.expect("a valid dictionary")),
