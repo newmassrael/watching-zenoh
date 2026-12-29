@@ -5673,6 +5673,114 @@ fn a_quiet_link_of_two_leases_stays_up_and_is_spoken_on_within_the_smaller() {
     });
 }
 
+/// The sequence numbers of the reliable frames that open a batch of `stream`, in order.
+#[cfg(all(feature = "link-settings", feature = "push"))]
+fn reliable_numbers(stream: &[u8]) -> Vec<u64> {
+    /// The reliable frame's flag in its header.
+    const RELIABLE: u8 = 0x20;
+    let mut numbers = Vec::new();
+    let mut at = 0;
+    while let Some(&[low, high]) = stream.get(at..at + 2) {
+        let len = usize::from(u16::from_le_bytes([low, high]));
+        let batch = stream.get(at + 2..at + 2 + len).expect("a whole batch");
+        if let [head, rest @ ..] = batch {
+            if head & 0x1f == wz_codecs::wire_const::T_MID_FRAME && head & RELIABLE != 0 {
+                let (number, _) = wz_codecs::vle::decode_zint(rest).expect("a frame's number");
+                numbers.push(number);
+            }
+        }
+        at += 2 + len;
+    }
+    numbers
+}
+
+/// Two links of one session whose ports state 8 and 32 bits of sequence numbers are numbered apart:
+/// through three hundred puts that reach both, the frames of the first go round its ring of 128
+/// more than twice, those of the second go on from an origin no ring of 8 bits holds without a
+/// step back, and each client hears every put once, in order. The CONTROL is the origin each port
+/// states, the number of its link's first frame. Turned red by a session that numbers its links
+/// with one width, or by a frame made for both links that carries the number of one. Run under each
+/// seed of `SEEDS`, every session handed to the world.
+#[test]
+#[cfg(all(feature = "link-settings", feature = "push"))]
+fn two_links_of_one_session_are_numbered_on_the_ring_each_ports_width_states() {
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+    use wz_session_core::policy::SnResolution;
+
+    /// The puts: more than twice round the ring of 8 bits, whose numbers are 7 bits wide.
+    const PUTS: u16 = 300;
+    const NARROW_RING: u64 = 1 << 7;
+    const NARROW_FROM: u64 = 0x70;
+    const WIDE_FROM: u64 = 0x12_3456;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(SESSION_HOST);
+        let [narrow, wide] = [7447, 7448].map(|port| format!("tcp/{SESSION_HOST}:{port}"));
+        let mut statements = LinkStatements::new();
+        for (port, width, from) in [
+            (&narrow, SnResolution::Bits8, NARROW_FROM),
+            (&wide, SnResolution::Bits32, WIDE_FROM),
+        ] {
+            let stated = LinkSettings::default()
+                .with_sn_resolution(Some(width))
+                .with_initial_sn(Some(from));
+            statements
+                .state(port, stated)
+                .expect("an origin its ring holds");
+        }
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![narrow.clone(), wide.clone()]);
+        let listener = sim.hand(sim.open_ip_stating(config, statements));
+        let clients = [(&narrow, 3, 0xc1), (&wide, 4, 0xc2)]
+            .map(|(endpoint, last, id)| world_client(&sim, endpoint, last, id));
+        let heard = clients
+            .each_ref()
+            .map(|client| hearing(client, "demo/ring"));
+        sim.turns_until("a face on each port", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+
+        let puts: Vec<Vec<u8>> = (0..PUTS).map(|n| n.to_le_bytes().to_vec()).collect();
+        for payload in &puts {
+            put(&*listener, "demo/ring", payload);
+            sim.turns_to_rest();
+        }
+        for heard in &heard {
+            assert_eq!(
+                *heard.lock().unwrap(),
+                puts,
+                "seed {seed:#x}: every put, in order"
+            );
+        }
+        let streams = sim.recorded_writes();
+        assert_eq!(streams.len(), 2, "CONTROL: a stream of each port");
+        let [on_narrow, on_wide] =
+            [&streams[0], &streams[1]].map(|stream| reliable_numbers(stream));
+        assert!(
+            on_narrow.len() >= usize::from(PUTS),
+            "CONTROL: a frame each put"
+        );
+        let counted = |from: u64, ring: u64, frames: usize| -> Vec<u64> {
+            (from..).take(frames).map(|number| number % ring).collect()
+        };
+        assert_eq!(
+            on_narrow,
+            counted(NARROW_FROM, NARROW_RING, on_narrow.len()),
+            "seed {seed:#x}: round the ring of 8 bits"
+        );
+        assert_eq!(
+            on_wide,
+            counted(WIDE_FROM, u64::MAX, on_wide.len()),
+            "seed {seed:#x}: on past every number of the narrow ring"
+        );
+    });
+}
+
 /// The id of the first message of each batch `stream` carries, in order.
 #[cfg(feature = "push")]
 fn batch_heads(stream: &[u8]) -> Vec<u8> {
