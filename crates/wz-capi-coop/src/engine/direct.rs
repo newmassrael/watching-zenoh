@@ -16394,7 +16394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that holder's to step, and reads as not due here.
     #[cfg(all(wz_owners, feature = "quic"))]
     fn stack_due_now(&self, face: &DirectFace<L, C, Abi>) -> bool {
-        self.stack_due_ms(face) == Some(0)
+        face.site.facts().keeps_timer() && self.stack_due_ms(face) == Some(0)
     }
 
     /// How long until the stack under `face`'s link is due (`Self::stack_due_now`), `None` for a
@@ -22991,6 +22991,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         link_cell
             .facts()
             .fact_wake_on_input(&face.words.reader.input_waker(self));
+        // Asked once, for the link's life: the row of a link whose stack keeps no timer rests, and
+        // no wait asks its stack.
+        #[cfg(wz_runtime_link_steps)]
+        let timed = link_cell.facts().fact_keeps_timer();
+        #[cfg(not(wz_runtime_link_steps))]
+        let timed = false;
+        #[cfg(wz_runtime_link_steps)]
+        debug_assert!(
+            timed || link_cell.facts().fact_step_due_ms().is_none(),
+            "a stack that names a time says that it keeps a timer"
+        );
         // The place held no parts from the drop of the last link; the link's go in whole, as the
         // parts' making takes it, the parts made where the place keeps them, and what was left to
         // the last link is let go of (`SitePlacing::fill`).
@@ -23035,6 +23046,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The handle tells the row's facts the wait on the link's input, before the due below wakes
         // the read that waits on the row (`SiteFacts::tell_wait`).
         let placed = unsafe { DirectPlaced::new(face, input, room) };
+        if !timed {
+            face.site.facts().tell_untimed();
+        }
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
         // and the next wait, the open's too, is none.
         self.arm_pump(face, 0);
