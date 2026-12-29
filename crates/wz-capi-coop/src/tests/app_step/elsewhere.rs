@@ -96,10 +96,10 @@ fn a_put_held_for_the_drive_thread_leaves_in_a_step_that_reads() {
 /// message that leaves its batch as it is written (`TxRoute::leaves_to_step`).
 #[test]
 fn puts_held_for_the_drive_thread_fill_a_batch_and_leave_in_their_order() {
-    for congestion in BOTH {
-        let (world, heard) = world(STREAM_AT, 1);
+    for (at, congestion) in EACH.iter().flat_map(|at| BOTH.map(|of| (at, of))) {
+        let (world, heard) = world(at, 1);
         for round in 0..3 {
-            let case = format!("{congestion:?}, round {round}");
+            let case = format!("{at}, {congestion:?}, round {round}");
             heard[1].lock().unwrap().clear();
             let before = lost(&world);
             let took: Vec<bool> = (0..100_u8)
@@ -127,8 +127,8 @@ fn puts_held_for_the_drive_thread_fill_a_batch_and_leave_in_their_order() {
 /// of the tests above is.
 #[test]
 fn a_thousand_puts_a_millisecond_apart_all_leave() {
-    for congestion in BOTH {
-        let (world, heard) = world(STREAM_AT, 1);
+    for (at, congestion) in EACH.iter().flat_map(|at| BOTH.map(|of| (at, of))) {
+        let (world, heard) = world(at, 1);
         for nth in 0..1_000_u32 {
             world.clock.advance_ms(1);
             let mark = (nth % 251) as u8;

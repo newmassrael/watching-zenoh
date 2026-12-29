@@ -379,7 +379,7 @@ std::thread_local! {
 
 /// The calling thread's word: the address of its own mark, which no other running thread shares,
 /// or, while it poses as another ([`elsewhere()`]), a word no thread's mark is.
-fn this_thread() -> usize {
+pub(super) fn this_thread() -> usize {
     if ELSEWHERE.with(Cell::get) {
         return usize::MAX;
     }
@@ -389,7 +389,7 @@ fn this_thread() -> usize {
 /// `run` as a thread that drives no session runs it: the program's transport is called by none of
 /// it. The two threads of the program are one here, so a test says which goes first.
 #[cfg(feature = "link-facts")]
-fn elsewhere<T>(run: impl FnOnce() -> T) -> T {
+pub(super) fn elsewhere<T>(run: impl FnOnce() -> T) -> T {
     ELSEWHERE.with(|poses| poses.set(true));
     let ran = run();
     ELSEWHERE.with(|poses| poses.set(false));
