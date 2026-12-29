@@ -3597,26 +3597,34 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
 }
 
 /// Tell the group `group` names again, through `tell`, which answers whether it had room for one,
-/// what stands of the session's declarations and asks that its links reach, from the place `from`
-/// on in the order of the one walk of what a peer is told (`SessionTables::next_declared`): the
-/// place of the first there was no room for, which is told first as the walk goes on, or `None`
+/// what stands of the session's declarations, and of its asks where `asks`, that its links reach,
+/// from the place `from` on in the order of the one walk of what a peer is told
+/// (`SessionTables::next_declared`): the place of the first there was no room for, which is told first as the walk goes on, or `None`
 /// once each was told.
 #[cfg(feature = "group")]
 #[inline(never)]
 pub(super) fn tell_group_again<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
     group: super::group::NthGroup,
+    asks: bool,
     from: usize,
     tell: &mut dyn FnMut(&Delta<'_>) -> bool,
 ) -> Option<usize> {
     let reach = AnswerReach::Group(group);
+    let read = ToldPasses::NONE
+        .with(DeclaredTable::Keyexprs, true)
+        .with(DeclaredTable::Subscribers, true)
+        .with(DeclaredTable::Queryables, true)
+        .with(DeclaredTable::Tokens, true)
+        .with(DeclaredTable::LivelinessSubscribers, asks)
+        .with(DeclaredTable::Interests, asks);
     let mut at = from;
     loop {
         let here = at;
         let mut said: Option<Delta<'_>> = None;
         tables.next_declared(
             &mut at,
-            ToldPasses::EVERY,
+            read,
             |on| reach.reaches(on.links()),
             Telling::AsMade,
             |_, _| true,
@@ -3966,6 +3974,12 @@ impl AnswerProgress {
     /// declared.
     pub(super) fn start<Abi: EngineCallbacks>(tables: &super::CoopTables<Abi>) -> Self {
         Self::made_from(tables.next_entity_id())
+    }
+
+    /// The place of the row the answer stopped at, or past the last where its end alone is left.
+    #[cfg(feature = "group")]
+    pub(super) fn stopped_at(&self) -> usize {
+        self.from
     }
 
     /// An answer not begun, to an Interest read once the session had numbered its entities up to
