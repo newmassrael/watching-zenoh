@@ -10607,8 +10607,9 @@
 
 # The turn to go on with the answers one node waits for the room of, ended while more room comes, under
 # the model checker's every schedule (`model`), which makes its word the checker's.
-"wz-session-core:after_answer::tests::schedules:::e3927ecf" = "wz-session-core|hook|after_answer::tests::schedules::|"
-"wz-session-core:after_answer::tests::schedules:::e3927ecf model" = ""
+"wz-session-core:after_answer::tests:::397137e2" = "wz-session-core|hook|after_answer::tests::|"
+"wz-session-core:after_answer::tests:::397137e2 model" = ""
+"wz-session-core:after_answer::tests:::397137e2 replay-cache" = ""
 
 # The table where a count is one thread's alone to let go of (`wz-own`'s `one-thread`): a wake is made
 # in its hold, the waker kept by its side until a wait or the release, and counted as every other.
