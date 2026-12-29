@@ -2891,9 +2891,9 @@ pub struct FilterJudging {
     /// Whether the peers' declarations judge a write at all: not where a router speaks for the
     /// session, nor where its `write-filter-scope` is `off`.
     pub judged: bool,
-    /// Whether a filter of the session was left unasked, so one addressed to no node holds no
-    /// write back.
-    pub unasked: bool,
+    /// Whether the session holds a multicast group, none of whose members speaks for all, so a
+    /// filter addressed to no node holds no write back.
+    pub grouped: bool,
     /// Whether the session delivers to its own subscribers and to its own queryables.
     pub own_subscribers: bool,
     pub own_queryables: bool,
@@ -8404,7 +8404,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// `peers`: whether it holds a write back, by the reach its row keeps and by each half of a
     /// reach ([`Self::write_filter_row_answer`]), and whether one of the session's own subscribers
     /// wants what its key carries, which none is asked of a filter addressed to one node. A filter no peer's declarations judge holds nothing back, nor
-    /// does one addressed to no node while a filter of the session was left unasked.
+    /// does one addressed to no node while the session holds a multicast group.
     ///
     /// `stood` is the verdict last written of the row where nothing but the peers' declarations moved
     /// since it was judged so: what the session's own entities answered then they answer now, and none
@@ -8430,7 +8430,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         };
         let answer =
-            (judging.judged && row.holds_writes() && (row.node().is_some() || !judging.unasked))
+            (judging.judged && row.holds_writes() && (row.node().is_some() || !judging.grouped))
                 .then(|| self.write_filter_row_answer(row, peers, own));
         crate::filter_verdicts::RowVerdict {
             holds_back: answer.is_some_and(|answer| !answer.by_row),

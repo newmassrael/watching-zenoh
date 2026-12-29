@@ -7976,6 +7976,78 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh querier refuses no query for the number in flight, which a value of 0 keeps."
 
 [[limit]]
+id = "WAIT_BEFORE_DROP_US"
+kconfig = "WZ_LIMIT_WAIT_BEFORE_DROP_US"
+kind = "parameter"
+range = [0, 4294967295]
+default = 1000
+# A session's document states its own over it (`transport/link/tx/queue/congestion_control`), and a
+# link a shorter one over both, so the build's value is a constant where neither states one.
+storage = "build-constant"
+scope = "session"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "timing"
+help = '''
+How long, in microseconds, a message that may be dropped waits in all for room
+on the links of its peers before it is dropped on those that have none, where
+the session's document states no
+transport/link/tx/queue/congestion_control/drop/wait_before_drop; a link that
+states its own wait is waited for as long as that. 0 waits for nothing, another
+thread's send that is writing to the same peer among them, so a message is
+dropped behind it though the peer has room: a program whose threads send beside
+one another and that does not want this states a short wait. As built it is
+zenoh's 1 millisecond, and 100 milliseconds in a build of the zenoh-pico
+interface alone.
+'''
+
+[limit.layers_owed]
+reason = "The build's value is read where a session's document states no wait, and a document states its own at the open, a whole number of microseconds, so the second layer is there under the document's key and not under this limit's id. What is owed is the same value stated by this id in a document's limits."
+
+[limit.pico_preset]
+value = 100000
+reason = "A judgement of this library's: long beside a round trip of a network whose peer reads, and short beside what a caller may be held for one that does not, where zenoh-pico's put stands in the socket for as long as the peer takes nothing (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`)."
+
+[limit.upstream]
+zenoh = "transport/link/tx/queue/congestion_control/drop/wait_before_drop"
+cite = ["`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`"]
+
+[[limit]]
+id = "WAIT_BEFORE_CLOSE_US"
+kconfig = "WZ_LIMIT_WAIT_BEFORE_CLOSE_US"
+kind = "parameter"
+range = [0, 4294967295]
+default = 5000000
+# As WAIT_BEFORE_DROP_US.
+storage = "build-constant"
+scope = "session"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "timing"
+help = '''
+How long, in microseconds, a message that may not be dropped (a blocking put, a
+get, a declaration, an answer) waits for a peer that takes nothing before it is
+given up on that link, where the session's document states no
+transport/link/tx/queue/congestion_control/block/wait_before_close; a link that
+states its own wait is waited for as long as that, and none longer than the
+session's lease leaves. 0 waits for nothing: such a message is given up at once
+on a link with no room. The window of tx-no-progress-deadline is within it: a
+window no shorter than this wait ends with it. As built it is zenoh's 5
+seconds.
+'''
+
+[limit.layers_owed]
+reason = "The build's value is read where a session's document states no wait, and a document states its own at the open, a whole number of microseconds, so the second layer is there under the document's key and not under this limit's id. What is owed is the same value stated by this id in a document's limits."
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico has no bound on a blocking write: it waits on its socket."
+
+[limit.upstream]
+zenoh = "transport/link/tx/queue/congestion_control/block/wait_before_close"
+cite = ["`commons/zenoh-config/src/defaults.rs` @ `wait_before_close: 5000000,`"]
+
+[[limit]]
 id = "TX_NO_PROGRESS_WINDOW_US"
 kconfig = "WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US"
 kind = "parameter"
@@ -11326,16 +11398,16 @@ help = '''
 Which links a put, a delete or a get is sent on, of those its entity may use.
 `session` is zenoh-pico's: one answer for the whole session, so once a
 peer of any link or group declared a match the write goes to every link and
-every group, and a multicast group whose members declare nothing to the
-session sends every write to every link. A peer that has not said it told all
+every group, and a session that joined a multicast group sends every write
+to every link: what no member declared may have been lost with nobody told. A peer that has not said it told all
 it holds of what the filter asks may have a match on its way, so until its
 answer ended the write is sent, and it is held back for want of a match from
-then on; a matching status counts what was declared alone. `link` adds an
+then on; a matching status counts what was declared alone. A peer on a link
+that may lose a declaration with neither end told, as a `udp` one, never
+counts as having told all it holds, so no write is held back from it. `link` adds an
 answer per link: a unicast link is sent the write only when its peer declared
 a matching subscriber (for a querier, a matching queryable) or has not ended
-its answer, and a group whose members
-are told the session's declarations only when a member of that group did; a
-group whose members declare nothing is always sent the write, and it alone.
+its answer, and a multicast group is always sent the write, and it alone.
 The filter's answer for the whole session, which a matching status reports,
 is the same under every value. `off` asks no peer what it declared and holds
 no write back: every write goes to every link its entity may use, for a
@@ -11456,8 +11528,10 @@ declarations switch does. Off, as zenoh-pico's default build, a group's members
 are asked nothing and told no keyexpr declaration, and a publisher's or
 querier's write filter holds no write back for want of a member's declaration.
 On, the session asks a group's members for their declarations with an
-Interest, declares its keyexprs on the group, and a write filter holds back a
-write no member of the group declared a match for. A build without the
+Interest, declares its keyexprs on the group, and a matching status counts
+what the members declared. A write filter holds no write back from a group
+either way, where zenoh-pico's switch does: a member's declaration may be lost
+with nobody told, so none is no proof that no member wants the write. A build without the
 multicast-declarations capability has only off.
 '''
 
@@ -11787,7 +11861,7 @@ kconfig = "WZ_POLICY_TX_HELD_WAIT"
 default = "on"
 owner_default = "2026-12-29: The owner approved the structure and its defaults on 2026-12-29."
 capability = "tx-held-wait"
-upstream = "zenoh-pico's dropping send tries its transmit lock and drops the message when another send holds it."
+upstream = "zenoh-pico's dropping send tries its transmit lock and drops the message when another send holds it, in a client and on a group. A peer's put takes the lock of its peers first and waits for that with no bound (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_peer_mutex_lock(ztc);`), so there it waits for the put ahead."
 scope = "session"
 binding = "open"
 mutability = "fixed"
@@ -13397,7 +13471,9 @@ no link whose read could stop before it: of the session's own queryables or
 tokens, of a member of a group, or passed on by a router; or where a reply was
 longer than the longest message the session rejoins, and "Not linked yet" where
 the get was made while the session's links were still to be opened, as an open
-that returned before them leaves them (`link-activation`). One is told: the
+that returned before them leaves them (`link-activation`): until its first dials
+were answered or refused, and after that where no link or group was there to ask
+and an endpoint that never answered is still dialled. One is told: the
 deadline's where it ended the get, else the first of the other four that came.
 A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 alone and a program that counts what came cannot tell a cut answer from a

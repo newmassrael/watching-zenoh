@@ -943,14 +943,14 @@ mod against_the_open {
     fn a_listener_is_answered_as_the_open_takes_it() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
         assert_eq!(
-            crate::session::on_a_free_port(|at| open(&[(Z_CONFIG_LISTEN_KEY, at)])),
+            crate::session::on_a_kept_port(|at| open(&[(Z_CONFIG_LISTEN_KEY, at)])),
             Z_OK
         );
         assert_eq!(door(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7447")]), Z_OK);
         // A host the text names, and an address the resolver reads alone, as zenoh-pico's listen
         // hands every host to `getaddrinfo`.
         for host in ["localhost", "127.1"] {
-            let opened = crate::session::on_a_free_port(|at| {
+            let opened = crate::session::on_a_kept_port(|at| {
                 open(&[(Z_CONFIG_LISTEN_KEY, &at.replace("127.0.0.1", host))])
             });
             assert_eq!(opened, Z_OK, "{host}");

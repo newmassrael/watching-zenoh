@@ -324,11 +324,7 @@ fn has_face_to(engine: &Engine, member: u8) -> bool {
 
 /// How many of `engine`'s groups list `member`.
 fn groups_listing(engine: &Engine, member: u8) -> usize {
-    engine
-        .group_member_zids()
-        .iter()
-        .filter(|zid| **zid == vec![member; 4])
-        .count()
+    engine.groups_holding(&[member; 4])
 }
 
 /// The sessions of a test here, each heard on [`KEY`] but the sender: the node, which listens and

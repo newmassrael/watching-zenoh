@@ -1444,11 +1444,153 @@ fn a_querier_get_before_the_link_first_comes_up_asks_nobody() {
     }
 }
 
-/// A put that may not be dropped is given up once its peer took nothing of the session's for the
-/// `wait_before_close` the config's document states, and no more than an eighth of it later: at two
-/// waits, so the bound is the document's. The CONTROLS are the puts the link took before it was full,
-/// each answered at once. Turned red by an open that reads no wait of the document, which waits
-/// zenoh's five seconds, or one that reads it in another unit.
+/// A write to a peer that reads nothing, by how it waits for room.
+#[cfg(not(wz_additional_apart))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waits {
+    /// A put that may not be dropped.
+    Blocking,
+    /// A put that may be dropped.
+    Dropping,
+    /// A get, whose request may not be dropped.
+    Get,
+}
+
+/// The most a write takes past its wait beside an eighth of it, and more than a write that waits
+/// for nothing takes: the looks a write makes, a millisecond of the world each.
+#[cfg(not(wz_additional_apart))]
+const LOOKS_MS: u64 = 20;
+
+/// How long, in milliseconds of the world's time, each write as `waits` says took of the listening
+/// session to a peer that reads nothing, up to the first the full link gave no room, which is the
+/// last; `stated` is the text of the document that session's config applies, none where it applies
+/// none.
+#[cfg(not(wz_additional_apart))]
+fn times_to_a_stopped_peer(waits: Waits, stated: Option<&str>) -> Vec<u64> {
+    /// More writes than a link of the build holds unsent.
+    const FILL_AT_MOST: usize = 256;
+    /// How far the world's time moves at each look.
+    const STEP_MS: u64 = 1;
+    let world = World::moving(STEP_MS);
+    #[cfg(feature = "config-document")]
+    if let Some(text) = stated {
+        let text = std::ffi::CString::new(text).expect("no NUL in the document");
+        world.configure_next_open(move |config| {
+            // SAFETY: the config the open is about to consume, loaned, and a C string.
+            let taken =
+                unsafe { crate::config_policy::zext_config_apply_document(config, text.as_ptr()) };
+            assert_eq!(taken, Z_OK, "the document is read");
+            // SAFETY: as above.
+            let after = unsafe {
+                crate::config_policy::zext_config_apply_document(
+                    config,
+                    c"{ zext: { version: 1 } }".as_ptr(),
+                )
+            };
+            assert_eq!(after, Z_OK, "a document that states no wait moves none");
+        });
+    }
+    #[cfg(not(feature = "config-document"))]
+    assert_eq!(stated, None, "a build without config-document reads none");
+    let sending = world.listening();
+    let stopped = world.dialling();
+    world.turns_to_rest();
+    world.stop_reading(&stopped, 0);
+    let dropped = AtomicUsize::new(0);
+    // SAFETY: the options, the closure and each payload are live values of this frame, `dropped`
+    // outlives the session, and the session is the world's.
+    let write = || unsafe {
+        let zs = z_session_loan(sending.place());
+        let from_ms = world.now_ms();
+        if waits == Waits::Get {
+            let mut closure = reply_closure(&dropped);
+            let mut options: z_get_options_t = core::mem::zeroed();
+            z_get_options_default(&mut options);
+            z_get(
+                zs,
+                &key(),
+                c"".as_ptr(),
+                z_closure_reply_move(&mut closure),
+                &mut options,
+            );
+        } else {
+            let mut options: crate::pubsub::z_put_options_t = core::mem::zeroed();
+            crate::pubsub::z_put_options_default(&mut options);
+            options.congestion_control = if waits == Waits::Blocking {
+                crate::qos::Z_CONGESTION_CONTROL_BLOCK
+            } else {
+                crate::qos::Z_CONGESTION_CONTROL_DROP
+            };
+            let mut bytes = payload();
+            z_put(zs, &key(), z_bytes_move(&mut bytes), &options);
+        }
+        world.now_ms() - from_ms
+    };
+    let mut times = Vec::new();
+    while times.last().is_none_or(|took_ms| *took_ms < LOOKS_MS / 4) {
+        assert!(
+            times.len() < FILL_AT_MOST,
+            "{waits:?}: no write found the link full: {times:?}"
+        );
+        times.push(write());
+    }
+    world.read_again();
+    world.end([stopped, sending]);
+    times
+}
+
+/// Hold that the last of `times` is a wait of `wait_ms`, and no more than an eighth of it and
+/// [`LOOKS_MS`] over. The CONTROLS are the writes the link took before it was full, each answered
+/// at once.
+#[cfg(not(wz_additional_apart))]
+fn ends_at(waits: Waits, times: &[u64], wait_ms: u64) {
+    let (took_ms, taken) = times.split_last().expect("a write was made");
+    assert!(
+        !taken.is_empty(),
+        "CONTROL: {waits:?}: the link took no write"
+    );
+    assert!(
+        (wait_ms..=wait_ms + wait_ms / 8 + LOOKS_MS).contains(took_ms),
+        "{waits:?} waits {wait_ms} ms: ended after {took_ms} ms, those before it in {taken:?}"
+    );
+}
+
+/// The wait of a write as `waits` says, in milliseconds, of a pair of waits in microseconds: of one
+/// that may be dropped, then of one that may not.
+#[cfg(not(wz_additional_apart))]
+fn wait_ms(waits: Waits, (drop_us, close_us): (u64, u64)) -> u64 {
+    match waits {
+        Waits::Dropping => drop_us / 1_000,
+        Waits::Blocking | Waits::Get => close_us / 1_000,
+    }
+}
+
+/// Every write that waits.
+#[cfg(not(wz_additional_apart))]
+const WAITS: [Waits; 3] = [Waits::Blocking, Waits::Dropping, Waits::Get];
+
+/// A write of a session whose config states no wait ends, to a peer that reads nothing, at the
+/// build's: `WAIT_BEFORE_DROP_US` where it may be dropped, `WAIT_BEFORE_CLOSE_US` where it may not,
+/// a get among those. A leg runs it in a build that states both limits. Turned red by a wait that is
+/// a constant of the source beside the limit.
+#[cfg(not(wz_additional_apart))]
+#[test]
+fn a_write_to_a_stopped_peer_ends_at_the_builds_wait_where_nothing_is_stated() {
+    use wz_session_core::caps;
+    let build = (
+        caps::WAIT_BEFORE_DROP_US as u64,
+        caps::WAIT_BEFORE_CLOSE_US as u64,
+    );
+    for waits in WAITS {
+        let times = times_to_a_stopped_peer(waits, None);
+        ends_at(waits, &times, wait_ms(waits, build));
+    }
+}
+
+/// A write ends, to a peer that reads nothing, at the wait the config's document states of its kind,
+/// whatever the build's is: at two pairs of waits, so the bound is the document's. Turned red by an
+/// open that reads no wait of the document, which waits the build's, or one that reads it in another
+/// unit.
 #[cfg(all(
     not(wz_additional_apart),
     feature = "segment-sender",
@@ -1461,64 +1603,16 @@ fn a_querier_get_before_the_link_first_comes_up_asks_nobody() {
 ))]
 #[test]
 fn a_put_on_a_stopped_peer_ends_at_the_documents_wait() {
-    use crate::config_policy::zext_config_apply_document;
-    /// More puts than a link of the build holds unsent.
-    const FILL_AT_MOST: usize = 256;
-    /// How far the world's time moves at each look, and the looks a put makes beside its wait.
-    const STEP_MS: u64 = 1;
-    const LOOKS_MS: u64 = 20;
-    for wait_ms in [500, 200] {
-        let world = World::moving(STEP_MS);
+    for stated in [(50_000, 700_000), (300_000, 200_000)] {
         let text = std::format!(
             "{{ transport: {{ link: {{ tx: {{ queue: {{ congestion_control: {{ \
-             block: {{ wait_before_close: {} }} }} }} }} }} }} }}",
-            wait_ms * 1_000
+             drop: {{ wait_before_drop: {} }}, block: {{ wait_before_close: {} }} }} }} }} }} }} }}",
+            stated.0,
+            stated.1
         );
-        let text = std::ffi::CString::new(text).expect("no NUL in the document");
-        world.configure_next_open(move |config| {
-            // SAFETY: the config the open is about to consume, loaned, and a C string.
-            let taken = unsafe { zext_config_apply_document(config, text.as_ptr()) };
-            assert_eq!(taken, Z_OK, "the document is read");
-        });
-        let sending = world.listening();
-        let stopped = world.dialling();
-        world.turns_to_rest();
-        world.stop_reading(&stopped, 0);
-        // SAFETY: the options and each payload are live values of this frame, and the session is the
-        // world's.
-        let blocking = || unsafe {
-            let mut options: crate::pubsub::z_put_options_t = core::mem::zeroed();
-            crate::pubsub::z_put_options_default(&mut options);
-            options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
-            let mut bytes = payload();
-            let from_ms = world.now_ms();
-            let code = z_put(
-                z_session_loan(sending.place()),
-                &key(),
-                z_bytes_move(&mut bytes),
-                &options,
-            );
-            (code, world.now_ms() - from_ms)
-        };
-        let mut taken = Vec::new();
-        let (code, took_ms) = (0..FILL_AT_MOST)
-            .find_map(|_| match blocking() {
-                (Z_OK, took_ms) => {
-                    taken.push(took_ms);
-                    None
-                }
-                refused => Some(refused),
-            })
-            .expect("a full link refuses a put");
-        assert!(
-            taken.iter().all(|took_ms| *took_ms < wait_ms / 8),
-            "CONTROL: {taken:?}"
-        );
-        assert!(
-            (wait_ms..=wait_ms + wait_ms / 8 + LOOKS_MS).contains(&took_ms),
-            "stated {wait_ms} ms: refused with {code} after {took_ms} ms"
-        );
-        world.read_again();
-        world.end([stopped, sending]);
+        for waits in WAITS {
+            let times = times_to_a_stopped_peer(waits, Some(&text));
+            ends_at(waits, &times, wait_ms(waits, stated));
+        }
     }
 }
