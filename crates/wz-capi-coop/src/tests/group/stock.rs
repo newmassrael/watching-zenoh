@@ -18,7 +18,7 @@ use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 use super::ended::{declare, Kind};
 use super::{each_seed, member_config, members_know_each_other, Network, Turns, GROUP};
-use crate::tests::group_said::walk_datagram;
+use crate::tests::group_wire::walk_datagram;
 
 /// Of what kind an entity is, as zenoh-pico keeps it beside its id (`_z_declare_type_t`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

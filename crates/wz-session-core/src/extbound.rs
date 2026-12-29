@@ -297,8 +297,8 @@ pub fn multicast_region_and_bound_of(mode: WhatAmI, remote: WhatAmI) -> Option<(
 pub const INITIAL_INTEREST_ID: u64 = 0;
 
 /// The interest id of a declaration said for its end's sake alone: the highest an interest has on the
-/// wire, which no node asks by, as each counts its ids up from 1 and a group's turned ids meet it no
-/// more than each other's (`crate::wire_id::RequestNames`).
+/// wire, which no node asks by, as each counts its ids up from 1, or from a place in the lower half of
+/// them where it joins a group (`crate::wire_id::RequestNames::entities_from`).
 ///
 /// A group's sender says an entity again ahead of its end, as one that held no such entity would end
 /// its transport at the end alone. Said as the answer to an interest nobody asked, it is no news of an

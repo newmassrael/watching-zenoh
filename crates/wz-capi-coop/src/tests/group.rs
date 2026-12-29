@@ -7330,10 +7330,10 @@ mod alive_now {
     }
 
     /// Members that ask at once are each answered by the others alone: every one of them hears the
-    /// answers to every Interest, and each has drawn the same id for its own. Turned red by a get
-    /// asked under the id as the session drew it, or an answer read by it
-    /// (`registry::own_interest`): a member then hears a token once for each member that asked, or
-    /// ends at the Finals of another's.
+    /// answers to every Interest, each asked under an id of the asking session's own count. Turned
+    /// red by members that count their ids alike
+    /// (`wz_session_core::wire_id::RequestNames::entities_from`): a member then hears a token once
+    /// for each member that asked, or ends at the Finals of another's.
     #[test]
     fn members_that_ask_for_tokens_at_once_are_each_answered_alone() {
         each_seed(|seed| {
