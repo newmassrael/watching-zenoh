@@ -2518,6 +2518,10 @@ reader-never-waits = "use: A session whose peer speaks and never reads can be gi
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."
 told-group-faces = "use: A session whose groups lie beside its links tells each group its declarations and their ends as it tells each link, and knows which of them holds one."
 told-rows = "use: A peer whose link has no room as a declaration is made or ends is told it once there is room, and only what it was told is taken back from it."
+group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+carries-group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
+link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
