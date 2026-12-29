@@ -333,7 +333,7 @@ impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
         let Some(word) = word else {
             return;
         };
-        if FAR_ROWS > 0 && on >= NEAR_SET {
+        if HAS_FAR && on >= NEAR_SET {
             say_past(&self.past, true);
         }
         word.store(word.load(Ordering::Relaxed) | bit, order);

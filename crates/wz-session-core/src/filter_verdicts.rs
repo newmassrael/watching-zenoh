@@ -118,6 +118,8 @@ fn generation_of(filter: WriteFilterHandle) -> u32 {
 const NEAR_ROWS: usize = if FILTER_ROWS > 256 { 64 } else { FILTER_ROWS };
 /// How many have theirs apart.
 const FAR_ROWS: usize = FILTER_ROWS - NEAR_ROWS;
+/// Whether the build has any such filter.
+const HAS_FAR: bool = FILTER_ROWS != NEAR_ROWS;
 
 /// The words of a set of the filters' places, a bit a place: of the near ones, and of the far.
 const NEAR_SET: usize = NEAR_ROWS.div_ceil(32);
@@ -125,7 +127,7 @@ const FAR_SET: usize = FAR_ROWS.div_ceil(32);
 const PLACE_WORDS: usize = NEAR_SET + FAR_SET;
 
 /// The word that says whether a far place is named, which a build of no far row has none of.
-const PAST: usize = if FAR_ROWS > 0 { 1 } else { 0 };
+const PAST: usize = if HAS_FAR { 1 } else { 0 };
 
 /// The word of place `at` in a set of places, and its bit there.
 fn place_bit(at: usize) -> (usize, u32) {
@@ -140,7 +142,7 @@ fn word_in<'a>(
     at: usize,
 ) -> Option<&'a AtomicU32> {
     match near.get(at) {
-        None if FAR_ROWS > 0 => far().get(at.wrapping_sub(near.len())),
+        None if HAS_FAR => far().get(at.wrapping_sub(near.len())),
         word => word,
     }
 }
@@ -301,7 +303,7 @@ impl<F: Borrow<FarWords>> RowWords<F> {
         }
         // The far places are walked where a row stands past the near ones, or a walk before named
         // one there.
-        let most = if FAR_ROWS > 0 && on < NEAR_SET && !names_past(&self.past) {
+        let most = if HAS_FAR && on < NEAR_SET && !names_past(&self.past) {
             NEAR_SET
         } else {
             PLACE_WORDS
@@ -330,7 +332,7 @@ impl<F: Borrow<FarWords>> RowWords<F> {
                 word.store(0, Ordering::Release);
             }
         }
-        FAR_ROWS > 0 && on >= NEAR_SET && now != 0
+        HAS_FAR && on >= NEAR_SET && now != 0
     }
 
     /// Clear every word written, with nothing stored where none was.
