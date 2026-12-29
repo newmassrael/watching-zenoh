@@ -2,10 +2,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! What a listener rejoins from fragments, and a message it refuses, read off what its subscriber is
-//! handed on each original and on wz in that original's place. A peer listens with a subscriber, and a bare initiator
-//! written here opens a session that negotiates the fragment markers and sends its messages on
-//! the reliable channel; which of them the subscriber prints is the outcome. The listener is a
-//! pico program compiled once against the real zenoh-pico and once against `wz-capi-pico`, and a
+//! handed on each original and on wz in that original's place. A peer listens with a subscriber, and
+//! a bare initiator written here opens a session that negotiates the fragment markers and sends its
+//! messages on the reliable channel; which of them the subscriber prints is the outcome. The
+//! listener is a pico program compiled once against the real zenoh-pico and once against `wz-capi-pico`, and a
 //! zenoh-c program compiled once against the real zenoh-c and once against `wz-capi-c`; each wz
 //! arm is held to what its original did, but where what zenoh-pico did is judged a defect
 //! (the cells `z_declare_subscriber 0 scene-first-fragment-after-a-gap`,
