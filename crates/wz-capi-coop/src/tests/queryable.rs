@@ -4636,8 +4636,10 @@ pub(super) fn reads_sleep_for(engine: &impl SessionDrive, clock: &SetClock) -> u
     clock.now_us() - from_us
 }
 
-/// A declaration made beside a long put whose rest the link keeps for its sender is owed the link and
-/// waited for as a reply there is: the read sleeps, and the put's end has the router told at once.
+/// A declaration a callback makes while the link keeps the rest of a long put for its sender is owed
+/// the link and waited for as a reply there is: the read sleeps, and the put's end has the router told
+/// at once. It is a callback's as the session's reader stands behind no send, and any other thread's
+/// declaration may stand behind the put, which goes on meanwhile and here does not.
 /// CONTROL: the link is owed the declaration, and the router told of none, while the put waits.
 /// Turned red by a declaration waited for as one refused for the link's room, at which every read
 /// ends at once and none sleeps (`Session::write_told_of`, and `Session::write_told` where the faces
@@ -4654,8 +4656,10 @@ pub(super) fn reads_sleep_for(engine: &impl SessionDrive, clock: &SetClock) -> u
 fn a_declaration_behind_a_put_its_link_keeps_is_waited_for_asleep_and_told_as_the_put_ends() {
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
+    use wz_session_core::sink::SampleRef;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -4670,6 +4674,28 @@ fn a_declaration_behind_a_put_its_link_keeps_is_waited_for_asleep_and_told_as_th
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
+        let made = Arc::new(AtomicBool::new(false));
+        {
+            let (made, session) = (Arc::clone(&made), EngineHold::downgrade(&engine));
+            engine
+                .declare_entity_on_wire(
+                    "demo/go",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Remote,
+                        wz_capi_port::SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            let engine = session.upgrade().expect("the session, in its callback");
+                            declare(&engine, "demo/late/**", |_, _, _| {});
+                            made.store(true, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+        }
+        sim.steps_until(&engine, 0, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) >= 1
+        });
         sim.rest(&engine);
         sim.spend_idle_waits();
         let before = router.seen(|s| s.declares);
@@ -4681,7 +4707,17 @@ fn a_declaration_behind_a_put_its_link_keeps_is_waited_for_asleep_and_told_as_th
             sim.beside_withheld_room(move || {
                 let engine = session.upgrade().expect("the session, in its put's wait");
                 super::sim::room_again(STAND_IN_AT);
-                declare(&engine, "demo/late/**", |_, _, _| {});
+                router.push("demo/go", b"go");
+                for _ in 0..READS {
+                    if made.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = SessionDrive::read(&*engine, false);
+                }
+                assert!(
+                    made.load(Ordering::SeqCst),
+                    "CONTROL: the callback ran beside the put"
+                );
                 assert!(engine.told_owes(0), "CONTROL: the link is owed it");
                 let slept = reads_sleep_for(&*engine, &clock);
                 assert!(engine.told_owes(0), "CONTROL: it stands behind the put");
