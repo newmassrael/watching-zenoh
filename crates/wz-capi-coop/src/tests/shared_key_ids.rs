@@ -233,15 +233,7 @@ fn a_put_by_a_shared_id_of_the_receivers_space_is_heard_on_an_accepted_face() {
             sim.stand_ins_hold(dictionary());
             let (listener, endpoint) = listener(&sim, ids, form);
             let heard = hear(&listener, "lab/**", WireKey::literal());
-            let at = endpoint
-                .strip_prefix("tcp/")
-                .and_then(|at| at.parse().ok())
-                .expect("a TCP endpoint the world bound");
-            let peer = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
-            sim.turns_until("the listener to hold the peer's face", || {
-                listener.faces_up() == 1
-            });
-            sim.turns_to_rest();
+            let peer = stand_in_client(&sim, &listener, &endpoint, WhatAmI::Client);
             peer.send(Command::PushReceiverAlias(41, b"one"));
             peer.push("lab/mark", b"mark");
             sim.turns_until("the listener to hear the literal put", || {
@@ -285,15 +277,7 @@ fn an_undeclared_id_names_the_dictionarys_key_only_where_the_peer_announced_it()
             }
             let (listener, endpoint) = listener(&sim, Some(dictionary()), form);
             let heard = hear(&listener, "lab/**", WireKey::literal());
-            let at = endpoint
-                .strip_prefix("tcp/")
-                .and_then(|at| at.parse().ok())
-                .expect("a TCP endpoint the world bound");
-            let peer = sim.tcp_stand_in_dialling(host(3), at, 0xc1, role);
-            sim.turns_until("the listener to hold the peer's face", || {
-                listener.faces_up() == 1
-            });
-            sim.turns_to_rest();
+            let peer = stand_in_client(&sim, &listener, &endpoint, role);
             peer.send(Command::PushById(41, None, b"undeclared"));
             peer.push("lab/mark", b"mark");
             sim.turns_until("the listener to hear the literal put", || {
@@ -512,15 +496,7 @@ fn heard_past_an_undeclared_id(
     sim.stand_ins_hold(dictionary());
     let (listener, endpoint) = listener(sim, Some(dictionary()), KeyWireForm::Shared);
     let heard = hear(&listener, "lab/**", WireKey::literal());
-    let at = endpoint
-        .strip_prefix("tcp/")
-        .and_then(|at| at.parse().ok())
-        .expect("a TCP endpoint the world bound");
-    let peer = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
-    sim.turns_until("the listener to hold the peer's face", || {
-        listener.faces_up() == 1
-    });
-    sim.turns_to_rest();
+    let peer = stand_in_client(sim, &listener, &endpoint, WhatAmI::Client);
     if let Some(key) = declared {
         peer.send(Command::DeclareKeyexpr(id, key));
     }
@@ -567,41 +543,74 @@ fn an_id_a_peer_takes_back_names_the_dictionarys_key_again() {
     });
 }
 
+/// A stand-in of the role `whatami` that dials `endpoint` from the host of [`dialler`], its face up
+/// at `listener` and the world at rest.
+fn stand_in_client(
+    sim: &Sim,
+    listener: &HandedSession,
+    endpoint: &str,
+    whatami: WhatAmI,
+) -> super::sim::StandIn {
+    let at = endpoint
+        .strip_prefix("tcp/")
+        .and_then(|at| at.parse().ok())
+        .expect("a TCP endpoint the world bound");
+    let peer = sim.tcp_stand_in_dialling(host(3), at, 0xc1, whatami);
+    sim.turns_until("the listener to hold the stand-in's face", || {
+        listener.faces_up() == 1
+    });
+    sim.turns_to_rest();
+    peer
+}
+
+/// A session that holds no dictionary drops a put its peer names by an id it never declared, and
+/// is sent none such by a node that holds one, though the node's program names the key by the id:
+/// that node hears no dictionary announced and names the key whole. Turned red by a link that names
+/// keys by the dictionary to a peer that announced none (`LinkKeys::form`), whose put is lost.
 #[test]
 #[cfg(feature = "push")]
 fn a_session_without_the_dictionary_drops_a_put_by_a_shared_id() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, endpoint) = listener(&sim, None, KeyWireForm::Declared);
-        let heard = hear(&listener, "lab/**", WireKey::literal());
-        let client = dialler(&sim, &listener, &endpoint);
-        client
-            .publish_on_wire_all(
-                "lab/rig/alpha",
-                &WireKey::aliased(41, None),
-                b"one",
-                &remote(),
-            )
-            .expect("a put the link carries");
-        // The literal put after it on the same reliable link is the mark that the first has arrived.
-        client
-            .publish_on_wire_all("lab/mark", &WireKey::literal(), b"mark", &remote())
-            .expect("a put the link carries");
-        sim.turns_until("the listener to hear the literal put", || {
-            !heard.lock().unwrap().is_empty()
-        });
-        assert_eq!(
-            *heard.lock().unwrap(),
-            ["lab/mark"],
-            "an id the session was never declared, with no dictionary, names nothing"
-        );
+        for by_a_node in [false, true] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listener(&sim, None, KeyWireForm::Declared);
+            let heard = hear(&listener, "lab/**", WireKey::literal());
+            // The literal put after it on the same reliable link is the mark that the first has
+            // arrived.
+            if by_a_node {
+                let client = dialler(&sim, &listener, &endpoint);
+                let by_id = WireKey::aliased(41, None);
+                for (key, wire) in [("lab/rig/alpha", by_id), ("lab/mark", WireKey::literal())] {
+                    client
+                        .publish_on_wire_all(key, &wire, b"value", &remote())
+                        .expect("a put the link carries");
+                }
+                sim.turns_until("the listener to hear the literal put", || {
+                    heard.lock().unwrap().iter().any(|key| key == "lab/mark")
+                });
+                assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha", "lab/mark"]);
+                continue;
+            }
+            let peer = stand_in_client(&sim, &listener, &endpoint, WhatAmI::Client);
+            peer.send(Command::PushById(41, None, b"one"));
+            peer.push("lab/mark", b"mark");
+            sim.turns_until("the listener to hear the literal put", || {
+                !heard.lock().unwrap().is_empty()
+            });
+            assert_eq!(
+                *heard.lock().unwrap(),
+                ["lab/mark"],
+                "an id the session was never declared, with no dictionary, names nothing"
+            );
+        }
     });
 }
 
-/// Which of the listener's write filters a subscriber the client declares by the dictionary's id
+/// Which of the listener's write filters a subscriber a peer declares by the dictionary's id
 /// opens: the one on its key, and the one on a key no subscriber declares. A second subscriber
 /// declared as the literal after it, and the filter on its key, are the mark that the first has
-/// arrived.
+/// arrived. The peer is a stand-in that announces no dictionary.
+#[cfg(feature = "push")]
 fn filters_a_subscriber_declared_by_id_opens(
     sim: &Sim,
     ids: Option<KeyIds>,
@@ -627,9 +636,9 @@ fn filters_a_subscriber_declared_by_id_opens(
         [by_id, other, mark].map(|id| listener.write_filter_active(id)) == [true; 3],
         "CONTROL: no peer has declared anything yet"
     );
-    let client = dialler(sim, &listener, &endpoint);
-    let _by_id = hear(&client, "lab/rig/alpha", WireKey::aliased(41, None));
-    let _mark = hear(&client, "lab/mark", WireKey::literal());
+    let peer = stand_in_client(sim, &listener, &endpoint, WhatAmI::Client);
+    peer.send(Command::DeclareSubscriberById(41, 1));
+    peer.send(Command::DeclareSubscriber(2, "lab/mark"));
     sim.turns_until("the literal declaration to count", || {
         !listener.write_filter_active(mark)
     });
@@ -640,9 +649,11 @@ fn filters_a_subscriber_declared_by_id_opens(
 }
 
 #[test]
+#[cfg(feature = "push")]
 fn a_subscriber_declared_by_a_shared_id_counts_where_the_dictionary_is_held() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
+        sim.stand_ins_hold(dictionary());
         assert_eq!(
             filters_a_subscriber_declared_by_id_opens(
                 &sim,
@@ -655,17 +666,24 @@ fn a_subscriber_declared_by_a_shared_id_counts_where_the_dictionary_is_held() {
     });
 }
 
-/// Where no dictionary is held the id names no key, and the subscriber is one the peer's rows miss
-/// (`RemoteDeclPeer::misses`): every write filter opens, the one on a key no subscriber declares
-/// too, so no put is lost to a declaration that does not resolve.
+/// Where the listener holds no dictionary, or its peer announced none, the id names no key, and the
+/// subscriber is one the peer's rows miss (`RemoteDeclPeer::misses`): every write filter opens, the
+/// one on a key no subscriber declares too, so no put is lost to a declaration that does not
+/// resolve.
 #[test]
+#[cfg(feature = "push")]
 fn a_subscriber_declared_by_a_shared_id_opens_every_filter_where_no_dictionary_is_held() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        assert_eq!(
-            filters_a_subscriber_declared_by_id_opens(&sim, None, KeyWireForm::Declared),
-            (true, true)
-        );
+        for (ids, form) in [
+            (None, KeyWireForm::Declared),
+            (Some(dictionary()), KeyWireForm::Shared),
+        ] {
+            assert_eq!(
+                filters_a_subscriber_declared_by_id_opens(&Sim::new(seed), ids, form),
+                (true, true),
+                "{form:?} (seed {seed:#x})"
+            );
+        }
     });
 }
 
@@ -840,15 +858,27 @@ fn a_session_says_when_its_links_may_name_keys_their_own_way() {
     });
 }
 
-/// What a client that holds no dictionary hears of a put on `lab/rig/alpha`, which the listener's
-/// ABI names as `alpha` says, from a listener whose session form is `shared`, when the listener's
-/// endpoint is stated `endpoint_form` or not stated, followed by a put on `lab/mark`, which no
-/// dictionary entry covers and which every form sends as the literal.
-fn heard_from_a_shared_listener(
+/// The key of a put as its link carried it: an id, 0 for none, and the text after it.
+#[cfg(feature = "push")]
+type PutKey = (ExprId, Option<String>);
+
+/// The key `key` put whole.
+#[cfg(feature = "push")]
+fn put_whole(key: &str) -> PutKey {
+    (0, Some(key.to_owned()))
+}
+
+/// How a listener whose session form is `shared` names a put on `lab/rig/alpha`, which its ABI
+/// names as `alpha` says, to a client that holds the dictionary too, when the listener's endpoint
+/// is stated `endpoint_form` or not stated. A put on `lab/mark` follows, which no dictionary entry
+/// covers and which every form sends whole.
+#[cfg(feature = "push")]
+fn alpha_from_a_shared_listener(
     sim: &Sim,
     endpoint_form: Option<KeyWireForm>,
     alpha: WireKey,
-) -> Vec<String> {
+) -> PutKey {
+    sim.stand_ins_hold(dictionary());
     let at_open = KeyIdsAtOpen {
         ids: Some(dictionary()),
         links: endpoint_form
@@ -856,24 +886,18 @@ fn heard_from_a_shared_listener(
             .unwrap_or_default(),
     };
     let (listener, endpoint) = listener_with(sim, OpenKeyIds::new(at_open), KeyWireForm::Shared);
-    let client = dialler_with(
-        sim,
-        &listener,
-        &endpoint,
-        OpenKeyIds::none(),
-        KeyWireForm::Declared,
-    );
-    let heard = hear(&client, "lab/**", WireKey::literal());
+    let client = stand_in_client(sim, &listener, &endpoint, WhatAmI::Client);
     for (key, wire) in [("lab/rig/alpha", alpha), ("lab/mark", WireKey::literal())] {
         listener
             .publish_on_wire_all(key, &wire, b"value", &remote())
             .expect("a put the link carries");
     }
-    sim.turns_until("the client to hear the literal put", || {
-        heard.lock().unwrap().iter().any(|key| key == "lab/mark")
+    sim.turns_until("the client to be sent both puts", || {
+        client.seen(|seen| seen.push_keys.len()) == 2
     });
-    let heard = heard.lock().unwrap().clone();
-    heard
+    let [first, last] = client.seen(|seen| [seen.push_keys[0].clone(), seen.push_keys[1].clone()]);
+    assert_eq!(last, put_whole("lab/mark"), "CONTROL");
+    first
 }
 
 #[test]
@@ -882,8 +906,8 @@ fn a_link_stated_literal_names_its_keys_whole_under_a_shared_session() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         assert_eq!(
-            heard_from_a_shared_listener(&sim, Some(KeyWireForm::Literal), WireKey::literal()),
-            ["lab/rig/alpha", "lab/mark"]
+            alpha_from_a_shared_listener(&sim, Some(KeyWireForm::Literal), WireKey::literal()),
+            put_whole("lab/rig/alpha")
         );
     });
 }
@@ -894,69 +918,66 @@ fn a_link_left_to_the_shared_session_names_its_keys_by_the_dictionary() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         assert_eq!(
-            heard_from_a_shared_listener(&sim, None, WireKey::literal()),
-            ["lab/mark"],
-            "CONTROL: the shared form sent the dictionary's id, which a client without it drops"
+            alpha_from_a_shared_listener(&sim, None, WireKey::literal()),
+            (41, None),
+            "CONTROL: the shared form sends the dictionary's id"
         );
     });
 }
 
 /// A link stated `declared` sends what a build without the dictionary sends, so a key the ABI names
-/// by the dictionary's id goes as the literal there, which a client without the dictionary reads.
+/// by the dictionary's id goes as the literal there.
 #[test]
 #[cfg(feature = "push")]
 fn a_link_stated_declared_names_a_key_the_abi_named_by_a_shared_id_whole() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         assert_eq!(
-            heard_from_a_shared_listener(
+            alpha_from_a_shared_listener(
                 &sim,
                 Some(KeyWireForm::Declared),
                 WireKey::aliased(41, None)
             ),
-            ["lab/rig/alpha", "lab/mark"]
+            put_whole("lab/rig/alpha")
         );
     });
 }
 
 /// The CONTROL of [`a_link_stated_declared_names_a_key_the_abi_named_by_a_shared_id_whole`]: a
-/// link left to the shared session sends the same key by the dictionary's id, which a client
-/// without the dictionary drops.
+/// link left to the shared session sends the same key by the dictionary's id.
 #[test]
 #[cfg(feature = "push")]
 fn a_link_left_to_the_shared_session_names_a_key_the_abi_named_by_a_shared_id_by_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         assert_eq!(
-            heard_from_a_shared_listener(&sim, None, WireKey::aliased(41, None)),
-            ["lab/mark"]
+            alpha_from_a_shared_listener(&sim, None, WireKey::aliased(41, None)),
+            (41, None)
         );
     });
 }
 
 /// A plain put a write filter lets through names its key as the link's key-wire form says, as the
 /// general publish does: a link stated `literal` is sent the whole key though the put names it by
-/// the dictionary's id, which the client at the other end, holding no dictionary, cannot read. The
-/// CONTROL is the put on a key no entry covers, which every form sends whole.
+/// the dictionary's id, which the client at the other end holds too. The CONTROL is the same put on
+/// a link left to the shared session, which goes by the id, and the put on a key no entry covers,
+/// which every form sends whole.
 #[test]
 #[cfg(feature = "push")]
 fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
-    each_seed(|seed| {
+    let named_under = |seed, stated: Option<KeyWireForm>| {
         let sim = Sim::new(seed);
+        sim.stand_ins_hold(dictionary());
         let at_open = KeyIdsAtOpen {
             ids: Some(dictionary()),
-            links: vec![(listen_at(), KeyWireForm::Literal)],
+            links: stated
+                .map(|form| vec![(listen_at(), form)])
+                .unwrap_or_default(),
         };
         let (listener, endpoint) =
             listener_with(&sim, OpenKeyIds::new(at_open), KeyWireForm::Shared);
-        let client = dialler_with(
-            &sim,
-            &listener,
-            &endpoint,
-            OpenKeyIds::none(),
-            KeyWireForm::Declared,
-        );
-        let heard = hear(&client, "lab/**", WireKey::literal());
+        let client = stand_in_client(&sim, &listener, &endpoint, WhatAmI::Client);
+        client.send(Command::DeclareSubscriber(1, "lab/**"));
         // Each filter's row names its puts as its entity was declared: the first by the
         // dictionary's id, the second whole.
         let filters = [
@@ -980,7 +1001,7 @@ fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
         sim.turns_until("the client's subscriber to open the filters", || {
             filters
                 .iter()
-                .any(|(_, filter)| !listener.write_filter_active(*filter))
+                .all(|(_, filter)| !listener.write_filter_active(*filter))
         });
         let params = PublishOptions::put()
             .plain_put_params()
@@ -994,38 +1015,68 @@ fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
                 "{key} goes plain"
             );
         }
-        sim.turns_until("the client to hear the literal put", || {
-            heard.lock().unwrap().iter().any(|key| key == "lab/mark")
+        sim.turns_until("the client to be sent both puts", || {
+            client.seen(|seen| seen.push_keys.len()) == 2
         });
-        assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha", "lab/mark"]);
+        client.seen(|seen| seen.push_keys.clone())
+    };
+    each_seed(|seed| {
+        for (stated, alpha) in [
+            (Some(KeyWireForm::Literal), put_whole("lab/rig/alpha")),
+            (None, (41, None)),
+        ] {
+            assert_eq!(
+                named_under(seed, stated),
+                [alpha, put_whole("lab/mark")],
+                "the endpoint stated {stated:?} (seed {seed:#x})"
+            );
+        }
     });
 }
 
+/// A link a session under `shared` dialled names a key as its endpoint is stated, to a peer that
+/// holds the dictionary: whole under `declared`, as the ABI names it. The CONTROL is the link left
+/// to the session, which names it by the id.
 #[test]
 #[cfg(feature = "push")]
 fn a_dialled_link_stated_declared_keeps_the_abis_form_under_a_shared_session() {
+    let dialled = format!("udp/{STAND_IN_AT}");
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, endpoint) = listener(&sim, None, KeyWireForm::Declared);
-        let heard = hear(&listener, "lab/**", WireKey::literal());
-        let at_open = KeyIdsAtOpen {
-            ids: Some(dictionary()),
-            links: vec![(endpoint.clone(), KeyWireForm::Declared)],
-        };
-        let client = dialler_with(
-            &sim,
-            &listener,
-            &endpoint,
-            OpenKeyIds::new(at_open),
-            KeyWireForm::Shared,
-        );
-        client
-            .publish_on_wire_all("lab/rig/alpha", &WireKey::literal(), b"value", &remote())
-            .expect("a put the link carries");
-        sim.turns_until("the listener to hear the put", || {
-            !heard.lock().unwrap().is_empty()
-        });
-        assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha"]);
+        for (stated, alpha) in [
+            (Some(KeyWireForm::Declared), put_whole("lab/rig/alpha")),
+            (None, (41, None)),
+        ] {
+            let sim = Sim::new(seed);
+            sim.stand_ins_hold(dictionary());
+            let peer =
+                sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+            let at_open = KeyIdsAtOpen {
+                ids: Some(dictionary()),
+                links: stated
+                    .map(|form| vec![(dialled.clone(), form)])
+                    .unwrap_or_default(),
+            };
+            let engine = sim
+                .open_ip_keyed(
+                    SESSION_HOST,
+                    client_config().dial(vec![dialled.clone()]),
+                    policy_of(KeyWireForm::Shared),
+                    OpenKeyIds::new(at_open),
+                )
+                .expect("the session opens");
+            sim.reads_until(&engine, "the peer's link", || engine.faces_up() == 1);
+            engine
+                .publish_on_wire_all("lab/rig/alpha", &WireKey::literal(), b"value", &remote())
+                .expect("a put the link carries");
+            sim.reads_until(&engine, "the peer to be sent the put", || {
+                peer.seen(|seen| !seen.push_keys.is_empty())
+            });
+            assert_eq!(
+                peer.seen(|seen| seen.push_keys.clone()),
+                [alpha],
+                "the endpoint stated {stated:?} (seed {seed:#x})"
+            );
+        }
     });
 }
 
@@ -2352,51 +2403,28 @@ fn two_nodes_of_one_dictionary_exchange_a_put_by_id_from_an_address_zid() {
     });
 }
 
-/// Whether a get the client names by an id of its dictionary has ended by the time everything the
-/// listener sent before a mark has reached the client: the listener holds no dictionary and says
-/// so by announcing none, which leaves the client under `shared`, so it cannot run the query, and `listener_policy` says whether it answers it at once. The client puts a mark
-/// after the get on the same reliable link; the listener answers it with a mark of its own, which
-/// the client hears after any final the listener sent first.
-fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> bool {
-    let client_policy = shared_dictionary_policy();
+/// What a client's query by the id 43, which the client never declared, is answered with by the
+/// time everything the listener sent before a mark has reached the client: the listener holds no
+/// dictionary, so it cannot run the query, and `listener_policy` says whether it answers it at once.
+/// The client puts a mark after the query on the same reliable link; the listener answers it with a
+/// mark of its own, which the client is sent after any final the listener sent first.
+#[cfg(all(feature = "push", feature = "queryable"))]
+fn answered_past_the_dictionary(sim: &Sim, listener_policy: SessionPolicy) -> Vec<&'static str> {
     let (listener, endpoint) = fixed_listener(sim, listener_policy, OpenKeyIds::none());
     let marks = hear(&listener, "lab/mark", WireKey::literal());
-    let client = fixed_dialler(sim, &listener, &endpoint, client_policy, dictionary());
-    let back = hear(&client, "lab/back", WireKey::literal());
-    let ended = Arc::new(Mutex::new(0usize));
-    struct End(Arc<Mutex<usize>>);
-    impl Drop for End {
-        fn drop(&mut self) {
-            *self.0.lock().unwrap() += 1;
-        }
-    }
-    let end = End(ended.clone());
-    let issued = client.issue_get(
-        &wz_capi_port::GetOrder::plain(
-            "lab/q",
-            &WireKey::aliased(43, None),
-            wz_capi_port::GetOf::Query(remote_get().ask()),
-        ),
-        None,
-        ReplyCallback::shared(move |_: &ReplyRef<'_>| {
-            let _held = &end;
-        }),
-    );
-    assert_eq!(issued, Ok(1), "one leg for the one face");
-    client
-        .publish_on_wire_all("lab/mark", &WireKey::literal(), b"mark", &remote())
-        .expect("a put the link carries");
+    let client = stand_in_client(sim, &listener, &endpoint, WhatAmI::Client);
+    client.send(Command::QueryById(9, 43, None));
+    client.push("lab/mark", b"mark");
     sim.turns_until("the listener to hear the mark", || {
         !marks.lock().unwrap().is_empty()
     });
     listener
         .publish_on_wire_all("lab/back", &WireKey::literal(), b"back", &remote())
         .expect("a put the link carries");
-    sim.turns_until("the client to hear the mark back", || {
-        !back.lock().unwrap().is_empty()
+    sim.turns_until("the client to be sent the mark back", || {
+        client.seen(|seen| !seen.push_keys.is_empty())
     });
-    let legs_ended = *ended.lock().unwrap();
-    legs_ended == 1
+    client.seen(|seen| seen.answers.clone())
 }
 
 /// Under `query-unanswerable-final = empty-final` a query on an id of a dictionary the listener does
@@ -2404,7 +2432,7 @@ fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> b
 /// reply. The CONTROL is the same listener under `query-unanswerable-final = none`,
 /// zenoh-pico's, whose asker is told nothing. Turned red by a listener that leaves the asker to its timeout.
 #[test]
-#[cfg(feature = "push")]
+#[cfg(all(feature = "push", feature = "queryable"))]
 fn a_query_on_an_id_outside_the_dictionary_ends_at_once() {
     use wz_session_core::policy::QueryUnanswerableFinal;
     let mut policy = shared_dictionary_policy();
@@ -2416,10 +2444,14 @@ fn a_query_on_an_id_outside_the_dictionary_ends_at_once() {
         .select_query_unanswerable_final(QueryUnanswerableFinal::None)
         .expect("policy-selection keeps every value in the test build's domain");
     each_seed(|seed| {
-        assert!(
-            !unanswerable_get_ends_at_once(&Sim::new(seed), silent),
+        assert_eq!(
+            answered_past_the_dictionary(&Sim::new(seed), silent),
+            [""; 0],
             "CONTROL: a listener told to say nothing sends nothing back"
         );
-        assert!(unanswerable_get_ends_at_once(&Sim::new(seed), policy));
+        assert_eq!(
+            answered_past_the_dictionary(&Sim::new(seed), policy),
+            ["final"]
+        );
     });
 }
