@@ -823,7 +823,7 @@ enum Linked {
 }
 
 /// What zenoh-pico's client answers `declaration` once its link is lost and its transport
-/// cleared, or wz's rule where pico has no such session, a link that refused a change being lost
+/// cleared, or wz's rule of a session pico never has, a link that refused a change being lost
 /// from then on: every declaration that sends fails
 /// its first send (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), a key not declared whole being declared first
