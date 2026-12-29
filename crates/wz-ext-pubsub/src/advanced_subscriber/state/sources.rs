@@ -244,22 +244,6 @@ impl<K, V> Sources<K, V> {
             }))
     }
 
-    /// [`Self::rows`], to change.
-    fn rows_mut(&mut self) -> impl Iterator<Item = &mut Row<K, V>> + '_ {
-        let used = self.used;
-        let more = self.more.iter_mut().enumerate();
-        self.own
-            .iter_mut()
-            .take(used)
-            .chain(more.flat_map(move |(block, at)| {
-                let rows = Self::used_in(block, used);
-                // SAFETY: as `Self::rows`'s, the table borrowed for this alone.
-                at.map_or(&mut [][..], |at| unsafe {
-                    core::slice::from_raw_parts_mut(at.as_ptr(), rows)
-                })
-            }))
-    }
-
     /// The row in `slot`, whose block was taken: none past the table's.
     fn row_mut(&mut self, slot: usize) -> Option<&mut Row<K, V>> {
         if slot < OWN_ROWS {
@@ -313,6 +297,13 @@ impl<K, V> Sources<K, V> {
         Some((block, unsafe { at.add(rows_of(block)) }.cast()))
     }
 
+    /// Where the rows past the subscriber's own lie: every block taken of a [`Room`], for as long as
+    /// the table stands.
+    #[cfg(feature = "advanced-recovery")]
+    pub(super) fn blocks(&self) -> impl Iterator<Item = NonNull<u8>> + Clone + '_ {
+        self.more.iter().flatten().map(|at| at.cast())
+    }
+
     /// Count a sample that went on unordered for want of a row for its source, and answer how many
     /// did where the log is to be told ([`Doublings::count`]).
     pub(super) fn count_unordered(&mut self) -> Option<u32> {
@@ -340,7 +331,11 @@ impl<K, V> Drop for Sources<K, V> {
         // A source that holds nothing leaves nothing to walk the table for as it goes, and the
         // memory its blocks lie in may have gone back before it.
         if core::mem::needs_drop::<(K, V)>() {
-            self.rows_mut().for_each(Row::let_go);
+            for slot in 0..self.used {
+                if let Some(row) = self.row_mut(slot) {
+                    row.let_go();
+                }
+            }
         }
         #[cfg(not(feature = "advanced-recovery"))]
         for (block, at) in self.more.iter().enumerate() {
@@ -467,20 +462,28 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         }
     }
 
-    /// The row in `slot`, among the rows that have held a source, with its tag: `None` past them,
-    /// and no source for a row that holds none now. What a walk of the rows that lets the table go
-    /// between two of its steps reads each row by.
+    /// The first source in a slot from `from` on, with its tag and key, `from` moved past it:
+    /// `None` past the last. Every walk of the sources goes by it, whether it holds the table from
+    /// one step to the next or lets it go between them.
+    // Out of line: a walk written over the rows where they lie, in the table and in each of its
+    // blocks, is laid out once for each of the two, in every walk.
     #[cfg(feature = "advanced-recovery")]
-    pub(super) fn at_slot_mut(&mut self, slot: usize) -> Option<(SourceTag, Option<(&K, &mut V)>)> {
-        if slot >= self.used {
-            return None;
-        }
-        let row = self.row_mut(slot)?;
-        let tag = SourceTag {
-            slot,
-            generation: row.generation,
+    #[inline(never)]
+    pub(super) fn next_held(&mut self, from: &mut usize) -> Option<(SourceTag, &K, &mut V)> {
+        let slot = loop {
+            let slot = *from;
+            if slot >= self.used {
+                return None;
+            }
+            *from = slot + 1;
+            if self.row_mut(slot).is_some_and(|row| row.held) {
+                break slot;
+            }
         };
-        Some((tag, row.source_mut()))
+        let row = self.row_mut(slot)?;
+        let generation = row.generation;
+        let (key, value) = row.source_mut()?;
+        Some((SourceTag { slot, generation }, key, value))
     }
 
     /// The row `tag` names, while it holds the source the tag was made for: none once that source
@@ -492,31 +495,19 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
             .source_mut()
     }
 
-    /// Every row, with its tag and key, in the order of the slots.
-    #[cfg(feature = "advanced-recovery")]
-    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (SourceTag, &K, &mut V)> + '_ {
-        self.rows_mut().enumerate().filter_map(|(slot, row)| {
-            let generation = row.generation;
-            let (key, value) = row.source_mut()?;
-            Some((SourceTag { slot, generation }, key, value))
-        })
-    }
-
     /// Keep the rows `keep(tag, key, state)` says to and let the others go, each named by its tag
     /// as it held the source; the answer is how many went.
     #[cfg(feature = "advanced-retention")]
     pub(super) fn retain(&mut self, mut keep: impl FnMut(SourceTag, &K, &mut V) -> bool) -> usize {
-        let mut gone = 0;
-        for (slot, row) in self.rows_mut().enumerate() {
-            let generation = row.generation;
-            let goes = match row.source_mut() {
-                Some((key, value)) => !keep(SourceTag { slot, generation }, key, value),
-                None => false,
-            };
-            if goes {
+        let (mut gone, mut slot) = (0, 0);
+        while let Some((tag, key, value)) = self.next_held(&mut slot) {
+            if keep(tag, key, value) {
+                continue;
+            }
+            if let Some(row) = self.row_mut(tag.slot) {
                 row.let_go();
                 // A tag made before names the row no more.
-                row.generation = generation.wrapping_add(1);
+                row.generation = tag.generation.wrapping_add(1);
                 gone += 1;
             }
         }
@@ -691,8 +682,32 @@ mod tests {
             let tag = table.tag(never_held);
             assert!(table.tagged_mut(tag).is_none(), "it holds no source");
         }
-        let walked: Vec<SourceTag> = table.iter_mut().map(|(tag, _, _)| tag).collect();
+        let mut slot = 0;
+        let walked: Vec<SourceTag> =
+            core::iter::from_fn(|| table.next_held(&mut slot).map(|(tag, ..)| tag)).collect();
         assert_eq!(walked, [table.tag(0), table.tag(1), table.tag(2)]);
+    }
+
+    /// A walk meets each source once, in the order of the slots, in the subscriber's own rows and in
+    /// each block past them, from the slot it is begun at. Turned red by a walk that stops at the end
+    /// of the own rows, or one that meets a block's first row twice.
+    #[cfg(feature = "advanced-recovery")]
+    #[test]
+    fn a_walk_meets_the_sources_of_every_block_once() {
+        let rows = caps::MAX_ADVANCED_SOURCES;
+        let mut table = Sources::new();
+        for key in 0..rows {
+            meet(&mut table, key);
+        }
+        for first in [0, 1, rows - 1, rows] {
+            let mut slot = first;
+            let mut walked = Vec::new();
+            while let Some((tag, key, value)) = table.next_held(&mut slot) {
+                assert_eq!((tag.slot(), *key, slot), (*key, *value, *key + 1));
+                walked.push(*key);
+            }
+            assert!(walked.into_iter().eq(first..rows), "from slot {first}");
+        }
     }
 
     /// A tag read back from its word is the tag, for each slot of the table and a generation moved
@@ -760,8 +775,10 @@ mod tests {
         assert_eq!(table.retain(|tag, _, _| tag.slot() != 1), 1);
         assert_eq!(meet(&mut table, 9), Some(1), "the row let go comes first");
         assert_eq!(meet(&mut table, 10), Some(3), "then the first never held");
+        let mut slot = 0;
+        let held = core::iter::from_fn(|| table.next_held(&mut slot).map(|(_, key, _)| *key));
         assert!(
-            table.iter_mut().map(|(_, key, _)| *key).eq([0, 9, 2, 10]),
+            held.eq([0, 9, 2, 10]),
             "the rows held, in the order of the slots"
         );
     }

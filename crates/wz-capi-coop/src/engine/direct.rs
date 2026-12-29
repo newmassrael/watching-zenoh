@@ -3148,14 +3148,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         match room.lent {
             #[cfg(feature = "liveliness-get")]
             TokenLent::Token { interest_id, get } => {
-                let key = room.news.sample().keyexpr;
                 self.engine.hand_token(
                     held,
                     face,
                     (interest_id, get),
                     #[cfg(wz_leaves_answers)]
                     &mut self.records.answers.taken,
-                    key,
+                    room.news.sample(),
                 );
             }
             TokenLent::News {

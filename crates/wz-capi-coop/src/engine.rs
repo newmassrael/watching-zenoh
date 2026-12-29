@@ -17846,6 +17846,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(any(feature = "app-transport", feature = "lookup-walk"))]
                 config,
                 limits,
+                #[cfg(wz_rows_late)]
+                kinds: counts.kinds,
                 texts: endpoints,
                 judged,
                 #[cfg(all(feature = "grow-with-peers", feature = "reassembly-router"))]
@@ -20341,32 +20343,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How often the session's own due was read since the open (`Timing::quiet_due_us`): what a test
     /// of the cost of a hold counts. Read under the lock, whose drop reads nothing it changed.
-    #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "declare",
+        any(feature = "listen", feature = "group")
+    ))]
     pub(crate) fn due_readings(&self) -> usize {
         self.lock().0.engine.due_readings.get()
     }
 
-    /// Run `held` while the caller's thread holds the session's send lock: what a test of the
-    /// send-lock form holds it with, to see a send wait for it and the session go on without it.
-    #[cfg(all(test, feature = "std", wz_send_lock))]
-    pub(crate) fn holding_the_send_lock<R>(&self, held: impl FnOnce() -> R) -> R {
-        let _send = self.send_held();
-        held()
+    /// Whether the drop of a row the session took out of its tables is under way
+    /// (`RowReleases::settled`): what a test waits on to see an undeclaration on another thread
+    /// past its take of the row, where nothing but a call of the row in flight is left to wait for.
+    #[cfg(all(test, wz_send_lock, wz_push_runs, feature = "push", feature = "listen"))]
+    pub(crate) fn lets_a_row_go(&self) -> bool {
+        !self.releases().settled()
     }
 
-    /// [`Self::holding_the_send_lock`] whose `held` is handed whether a thread may be waiting
-    /// for the hold (`MutexGuard::is_awaited`): what a test waits on to see another thread stand
-    /// behind the lock, with no time read.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "push",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        wz_send_lock,
-        wz_in_place
-    ))]
+    /// Run `held` while the caller's thread holds the session's send lock: what a test of the
+    /// send-lock form holds it with, to see a send wait for it and the session go on without it.
+    /// `held` is handed whether a thread may be waiting for the hold (`MutexGuard::is_awaited`):
+    /// what the test waits on to see another thread stand behind the lock, with no time read.
+    #[cfg(all(test, wz_send_lock))]
     pub(crate) fn holding_the_send_lock_awaited<R>(
         &self,
         held: impl FnOnce(&dyn Fn() -> bool) -> R,
