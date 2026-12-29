@@ -681,7 +681,8 @@ mod tests {
         use crate::cache_arena::{first_bytes, table_bytes};
         use wz_heap::late_commit::{recorded, LateBlock, LateRef, OpenCommit};
         const PLACES: usize = 4;
-        const OWN: usize = table_bytes(64 * 1024);
+        // Longer than a place's bytes: an arena borrows no more of one than it has itself.
+        const OWN: usize = table_bytes(2 * HOLD_BACK_BYTES);
         const PLACE: &HoldBackPlace = &HoldBackPlace::past(Layout::new::<[u64; 40]>());
         let stride = PLACE.layout().size();
         let own_at = PLACES * stride;
