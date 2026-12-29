@@ -97,7 +97,11 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     links as it may. A listener whose link-refusal policy is
                     fin, the default, says nothing where its link has an end to
                     read, as over tcp/ and tls/: its refusal is told here as
-                    _CLOSED_BY_PEER, or as _RESET */
+                    _CLOSED_BY_PEER, or as _RESET. close-with-reason says it,
+                    at a cost to a client of zenoh-pico: one that lost its link
+                    and dials again reads the reason as a cause to stop, and
+                    dials no more when there is room; where the link only ends
+                    it dials each second until it is taken */
 #define ZEXT_LINK_CAUSE_PEER_REFUSED ((zext_cause_kind_t)14) /* the peer closed
                     the handshake for another reason, a version it does not
                     speak among them. native: the reason its Close named */
