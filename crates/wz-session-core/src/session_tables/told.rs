@@ -28,6 +28,8 @@
 use core::cell::Cell;
 #[cfg(feature = "told-rows")]
 use core::ops::Range;
+#[cfg(feature = "told-rows")]
+use core::ptr::NonNull;
 
 use crate::bounded::ZeroEmpty;
 use crate::caps;
@@ -1024,18 +1026,112 @@ impl RowPlaces {
     }
 }
 
-/// What a build that keeps told sets reads over every row of its tables: which rows are told, which of
-/// them went, and what the faces may be owed. Each row's own set lies in the row ([`RowTold`]), so a
-/// declaration's first told face writes no place its row does not lie in.
+/// The sets of rows a build that keeps told sets reads over every row of its tables: as long as the
+/// tables' bounds, and none but their first words written until a table holds more rows than a word
+/// has bits.
 #[cfg(feature = "told-rows")]
 #[derive(Default)]
-pub struct ToldRows<const WORDS: usize> {
+pub struct RowSets {
     /// The places of each table whose told set names a face: a forget walks these, the rows told, and
     /// not the table's bound.
     named: RowPlaces,
     /// The places of each table whose row went and owes its retraction: what a face is owed first, and
     /// the slots held for them, are read off these, the debts, and not off the table's bound.
     gone: RowPlaces,
+}
+
+#[cfg(feature = "told-rows")]
+impl RowSets {
+    /// The sets of no row.
+    const NONE: Self = Self {
+        named: RowPlaces([0; PLACE_WORDS]),
+        gone: RowPlaces([0; PLACE_WORDS]),
+    };
+}
+
+// SAFETY: at all zero bytes neither set names a row.
+#[cfg(feature = "told-rows")]
+unsafe impl ZeroEmpty for RowSets {}
+
+/// Where a [`ToldRows`] keeps its [`RowSets`]: in itself, or where its engine laid them out.
+#[cfg(feature = "told-rows")]
+pub trait HoldsRowSets: ZeroEmpty + Default {
+    /// The sets.
+    fn sets(&self) -> &RowSets;
+
+    /// The sets, to write: `None` where the engine has laid none out yet, before any row is told.
+    fn sets_mut(&mut self) -> Option<&mut RowSets>;
+}
+
+#[cfg(feature = "told-rows")]
+impl HoldsRowSets for RowSets {
+    fn sets(&self) -> &RowSets {
+        self
+    }
+
+    fn sets_mut(&mut self) -> Option<&mut RowSets> {
+        Some(self)
+    }
+}
+
+/// The sets of a state whose engine lays them out apart from it ([`SessionTables::keep_row_sets_at`]),
+/// so that their words no row wrote part none of the fields an open writes.
+#[cfg(feature = "told-rows")]
+#[derive(Default)]
+pub struct RowSetsApart(Option<NonNull<RowSets>>);
+
+// SAFETY: at all zero bytes no sets are laid out, the null pointer being `None`.
+#[cfg(feature = "told-rows")]
+unsafe impl ZeroEmpty for RowSetsApart {}
+
+// SAFETY: the handle reaches its sets alone (`SessionTables::keep_row_sets_at`), as a `Box` does, and
+// they are words.
+#[cfg(feature = "told-rows")]
+unsafe impl Send for RowSetsApart {}
+// SAFETY: as `Send`: a shared handle hands out shared references alone.
+#[cfg(feature = "told-rows")]
+unsafe impl Sync for RowSetsApart {}
+
+#[cfg(feature = "told-rows")]
+impl HoldsRowSets for RowSetsApart {
+    fn sets(&self) -> &RowSets {
+        match self.0 {
+            // SAFETY: the sets stand for as long as the tables and are reached through this handle
+            // alone (`SessionTables::keep_row_sets_at`).
+            Some(at) => unsafe { at.as_ref() },
+            None => &RowSets::NONE,
+        }
+    }
+
+    fn sets_mut(&mut self) -> Option<&mut RowSets> {
+        // SAFETY: as `sets`; the handle is borrowed alone.
+        self.0.map(|mut at| unsafe { at.as_mut() })
+    }
+}
+
+#[cfg(feature = "told-rows")]
+impl<F, P: Storage, const WORDS: usize> SessionTables<F, P>
+where
+    F: RowCallbacks<Told = ToldRows<WORDS, RowSetsApart>>,
+{
+    /// Keep the sets of the rows told and gone at `at` from here on.
+    ///
+    /// # Safety
+    /// `at` points at a `RowSets` of all zero bytes, aligned, that nothing but these tables reaches
+    /// and that neither moves nor is given back while they stand. No row was told before.
+    pub unsafe fn keep_row_sets_at(&mut self, at: NonNull<RowSets>) {
+        self.told.rows = RowSetsApart(Some(at));
+    }
+}
+
+/// What a build that keeps told sets reads over every row of its tables: which rows are told, which of
+/// them went (`Sets`, in the state or apart from it), and what the faces may be owed. Each row's own
+/// set lies in the row ([`RowTold`]), so a declaration's first told face writes no place its row does
+/// not lie in.
+#[cfg(feature = "told-rows")]
+#[derive(Default)]
+pub struct ToldRows<const WORDS: usize, Sets = RowSets> {
+    rows: Sets,
     owes: FaceBits<WORDS>,
     /// The faces whose link came up, each as it is forgotten: the faces a change of the
     /// declarations may be owed to, so that once each is told everything none may be owed.
@@ -1055,10 +1151,10 @@ pub struct ToldRows<const WORDS: usize> {
 // SAFETY: at all zero bytes no row is told and none went, no face is owed, and no entity was withdrawn
 // (`false`, `0`).
 #[cfg(feature = "told-rows")]
-unsafe impl<const WORDS: usize> ZeroEmpty for ToldRows<WORDS> {}
+unsafe impl<const WORDS: usize, Sets: ZeroEmpty> ZeroEmpty for ToldRows<WORDS, Sets> {}
 
 #[cfg(feature = "told-rows")]
-impl<const WORDS: usize> ToldRows<WORDS> {
+impl<const WORDS: usize, Sets> ToldRows<WORDS, Sets> {
     /// A change of the declarations ends a spell in which no face may be owed anything: every row
     /// is told to every face, so the span of the rows marked is let go of, and the mark of an
     /// entity withdrawn. Here and not as the last
@@ -1081,7 +1177,7 @@ impl<const WORDS: usize> ToldRows<WORDS> {
 
 // SAFETY: as `ZeroEmpty`'s, the zero state tells and owes nothing.
 #[cfg(feature = "told-rows")]
-unsafe impl<const WORDS: usize> ToldState for ToldRows<WORDS> {
+unsafe impl<const WORDS: usize, Sets: HoldsRowSets> ToldState for ToldRows<WORDS, Sets> {
     type Faces = FaceBits<WORDS>;
     type Outlived = crate::row_callback::ListenerKind;
     #[cfg(all(feature = "link-sets", target_pointer_width = "64"))]
@@ -1156,7 +1252,7 @@ unsafe impl<const WORDS: usize> ToldState for ToldRows<WORDS> {
         if self.withdrew {
             return true;
         }
-        !self.gone.is_empty()
+        !self.gone().is_empty()
     }
 
     #[cfg(feature = "entity-change")]
@@ -1170,11 +1266,13 @@ unsafe impl<const WORDS: usize> ToldState for ToldRows<WORDS> {
     }
 
     fn named(&self) -> &RowPlaces {
-        &self.named
+        &self.rows.sets().named
     }
 
     fn name(&mut self, table: ToldTable, place: usize, named: bool) {
-        self.named.mark(table, place, named);
+        if let Some(sets) = self.rows.sets_mut() {
+            sets.named.mark(table, place, named);
+        }
     }
 
     fn forget(&mut self, at: usize) {
@@ -1186,11 +1284,13 @@ unsafe impl<const WORDS: usize> ToldState for ToldRows<WORDS> {
     fn went(&mut self, table: ToldTable, place: usize, row: &RowTold) {
         self.went = after(self.went);
         row.goes(self.went);
-        self.gone.mark(table, place, true);
+        if let Some(sets) = self.rows.sets_mut() {
+            sets.gone.mark(table, place, true);
+        }
     }
 
     fn gone(&self) -> &RowPlaces {
-        &self.gone
+        &self.rows.sets().gone
     }
 
     fn paid(&mut self, table: ToldTable, place: usize, row: &RowTold) -> bool {
@@ -1198,7 +1298,9 @@ unsafe impl<const WORDS: usize> ToldState for ToldRows<WORDS> {
             return false;
         }
         row.goes(0);
-        self.gone.mark(table, place, false);
+        if let Some(sets) = self.rows.sets_mut() {
+            sets.gone.mark(table, place, false);
+        }
         true
     }
 
