@@ -428,6 +428,18 @@ enum Command {
     /// router answers one: the stand-in is then a peer that answers the session's Interests.
     #[cfg(all(feature = "push", feature = "declare"))]
     AnswerSubscriber(u64, wz_session_core::wire_id::EntityId, &'static str),
+    /// Send the message as it is: one no session of this library writes
+    /// (`tests::vouched_peer` builds it).
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "push",
+        feature = "listen",
+        feature = "declare",
+        feature = "query",
+        feature = "queryable",
+        feature = "liveliness-get"
+    ))]
+    Say(Box<NetworkMessage>),
     /// Declare queryable `.0` on the key, complete as `.2` says. Declared only: it answers
     /// nothing, which is all a test of what matches needs. Only the builds whose tests watch or
     /// match a peer's queryables send it: a key's matching listener, the faces' table of a listener
@@ -2109,7 +2121,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                     feature = "queryable"
                                 ))]
                                 // The key the undeclaration names is the entry its view kept.
-                                if let Some((id, rest)) = gone
+                                if let Some((_, id, rest)) = gone
                                     .wire_expr
                                     .as_option()
                                     .map(wz_session_core::declare_ext_keyexpr::ExtKeyexpr::kept)
@@ -3227,6 +3239,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.actions.send_close_with_reason(CloseReason::Generic);
                 self.local.run_until_idle();
                 return false;
+            }
+            #[cfg(all(
+                feature = "shared-key-ids",
+                feature = "push",
+                feature = "listen",
+                feature = "declare",
+                feature = "query",
+                feature = "queryable",
+                feature = "liveliness-get"
+            ))]
+            Command::Say(message) => {
+                let _ = self.actions.send_network_message(*message, true, false);
             }
             Command::Query(rid, key) => {
                 let _ = self.actions.send_request_query(rid, 0, Some(key));

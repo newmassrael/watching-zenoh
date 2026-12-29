@@ -145,13 +145,15 @@ pub fn ext_wireexpr_body_into(
     Some(room.wrapping_sub(left))
 }
 
-/// The key an undeclaration names in its `ext_keyexpr` extension: the id its sender declared it
-/// under (0 for a literal) and its suffix, as the wire holds them. What every reader of the
+/// The key an undeclaration names in its `ext_keyexpr` extension: its id (0 for a literal), the space
+/// the id is of, and its suffix, as the wire holds them. What every reader of the
 /// extension reads, whichever form it came in: the body a view kept, read once by its codec
 /// ([`Self::kept`]), or the entry of an owned chain ([`Self::of_chain`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExtKeyexpr<'a> {
     id: crate::wire_id::ExprId,
+    /// Whether the id is of the sender's space (`M=1`), or of its reader's.
+    senders: bool,
     /// `None` where the body says that no suffix follows its id.
     suffix: Option<&'a [u8]>,
 }
@@ -161,6 +163,7 @@ impl<'a> ExtKeyexpr<'a> {
     pub fn kept(ext: &WireExprExtView<'a>) -> Self {
         Self {
             id: ext.expr.scope,
+            senders: ext.expr.flags & INNER_IS_LOCAL != 0,
             suffix: ext
                 .expr
                 .suffix
@@ -187,15 +190,22 @@ impl<'a> ExtKeyexpr<'a> {
         let behind = rest.get(consumed..)?;
         Some(Self {
             id: crate::wire_id::declared_expr_id(id),
+            senders: inner_header & INNER_IS_LOCAL != 0,
             suffix: (inner_header & INNER_HAS_SUFFIX != 0).then_some(behind),
         })
     }
 
-    /// The id and the suffix, empty for none, or `None` for a suffix that is not text: for a
-    /// reader that keeps the parts and resolves them later
-    /// (`crate::wireexpr_resolve::resolve_ext_parts_in`).
-    pub fn parts(self) -> Option<(crate::wire_id::ExprId, &'a str)> {
+    /// Whether it is named by an id of its reader's space.
+    pub fn names_ours(&self) -> bool {
+        self.id != 0 && !self.senders
+    }
+
+    /// Whether the id is of the sender's space, the id, and the suffix, empty for none; `None` for a
+    /// suffix that is not text: for a reader that keeps the parts and resolves them later
+    /// (`crate::wireexpr_resolve::resolve_parts_in`).
+    pub fn parts(self) -> Option<(bool, crate::wire_id::ExprId, &'a str)> {
         Some((
+            self.senders,
             self.id,
             core::str::from_utf8(self.suffix.unwrap_or_default()).ok()?,
         ))
@@ -215,6 +225,7 @@ pub fn read_ext_keyexpr(exts: Option<&[ExtEntryOwned]>) -> Option<&str> {
         ExtKeyexpr {
             id: 0,
             suffix: Some(suffix),
+            ..
         } => core::str::from_utf8(suffix).ok(),
         // no suffix, or an aliased mapping id → literal-only defer
         _ => None,
@@ -272,7 +283,8 @@ pub fn set_ext_keyexpr_literal(
 /// `table` (c3c-3 B1b) — the
 /// [`resolve_wireexpr`](crate::wireexpr_resolve::resolve_wireexpr) analogue for
 /// the `UndeclareSubscriber` ext form. `id == 0` is the literal suffix verbatim;
-/// `id != 0` is `table[id] + suffix`. `None` when the ext is absent / malformed,
+/// `id != 0` is the key the space its mapping bit names holds under it, with the suffix after it, by
+/// the one rule of a message's wireexpr. `None` when the ext is absent / malformed,
 /// or when an aliased id has no table entry (the peer referenced a mapping it
 /// never declared on this link). Unlike [`read_ext_keyexpr`] (literal-only) this
 /// resolves an ALIASED ext, so a transit linkstate peer can withdraw the right
@@ -280,16 +292,15 @@ pub fn set_ext_keyexpr_literal(
 /// `resolve_wireexpr`).
 ///
 /// `table` is the peer's table in whichever form the build keeps it: a plain
-/// `&HashMap` (a router face) or the [`MappingSpaces`] a session holds, of which
-/// the PEER half is read, since this extension carries no mapping bit.
+/// `&HashMap` (a router face), which holds no id of ours, or the [`MappingSpaces`] a session holds.
 #[cfg(feature = "alloc")]
 pub fn resolve_ext_keyexpr<'a, PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
     exts: Option<&[ExtEntryOwned]>,
     table: impl Into<MappingSpaces<'a, PS, OS>>,
 ) -> Option<String> {
-    let (id, suffix) = ExtKeyexpr::of_chain(exts)?.parts()?;
+    let (senders, id, suffix) = ExtKeyexpr::of_chain(exts)?.parts()?;
     let spaces: MappingSpaces<'a, PS, OS> = table.into();
-    crate::wireexpr_resolve::resolve_ext_parts_in(id, suffix, spaces)
+    crate::wireexpr_resolve::resolve_parts_in(senders, id, Some(suffix), spaces)
 }
 
 /// [`resolve_ext_keyexpr`] without a `String`: the answer is lent from the
@@ -313,22 +324,12 @@ pub fn resolve_ext_keyexpr_into<'k, PS: crate::bounded::Storage, OS: crate::boun
 pub fn resolve_ext_keyexpr_in<'k, PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
     named: Option<ExtKeyexpr<'k>>,
     table: impl Into<MappingSpaces<'k, PS, OS>>,
-    mut out: crate::wireexpr_resolve::KeyexprOut<'k>,
+    out: crate::wireexpr_resolve::KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, crate::wireexpr_resolve::KeyexprPastBound> {
-    use crate::wireexpr_resolve::KeyexprPastBound;
-    let Some((id, suffix)) = named.and_then(ExtKeyexpr::parts) else {
+    let Some((senders, id, suffix)) = named.and_then(ExtKeyexpr::parts) else {
         return Ok(None);
     };
-    if id == 0 {
-        return Ok(Some(suffix));
-    }
-    let Some(base) = table.into().peer_literal(id) else {
-        return Ok(None);
-    };
-    out.clear();
-    out.push_str(base).map_err(|_| KeyexprPastBound)?;
-    out.push_str(suffix).map_err(|_| KeyexprPastBound)?;
-    Ok(Some(out.into_str()))
+    crate::wireexpr_resolve::resolve_plain_parts(senders, id, Some(suffix), table.into(), out)
 }
 
 #[cfg(all(test, feature = "alloc"))]
@@ -360,31 +361,34 @@ mod tests {
             entry[0] |= Z;
             entry
         };
-        // The id and the suffix a kept key names.
-        type Names = Option<(u16, &'static str)>;
+        // Whether the id is the sender's, the id and the suffix a kept key names.
+        type Names = Option<(bool, u16, &'static str)>;
         // (the chain after the id, what the kept key names)
         let chains: [(alloc::vec::Vec<u8>, Names); 7] = [
             (vec![], None),
-            (key(b'a').to_vec(), Some((0, "a"))),
+            (key(b'a').to_vec(), Some((true, 0, "a"))),
             (
                 [&chained(b'a')[..], &key(b'b')[..]].concat(),
-                Some((0, "b")),
+                Some((true, 0, "b")),
             ),
             (vec![KEYEXPR_EXT_ID | EXT_ENC_ZBUF, 1, 0], None),
-            ([&chained(b'a')[..], &[0x0C][..]].concat(), Some((0, "a"))),
+            (
+                [&chained(b'a')[..], &[0x0C][..]].concat(),
+                Some((true, 0, "a")),
+            ),
             // The id 300 alone, and with a suffix after it.
             (
                 vec![KEYEXPR_EXT_HEADER, 3, INNER_IS_LOCAL, 0xAC, 0x02],
-                Some((300, "")),
+                Some((true, 300, "")),
             ),
             (
                 vec![KEYEXPR_EXT_HEADER, 4, INNER_HAS_SUFFIX, 0xAC, 0x02, b'c'],
-                Some((300, "c")),
+                Some((false, 300, "c")),
             ),
         ];
         let said = |named: Option<ExtKeyexpr<'_>>| {
-            let (id, suffix) = named?.parts()?;
-            Some((id, String::from(suffix)))
+            let (senders, id, suffix) = named?.parts()?;
+            Some((senders, id, String::from(suffix)))
         };
         macro_rules! kept_and_walked {
             ($view:ty, $wire:expr) => {{
@@ -422,7 +426,7 @@ mod tests {
                 assert_eq!(kept, walked, "{wire:02x?}");
                 assert_eq!(
                     kept,
-                    names.map(|(id, suffix)| (id, String::from(suffix))),
+                    names.map(|(senders, id, suffix)| (senders, id, String::from(suffix))),
                     "{wire:02x?}"
                 );
                 named += usize::from(kept.is_some());
@@ -643,8 +647,7 @@ mod tests {
         assert_eq!(resolve_ext_keyexpr(Some(&[truncated]), &table), None);
     }
 
-    /// An aliased `ext_keyexpr` (id 7, suffix `x`); the extension carries no
-    /// mapping bit, so the id is the peer's.
+    /// An aliased `ext_keyexpr` (id 7, suffix `x`) whose mapping bit says the id is the sender's.
     fn aliased_ext() -> Vec<ExtEntryOwned> {
         vec![ExtEntryOwned {
             header: KEYEXPR_EXT_HEADER,
@@ -655,8 +658,8 @@ mod tests {
         }]
     }
 
-    /// The own-space witness of this plane (R311y740). The extension names a key
-    /// through the PEER's table only, so the discriminator is the collision: our
+    /// The own-space witness of this plane (R311y740). The extension's mapping bit names the
+    /// PEER's table, so the discriminator is the collision: our
     /// space holds id 7 as `ours/` and the peer's holds it as `theirs/`, and a
     /// resolution that read OUR space would answer `ours/x` with confidence. Both
     /// forms read the peer's half.
@@ -679,6 +682,40 @@ mod tests {
             Some("theirs/x"),
             "so does the form that composes into a buffer"
         );
+    }
+
+    /// An `ext_keyexpr` whose mapping bit is clear names its key by an id of ours: our space's literal
+    /// where the peer's holds another under the id, and nothing where ours holds none. Turned red by
+    /// the bit not read (`ExtKeyexpr::senders`).
+    #[test]
+    fn an_ext_keyexpr_of_our_space_is_read_in_ours_and_never_in_the_peers() {
+        let mut peer = HashMap::new();
+        peer.insert(7u64, String::from("theirs/"));
+        let mut own: HashMap<crate::wire_id::ExprId, String> = HashMap::new();
+        let ours = |suffix: &[u8]| {
+            let mut body = vec![u8::from(!suffix.is_empty()), 0x07];
+            body.extend_from_slice(suffix);
+            vec![ExtEntryOwned {
+                header: KEYEXPR_EXT_HEADER,
+                body: ExtEntryOwnedVariant::CodecZenohExtZbuf(ExtZbufOwned {
+                    value_len: body.len() as u64,
+                    value: crate::codec_owned::owned_bytes(&body).unwrap(),
+                }),
+            }]
+        };
+        let (with, alone) = (ours(b"x"), ours(b""));
+        let read = |exts: &[ExtEntryOwned], own: &HashMap<crate::wire_id::ExprId, String>| {
+            let spaces = MappingSpaces::with_own(&peer, own);
+            let mut out = crate::wireexpr_resolve::KeyexprBuf::new();
+            let copied = resolve_ext_keyexpr(Some(exts), spaces);
+            let lent = resolve_ext_keyexpr_into(Some(exts), spaces, &mut out).expect("fits");
+            assert_eq!(copied.as_deref(), lent, "both forms read it alike");
+            copied
+        };
+        assert_eq!(read(&with, &own), None, "ours holds no such id");
+        own.insert(7, String::from("ours/"));
+        assert_eq!(read(&with, &own).as_deref(), Some("ours/x"));
+        assert_eq!(read(&alone, &own).as_deref(), Some("ours/"));
     }
 
     /// The anti-vacuity twin: with no own space supplied the same fixture

@@ -9678,10 +9678,11 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
 /// An id neither the peer nor the session declared is read in the dictionary the session's tables
 /// hold, whichever space its `M` bit names, with the tables' space in the pair as with it given
 /// apart from it, the key's end after it or none; and one the dictionary does not name reads as
-/// nothing. A side whose link does not say its peer holds the dictionary reads none of its ids,
-/// however the space is lent. The CONTROL is the pair of the peer's side alone, which holds no
+/// nothing. A side whose link says that its peer numbers its own keys reads an id of our space alone,
+/// and one whose link says nothing reads none, however the space is lent. The CONTROL is the pair of the peer's side alone, which holds no
 /// dictionary. Turned red by a space lent without the dictionary (`SessionTables::own_space`), by
-/// one read of the pair alone (`resolve_rows`), or by one read past what the link says.
+/// one read of the pair alone (`resolve_rows`), or by one read past what the link says
+/// (`PeerHalf::reads_dictionary`).
 #[cfg(all(
     feature = "alloc",
     feature = "storage-profile",
@@ -9689,6 +9690,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
 ))]
 #[test]
 fn an_id_of_the_dictionary_the_tables_hold_is_read_whichever_space_it_is_of() {
+    use crate::driver_loop::DictionaryRead;
     use crate::wireexpr_resolve::{resolve_plain_parts_over, KeyexprBuf, OwnSpace};
     let keys = crate::bounded::InlineKeys;
     let mut tables = of_build::<Calls>();
@@ -9697,8 +9699,10 @@ fn an_id_of_the_dictionary_the_tables_hold_is_read_whichever_space_it_is_of() {
     ));
     let own = tables.declared_space();
     let unread = crate::pubsub::SubscriberPeer::<crate::bounded::Heap>::default();
+    let mut ours = crate::pubsub::SubscriberPeer::<crate::bounded::Heap>::default();
+    read_dictionary(&mut ours, DictionaryRead::Ours);
     let mut peer = crate::pubsub::SubscriberPeer::<crate::bounded::Heap>::default();
-    read_dictionary(&mut peer);
+    read_dictionary(&mut peer, DictionaryRead::Every);
     let read_by = |peer: &crate::pubsub::SubscriberPeer<crate::bounded::Heap>,
                    theirs: bool,
                    id: ExprId,
@@ -9722,6 +9726,11 @@ fn an_id_of_the_dictionary_the_tables_hold_is_read_whichever_space_it_is_of() {
     for theirs in [true, false] {
         for lent in [(true, false), (false, true)] {
             assert_eq!(read_by(&unread, theirs, 41, None, lent), None, "{lent:?}");
+            for (rest, key) in [(None, "lab/a"), (Some("/b"), "lab/a/b")] {
+                let read = read_by(&ours, theirs, 41, rest, lent);
+                let key = (!theirs).then_some(key);
+                assert_eq!(read.as_deref(), key, "theirs {theirs}, {lent:?}");
+            }
             assert_eq!(read(theirs, 41, None, lent).as_deref(), Some("lab/a"));
             assert_eq!(
                 read(theirs, 41, Some("/b"), lent).as_deref(),
@@ -9733,16 +9742,19 @@ fn an_id_of_the_dictionary_the_tables_hold_is_read_whichever_space_it_is_of() {
     }
 }
 
-/// Have `peer` read the dictionary, as the receive of a link whose peer holds it tells it.
+/// Have `peer` read the dictionary for the ids `read` says, as the receive of its link tells it.
 #[cfg(all(
     feature = "alloc",
     feature = "storage-profile",
     feature = "shared-key-ids"
 ))]
-fn read_dictionary(peer: &mut crate::pubsub::SubscriberPeer<crate::bounded::Heap>) {
+fn read_dictionary(
+    peer: &mut crate::pubsub::SubscriberPeer<crate::bounded::Heap>,
+    read: crate::driver_loop::DictionaryRead,
+) {
     use crate::driver_loop::{IterationEvent, KeyTableReading};
     peer.follow_link(IterationEvent::KeyTable(
-        KeyTableReading::UNAGREED.with_dictionary(true),
+        KeyTableReading::UNAGREED.with_dictionary(read),
     ));
 }
 
@@ -9772,7 +9784,7 @@ fn a_declare_is_lent_our_rows_for_an_id_of_ours_and_the_dictionary_for_any() {
     let mut tables = of_build::<Calls>();
     tables.hold_shared_key_ids(Some(ids("lab/a")));
     let mut peer = crate::pubsub::SubscriberPeer::<crate::bounded::Heap>::default();
-    read_dictionary(&mut peer);
+    read_dictionary(&mut peer, crate::driver_loop::DictionaryRead::Every);
     for told in [false, true] {
         for theirs in [true, false] {
             let body = if theirs {

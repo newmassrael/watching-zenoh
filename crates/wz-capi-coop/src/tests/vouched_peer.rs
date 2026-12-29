@@ -22,7 +22,7 @@ use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
-use wz_session_core::policy::{KeyWireForm, RetractionNaming, SessionPolicy};
+use wz_session_core::policy::{InterestAnswer, KeyWireForm, RetractionNaming, SessionPolicy};
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::reply_sink::ReplyRef;
@@ -78,7 +78,7 @@ pub(super) fn named_by(body: &DeclareViewVariant<'_>) -> Option<(&'static str, N
     use wz_session_core::declare_ext_keyexpr::ExtKeyexpr;
     use DeclareViewVariant as V;
     let gone = |key: Option<ExtKeyexpr<'_>>| {
-        let (id, rest) = key?.parts()?;
+        let (_, id, rest) = key?.parts()?;
         let rest = Some(rest).filter(|rest| !rest.is_empty());
         Some((id, rest.map(str::to_owned)))
     };
@@ -144,13 +144,23 @@ fn beside_over_tcp(sim: &Sim, role: WhatAmI) -> (StandIn, EngineHold<IpEngine>) 
 
 /// The session of the role `own` that `config` opens under [`shared_policy`], its link up.
 fn dials(sim: &Sim, own: WhatAmI, config: super::Stated) -> EngineHold<IpEngine> {
+    dials_under(sim, own, config, shared_policy())
+}
+
+/// [`dials`] under `policy`.
+fn dials_under(
+    sim: &Sim,
+    own: WhatAmI,
+    config: super::Stated,
+    policy: SessionPolicy,
+) -> EngineHold<IpEngine> {
     let ids = OpenKeyIds::shared(dictionary());
     let config = config.with(|config| CoopConfig {
         whatami: own,
         ..config
     });
     let engine = sim
-        .open_ip_keyed(SESSION_HOST, config, shared_policy(), ids)
+        .open_ip_keyed(SESSION_HOST, config, policy, ids)
         .expect("the session opens");
     sim.rest(&engine);
     engine
@@ -752,6 +762,242 @@ fn a_put_kept_for_a_vouched_peer_names_an_entry_declared_once_before_it() {
             }
             for held in held {
                 held.release(&*engine);
+            }
+        }
+    });
+}
+
+/// A key as the stand-in names it to the session: an id of the dictionary, of the session's space
+/// (`ours`, `M=0`) or of the stand-in's own.
+fn by_number(ours: bool, id: ExprId) -> wz_session_core::wire::parts::WireexprOwnedVariant {
+    use wz_session_core::wire::parts::{WireexprLocalOwned, WireexprOwnedVariant};
+    if ours {
+        return super::receivers_id(id);
+    }
+    WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
+        id,
+        suffix_len: Default::default(),
+        suffix: Default::default(),
+    })
+}
+
+/// Whether the build lets a session answer its peer's Interests (`interest-answer`).
+fn answers_interests() -> bool {
+    <InterestAnswer as PolicyValue>::DOMAIN.contains(InterestAnswer::On)
+}
+
+/// What the session heard of the key of the dictionary's id 41, `lab/rig/alpha`, from a peer whose
+/// messages of every kind name it by that id, of the session's space or of the peer's own: each
+/// kind it read, with the key where the program is handed one. The peer announces the dictionary
+/// `holds`, and with `apart` declared another key under an id of the session's first.
+fn heard_by_number(
+    seed: u64,
+    holds: Option<KeyIds>,
+    apart: bool,
+    ours: bool,
+) -> Vec<(&'static str, String)> {
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core_test_support as fx;
+    const KEY: &str = KEYS[0];
+    let sim = Sim::new(seed);
+    if let Some(ids) = holds {
+        sim.stand_ins_hold(ids);
+    }
+    let mut policy = shared_policy();
+    if answers_interests() {
+        policy
+            .select_interest_answer(InterestAnswer::On)
+            .expect("a value of the build's domain");
+    }
+    let peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+    let engine = dials_under(&sim, WhatAmI::Peer, sim.config(), policy);
+    if apart {
+        numbers_its_own(&sim, &engine, &peer);
+    }
+    peer.send(Command::MuteInterests);
+    peer.send(Command::Silence);
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let hears = |kind: &'static str| {
+        let into = Arc::clone(&heard);
+        // A reply whose key reads as nothing is handed with none.
+        move |key: &str| {
+            if !key.is_empty() {
+                into.lock().unwrap().push((kind, key.to_owned()));
+            }
+        }
+    };
+    let says = |message| {
+        peer.send(Command::Say(Box::new(message)));
+        sim.rest(&engine);
+    };
+    let declares = |declare| says(NetworkMessage::Declare(Box::new(fx::stamped(declare))));
+
+    let planes = [
+        (FilterPlane::Subscribers, "subscriber"),
+        (
+            FilterPlane::Queryables {
+                complete_required: false,
+            },
+            "queryable",
+        ),
+    ];
+    for (plane, kind) in planes {
+        // One on the key and one beside it: a declaration whose key reads as nothing opens both.
+        let filters = [KEY, "lab/beside"].map(|key| {
+            engine
+                .declare_write_filter(
+                    plane,
+                    key,
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id
+        });
+        let matches = || filters.map(|filter| !engine.write_filter_active(filter));
+        assert_eq!(matches(), [false; 2], "CONTROL: no {kind} yet");
+        declares(match (kind, ours) {
+            ("subscriber", true) => fx::declare(fx::decl_subscriber_nonlocal(1, 41, None)),
+            ("subscriber", false) => fx::declare(fx::decl_subscriber(1, 41, None)),
+            (_, true) => fx::declare(fx::decl_queryable_nonlocal(1, 41, None)),
+            (_, false) => fx::declare(fx::decl_queryable(1, 41, None)),
+        });
+        if matches() == [true, false] {
+            hears(kind)(KEY);
+        }
+    }
+
+    let gets = |of: GetOf<'_>, kind| {
+        let hear = hears(kind);
+        engine
+            .issue_get(
+                &GetOrder::plain(KEY, &WireKey::literal(), of),
+                None,
+                ReplyCallback::shared(move |reply: &ReplyRef<'_>| hear(reply.keyexpr)),
+            )
+            .expect("a get the session issues")
+    };
+    assert_eq!(gets(GetOf::Query(remote_get().ask()), "reply"), 1);
+    sim.rest(&engine);
+    let rid = peer.seen(|seen| *seen.request_ids.last().expect("the query"));
+    let key = wz_session_core::wire_key::WireKey::from_parts(41, None).expect("an id");
+    let mut reply = wz_session_core::response_build::build_response_reply(rid, key, b"answer")
+        .expect("a reply of a few bytes");
+    reply.keyexpr.body = by_number(ours, 41);
+    says(NetworkMessage::Response(Box::new(reply)));
+    peer.send(Command::EndReplies(rid));
+    sim.rest(&engine);
+
+    assert_eq!(gets(GetOf::tokens(5_000), "token of a get"), 1);
+    sim.rest(&engine);
+    let interest = peer.seen(|seen| *seen.interest_ids.last().expect("the tokens' Interest"));
+    let token = |id| match ours {
+        true => fx::declare(fx::decl_token_nonlocal(id, 41, None)),
+        false => fx::declare(fx::decl_token(id, 41, None)),
+    };
+    declares(fx::answering(token(6), interest));
+    declares(fx::answering(fx::declare(fx::decl_final()), interest));
+
+    let hear = hears("token");
+    let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| hear(sample.keyexpr));
+    let hear = hears("push");
+    let subscriber = SubscriberSink::shared(move |sample: &SampleRef<'_>| hear(sample.keyexpr));
+    let hear = hears("request");
+    let queryable = answering(&engine, move |query, _| hear(query.keyexpr));
+    for ask in [
+        ListenerAsk::liveliness_subscriber(false, sink),
+        ListenerAsk::subscriber(Locality::Any, subscriber),
+        ListenerAsk::queryable(Locality::Any, false, false, queryable),
+    ] {
+        engine
+            .declare_entity_on_wire("lab/**", WireKey::literal(), None, ask)
+            .expect("a row is free");
+    }
+    declares(token(7));
+    let mut push = wz_session_core::push_build::build_push_aliased(41, None, b"value")
+        .expect("a put by an id");
+    push.keyexpr.body = by_number(ours, 41);
+    says(NetworkMessage::Push(Box::new(push)));
+    let mut request =
+        wz_session_core::request_build::build_request_query(9, key).expect("a query by an id");
+    request.keyexpr.body = by_number(ours, 41);
+    says(NetworkMessage::Request(Box::new(request)));
+
+    // The tokens, as the entities of a peer's own Interest are told to it unasked.
+    let mut heard = heard.lock().unwrap().clone();
+    let of_program = ListenerAsk::token(());
+    engine
+        .declare_entity_on_wire(KEY, WireKey::literal(), None, of_program)
+        .expect("a row is free");
+    sim.rest(&engine);
+    let told = || {
+        peer.seen(|seen| {
+            let named = seen.names.iter();
+            named.filter(|(kind, _)| *kind == "token").count()
+        })
+    };
+    let before = told();
+    let mut asks = wz_session_core::interest_build::build_interest_liveliness_get(9, 41, None)
+        .expect("an Interest by an id");
+    let Some(wz_codecs::interest::InterestHeaderCOrF::C { body }) = &mut asks.header_c_or_f else {
+        panic!("an Interest of what is declared now");
+    };
+    body.keyexpr = Some(wz_session_core::wire::parts::WireexprOwned {
+        body: by_number(ours, 41),
+    })
+    .into();
+    says(NetworkMessage::Interest(asks));
+    if told() > before {
+        heard.push(("interest", KEY.to_owned()));
+    }
+    heard
+}
+
+/// The kinds a message of a peer's names a key in, in the order [`heard_by_number`] says them; the
+/// last a session reads where it answers Interests.
+const KINDS: [&str; 8] = [
+    "subscriber",
+    "queryable",
+    "reply",
+    "token of a get",
+    "token",
+    "push",
+    "request",
+    "interest",
+];
+
+/// An id of the session's own space is the session's own word for its key, so a message of any kind
+/// that names one of the dictionary's by it is read on that key whatever the peer is: one that
+/// announced no dictionary, before and after it declares another key under an id of it, one of the
+/// same dictionary and one of another. An id of the peer's space is read in the dictionary only
+/// where the peer is taken to hold it. Turned red by a link that reads no id once its peer numbers
+/// its own keys (`LinkKeys::dictionary_read`), or by one that reads the peer's then too
+/// (`PeerHalf::reads_dictionary`).
+#[test]
+fn an_id_of_the_sessions_own_space_is_read_whatever_its_peer_numbers() {
+    let another = || KeyIds::new([(41, "lab/else"), (7, "lab/rig")]).expect("a valid dictionary");
+    each_seed(|seed| {
+        for (holds, apart, reads_theirs) in [
+            (None, false, true),
+            (None, true, false),
+            (Some(dictionary()), false, true),
+            (Some(another()), false, false),
+        ] {
+            for ours in [true, false] {
+                let heard = heard_by_number(seed, holds.clone(), apart, ours);
+                let read = match (ours || reads_theirs, answers_interests()) {
+                    (true, true) => &KINDS[..],
+                    (true, false) => &KINDS[..KINDS.len() - 1],
+                    (false, _) => &[],
+                };
+                let expected: Vec<_> = read
+                    .iter()
+                    .map(|kind| (*kind, KEYS[0].to_owned()))
+                    .collect();
+                let what = format!("apart: {apart}, ours: {ours} (seed {seed:#x})");
+                assert_eq!(heard, expected, "{what}, holds {}", holds.is_some());
             }
         }
     });

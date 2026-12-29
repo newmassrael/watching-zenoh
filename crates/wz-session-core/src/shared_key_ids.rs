@@ -19,9 +19,10 @@
 //!
 //! * An id the dictionary holds names its key in this node's own space too: the node declares
 //!   that key under it and no other (`SessionTables::hold_shared_key_ids`), so an `M=0` id the dictionary
-//!   holds cannot name anything else.
+//!   holds cannot name anything else, and is read in it on every link, whatever the peer numbers its
+//!   own (`LinkKeys::dictionary_read`).
 //! * A receiver reads an id in the space its `M` bit names first, as it does without the
-//!   dictionary, and in the dictionary only when that space does not hold it
+//!   dictionary, and one of the peer's space in the dictionary only when that space does not hold it
 //!   (`MappingSpaces::with_shared` in `wireexpr_resolve`) and its peer is taken to hold the
 //!   dictionary too (`LinkKeys::reads_by_ids`): the peer announced the same one in its handshake
 //!   (`crate::extkeytable`), whatever the link's form, or it announced none and the link is stated
@@ -32,7 +33,7 @@
 //!   was, and the two declared spaces are still never read for each other.
 //! * What a vouched peer declares outweighs the word given for it: one that declares another key
 //!   under an id of the dictionary numbers keys of its own (`LinkKeys::hear_key_declared`), so from
-//!   there on no id of its is read in the dictionary. The link's log says so once. The dictionary's own key declared under
+//!   there on no id of its own space is read in the dictionary. The link's log says so once. The dictionary's own key declared under
 //!   its id is no such word, nor is any key under an id outside the dictionary, which a node of the
 //!   dictionary gives the keys it does not hold.
 //! * A vouched peer is told each entry of the dictionary by a `DeclareKeyExpr` under its id, once on
@@ -2054,6 +2055,20 @@ impl LinkKeys {
         self.peer == PeerIds::Same || self.vouches()
     }
 
+    /// Which ids of the peer's messages, that no declaration names, are read in the dictionary: every
+    /// one where the peer holds it ([`Self::reads_by_ids`]), and those of this node's own space
+    /// whatever the peer numbers its keys: it answers by the ids it was declared
+    /// ([`Self::owes_entry`]).
+    #[cfg(feature = "shared-key-ids")]
+    pub fn dictionary_read(&self) -> crate::driver_loop::DictionaryRead {
+        use crate::driver_loop::DictionaryRead;
+        match self.ids {
+            None => DictionaryRead::Unread,
+            Some(_) if self.reads_by_ids() => DictionaryRead::Every,
+            Some(_) => DictionaryRead::Ours,
+        }
+    }
+
     /// Whether the dictionary is taken to be the peer's on the deployment's word alone: the link is
     /// stated `shared`, and the peer announced none and declared nothing against it
     /// ([`Self::hear_key_declared`]). A peer that does not announce its dictionary, another library's
@@ -3220,6 +3235,8 @@ mod link_keys_tests {
             let mut without = LinkKeys::new(None, form, NOTED);
             assert!(!without.admit_peer_ids(own), "{form:?}");
             assert!(!without.reads_by_ids(), "CONTROL {form:?}: none held");
+            use crate::driver_loop::DictionaryRead;
+            assert_eq!(without.dictionary_read(), DictionaryRead::Unread);
         }
     }
 
@@ -3241,10 +3258,15 @@ mod link_keys_tests {
             assert!(!keys.hear_key_declared(id, key), "{id} {key}");
         }
         assert!(keys.vouches() && keys.reads_by_ids());
+        let read = keys.dictionary_read();
+        assert_eq!(read, crate::driver_loop::DictionaryRead::Every);
         assert!(keys.hear_key_declared(41, "lab/own"));
         assert!(!keys.hear_key_declared(40, "lab/own/too"), "told once");
         let _ = keys.admit_peer_ids(None);
         assert!(!keys.vouches() && !keys.reads_by_ids());
+        // Those of its own space it reads on, as it names keys by them to the peer.
+        let read = keys.dictionary_read();
+        assert_eq!(read, crate::driver_loop::DictionaryRead::Ours);
         assert_eq!(keys.form(), KeyWireForm::Shared);
         let by_id = KeyWire::Shared {
             id: 41,
@@ -3674,7 +3696,7 @@ mod reply_frame_tests {
 #[cfg(all(test, feature = "shared-key-ids", feature = "pubsub-put"))]
 mod registry_tests {
     use super::*;
-    use crate::driver_loop::{IterationEvent, KeyTableReading};
+    use crate::driver_loop::{DictionaryRead, IterationEvent, KeyTableReading};
     use crate::network_message::NetworkMessage;
     use crate::pubsub::SubscriberRegistry;
     use crate::push_build::build_push_aliased;
@@ -3719,7 +3741,10 @@ mod registry_tests {
         registry.set_shared_key_ids(dictionary());
         let tell = |registry: &mut SubscriberRegistry<crate::sink::BoxedSink>, read| {
             registry.follow_link(IterationEvent::KeyTable(
-                KeyTableReading::UNAGREED.with_dictionary(read),
+                KeyTableReading::UNAGREED.with_dictionary(match read {
+                    true => DictionaryRead::Every,
+                    false => DictionaryRead::Ours,
+                }),
             ));
         };
         push_by_id(&mut registry, 41, None);
