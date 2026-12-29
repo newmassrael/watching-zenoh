@@ -706,7 +706,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_open(z_owned_session_t *session,
  * refused ZEXT_ERR_SESSION_NOT_STARTED, an armed task staying armed.
  * @arm-end
  * Since revision @abi-revision(open-start-later).
- * Requires: open-declared. Experimental. */
+ * Requires: open-declared. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_start(const z_loaned_session_t *session);
 
