@@ -36,6 +36,8 @@ const NO_READER_POLICIES: &[&str] = &[
     "routing-face-drive",
     "routing-table-sharing",
     "router-declared-key",
+    // Its row is in the table of a build with a TLS link alone.
+    #[cfg(feature = "tls-material-at-link")]
     "tls-material-at-link",
     // Read as the build decides it: every reader of an endpoint's text takes the one rule.
     "endpoint-pair-rule",
