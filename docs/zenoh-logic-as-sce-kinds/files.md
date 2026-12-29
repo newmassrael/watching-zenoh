@@ -621,6 +621,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/udp_loss.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/unasked.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/untold.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/vouched_peer.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/waiting_replies.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/walk_lookup.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/wire_legality.rs` | excluded: test | Test-only file by its name. |

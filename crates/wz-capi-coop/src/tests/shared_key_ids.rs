@@ -245,15 +245,17 @@ fn a_put_by_a_shared_id_of_the_receivers_space_is_heard_on_an_accepted_face() {
 }
 
 /// An id its peer never declared names the dictionary's key where the peer's handshake announced
-/// the same dictionary, whatever the link's form and the peer's role, and no key where it announced
-/// none: such a peer numbers keys of its own and gives another key that id, so one whose
-/// declaration was lost is not heard on a key it did not name. The CONTROL is the put on a literal
-/// key after it, which every link hears. Turned red by a dictionary read by the link's form or the
-/// peer's role (`LinkKeys::reads_by_ids`), or by a face whose tables do not take the link's report
+/// the same dictionary, whatever the link's form and the peer's role. Where it announced none, it
+/// does so on a link of `shared` alone, by which the deployment vouches for a peer that does not
+/// say what it holds: any other such peer numbers keys of its own and gives another key that id, so
+/// one whose declaration was lost is not heard on a key it did not name. The CONTROL is the put on a
+/// literal key after it, which every link hears. Turned red by a dictionary read of a peer nothing
+/// vouches for, or not read of one that is vouched for or announced it, or by the peer's role
+/// (`LinkKeys::reads_by_ids`), or by a face whose tables do not take the link's report
 /// (`FaceRow::follow_link`).
 #[test]
 #[cfg(feature = "push")]
-fn an_undeclared_id_names_the_dictionarys_key_only_where_the_peer_announced_it() {
+fn an_undeclared_id_names_the_dictionarys_key_where_the_peer_announced_it_or_is_vouched_for() {
     let forms = [
         KeyWireForm::Shared,
         KeyWireForm::Declared,
@@ -267,7 +269,7 @@ fn an_undeclared_id_names_the_dictionarys_key_only_where_the_peer_announced_it()
             .into_iter()
             .flat_map(|form| peers.iter().map(move |peer| (form, *peer)))
         {
-            let expected = match announced {
+            let expected = match announced || form == KeyWireForm::Shared {
                 true => &["lab/rig/alpha", "lab/mark"][..],
                 false => &["lab/mark"],
             };
@@ -564,9 +566,9 @@ fn stand_in_client(
 }
 
 /// A session that holds no dictionary drops a put its peer names by an id it never declared, and
-/// is sent none such by a node that holds one, though the node's program names the key by the id:
-/// that node hears no dictionary announced and names the key whole. Turned red by a link that names
-/// keys by the dictionary to a peer that announced none (`LinkKeys::form`), whose put is lost.
+/// is sent none such by a node that holds one and states the link `declared`, though the node's
+/// program names the key by the id: the key goes whole. Turned red by a link that names keys by the
+/// dictionary to a peer nothing vouches for (`LinkKeys::form`), whose put is lost.
 #[test]
 #[cfg(feature = "push")]
 fn a_session_without_the_dictionary_drops_a_put_by_a_shared_id() {
@@ -578,7 +580,13 @@ fn a_session_without_the_dictionary_drops_a_put_by_a_shared_id() {
             // The literal put after it on the same reliable link is the mark that the first has
             // arrived.
             if by_a_node {
-                let client = dialler(&sim, &listener, &endpoint);
+                let client = dialler_with(
+                    &sim,
+                    &listener,
+                    &endpoint,
+                    OpenKeyIds::shared(dictionary()),
+                    KeyWireForm::Declared,
+                );
                 let by_id = WireKey::aliased(41, None);
                 for (key, wire) in [("lab/rig/alpha", by_id), ("lab/mark", WireKey::literal())] {
                     client
@@ -652,21 +660,26 @@ fn filters_a_subscriber_declared_by_id_opens(
 #[cfg(feature = "push")]
 fn a_subscriber_declared_by_a_shared_id_counts_where_the_dictionary_is_held() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        sim.stand_ins_hold(dictionary());
-        assert_eq!(
-            filters_a_subscriber_declared_by_id_opens(
-                &sim,
-                Some(dictionary()),
-                KeyWireForm::Shared
-            ),
-            (true, false),
-            "the id names its key, and no other"
-        );
+        for announced in [true, false] {
+            let sim = Sim::new(seed);
+            if announced {
+                sim.stand_ins_hold(dictionary());
+            }
+            assert_eq!(
+                filters_a_subscriber_declared_by_id_opens(
+                    &sim,
+                    Some(dictionary()),
+                    KeyWireForm::Shared
+                ),
+                (true, false),
+                "the id names its key, and no other (announced: {announced}, seed {seed:#x})"
+            );
+        }
     });
 }
 
-/// Where the listener holds no dictionary, or its peer announced none, the id names no key, and the
+/// Where the listener holds no dictionary, or its peer announced none and its link is not of
+/// `shared`, the id names no key, and the
 /// subscriber is one the peer's rows miss (`RemoteDeclPeer::misses`): every write filter opens, the
 /// one on a key no subscriber declares too, so no put is lost to a declaration that does not
 /// resolve.
@@ -676,7 +689,7 @@ fn a_subscriber_declared_by_a_shared_id_opens_every_filter_where_no_dictionary_i
     each_seed(|seed| {
         for (ids, form) in [
             (None, KeyWireForm::Declared),
-            (Some(dictionary()), KeyWireForm::Shared),
+            (Some(dictionary()), KeyWireForm::Declared),
         ] {
             assert_eq!(
                 filters_a_subscriber_declared_by_id_opens(&Sim::new(seed), ids, form),
@@ -1511,25 +1524,26 @@ fn keyexprs_told_under(sim: &Sim, form: KeyWireForm, held: bool) -> ([u64; 2], V
     (ids, declared, retracted)
 }
 
-/// Under `shared`, to a peer that holds the dictionary, a key of it is named by its id alone and its
-/// declaration and retraction are not sent; a key outside it is declared and retracted as
-/// upstream does. The CONTROL is the declared form, under which both are, and so are both to a peer
-/// that announced no dictionary, which could not read the id. Turned red by a session that tells a
-/// peer that holds the dictionary a key of it, or that it went (`ToldFace::hears`), or one that
-/// keeps it from a peer that holds none (`LinkKeys::form`).
+/// Under `shared`, to a peer that announced the dictionary or announced none and is vouched for, a key
+/// of it is named by its id alone and its declaration and retraction are not sent; a key outside it
+/// is declared and retracted as upstream does. The CONTROL is the declared form, under which both
+/// are. Turned red by a session that tells such a peer a key of the dictionary, or that it went
+/// (`ToldFace::hears`).
 #[test]
 fn a_shared_link_declares_and_retracts_only_the_keys_outside_the_dictionary() {
     each_seed(|seed| {
-        let ([held, outside], declared, retracted) =
-            keyexprs_told_under(&Sim::new(seed), KeyWireForm::Shared, true);
-        assert_eq!(
-            declared,
-            [outside],
-            "the dictionary's key ({held}) is not declared"
-        );
-        assert_eq!(retracted, [outside], "nor retracted");
-
-        for (form, holds) in [(KeyWireForm::Declared, true), (KeyWireForm::Shared, false)] {
+        for holds in [true, false] {
+            let ([held, outside], declared, retracted) =
+                keyexprs_told_under(&Sim::new(seed), KeyWireForm::Shared, holds);
+            assert_eq!(
+                declared,
+                [outside],
+                "the dictionary's key ({held}) is not declared, announced: {holds}"
+            );
+            assert_eq!(retracted, [outside], "nor retracted, announced: {holds}");
+        }
+        let form = KeyWireForm::Declared;
+        for holds in [true, false] {
             let ([held, outside], declared, retracted) =
                 keyexprs_told_under(&Sim::new(seed), form, holds);
             assert_eq!(

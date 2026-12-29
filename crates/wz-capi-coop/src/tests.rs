@@ -1295,6 +1295,22 @@ struct Seen {
         feature = "queryable"
     ))]
     subscriber_wire: Vec<(bool, wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// How each subscriber, queryable and token declared or retracted named its key on the wire, with
+    /// its kind, in the order they arrived; a retraction that names none is not recorded
+    /// (`tests::vouched_peer` reads it).
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "push",
+        feature = "listen",
+        feature = "declare",
+        feature = "query",
+        feature = "queryable",
+        feature = "liveliness-get"
+    ))]
+    entity_wire: Vec<(
+        &'static str,
+        (wz_session_core::wire_id::ExprId, Option<String>),
+    )>,
     /// How each entity declared in answer to an Interest of the stand-in's named its key on the
     /// wire: the Interest, the entity's id, the key's id and the rest after it, in the order they
     /// arrived (the key tests' module reads it).
@@ -2185,6 +2201,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 seen.answer_keys
                                     .push((asked, entity, id, rest.map(str::to_owned)));
                             }
+                        }
+                        #[cfg(all(
+                            feature = "shared-key-ids",
+                            feature = "push",
+                            feature = "listen",
+                            feature = "declare",
+                            feature = "query",
+                            feature = "queryable",
+                            feature = "liveliness-get"
+                        ))]
+                        if let Some(named) = vouched_peer::named_by(&declare.body) {
+                            seen.entity_wire.push(named);
                         }
                         #[cfg(feature = "keyexpr-declare-on-use")]
                         if let Some(told) = declare_on_use::named_by(&declare.body) {
@@ -9613,6 +9641,17 @@ mod final_first;
     feature = "threads"
 ))]
 mod shared_key_ids;
+// A peer that announces no dictionary of key ids on a link by which the deployment vouches for it.
+#[cfg(all(
+    feature = "shared-key-ids",
+    feature = "push",
+    feature = "listen",
+    feature = "declare",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness-get"
+))]
+mod vouched_peer;
 // The simulated world the unit tests of a session step through: an in-memory network, a clock
 // the test moves and a router stand-in on the test's own thread.
 // A peer's autoconnect finding a peer that answers its scouting group.

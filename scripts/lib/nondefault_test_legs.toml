@@ -5771,6 +5771,17 @@
 "wz-capi-coop:tests::unasked:::ffc859e8 queryable" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 transport-stats" = ""
 
+# A peer that announces no dictionary of key ids beside a session that vouches for it
+# (`tests::vouched_peer::`): each kind of message that names a key, both ways, so the build carries
+# each kind the module's `cfg` names. Retractions may name what they are handed here, so the ones of
+# the three entities are held to the link's form as their declarations are.
+"wz-capi-coop:tests::vouched_peer:::e74e45aa" = "wz-capi-coop|hook|tests::vouched_peer::|"
+"wz-capi-coop:tests::vouched_peer:::e74e45aa @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
+"wz-capi-coop:tests::vouched_peer:::e74e45aa listen" = ""
+"wz-capi-coop:tests::vouched_peer:::e74e45aa liveliness-get" = ""
+"wz-capi-coop:tests::vouched_peer:::e74e45aa queryable" = ""
+"wz-capi-coop:tests::vouched_peer:::e74e45aa shared-key-ids" = ""
+
 # The replies that wait where they are made for their link's room (`tests::waiting_replies`), in a build
 # whose sessions count what their links lost: one held for a link that ends, and one refused behind the
 # declarations its link owes, are each counted lost once.

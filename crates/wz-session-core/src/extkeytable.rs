@@ -21,7 +21,8 @@
 //!
 //! The dictionary is a session's and not the build's, and is agreed the same way: the same digest is
 //! a peer whose undeclared ids are read in it whatever the link's form, and that a link stated
-//! `shared` names keys to by it; another, or none, is a peer it is neither named to nor read from
+//! `shared` names keys to by it; another is a peer it is neither named to nor read from; and none
+//! leaves it to the link's form, `shared` vouching for the peer
 //! (`crate::shared_key_ids::LinkKeys::reads_by_ids`). A session opened with no dictionary announces
 //! none, and its Init is the one it always sent.
 //!
