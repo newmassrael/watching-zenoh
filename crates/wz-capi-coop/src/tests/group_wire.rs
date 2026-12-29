@@ -48,6 +48,31 @@ pub(super) fn beacon(member: u8) -> Vec<u8> {
     )
 }
 
+/// The beacon of `member`, whose JOIN says that the next number of either of its channels is
+/// `next`: its last two bytes, or the two ahead of the patch level a build that reassembles
+/// ends it with.
+#[cfg(all(
+    feature = "liveliness",
+    any(
+        feature = "threads",
+        all(feature = "multicast-beside-unicast", feature = "push")
+    )
+))]
+pub(super) fn beacon_at(member: u8, next: u8) -> Vec<u8> {
+    let mut join = beacon(member);
+    // The header of the extension that carries the level, and the level.
+    let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
+    let patch = if join.ends_with(&level) {
+        level.len()
+    } else {
+        0
+    };
+    let at = join.len() - patch - 2;
+    assert_eq!(join[at..at + 2], [0, 0], "CONTROL: the numbers' place");
+    join[at..at + 2].fill(next);
+    join
+}
+
 /// Hand `datagram` to `to`'s session as its stack hands in what the group carries, from
 /// `from`'s address.
 pub(super) fn hand_in(network: &Network, to: u8, from: u8, datagram: &[u8]) {
