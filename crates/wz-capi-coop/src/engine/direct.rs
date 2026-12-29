@@ -20684,7 +20684,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(
         all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
         wz_counts_refused,
-        all(feature = "push", feature = "call-cause", wz_waits_find_lost)
+        feature = "call-cause"
     ))]
     pub(super) fn of_waited_link<U>(
         &self,
@@ -26851,7 +26851,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The link of the row at place `at` did not take the calling thread's message, for `cause`.
-    #[cfg(all(feature = "push", feature = "call-cause"))]
+    #[cfg(feature = "call-cause")]
     pub(super) fn note_link_at(&self, at: usize, cause: wz_session_core::link::LinkCause) {
         let row = self.direct.get(at);
         let slot = row.and_then(|row| super::link_sets::slot_of(row.words.link_slot.link()));
@@ -26860,7 +26860,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Why the last link of the row at place `at` ended, where the row was told so and no link came
     /// up there since.
-    #[cfg(all(feature = "push", feature = "call-cause"))]
+    #[cfg(feature = "call-cause")]
     fn end_at(&self, at: usize) -> Option<wz_session_core::link::LinkCause> {
         let row = self.direct.get(at)?;
         Some(row.words.link_slot.end()).filter(|cause| cause.is_stated())
@@ -26870,7 +26870,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// says while it lies there, and as its row was told of it once it went. A write that met the
     /// loss, or the read that did, ends the wait for the link's room before the look that carries out
     /// the link's end tells the row.
-    #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
+    #[cfg(feature = "call-cause")]
     #[cold]
     #[inline(never)]
     pub(super) fn lost_at(&self, at: usize) -> Option<wz_session_core::link::LinkCause> {
@@ -26878,6 +26878,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|core| self.of_waited_link(&core.0, at, LinkActions::lost_for))
             .filter(|cause| cause.is_stated())
             .or_else(|| self.end_at(at))
+    }
+
+    /// No link of the session took a message of the calling thread's that is no write: a
+    /// declaration, a retraction or a get. Noted, as a write's links are, for each link that takes
+    /// no more, and for what its stack said of the send where they all stand. Asked with nothing of
+    /// the session held, by a call that answers the refusal.
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    pub fn note_refusing_links(&self) {
+        use wz_session_core::write_failure;
+        write_failure::forget();
+        let refused = write_failure::refusal();
+        for face in self.direct.iter() {
+            if let Some(cause) = self.lost_at(face.at()) {
+                self.note_link_at(face.at(), cause);
+            }
+        }
+        if let Some(refused) = refused.filter(|_| !write_failure::noted()) {
+            write_failure::on_link(None, refused);
+        }
+    }
+
+    /// `refusal`, the answer of a message no link of the session took, the links noted for it
+    /// ([`Self::note_refusing_links`]).
+    #[inline(always)]
+    pub(super) fn refused_by_links<R>(&self, refusal: R) -> R {
+        #[cfg(feature = "call-cause")]
+        self.note_refusing_links();
+        refusal
     }
 
     /// When the earliest face is next due, as a read's wait reads it and as the rows hold it, in
