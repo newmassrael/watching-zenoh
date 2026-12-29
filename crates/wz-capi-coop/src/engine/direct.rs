@@ -15238,6 +15238,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Ok(());
             };
             let core = &mut held.0;
+            // A handshake that ended since the last wait lets the ports go here, before they are
+            // asked below: a peer a link's read sorted into a held port's book is on no socket, so
+            // neither a wait nor the due a step reports would tell of it.
+            #[cfg(feature = "listen")]
+            core.hold_ports_while_handshaking();
             #[cfg(wz_leaders)]
             let seated = own.as_deref_mut();
             #[cfg(not(wz_leaders))]
