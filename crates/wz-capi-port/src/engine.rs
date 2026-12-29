@@ -47,6 +47,24 @@ use crate::{
 use wz_session_core::decl_watch::{DeclPlane, DeclWatchKey};
 use wz_session_core::held_key::SessionKeys;
 
+/// What a session answers of the nodes the links of its opening come to
+/// ([`SessionApi::opening_node_after`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpeningNode {
+    /// The first of them that came after the count asked by, and is reached still.
+    Came {
+        /// How many nodes the session had come to reach with it ([`SessionApi::nodes_came`]).
+        count: u32,
+        /// The node, for an engine that asks a get of one node by name; `None` where it does not.
+        node: Option<SessionZid>,
+    },
+    /// None did, and one may come still: the machines the engine holds as columns are told once a
+    /// node is reached ([`crate::column::Entry::GetRoom`]).
+    Awaited,
+    /// None did and none will: the opening is over.
+    Over,
+}
+
 /// Why [`SessionApi::redeclare`] told no peer anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedeclareRefusal {
@@ -722,6 +740,21 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         Err(crate::AfterRefused::Over)
     }
 
+    /// Give up the answer to the query `row` names before its end: it takes no reply from here, and its
+    /// requester is told an error before the Final. The provided answer does nothing, of an engine that
+    /// tells of no room.
+    #[cfg(feature = "replay-cache")]
+    fn give_up_answer(&self, _row: crate::QueryRow) {}
+
+    /// Call `answers`, which goes on with the answer to the query `row` names, kept by its caller, as a
+    /// queryable's callback answers one: what waits for a query ([`Self::after_answer`]) is run once
+    /// `answers` returned and not from inside a reply of it, so `answers` may hold a lock such a run
+    /// takes. The provided answer makes the call alone, of an engine that keeps nothing of the sort.
+    #[cfg(feature = "replay-cache")]
+    fn answer_kept(&self, _row: crate::QueryRow, answers: &mut dyn FnMut()) {
+        answers();
+    }
+
     /// Have `node` stand for the link the query `row` names came by
     /// ([`AfterLink`](crate::AfterLink)): while it does, the puts through the write filter `filter` left to
     /// the node (`WriteAsks::left_to_nodes`) pass that link over, and one its run makes goes there alone and answers
@@ -1091,6 +1124,17 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
         let _ = by_ms;
         self.nodes_came() == since
+    }
+
+    /// The first node the links of the session's opening came to since [`Self::nodes_came`] answered
+    /// `since`. The opening is what an open that waits for its links waits for, so for a session
+    /// whose open returned before them these are the nodes a declaration made at its return would
+    /// have found: a machine that asked the nodes reached as it was declared asks each of these
+    /// too, once, and none that comes later. Read and noted at one instant. The provided answer is
+    /// that none comes, for an engine whose open waits or that holds no machine.
+    fn opening_node_after(&self, since: u32) -> OpeningNode {
+        let _ = since;
+        OpeningNode::Over
     }
 
     /// A number that moves as a link of the session comes up or goes, by which

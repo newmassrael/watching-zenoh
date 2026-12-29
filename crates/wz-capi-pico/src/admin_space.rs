@@ -264,11 +264,9 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
             };
             // The queryable is declared on this one key, so every query it is handed reaches it.
             let _ = wz_capi_port::answer_query(&*engine, row, query.keyexpr, &mut |out| {
-                let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
-                    &key,
-                    body.as_bytes(),
-                    Some((&EncodingHint::APPLICATION_JSON).into()),
-                ));
+                if !send_document(out, &key, &body) {
+                    tell_missing(out);
+                }
             });
         },
     );
@@ -361,11 +359,25 @@ impl Answerer {
         let faces = EngineRows(&engine);
         let write =
             |out: &mut dyn PieceOut| write_replies(out, &self.identity, &faces, query.keyexpr);
-        let _ = with_written(&write, |records| {
-            wz_capi_port::answer_query(&*engine, row, query.keyexpr, &mut |out| {
-                send_records(out, records);
-            })
+        answer_written(&write, &|answers| {
+            // Each answer refused is told where it is written.
+            let _ = wz_capi_port::answer_query(&*engine, row, query.keyexpr, answers);
         });
+    }
+}
+
+/// Answer a query, through `answer`, with the records `write` writes ([`send_records`]), or with an
+/// error where they could be written into no area ([`with_written`]).
+fn answer_written(
+    write: &dyn Fn(&mut dyn PieceOut),
+    answer: &dyn Fn(&mut dyn FnMut(&mut dyn ReplyOut)),
+) {
+    let written = with_written(write, |records| {
+        answer(&mut |out| send_records(out, records));
+    });
+    if written.is_none() {
+        wz_session_core::diag_error!("admin space: no memory for the documents a query asks for");
+        answer(&mut tell_missing);
     }
 }
 
@@ -460,18 +472,46 @@ fn peers<F: FaceRows>(faces: &F) -> impl Iterator<Item = Peer> + '_ {
     })
 }
 
-/// Send each record of `records` ([`write_replies`]) into `out`, in order.
+/// Send each record of `records` ([`write_replies`]) into `out`, in order, and an error behind them
+/// where one was refused. A refusal keeps back none of the records after it, as pico goes on to its
+/// next reply.
 fn send_records(out: &mut dyn ReplyOut, records: &str) {
+    let mut whole = true;
     let mut fields = split_byte(records, 0);
     while let (Some(key), Some(body)) = (fields.next(), fields.next()) {
-        // Every key intersects the query, so a refusal is a full reply
-        // stage, which pico logs and moves past to the next reply.
-        let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
-            key,
-            body.as_bytes(),
-            Some((&EncodingHint::APPLICATION_JSON).into()),
-        ));
+        whole &= send_document(out, key, body);
     }
+    if !whole {
+        tell_missing(out);
+    }
+}
+
+/// Send the document `body` under `key` into `out`: whether it was taken, a refusal logged as pico
+/// logs one (`vendor/zenoh-pico/src/api/admin_space.c` @
+/// `_Z_ERROR("Failed to reply to admin space query on key expression: %.*s",`).
+fn send_document(out: &mut dyn ReplyOut, key: &str, body: &str) -> bool {
+    let sent = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
+        key,
+        body.as_bytes(),
+        Some((&EncodingHint::APPLICATION_JSON).into()),
+    ));
+    if let Err(why) = &sent {
+        wz_session_core::diag_error!("admin space: the document under {key} is not sent: {why}");
+    }
+    sent.is_ok()
+}
+
+/// What a query whose documents did not all leave is answered in their place.
+const MISSING: &str = "admin space: a document could not be sent";
+
+/// Tell the asker in `out` that a document is missing, which its answer would not show otherwise: the
+/// query ends the same with fewer. A link that has no room for the error either leaves it untold.
+fn tell_missing(out: &mut dyn ReplyOut) {
+    let _ = out.send_err(wz_session_core::query_sink::ErrParts::new(
+        None,
+        None,
+        MISSING.as_bytes(),
+    ));
 }
 
 /// The longest key a document is answered under: the key of a peer's.
@@ -909,10 +949,13 @@ mod tests {
         );
     }
 
-    /// A [`ReplyOut`] that keeps the key and the payload of each answer it is handed.
+    /// A [`ReplyOut`] that keeps the key and the payload of each answer it is handed, but for one
+    /// under the key it refuses, and the payload of each error.
     #[derive(Default)]
     struct KeyTap {
+        refuses: Option<&'static str>,
         sent: Vec<(String, Vec<u8>)>,
+        errors: Vec<Vec<u8>>,
     }
 
     impl ReplyOut for KeyTap {
@@ -920,6 +963,9 @@ mod tests {
             &mut self,
             parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            if self.refuses.is_some_and(|key| parts.key == Some(key)) {
+                return Err(wz_session_core::query_sink::ReplyError::NoRoom);
+            }
             let payload = parts.body.bytes().unwrap_or_default().to_vec();
             self.sent
                 .push((parts.key.unwrap_or_default().to_owned(), payload));
@@ -927,8 +973,9 @@ mod tests {
         }
         fn send_err(
             &mut self,
-            _parts: wz_session_core::query_sink::ErrParts<'_>,
+            parts: wz_session_core::query_sink::ErrParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            self.errors.push(parts.payload.to_vec());
             Ok(())
         }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
@@ -951,6 +998,49 @@ mod tests {
                 ("@/b".to_owned(), b"{}".to_vec()),
             ]
         );
+        assert!(out.errors.is_empty(), "every document was taken");
+    }
+
+    /// A document that is refused keeps back none after it, and the asker is told behind them, once,
+    /// that its answer is short. Turned red by a refusal let go of with nothing said
+    /// (`send_records`), by one error for each, and by a walk that ends at the first.
+    #[test]
+    fn a_refused_document_is_told_to_the_asker_behind_the_others() {
+        let mut out = KeyTap {
+            refuses: Some("@/a"),
+            ..KeyTap::default()
+        };
+        send_records(&mut out, "@/a\0{}\0@/a\0{}\0@/b\0{}\0");
+        assert_eq!(out.sent, [("@/b".to_owned(), b"{}".to_vec())]);
+        assert_eq!(out.errors, [MISSING.as_bytes().to_vec()]);
+    }
+
+    /// A query whose documents could be written into no area is answered with an error and not with
+    /// an end that reads as an admin space of no documents; one whose documents were written is
+    /// answered with them alone. Turned red by an answer let go of where the text grew at each write
+    /// (`answer_written`).
+    #[test]
+    fn documents_that_find_no_area_are_answered_with_an_error() {
+        let calls = Cell::new(0usize);
+        for grows in [false, true] {
+            let tap = core::cell::RefCell::new(KeyTap::default());
+            calls.set(0);
+            answer_written(
+                &|out: &mut dyn PieceOut| {
+                    let call = calls.get();
+                    calls.set(call + 1);
+                    put(out, "@/a\0");
+                    for _ in 0..=(if grows { call } else { 0 }) {
+                        put(out, "a");
+                    }
+                    put(out, "\0");
+                },
+                &|answers| answers(&mut *tap.borrow_mut()),
+            );
+            let tap = tap.into_inner();
+            assert_eq!(tap.sent.len(), usize::from(!grows), "grows {grows}");
+            assert_eq!(tap.errors.len(), usize::from(grows), "grows {grows}");
+        }
     }
 
     /// The transport's endpoint is the one pico opens its transport on: a joined group's, else the

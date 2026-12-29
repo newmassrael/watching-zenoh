@@ -65,19 +65,22 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use wz_capi_port::column::{Column, ColumnLife, Entry, Job, JobOut, OwnerTurn, Side};
 use wz_capi_port::{
     EngineHolder, EntityRow, GetOutcome, ListenerAsk, MadeLiveliness, MadeReply, MadeSample,
-    Refusal, Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
+    OpeningNode, Refusal, Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::bounded::{left_empty, ZeroEmpty};
 use wz_session_core::cache_arena::CacheTable;
 use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+use wz_session_core::held_place::LateAt;
 use wz_session_core::locality::Locality;
+use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_parts::{QueryAsk, QueryParts};
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::sample::EntityGlobalId;
 use wz_session_core::sample_kind::SampleKind;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::text_out::FixedText;
 use wz_session_core::timestamp_visibility::ExposeTimestamp;
@@ -97,8 +100,9 @@ use super::state::{
     RecoveryRequest, RoomWord, Run, SampleMissListener, SourceKey, SourceTag, State, BLOCKS,
     OWN_ROWS,
 };
+use crate::advanced_cache::records::late_table;
+#[cfg(any(test, feature = "cache-heap"))]
 use crate::advanced_cache::records::lent_table;
-use crate::advanced_cache::CacheMemoryAt;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
@@ -127,10 +131,6 @@ pub enum HostError {
     /// The heap had no room for what the subscriber's callbacks and jobs share, so nothing was
     /// declared.
     NoRoom,
-    /// The session's memory had no block free that holds the subscriber's whole hold-back
-    /// (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), so nothing was declared: each advanced subscriber
-    /// the session was planned for holds one until it goes.
-    HoldBackSpent,
     /// A gate of each link on its history was asked of a subscriber that asks no history, which
     /// is what the gate waits on, so nothing was declared.
     #[cfg(feature = "link-history-gate")]
@@ -159,9 +159,6 @@ impl core::fmt::Display for HostError {
             }
             Self::HistoryBoundZero { knob } => write!(f, "history {knob} must not be zero"),
             Self::NoRoom => f.write_str("the heap has no room for an advanced subscriber"),
-            Self::HoldBackSpent => f.write_str(
-                "the session has no memory free to hold an advanced subscriber's samples",
-            ),
             Self::Declined(refused) => {
                 write!(f, "the engine refused an advanced subscriber: {refused}")
             }
@@ -254,13 +251,11 @@ unsafe impl Sync for LossesAt {}
 // SAFETY: the address of no count is null.
 unsafe impl ZeroEmpty for LossesAt {}
 
-/// Where the bytes of a subscriber's share came from ([`HoldFrom`]): what lent them is what
-/// they go back to as the part goes.
+/// Where the bytes of a subscriber's share came from ([`HoldFrom`]).
 enum HoldOwner {
-    /// Bytes its host lent, which go back with the core, or nowhere, for a share of none.
-    Lent,
-    /// A memory its host keeps, which takes them back ([`give_back_hold`]).
-    Memory(CacheMemoryAt),
+    /// Bytes its host lent, which go back with the core, and where the host keeps how far they are
+    /// committed ([`keep_hold`]).
+    Lent(LateAt),
     /// A span of the heap the part keeps, freed with it.
     #[cfg(any(test, feature = "cache-heap"))]
     Heap { _span: Leaked<PendingSpan> },
@@ -363,9 +358,8 @@ impl<E: SubscriberHost> Shared<E> {
         unsafe {
             addr_of_mut!((*at).engine).write(engine);
             let (share, owner) = match from {
-                HoldFrom::Lent(span) => (lent_table(span), HoldOwner::Lent),
-                HoldFrom::Memory(memory, share) => {
-                    (share, memory.map_or(HoldOwner::Lent, HoldOwner::Memory))
+                HoldFrom::Lent(span, late) => {
+                    (late_table(span, late.read()), HoldOwner::Lent(late))
                 }
                 #[cfg(any(test, feature = "cache-heap"))]
                 HoldFrom::Heap => {
@@ -635,7 +629,7 @@ unsafe fn held<'a, E: SubscriberHost>(context: *mut c_void) -> &'a Shared<E> {
 unsafe fn let_go_part<E: SubscriberHost>(at: *mut c_void) {
     let part = at.cast::<Shared<E>>();
     // SAFETY: the caller's: nothing walks the column now, nor will.
-    unsafe { give_back_hold(&*part) };
+    unsafe { keep_hold(&*part) };
     // SAFETY: the caller's: read before the part is dropped, then the part dropped once, here.
     let place_back = unsafe { (*part).place_back };
     // SAFETY: as above.
@@ -661,35 +655,20 @@ fn own_hold_back() -> Result<HoldBack, HostError> {
     ))
 }
 
-/// Give the share of a memory `shared` held samples back in back to it, once it let go of every
-/// record: the part goes, and nothing reads them after. A share of bytes its host lent or its
-/// part keeps goes with them.
+/// Keep how far the bytes `shared` held samples back in are committed where their host said: the part
+/// goes with the records in them, and nothing takes a block there after.
 ///
 /// # Safety
 /// In the part's let-go, before its place goes back: no walk of the column runs, nor will.
-unsafe fn give_back_hold<E: SubscriberHost>(shared: &Shared<E>) {
-    if let HoldOwner::Memory(memory) = shared.hold_owner {
-        // SAFETY: the caller's; the share is the memory's, taken as the declaration was admitted, and
-        // every record of it is let go of.
-        unsafe {
-            if let Some(share) = take_share_back(shared) {
-                memory.get().release(share);
-            }
-        }
+#[inline(always)]
+unsafe fn keep_hold<E: SubscriberHost>(shared: &Shared<E>) {
+    // One owner alone where the build keeps no span of the heap.
+    #[allow(irrefutable_let_patterns)]
+    if let HoldOwner::Lent(late) = &shared.hold_owner {
+        // SAFETY: the caller's: the share is read here alone, and the host's word is the part's until
+        // its place goes back.
+        unsafe { late.keep(|| (*shared.share.get()).as_ref().map(CacheTable::late)) };
     }
-}
-
-/// The share `shared` held samples back in, every record its sources hold let go of first: the
-/// part is left holding no share. A record a walk hands on is let go of by that walk,
-/// which the let-go comes after.
-///
-/// # Safety
-/// As [`give_back_hold`]'s.
-unsafe fn take_share_back<E: SubscriberHost>(shared: &Shared<E>) -> Option<CacheTable> {
-    // SAFETY: the caller's: no walk holds the state, nor will.
-    unsafe { &mut *shared.state.get() }.let_go_every_held();
-    // SAFETY: as above: nothing reads the share again but its taking here.
-    unsafe { &mut *shared.share.get() }.take()
 }
 
 /// The live subscription's callback where the engine does not walk the row's column itself as it
@@ -1060,7 +1039,7 @@ impl<E: SubscriberHost> LentCore<E> {
 
     /// The core, its subscriber holding samples back in `hold_back`'s memory, with what it does
     /// with a sample it has none free for, rather than in the span the core keeps. They are read
-    /// until the core is given back, as the core is ([`HoldBack::lent`], [`HoldBack::share_of`]).
+    /// until the core is given back, as the core is ([`HoldBack::lent`], [`HoldBack::in_place`]).
     pub fn holding_back_in(self, hold_back: HoldBack) -> Self {
         Self {
             hold_back: Some(hold_back),
@@ -1305,7 +1284,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
     ) -> Result<&'p mut Self, HostError> {
         let hold_back =
             admitted(engine, keyexpr.as_ref(), options).and_then(|()| match core.hold_back {
-                Some(lent) => lent.reserved().ok_or(HostError::HoldBackSpent),
+                Some(lent) => Ok(lent),
                 None => own_hold_back(),
             });
         let hold_back = match hold_back {
@@ -1915,9 +1894,19 @@ enum GetOn<'a> {
     Source(&'a [u8], u32),
     /// A late publisher's token's own key expression, the one its cache queryable is declared on.
     Token(&'a str),
-    /// The startup get's key, asked of the node a link reaches alone ([`links::addressed`]).
-    #[cfg(feature = "link-history-gate")]
-    Peer(wz_session_core::link_gate::GateKey),
+    /// The startup get's key, asked of the node a link reaches alone ([`addressed`]).
+    Peer(SessionZid),
+}
+
+/// `query` addressed to `peer` alone, over the link that reaches it: a node no link reaches is
+/// asked nothing, and the get ends at once.
+fn addressed(query: QueryAsk<'_>, peer: SessionZid) -> QueryAsk<'_> {
+    QueryAsk {
+        allowed_destination: Locality::Remote,
+        target_peer: Some(peer),
+        node_fallback: NodeFallback::Nothing,
+        ..query
+    }
 }
 
 /// Ask one get of the subscriber: on the key `on` names, with `parameters`, running `finish` when
@@ -1936,12 +1925,7 @@ fn ask<E: SubscriberHost>(
     // Written where this call keeps it, for the two keys the subscriber derives.
     let mut key = FixedKey::new();
     let keyexpr = match on {
-        GetOn::History => {
-            history_key(&mut key, shared.base());
-            key.finish()
-        }
-        #[cfg(feature = "link-history-gate")]
-        GetOn::Peer(_) => {
+        GetOn::History | GetOn::Peer(_) => {
             history_key(&mut key, shared.base());
             key.finish()
         }
@@ -1954,9 +1938,8 @@ fn ask<E: SubscriberHost>(
     match keyexpr {
         Ok(keyexpr) => {
             let query = asked(shared, parameters, timeout_ms);
-            #[cfg(feature = "link-history-gate")]
             let query = match on {
-                GetOn::Peer(peer) => links::addressed(query, peer),
+                GetOn::Peer(peer) => addressed(query, peer),
                 _ => query,
             };
             issue_get(shared, keyexpr, &query, finish)
@@ -2076,6 +2059,54 @@ unsafe fn pay_history<E: SubscriberHost>(shared: &Shared<E>, last: bool) {
     for _ in 0..1 + u8::from(last) {
         finish_get(shared, Finish::History);
     }
+    // SAFETY: the caller's.
+    unsafe { ask_opening(shared) };
+}
+
+/// Ask its history of each node the links of the session's opening came to since the last one
+/// asked, of it alone, and note whether more may come: a subscriber declared before its session's
+/// first dials were answered then has the history of every node an open that waited for them would
+/// have had it ask, detecting late publishers or not. A node that comes once the opening is over is
+/// asked by its tokens alone, as upstream asks it. Called before the entry of a walk is read, as
+/// [`ask_awaited`] is.
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn ask_opening<E: SubscriberHost>(shared: &Shared<E>) {
+    // SAFETY: the caller's.
+    let engine = unsafe { asks_nodes(shared) }
+        .then(|| E::upgrade(&shared.engine))
+        .flatten();
+    let awaited = loop {
+        // SAFETY: the caller's.
+        let since = unsafe { decide(shared, |state| state.nodes_at_ask()) };
+        let Some(next) = engine
+            .as_ref()
+            .map(|engine| engine.opening_node_after(since))
+        else {
+            break false;
+        };
+        let OpeningNode::Came { count, node } = next else {
+            break next == OpeningNode::Awaited;
+        };
+        // SAFETY: the caller's.
+        unsafe {
+            decide(shared, |state| {
+                state.note_nodes(count);
+                state.open_global_history_slot();
+            });
+            ask_history(
+                shared,
+                node.map_or(GetOn::History, GetOn::Peer),
+                Finish::History,
+                false,
+            );
+        }
+    };
+    // SAFETY: the caller's.
+    unsafe { decide(shared, |state| state.await_opening(awaited)) };
 }
 
 /// Whether the subscriber asks nodes for a history that may wait for one.
@@ -2507,6 +2538,11 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     if unsafe { decide(shared, |state| state.awaits_node()) } {
         // SAFETY: as above.
         unsafe { ask_awaited(shared) };
+    }
+    // SAFETY: as above.
+    if unsafe { decide(shared, |state| state.awaits_opening()) } {
+        // SAFETY: as above.
+        unsafe { ask_opening(shared) };
     }
     let mut room = match entry {
         Entry::GetRoom { last: false } => RoomWord::Came,

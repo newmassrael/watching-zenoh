@@ -147,9 +147,12 @@ model's four violating runs break what they take out (exit order, entry order, a
 cutoff, delayed sends below theirs). The distinct states of each holding run, the two seams'
 among them, are `models.json`'s.
 
-The symbolic run is not judged yet: Apalache 0.63.0 refuses to type the generated flat module
-(`st_entrySeq == <<"Idle">>`, a one-element sequence literal it reads as a tuple), so it records
-no depth. The module is SCE's output; the fix is SCE's, and the run stays declared.
+The two symbolic runs are not judged yet: Apalache 0.63.0 refuses both generated flat modules for a
+recursive `LAMBDA`, so they record no depth. No operator of the modules calls itself. In their
+`DocExecute` the effects of two blocks (`onentry Established` and `onentry MemberActive`) write a
+`LAMBDA` inside the body of another, which no flat module SCE judges by Apalache does; that this
+is what it refuses is read from the text and not shown by a run. The modules are SCE's output
+(`sce-codegen model --flat`), so the change is SCE's to make, and both runs stay declared.
 
 Not judged yet: the properties, whose generated module SANY refuses at SCE 47a3e50b32b (the
 driver writes `{DOCUMENT_PREFIX}NoEvent` unsubstituted; fixed on SCE's side, waiting to land); and the bodies, whose

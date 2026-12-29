@@ -174,6 +174,61 @@ fn a_close_on_a_stream_that_takes_nothing_ends_within_its_window() {
     });
 }
 
+/// A get that stands as its session closes is let go of before the close waits for the room of a link
+/// that owes its peer a write, in a session of one link as in one of several. The CONTROL is the
+/// close, which waited for that room.
+/// Turned red by a close that ends its link, or drains it, before it ends the gets
+/// (`Session::close`).
+#[cfg(feature = "query")]
+#[test]
+fn a_get_is_let_go_of_before_the_close_waits_for_its_links_room() {
+    use super::sim::SetClock;
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_session_core::reply_sink::ReplyRef;
+
+    /// Notes the world's clock as the get's callback is let go of.
+    struct LetGo(SetClock, Arc<Mutex<Option<u64>>>);
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            *self.1.lock().unwrap() = Some(self.0.now_us());
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, true, WhatAmI::Client);
+        let ended = Arc::<Mutex<Option<u64>>>::default();
+        let held = LetGo(sim.clock(), Arc::clone(&ended));
+        let opts = super::get::remote_get();
+        let issued = engine.issue_get(
+            &GetOrder::plain("demo/ask", &WireKey::literal(), GetOf::Query(opts.ask())),
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let _ = &held;
+            }),
+        );
+        assert_eq!(issued, Ok(1), "CONTROL: seed {seed:#x}");
+        sim.withhold_room(STAND_IN_AT);
+        assert_eq!(
+            *ended.lock().unwrap(),
+            None,
+            "CONTROL: seed {seed:#x}: the get stands"
+        );
+        let before_us = sim.clock().now_us();
+        SessionDrive::close(&*engine);
+        assert!(
+            sim.clock().now_us() > before_us,
+            "CONTROL: seed {seed:#x}: the close waited for the stream's room"
+        );
+        assert_eq!(
+            *ended.lock().unwrap(),
+            Some(before_us),
+            "seed {seed:#x}: the get went before that wait"
+        );
+    });
+}
+
 /// A put whose door read the session open, the program's close beginning only after that reading,
 /// as it would on another thread, is taken as any put made before the close: the engine sends it
 /// on the link the close has not ended yet, so its answer is the send's and nothing of the session

@@ -422,7 +422,7 @@ struct Handing<'f, F> {
 impl<'f, F: FnMut(&ScoutedHello) -> bool> Handing<'f, F> {
     fn new(ask: &ScoutAsk, on_hello: &'f mut F, declined: &'f Cell<bool>) -> Self {
         let mut hellos = HelloList::new();
-        hellos.read_chains_by(ask.chains, ask.chain_rules);
+        hellos.read_chains_by(ask.chains);
         Self {
             hellos,
             what: ask.what,

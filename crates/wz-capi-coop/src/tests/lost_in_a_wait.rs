@@ -44,6 +44,13 @@ const FILL: usize = 64;
 enum Call {
     Blocking,
     Droppable,
+    /// A put with a report of its one send, told as one its session answers wrongly where the
+    /// report says that its link had no room.
+    #[cfg(wz_write_reports)]
+    Reported(CongestionControl),
+    /// A put to the set of the peer's node alone.
+    #[cfg(all(feature = "publish-targets", wz_promises))]
+    Nodes(CongestionControl),
     #[cfg(feature = "query")]
     Get,
     #[cfg(all(feature = "query", feature = "liveliness-get"))]
@@ -54,6 +61,14 @@ enum Call {
 const CALLS: &[Call] = &[
     Call::Blocking,
     Call::Droppable,
+    #[cfg(wz_write_reports)]
+    Call::Reported(CongestionControl::Block),
+    #[cfg(wz_write_reports)]
+    Call::Reported(CongestionControl::Drop),
+    #[cfg(all(feature = "publish-targets", wz_promises))]
+    Call::Nodes(CongestionControl::Block),
+    #[cfg(all(feature = "publish-targets", wz_promises))]
+    Call::Nodes(CongestionControl::Drop),
     #[cfg(feature = "query")]
     Call::Get,
     #[cfg(all(feature = "query", feature = "liveliness-get"))]
@@ -79,10 +94,17 @@ type Heard = core::convert::Infallible;
 impl Call {
     /// Whether the call asks, and its callback tells its caller that nobody answers.
     fn asks(self) -> bool {
-        #[cfg(feature = "query")]
-        return !matches!(self, Self::Blocking | Self::Droppable);
-        #[cfg(not(feature = "query"))]
-        false
+        match self {
+            Self::Blocking | Self::Droppable => false,
+            #[cfg(wz_write_reports)]
+            Self::Reported(_) => false,
+            #[cfg(all(feature = "publish-targets", wz_promises))]
+            Self::Nodes(_) => false,
+            #[cfg(feature = "query")]
+            Self::Get => true,
+            #[cfg(all(feature = "query", feature = "liveliness-get"))]
+            Self::Snapshot => true,
+        }
     }
 
     /// What a get that answered `issued` told.
@@ -98,19 +120,47 @@ impl Call {
 
     /// Make the call on `engine`: what it told, and a get's callback.
     fn make(self, engine: &IpEngine) -> (Told, Option<Heard>) {
-        let put = |congestion| {
-            let options = PublishOptions::put()
+        let options = |congestion| {
+            PublishOptions::put()
                 .with_locality(Locality::Remote)
-                .with_congestion_control(congestion);
-            match engine.publish_on_wire_all(KEY, &WireKey::literal(), b"left", &options) {
-                Ok(_) => Told::Sent,
-                Err(FanoutError::LinkLost) => Told::Unsent,
-                Err(_) => Told::Other,
+                .with_congestion_control(congestion)
+        };
+        let put = |options: &PublishOptions<'_>| match engine.publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            b"left",
+            options,
+        ) {
+            Ok(_) => Told::Sent,
+            Err(FanoutError::LinkLost) => Told::Unsent,
+            // No failure to its caller, as the put a session accepts with no link is none.
+            #[cfg(all(feature = "publish-targets", wz_promises))]
+            Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => {
+                Told::Sent
             }
+            Err(_) => Told::Other,
         };
         match self {
-            Self::Blocking => (put(CongestionControl::Block), None),
-            Self::Droppable => (put(CongestionControl::Drop), None),
+            Self::Blocking => (put(&options(CongestionControl::Block)), None),
+            Self::Droppable => (put(&options(CongestionControl::Drop)), None),
+            #[cfg(wz_write_reports)]
+            Self::Reported(congestion) => {
+                use wz_session_core::link_report::LinkOutcome;
+                let report = crate::tests::Reported::with_room(2);
+                let told = put(&options(congestion).with_link_report(&report));
+                let full = (report.entries().iter()).any(|entry| entry.2 == LinkOutcome::Dropped);
+                (if full { Told::Other } else { told }, None)
+            }
+            #[cfg(all(feature = "publish-targets", wz_promises))]
+            Self::Nodes(congestion) => {
+                let zid = super::config_zid(ROUTER_ZID).expect("the peer's id");
+                let mut node = [0; wz_session_core::peer_target::MAX_PEER_ID_BYTES];
+                node[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
+                let nodes = [node];
+                let set = wz_session_core::peer_target::TargetNodes::new(&nodes)
+                    .expect("a set of one node");
+                (put(&options(congestion).with_target_nodes(set)), None)
+            }
             #[cfg(feature = "query")]
             Self::Get => {
                 let options = wz_session_core::query_options::QueryOptions::get();
@@ -291,7 +341,8 @@ fn is_held(session: Session, leaves: Leaves) -> bool {
 /// get is taken, whatever the session accepts, as zenoh-pico's peer's is
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). A get that was taken is told
-/// by its callback that its link ended, once, and one refused by its call alone. Turned red
+/// by its callback that its link ended, once, and one refused by its call alone. A put's report
+/// names no link for want of room. Turned red
 /// by a wait that runs to the message's deadline on a link whose peer left, by a session's Close
 /// that waits for room of such a link before the wait ends, by a message that waited and left
 /// nowhere answered as sent, and by a taken get that ends with the drop of its callback alone.
@@ -398,7 +449,12 @@ fn a_get_whose_deadline_passes_in_its_wait_is_told_by_its_callback_alone() {
 fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
     let wrong = core::cell::RefCell::new(Vec::new());
     for session in [Session::Client, Session::Peer] {
-        for call in [Call::Blocking, Call::Droppable] {
+        for call in [
+            Call::Blocking,
+            Call::Droppable,
+            #[cfg(wz_write_reports)]
+            Call::Reported(CongestionControl::Block),
+        ] {
             for leaves in [
                 Leaves::Close,
                 Leaves::CloseThenEnd,
@@ -435,4 +491,65 @@ fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
     }
     let wrong = wrong.into_inner();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A put that waited as its link's peer left, and left nowhere, is counted once among the messages
+/// the session's links lost, whatever its call answered and however the peer left. Those before it
+/// are not: their link had taken them, and held them for a stream with no room. Turned red by a wait
+/// that ends on a link that is gone and counts nothing (`Session::count_lost_waiting`), by one that
+/// counts again what the link it asked counted (`SendWait::met`), or by a send gate that counts
+/// nothing of a put its caller is told of (`SessionLinkActions::dispatch_network_message_at`).
+#[cfg(feature = "session-counts")]
+#[test]
+fn a_put_whose_link_goes_in_its_wait_is_counted_lost_once() {
+    for session in [Session::Client, Session::Peer] {
+        for unsent in [SendWithoutLink::Refuse, SendWithoutLink::Accept] {
+            for call in [Call::Blocking, Call::Droppable] {
+                for leaves in [
+                    Leaves::Close,
+                    Leaves::CloseThenEnd,
+                    Leaves::End,
+                    Leaves::Reset,
+                ]
+                .into_iter()
+                .filter(|&leaves| is_held(session, leaves))
+                {
+                    each_seed(|seed| {
+                        let sim = Sim::new(seed);
+                        let (router, engine) = session_of(&sim, session, unsent);
+                        router.freeze();
+                        sim.withhold_room(STAND_IN_AT);
+                        let left = Rc::new(Cell::new(false));
+                        let (mark, clock) = (Rc::clone(&left), sim.clock());
+                        #[cfg(all(feature = "threads", not(wz_in_place)))]
+                        let beside = engine.clone();
+                        sim.beside_withheld_room(move || {
+                            clock.advance_ms(LEAVES_MS);
+                            mark.set(true);
+                            leave_stream_beside(STAND_IN_AT, leaves);
+                            #[cfg(all(feature = "threads", not(wz_in_place)))]
+                            while beside.faces_up() > 0 {
+                                let _ = wz_capi_port::SessionDrive::read(&*beside, false);
+                            }
+                        });
+                        (0..FILL)
+                            .find(|_| {
+                                let _ = call.make(&engine);
+                                left.get()
+                            })
+                            .expect("CONTROL: a call waits for room");
+                        sim.reads_until(&engine, "the session to know of the end", || {
+                            engine.faces_up() == 0
+                        });
+                        let counts = wz_capi_port::SessionApi::session_counts(&*engine)
+                            .expect("an open session reads its counts");
+                        assert_eq!(
+                            counts.messages_lost, 1,
+                            "seed {seed:#x}: {session:?} {unsent:?} {call:?} {leaves:?}"
+                        );
+                    });
+                }
+            }
+        }
+    }
 }

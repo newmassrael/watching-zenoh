@@ -2677,6 +2677,10 @@ mod stream_state {
             } else {
                 heard
             };
+            // Of a peer that said no lease no silence tells anything.
+            if quiet_us == 0 {
+                return u64::MAX;
+            }
             // Neither wraps: a time heard at is one at least, and each half is half a word.
             heard.wrapping_sub(1).wrapping_add(quiet_us)
         }
@@ -3074,6 +3078,9 @@ enum Behind {
     /// read, as an edge-triggered wait is consumed); a read short of its room, or one that found
     /// nothing, says the stack held no more.
     PartMore,
+    /// As `Part`, which the receive read more of: the peer spoke, though no unit says so yet.
+    /// Told once (`StreamFlow::part_came`).
+    PartCame,
     /// What the next receive takes with no read: a whole batch, an empty one included, or what
     /// ends the link, a length past the buffer or the peer's end inside the framing.
     Whole,
@@ -3977,7 +3984,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         let held = match self.rx.behind.get() {
             Behind::Whole | Behind::WholeMore | Behind::PartMore => true,
-            Behind::Unread | Behind::Part => false,
+            Behind::Unread | Behind::Part | Behind::PartCame => false,
         };
         held || self.stream_holds_unread()
     }
@@ -4397,6 +4404,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             unit = self.front_of(bytes, start, held, true);
         };
+        // The part of a unit grew past the one the last receive left.
+        let part = self.rx.held.get().wrapping_sub(self.rx.spent.get());
+        let came = held.wrapping_sub(start) > part;
         // Nothing of the link's own is left in the buffer, no part of a batch: a pooled buffer goes
         // back for any link to read into. The facts of a part of a batch are
         // this link's (`held`, `spent`), so its buffer stays its own while one is there; no read
@@ -4408,7 +4418,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         self.rx.spent.set(start);
         self.rx.held.set(held);
-        self.rx.behind.set(Behind::after(last, more));
+        self.rx.behind.set(match last {
+            // The last read of a receive that ends on a part found nothing, so `more` is not lost.
+            Some(Front::Partial { .. }) if came => Behind::PartCame,
+            _ => Behind::after(last, more),
+        });
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         self.keep_pool(buf);
         None
@@ -6250,6 +6264,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.input_held()
     }
 
+    /// [`crate::session_drive::SessionDatagramLink::part_came`]. A serial line's part tells nothing:
+    /// it may be noise, which the check at the end of its frame alone finds.
+    pub(crate) fn part_came(&self) -> bool {
+        #[cfg(feature = "serial")]
+        if matches!(self.framing(), Framing::Stream(StreamFraming::Serial(_))) {
+            return false;
+        }
+        let came = self.rx.behind.get() == Behind::PartCame;
+        if came {
+            self.rx.behind.set(Behind::Part);
+        }
+        came
+    }
+
     #[cfg(feature = "session-unicast-accept")]
     pub(crate) fn may_hold_unread(&self) -> bool {
         let starved = self.starved();
@@ -6443,6 +6471,8 @@ mod tests {
             // whether it began and ended the stream.
             3 * size_of::<Word>(),
             2 * size_of::<Cell<bool>>(),
+            // What the stack last counted of the peer.
+            size_of::<core::sync::atomic::AtomicU32>(),
             #[cfg(feature = "handshake-sieve")]
             size_of::<ReadingThrough>(),
             #[cfg(feature = "handshake-sieve")]
@@ -10308,6 +10338,34 @@ mod tests {
         assert_eq!(link.rx.moved.get(), 0);
     }
 
+    /// A receive that reads more of a batch and hands none says so once, whatever the part it held
+    /// already, and one that reads nothing, or hands the batch, does not. Turned red by a part that
+    /// tells for as long as it is held, or by one behind a batch handed told as come at a receive
+    /// that read nothing.
+    #[test]
+    fn a_receive_tells_the_part_of_a_batch_that_came() {
+        let link = link();
+        assert_eq!(received(&link), None);
+        assert!(!link.part_came(), "nothing came");
+        let wire = [batch(b"one"), batch(b"two")].concat();
+        for piece in [&wire[..1], &wire[1..4]] {
+            queue(&link, piece);
+            assert_eq!(received(&link), None);
+            assert!(!link.holds_input(), "a part is no input");
+            assert!(link.part_came(), "{piece:?}");
+            assert!(!link.part_came(), "told once");
+            assert_eq!(received(&link), None);
+            assert!(!link.part_came(), "nothing more came");
+        }
+        queue(&link, &wire[4..7]);
+        assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
+        assert!(!link.part_came(), "the batch says it");
+        assert_eq!(received(&link), None);
+        assert!(!link.part_came(), "read with the batch before it");
+        queue(&link, &wire[7..]);
+        assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
+    }
+
     /// A receive says whether a whole batch lies behind what it lent, from the one reading of the
     /// front that follows the lend: an empty batch is one (the next receive lends it), a
     /// batch kept is one (lent again), and a length past the buffer is input the next receive takes
@@ -12018,6 +12076,30 @@ mod tests {
             assert_eq!(*link.pipe().room_waits.borrow(), given_back);
         }
 
+        /// A question of room that waits for nothing is answered by the stream itself, though no frame
+        /// found it full yet, so a sender that may not wait is told before it writes. CONTROL: a send
+        /// that lends its room asks nothing, and the link stands after either answer. Turned red by a
+        /// question answered by the last frame alone (`StreamFlow::room_for`).
+        #[test]
+        fn a_question_that_waits_for_nothing_asks_a_stream_no_frame_found_full() {
+            let link = shaped(WAIT_US);
+            let now = RoomWait::Drop { wait_us: 0 };
+            let ask = |room| {
+                assert_eq!(
+                    link.wait_for_room(Priority::Control, now),
+                    RoomAnswer::at_once(room)
+                );
+            };
+            link.pipe().full.set(true);
+            ask(LinkRoom::Congested);
+            assert_eq!(*link.pipe().room_waits.borrow(), [0], "asked for no wait");
+            link.pipe().full.set(false);
+            ask(LinkRoom::Free);
+            assert_eq!(*link.pipe().room_waits.borrow(), [0, 0]);
+            assert_eq!(send_lent(&link, b"first", None), LinkSendOutcome::Sent);
+            assert_eq!(*link.pipe().room_waits.borrow(), [0, 0], "CONTROL");
+        }
+
         /// A send that waits for its stream's room when the link's peer is told gone ends there, its
         /// stream's sending half ended: the send answers the writer gone. CONTROL: one wait was made,
         /// of the whole wait. A peer told gone with no send waiting leaves the stream its sending
@@ -12143,9 +12225,12 @@ mod tests {
             let lane = TxLane::of(Priority::DEFAULT);
             let no_wait = RoomWait::Drop { wait_us: 0 };
             let link = shaped(WAIT_US);
-            let (answer, lent) = link.room_for(false, lane, no_wait);
-            assert_eq!(answer.room, LinkRoom::Free);
-            assert!(lent.is_none(), "asked for no record");
+            let free = |link: &StreamFlow| {
+                let (answer, lent) = link.room_for(true, lane, no_wait);
+                assert_eq!(answer.room, LinkRoom::Free);
+                link.tx_slot_abort(lent.expect("a record").grant.slot);
+            };
+            free(&link);
             assert!(link.pipe().room_waits.borrow().is_empty(), "CONTROL");
             link.pipe().room_after_wait.set(Some(4));
             assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
@@ -12162,7 +12247,7 @@ mod tests {
             assert_eq!(link.pipe().room_waits.borrow().len(), 1, "unasked");
             link.pipe().takes.set(None);
             for _ in 0..2 {
-                assert_eq!(link.room_for(false, lane, no_wait).0.room, LinkRoom::Free);
+                free(&link);
             }
             assert_eq!(*link.pipe().room_waits.borrow(), [0, 0], "asked once more");
         }
@@ -14329,6 +14414,38 @@ mod tests {
                 link.lost(),
                 Some(wz_session_core::link::LostCause::ClosedHere)
             );
+        }
+
+        /// The silence of a peer that said no lease lets go of nothing: its close holds what the stack
+        /// has for it, and a peer that has it all, to the linger, as nothing tells how long a live one
+        /// is silent. The CONTROL is the turn a microsecond before the linger's end, which waits.
+        /// Turned red by a lease never said read as one of no length (`StreamState::quiet_from_us`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_of_a_peer_that_said_no_lease_holds_to_its_linger() {
+            use crate::session_drive::{CloseTurn, PeerCounts, SessionDatagramLink};
+            for acknowledged in [false, true] {
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, held) = established(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                wz_session_core::link::BoxedLinkDriver::set_lease(&*link, 0);
+                pipe(&link)
+                    .counts
+                    .set(Some(PeerCounts { acked: 1, came: 1 }));
+                pipe(&link).acknowledged.set(acknowledged);
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                let due_us = 5 + close_linger_us(&actions);
+                assert_eq!(link.close_turn(5), CloseTurn::Reads { due_us });
+                for now_us in [5, 1_000, due_us - 1] {
+                    assert_eq!(
+                        link.read_out_turn(now_us),
+                        CloseTurn::Reads { due_us },
+                        "acknowledged {acknowledged}, at {now_us}"
+                    );
+                }
+                assert_eq!(link.read_out_turn(due_us), CloseTurn::Ended);
+            }
         }
 
         /// A peer whose stack has every byte and which still speaks is a live one that has not read

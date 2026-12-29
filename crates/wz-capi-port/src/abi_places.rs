@@ -12,6 +12,7 @@ use core::ptr::NonNull;
 use wz_session_core::bounded::{At, CellsAt, Laid};
 use wz_session_core::byte_cells::{CellFlag, LentByteCells};
 use wz_session_core::cache_arena::CacheLate;
+use wz_session_core::held_place::TableLate;
 use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
 
 /// The most rows an ABI's places state ([`AbiPlaces::ROWS`]): a session's plan has room for this
@@ -19,6 +20,28 @@ use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
 /// connectivity hub have a row each, and in a build that hosts the advanced plane
 /// (`column-sides`) so do its publishers' objects, its subscribers' and their caches.
 pub const MOST_PLACE_ROWS: usize = 2 + 3 * cfg!(feature = "column-sides") as usize;
+
+/// How far the places an ABI's open does not write are committed: the tables of its objects of the
+/// kinds named, and the advanced caches', a column from its first byte. A table of another kind is
+/// committed at the open.
+#[derive(Clone, Copy, Debug)]
+pub struct PlacesLate {
+    /// The advanced publishers' table.
+    pub publishers: TableLate,
+    /// The advanced subscribers' table.
+    pub subscribers: TableLate,
+    /// The caches'.
+    pub cache: CacheLate,
+}
+
+impl PlacesLate {
+    /// Places committed whole.
+    pub const WHOLE: Self = Self {
+        publishers: TableLate::WHOLE,
+        subscribers: TableLate::WHOLE,
+        cache: CacheLate::WHOLE,
+    };
+}
 
 /// What counts the places of a row of an ABI's places ([`PlaceRow`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,7 +245,8 @@ impl KindRows {
 pub trait AbiPlaces: Sized + Send + Sync + 'static {
     /// The ABI's rows, at most [`MOST_PLACE_ROWS`]: a constant of its type, so a plan laid out
     /// where the build fixes it as a constant holds them (a trait's methods are not `const`, its
-    /// constants are).
+    /// constants are). The advanced publishers' table lies before the advanced subscribers', so an
+    /// open walks the block once.
     const ROWS: &'static [PlaceRow];
 
     /// The session's places the open writes ([`PlacesPer::with_the_open`]), by their addresses: what
@@ -236,9 +260,9 @@ pub trait AbiPlaces: Sized + Send + Sync + 'static {
 
     /// The places over `own`, what the session keeps in them made there, and the rows their first
     /// user writes, in the session's region `laid` from `at`, where its plan laid them out: each in
-    /// the order of [`Self::ROWS`], once, counted by the session's `rows`. The place of the session's
-    /// advanced caches is committed as far as `late` says, a column from its first byte.
-    fn laid(own: Self::Own, laid: &Laid, at: PlacesAt, rows: &KindRows, late: CacheLate) -> Self;
+    /// the order of [`Self::ROWS`], once, counted by the session's `rows`. The tables' places and the
+    /// place of the session's advanced caches are committed as far as `late` says.
+    fn laid(own: Self::Own, laid: &Laid, at: PlacesAt, rows: &KindRows, late: PlacesLate) -> Self;
 
     /// The next object of these places that still stands, whether its owner still holds it or
     /// only what its owner lent it to does, taken out of their hands, or `None` once there is
@@ -289,7 +313,7 @@ impl AbiPlaces for () {
 
     fn own(_laid: &Laid, _at: At) {}
 
-    fn laid((): (), _: &Laid, _: PlacesAt, _: &KindRows, _: CacheLate) -> Self {}
+    fn laid((): (), _: &Laid, _: PlacesAt, _: &KindRows, _: PlacesLate) -> Self {}
 }
 
 #[cfg(test)]
