@@ -1024,7 +1024,7 @@ impl JoinDebt {
             self.widen();
         } else {
             // One leaves at once for those met again too, and widens nothing of theirs.
-            self.soon_left -= 1;
+            self.soon_left = self.soon_left.saturating_sub(1);
         }
         self.from_ms = now_ms.saturating_add(JOIN_AGAIN_MS);
     }
