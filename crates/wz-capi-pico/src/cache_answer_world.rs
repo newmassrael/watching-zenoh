@@ -251,11 +251,20 @@ unsafe fn ask(asker: &Node) -> Arc<Mutex<Handed>> {
 }
 
 /// What the answer of `of` to a peer that stopped reading for `stopped_ms` came to on a session of
-/// `links` links: the longest turn of the world meanwhile, what the peer was told by its end, and what
+/// `links` links, driven by the application where `driven`: the longest turn of the world meanwhile, what the peer was told by its end, and what
 /// once it read again.
-unsafe fn answered(of: Caches, links: usize, stopped_ms: u64) -> (u64, Handed, Handed) {
+unsafe fn answered(
+    of: Caches,
+    driven: bool,
+    links: usize,
+    stopped_ms: u64,
+) -> (u64, Handed, Handed) {
     let world = World::moving(STEP_MS);
-    let serving = world.listening();
+    let serving = if driven {
+        world.listening_driven()
+    } else {
+        world.listening()
+    };
     let mut nodes: Vec<_> = (0..links).map(|_| world.dialling()).collect();
     let cache = Cache::full(of, &world, &serving);
     world.turns_to_rest();
@@ -280,8 +289,8 @@ unsafe fn answered(of: Caches, links: usize, stopped_ms: u64) -> (u64, Handed, H
     (longest_ms, part, whole)
 }
 
-/// The answer of a cache to a peer that stops reading holds up no step of the session, whether that
-/// peer's link is its only one, where a program's own reply would wait for room, or not, and is whole
+/// The answer of a cache to a peer that stops reading holds up no step of the session, whether the
+/// application drives it or not and that peer's link is its only one or not, and is whole
 /// once the peer reads again: every sample once and in order, and no error, though it stopped for longer
 /// than a send waits. The CONTROL is that the answer filled the link: the peer is told a part of it at
 /// most and no end while it stands. Turned red by a cache's reply that waits for room inside the query's
@@ -289,22 +298,26 @@ unsafe fn answered(of: Caches, links: usize, stopped_ms: u64) -> (u64, Handed, H
 #[test]
 fn a_caches_answer_to_a_peer_that_stops_reading_holds_up_no_step() {
     let mut wrong = Vec::new();
-    for of in [Caches::Advanced, Caches::Replay] {
-        for links in [1, 2] {
-            for stopped_ms in [300, 8_000] {
-                let case = format!("{of:?}, {links} links, stopped for {stopped_ms} ms");
-                // SAFETY: the handles are of that frame, over sessions of its world's.
-                let (longest_ms, part, whole) = unsafe { answered(of, links, stopped_ms) };
-                assert!(
-                    part.samples.len() < KEPT && !part.done && part.errors == 0,
-                    "CONTROL: {case}: {part:?}"
-                );
-                let is_whole = whole.samples.iter().copied().eq(0..KEPT)
-                    && whole.done
-                    && (whole.broken, whole.errors) == (0, 0);
-                if longest_ms >= TURN_AT_MOST_MS || !is_whole {
-                    wrong.push(format!("{case}: a turn of {longest_ms} ms, {whole:?}"));
-                }
+    let drives = [false, true];
+    let caches = [Caches::Advanced, Caches::Replay];
+    let of_each = caches
+        .iter()
+        .flat_map(|of| drives.map(|driven| (*of, driven)));
+    for (of, driven) in of_each {
+        for (links, stopped_ms) in [(1, 300), (1, 8_000), (2, 300), (2, 8_000)] {
+            let case =
+                format!("{of:?}, driven {driven}, {links} links, stopped for {stopped_ms} ms");
+            // SAFETY: the handles are of that frame, over sessions of its world's.
+            let (longest_ms, part, whole) = unsafe { answered(of, driven, links, stopped_ms) };
+            assert!(
+                part.samples.len() < KEPT && !part.done,
+                "CONTROL: {case}: {part:?}"
+            );
+            let is_whole = whole.samples.iter().copied().eq(0..KEPT)
+                && whole.done
+                && (whole.broken, whole.errors) == (0, 0);
+            if longest_ms >= TURN_AT_MOST_MS || !is_whole {
+                wrong.push(format!("{case}: a turn of {longest_ms} ms, {whole:?}"));
             }
         }
     }
