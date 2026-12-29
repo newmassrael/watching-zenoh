@@ -25286,7 +25286,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "queryable")]
     fn send_reply(&self, answer: &query::Answer, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         #[cfg(feature = "app-transport")]
-        if answer.in_call {
+        if answer.in_transport {
             return self.reply_told(answer, parts, Err(ReplyError::NoRoom));
         }
         let generation = answer.generation;
