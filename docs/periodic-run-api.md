@@ -45,7 +45,8 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
    a channel (`z_ring_channel_sample_new` keeps the newest and drops the oldest when full,
    `z_fifo_channel_sample_new` keeps them in order and holds the sender while it is full), and
    the program pulls with the channel's try-receive, which
-   answers `Z_CHANNEL_NODATA` when nothing is waiting. A callback subscriber is the other
+   answers `Z_CHANNEL_NODATA` when nothing is waiting. Let go of the handler of a full fifo
+   channel, or empty it, before undeclaring its subscriber. A callback subscriber is the other
    choice: its callback then runs on the read task in the multi-threaded arm, and inside the
    program's step in the single-threaded arm.
 4. **Each cycle.**
