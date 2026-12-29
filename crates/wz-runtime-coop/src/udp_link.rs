@@ -1589,11 +1589,11 @@ impl<H> PortRows<H> {
             .clone()
     }
 
-    /// Take `peer` of `port`, whose `InitSyn` opened a link, with `held` its first datagram: the
-    /// number of its row, the last of the rows; `None`, nothing taken, when the peers' or the queue's
-    /// rows are all held. Both tables' room is made before either is written, so a peer is never
-    /// taken without its first datagram.
-    fn take(&mut self, port: u32, peer: SocketAddr, held: H) -> Option<u32> {
+    /// Take `peer` of `port`, whose `InitSyn`, sent to `own`, opened a link, with `held` its first
+    /// datagram: the number of its row, the last of the rows; `None`, nothing taken, when the peers'
+    /// or the queue's rows are all held. Both tables' room is made before either is written, so a
+    /// peer is never taken without its first datagram.
+    fn take(&mut self, port: u32, peer: SocketAddr, own: Option<IpAddr>, held: H) -> Option<u32> {
         if !(self.peers.make_room() && self.queue.make_room()) {
             return None;
         }
@@ -1619,12 +1619,9 @@ impl<H> PortRows<H> {
             .then_some(share)
     }
 
-    /// The address of the node `peer` of `port` reached ([`PortPeerRow::own`]).
-    fn own_end(&self, port: u32, peer: SocketAddr) -> Option<IpAddr> {
-        self.peers
-            .iter()
-            .find(|row| row.port == port && row.peer == peer)?
-            .own
+    /// The address of the node the peer of the row `share` reached ([`PortPeerRow::own`]).
+    fn own_end(&self, share: u32) -> Option<IpAddr> {
+        self.row(share)?.own
     }
 
     /// The source of `port` that waits longest for its listener, left waiting: its row's number and
@@ -2179,31 +2176,41 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
     /// The share of `port` of the source of the row `share`, which waited for the listener
     /// ([`Self::next_fresh`]); `None` where it gave way since.
     pub(crate) fn take_peer(port: &CellRc<Self, N>, share: u32) -> Option<PortPeer<S, N>> {
-        port.with_book(|book| book.rows.take_fresh(share))
-            .then(|| PortPeer {
-                port: port.clone(),
-                share,
-            })
+        if !port.with_book(|book| book.rows.take_fresh(share)) {
+            return None;
+        }
+        port.settle_own_end(share);
+        Some(PortPeer {
+            port: port.clone(),
+            share,
+        })
     }
 
-    /// Write the own end of the link of `peer`, just taken, where the port is on every address and
+    /// Write the own end of the link of the row `share`, just taken, where the port is on every address and
     /// the datagram that opened the link told none: the socket's stack is asked once, with the book
     /// let go of, before the link is handed to anyone who could ask for it.
-    fn settle_own_end(&self, peer: SocketAddr) {
-        if !self.local().ip().is_unspecified() || self.own_end(peer).is_some() {
+    fn settle_own_end(&self, share: u32) {
+        if !self.local().ip().is_unspecified() {
             return;
         }
+        let untold = self.with_book(|book| {
+            let row = book.rows.row(share)?;
+            row.own.is_none().then_some(row.peer)
+        });
+        let Some(peer) = untold else {
+            return;
+        };
         let own = self.socket.local_toward(peer).ip();
         self.with_book(|book| {
-            if let Some(row) = book.rows.row_mut(self.id, peer) {
+            if let Some(row) = book.rows.row_mut(share) {
                 row.own = Some(own);
             }
         });
     }
 
-    /// The address of the node the link of `peer` was opened at ([`PortPeerRow::own`]).
-    fn own_end(&self, peer: SocketAddr) -> Option<IpAddr> {
-        self.with_book(|book| book.rows.own_end(self.id, peer))
+    /// The address of the node the link of the row `share` was opened at ([`PortPeerRow::own`]).
+    fn own_end(&self, share: u32) -> Option<IpAddr> {
+        self.with_book(|book| book.rows.own_end(share))
     }
 
     /// The share of the port of the next source that waits ([`Self::next_fresh`]), taken with no room
@@ -2346,7 +2353,7 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
                 Route::Opens => {
                     let taken = rx
                         .keep(len, next)
-                        .and_then(|held| rows.take(id, from, held));
+                        .and_then(|held| rows.take(id, from, to.address(), held));
                     if taken.is_none() {
                         return Some(NO_PEER_ROW);
                     }
@@ -2645,7 +2652,7 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
     fn local_toward(&self, peer: SocketAddr) -> SocketAddr {
         let bound = self.port.local();
         if bound.ip().is_unspecified() {
-            if let Some(own) = self.port.own_end(peer) {
+            if let Some(own) = self.port.own_end(self.share) {
                 return SocketAddr::new(own, bound.port());
             }
         }
@@ -3555,8 +3562,10 @@ mod tests {
             Route::Stray,
             "CONTROL: a peer the port did not take"
         );
-        let peers = rows.take(0, PEER, b"syn".to_vec()).expect("a row");
-        let others = rows.take(0, other, b"theirs".to_vec()).expect("a row");
+        let peers = rows.take(0, PEER, None, b"syn".to_vec()).expect("a row");
+        let others = rows
+            .take(0, other, None, b"theirs".to_vec())
+            .expect("a row");
         assert_eq!(rows.route(0, PEER, Message::Data), Route::Row(0));
         assert!(rows.queue_at(0, false, || Some(b"two".to_vec())));
         assert_eq!(queued(&rows, peers), Some(2));
@@ -3588,7 +3597,7 @@ mod tests {
     #[test]
     fn an_open_links_peer_opens_another_beside_it_whose_answer_ends_it() {
         let mut rows = lent_rows(3, 8);
-        let old = rows.take(0, PEER, b"syn".to_vec()).expect("a row");
+        let old = rows.take(0, PEER, None, b"syn".to_vec()).expect("a row");
         assert_eq!(rows.route(0, PEER, Message::InitSyn), Route::Row(0));
         assert!(rows.take_fresh(old));
         assert!(rows.take_for(old).is_some());
@@ -3602,7 +3611,7 @@ mod tests {
         assert_eq!(rows.route(0, PEER, Message::InitSyn), Route::Opens);
         assert_eq!(rows.route(0, PEER, Message::OpenSyn), Route::Row(0));
 
-        let new = rows.take(0, PEER, b"first".to_vec()).expect("a row");
+        let new = rows.take(0, PEER, None, b"first".to_vec()).expect("a row");
         assert!(rows.in_turn(0));
         assert!(rows.queue_at(1, true, || Some(b"last".to_vec())));
         assert!(rows.take_fresh(new));
@@ -3649,7 +3658,12 @@ mod tests {
     fn a_rows_number_is_no_standing_rows() {
         let mut rows = lent_rows(3, 3);
         let take = |rows: &mut PortRows<Vec<u8>>, port| {
-            rows.take(0, SocketAddr::from(([192, 0, 2, 9], port)), Vec::new())
+            rows.take(
+                0,
+                SocketAddr::from(([192, 0, 2, 9], port)),
+                None,
+                Vec::new(),
+            )
         };
         assert_eq!(take(&mut rows, 1), Some(0));
         rows.next_share = u32::MAX;
@@ -3670,7 +3684,7 @@ mod tests {
             kept.set(kept.get() + 1);
             Some(b"d".to_vec())
         };
-        let share = rows.take(0, PEER, b"syn".to_vec()).expect("a row");
+        let share = rows.take(0, PEER, None, b"syn".to_vec()).expect("a row");
         let queued = |rows: &PortRows<Vec<u8>>| rows.row(share).map(|row| usize::from(row.queued));
         assert!(!rows.queue_at(0, false, || None));
         assert_eq!(
@@ -3695,9 +3709,9 @@ mod tests {
     fn lent_rows_refuse_a_peer_and_a_datagram_past_them() {
         let other = SocketAddr::from(([192, 0, 2, 9], 7447));
         let mut rows = lent_rows(1, 2);
-        let share = rows.take(0, PEER, b"syn".to_vec()).expect("a row");
+        let share = rows.take(0, PEER, None, b"syn".to_vec()).expect("a row");
         assert_eq!(
-            rows.take(0, other, b"theirs".to_vec()),
+            rows.take(0, other, None, b"theirs".to_vec()),
             None,
             "a peer past the rows"
         );

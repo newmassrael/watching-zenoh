@@ -1025,8 +1025,7 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
                     _ => None,
                 };
                 if let Some(how) = how {
-                    let cause = crate::link::LinkCause::new(crate::link::LinkCauseKind::Other, 0);
-                    actions.note_end(cause, how);
+                    actions.note_end(answer_refused(), how);
                 }
             }
             (
