@@ -212,8 +212,11 @@ impl Group {
         let opens = &self.nodes[node];
         let (rows, _, _) = self.session.group_print();
         let owed = rows.iter().any(|row| {
-            let step = row.2 & 0b111;
-            row.1 == Some(11 + node as u8) && matches!(step, 1 | 2 | 4)
+            let (step, why) = (row.2 & 0b111, row.2 >> 3 & 0b1111);
+            // Asked for as it stood or stands elsewhere, it is not asked for its tokens.
+            let tokens =
+                matches!(step, 2 | 4) || step == 1 && matches!(why, 0b0001 | 0b0100 | 0b0110);
+            row.1 == Some(11 + node as u8) && tokens
         });
         !self.replays
             && opens.tokens.iter().any(|t| !opens.heard.contains(&t.0))
@@ -575,7 +578,7 @@ fn every_way_explore() {
     'worlds: for replays in [false, true] {
         let mut seen: HashSet<u64> = HashSet::new();
         let mut frontier: Vec<Vec<Does>> = vec![Vec::new()];
-        for depth in 1..=5 {
+        for depth in 1..=6 {
             let at = AtomicUsize::new(0);
             let threads = if cfg!(feature = "threads") { 16 } else { 1 };
             let found: Vec<(Vec<Does>, u64, Option<(String, Vec<String>)>)> =
