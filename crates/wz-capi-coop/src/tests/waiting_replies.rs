@@ -23,6 +23,7 @@ use crate::{CoopConfig, EngineHold};
 /// The sessions' wait for room.
 const WAIT_US: u64 = 50_000;
 /// The wait of a put that may be dropped, well inside it.
+#[cfg(all(wz_drop_marks, feature = "link-facts"))]
 const DROP_US: u64 = 10_000;
 /// The bytes of a reply past what the session holds of them, and of several batches.
 const LONG: usize = 3_500;
@@ -56,6 +57,20 @@ fn answering_within(
     sim: &Sim,
     dial: &[std::net::SocketAddr],
 ) -> (EngineHold<IpEngine>, Told) {
+    let waits = |tx_queue| TxQueueConf {
+        wait_before_close_us: wait_us,
+        ..tx_queue
+    };
+    answering_by(&waits, replies, sim, dial)
+}
+
+/// [`answering_with`] of a session whose sends wait for room as `waits` makes of what its config says.
+fn answering_by(
+    waits: &dyn Fn(TxQueueConf) -> TxQueueConf,
+    replies: u8,
+    sim: &Sim,
+    dial: &[std::net::SocketAddr],
+) -> (EngineHold<IpEngine>, Told) {
     let several = dial.len() > 1;
     let engine = sim.open_ip(
         sim.config()
@@ -73,10 +88,8 @@ fn answering_within(
                     config.dial_set
                 },
                 tx_queue: TxQueueConf {
-                    wait_before_close_us: wait_us,
-                    wait_before_drop_us: DROP_US,
                     expiry_keeps_session: true,
-                    ..config.tx_queue
+                    ..waits(config.tx_queue)
                 },
                 ..config
             })
@@ -231,7 +244,12 @@ fn a_peer_behind_stays_behind_after_a_callback_waited_for_it() {
                 sim.count_nothing_of_peers();
             }
             let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-            let (engine, told) = answering(&sim, &[STAND_IN_AT]);
+            let waits = |tx_queue| TxQueueConf {
+                wait_before_close_us: WAIT_US,
+                wait_before_drop_us: DROP_US,
+                ..tx_queue
+            };
+            let (engine, told) = answering_by(&waits, REPLIES, &sim, &[STAND_IN_AT]);
             sim.steps_until(&engine, 0, "the router to see the queryable", || {
                 router.seen(|s| s.declares) >= 1
             });
