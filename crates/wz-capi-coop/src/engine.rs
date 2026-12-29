@@ -27058,6 +27058,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if awaited == Awaited::Room && kept != Ok(true) {
             self.answer_left(row);
         }
+        // Here where the turn is free, else by who has it: nothing else says that it came.
+        if awaited == Awaited::Turn && kept.is_ok() {
+            self.run_waiting(None, false);
+        }
         kept.map(|_| ())
     }
 
