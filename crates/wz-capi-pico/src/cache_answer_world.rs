@@ -36,7 +36,7 @@ use crate::{
 const KEY: &CStr = c"demo/cache/one";
 /// The samples a cache keeps, more than its link takes and a session holds for it, and the bytes of
 /// each.
-const KEPT: usize = 40;
+const KEPT: usize = 32;
 const BYTES: usize = 4_000;
 /// How far the world's time moves at each look.
 const STEP_MS: u64 = 1;
