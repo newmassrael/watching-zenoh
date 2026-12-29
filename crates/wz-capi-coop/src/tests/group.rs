@@ -6109,6 +6109,50 @@ mod alive {
         });
     }
 
+    /// A member that answers no ask, as one of zenoh's rules answers none, is asked six times, at
+    /// JOINs of its own further apart each time up to a lease of them, and then no more while it
+    /// stands: the ask is ended, and one line of the log says so. The CONTROL is the log with no
+    /// line at the JOIN before. Turned red by asks without end, or by an end told at each JOIN
+    /// (`MulticastDispatcher::meet_join_seated`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_member_that_answers_no_ask_is_asked_no_more_and_told_of_once() {
+        use crate::tests::warnings;
+        const MEMBER: u8 = 9;
+        each_seed(|seed| {
+            warnings::keep();
+            drop(warnings::take());
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let asked = || asks_of(&network, 1, true).len();
+            let given_up = || {
+                let mut told = warnings::take();
+                told.retain(|line| line.starts_with("group member "));
+                told.len()
+            };
+            turns.until("the ask as the session joins", || asked() == 1);
+            // The JOIN it is met by is counted the second, being the one ahead of its answer.
+            let mut asked_at = Vec::new();
+            for join in 2..=80 {
+                let before = asked();
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                turns.for_ms(20);
+                asked_at.extend((asked() > before).then_some(join));
+                let expected = usize::from(join == 23);
+                assert_eq!(given_up(), expected, "JOIN {join}, seed {seed:#x}");
+            }
+            assert_eq!(asked_at, [3, 7, 11, 15, 19], "seed {seed:#x}");
+            assert_eq!(
+                asks_of(&network, 1, false).last(),
+                asks_of(&network, 1, true).last(),
+                "the last ask is ended"
+            );
+            SessionDrive::close(&*session);
+        });
+    }
+
     /// A member whose datagrams were lost for longer than its lease, and which is heard again, has
     /// its token told alive again, once, whether or not the subscriber asked for history: the
     /// token was told gone, and the member, which lost nothing, says it no more of itself. The key
