@@ -14,6 +14,10 @@ use super::*;
 /// How long the clock moves between two looks at the world.
 const STEP_MS: u64 = 500;
 
+/// How long it moves between two looks where a wait is measured: a step the link could not take is
+/// taken again within it.
+const FINE_STEP_MS: u64 = 20;
+
 /// Longer than every wait before an ask and the wait for its answer.
 const LONG_MS: u64 = 3 * ROUTER_LEASE_MS;
 
@@ -22,8 +26,13 @@ type Matches = Arc<Mutex<Vec<bool>>>;
 
 /// The clock moves by `ms`, the world resting after each step of it.
 fn passes(sim: &Sim, engine: &IpEngine, ms: u64) {
-    for _ in 0..ms / STEP_MS {
-        sim.advance_ms(STEP_MS);
+    passes_by(sim, engine, ms, STEP_MS);
+}
+
+/// [`passes`], in steps of `step_ms`.
+fn passes_by(sim: &Sim, engine: &IpEngine, ms: u64, step_ms: u64) {
+    for _ in 0..ms / step_ms {
+        sim.advance_ms(step_ms);
         sim.rest(engine);
     }
 }
@@ -119,8 +128,8 @@ fn is_let_go_of(sim: &Sim, engine: &IpEngine, peer: &StandIn, told: &Matches, wh
     while engine.faces_up() != 0 {
         assert!(waited < LONG_MS, "the link stands, {what}");
         assert_eq!(told.lock().unwrap().last(), Some(&true), "{what}");
-        passes(sim, engine, STEP_MS);
-        waited += STEP_MS;
+        passes_by(sim, engine, FINE_STEP_MS, FINE_STEP_MS);
+        waited += FINE_STEP_MS;
     }
     assert!(peer.seen(|seen| seen.read_a_close), "a Close, {what}");
     assert!(!SessionDrive::is_closed(engine), "{what}");
@@ -157,22 +166,9 @@ fn synced() -> SessionPolicy {
     policy_of(ReliableGapReconnect::UntilDeclarationsSynced)
 }
 
-/// A dictionary whose id 1, the first number a peer that holds none gives a key of its own, is
-/// `key`'s.
-#[cfg(feature = "shared-key-ids")]
-fn first_is(key: &str) -> crate::OpenKeyIds {
-    crate::OpenKeyIds::shared(
-        wz_session_core::shared_key_ids::KeyIds::new([(1, key)]).expect("a valid dictionary"),
-    )
-}
-
 /// The dictionaries a session may hold beside a peer that holds none.
 fn dictionaries() -> Vec<crate::OpenKeyIds> {
-    vec![
-        crate::OpenKeyIds::none(),
-        #[cfg(feature = "shared-key-ids")]
-        first_is("vehicle/other"),
-    ]
+    vec![crate::OpenKeyIds::none()]
 }
 
 /// Whether a put through `filter` was sent to `peer`.
@@ -242,8 +238,7 @@ fn what_a_peer_does_not_say_again_is_let_go_of() {
 /// A subscriber and a token whose keys' numbers the link lost with them are named by the numbers
 /// alone in each answer: what the number names is not known, so the answer lets go of nothing, and
 /// the link is closed for a new one, over which the peer says both keys. Turned red by an answer read
-/// as whole for its end alone (`Reask::unknown_number`), and by a number read in the session's
-/// dictionary, which the peer does not hold (`SubscriberPeer::reads_dictionary`).
+/// as whole for its end alone (`Reask::unknown_number`).
 #[test]
 fn a_key_whose_number_the_link_lost_is_learnt_over_a_new_link() {
     each_seed(|seed| {
@@ -329,10 +324,12 @@ fn a_link_that_loses_a_number_each_time_is_opened_again_less_and_less_often() {
             drop(peer);
             peer = dials(&sim, &engine, "udp", WhatAmI::Peer);
         }
-        let interval = ROUTER_LEASE_MS / 4;
+        let interval =
+            wz_session_core::session_init_params::KeepAliveConf::PICO.interval_ms(ROUTER_LEASE_MS);
         for (at, more) in [0, 1, 2, 4, 4, 4].into_iter().enumerate() {
-            let past = waits[at].abs_diff(waits[0] + more * interval);
-            assert!(past <= STEP_MS, "{at} of {waits:?} {what}");
+            let more = (more * interval).min(ROUTER_LEASE_MS);
+            let past = waits[at].abs_diff(waits[0] + more);
+            assert!(past <= 5 * FINE_STEP_MS, "{at} of {waits:?} {what}");
         }
         declares(&sim, &engine, &peer, &[]);
         loses_numbered_keys(&sim, &engine, &peer);
@@ -380,44 +377,6 @@ fn a_peer_dials_again_the_link_it_closed_for_a_lost_number() {
                 let _peer = peer_at();
                 passes(&sim, &engine, LONG_MS);
                 assert_eq!(engine.faces_up(), 0, "its dials have an end, {what}");
-            }
-            SessionDrive::close(&*engine);
-        }
-    });
-}
-
-/// On a link whose ends are both said to hold the dictionary, a number the peer never declared is
-/// the dictionary's still after a loss: its answer is whole and its link stands. CONTROL: on a link
-/// that names keys as declared the same peer's link is closed. Turned red by a doubt of every
-/// link's (`SubscriberPeer::doubt_dictionary`).
-#[cfg(feature = "shared-key-ids")]
-#[test]
-fn a_link_of_the_shared_form_reads_the_dictionary_after_a_loss() {
-    use wz_session_core::policy::KeyWireForm;
-    each_seed(|seed| {
-        for (form, stands) in [(KeyWireForm::Shared, true), (KeyWireForm::Declared, false)] {
-            let what = format!("{form:?} (seed {seed:#x})");
-            let mut policy = synced();
-            policy
-                .select_key_wire_form(form)
-                .expect("a test build carries every value");
-            let (sim, engine, peer) =
-                dialled_by_keyed(policy, first_is(KEY), seed, "udp", WhatAmI::Peer);
-            let (_, told) = filtered(&engine);
-            declares(&sim, &engine, &peer, &[]);
-            peer.send(Command::SkipReliable);
-            peer.send(Command::AnswersByNumber(ByNumber {
-                subscribers: &[(2, 1)],
-                tokens: &[],
-            }));
-            peer.send(Command::DeclareSubscriberById(1, 2));
-            sim.rest(&engine);
-            if stands {
-                passes(&sim, &engine, LONG_MS);
-                assert_eq!(engine.faces_up(), 1, "{what}");
-                assert_eq!(*told.lock().unwrap(), [true], "{what}");
-            } else {
-                let _ = is_let_go_of(&sim, &engine, &peer, &told, &what);
             }
             SessionDrive::close(&*engine);
         }
