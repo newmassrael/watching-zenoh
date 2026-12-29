@@ -7639,12 +7639,7 @@ impl Sim {
     /// From now on hold in flight what each end of every stream made so far is sent: neither end
     /// reads its peer again, nor its peer's end of the stream, as two hosts whose path broke. The
     /// streams made after carry both ways.
-    #[cfg(all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
-    ))]
+    #[cfg(all(feature = "listen", feature = "query", feature = "queryable"))]
     pub(super) fn break_every_stream(&self) {
         let mut net = self.net.state();
         let made: Vec<usize> = net.streams.keys().copied().collect();
@@ -8006,6 +8001,40 @@ impl Drop for Sim {
         });
         drop(handed);
     }
+}
+
+/// The host `10.0.0.{last}` of the world, beside the session's.
+#[cfg(all(feature = "listen", feature = "query", feature = "queryable"))]
+pub(super) fn host(last: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
+}
+
+/// A session of the world that listens on a `tcp/` port the world's stack picks on the host `at` and
+/// dials nothing, with the endpoint it is bound to, held by the test, under the policies `policy`
+/// makes of its config. `tune` states what a test changes.
+#[cfg(all(feature = "listen", feature = "query", feature = "queryable"))]
+pub(super) fn world_listener_under(
+    sim: &Sim,
+    at: IpAddr,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+    policy: impl FnOnce(&crate::CoopConfig) -> wz_session_core::policy::SessionPolicy,
+) -> (EngineHold<IpEngine>, String) {
+    let mut config = super::client_config()
+        .with(|config| crate::CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: super::config_zid(0xa1),
+            ..config
+        })
+        .listen(vec![format!("tcp/{at}:0")]);
+    tune(&mut config);
+    let policy = policy(&config);
+    let engine = sim
+        .open_ip_keyed(at, config, policy, crate::OpenKeyIds::none())
+        .expect("the session opens");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
+    (engine, endpoint)
 }
 
 /// A session over the engine's own links handed to the world for as long as it lasts
