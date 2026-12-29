@@ -6380,13 +6380,89 @@ mod alive {
                     _ => vec![NODE, THIRD],
                 };
                 assert_eq!(listed(), (vec![NODE], members), "{role:?}");
+                let reaches = |node, falls_back| {
+                    wz_capi_port::SessionApi::reaches_node(&*session, node, falls_back)
+                };
+                assert!(reaches(&[NODE; 4], false), "{role:?}: by its link");
+                assert!(reaches(&[NODE, NODE, NODE, NODE, 0], false), "padded");
+                assert!(!reaches(&[THIRD; 4], false), "{role:?}: a member alone");
+                assert!(reaches(&[THIRD; 4], true), "{role:?}: by its group");
+                assert!(!reaches(&[NODE; 3], true), "{role:?}: another node");
                 SessionDrive::close(&*link);
                 sim.turns_until("the link's end", || session.faces_up() == 0);
                 assert_eq!(listed(), (vec![], vec![NODE, THIRD]), "{role:?}: unlinked");
+                assert!(!reaches(&[NODE; 4], false), "{role:?}: unlinked");
+                assert!(reaches(&[NODE; 4], true), "{role:?}: by its group now");
                 SessionDrive::close(&*third);
                 SessionDrive::close(&*member);
                 SessionDrive::close(&*session);
             }
+        });
+    }
+
+    /// A walk of the peers goes on from the place of the peer before it, so it reads the table once
+    /// whatever it holds: a link that came up behind it, in the place of one that ended, is no peer
+    /// of that walk, and one that stands is read once. The CONTROL is the next walk, which reads the
+    /// new link first. Turned red by a key that is not the place, as the face's id was, for which
+    /// each peer read was a search of the whole table (`wz_capi_port::SessionApi::next_peer`). Run
+    /// under each seed of `SEEDS`.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_walk_of_the_peers_goes_on_from_the_place_it_stood_at() {
+        use crate::tests::sim::{Sim, SESSION_HOST};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{client_config, config_zid, listened};
+        use std::net::{IpAddr, Ipv4Addr};
+        use wz_capi_port::SessionApi;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let session = open_member_under(
+                &sim,
+                SESSION_HOST,
+                0xa1,
+                |config| {
+                    config.max_faces = 2;
+                    config.set_listen(vec![format!("tcp/{SESSION_HOST}:0")]);
+                },
+                |_| {},
+            );
+            let endpoint = listened(&session).pop().expect("one port is bound");
+            let _turned = sim.beside(&session);
+            let dialled = |last: u8| {
+                sim.open_ip_on(
+                    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last)),
+                    client_config()
+                        .with(|config| crate::CoopConfig {
+                            zid: config_zid(last),
+                            ..config
+                        })
+                        .dial(vec![endpoint.clone()]),
+                )
+            };
+            let next = |from| {
+                SessionApi::next_peer(&*session, from)
+                    .map(|(key, peer)| (key, peer.zid.as_slice()[0]))
+            };
+            let first = dialled(5);
+            let _first_turned = sim.beside(&first);
+            sim.turns_until("the first link", || session.faces_up() == 1);
+            let second = dialled(6);
+            let _second_turned = sim.beside(&second);
+            sim.turns_until("the second link", || session.faces_up() == 2);
+            let (at, node) = next(0).expect("the first link's peer");
+            assert_eq!(node, 5);
+            let (past, node) = next(at + 1).expect("the second link's peer");
+            assert_eq!(node, 6);
+            SessionDrive::close(&*first);
+            sim.turns_until("the first link's end", || session.faces_up() == 1);
+            let third = dialled(7);
+            let _third_turned = sim.beside(&third);
+            sim.turns_until("the third link", || session.faces_up() == 2);
+            assert_eq!(next(past + 1), None, "seed {seed}: behind the walk");
+            assert_eq!(next(0), Some((at, 7)), "CONTROL: seed {seed}: a new walk");
+            SessionDrive::close(&*third);
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*session);
         });
     }
 
