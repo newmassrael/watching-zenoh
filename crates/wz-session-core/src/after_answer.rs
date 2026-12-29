@@ -47,6 +47,9 @@ pub enum Awaited {
     /// The end of its answer, which is left short: its requester is told an error before the Final,
     /// so it does not take what it was sent for the whole.
     OverShort = 2,
+    /// Nothing of it: its run puts ([`PUTS`]) and waits for the room of what it puts and for its turn
+    /// alone, so it is no query the table counts.
+    Turn = Self::Room as u32 | PUTS,
 }
 
 /// Added to the number of an answer's end by a node whose run puts what waited for it
@@ -76,8 +79,8 @@ pub const LEFT: u32 = 64;
 /// it writes it meanwhile, and its program may have it stand for another query by then.
 pub const AGAIN: u32 = 128;
 
-/// Set by the library in the number of a node that waits for room and is kept past the queries the table
-/// holds ([`AnswerWaits::keep_past`]), and cleared as its run for that is taken.
+/// Set by the library in the number of a node that is kept past the queries the table holds
+/// ([`AnswerWaits::keep_past`]), and cleared as its run for that is taken.
 const PAST: u32 = 256;
 
 /// Set in the number of a node with [`LINK`] as it is taken and never cleared by the library, so a call
@@ -86,12 +89,18 @@ pub const HELD: u32 = 1 << 31;
 
 /// The number of a node that waits for room, kept past the table.
 const PAST_ROOM: u32 = Awaited::Room as u32 | PAST;
+/// The number of a node that waits for its turn, and of one kept for it.
+const TURN: u32 = Awaited::Turn as u32;
+const PAST_TURN: u32 = TURN | PAST;
 
 impl Awaited {
     /// The one `number` names, an end with [`PUTS`] and the [`CUT`] of its last run added or not: a
     /// run that goes on with its answer puts nothing the answer held back, and is told no end. One that
     /// stands for a link ([`LINK`]) puts, and has the bits its library wrote.
     pub const fn from_number(number: u32) -> Option<Self> {
+        if matches!(number, TURN | PAST_TURN) {
+            return Some(Self::Turn);
+        }
         let of_link = LINK | PUTS;
         let number = if number & of_link == of_link || number & HELD != 0 {
             number & !(LINK | ENDED | HELD)
@@ -427,8 +436,9 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         }
     }
 
-    /// Have `node`, which waits for the room of a query the table had no place for
-    /// ([`AfterRefused::Full`]), run once as that room may have come: it says so of one of those it
+    /// Have `node` run once: as it has its turn, where it waits for that ([`Awaited::Turn`]), and where it
+    /// waits for the room of a query the table had no place for ([`AfterRefused::Full`]) as that room
+    /// may have come: it says so of one of those it
     /// waits for and not of which, so its program asks again of each. The node is the place it takes,
     /// one however often it was refused: kept so already, it is refused ([`AfterRefused::Waits`]).
     ///
@@ -457,17 +467,23 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         core::iter::successors(node(self.last), move |of| node(of.next.get()))
     }
 
-    /// How many nodes are kept past the table, each to run ([`Self::take_past`]) once a link was
-    /// looked at that may be the one it waits for.
+    /// How many nodes that wait for room are kept past the table, each to run ([`Self::take_past`]) once
+    /// a link was looked at that may be the one it waits for.
     pub fn count_past(&self) -> u32 {
-        let count = self.nodes().filter(|node| node.is_past()).count();
-        u32::try_from(count).unwrap_or(u32::MAX)
+        let of_room = |node: &&AfterAnswer| node.is_past() && !node.puts();
+        u32::try_from(self.nodes().filter(of_room).count()).unwrap_or(u32::MAX)
     }
 
-    /// The run of the node kept past the table longest, which is kept so no more
-    /// ([`Self::keep_past`]): the last of them to come by again, should it be kept anew.
+    /// The run of the node that waits for room and was kept past the table longest, which is kept so no
+    /// more ([`Self::keep_past`]): the last of them to come by again, should it be kept anew.
     pub fn take_past(&mut self) -> Option<AfterRun> {
-        let node = self.nodes().filter(|node| node.is_past()).last()?;
+        self.take_kept_past(false)
+    }
+
+    /// The run of the node kept past the table longest of those that put, or of the others.
+    fn take_kept_past(&mut self, puts: bool) -> Option<AfterRun> {
+        let of = |node: &&AfterAnswer| node.is_past() && node.puts() == puts;
+        let node = self.nodes().filter(of).last()?;
         // SAFETY: the node stands until its run, which this makes.
         let node = unsafe { &*core::ptr::from_ref(node) };
         self.unlink(node);
@@ -485,7 +501,8 @@ impl<P: SeqsGrow> AnswerWaits<P> {
     /// ends first ([`Self::end_run`]). The node that has the turn runs again where `again` says the
     /// links its put lacked were looked at, and until it is through no other that puts is taken. So one
     /// that puts is left, by whoever finds the turn taken, to the caller that has it: that one takes it
-    /// whatever `quiet` says, which is whether a node whose run puts nothing is taken.
+    /// whatever `quiet` says, which is whether a node whose run puts nothing is taken. One that waits for
+    /// its turn alone ([`Awaited::Turn`]) is taken as the turn is free.
     pub fn take_over(
         &mut self,
         over: &dyn Fn(bool, u64, RequestId) -> bool,
@@ -503,6 +520,13 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             if self.closed || again() {
                 self.comes_again = core::ptr::null();
                 return Some(node.taken());
+            }
+        }
+        if !self.putting && !self.link_runs() {
+            let of_a_turn = self.take_kept_past(true);
+            self.putting = of_a_turn.is_some();
+            if of_a_turn.is_some() {
+                return of_a_turn;
             }
         }
         let mut left = self.used;
@@ -1199,9 +1223,16 @@ mod tests {
     /// that share a number.
     #[test]
     fn each_number_names_one_wait() {
-        for awaited in [Awaited::Over, Awaited::Room, Awaited::OverShort] {
+        for awaited in [
+            Awaited::Over,
+            Awaited::Room,
+            Awaited::OverShort,
+            Awaited::Turn,
+        ] {
             assert_eq!(Awaited::from_number(awaited as u32), Some(awaited));
         }
+        let turn = AfterAnswer::awaiting(count, core::ptr::null_mut(), Awaited::Turn);
+        assert!(turn.puts(), "it puts by its number");
         for awaited in [Awaited::Over, Awaited::OverShort] {
             assert_eq!(Awaited::from_number(awaited as u32 | PUTS), Some(awaited));
             let node = AfterAnswer::awaiting(count, core::ptr::null_mut(), awaited);
@@ -1222,7 +1253,7 @@ mod tests {
             assert_eq!(Awaited::from_number(awaited as u32 | told), Some(awaited));
         }
         let room = Awaited::Room as u32;
-        for number in [3, room | PUTS, 7, room | CUT, LINK, room | node, 64] {
+        for number in [3, 7, room | PUTS | CUT, room | CUT, LINK, room | node, 64] {
             assert_eq!(Awaited::from_number(number), None);
         }
     }
@@ -1540,6 +1571,65 @@ mod tests {
         second.mark(PAST, 0);
         assert_eq!(keep(&mut waits, &second, (1, 0)), Err(AfterRefused::Waits));
         assert!(waits.is_empty());
+    }
+
+    /// A node that waits for its turn alone is kept beside a full table for no query of it, and is run once
+    /// as no other that puts has the turn, which it has then until its run is through. The CONTROL is a
+    /// node the table has no place for. Turned red by one that takes a place, by one run beside another's
+    /// turn or whose turn another's run comes in, or by one a close leaves.
+    #[test]
+    fn a_node_that_waits_for_its_turn_runs_beside_a_full_table() {
+        let ran: [Cell<u32>; 3] = Default::default();
+        let (many, puts) = (node(&ran[0]), node(&ran[1]).putting());
+        let context = core::ptr::from_ref(&ran[2]).cast_mut().cast();
+        let turn = AfterAnswer::awaiting(count, context, Awaited::Turn);
+        let mut waits = table();
+        assert_eq!(keep(&mut waits, &puts, (1, 0)), Ok(()));
+        for rid in 1..MOST_QUERIES as RequestId {
+            assert_eq!(keep(&mut waits, &many, (1, rid)), Ok(()));
+        }
+        let full = Err(AfterRefused::Full);
+        assert_eq!(keep(&mut waits, &many, (2, 0)), full, "CONTROL");
+        // SAFETY: as `keep`'s.
+        let kept = |waits: &mut AnswerWaits| unsafe { waits.keep_past(NonNull::from(&turn)) };
+        let first_over = |_: bool, _: u64, rid: RequestId| rid == 0;
+        let take = |waits: &mut AnswerWaits| waits.take_over(&first_over, &|| false, false);
+
+        assert_eq!(kept(&mut waits), Ok(()));
+        assert_eq!(kept(&mut waits), Err(AfterRefused::Waits), "once");
+        assert_eq!(waits.count_past(), 0, "of no room");
+        assert!(waits.take_past().is_none(), "for no look");
+        waits.putting = true;
+        assert!(take(&mut waits).is_none(), "another has the turn");
+        waits.putting = false;
+        let run = take(&mut waits).expect("its turn");
+        let its = run.puts().expect("it puts");
+        run.run();
+        assert_eq!((ran[1].get(), ran[2].get()), (0, 1));
+        assert_eq!(kept(&mut waits), Ok(()), "kept anew in its run");
+        assert!(take(&mut waits).is_none(), "the turn is its own yet");
+        waits.end_run(its, false);
+        for runs in [(0, 2), (1, 2)] {
+            let run = take(&mut waits).expect("a turn");
+            let turn = run.puts().expect("it puts");
+            run.run();
+            assert_eq!((ran[1].get(), ran[2].get()), runs);
+            waits.end_run(turn, false);
+        }
+        assert!(take(&mut waits).is_none(), "each once");
+
+        assert_eq!(kept(&mut waits), Ok(()));
+        while let Some(run) = waits.close() {
+            let turn = run.puts();
+            run.run();
+            if let Some(turn) = turn {
+                waits.end_run(turn, false);
+            }
+        }
+        let runs = ran.each_ref().map(Cell::get);
+        assert_eq!(runs, [MOST_QUERIES as u32 - 1, 1, 3]);
+        assert!(waits.is_empty());
+        assert_eq!(kept(&mut waits), Err(AfterRefused::Over));
     }
 
     /// The close runs what waits, over or not, and keeps nothing after. Turned red by a close that
