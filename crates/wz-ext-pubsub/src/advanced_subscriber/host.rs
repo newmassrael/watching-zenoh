@@ -420,7 +420,11 @@ impl<E: SubscriberHost> Shared<E> {
     #[inline(never)]
     unsafe fn count_losses(&self) {
         // SAFETY: the caller's: the state's one borrow, for this line alone.
-        let lost = unsafe { &mut *self.state.get() }.take_unattributed_losses();
+        let state = unsafe { &mut *self.state.get() };
+        let (lost, told) = (state.take_unattributed_losses(), state.takes_back());
+        if told {
+            self.lost_no_more(1);
+        }
         if lost == 0 {
             return;
         }
@@ -3253,9 +3257,14 @@ unsafe fn tell_miss<E: SubscriberHost>(shared: &Shared<E>, miss: Miss) {
         Some(scope) => scope(wz_session_core::thin_call::Step::new(&mut tell)),
         None => tell(),
     }
-    if !told {
-        // SAFETY: the caller's.
-        unsafe { decide(shared, |state| state.keep_untold(miss)) };
+    // SAFETY: the caller's.
+    unsafe {
+        decide(shared, |state| {
+            if !told {
+                state.keep_untold(miss);
+            }
+            state.numbers_tell(&SourceKey::Sequenced(miss.source()));
+        });
     }
 }
 

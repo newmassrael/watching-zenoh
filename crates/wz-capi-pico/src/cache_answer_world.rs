@@ -133,18 +133,22 @@ unsafe fn advanced_with(
     publisher
 }
 
-/// Put the `at`th sample of `bytes` bytes by `publisher`. Whom it reached is not the question: it is
-/// kept.
-unsafe fn put_on(publisher: &ze_owned_advanced_publisher_t, at: usize, bytes: usize) {
+/// Put the `at`th sample of `bytes` bytes by `publisher`, what came of it answered: it is kept whomever
+/// it reached.
+unsafe fn put_on(
+    publisher: &ze_owned_advanced_publisher_t,
+    at: usize,
+    bytes: usize,
+) -> crate::result::ZResult {
     let bytes = sample_of(at, bytes);
     let mut payload: z_owned_bytes_t = core::mem::zeroed();
     let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
     assert_eq!(copied, Z_OK);
-    let _ = ze_advanced_publisher_put(
+    ze_advanced_publisher_put(
         ze_advanced_publisher_loan(publisher),
         z_bytes_move(&mut payload),
         core::ptr::null_mut(),
-    );
+    )
 }
 
 /// A replay publisher of the session `serving` whose cache is full, answering beside the caches of
