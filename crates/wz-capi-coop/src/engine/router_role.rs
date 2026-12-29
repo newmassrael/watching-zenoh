@@ -33,6 +33,7 @@
 mod becomes;
 
 use super::push::PutOn;
+use super::room_wait::{ROUTED_DATA, ROUTED_LINKS};
 use super::*;
 use alloc::sync::Arc;
 use core::convert::Infallible;
@@ -92,16 +93,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Hos
     for CoopHost<L, C, Abi>
 {
     type Runtime = LinkRuntime<C, SinkOf<L>>;
-    type OffloadRefused = std::io::Error;
+    type OffloadRefused = Infallible;
 
-    // A chain of fragments waits for room between its fragments: sent on a thread of its own,
-    // so no read of the engine's faces waits behind a slow face, as the tokio engine sends it on
-    // a blocking thread. The router keeps one chain at a time for each destination and lane.
-    fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), std::io::Error> {
-        // In the span the read that moves it off runs in, as the read's own work is.
-        let caller = wz_platform::caller_span::CallerSpan::current();
-        static CHAIN: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-chain");
-        wz_host_sync::std_thread::spawn(&CHAIN, move || caller.in_scope(send)).map(drop)
+    // The router offloads a chain a face does not begin, and a face of this engine begins each
+    // (`CoopFace::try_send_network_message_qos`), its link keeping the rest until the router comes
+    // back with it. No send of the router's leaves the thread that makes it, so none can hold a
+    // face past the session that owns its row.
+    fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), Infallible> {
+        send();
+        Ok(())
     }
 
     // A group the session joined is a face of its router (`Session::route_groups`), reached
@@ -499,6 +499,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Coo
     fn read<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
         self.face().lend_actions(direct::PlaceKey::unlocked(), f)
     }
+
+    /// [`Self::read`] with the sends of `f` named `sender`'s, whose chain the link keeps where a
+    /// fragment finds no room until `sender` comes back with the message
+    /// (`SessionLinkActions::set_chain_sender`).
+    fn send_as<U>(&self, sender: u64, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
+        self.read(|actions| {
+            let named = actions.set_chain_sender(sender);
+            let sent = f(actions);
+            actions.set_chain_sender(named);
+            sent
+        })
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Clone
@@ -593,6 +605,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
     }
 
     fn try_send_network_message_qos(
+        &self,
+        msg: &NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<(), Unsent> {
+        let lane = match msg {
+            NetworkMessage::Oam(_) => ROUTED_LINKS,
+            _ => ROUTED_DATA,
+        };
+        self.send_as(lane, |actions| {
+            actions.try_send_network_message_qos(msg, reliable, express, priority)
+        })
+        .unwrap_or(Err(Unsent::Failed(SendWireError::TransportUnavailable)))
+    }
+
+    fn try_send_own_put(
         &self,
         msg: &NetworkMessage,
         reliable: bool,

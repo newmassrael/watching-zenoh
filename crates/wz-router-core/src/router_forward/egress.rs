@@ -94,6 +94,10 @@
 //! such a wait, a condition variable waited on with the tables held. A chain is now sent off the
 //! router's threads ([`FaceRouter::send_chain_off_thread`]) and its destination's lane is
 //! marked while it goes, so that what follows it there is held behind it and keeps its order.
+//!
+//! A face that begins a chain where it is asked and keeps the rest of it on its link until the
+//! message comes back answers no room for it as for any other message
+//! ([`FaceIo::try_send_network_message_qos`]): its message is held, and each pass goes on with it.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1018,14 +1022,7 @@ impl<
                 );
                 Credited::Held
             }
-            UnsentShared::Chain => {
-                let Some(msg) = message() else {
-                    return Credited::Refused;
-                };
-                self.send_chain_off_thread(face, msg, reliable, express, priority);
-                Credited::Sent
-            }
-            UnsentShared::Unshareable => {
+            UnsentShared::Chain | UnsentShared::Unshareable => {
                 let Some(msg) = message() else {
                     return Credited::Refused;
                 };

@@ -80,6 +80,22 @@ const _: () = assert!(PROGRAM_SENDER > NAMED_SENDER | (1 << 62));
 #[cfg(wz_keeps_puts)]
 pub(super) const KEPT_PUTS: u64 = (u32::MAX as u64) << 32;
 
+/// The names of the router's sends to a face, by the lane of the router's it holds each in until the
+/// face's link has room (`router_role::CoopFace`): one message of a lane is offered at a time, so
+/// the chain the link keeps under a name is that lane's oldest. They stand past the names of the
+/// answers' sends and the kept puts' one, and are names of many messages
+/// (`tx_deadline::MANY_MESSAGES`), as each message of the lane is sent under the one.
+#[cfg(feature = "router")]
+pub(super) const ROUTED_DATA: u64 = (u32::MAX as u64) << 32 | 1;
+#[cfg(feature = "router")]
+pub(super) const ROUTED_LINKS: u64 = (u32::MAX as u64) << 32 | 2;
+
+#[cfg(feature = "router")]
+const _: () = {
+    use wz_session_core::tx_deadline::MANY_MESSAGES;
+    assert!(ROUTED_DATA & ROUTED_LINKS & MANY_MESSAGES != 0);
+};
+
 /// Past the names of the answers' sends and before those of the puts that come back, and of many
 /// messages, so a chain kept under it is told by its bytes.
 #[cfg(wz_keeps_puts)]

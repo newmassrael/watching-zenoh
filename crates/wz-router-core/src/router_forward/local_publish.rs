@@ -372,7 +372,7 @@ pub(super) fn send_or_owe<F: FaceIo>(
     priority: Priority,
     clock: &(dyn Fn() -> u64 + Send + Sync),
 ) -> bool {
-    match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
+    match actions.try_send_own_put(&msg, reliable, express, priority) {
         Ok(()) => {
             note(Ok(()));
             true

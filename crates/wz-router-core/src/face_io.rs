@@ -79,7 +79,10 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
         priority: Priority,
     ) -> Result<(), SendWireError>;
 
-    /// Sends `msg` on the face if its link has room now, and hands back why it did not.
+    /// Sends `msg` on the face if its link has room now, and hands back why it did not. The router
+    /// holds what found no room and comes back with it, in the order of its lane, so a face may
+    /// begin a chain here and keep the rest of it for that: [`Unsent::NoRoom`] then, and
+    /// [`Unsent::Chain`] of a face that begins none.
     fn try_send_network_message_qos(
         &self,
         msg: &NetworkMessage,
@@ -87,6 +90,20 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
         express: bool,
         priority: Priority,
     ) -> Result<(), Unsent>;
+
+    /// [`Self::try_send_network_message_qos`] of a put of the node's own session, which its
+    /// publisher comes back with (`router_forward::local_publish`) and the router does
+    /// not: a face that keeps the rest of a chain for the router until it comes back keeps none of
+    /// this one.
+    fn try_send_own_put(
+        &self,
+        msg: &NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<(), Unsent> {
+        self.try_send_network_message_qos(msg, reliable, express, priority)
+    }
 
     /// Sends an encoded Push on the face if its link has room now, and hands back why it did not.
     fn try_send_encoded_push_qos(
