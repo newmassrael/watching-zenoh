@@ -599,6 +599,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.session
             .leg_on_link(self.legs, self.how, self.again, tx, no_room)
     }
+
+    #[cfg(wz_write_reports)]
+    fn no_link(&mut self, at: usize) {
+        if let Some(report) = self.legs.leg.report() {
+            report.settle(at, link_report::LinkOutcome::Aborted);
+        }
+    }
 }
 
 /// One put as each of the session's links is sent it ([`Session::send_on_links`]): the key as
@@ -825,6 +832,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Leg<'
             report.settle(at, link_report::LinkOutcome::Aborted);
         }
     }
+
+    #[cfg(all(wz_write_reports, wz_send_waits))]
+    fn left_waiting(&self, on: &DroppedOn, given_up: bool) {
+        if let Some(report) = self.report() {
+            report.left_waiting(on, given_up);
+        }
+    }
 }
 
 #[cfg(wz_write_reports)]
@@ -835,8 +849,9 @@ impl link_report::ReportedLegs<'_> {
     /// get's leg is read, and any other as [`Self::settle_fate`]. The
     /// send found them open, or it took nothing; so the link ended within the call that sent the
     /// put, whether it took nothing of it or took it into a batch its end then dropped or left
-    /// unwritten, and its reaching the peer is not known. A send left to wait for room is not
-    /// settled here.
+    /// unwritten, and its reaching the peer is not known. One whose own wait for room was spent is
+    /// dropped though the link ends for it (`link_report::of_closed`). A send left to wait for room is
+    /// not settled here.
     fn settle_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         at: usize,
@@ -844,8 +859,12 @@ impl link_report::ReportedLegs<'_> {
         failed: Option<FanoutError>,
         actions: &LinkActions<C, D>,
     ) {
-        if fate != LegFate::NoRoom && !actions.sends_open() {
-            self.settle(at, link_report::LinkOutcome::Aborted);
+        if !matches!(
+            (fate, failed),
+            (LegFate::NoRoom, _) | (_, Some(FanoutError::Expired))
+        ) && !actions.sends_open()
+        {
+            self.settle(at, link_report::of_closed(actions, fate == LegFate::Took));
         } else {
             self.settle_fate(at, fate, failed);
         }
@@ -4206,12 +4225,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         no_room: DroppedOn,
     ) -> Option<FanoutError> {
         let mut kept = first;
+        #[cfg(wz_write_reports)]
+        let left_waiting = |no_room: &DroppedOn, spent: bool| {
+            if let Some(report) = legs.leg.report() {
+                report.left_waiting(no_room, spent || self.waits_for_no_room());
+            }
+        };
+        #[cfg(wz_write_reports)]
+        left_waiting(&no_room, false);
         self.until_room(
             legs.reached.as_of(),
             legs.wait,
             (first, no_room),
             crate::engine::room_wait::EachPass::new(&mut |spent, again, no_room| {
                 kept = self.unheld_pass(legs, kept, spent, again, false, no_room);
+                #[cfg(wz_write_reports)]
+                left_waiting(no_room, spent);
                 kept
             }),
             |_, why| {
@@ -4402,6 +4431,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut no_room,
                 &mut passes,
                 &mut offer_on,
+                &mut |at, lost| {
+                    #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+                    if let Some(report) = leg.report {
+                        report.settle(
+                            at,
+                            if lost {
+                                link_report::LinkOutcome::Aborted
+                            } else {
+                                link_report::LinkOutcome::Dropped
+                            },
+                        );
+                    }
+                    #[cfg(not(all(wz_write_reports, feature = "publish-reached-targets")))]
+                    let _ = (at, lost);
+                },
             );
             if again.is_some() {
                 self.legs_left(wait, false, &no_room);
@@ -4421,7 +4465,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 pass => pass?,
             };
-            let delay_us = match passes.after_pass() {
+            let after = passes.after_pass();
+            #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+            if let Some(report) = leg.report {
+                report.left_waiting(&no_room, !matches!(after, AfterPass::Again(_)));
+            }
+            let delay_us = match after {
                 AfterPass::Again(delay_us) => delay_us,
                 AfterPass::Ended => return told.and(Ok(sent)),
                 AfterPass::NoneTook => return Err(spent_after(told)),
@@ -5614,7 +5663,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A link that failed ends the put, which its caller answers as sent where another link or
             // a group took it (`SendWait::answer`).
             let sent = outcome?;
-            let delay_us = match passes.after_pass() {
+            let after = passes.after_pass();
+            #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+            if let Some(report) = reported {
+                report.left_waiting(&no_room, !matches!(after, AfterPass::Again(_)));
+            }
+            let delay_us = match after {
                 AfterPass::Again(delay_us) => delay_us,
                 AfterPass::Ended => return groups.and(told).and(Ok(sent)),
                 AfterPass::NoneTook => {

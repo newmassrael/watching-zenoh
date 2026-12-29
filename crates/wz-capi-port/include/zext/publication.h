@@ -296,7 +296,8 @@ typedef uint8_t zext_send_outcome_t;
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
 /* Refused, as the code says; nothing sent. Where the code says the links took
  * none, link_report tells a lack of room (an entry reads ZEXT_SEND_DROPPED)
- * from no link (no entry). */
+ * from a link lost, or a session closed, as the write waited (an entry reads
+ * ZEXT_SEND_NO_ROUTE) and from no link (no entry). */
 #define ZEXT_SEND_REFUSED ((zext_send_outcome_t)4)
 /* Some of the links the write was made for took it, and some link did not. Of a
  * write that may not be dropped (Z_CONGESTION_CONTROL_BLOCK), where a link that
@@ -307,8 +308,9 @@ typedef uint8_t zext_send_outcome_t;
  * the upstream twin and with no report given too. The peers that took the write
  * have it: one who sends the same write again to all sends it to them twice.
  * link_report names the node at the end of each link that did not take it (an
- * entry that reads ZEXT_SEND_DROPPED; where the link was lost, or the session
- * closed, that or ZEXT_SEND_NO_ROUTE); a put or delete with those nodes as
+ * entry that reads ZEXT_SEND_DROPPED where the link had no room for it to the
+ * end, and ZEXT_SEND_NO_ROUTE where the link was lost, or the session closed,
+ * first); a put or delete with those nodes as
  * targets goes to them alone (the session's targeted-publication policy on; it
  * is off by default). Of a write to the nodes of a list that are reached
  * (ZEXT_TARGETS_REACHED), also where it may be dropped or where the session's

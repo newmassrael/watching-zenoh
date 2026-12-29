@@ -201,6 +201,11 @@ pub(super) trait FaceLeg<C: ClockSource + 'static, D: ?Sized + DynSink, P: ?Size
     /// send failed with, if it did. One byte, so it comes back through the walk in a register: the
     /// publish's `Result` is made of it once, by what answers the caller.
     fn send(&mut self, tx: FaceTx<'_, C, D>, pass: &mut P) -> Option<FanoutError>;
+
+    /// The face at place `at`, which the take found up, holds no link by now, or one it was given
+    /// since. Nothing by default: a leg passes over a link that is down.
+    #[inline(always)]
+    fn no_link(&mut self, _at: usize) {}
 }
 
 #[cfg(wz_face_writes)]
@@ -22028,10 +22033,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // one row a face it sends to.
         #[cfg(test)]
         self.takes.rows_walked.fetch_add(1, Ordering::Relaxed);
-        let face = self.direct.store().get(at)?;
+        let Some(face) = self.direct.store().get(at) else {
+            leg.no_link(at);
+            return None;
+        };
         // The place is one of the set walked, so the take's set names it unless a pass before
         // chose it: what is left to ask of the face is when it took its link.
         if !face.up_when_read(reached) || again.is_some_and(|_| !reached.contains(at)) {
+            leg.no_link(at);
             return None;
         }
         #[cfg(wz_behind_waiters)]
@@ -22046,7 +22055,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
         self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
         let sent = match self.face_leg(walk.tries, face, at, reached, leg, pass) {
-            Ok(None) => return None,
+            Ok(None) => {
+                leg.no_link(at);
+                return None;
+            }
             Ok(Some(sent)) => {
                 walk.tries = walk.droppable && !walk.whole;
                 sent
@@ -22170,10 +22182,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// after the first pass, `again` names beside the put's wait, its send place held or tried as
     /// [`Self::on_face_legs`] holds or tries it. What each face made of the offer is noted in
     /// `passes`, and a face that had no room is put in `no_room`, the faces the next pass offers
-    /// the leg to. The faces' places are numbered by the face table, a set of which lies on the
-    /// stack, so two publishes never read each other's. What the last leg that failed came to,
-    /// a drop told on a face (`FanoutError::HeldConduit`) only where no other leg failed, else
-    /// `Ok(0)`.
+    /// the leg to. One sent nothing is told to `unsent`, with whether its link was lost since the
+    /// take, else dropped behind another holder of its place. The faces' places are numbered by the
+    /// face table, a set of which lies on the stack, so two publishes never read each other's. What
+    /// the last leg that failed came to, a drop told on a face (`FanoutError::HeldConduit`) only
+    /// where no other leg failed, else `Ok(0)`.
     #[cfg(all(
         feature = "push",
         feature = "admission-retry",
@@ -22188,13 +22201,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         no_room: &mut DroppedOn,
         passes: &mut RetryPasses,
         offer: &mut impl FnMut(LinkTxOf<'_, C, L>) -> (Result<usize, FanoutError>, Option<Offered>),
+        unsent: &mut impl FnMut(usize, bool),
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
-        for (at, face) in self.direct.walked_at() {
-            if !face.reached_by(reached, at) || again.is_some_and(|(faces, _)| !faces.contains(at))
-            {
+        for at in self.set_places(again.map_or(reached, |(faces, _)| faces)) {
+            let face = self.direct.store().get(at);
+            let Some(face) = face.filter(|face| face.reached_by(reached, at)) else {
+                unsent(at, true);
                 continue;
-            }
+            };
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             let mut offered = None;
@@ -22210,8 +22225,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if let Some((_, wait)) = again {
                         wait.settled();
                     }
+                    unsent(at, false);
                     Some(self.dropped_on_face(told))
                 });
+            if sent.is_none() {
+                unsent(at, true);
+            }
             if let Some(made) = offered {
                 passes.note(made);
                 if made == Offered::NoRoom {
