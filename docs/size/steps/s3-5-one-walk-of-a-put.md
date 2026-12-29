@@ -240,7 +240,7 @@ Written first, on main, and run there before any code moves:
 - The behaviour the walk keeps, green on main and on the change: `wz-capi-coop`
   `tests::plain_put`, `declared_put`, `congestion`, `compression`, `tx_pool`, `tx_expiry`,
   `reader_room`, `shared_key_ids`, `listen`, `send_lock`
-  (`chains_cut_on_a_full_link_go_on_under_their_name`), `group` and `group_congested` in a
+  (`a_chain_cut_on_a_full_link_goes_on_under_its_name`), `group` and `group_congested` in a
   `group` build; `wz-session-core` `send_place`, `transport_tx`, `session_actions`
   (`bundle_tests`).
 - New, red on main and green after:
