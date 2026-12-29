@@ -108,6 +108,16 @@ impl SplitGroup for Sender {
     type Receive = Receiver;
 }
 
+/// What a test holds of the interface a member's endpoint names: the names the member asked it
+/// by, whether the name moved since, which the next ask finds once, and how often the member
+/// joined by it.
+#[derive(Debug, Default)]
+struct Lan {
+    asked: std::sync::Mutex<Vec<String>>,
+    moved: std::sync::atomic::AtomicBool,
+    joins: std::sync::atomic::AtomicUsize,
+}
+
 /// The half that receives, its socket let go of at its close. It keeps the datagram it lent last
 /// where it is told to, as a host's half does: in `buf`, whose bytes and source `lent` says.
 pub(super) struct Receiver {
@@ -115,9 +125,22 @@ pub(super) struct Receiver {
     buf: Vec<u8>,
     lent: Option<(usize, SocketAddr)>,
     kept: bool,
+    lan: Option<&'static Lan>,
+    gone: bool,
 }
 
 impl GroupReceive for Receiver {
+    fn failed(&self) -> bool {
+        self.gone
+    }
+
+    fn look_at_interface(&mut self, iface: &str) {
+        if let Some(lan) = self.lan {
+            lan.asked.lock().unwrap().push(iface.to_owned());
+            self.gone |= lan.moved.swap(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         if !core::mem::take(&mut self.kept) {
             let buf = &mut self.buf;
@@ -157,6 +180,7 @@ impl GroupReceive for Receiver {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WorldGroups {
     host: IpAddr,
+    lan: Option<&'static Lan>,
 }
 
 impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
@@ -185,6 +209,9 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
         };
         let receiver = bound(group.port())?;
         receiver.receive_group(group);
+        if let Some(lan) = self.lan {
+            lan.joins.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(GroupHalves {
             transport: Sender {
                 socket: bound(0)?,
@@ -195,6 +222,8 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
                 buf: vec![0; usize::from(u16::MAX)],
                 lent: None,
                 kept: false,
+                lan: self.lan,
+                gone: false,
             },
         })
     }
@@ -239,6 +268,18 @@ pub(super) fn open_member_under(
     tune: impl FnOnce(&mut crate::tests::Stated),
     select: impl FnOnce(&mut SessionPolicy),
 ) -> EngineHold<MemberEngine> {
+    open_member_on(sim, WorldGroups { host, lan: None }, id, tune, select)
+}
+
+/// [`open_member_under`], its group joined by `groups`.
+fn open_member_on(
+    sim: &Sim,
+    groups: WorldGroups,
+    id: u8,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut SessionPolicy),
+) -> EngineHold<MemberEngine> {
+    let host = groups.host;
     let mut config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
@@ -268,7 +309,7 @@ pub(super) fn open_member_under(
     let links: MemberLinks = IpLinks::new(host, SimTcpDial::on(host))
         .counted_by::<crate::LinkCount>()
         .waited_by_owner()
-        .with_groups(WorldGroups { host })
+        .with_groups(groups)
         .closed()
         .drawing();
     sim.open_over(links, host, config, policy, crate::OpenKeyIds::none())
@@ -334,6 +375,75 @@ fn a_members_link_is_told_from_the_address_the_group_is_sent_to_from() {
         );
         SessionDrive::close(&*first);
         SessionDrive::close(&*second);
+    });
+}
+
+/// A member asks for the interface its endpoint names once at each beacon, by that name, and joins
+/// again once the name moved. CONTROL: a step with no beacon due asks nothing, a member whose name
+/// stands is not joined again, and one whose endpoint names no interface asks nothing. Turned red
+/// by a pump that asks at each step or at none (`GroupPump::look_at_interface`), and by a session
+/// that runs on past a half that says its link ended.
+#[test]
+fn a_member_asks_for_its_interfaces_name_at_each_beacon() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use wz_capi_port::SessionDrive;
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let open = |endpoint: &str, id| {
+            let lan: &'static Lan = Box::leak(Box::default());
+            let groups = WorldGroups {
+                host: SESSION_HOST,
+                lan: Some(lan),
+            };
+            let named = |config: &mut crate::tests::Stated| {
+                config.groups[0].endpoint = endpoint.to_owned();
+            };
+            (open_member_on(&sim, groups, id, named, |_| {}), lan)
+        };
+        let (member, lan) = open(GROUP, 0xb2);
+        let step = || assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+        let asked = || lan.asked.lock().unwrap().len();
+        step();
+        let first = asked();
+        for _ in 0..4 {
+            step();
+        }
+        assert_eq!(asked(), first, "CONTROL: no beacon is due (seed {seed:#x})");
+        for beacon in 1..=3 {
+            sim.advance_ms(1_000);
+            step();
+            step();
+            assert_eq!(asked(), first + beacon, "once a beacon (seed {seed:#x})");
+        }
+        let names = lan.asked.lock().unwrap().clone();
+        assert!(names.iter().all(|name| name == "lan7"), "{names:?}");
+        assert_eq!(lan.joins.load(Relaxed), 1, "CONTROL: the name stands");
+        lan.moved.store(true, Relaxed);
+        // No wait of the pace is longer, so a try is due after each.
+        for _ in 0..4 {
+            sim.advance_ms(1_000);
+            step();
+            step();
+        }
+        assert_eq!(lan.joins.load(Relaxed), 2, "joined again (seed {seed:#x})");
+        assert!(
+            member.has_transport(),
+            "in the group again (seed {seed:#x})"
+        );
+        SessionDrive::close(&*member);
+        drop(member);
+
+        let (unnamed, lan) = open("udp/239.7.7.7:7447", 0xb3);
+        for _ in 0..3 {
+            sim.advance_ms(1_000);
+            assert_eq!(SessionDrive::step_once(&*unnamed, 0), Ok(()), "{seed:#x}");
+        }
+        assert_eq!(lan.asked.lock().unwrap().len(), 0, "no name to ask for");
+        SessionDrive::close(&*unnamed);
     });
 }
 

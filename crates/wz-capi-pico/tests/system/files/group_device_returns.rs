@@ -3,7 +3,8 @@
 
 //! A member of a group whose endpoint names a network device, over the host's own sockets and
 //! driven through the exported symbols, while that device goes and comes back holding another
-//! address, keeps its name and loses its address for another, or hands its name to another device:
+//! address, keeps its name and loses its address for another, or hands its name to another device,
+//! gone itself or there still:
 //! the member is in the group by what the name holds now, as zenoh-pico's is, which reads the
 //! device's address again each time it opens the group
 //! (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
@@ -184,6 +185,20 @@ fn hear_each_other(pair: &[Member; 2], says: &CStr, when: &str) {
     });
 }
 
+/// Name the device `from` `to`: as it runs, or down and up again on a kernel that names one only
+/// while it is down.
+fn rename(from: &str, to: &str) {
+    let live = Command::new("ip")
+        .args(["link", "set", from, "name", to])
+        .output()
+        .expect("run ip");
+    if !live.status.success() {
+        ip(&format!("link set {from} down"));
+        ip(&format!("link set {from} name {to}"));
+        ip(&format!("link set {to} up"));
+    }
+}
+
 /// Both members put until the host refuses each a put, so each has met the device's absence.
 fn meet_the_absence(pair: &[Member; 2]) {
     stall::until("a put of each member to be refused", || {
@@ -328,4 +343,135 @@ fn a_member_follows_its_devices_name_to_another_device() {
         drop(pair);
         ip("link del wzmove0");
     }
+}
+
+/// A group whose endpoint's name goes to another device while the one it named stays up under
+/// another name, holding its address: a member that opens on the name's device after it hears the
+/// two that were there, and they hear it. No send of theirs is refused, so nothing but the name
+/// says it. Turned red by a member that does not ask for the name again at its beacon
+/// (`GroupPump::look_at_interface`), or that asks for the address alone
+/// (`wz_runtime_posix::interfaces::name_moved`).
+#[test]
+#[ignore = "builds a network of its own (Layer M runs it)"]
+fn a_member_follows_its_devices_name_past_a_device_that_stays() {
+    let _program = crate::programs::admit();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_member_follows_its_devices_name_past_a_device_that_stays),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    for (endpoint, first, other) in [
+        (
+            c"udp/239.255.77.84:7447#iface=wzmove0",
+            "10.251.37.1/24",
+            "10.251.38.1/24",
+        ),
+        (
+            c"udp/[ff05::4d54]:7447#iface=wzmove0",
+            "fd00:77:85::1/64",
+            "fd00:77:86::1/64",
+        ),
+    ] {
+        device("wzmove0", &[first]);
+        device("wzother0", &[other]);
+        let pair = [Member::of(endpoint), Member::of(endpoint)];
+        hear_each_other(&pair, c"before", "on the first device of the name");
+        rename("wzmove0", "wzold0");
+        rename("wzother0", "wzmove0");
+        let late = Member::of(endpoint);
+        let says = [c"from the first", c"from the second"];
+        stall::until("the members to meet on the name's device", || {
+            if says.iter().all(|says| late.heard(says))
+                && pair.iter().all(|member| member.heard(c"from the late"))
+            {
+                return true;
+            }
+            for (member, says) in pair.iter().zip(says) {
+                member.puts(says);
+            }
+            late.puts(c"from the late");
+            false
+        });
+        drop((pair, late));
+        ip("link del wzmove0");
+        ip("link del wzold0");
+    }
+}
+
+/// The far ends of the links `session` holds, as `z_link_dst` names them.
+#[cfg(feature = "connectivity")]
+fn far_ends(session: &z_owned_session_t) -> Vec<String> {
+    use wz_capi_pico::connectivity::{
+        z_closure_link, z_closure_link_move, z_info_links, z_link_dst, z_loaned_link_t,
+    };
+    use wz_capi_pico::{
+        z_owned_string_t, z_string_data, z_string_drop, z_string_len, z_string_loan, z_string_move,
+    };
+    unsafe extern "C" fn on_link(link: *mut z_loaned_link_t, context: *mut c_void) {
+        let mut out: z_owned_string_t = std::mem::zeroed();
+        assert_eq!(z_link_dst(link, &mut out), Z_OK);
+        let string = z_string_loan(&out);
+        let (data, len) = (z_string_data(string), z_string_len(string));
+        let bytes = std::slice::from_raw_parts(data.cast::<u8>(), len).to_vec();
+        z_string_drop(z_string_move(&mut out));
+        let ends = &*context.cast_const().cast::<Mutex<Vec<String>>>();
+        ends.lock()
+            .unwrap()
+            .push(String::from_utf8(bytes).expect("a locator of UTF-8"));
+    }
+    let ends: Mutex<Vec<String>> = Mutex::default();
+    // SAFETY: a local closure whose context outlives the walk, which consumes it.
+    unsafe {
+        let mut each = std::mem::zeroed();
+        let context = std::ptr::from_ref(&ends).cast_mut().cast();
+        assert_eq!(
+            z_closure_link(&mut each, Some(on_link), None, context),
+            Z_OK
+        );
+        assert_eq!(
+            z_info_links(
+                z_session_loan(session),
+                z_closure_link_move(&mut each),
+                std::ptr::null_mut()
+            ),
+            Z_OK
+        );
+    }
+    ends.into_inner().unwrap()
+}
+
+/// A group on a device that stays while its IPv6 address goes for another: each member is known to
+/// the other by the address the device holds now. The kernel refuses no send from the one it lost,
+/// so the members hear each other all along. Turned red by a member that does not ask for the
+/// address again at its beacon (`wz_runtime_posix::interfaces::name_moved`).
+#[cfg(feature = "connectivity")]
+#[test]
+#[ignore = "builds a network of its own (Layer M runs it)"]
+fn a_member_sends_from_the_ipv6_address_its_device_holds_now() {
+    let _program = crate::programs::admit();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_member_sends_from_the_ipv6_address_its_device_holds_now),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let endpoint = c"udp/[ff05::4d55]:7447#iface=wzmove0";
+    device("wzmove0", &["fd00:77:87::1/64"]);
+    let pair = [Member::of(endpoint), Member::of(endpoint)];
+    let known_by = |address: &str| {
+        stall::until(format_args!("each member to be known by {address}"), || {
+            pair.iter()
+                .all(|member| (far_ends(&member.session).iter()).any(|end| end.contains(address)))
+        });
+    };
+    known_by("[fd00:77:87::1]");
+    hold("wzmove0", "fd00:77:87::2/64");
+    ip("addr del fd00:77:87::1/64 dev wzmove0");
+    known_by("[fd00:77:87::2]");
+    hear_each_other(&pair, c"after", "from the address the device holds now");
 }
