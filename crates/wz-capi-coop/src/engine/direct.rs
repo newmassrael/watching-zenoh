@@ -202,7 +202,7 @@ mod row_site;
 /// What a put sends the groups it reaches (`Session::put_on_group_rows`), lent to each of its passes.
 #[cfg(all(wz_face_places, feature = "group"))]
 struct GroupLegs<'a> {
-    put: GroupPut<'a>,
+    put: &'a GroupPut<'a>,
     /// The groups the put's reach takes it to, `None` for every group.
     reached: Option<super::filter_scope::GroupPlaces>,
     /// The one wait of a put that may be dropped.
@@ -25810,7 +25810,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(super) fn put_on_group_rows(
         &self,
-        put: GroupPut<'_>,
+        put: &GroupPut<'_>,
         droppable: bool,
         reached: Option<super::filter_scope::GroupPlaces>,
     ) -> GroupsSent {
@@ -25958,7 +25958,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             #[cfg(wz_send_waits)]
                             let leg = self.group_leg(group, at, legs, ask, again);
                             #[cfg(not(wz_send_waits))]
-                            let leg = self.group_leg_held(group, at, &legs.put, ask);
+                            let leg = self.group_leg_held(group, at, legs.put, ask);
                             if leg.is_none() {
                                 no_room.insert(at);
                                 continue;
@@ -25999,7 +25999,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let kept = self.kept_before(again, || group.kept_chain_sent(sender));
-        let sent = group.named(sender, || self.group_leg_held(group, at, &legs.put, ask));
+        let sent = group.named(sender, || self.group_leg_held(group, at, legs.put, ask));
         if sent.is_none() {
             legs.wait.kept(kept, group.kept_chain_sent(sender));
         }
@@ -26109,7 +26109,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut send) = row.site.hold_send() else {
                 let lost = self.lost_group(row);
                 #[cfg(wz_write_reports)]
-                Self::note_group(put, at, lost.as_ref());
+                Self::note_group(&put, at, lost.as_ref());
                 if let Some(lost) = lost {
                     sent.and_row(lost);
                 }
@@ -26117,13 +26117,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let Some(group) = send.tx().and_then(|tx| tx.group()) else {
                 #[cfg(wz_write_reports)]
-                Self::note_group(put, at, None);
+                Self::note_group(&put, at, None);
                 continue;
             };
             // An ask that waits, or whose wait is spent, is answered in its call.
             let row = self.group_leg_held(group, at, &put, self.group_ask());
             #[cfg(wz_write_reports)]
-            Self::note_group(put, at, row.as_ref());
+            Self::note_group(&put, at, row.as_ref());
             sent.and_row(row.unwrap_or(GroupsSent::NONE));
         }
         sent
@@ -26250,7 +26250,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// leg `sent` came to: a group whose place held no send part yet took nothing of it, as a link
     /// that is down takes nothing.
     #[cfg(all(feature = "group", wz_write_reports))]
-    fn note_group(put: GroupPut<'_>, at: usize, sent: Option<&GroupsSent>) {
+    fn note_group(put: &GroupPut<'_>, at: usize, sent: Option<&GroupsSent>) {
         if let Some(report) = put.report {
             report.note_group(
                 at,
