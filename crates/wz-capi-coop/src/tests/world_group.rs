@@ -95,20 +95,39 @@ impl SplitGroup for Sender {
     type Receive = Receiver;
 }
 
-/// The half that receives, its socket let go of at its close.
+/// The half that receives, its socket let go of at its close. It keeps the datagram it lent last
+/// where it is told to, as a host's half does: in `buf`, whose bytes and source `lent` says.
 pub(super) struct Receiver {
     socket: Option<SimUdpSocket>,
     buf: Vec<u8>,
+    lent: Option<(usize, SocketAddr)>,
+    kept: bool,
 }
 
 impl GroupReceive for Receiver {
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        let Self { socket, buf } = self;
-        let Some(Ok(Some(got))) = socket.as_mut().map(|socket| socket.try_recv(buf)) else {
+        if !core::mem::take(&mut self.kept) {
+            let buf = &mut self.buf;
+            let got = (self.socket.as_mut()).and_then(|socket| socket.try_recv(buf).ok().flatten());
+            self.lent = got.map(|got| (got.len, got.from));
+        }
+        let Some((len, from)) = self.lent else {
             return false;
         };
-        f(&buf[..got.len], got.from);
+        f(&self.buf[..len], from);
         true
+    }
+
+    fn keeps_input(&self) -> bool {
+        true
+    }
+
+    fn keep(&mut self) {
+        self.kept = self.lent.is_some();
+    }
+
+    fn holds_input(&self) -> bool {
+        self.kept
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -117,6 +136,7 @@ impl GroupReceive for Receiver {
 
     fn close(&mut self) {
         self.socket = None;
+        self.kept = false;
     }
 }
 
@@ -157,6 +177,8 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
             receive: Receiver {
                 socket: Some(receiver),
                 buf: vec![0; usize::from(u16::MAX)],
+                lent: None,
+                kept: false,
             },
         })
     }

@@ -5187,7 +5187,7 @@ impl KindCounts {
             self.token_hearers = self.token_hearers.wrapping_add_signed(by);
         }
         #[cfg(not(any(test, feature = "liveliness-token", feature = "liveliness-subscriber")))]
-        let _ = (kind, by);
+        let _ = (kind, by, core::marker::PhantomData::<F>);
     }
 }
 

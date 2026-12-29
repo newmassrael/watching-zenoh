@@ -5679,35 +5679,6 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds the sessions a program opens, and zenoh-pico allocates each on the heap with no constant; four lets a program hold a session per role it plays (a client, a peer, a test's two ends) with room left."
 
 [[limit]]
-id = "CALLBACK_THREADS"
-kconfig = "WZ_LIMIT_CALLBACK_THREADS"
-kind = "bound"
-driven = "local"
-default = 8
-storage = "capacity"
-scope = "runtime"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-help = '''
-How many threads may answer queries from inside the program's callbacks at
-once in a library built without std and with threads: the rows of the table
-that holds each such thread's answer in flight, since the library has no
-thread-local storage. A thread delivers as a session's read task, or as a
-program thread whose call delivers in place. A thread past it answers with
-no answer of its own. The single-threaded arm takes one row whatever this
-says, as one thread calls the library at a time.
-'''
-
-[limit.pico]
-bound = "none"
-reason = "zenoh-pico has no record of the threads inside its callbacks."
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds the threads inside callbacks at once, and zenoh-pico keeps no record of them. Eight is the read task of each of the HELD_SESSIONS default four sessions, the threads that deliver on their own, and one program thread beside each that delivers in place (a put to its own subscriber, a get of its own queryable)."
-
-[[limit]]
 id = "ENGINE_ROWS"
 kconfig = "WZ_LIMIT_ENGINE_ROWS"
 kind = "bound"
@@ -12863,6 +12834,11 @@ reason = "the payload memory is one arena, stated in bytes as HELD_PAYLOAD_BYTES
 id = "HELD_LARGE_PAYLOAD_BLOCKS"
 kconfig = "WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS"
 reason = "the payload memory is one arena, stated in bytes as HELD_PAYLOAD_BYTES"
+
+[[retired_limit]]
+id = "CALLBACK_THREADS"
+kconfig = "WZ_LIMIT_CALLBACK_THREADS"
+reason = "each thread marks its own callbacks, so no count bounds the threads inside them"
 
 [[retired_policy]]
 id = "held-payload-pieces"

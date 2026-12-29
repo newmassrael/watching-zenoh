@@ -540,17 +540,17 @@ mod tests {
         assert!(!InCallback::here());
     }
 
-    /// More threads inside callbacks at once than the build's `CALLBACK_THREADS` states are each
-    /// marked on their own, and the door that counts refused callbacks answers none. Turned red by
-    /// a mark of fixed room, which refuses or misses the thread past it.
+    /// Ten threads inside callbacks at once are each marked on their own, and the door that counts
+    /// refused callbacks answers none. Turned red by a mark that threads share, or by one of room
+    /// for fewer, which refuses or misses the thread past it.
     #[cfg(feature = "multi-thread")]
     #[test]
-    fn more_threads_than_callback_threads_are_each_marked_and_none_refused() {
-        let threads = wz_session_core::caps::CALLBACK_THREADS + 2;
-        let inside = std::sync::Barrier::new(threads);
+    fn threads_inside_callbacks_at_once_are_each_marked_and_none_refused() {
+        const THREADS: usize = 10;
+        let inside = std::sync::Barrier::new(THREADS);
         let marked = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
-            for _ in 0..threads {
+            for _ in 0..THREADS {
                 let (inside, marked) = (&inside, &marked);
                 scope.spawn(move || {
                     InCallback::run(&mut || {
@@ -566,7 +566,7 @@ mod tests {
         });
         assert_eq!(
             marked.load(std::sync::atomic::Ordering::Relaxed),
-            threads,
+            THREADS,
             "every thread ran its callback marked"
         );
         #[cfg(feature = "callbacks-refused")]
