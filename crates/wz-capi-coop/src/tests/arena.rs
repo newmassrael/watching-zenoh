@@ -3613,6 +3613,9 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             // listens on, beside the dial role's link and the session's wake the client's read
             // waits on too (`PlanShape::read_waits`).
             ours.count + faces + 1
+        } else if theirs.part() == "unsent replies" {
+            // A store for each set of face tables.
+            faces
         } else if FACE_PARTS.contains(&theirs.part()) {
             // The gets' tables, and the ends of their legs, hold the session's own once.
             ours.count / (1 + own) * (faces + own)

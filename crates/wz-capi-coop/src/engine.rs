@@ -300,6 +300,8 @@ mod table_rows;
 #[cfg(feature = "replay-cache")]
 mod answered;
 mod owed;
+#[cfg(wz_replies_by_link)]
+pub(crate) use owed::STORE_BYTES as REPLY_STORE_BYTES;
 #[cfg(wz_owes_answers)]
 mod parked;
 #[cfg(wz_owes_answers)]
@@ -16233,15 +16235,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
 /// The parts of an engine the open made apart from its place and its state, each written into
 /// the engine where it lies (`Session::engine_of`): the room a claimed read holds
-/// (`claim_room`), the rows of the engine's own tables (`owed`, `waited`, `published`, `plans`), the Router of the dial role's link (`router`) or the rows of the faces' read
+/// (`claim_room`), the stores of the unsent replies (`owed`), the rows of the engine's own tables (`waited`, `published`, `plans`), the Router of the dial role's link (`router`) or the rows of the faces' read
 /// slots (`taken`) where they lie inline in the engine, the row
 /// the open claimed for it (`row`), the session's ingress rules (`ingress_rules`) and its judge
 /// of received samples (`sample_judge`), each where its build has it.
 struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
     #[cfg(wz_leaders)]
     claim_room: direct::ClaimRoom<L, C, Abi>,
-    #[cfg(wz_owes_answers)]
-    owed: owed::OwedRows,
+    #[cfg(wz_replies_by_link)]
+    owed: owed::LinkStores,
     #[cfg(feature = "replay-cache")]
     waited: answered::WaitedRows,
     #[cfg(wz_pushes_apart)]
@@ -17614,6 +17616,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             claim_room,
             #[cfg(wz_rows_handed)]
             engine_rows,
+            #[cfg(wz_replies_by_link)]
+            reply_stores,
             room,
             #[cfg(feature = "connectivity")]
             watchers,
@@ -18165,8 +18169,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             EngineParts {
                 #[cfg(wz_leaders)]
                 claim_room,
-                #[cfg(wz_owes_answers)]
-                owed: engine_rows.owed,
+                #[cfg(wz_replies_by_link)]
+                owed: reply_stores,
                 #[cfg(feature = "replay-cache")]
                 waited: engine_rows.waited,
                 #[cfg(wz_pushes_apart)]
@@ -18212,7 +18216,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let EngineParts {
             #[cfg(wz_leaders)]
             claim_room,
-            #[cfg(wz_owes_answers)]
+            #[cfg(wz_replies_by_link)]
             owed,
             #[cfg(feature = "replay-cache")]
             waited,
@@ -18504,6 +18508,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_owes_answers)]
             owed::OwedAnswers::init_at(
                 NonNull::new_unchecked(addr_of_mut!((*at).answers_owed)),
+                #[cfg(wz_replies_by_link)]
                 owed,
             );
             #[cfg(wz_owes_answers)]

@@ -288,6 +288,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
+    println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_go_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
@@ -744,6 +745,12 @@ fn main() {
     let owes_answers = queryables && !in_place;
     if owes_answers {
         println!("cargo:rustc-cfg=wz_owes_answers");
+        // Each link keeps those replies in a store of its own where the open may reserve the stores'
+        // addresses and touch none of their pages; elsewhere the links share the session's one
+        // (`src/engine/owed.rs`).
+        if set("CARGO_FEATURE_HOST_PAGES") {
+            println!("cargo:rustc-cfg=wz_replies_by_link");
+        }
     }
     // An answer longer than its link's room goes on from the fragment that found none as its maker comes
     // back with it (`Session::answer_sender`): where a program can wait for that room, and the sends
@@ -990,8 +997,7 @@ fn main() {
         println!("cargo:rustc-cfg=wz_face_set_reads");
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
-    // queries held (where the rows lie apart alone), the answers owed, the periodic jobs, the
-    // queries waited for, the lists published, the plans, the marks of the faces' owners and the
+    // queries held (where the rows lie apart alone), the periodic jobs, the queries waited for, the lists published, the plans, the marks of the faces' owners and the
     // slots of the prepared puts.
     // Their rows lie apart from the fields the open writes where the session's block is the system's
     // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
@@ -999,11 +1005,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_rows_apart)");
     // Those of them that are tables of rows, made of `UnmadeRows`: the marks and the slots are not.
     println!("cargo:rustc-check-cfg=cfg(wz_row_tables)");
-    let row_tables = plans
-        || pushes_apart
-        || owes_answers
-        || set("CARGO_FEATURE_TICKER")
-        || set("CARGO_FEATURE_REPLAY_CACHE");
+    let row_tables =
+        plans || pushes_apart || set("CARGO_FEATURE_TICKER") || set("CARGO_FEATURE_REPLAY_CACHE");
     if row_tables {
         println!("cargo:rustc-cfg=wz_row_tables");
     }

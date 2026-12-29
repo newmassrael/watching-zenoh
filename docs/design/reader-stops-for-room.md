@@ -82,8 +82,13 @@ walk reads on, and the face is waited on for its input or its room.
   read stops at the record that left it owing, so what is held is what is left of one callback's
   replies on each link that stopped: one reply of any size the session allows is held where
   nothing else is, and smaller ones share the same bytes; one let go of moves those after it down.
+  Where the session's block is the system's pages (`wz_replies_by_link`) each place of the faces has
+  such a store of its own (`LinkStores`), so a peer that reads nothing has no reply to another peer
+  refused: the open reserves the stores' addresses, and the first reply held in one touches its pages.
+  A session in static memory or on a heap with no pages, a microcontroller's among them, keeps one
+  store for all its links, as each more would take its bytes for good.
   The query's Final stays in its row while a reply of it is held, and leaves after them. A reply
-  past the store is refused to the callback with an explicit error and counted (ruling D2); a
+  past its link's store, or past the one where the links share it, is refused to the callback with an explicit error and counted (ruling D2); a
   program that answers more on the reader takes the query and answers it outside the callback,
   where a send may wait. A query a reply of which was refused for want of room, on the reader or
   after its wait, is marked so in its row (`FinalHolds::refuse_reply`), and its Final leaves behind
@@ -442,7 +447,7 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 
 | What is kept | Where | Bound | Past the bound |
 |---|---|---|---|
-| A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), one per session | `UNSENT_ROWS` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`), an Err before its query's Final; the session stays |
+| A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), a store for each place of the faces where the block is the system's pages, one per session elsewhere | `UNSENT_ROWS` replies a store, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`), an Err before its query's Final; the session stays |
 | A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by an Err and its Final (next rows) |
 | A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
 | A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
@@ -484,7 +489,7 @@ with the same two guarantees. The store follows the build's limits and needs no 
 
 ### A reply longer than the store (not built yet)
 
-The store's bytes are the build's (`UNSENT_BYTES`: `MAX_REPLY_PAYLOAD_BYTES` and a head), and a
+A store's bytes are the build's (`UNSENT_BYTES`: `MAX_REPLY_PAYLOAD_BYTES` and a head), and a
 session on the heap that states no bound of a reply's payload sends a longer one. Such a reply,
 made on the reader while its link has no room, is refused to its callback (`ReplyError::NoRoom`),
 so "one reply of any size the session allows" in section 4 holds only where the session's bound is
