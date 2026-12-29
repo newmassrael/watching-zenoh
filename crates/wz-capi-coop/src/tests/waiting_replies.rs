@@ -1820,11 +1820,15 @@ fn a_reply_a_driving_program_makes_again_is_not_lost() {
 fn an_answer_short_of_a_reply_is_told_so_whatever_goes_after_it() {
     use super::queryable::reply_kept;
     const OTHERS: usize = 5_000;
-    for (round, (refuses, again)) in [(4, true), (1, false), (1_507, false), (1_507, false)]
-        .into_iter()
-        .enumerate()
-    {
-        let sim = Sim::new(round as u64);
+    // Numbers from each of these: the second and the third refuse one reply that agrees with one of the
+    // others in fifteen bits of a hash of 64 (FNV-1a, folded).
+    for (from, refuses, again) in [
+        (0, 4, true),
+        (4_000_000, 1, false),
+        (7_000_000, 1, false),
+        (3_000_000, 1_507, false),
+    ] {
+        let sim = Sim::new(1);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let (engine, _) = answering(&sim, &[STAND_IN_AT]);
         sim.reads_for_itself(false);
@@ -1836,8 +1840,7 @@ fn an_answer_short_of_a_reply_is_told_so_whatever_goes_after_it() {
             value[..8].copy_from_slice(&(number as u64).to_le_bytes());
             reply_kept(&engine, row, "demo/held/a", &value[..len])
         };
-        // No two replies of the test are the same.
-        let mut numbers = round * 1_000_000..;
+        let mut numbers = from..;
         let mut refused = Vec::new();
         let mut went = 0;
         for number in numbers.by_ref() {
@@ -1855,12 +1858,12 @@ fn an_answer_short_of_a_reply_is_told_so_whatever_goes_after_it() {
         sim.give_room(STAND_IN_AT);
         sim.rest(&engine);
         for number in numbers.take(OTHERS) {
-            assert_eq!(reply(number, 16), Ok(()), "round {round}");
+            assert_eq!(reply(number, 16), Ok(()), "from {from}");
             sim.rest(&engine);
         }
         if again {
             for number in refused.drain(..).rev() {
-                assert_eq!(reply(number, LONG), Ok(()), "round {round}");
+                assert_eq!(reply(number, LONG), Ok(()), "from {from}");
                 sim.rest(&engine);
                 went += 1;
             }
@@ -1871,7 +1874,7 @@ fn an_answer_short_of_a_reply_is_told_so_whatever_goes_after_it() {
         assert_eq!(
             (lost_on_links(&engine), heard_of(&router, RID)),
             (refused.len() as u64, (went + OTHERS, short, 1)),
-            "round {round}"
+            "from {from}"
         );
     }
 }
