@@ -383,10 +383,16 @@ pub fn link_text<'a>(endpoint: &'a str, view: &EndpointView<'a>) -> Option<&'a s
 /// of its scheme refuses a sealed link's and is told of any other's
 /// (`wz_session_core::endpoint::EndpointView::admits_keys`). The keys are those its link reads
 /// ([`config_keys_of`]) and, of a `tls/` or a `dtls/` endpoint, those of the material the host
-/// makes the link of. The open asks it once of each endpoint to dial and to listen on, in one place
-/// for both.
+/// makes the link of. A build that honours no key of the metadata (no `endpoint-metadata`) and
+/// passes the span over, as zenoh-pico's rule has it, tells of each key of it
+/// (`EndpointView::tell_unread_metadata`). The open asks it once of each endpoint to dial and to
+/// listen on, in one place for both.
 pub fn admits_keys(endpoint: &str) -> bool {
     let view = read_endpoint(endpoint);
+    #[cfg(not(feature = "endpoint-metadata"))]
+    if PairRule::OF_THE_BUILD.is_pico() {
+        view.tell_unread_metadata();
+    }
     let read = match view.scheme {
         Scheme::Tls => tls_text_keys(),
         #[cfg(feature = "dtls")]

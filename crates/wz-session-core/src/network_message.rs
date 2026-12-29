@@ -2666,7 +2666,7 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
         self.each.sender()
     }
 
-    fn takes(&mut self, follows: bool, request: bool) -> bool {
+    fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
         self.each.takes(follows, request)
     }
 
@@ -2792,7 +2792,7 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
         self.each.sender()
     }
 
-    fn takes(&mut self, follows: bool, request: bool) -> bool {
+    fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
         self.each.takes(follows, request)
     }
 
@@ -2977,10 +2977,10 @@ pub(crate) trait EachRecord<'f> {
     }
 
     /// Whether the consumer takes the record at the walk's front, which follows one the walk read
-    /// before it or not (`follows`), a Request or not (`request`): one it does not take stays unread where it lies, for
+    /// before it or not (`follows`), a Request of so many bytes at most or not one (`request`): one it does not take stays unread where it lies, for
     /// a later walk of the same bytes. Asked before the record is read, of each that follows
     /// another and of each Request: of the first of any other kind a walk asks nothing.
-    fn takes(&mut self, _follows: bool, _request: bool) -> bool {
+    fn takes(&mut self, _follows: bool, _request: Option<usize>) -> bool {
         true
     }
 
@@ -5708,7 +5708,7 @@ mod record_walk_tests {
             Ok(())
         }
 
-        fn takes(&mut self, follows: bool, _request: bool) -> bool {
+        fn takes(&mut self, follows: bool, _request: Option<usize>) -> bool {
             !follows
         }
     }
@@ -6081,7 +6081,7 @@ mod record_walk_tests {
         fn a_consumer_is_asked_of_a_request_and_of_what_follows_before_either_is_read() {
             #[derive(Default)]
             struct Asked {
-                asked: Vec<(bool, bool)>,
+                asked: Vec<(bool, Option<usize>)>,
                 refuses: bool,
             }
             impl<'f> EachRecord<'f> for Asked {
@@ -6091,7 +6091,7 @@ mod record_walk_tests {
                 ) -> Result<(), InboundParseError> {
                     Ok(())
                 }
-                fn takes(&mut self, follows: bool, request: bool) -> bool {
+                fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
                     self.asked.push((follows, request));
                     !self.refuses
                 }
@@ -6100,7 +6100,7 @@ mod record_walk_tests {
             let two = [subscriber(7), subscriber(8)].concat();
             let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &two, &mut asked);
             assert_eq!(read.ok(), Some((two.len(), false)));
-            assert_eq!(asked.asked, vec![(true, false)], "of the second alone");
+            assert_eq!(asked.asked, vec![(true, None)], "of the second alone");
             asked.refuses = true;
             asked.asked.clear();
             let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &two, &mut asked);
@@ -6108,11 +6108,15 @@ mod record_walk_tests {
             #[cfg(all(feature = "codec-request", feature = "rx-request"))]
             {
                 asked.asked.clear();
-                let torn = [wire_const::N_MID_REQUEST];
+                let torn = [wire_const::N_MID_REQUEST, 0x80, 0x80];
                 let read =
                     pull::hand_records(crate::ext_admit::ChainRules::BUILD, &torn, &mut asked);
                 assert_eq!(read.ok(), Some((0, true)), "left, unread");
-                assert_eq!(asked.asked, vec![(false, true)]);
+                assert_eq!(
+                    asked.asked,
+                    vec![(false, Some(torn.len()))],
+                    "with every byte left of the walk"
+                );
             }
         }
 

@@ -106,6 +106,10 @@ pub enum Refusal {
     /// host to ask for one: no socket opened, or none sent it. No node was asked, so this says
     /// nothing of the nodes there are.
     ScoutNotSent,
+    /// The endpoints to dial were to be those of the node a lookup finds, and every socket its
+    /// Scout left by failed before a node answered. An answer had no socket to come in by, so this
+    /// says nothing of the nodes there are.
+    ScoutSocketsLost,
     /// The link was lost and the session dials no endpoint again.
     LinkLost,
     /// The endpoint is one to listen on, and this build does not listen.
@@ -162,17 +166,22 @@ pub enum HandshakeLoss {
     MessageRefused = 4,
     /// This end refused the far end's InitAck, whose patch is newer than the one it was offered.
     PatchRefused = 5,
+    /// This end refused a message only a standing session sends (a Frame, a Fragment, a KeepAlive),
+    /// read where the OpenAck was due: the far end opened, and its OpenAck was lost on the way.
+    OpenAckLost = 6,
 }
 
 impl HandshakeLoss {
     /// Whether this end refused what the far end answered: the same node would answer a second
-    /// dial the same, and the end is told as this and not by the reason its Close carries.
+    /// dial the same, save where its answer was lost ([`Self::OpenAckLost`]), and the end is told
+    /// as this and not by the reason its Close carries.
     pub const fn is_refusal(self) -> bool {
         matches!(
             self,
             HandshakeLoss::SizesRefused
                 | HandshakeLoss::MessageRefused
                 | HandshakeLoss::PatchRefused
+                | HandshakeLoss::OpenAckLost
         )
     }
 
@@ -195,12 +204,14 @@ impl Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::SizesRefused) => "handshake_sizes_refused",
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused) => "handshake_message_refused",
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused) => "handshake_patch_refused",
+            Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => "handshake_open_ack_lost",
             Refusal::HandshakeEnded(HandshakeLoss::LinkLost) => "handshake_link_lost",
             Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => "handshake_closed_by_peer",
             Refusal::HandshakeEnded(HandshakeLoss::Unanswered) => "handshake_unanswered",
             Refusal::NoAnswerInTime => "no_answer_in_time",
             Refusal::NoNodeFound => "no_node_found",
             Refusal::ScoutNotSent => "scout_not_sent",
+            Refusal::ScoutSocketsLost => "scout_sockets_lost",
             Refusal::LinkLost => "link_lost",
             Refusal::ListeningNotBuilt => "listening_not_built",
             Refusal::GroupsNotBuilt => "groups_not_built",
@@ -325,9 +336,15 @@ impl core::fmt::Display for Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused) => f.write_str(
                 "the peer answered the handshake with a patch newer than the one offered",
             ),
+            Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => {
+                f.write_str("the peer opened and its last answer to the handshake did not come")
+            }
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
             Refusal::ScoutNotSent => f.write_str("no Scout could be sent to look for a node"),
+            Refusal::ScoutSocketsLost => {
+                f.write_str("the scouting's sockets failed before a node answered")
+            }
             Refusal::LinkLost => f.write_str("the link was lost"),
             Refusal::ListeningNotBuilt => f.write_str("listening is not built"),
             Refusal::GroupsNotBuilt => f.write_str("joining a group is not built"),
@@ -569,6 +586,10 @@ mod tests {
             "endpoint 0 to dial: no Scout could be sent to look for a node"
         );
         assert_eq!(
+            EndpointRefusal::new(EndpointAt::Dial(0), Refusal::ScoutSocketsLost).to_string(),
+            "endpoint 0 to dial: the scouting's sockets failed before a node answered"
+        );
+        assert_eq!(
             EndpointRefusal::new(
                 EndpointAt::Dial(0),
                 Refusal::HandshakeEnded(HandshakeLoss::Unanswered)
@@ -651,6 +672,7 @@ mod tests {
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
             Refusal::ScoutNotSent,
+            Refusal::ScoutSocketsLost,
             Refusal::LinkLost,
             Refusal::ListeningNotBuilt,
             Refusal::GroupsNotBuilt,

@@ -313,7 +313,7 @@ fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
 /// later walk, and nothing counted as dropped. CONTROL: the first declaration left before
 /// the socket filled. Turned red by an answer kept past the call that began it
 /// (`GroupNotes::answer_member`, `KEEPS_ANSWERS`), by a walk that goes on with it
-/// (`GroupNotes::owes_answer`), or by a Final sent past the refusal.
+/// (`GroupNotes::owes_members`), or by a Final sent past the refusal.
 #[cfg(not(feature = "group-answer-resume"))]
 #[test]
 fn an_answer_the_socket_refuses_part_of_stops_there_with_no_final() {
