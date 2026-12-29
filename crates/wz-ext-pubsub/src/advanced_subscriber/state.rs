@@ -1392,16 +1392,18 @@ fn tell_unordered(sources: &mut Sources<SourceKey, SourceState>) {
     }
 }
 
-/// Tell the log that `gets` histories ran out of their time ([`State::out_of_time`]).
+/// Tell the log that `gets` histories of the subscriber on `key` ran out of their time
+/// ([`State::out_of_time`]).
 // Out of line: only a node that does not answer in time comes here.
 #[cfg(feature = "engine-host")]
 #[cold]
 #[inline(never)]
-fn tell_out_of_time(gets: u32) {
+fn tell_out_of_time(gets: u32, key: &str) {
     wz_session_core::diag_warn!(
-        "advanced subscriber: {} history get(s) ran out of time before every node asked was done \
+        "advanced subscriber on {}: {} history get(s) ran out of time before every node asked was done \
          answering: values put before the subscriber was declared may be missing: raise its query \
          timeout",
+        key,
         gets
     );
 }
@@ -2593,19 +2595,17 @@ impl State {
 
     /// The samples this subscriber lost that no miss listener was told of as they were: a sample of
     /// no source (timestamped or plain) it had no room to hold back, and, where an engine's host
-    /// walks it, those of a hole met while no listener stood ([`Self::keep_untold`]). A host that
+    /// walks it, those of a hole no listener was told of yet ([`Self::keep_untold`]). A host that
     /// takes the count (`Self::take_unattributed_losses`) keeps what it took itself.
     pub fn unattributed_losses(&self) -> u64 {
         self.lost
     }
 
     /// Keep `miss`, which no listener stood to be told of, for the next one declared
-    /// ([`Self::next_untold`]), and count it lost where it is `new`.
+    /// ([`Self::next_untold`]), counted lost until then.
     #[cfg(feature = "engine-host")]
-    pub(super) fn keep_untold(&mut self, miss: Miss, new: bool) {
-        if new {
-            self.lost = self.lost.saturating_add(u64::from(miss.nb));
-        }
+    pub(super) fn keep_untold(&mut self, miss: Miss) {
+        self.lost = self.lost.saturating_add(u64::from(miss.nb));
         let source = SourceKey::Sequenced(miss.source);
         if let Some((_, state)) = self.sources.get_mut(&source) {
             state.untold = state.untold.saturating_add(miss.nb);
@@ -2613,7 +2613,7 @@ impl State {
     }
 
     /// What the next source, from the slot `from` on, lost while no miss listener stood, as one hole
-    /// however many there were, told from here on.
+    /// however many there were: its caller tells it, and counts it lost no more.
     #[cfg(feature = "engine-host")]
     pub(super) fn next_untold(&mut self, from: &mut usize) -> Option<Miss> {
         loop {
@@ -3371,9 +3371,9 @@ impl State {
     /// Whether the get that ran out of its time, of the source `recovery` names where it asked for a
     /// hole and none for one that asked for a history, was a history's: a source's hole is told as
     /// missed, and of one nothing was handed on of the get asked for all there is, of which nothing
-    /// tells what is missing. A history's is counted, and told to the log.
+    /// tells what is missing. A history's is counted, and told to the log by the subscriber's `key`.
     #[cfg(feature = "engine-host")]
-    pub(super) fn out_of_time(&mut self, recovery: Option<SourceTag>) -> bool {
+    pub(super) fn out_of_time(&mut self, recovery: Option<SourceTag>, key: &str) -> bool {
         let hole = recovery.is_some_and(|tag| {
             let row = self.sources.tagged_mut(tag);
             row.is_none_or(|(source, state)| {
@@ -3382,7 +3382,7 @@ impl State {
         });
         if !hole {
             if let Some(gets) = self.late_histories.count() {
-                tell_out_of_time(gets);
+                tell_out_of_time(gets, key);
             }
         }
         !hole

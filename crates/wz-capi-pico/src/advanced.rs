@@ -2261,7 +2261,7 @@ pub unsafe extern "C" fn ze_sample_miss_listener_drop(
 
 // --- losses no listener is told of -------------------------------------------
 
-/// What an advanced subscriber lost that no miss listener could be told of as it was lost, as
+/// What an advanced subscriber lost that no miss listener was told of yet, as
 /// `zext_advanced_subscriber_get_losses` writes it. Sized by the program (`struct_size` first); the
 /// whole struct is its base.
 #[repr(C)]
@@ -2272,8 +2272,8 @@ pub struct zext_advanced_subscriber_losses_t {
     /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
     /// on every target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// The samples of no source, and of holes met while no miss listener stood, lost since the
-    /// subscriber was declared. Saturates.
+    /// The samples of no source lost since the subscriber was declared, and of holes no miss listener
+    /// was told of yet. Saturates.
     pub unattributed: u64,
 }
 
@@ -2289,10 +2289,9 @@ unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// The samples an advanced subscriber lost that no miss listener could be told of as they were: a
-/// sample of no source (a timestamped source's, or one with neither) that it had no room to hold back
-/// or that the engine could no longer hand on, and those of a sequenced source's hole met while no miss
-/// listener stood, which the first declared after is told too. wz's own door, declared in `zext.h`.
+/// The samples an advanced subscriber lost that no miss listener was told of yet: a sample of no
+/// source (a timestamped source's, or one with neither) that it had no room to hold back or that the engine could no longer hand on, and those of a sequenced source's hole met while no miss
+/// listener stood, until the first declared after is told them. wz's own door, declared in `zext.h`.
 ///
 /// `Z_OK` and the count; `Z_ERR_NULL` for a NULL `out` or subscriber; `Z_EINVAL` for a
 /// `struct_size` short of the struct; `Z_ERR_SESSION_CLOSED` for a subscriber whose session went,
