@@ -1102,6 +1102,22 @@ config WZ_CAP_LINK_DISPATCH
 	  A path's dispatch task: the samples the links of a path that asks one at zext_config_set_path (zext_path_tasks_t's dispatch_bytes, beside its receive) deliver are copied into a lane of that many bytes, and the subscribers' callbacks run, in the order the samples came, on a thread of the path's own named <path>/dispatch; once the bytes waiting reach the bound the path's read waits for the thread to catch up, so a slow callback holds back the path's peers by flow control and loses nothing. The session task doors count, name, arm, run and withdraw it after the path's other tasks.
 	  Exported by: pico.
 
+config WZ_CAP_LINK_WRITE_FILTER
+	bool "link-write-filter"
+	default n
+	select WZ_CAP_LINK_SETTINGS
+	help
+	  Whether a write is held back from one link by what that link's peer declared, apart from the session's write-filter-scope: the write_filter member of the statement of zext_config_set_link_settings, zext_config_set_node_settings and zext_config_set_path. A link that states none follows the session's. A build without it refuses a statement that names one.
+	  Exported by: pico.
+
+config WZ_CAP_LINK_CAPACITY
+	bool "link-capacity"
+	default n
+	select WZ_CAP_LINK_SETTINGS
+	help
+	  How many links taken on one listened endpoint a session holds at once, apart from the count of the whole session: the max_links member of the statement of zext_config_set_link_settings and zext_config_set_path. An endpoint that states none takes links until the session holds all it may. A build without it refuses a statement that names one.
+	  Exported by: pico.
+
 config WZ_CAP_TASK_ATTRIBUTES
 	bool "task-attributes"
 	default n
