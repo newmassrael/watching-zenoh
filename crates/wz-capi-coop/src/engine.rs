@@ -20833,6 +20833,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owed.load(Ordering::SeqCst)
     }
 
+    /// [`Self::hand_off`] of a put of `payload` on `key` dropped on the face at place 0: what a put
+    /// does that found the session held, whatever became of the session since.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "push",
+        feature = "threads",
+        wz_one_lock
+    ))]
+    pub(crate) fn hands_off_past_the_first(&self, key: &str, payload: &[u8]) -> bool {
+        self.hand_off(
+            wz_session_core::handed::HandedKey::Text(key),
+            payload,
+            &wz_session_core::publish_options::PublishOptions::put(),
+            self.rooms.dropped_on(0),
+        )
+    }
+
     /// Have the session read as one the library drives: over the program's transport too, a publish
     /// that may be dropped is dropped there rather than waited for (`Self::drops_for_room`).
     #[cfg(all(
@@ -28598,6 +28617,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.reach.close(next_floor);
         }
         let core = &mut guard.0;
+        // What publishes handed to the session goes ahead of its links' Close, as what the links
+        // hold does: its callers were answered as sent. None is handed after it
+        // (`Self::hand_off`).
+        #[cfg(all(
+            feature = "push",
+            wz_one_lock,
+            any(feature = "listen", feature = "group")
+        ))]
+        self.send_handed(core);
         // A key the program keeps past the close copies and gives back its hold at its row, with
         // no reach of the session: the row's word is what tells it the session is gone.
         tables(&core.app).close_keyexpr_counts();
