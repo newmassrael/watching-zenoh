@@ -130,7 +130,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(wz_open_ahead))]
         let ahead = {
-            let _ = (storage, rows);
+            let _ = (storage, rows, counted);
             None
         };
         ahead
