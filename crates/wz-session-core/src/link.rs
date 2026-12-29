@@ -1906,8 +1906,8 @@ pub trait BoxedLinkDriver {
     /// writes nothing more, it drops what it holds unwritten first. The default is a link that
     /// answers a frame sent once its wire took it, or that keeps no count.
     #[cfg(feature = "link-loss-count")]
-    fn take_unwritten(&self) -> Unwritten {
-        Unwritten::NONE
+    fn take_unwritten(&self) -> LostFrames {
+        LostFrames::NONE
     }
 
     /// [`Self::tx_slot_send_carrying`] of a frame its sender can keep: `None` where the link cannot begin a
@@ -2153,7 +2153,7 @@ impl Carried {
         }
     }
 
-    /// The same, `framed_data` of its messages data ([`Unwritten::framed_data`]).
+    /// The same, `framed_data` of its messages data ([`LostFrames::framed_data`]).
     #[cfg(feature = "link-loss-detail")]
     pub const fn of_data(self, framed_data: u32) -> Self {
         const MOST: u32 = u16::MAX as u32;
@@ -2171,7 +2171,7 @@ impl Carried {
 /// What a link answered sent and dropped unwritten ([`BoxedLinkDriver::take_unwritten`]).
 #[cfg(feature = "link-loss-count")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unwritten {
+pub struct LostFrames {
     /// The frames, each whatever it carried, and one the wire took part of among them.
     pub frames: u32,
     /// The network messages they carried.
@@ -2182,7 +2182,7 @@ pub struct Unwritten {
 }
 
 #[cfg(feature = "link-loss-count")]
-impl Unwritten {
+impl LostFrames {
     /// Nothing.
     pub const NONE: Self = Self {
         frames: 0,

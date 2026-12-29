@@ -43,7 +43,7 @@ use wz_host_sync::spin_loop;
 use crate::byte_cells::CellFlag;
 use crate::caps::LINK_TX_BATCHES;
 #[cfg(feature = "link-loss-count")]
-use crate::link::Unwritten;
+use crate::link::LostFrames;
 use crate::link::{Carried, SESSION_TX_SLOTS};
 
 mod book;
@@ -548,10 +548,15 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         sent
     }
 
-    /// Drop unwritten every published record up to the first the writer still holds: the reader
-    /// writes nothing more.
-    pub fn discard(&self) {
-        self.with_book(Book::discard);
+    /// Drop unwritten the first record, where it is published and no reader takes of it: how many
+    /// bytes were left of it, none where they do not lie in the ring.
+    pub fn drop_first(&self) -> Option<usize> {
+        let (from, to) = self.with_book(Book::drop_first)?;
+        Some(if self.holds(from, to) {
+            to.saturating_sub(from)
+        } else {
+            0
+        })
     }
 
     /// The published record at `index` ([`Reservation::index`]) carries `carried` from here on
@@ -564,7 +569,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// The frames handed back that were dropped unwritten since this was last asked, and what
     /// they carried.
     #[cfg(feature = "link-loss-count")]
-    pub fn take_unwritten(&self) -> Unwritten {
+    pub fn take_unwritten(&self) -> LostFrames {
         self.with_book(Book::take_unwritten)
     }
 

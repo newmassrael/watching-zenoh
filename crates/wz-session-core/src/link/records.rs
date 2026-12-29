@@ -27,7 +27,7 @@ use alloc::vec::Vec;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use super::SESSION_TX_SLOTS;
 #[cfg(feature = "link-loss-count")]
-use super::{Carried, Unwritten};
+use super::{Carried, LostFrames};
 use super::{TxLent, TxSlot, TxSlotGrant};
 use crate::bounded::{At, CellsAt, Laid};
 use crate::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
@@ -568,12 +568,17 @@ impl<F: CellFlag> TxRegion<F> {
     #[cold]
     #[inline(never)]
     pub fn discard(&self) {
+        while self.drop_first().is_some() {}
+    }
+
+    /// Drop unwritten the record the stream takes next, where one is published to take: how many
+    /// bytes were left of it.
+    fn drop_first(&self) -> Option<usize> {
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         if let RegionBytes::Lanes(lanes) = &self.bytes {
-            lanes.discard();
-            return;
+            return lanes.drop_first();
         }
-        self.ring.discard();
+        self.ring.drop_first()
     }
 
     /// The published frame named `slot` carries `carried` from here on ([`TxRing::carries`]).
@@ -591,7 +596,7 @@ impl<F: CellFlag> TxRegion<F> {
 
     /// The published frames dropped unwritten since this was last asked, and what they carried.
     #[cfg(feature = "link-loss-count")]
-    pub fn take_unwritten(&self) -> Unwritten {
+    pub fn take_unwritten(&self) -> LostFrames {
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         if let RegionBytes::Lanes(lanes) = &self.bytes {
             return lanes.take_unwritten();
