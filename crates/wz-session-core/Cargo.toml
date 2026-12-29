@@ -1058,9 +1058,10 @@ link-times = ["link-settings"]
 # `write-filter-scope`, in the same statement. Without it a statement has no such member and each
 # link follows the session's.
 link-write-filter = ["link-settings"]
-# How many links taken on one listened endpoint a session holds at once, in the same statement.
-# Without it a statement has no such member and the session's whole count is the only one.
-link-capacity = ["link-settings"]
+# How many links taken on one listened endpoint a session holds at once, in the same statement,
+# counted in the table that admits the session's links (`link-admission`). Without it a statement
+# has no such member and the session's whole count is the only one.
+link-capacity = ["link-settings", "link-admission"]
 # The two buffers of a link's socket (`so_sndbuf`, `so_rcvbuf`) as keys of an endpoint's
 # `#config` the reading of a link takes (`locator_grammar`'s table of keys): an engine that sizes
 # its stream and `udp/` sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
