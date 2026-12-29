@@ -18373,7 +18373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_owes_answers)]
         let owes = debts.owes() && {
-            let _ = self.owed_until(face, slot, pass.now_us());
+            let _ = self.owed_until(face, slot, pass.now_us(), true);
             self.send_answers_owed();
             face.words.owes.owes()
         };
@@ -18456,10 +18456,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             behind: false,
             #[cfg(wz_holds_chains)]
             waits_end,
-            // Read anew: a callback the step ran may have waited since the pass read its clock, and
-            // the link had none of that time for what it owes now.
             due_us: if owes {
-                self.owed_until(face, read, self.due.now_us())
+                // A callback the step ran may have waited since the pass read its clock, and the link
+                // had none of that time for what it owes now: a wait that begins here begins at the
+                // clock read anew. A session of the dial role's face alone reads its clock under its
+                // lock, which the step may be made under: its next pass, due at once, begins the wait.
+                #[cfg(any(feature = "listen", feature = "group"))]
+                let (now_us, begins) = (self.due.now_us(), true);
+                #[cfg(not(any(feature = "listen", feature = "group")))]
+                let (now_us, begins) = (pass.now_us(), false);
+                self.owed_until(face, read, now_us, begins)
             } else if debts.keeps_requests() && !waits_end {
                 pass.now_us()
             } else {
@@ -18899,12 +18905,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// acknowledged that were not as it began (`SessionDatagramLink::peer_counts`): a link whose
     /// peer reads slowly has as long for all of it as it takes, and one whose peer reads nothing has
     /// one wait. A link a node stands for waits for as long as it lives (`answered::Answered::stands_at`).
+    /// Where not `begins` and no wait stands, none begins and the link is due at once.
     #[cfg(wz_owes_answers)]
     fn owed_until(
         &self,
         face: &DirectFace<L, C, Abi>,
         read: &RowRead<L, C, Abi>,
         now_us: u64,
+        begins: bool,
     ) -> u64 {
         #[cfg(feature = "replay-cache")]
         if self.answered.stands_at(face.words.row, face.generation()) {
@@ -18914,6 +18922,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_runtime_link_owes)]
         if pump_of(read).is_some_and(|pump| SessionDatagramLink::took_owed(pump.link())) {
             face.end_owed_wait();
+        }
+        if !begins && face.words.owed_since_us.load(Ordering::Relaxed) == 0 {
+            return now_us;
         }
         face.mark_owed(
             now_us,
