@@ -511,8 +511,9 @@ fn a_session_with_no_token_of_its_own_answers_itself_in_no_hold_more() {
 
 /// A snapshot on a link with no room to the end of the send's wait is refused as a query on it is,
 /// by the same code after the same wait and handed neither a token nor an error, so its program never
-/// reads "nobody asked" as "no token", nor a token of its own as the answer of a call that failed: in a client and in a peer, whether or not the session answers its own
-/// snapshots, and whether or not it holds a token of its own. Each is asked of a session of its own,
+/// reads "nobody asked" as "no token", nor a token of its own as the answer of a call that failed: in
+/// a client and in a peer, whether or not the session answers its own snapshots, and whether or not
+/// it holds a token of its own. Each is asked of a session of its own,
 /// since a link that refused a request may be ended for it (`declaration-refusal-excludes`). The
 /// link is a stream: a datagram link has room whatever its peer reads. The CONTROL is the snapshot
 /// asked while the link has room, taken. A session that judges a wait by its peer's rest
