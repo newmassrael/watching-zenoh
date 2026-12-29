@@ -7308,8 +7308,8 @@ impl<
     /// Whether the node keeps the future interest `interest_id` of `inbound` on `target` in the
     /// stores `kept` names: refused when it would add a row to the node's future interests past
     /// what its limits state, and then counted ([`FaceRouter::refused_interests`]). A refused
-    /// interest is still answered with what the node holds now and its final; an interest with no
-    /// target (match-all) is kept in no store, and an id the face holds already adds no row.
+    /// interest is still answered with what the node holds now and its final; an id the face holds
+    /// already adds no row.
     fn admits_future_interest(
         &self,
         inbound: FaceId,
@@ -7319,9 +7319,6 @@ impl<
     ) -> bool {
         let limit = self.limits.router_max_interests();
         let Some(most) = limit.most() else {
-            return true;
-        };
-        let Some(target) = target else {
             return true;
         };
         let tables = &self.tables;
@@ -7357,9 +7354,10 @@ impl<
         if so_far.is_power_of_two() {
             wz_session_core::diag_warn!(
                 "router: node={} did not keep the interest {interest_id} of face {inbound:?} in \
-                 {target}: the node holds {most} under ROUTER_MAX_INTERESTS, its limit; it is \
+                 {}: the node holds {most} under ROUTER_MAX_INTERESTS, its limit; it is \
                  answered with what is held now; {so_far} not kept so far",
-                self.own_zid
+                self.own_zid,
+                target.unwrap_or("every key")
             );
         }
         false
@@ -9918,8 +9916,7 @@ impl<
         let body = wz_session_core::interest_build::interest_body(&interest.header_c_or_f)?;
         let interest_id = interest.interest_id;
         // Resolve the RESTRICTED target keyexpr against the inbound face's alias
-        // table in ONE scoped borrow (`None` => match-all, deferred; pico always
-        // sets RESTRICTED).
+        // table in ONE scoped borrow (`None` => every key; pico always sets RESTRICTED).
         let target: Option<String> = {
             let faces = &self.tables.faces;
             // R2734 — SourceOnly declines: this function's whole job is to SEND a
@@ -9955,7 +9952,8 @@ impl<
             .faces
             .get(&inbound)
             .is_some_and(|s| peer_whatami_routing(&s.runtime.actions) == WhatAmI::Peer);
-        let aggregate = body.ag() && !body.to() && !from_peer;
+        // An aggregate is answered on the interest's own key, which one in every key has none of.
+        let aggregate = body.ag() && !body.to() && !from_peer && target.is_some();
         let client = self.is_client_face(inbound);
         let peer_hat_face = self.asks_for_declarations(inbound);
         // The stores a future interest of this face is kept in: a client's and a south peer-hat
@@ -9977,42 +9975,33 @@ impl<
         // learned LATER is pushed to this face (the pub-before-sub close). CLIENT
         // faces only — zenoh pushes future subs to `whatami==Client` faces
         // (`propagate_simple_subscription_to`); peers/routers converge via proactive
-        // link-state, not interest-push. SUBS plane only (`su()`); match-all (target
-        // None) is not stored (current-dump parity). The QABL future-push is the
-        // parallel `store_future_qabl` block below (R311y150); match-all stays a
-        // separate deferred unit.
+        // link-state, not interest-push. SUBS plane only (`su()`); an interest that names no
+        // key is stored as one in every key. The QABL future-push is the parallel
+        // `store_future_qabl` block below (R311y150).
         let store_future = future && body.su() && client;
         if store_future {
-            if let Some(t) = target.as_deref() {
-                let (store, keys) = self.tables.future_subs_mut();
-                store.store_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
-            }
+            let (store, keys) = self.tables.future_subs_mut();
+            store.store_interest(keys, inbound, interest_id, target.clone(), aggregate);
         }
         // A face of a south region the peer hat serves is told a declaration of another region
         // only when it holds an interest that matches it, so its interest is kept as a client's is
         // ([`asks_for_declarations`](Self::asks_for_declarations)).
         if future && body.su() && peer_hat_face {
-            if let Some(t) = target.as_deref() {
-                let (store, keys) = self.tables.future_subs_mut();
-                store.store_peer_hat_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
-            }
+            let (store, keys) = self.tables.future_subs_mut();
+            store.store_peer_hat_interest(keys, inbound, interest_id, target.clone(), aggregate);
         }
         // The QUERYABLE-plane twin (R311y150): store a FUTURE queryable interest so a
         // queryable learned LATER is pushed to this querier (the querier-before-
         // queryable close), and a completeness flip re-pushes (value-aware). Same
-        // CLIENT-only + literal-target gate as the sub plane.
+        // CLIENT-only gate as the sub plane.
         let store_future_qabl = future && body.qu() && client;
         if store_future_qabl {
-            if let Some(t) = target.as_deref() {
-                let (store, keys) = self.tables.future_qabls_mut();
-                store.store_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
-            }
+            let (store, keys) = self.tables.future_qabls_mut();
+            store.store_interest(keys, inbound, interest_id, target.clone(), aggregate);
         }
         if future && body.qu() && peer_hat_face {
-            if let Some(t) = target.as_deref() {
-                let (store, keys) = self.tables.future_qabls_mut();
-                store.store_peer_hat_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
-            }
+            let (store, keys) = self.tables.future_qabls_mut();
+            store.store_peer_hat_interest(keys, inbound, interest_id, target.clone(), aggregate);
         }
         // Item 751, step 6 — a MESH face's FUTURE subscriber or queryable interest, kept for
         // the admin `publisher` and `querier` legs and for nothing else: the face is stamped
@@ -10048,16 +10037,14 @@ impl<
         }
         // §5.21 routing-token-tables (slice-4): STORE a FUTURE liveliness-TOKEN
         // interest so a token learned LATER is pushed to this face (the token twin of
-        // the sub/qabl future store). CLIENT-only + literal-target, same gate — the
+        // the sub/qabl future store). CLIENT-only, the same gate — the
         // full-net token replay is client-directed (zenoh declare_token_interest:1001).
         #[cfg(feature = "routing-token-tables")]
         let store_future_token = future && body.to() && client;
         #[cfg(feature = "routing-token-tables")]
         if store_future_token {
-            if let Some(t) = target.as_deref() {
-                let (store, keys) = self.tables.future_tokens_mut();
-                store.store_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
-            }
+            let (store, keys) = self.tables.future_tokens_mut();
+            store.store_interest(keys, inbound, interest_id, target.clone(), aggregate);
         }
         // A face of a south region the peer hat serves is told a token of another region only
         // for an interest it holds (`zenoh/src/net/routing/hat/peer/token.rs` @
@@ -10065,10 +10052,8 @@ impl<
         // queryable interests are.
         #[cfg(feature = "routing-token-tables")]
         if future && body.to() && peer_hat_face {
-            if let Some(t) = target.as_deref() {
-                let (store, keys) = self.tables.future_tokens_mut();
-                store.store_peer_hat_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
-            }
+            let (store, keys) = self.tables.future_tokens_mut();
+            store.store_peer_hat_interest(keys, inbound, interest_id, target.clone(), aggregate);
         }
         let ask = FaceAsk {
             kinds: [
@@ -16545,10 +16530,9 @@ impl<
     /// zenoh's mechanism is to SYNTHESISE an interest for the new face
     /// (`INITIAL_INTEREST_ID` with `InterestOptions::ALL`) and let the ordinary
     /// repropagation serve it. That does not port: this crate's future stores
-    /// admit a CLIENT face only and refuse a match-all target on purpose
-    /// ("match-all (target None) is not stored (current-dump parity)"), so
-    /// storing an ALL-interest here would break the invariant the store is
-    /// built on. The emit is therefore direct, and modelled on the one place
+    /// keep a face's interests under the ids the face gave them, and count them against
+    /// the node's limit, so one no face sent has no place there. The emit is
+    /// therefore direct, and modelled on the one place
     /// this file already solves the same problem --
     /// [`re_advertise_self_cross_tier`](Self::re_advertise_self_cross_tier),
     /// whose docblock says it exists "so a late-joining child converges on
@@ -28044,6 +28028,71 @@ mod tests {
             0,
             "no push after the future interest was torn down"
         );
+    }
+
+    /// A client's future interest that names no key is told every subscriber, queryable and token
+    /// declared after it, each withdrawal of them, and nothing after its end. Turned red by an
+    /// interest with no key read as one that asks for nothing later (`respond_to_interest`).
+    #[test]
+    fn a_future_interest_in_every_key_is_told_every_later_declaration() {
+        use wz_session_core::interest_build::{build_interest_propagated, InterestKinds};
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (asker, sink) = face(zid(0xAA), WIRE_CLIENT);
+        let (holder, _sh) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        fwd.register(FaceId(1), &holder);
+        let kinds = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+        #[cfg(feature = "routing-token-tables")]
+        let kinds = kinds | InterestKinds::TOKENS;
+        let ask = build_interest_propagated(7, kinds, false, true, None)
+            .expect("an interest with no key is built");
+        forward_one(&fwd, FaceId(0), NetworkMessage::Interest(ask));
+        assert_eq!(declared_kinds(&sink), ["final"], "nothing stands yet");
+        sink.reset();
+
+        let told = |sink: &RecordingLinkDriver| {
+            let told: Vec<&str> = (0..sink.frame_count())
+                .map(|i| match forwarded_declare(&sink.frame_bytes(i)).body {
+                    DeclareOwnedVariant::CodecZenohDeclSubscriber(_) => "subscriber",
+                    DeclareOwnedVariant::CodecZenohUndeclSubscriber(_) => "no subscriber",
+                    DeclareOwnedVariant::CodecZenohDeclQueryable(_) => "queryable",
+                    DeclareOwnedVariant::CodecZenohDeclToken(_) => "token",
+                    _ => "other",
+                })
+                .collect();
+            sink.reset();
+            told
+        };
+        forward_one(&fwd, FaceId(1), declare_sub_id(1, "demo/a"));
+        assert_eq!(told(&sink), ["subscriber"]);
+        client_qabl(&fwd, 1, 2, "other/b", true);
+        assert_eq!(told(&sink), ["queryable"]);
+        #[cfg(feature = "routing-token-tables")]
+        {
+            forward_one(&fwd, FaceId(1), declare_token_msg("live/c"));
+            assert_eq!(told(&sink), ["token"]);
+        }
+        let withdrawn = wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
+            id: 1,
+            key: None,
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .read_back()
+        .expect("a withdrawal by its id is built");
+        forward_one(
+            &fwd,
+            FaceId(1),
+            NetworkMessage::Declare(Box::new(withdrawn)),
+        );
+        assert_eq!(told(&sink), ["no subscriber"]);
+
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(7, "demo", false, false, false, false, false),
+        );
+        forward_one(&fwd, FaceId(1), declare_sub_id(3, "demo/d"));
+        assert_eq!(told(&sink), [] as [&str; 0], "the interest ended");
     }
 
     #[test]

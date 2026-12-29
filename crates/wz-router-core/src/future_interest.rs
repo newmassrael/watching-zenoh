@@ -61,11 +61,18 @@
 //! once for both planes (mirroring the y144 `emit_current_interest_replies` `<V>` lift, which
 //! already unifies the sub/qabl current-dump emit on this same `V=() / V=QueryableInfo` split).
 //!
-//! ## Deferred: match-all + undeclare-push
+//! ## An interest in every key
 //!
-//! A match-all (`r()==false`) future interest is NOT stored — the current dump
-//! defers match-all, and storing it would push every new declaration with no
-//! current-dump parity; pico always sets RESTRICTED so this is not a live gap.
+//! An interest that names no key (`r()==false`) asks for every declaration, as upstream's
+//! `RemoteInterest` of no resource matches every resource
+//! (`zenoh/src/net/routing/dispatcher/interests.rs` @
+//! `self.res.as_ref().map(|r| r.matches(res)).unwrap_or(true)`). It stands on no key of the tree,
+//! and no key expression stands for it: `**` meets no key with a verbatim chunk. So the ids a face
+//! asks for everything under are kept by the face, beside the interests on keys. It is never
+//! aggregate, having no key to answer on, and the admin legs, which report interests by their key,
+//! leave it out as upstream's do.
+//!
+//! ## The undeclare-push
 //!
 //! The undeclare-push (a declaration WITHDRAWN clears what was told + re-arms the filter,
 //! zenoh `propagate_forget_simple_subscription/_queryable`) is a SEPARATE unit
@@ -225,6 +232,8 @@ pub struct FutureInterestStore<V> {
     faces: AssignedKeyMap<FaceId, AskingFace>,
     /// The FUTURE interests, by the soliciting `interest_id`, on their RESOLVED literal targets.
     interests: DeclaredRows<Asked>,
+    /// The ids each face asks for every key under, and no face with none.
+    everything: AssignedKeyMap<FaceId, Vec<u64>>,
     /// What was declared to the faces, one a face and reply keyexpr (zenoh `face_hat.local_subs` /
     /// `local_qabls`). Seeded by the current dump (get-or-alloc, so a redundant re-declare
     /// REUSES the id) and by each FUTURE push, and emptied only by a retraction or by the face
@@ -239,6 +248,7 @@ impl<V> FutureInterestStore<V> {
         Self {
             faces: AssignedKeyMap::default(),
             interests: DeclaredRows::new(keys),
+            everything: AssignedKeyMap::default(),
             told: DeclaredRows::new(keys),
         }
     }
@@ -246,13 +256,32 @@ impl<V> FutureInterestStore<V> {
     /// How many interests the store holds, of every face and every role: the rows a node's limit
     /// on the future interests it holds counts.
     pub fn interests(&self) -> usize {
-        self.interests.declarations()
+        self.interests.declarations() + self.everything.values().map(Vec::len).sum::<usize>()
     }
 
     /// Whether `face` holds an interest under `interest_id`: storing one under it again replaces
     /// it and adds no row.
     pub fn holds_interest(&self, keys: &KeyTree, face: FaceId, interest_id: u64) -> bool {
         self.interests.on(keys).holds(face, interest_id)
+            || self
+                .everything
+                .get(&face)
+                .is_some_and(|ids| ids.contains(&interest_id))
+    }
+
+    /// Take `interest_id` out of what `face` asks for every key under: whether it was there.
+    fn remove_everything(&mut self, face: FaceId, interest_id: u64) -> bool {
+        let Some(ids) = self
+            .everything
+            .get_mut_if(&face, |ids| ids.contains(&interest_id))
+        else {
+            return false;
+        };
+        ids.retain(|id| *id != interest_id);
+        if ids.is_empty() {
+            self.everything.remove(&face);
+        }
+        true
     }
 }
 
@@ -306,6 +335,11 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
                 }));
             }
         }
+        replies.extend(
+            self.everything
+                .keys()
+                .filter_map(|&face| Some((face, new_ke, false, self.pushed_to(face)?))),
+        );
         replies.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
         replies.dedup_by(|again, kept| {
             let same = (again.0, again.1) == (kept.0, kept.1);
@@ -420,19 +454,22 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         if self.faces.get(&face).map(|entry| entry.origin) == Some(InterestOrigin::PeerHat) {
             return;
         }
-        if !self.interests.declares(face) && !self.told.declares(face) {
+        if !self.interests.declares(face)
+            && !self.told.declares(face)
+            && !self.everything.contains_key(&face)
+        {
             self.faces.remove(&face);
         }
     }
 
-    /// Record `face`'s interest `interest_id` in `target`, under `origin` when one is given; a
-    /// re-declare of the same id replaces the interest.
+    /// Record `face`'s interest `interest_id` in `target`, or in every key for none, under
+    /// `origin` when one is given; a re-declare of the same id replaces the interest.
     fn store_with(
         &mut self,
         keys: &mut KeyTree,
         face: FaceId,
         interest_id: u64,
-        target: &str,
+        target: Option<&str>,
         aggregate: bool,
         origin: Option<InterestOrigin>,
     ) {
@@ -440,22 +477,40 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         if let Some(origin) = origin {
             entry.origin = origin;
         }
-        self.interests
-            .insert(keys, face, interest_id, target, Asked { aggregate });
+        match target {
+            Some(target) => {
+                self.remove_everything(face, interest_id);
+                self.interests
+                    .insert(keys, face, interest_id, target, Asked { aggregate });
+            }
+            None => {
+                self.interests.remove_id(keys, face, interest_id);
+                let ids = self.everything.get_mut_or_default(face);
+                if !ids.contains(&interest_id) {
+                    ids.push(interest_id);
+                }
+            }
+        }
     }
 
-    /// Record a CLIENT face's FUTURE interest for `target` (a resolved literal; a
-    /// match-all interest is not stored — see the module docs). Keyed by
-    /// `interest_id`; a re-declare of the same id is last-wins.
+    /// Record a CLIENT face's FUTURE interest for `target` (a resolved literal), or for every
+    /// key where it names none. Keyed by `interest_id`; a re-declare of the same id is last-wins.
     pub fn store_interest(
         &mut self,
         keys: &mut KeyTree,
         face: FaceId,
         interest_id: u64,
-        target: String,
+        target: impl Into<Option<String>>,
         aggregate: bool,
     ) {
-        self.store_with(keys, face, interest_id, &target, aggregate, None);
+        self.store_with(
+            keys,
+            face,
+            interest_id,
+            target.into().as_deref(),
+            aggregate,
+            None,
+        );
     }
 
     /// Record a MESH face's FUTURE interest, for ADMIN REPORTING ONLY (R2694).
@@ -481,7 +536,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
             keys,
             face,
             interest_id,
-            &target,
+            Some(&target),
             aggregate,
             Some(InterestOrigin::Mesh),
         );
@@ -496,14 +551,14 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         keys: &mut KeyTree,
         face: FaceId,
         interest_id: u64,
-        target: String,
+        target: impl Into<Option<String>>,
         aggregate: bool,
     ) {
         self.store_with(
             keys,
             face,
             interest_id,
-            &target,
+            target.into().as_deref(),
             aggregate,
             Some(InterestOrigin::PeerHat),
         );
@@ -646,7 +701,8 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// last declaration is retracted ([`forgets_for_withdrawn`](Self::forgets_for_withdrawn)),
     /// and in full when the face goes down ([`purge_face`](Self::purge_face)).
     pub fn remove_interest(&mut self, keys: &mut KeyTree, face: FaceId, interest_id: u64) -> bool {
-        let removed = self.interests.remove_id(keys, face, interest_id).is_some();
+        let removed = self.interests.remove_id(keys, face, interest_id).is_some()
+            || self.remove_everything(face, interest_id);
         if removed {
             self.drop_if_idle(face);
         }
@@ -664,16 +720,23 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// outlives the interest under either hat, so the end of an interest in tokens is
     /// `remove_interest` for both.
     pub fn end_interest(&mut self, keys: &mut KeyTree, face: FaceId, interest_id: u64) -> bool {
-        let Some(ended) = self.interests.remove_id(keys, face, interest_id) else {
+        let ended = self.interests.remove_id(keys, face, interest_id);
+        if ended.is_none() && !self.remove_everything(face, interest_id) {
             return false;
-        };
+        }
         if self.origin_of(face) == InterestOrigin::PeerHat {
             let told = self.told.on(keys);
-            let unasked: Vec<String> = told
-                .keys_intersecting(&ended)
+            let asked: Vec<&str> = match &ended {
+                Some(ended) => told
+                    .keys_intersecting(ended)
+                    .into_iter()
+                    .map(|(reply_ke, _)| reply_ke)
+                    .filter(|reply_ke| told.only(face, reply_ke).is_some())
+                    .collect(),
+                None => told.keys_of(face).map(|reply_ke| &**reply_ke).collect(),
+            };
+            let unasked: Vec<String> = asked
                 .into_iter()
-                .map(|(reply_ke, _)| reply_ke)
-                .filter(|reply_ke| told.only(face, reply_ke).is_some())
                 .filter(|reply_ke| !self.asks_for(keys, face, reply_ke))
                 .map(ToOwned::to_owned)
                 .collect();
@@ -688,6 +751,9 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// Whether an interest `face` holds asks for the reply `reply_ke`: an aggregate one for its
     /// target alone, any other for every key it meets.
     fn asks_for(&self, keys: &KeyTree, face: FaceId, reply_ke: &str) -> bool {
+        if self.everything.contains_key(&face) {
+            return true;
+        }
         self.interests
             .on(keys)
             .keys_intersecting(reply_ke)
@@ -803,10 +869,16 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         announced: &[FaceId],
         reaches: R,
     ) -> Vec<FaceId> {
-        if self.interests.is_empty() {
-            return Vec::new();
+        let mut faces = if self.interests.is_empty() {
+            Vec::new()
+        } else {
+            self.interests.on(keys).faces_intersecting(withdrawn_ke)
+        };
+        if !self.everything.is_empty() {
+            faces.extend(self.everything.keys());
+            faces.sort_unstable();
+            faces.dedup();
         }
-        let mut faces = self.interests.on(keys).faces_intersecting(withdrawn_ke);
         faces.retain(|face| reaches(*face, self.origin_of(*face)) && !announced.contains(face));
         faces
     }
@@ -868,6 +940,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// purge. Returns `true` if the face held any.
     pub fn purge_face(&mut self, keys: &mut KeyTree, face: FaceId) -> bool {
         self.interests.remove_face(keys, face, |_| ());
+        self.everything.remove(&face);
         self.told.remove_face(keys, face, |_| ());
         self.faces.remove(&face).is_some()
     }
@@ -900,6 +973,8 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// which HAT owns the face — the broker hat pushes `.clients`, the peer hat
     /// `.peers` — so the tag is this store's way of carrying a fact wz has no
     /// hats to carry for it.
+    ///
+    /// An interest in every key names no resource and is left out, as upstream's walk leaves it.
     pub fn iter_interests<'s>(
         &'s self,
         keys: &'s KeyTree,
@@ -913,8 +988,9 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         })
     }
 
-    /// Every interest a face holds, as it was asked: the face, the id the face gave it, its target
-    /// and whether it is aggregate.
+    /// Every interest a face holds on a key, as it was asked: the face, the id the face gave it, its
+    /// target and whether it is aggregate. One in every key is held for a gateway beside the
+    /// stores, whole (`hold_beside_the_stores`).
     pub fn asked<'s>(
         &'s self,
         keys: &'s KeyTree,
@@ -942,13 +1018,20 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// those of a peer hat that had one.
     #[cfg(test)]
     fn assert_faces(&self) {
-        for face in self.interests.faces().chain(self.told.faces()) {
+        let everything = self.everything.keys().copied();
+        for face in self
+            .interests
+            .faces()
+            .chain(self.told.faces())
+            .chain(everything)
+        {
             assert!(self.faces.get(&face).is_some(), "{face:?} holds no entry");
         }
         for (face, entry) in self.faces.iter() {
             assert!(
                 self.interests.declares(*face)
                     || self.told.declares(*face)
+                    || self.everything.contains_key(face)
                     || entry.origin == InterestOrigin::PeerHat,
                 "{face:?} holds nothing beside its entry"
             );
@@ -1083,6 +1166,78 @@ mod tests {
         assert!(!s.holds_interest(&keys, face(1), 7));
         assert!(s.purge_face(&mut keys, face(2)));
         assert_eq!(s.interests(), 1);
+    }
+
+    /// An interest in every key is owed every declaration, one whose key `**` meets not included,
+    /// as a resource and never as an aggregate; it is one row under its id, replaced by an interest
+    /// on a key under the same id and the other way round. What it was told is withdrawn after it
+    /// ends for a client and forgotten with it for a face of a peer hat, unless an interest it still
+    /// holds asks. Turned red by an interest that names no key left out of the store, or kept as
+    /// one in `**`.
+    #[test]
+    fn an_interest_in_every_key_is_owed_every_declaration_until_it_ends() {
+        for peer_hat in [false, true] {
+            let mut keys = KeyTree::new(keys());
+            let mut s = FutureSubStore::new(&mut keys);
+            let ask = |s: &mut FutureSubStore, keys: &mut KeyTree, id, target: Option<&str>| {
+                let target = target.map(ToOwned::to_owned);
+                if peer_hat {
+                    s.store_peer_hat_interest(keys, face(1), id, target, false);
+                } else {
+                    s.store_interest(keys, face(1), id, target, false);
+                }
+            };
+            let push = |s: &mut FutureSubStore, keys: &mut KeyTree, key: &str| -> Vec<String> {
+                s.pushes_for_new(keys, key, Some(face(9)), |_, _, _, aggregate| {
+                    assert!(!aggregate, "no key to aggregate on")
+                })
+                .into_iter()
+                .map(|(_, reply_ke, _, ())| reply_ke)
+                .collect()
+            };
+            ask(&mut s, &mut keys, 7, None);
+            ask(&mut s, &mut keys, 7, None);
+            assert_eq!(s.interests(), 1, "asked again under its id");
+            assert!(s.holds_interest(&keys, face(1), 7));
+            assert_eq!(push(&mut s, &mut keys, "demo/a"), ["demo/a"]);
+            assert_eq!(push(&mut s, &mut keys, "@v/b"), ["@v/b"]);
+            assert_eq!(
+                s.unannounced_withdrawals_in(&keys, "@v/c", &[], |_, _| true),
+                [face(1)]
+            );
+            assert_eq!(s.iter_interests(&keys).count(), 0, "it names no resource");
+            s.assert_faces();
+
+            ask(&mut s, &mut keys, 8, Some("demo/*"));
+            assert!(s.end_interest(&mut keys, face(1), 7));
+            assert!(!s.end_interest(&mut keys, face(1), 7), "ended once");
+            assert_eq!(push(&mut s, &mut keys, "other/c"), [] as [String; 0]);
+            let mut withdrawn: Vec<String> = ["@v/b", "demo/a"]
+                .iter()
+                .flat_map(|key| s.forgets_for_withdrawn(&mut keys, key, |_, _, _, _| false))
+                .map(|(_, reply_ke, _)| reply_ke)
+                .collect();
+            withdrawn.sort_unstable();
+            let still: &[&str] = if peer_hat {
+                &["demo/a"]
+            } else {
+                &["@v/b", "demo/a"]
+            };
+            assert_eq!(withdrawn, still, "peer hat {peer_hat}");
+            s.assert_faces();
+
+            ask(&mut s, &mut keys, 8, None);
+            assert_eq!(s.interests(), 1, "the interest on a key is replaced");
+            assert_eq!(push(&mut s, &mut keys, "other/c"), ["other/c"]);
+            ask(&mut s, &mut keys, 8, Some("demo/*"));
+            assert_eq!(s.interests(), 1, "and replaces the one in every key");
+            assert_eq!(push(&mut s, &mut keys, "other/d"), [] as [String; 0]);
+            ask(&mut s, &mut keys, 9, None);
+            assert!(s.purge_face(&mut keys, face(1)));
+            assert_eq!(s.interests(), 0);
+            assert_eq!(push(&mut s, &mut keys, "other/e"), [] as [String; 0]);
+            s.assert_faces();
+        }
     }
 
     /// A store with no interest pushes nothing for a declaration, before any interest and after
