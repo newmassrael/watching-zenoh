@@ -53,8 +53,12 @@ use super::{
 /// Size `socket`'s two buffers as `buffers` states, the send buffer first, before it binds or
 /// connects, as upstream's tcp link sizes its socket
 /// (`io/zenoh-link-commons/src/tcp.rs` @ `socket.set_send_buffer_size(size)?;`). A size past an
-/// `int` is asked as the widest one.
-fn size_buffers(socket: ws::SOCKET, buffers: StreamBuffers) -> Result<(), WindowsNetError> {
+/// `int` is asked as the widest one. A datagram socket is sized by it too
+/// (`super::net::WindowsUdpSocket`).
+pub(crate) fn size_buffers(
+    socket: ws::SOCKET,
+    buffers: StreamBuffers,
+) -> Result<(), WindowsNetError> {
     for (name, size) in [
         (ws::SO_SNDBUF, buffers.send),
         (ws::SO_RCVBUF, buffers.receive),

@@ -1050,9 +1050,9 @@ link-settings = ["alloc", "codec-open-body"]
 # for its first link, and the keep-alives a group sends in a lease. Without it a statement has none
 # of them and each is the session's.
 link-times = ["link-settings"]
-# The two buffers of a stream socket (`so_sndbuf`, `so_rcvbuf`) as keys of an endpoint's
+# The two buffers of a link's socket (`so_sndbuf`, `so_rcvbuf`) as keys of an endpoint's
 # `#config` the reading of a link takes (`locator_grammar`'s table of keys): an engine that sizes
-# its stream sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
+# its stream and `udp/` sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
 # the two are keys no link of the build reads, and no byte of the image names them.
 stream-socket-buffers = []
 # Where the socket of a link is bound and how its packets are marked (`iface`, `bind`, `dscp`) as

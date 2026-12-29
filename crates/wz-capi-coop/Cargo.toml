@@ -1355,7 +1355,7 @@ link-dtls = ["link-tls-psk", "udp-listen", "wz-tls-mbedtls/dtls", "wz-runtime-co
 # `std`: rustls runs through its unbuffered API, and its lock and wall clock are `wz-host-sync`'s.
 # Beside `tls-mbedtls` the two are built and Mbed TLS is the one `tls::HostTls` names unless told.
 tls-rustls = ["host-sys", "dep:wz-tls-rustls", "wz-open-plan?/transport-link-tls"]
-# The socket buffers of a `tcp/` and a `tls/` link's stream (`wz-runtime-coop`'s and
+# The socket buffers of a `tcp/`, a `tls/` and a `udp/` link (`wz-runtime-coop`'s and
 # `wz-runtime-posix`'s `stream-socket-buffers`): an endpoint's `#config` read and applied, and the
 # plan's buffers of each kind acted on (`CoopBuild::CARRIES`), which an ABI that opens from a plan
 # makes its host dials of.

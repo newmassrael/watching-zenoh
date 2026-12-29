@@ -9494,7 +9494,8 @@
 
 # The cooperative engine's links and faces over the heap, with DTLS, QUIC and the Unix sockets
 # (`dtls`, `quic`, `unixsock-stream`), a link's own settings and the pipeline of its send
-# (`link-settings`, `link-pipeline`), and the program's wake lent to a link (`app-link`). They need
+# (`link-settings`, `link-pipeline`), the buffers of its socket (`stream-socket-buffers`), and the
+# program's wake lent to a link (`app-link`). They need
 # `session-slot` off, so no build with every feature on has them.
 "wz-runtime-coop:tests:::aa58615d" = "wz-runtime-coop|hook|tests::|"
 "wz-runtime-coop:tests:::aa58615d alloc" = ""
@@ -9507,6 +9508,7 @@
 "wz-runtime-coop:tests:::aa58615d listen" = ""
 "wz-runtime-coop:tests:::aa58615d quic" = ""
 "wz-runtime-coop:tests:::aa58615d session-unicast" = ""
+"wz-runtime-coop:tests:::aa58615d stream-socket-buffers" = ""
 "wz-runtime-coop:tests:::aa58615d unixsock-stream" = ""
 
 # The datagram link of the slot profile with its fragments paced, built without the allocator:
