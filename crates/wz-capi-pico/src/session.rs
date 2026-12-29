@@ -9403,7 +9403,8 @@ mod coop_open_refusal_tests {
 /// does (`vendor/zenoh-pico/src/api/api.c` @
 /// `z_result_t z_close(z_loaned_session_t *zs, const z_close_options_t *options) {`); a null pointer, which
 /// zenoh-pico reads through, answers `Z_ERR_NULL`. Returns once every drop of a closure of the
-/// session is over, one that runs on another thread too, except when called from inside such a drop.
+/// session is over, one that runs on another thread too, except when called from inside such a drop:
+/// the caller must hold no lock that a drop waits for.
 #[no_mangle]
 pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c_void) -> ZResult {
     // SAFETY: the caller's: `zs` is null or a live loan, whose word is read here alone.

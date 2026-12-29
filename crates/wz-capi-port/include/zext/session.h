@@ -737,7 +737,8 @@ zext_session_start(const z_loaned_session_t *session);
  * ext NULL, or a count of 0 with no member set, is z_close. This close,
  * z_close and z_session_drop return once every drop of a closure of the
  * session is over, one that runs on another thread too, except when called
- * from inside such a drop.
+ * from inside such a drop. So the caller must hold no lock that a drop waits
+ * for.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
  * ext whose struct_size is short of the struct (its base is the struct
  * before on_failure), a member no ZEXT_CLOSE_* of the build reads (in a build

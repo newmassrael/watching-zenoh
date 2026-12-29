@@ -160,7 +160,8 @@ z_result_t z_config_take_from_loaned(z_owned_config_t *dst, z_loaned_config_t *s
 /* --- session (options accepted for ABI compat; ignored in Round 1) --- */
 z_result_t z_open(z_owned_session_t *zs, z_moved_config_t *config, const void *options);
 /* z_close and z_session_drop return once every drop of a closure of the session is over, one that
- * runs on another thread too, except when called from inside such a drop. */
+ * runs on another thread too, except when called from inside such a drop. So the caller must hold
+ * no lock that a drop waits for. */
 z_result_t z_close(z_loaned_session_t *zs, const void *options);
 z_result_t zp_start_read_task(z_loaned_session_t *zs, const void *options);
 z_result_t zp_stop_read_task(z_loaned_session_t *zs);
