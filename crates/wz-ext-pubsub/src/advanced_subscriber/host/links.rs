@@ -105,7 +105,7 @@ pub(super) unsafe fn stops<E: SubscriberHost>(
                 Admission::Unknown => unsafe { close(shared, peer, now) },
             }
         }
-        Entry::GetEnd { tag } => match Finish::of_tag(*tag) {
+        Entry::GetEnd { tag, .. } => match Finish::of_tag(*tag) {
             Finish::Link(ticket) => {
                 // SAFETY: the caller's.
                 unsafe { with_gates(shared, |gates| gates.open(ticket)) };
