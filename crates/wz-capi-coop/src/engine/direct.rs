@@ -1119,6 +1119,9 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// (`DirectSink::retract_member`), and not what a member said.
     #[cfg(feature = "liveliness")]
     left: bool,
+    /// The tag of the member that ended, in the frame being read, an answer that said again all it
+    /// declares (`DirectSink::let_go_unsaid`): 0 for none.
+    answered: u64,
     /// Whether the engine's router holds the group (`Session::routes_groups`): its members'
     /// Pushes are the router's to route, not the session's to hand.
     #[cfg(feature = "router")]
@@ -1269,6 +1272,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 notes: super::group::GroupNotes::of(records.actions),
                 #[cfg(feature = "liveliness")]
                 left: false,
+                answered: 0,
                 #[cfg(feature = "router")]
                 routes: engine.routes_groups(),
                 #[cfg(feature = "router")]
@@ -2033,19 +2037,34 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(feature = "group")]
     #[inline(never)]
     fn retract_member(&mut self, sender: u64) {
-        let face = self.records.face;
-        let mut rows = wz_session_core::multicast_member_scope::MemberRows::of(sender);
         #[cfg(feature = "liveliness")]
         self.retracts_member(true);
-        while let Some(retraction) = self
-            .engine
-            .live()
-            .and_then(|mut held| held.0.hand().next_member_row(face, &mut rows))
-        {
-            retraction.lend(|record| self.hand_record(RecordKind::Declare, record));
-        }
+        self.retract_rows(wz_session_core::multicast_member_scope::MemberRows::of(
+            sender,
+        ));
         #[cfg(feature = "liveliness")]
         self.retracts_member(false);
+    }
+
+    /// Hand out the retraction of each of `rows`, as a record its member sent.
+    #[cfg(feature = "group")]
+    #[cold]
+    #[inline(never)]
+    fn retract_rows(&mut self, mut rows: wz_session_core::multicast_member_scope::MemberRows) {
+        let face = self.records.face;
+        loop {
+            // A retraction handed in a take of units leaves the session held (`Self::end_declare`).
+            #[cfg(feature = "threads")]
+            self.let_go();
+            let next = self
+                .engine
+                .live()
+                .and_then(|mut held| held.0.hand().next_member_row(face, &mut rows));
+            let Some(retraction) = next else {
+                return;
+            };
+            retraction.lend(|record| self.hand_record(RecordKind::Declare, record));
+        }
     }
 
     /// Send the group a JOIN as a member is met, ahead of the hand of its arrival: the member may
@@ -2080,10 +2099,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         left
     }
 
-    /// Ask the group for what its members declared, as a member let go of at its lease was met
-    /// again: its loss took back what it declared, and it, which lost nothing, says none of it
-    /// again of itself (`Groups::ask_returned`). Asked again at a JOIN of the member while its
-    /// answer was not heard to its end (`Self::heard_returned`). Behind the JOIN its arrival is
+    /// Ask the group for what its members declared, as what one of them did is owed: a member let go
+    /// of at its lease was met again, whose loss took back what it declared, or a number of its
+    /// reliable channel was lost; it, which lost nothing, says none of it again of itself
+    /// (`Groups::ask_returned`). Asked again at a JOIN of the member while its answer was not heard
+    /// to its end (`Self::heard_returned`), and the last ask ended at one once none is owed. Behind the JOIN its arrival is
     /// answered with (`Self::answer_arrival`), which the member admits this session by where it
     /// had let go of it too; under the row's send place and then the session's lock, as a member's
     /// Interest is answered (`Self::answer_member`).
@@ -2091,55 +2111,76 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(feature = "group")]
     #[inline(never)]
     fn ask_returned(&mut self) {
+        let Some(take) = self.group.as_ref().map(|group| group.notes.ask_take()) else {
+            return;
+        };
         #[cfg(feature = "threads")]
         self.let_go();
         let Some(group) = &self.group else {
             return;
         };
-        let notes = &group.notes;
         let at = self.records.face.at();
         // Named as the session names what it asks of a group, so a Final for another member's
         // Interest of the same id ends none of this session's.
         let names = wz_session_core::wire_id::RequestNames::on_group(self.engine.zid.as_slice());
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
-        notes.hold_row(
+        group.notes.lend_row(
+            take,
             key,
             super::group::LendTx::new(&mut |tx| {
-                let asked = session
-                    .live()
-                    .and_then(|mut held| held.0.ask_returned(at, names, tx));
-                if let Some(id) = asked {
-                    notes.note_asked(id);
+                if let Some(mut held) = session.live() {
+                    held.0.ask_returned(at, names, tx);
                 }
             }),
         );
     }
 
-    /// Note `declare` where it is the end of the answer a member that returned gives to the last
-    /// ask of what it declared (`Self::ask_returned`). Under the session's lock.
+    /// Note `declare` where it is the end of the answer a member gives to the last ask of what the
+    /// members declared (`Self::ask_returned`): one heard whole lets go of what it did not say, at
+    /// the end of the frame (`Self::let_go_unsaid`). Under the session's lock.
     #[cfg(feature = "group")]
     #[inline(always)]
-    fn heard_returned(&self, declare: LentDeclare<'_, '_, '_>) {
-        let Some(group) = &self.group else {
+    fn heard_returned(&mut self, declare: LentDeclare<'_, '_, '_>) {
+        let Some(group) = &mut self.group else {
             return;
         };
         if let Some(id) = wz_session_core::declare::remote::ended_interest(declare.view()) {
-            group.notes.note_answered(declare.sender(), id);
+            if group.notes.note_answered(declare.sender(), id) {
+                group.answered = declare.sender();
+            }
         }
     }
 
-    /// Whether `declare` answers an Interest with what a member that returned holds: the answer to
-    /// this session's ask at its return (`Self::ask_returned`), or one another member asked for
-    /// that it heard first.
+    /// Hand out the retraction of what a member that said again all it declares, in the frame just
+    /// read, did not say: it undeclared it where this node did not hear.
+    #[cfg(feature = "group")]
+    #[inline(always)]
+    fn let_go_unsaid(&mut self) {
+        let answered = match &mut self.group {
+            Some(group) => core::mem::take(&mut group.answered),
+            None => return,
+        };
+        if answered != 0 {
+            use wz_session_core::multicast_member_scope::MemberRows;
+            self.retract_rows(MemberRows::unheard_of(answered));
+        }
+    }
+
+    /// Whether `declare` answers an Interest with what a member holds that is owed
+    /// (`GroupNotes::owes_news`), and whether that member returned: the answer to this session's ask
+    /// (`Self::ask_returned`), or one another member asked for that it heard first.
     #[cfg(all(feature = "group", feature = "liveliness"))]
-    fn answers_a_return(&self, declare: LentDeclare<'_, '_, '_>) -> bool {
+    fn answers_a_return(&self, declare: LentDeclare<'_, '_, '_>) -> (bool, bool) {
         let named = declare.view().interest_id.as_option().copied();
-        wz_session_core::extbound::answers_current_interest(named)
-            && self
-                .group
-                .as_ref()
-                .is_some_and(|group| group.notes.returned(declare.sender()))
+        let group = self
+            .group
+            .as_ref()
+            .filter(|_| wz_session_core::extbound::answers_current_interest(named));
+        group.map_or((false, false), |group| {
+            let sender = declare.sender();
+            (group.notes.owes_news(sender), group.notes.returned(sender))
+        })
     }
 
     /// Note whether the records handed from here on are the retractions of a member that left.
@@ -3133,6 +3174,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "liveliness")]
             token,
         );
+        #[cfg(feature = "group")]
+        if came.names_unknown_number() {
+            cold_path();
+            if let Some(group) = &self.group {
+                group.notes.note_unread(declare.sender());
+            }
+        }
         self.tell_refused(core, declare, came.refused());
         came.moved()
     }
@@ -3215,7 +3263,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         room.news.heard(tables.hears_tokens());
         #[cfg(feature = "group")]
         {
-            room.returned = self.answers_a_return(declare);
+            (room.owed, room.returned) = self.answers_a_return(declare);
         }
         let moved = self.declare(&mut core.0, declare, Some(&mut room));
         if matches!(room.lent, TokenLent::Nothing) {
@@ -3779,6 +3827,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // handed, under the row's send place, so the end owes nothing the step's lock keeps out but
     // the answers its frame put off (`Self::answer_put_off`).
     fn end_records(&mut self) {
+        #[cfg(feature = "group")]
+        self.let_go_unsaid();
         #[cfg(any(feature = "interest-answer", feature = "group"))]
         if super::replay::ANSWER_ONCE_ALLOWED {
             self.answer_put_off();
@@ -16655,13 +16705,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let mut turn = self.place_turn();
         let (key, mut session) = turn.split();
+        let names = wz_session_core::wire_id::RequestNames::on_group(self.zid.as_slice());
         lend_group(
             face,
             super::group::PlaceTake::Hold,
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
-                    held.0.ask_group(face.at(), tx);
+                    held.0.ask_group(face.at(), names, tx);
                 }
             }),
         );

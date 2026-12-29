@@ -11568,13 +11568,14 @@ since = 2
 help = '''
 Whether a session declares on a multicast group as zenoh-pico's multicast
 declarations switch does. Off, as zenoh-pico's default build, a group's members
-are asked nothing and told no keyexpr declaration, and a publisher's or
-querier's write filter holds no write back for want of a member's declaration.
-On, the session asks a group's members for their declarations with an
-Interest, declares its keyexprs on the group, and a matching status counts
-what the members declared. A write filter holds no write back from a group
-either way, where zenoh-pico's switch does: a member's declaration may be lost
-with nobody told, so none is no proof that no member wants the write. A build without the
+are told no keyexpr declaration, and a publisher's or querier's write filter
+asks them nothing. On, the session declares its keyexprs on the group, asks its
+members for theirs, and a matching status counts what the members declared. A
+write filter holds no write back from a group either way, where zenoh-pico's
+switch does: a member's declaration may be lost with nobody told, so none is no
+proof that no member wants the write. Under either, a session that joins a group
+asks its members once for the subscribers, queryables and tokens they declared
+before it, and asks again where it lost something a member said. A build without the
 multicast-declarations capability has only off.
 '''
 
