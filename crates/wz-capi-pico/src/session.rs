@@ -8444,28 +8444,19 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
         (ValuePlace::new(config_at), ahead),
         ValuePlace::new(place_within(input_at)),
     )?;
-    // A session the application drives binds the program's transport to the opening thread, its
-    // drive thread, before anything is dialled; one the library drives is refused a transport an
-    // application-driven session holds bound, whose read task would call it from its own thread.
-    // A plan calls the transport from no thread, so it binds none and is refused for none.
+    // The links of a session the application drives are opened as the opening thread's, its drive
+    // thread, over whichever transport the program hands it: the transport may carry the links of
+    // other sessions, each called for where its own session is driven. A plan calls the transport
+    // from no thread, so it has none.
     #[cfg(all(
         any(feature = "multi-thread", feature = "config-drive"),
         feature = "app-transport"
     ))]
-    let drive_thread = if !purpose.opens() {
-        None
-    } else if app_driven {
+    let drive_thread = if app_driven && purpose.opens() {
         Some(crate::drive_mode::DriveThread::bind(
             app_transport.as_ref(),
         )?)
     } else {
-        if let Some(code) = app_transport
-            .as_deref()
-            .and_then(crate::drive_mode::refuses_library_drive)
-        {
-            cold_path();
-            return Err(code);
-        }
         None
     };
     #[cfg(all(
@@ -8564,6 +8555,13 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
             accept_pending: input.config.accept_pending,
             #[cfg(feature = "app-transport")]
             app_transport,
+            #[cfg(all(
+                any(feature = "multi-thread", feature = "config-drive"),
+                feature = "app-transport"
+            ))]
+            drive: drive_thread
+                .as_ref()
+                .map_or(0, crate::drive_mode::DriveThread::word),
             #[cfg(all(feature = "app-transport", feature = "link-settings"))]
             both_stacks: stacks == crate::link_settings::SessionStacks::Both,
         },
@@ -8888,6 +8886,13 @@ struct LinkSources<'a> {
     /// The program's transport, whose links' opens wait on the session's clock (`app_clock`).
     #[cfg(feature = "app-transport")]
     app_transport: Option<wz_session_core::app_transport::TransportHold>,
+    /// The word of the session's drive thread, on which alone the transport is called for its
+    /// links (`SessionTransport::driven_on`); 0 for a session the library drives.
+    #[cfg(all(
+        any(feature = "multi-thread", feature = "config-drive"),
+        feature = "app-transport"
+    ))]
+    drive: usize,
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     both_stacks: bool,
 }
@@ -9195,6 +9200,11 @@ fn session_links(
         accept_pending,
         #[cfg(feature = "app-transport")]
         app_transport,
+        #[cfg(all(
+            any(feature = "multi-thread", feature = "config-drive"),
+            feature = "app-transport"
+        ))]
+        drive,
         #[cfg(all(feature = "app-transport", feature = "link-settings"))]
         both_stacks,
     } = stage;
@@ -9251,15 +9261,17 @@ fn session_links(
         let making = match app_transport {
             None => EitherMaking::Left(system),
             Some(transport) => {
+                let transport =
+                    wz_session_core::app_transport::SessionTransport::new(transport, limits);
+                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+                let transport = transport.driven_on(drive);
                 let program = move |at| {
                     // SAFETY: the place the links are handed for the program's, valid for their
                     // write and aligned for them.
                     unsafe {
                         AppLinks::make_in(
                             at,
-                            wz_session_core::app_transport::SessionTransport::new(
-                                transport, limits,
-                            ),
+                            transport,
                             wz_capi_coop::app_link::AppMaking {
                                 rx_capacity: limits.pico_unicast_batch_bytes(),
                                 owner_waits: true,
@@ -9650,6 +9662,8 @@ mod host_channel_tests {
             #[cfg(feature = "transport-link-ws")]
             accept_pending: 1,
             app_transport: transport,
+            #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+            drive: 0,
             #[cfg(feature = "link-settings")]
             both_stacks: both,
         };

@@ -162,14 +162,13 @@ impl Net {
         self.by_hand.lock().unwrap()[&(session, link)].clone()
     }
 
-    /// The transport of the next session, bound to the test's thread.
+    /// The transport of the next session, which names the thread it is called on.
     fn joined_by(self: &Arc<Self>) -> TransportHold {
         let mut transports = self.transports.lock().unwrap();
         let end = End(Arc::clone(self), transports.len());
         let transport = AppTransport::over_port(AppLinkTable::new(), end, Some(this_thread));
         transports.push(Some(TransportHold::loose(&transport)));
         drop(transports);
-        transport.bind_drive().expect("the test's thread binds");
         transport
     }
 
@@ -401,7 +400,9 @@ impl Driven {
             memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
-        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
+        let links = app_links(
+            SessionTransport::new(transport.clone(), &config.limits).driven_on(this_thread()),
+        );
         let links = if owner_waits {
             links.waited_by_owner()
         } else {
@@ -484,7 +485,7 @@ impl Driven {
 impl Drop for Driven {
     fn drop(&mut self) {
         wz_capi_port::SessionDrive::close(&*self.engine);
-        self.transport.release_drive(this_thread());
+        self.transport.end_drive(this_thread());
     }
 }
 
@@ -2622,10 +2623,9 @@ mod two_stacks {
             )
             .expect("a carrier");
         let config = listening(2, &[AT, ON_SOCKETS]).stating(statements);
-        let program = crate::app_link::AppLinks::new(SessionTransport::new(
-            transport.clone(),
-            &config.limits,
-        ))
+        let program = crate::app_link::AppLinks::new(
+            SessionTransport::new(transport.clone(), &config.limits).driven_on(this_thread()),
+        )
         .counted_by::<crate::LinkCount>()
         .drawing::<SeededEntropy>()
         .waited_by_owner()
@@ -2672,7 +2672,7 @@ mod two_stacks {
             wz_capi_port::SessionDrive::close(&**engine);
         }
         drop(near);
-        transport.release_drive(this_thread());
+        transport.end_drive(this_thread());
     }
 }
 

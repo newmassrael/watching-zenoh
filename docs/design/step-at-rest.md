@@ -43,7 +43,7 @@ asks the transport's table under its lock otherwise.
 
 Three causes keep the empty step off that idle exit or put a lock in it:
 
-1. A listener's port on a transport bound to the drive thread was asked at every step
+1. A listener's port of a session its program drives was asked at every step
    (`Port::asked_when_ready` false there): `own.asks` set the pass to end with the session's
    turn, which asked the port (`accept_links`) and found nothing, and kept the session's entries
    from being kept. The program's accept raises the port's mark, which the look reads as it reads

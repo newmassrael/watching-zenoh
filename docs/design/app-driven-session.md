@@ -117,11 +117,10 @@ beside `time_base`, copied by the config's clone as `time_base` is), and `open_r
   the link on the calling thread but held for the drive thread (section 5). A put's delivery to the
   session's own local subscribers runs inside the put, on the calling thread, as in every arm today
   (no link is called for it).
-- **Shared transport.** One transport may carry several sessions. The transport is bound to one
-  drive thread: the first application-driven session opened over it binds it, a second one opened
-  over it from another thread is refused at `z_open` with `ZEXT_ERR_NOT_DRIVE_THREAD`, and the
-  binding goes when the last application-driven session over it closes. A library-driven session
-  over a bound transport is refused the same way, since its read task would call the transport.
+- **Shared transport.** One transport may carry several sessions, of either drive and of several
+  drive threads, opened in any order. Which thread may call the program is each link's, not the
+  transport's: a link's row of the table keeps whether its session is driven and by which thread, a
+  listener's is given to the links it accepts, and each call is judged by the row it is for.
 
 ## 5. Link calls off the drive thread
 
@@ -131,19 +130,18 @@ beside `time_base`, copied by the config's clone as `time_base` is), and `open_r
 the program passes: `begin_open` (`port.open`), `perform` (`port.close`, `port.drained`), and the
 cooperative link's `Held::send_once` (`port().send`). It gains a gate:
 
-- `DriveGate`: the drive thread as a word (0 when unbound) and the ABI's reader of the calling
-  thread's word (`fn() -> usize`, `wz_platform::os::current_word`), given by a builder,
-  `AppTransport::with_thread_reader`, which the pico ABI's `zext_transport_new`
-  (`crates/wz-capi-pico/src/app_transport.rs`) calls. `AppTransport::new` is unchanged, so its
-  other callers (the tokio link, the test transports) are untouched, and a transport given no reader
-  cannot be bound. The session core stays free of any thread type.
-- `AppTransport::bind_drive(word) -> Result<(), Bound>`, `release_drive(word)` (counted, for the
-  shared transport of 4), and `AppTransport::may_call() -> bool`: true when unbound or on the bound
-  thread.
-- `perform` off the drive thread performs only the wakes and leaves every `Due::Close` and
-  `Due::Drained` queued in the table; `AppLinkTable::next_due`
-  (`crates/wz-session-core/src/app_link_table.rs`) gets a form that skips them
-  (`next_due_where(calls: bool)`), so their order among themselves is kept.
+- The ABI's reader of the calling thread's word (`fn() -> usize`,
+  `wz_platform::os::current_word`), given by a builder, `AppTransport::with_thread_reader`, which
+  the pico ABI's `zext_transport_new` (`crates/wz-capi-pico/src/app_transport.rs`) calls.
+  `AppTransport::new` is unchanged, so its other callers (the tokio link, the test transports) are
+  untouched, and a session cannot be driven over a transport given no reader. The session core
+  stays free of any thread type.
+- `SessionTransport::driven_on(word)`: the links the session opens are that thread's, each row
+  marked at its open before the program is asked (`AppLinkTable::drive_on`), and
+  `AppTransport::end_drive(word)` once the session has let them go.
+- `perform` performs the wakes from any thread and leaves queued every `Due::Close` and
+  `Due::Drained` of a link another thread drives (`AppLinkTable::next_due_of`), so their order among
+  themselves is kept.
 - `AppTransport::settle()`: performs what is queued. Called on the drive thread at the start of
   every wait and every flush of the cooperative links (5.2), so whatever a call on another thread
   left is done at the next step.
@@ -502,7 +500,7 @@ blocking, and agreed the rest for a first landing, with 5.7 in place of a silent
 3. **`z_close` and the step doors off the drive thread are refused**, not deferred (4). A
    `z_session_drop` cannot answer: dropped off the drive thread, the session's link closes stay
    queued on the transport (5.1) and are made at the transport's next call on the drive thread, or
-   by the last `release_drive`; the header states drop on the drive thread as part of the mode's
+   by the session's `end_drive`; the header states drop on the drive thread as part of the mode's
    contract.
 4. **The single-threaded arm** has no read task, so it is application-driven by construction, but
    it binds no drive thread and its other-thread calls write on their threads. Not in this lane's

@@ -9,8 +9,8 @@
 //! driven by the library (its read task, as zenoh-c's runtime drives a session from its open: the
 //! default) or by the application. Driven by the application, the session starts no read task and
 //! no thread of its own, and the thread that opened it is its drive thread: every call into the
-//! program's transport is made on it (the transport bound to it,
-//! `wz_session_core::app_transport::AppTransport::bind_drive`), and the calls whose work is the
+//! program's transport for one of its links is made on it
+//! (`wz_session_core::app_transport::SessionTransport::driven_on`), and the calls whose work is the
 //! drive's own (a step, the close) are refused on any other thread. The open only begins its dial,
 //! the steps complete the handshake, and a write made while no link is up is refused and counted
 //! (`wz_capi_coop::OpenUntil::DialBegun`).
@@ -18,7 +18,7 @@
 #[cfg(feature = "session-step")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "app-transport")]
-use wz_session_core::app_transport::{AppTransport, DriveRefused, TransportHold};
+use wz_session_core::app_transport::TransportHold;
 
 use crate::abi::z_loaned_config_t;
 use crate::config::config_state;
@@ -81,12 +81,12 @@ pub unsafe extern "C" fn wz_capi_c_config_drive(
     })
 }
 
-/// The drive thread of a session the application drives: the thread that opened it, and the
-/// program's transport bound to it for as long as the session holds this.
+/// The drive thread of a session the application drives: the thread that opened it, on which alone
+/// the program's transport is called for the session's links for as long as the session holds this.
 pub(crate) struct DriveThread {
     /// The opening thread's word (`wz_capi_coop::calling_thread`).
     word: usize,
-    /// The program's transport the session opened over, bound to `word` by this session.
+    /// The program's transport the session opened over, whose calls for its links are `word`'s.
     #[cfg(feature = "app-transport")]
     transport: Option<TransportHold>,
     /// Whether a step of the session is under way, on the drive thread.
@@ -96,20 +96,16 @@ pub(crate) struct DriveThread {
 
 impl DriveThread {
     /// The calling thread as the drive thread of a session about to open, over `transport` when
-    /// the config hands it one, which is bound to this thread first: refused with
-    /// `WZ_CAPI_C_E_NOT_DRIVE_THREAD` when another thread holds the transport's binding.
+    /// the config hands it one, whose links are opened as this thread's ([`Self::word`],
+    /// `SessionTransport::driven_on`). Refused where the transport names no thread.
     pub(crate) fn bind(
         #[cfg(feature = "app-transport")] transport: Option<&TransportHold>,
     ) -> Result<Self, ZResult> {
         let word = wz_capi_coop::calling_thread();
         #[cfg(feature = "app-transport")]
-        if let Some(transport) = transport {
-            match transport.bind_drive() {
-                Ok(_) => {}
-                Err(DriveRefused::OtherThread) => return Err(WZ_CAPI_C_E_NOT_DRIVE_THREAD),
-                // This ABI's transport is always made with the reader of the calling thread.
-                Err(DriveRefused::NoThread) => return Err(WZ_CAPI_C_E_UNSUPPORTED),
-            }
+        if transport.is_some_and(|transport| transport.caller() != word) {
+            // This ABI's transport is always made with the reader of the calling thread.
+            return Err(WZ_CAPI_C_E_UNSUPPORTED);
         }
         Ok(Self {
             word,
@@ -118,6 +114,12 @@ impl DriveThread {
             #[cfg(feature = "session-step")]
             stepping: AtomicBool::new(false),
         })
+    }
+
+    /// The drive thread's word, as the program's transport names threads.
+    #[cfg(feature = "app-transport")]
+    pub(crate) const fn word(&self) -> usize {
+        self.word
     }
 
     /// Whether the calling thread is the drive thread.
@@ -201,22 +203,15 @@ impl DriveThread {
     }
 }
 
-/// The session lets the transport's binding go; what other threads left due is made then.
+/// The session's drive is over, its links let go of; what other threads left due for them is made
+/// then.
 #[cfg(feature = "app-transport")]
 impl Drop for DriveThread {
     fn drop(&mut self) {
         if let Some(transport) = self.transport.take() {
-            transport.release_drive(self.word);
+            transport.end_drive(self.word);
         }
     }
-}
-
-/// The refusal of a session the library drives opened over a transport an application-driven
-/// session bound to its drive thread: the read task would call the transport from a thread of its
-/// own.
-#[cfg(feature = "app-transport")]
-pub(crate) fn refuses_library_drive(transport: &AppTransport) -> Option<ZResult> {
-    transport.is_bound().then_some(WZ_CAPI_C_E_NOT_DRIVE_THREAD)
 }
 
 #[cfg(test)]
@@ -313,8 +308,8 @@ mod settle_tests {
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
     };
-    use wz_session_core::app_transport::{AppPort, AppTransport, TransportHold};
-    use wz_session_core::limit_binding::Quota;
+    use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
+    use wz_session_core::limits::SessionLimits;
 
     use super::*;
 
@@ -353,7 +348,7 @@ mod settle_tests {
         }
     }
 
-    /// A transport that can be bound to a drive thread, and what its program was told to close.
+    /// A transport that names the thread it is called on, and what its program was told to close.
     fn bindable() -> (Arc<Closes>, TransportHold) {
         let closes = Arc::new(Closes::default());
         let transport = AppTransport::over_port(
@@ -364,13 +359,13 @@ mod settle_tests {
         (closes, transport)
     }
 
-    /// A stream link of `transport`, let go of on another thread, which leaves its close due.
-    fn released_elsewhere(transport: &AppTransport) -> LinkHandle {
-        let link = transport.begin_open(
-            AppLinkKind::StreamDial,
-            "tcp/192.0.2.1:7447",
-            Quota::at_most(64),
-        );
+    /// A stream link over `transport` of the session `drive` drives, let go of on another thread,
+    /// which leaves its close due.
+    fn released_elsewhere(drive: &DriveThread, transport: &TransportHold) -> LinkHandle {
+        let link = SessionTransport::new(transport.clone(), &SessionLimits::defaults())
+            .driven_on(drive.word())
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("a row of the heap");
         model::scope(|scope| {
             scope.spawn(|| transport.release(link));
         });
@@ -385,8 +380,8 @@ mod settle_tests {
         model::check(|| {
             let (closes, transport) = bindable();
             let drive =
-                DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
-            let link = released_elsewhere(&transport);
+                DriveThread::bind(Some(&transport)).expect("the transport names the opener");
+            let link = released_elsewhere(&drive, &transport);
             assert!(
                 closes.made().is_empty(),
                 "CONTROL: another thread may not call the program"
@@ -406,8 +401,8 @@ mod settle_tests {
         model::check(|| {
             let (closes, transport) = bindable();
             let drive =
-                DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
-            let link = released_elsewhere(&transport);
+                DriveThread::bind(Some(&transport)).expect("the transport names the opener");
+            let link = released_elsewhere(&drive, &transport);
             assert_eq!(drive.step(|| closes.made()), [link], "made before the body");
             assert!(
                 !transport.with(|table| table.owes_calls()),
@@ -424,10 +419,10 @@ mod settle_tests {
         model::check(|| {
             let (closes, transport) = bindable();
             let drive =
-                DriveThread::bind(Some(&transport)).expect("the opener binds the transport");
+                DriveThread::bind(Some(&transport)).expect("the transport names the opener");
             let mut failed = None;
             let answer = drive.step(|| {
-                failed = Some(released_elsewhere(&transport));
+                failed = Some(released_elsewhere(&drive, &transport));
                 Err::<(), _>("closed")
             });
             assert_eq!(answer, Err("closed"));
@@ -436,7 +431,7 @@ mod settle_tests {
             let mut unwound = None;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 drive.step(|| -> u8 {
-                    unwound = Some(released_elsewhere(&transport));
+                    unwound = Some(released_elsewhere(&drive, &transport));
                     panic!("a callback of the step unwinds")
                 })
             }));

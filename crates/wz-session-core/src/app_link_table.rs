@@ -525,15 +525,6 @@ impl Effects {
     }
 }
 
-/// Why a transport's drive thread was not bound (`AppTransport::bind_drive`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DriveRefused {
-    /// The ABI gave the transport no reader of the calling thread, so no thread can be named.
-    NoThread,
-    /// Another thread holds the binding: every call into the program is made on that one.
-    OtherThread,
-}
-
 /// One thing the host does for the table, in the order [`AppLinkTable::next_due`] hands them
 /// out: every close first, then every drained, then every wake.
 #[derive(Debug)]
@@ -644,6 +635,9 @@ pub enum SendGate {
     /// Another call of the program's on this link has not been answered yet; the waker given is
     /// woken when it is.
     Busy,
+    /// The link's session is driven on another thread than the caller's, which alone may call the
+    /// program for it.
+    NotHere,
 }
 
 /// A send that [`HeldTable::begin_send`] let through, to be answered once.
@@ -1262,26 +1256,6 @@ const CALL_AWAITED: u8 = 1 << 7;
 /// of the library's, a call out is that thread's.
 pub(crate) const NAMES_CALLER: bool = !wz_own::ONE_THREAD_LETS_GO;
 
-/// The word of the thread a call out is made on, 0 while it was given none; no byte where one
-/// thread makes them all ([`NAMES_CALLER`]).
-#[derive(Debug, Clone, Copy)]
-struct Caller([usize; NAMES_CALLER as usize]);
-
-impl Caller {
-    const NONE: Self = Self([0; NAMES_CALLER as usize]);
-
-    #[inline(always)]
-    fn is(&mut self, thread: usize) {
-        if let Some(word) = self.0.first_mut() {
-            *word = thread;
-        }
-    }
-
-    fn word(self) -> usize {
-        self.0.first().copied().unwrap_or(0)
-    }
-}
-
 struct Link {
     kind: AppLinkKind,
     machine: AppLinkMachine<LinkDuties>,
@@ -1319,8 +1293,12 @@ struct Link {
     /// The word of the session that opened the link, or took it from its listener, where the calls
     /// made for it are counted; nobody's once the session let the link go.
     calls_at: CallsAt,
-    /// The thread the call out is made on.
-    caller: Caller,
+    /// The word of the thread the call out is made on, 0 while it was given none and in a build that
+    /// names no caller ([`NAMES_CALLER`]). Of a link whose session the program drives, the thread it
+    /// drives it on, which alone calls the program for the link, for as long as the row holds it.
+    caller: usize,
+    /// The link's session is driven by the program: `caller` is its drive thread.
+    driven: bool,
     /// The session has let the link go; the row is free again once the link is closed.
     released: bool,
     /// The program's bytes were refused for the bound since the queue last drained: it is told
@@ -1358,6 +1336,21 @@ struct Link {
 }
 
 impl Link {
+    /// The call begun is made on the thread whose word is `thread`, one that may make it
+    /// ([`Self::may_be_called_on`]).
+    #[inline(always)]
+    fn called_on(&mut self, thread: usize) {
+        if NAMES_CALLER && !self.driven {
+            self.caller = thread;
+        }
+    }
+
+    /// Whether the thread whose word is `thread` may call the program for the link.
+    #[inline(always)]
+    const fn may_be_called_on(&self, thread: usize) -> bool {
+        !self.driven || self.caller == thread
+    }
+
     /// [`HeldTable::aim_group`] of this link, a group's, which keeps no destination yet.
     // Out of line: the read group is a value of its own, and the open of every kind of link would
     // hold room for it beside the locator the program is handed.
@@ -1411,7 +1404,8 @@ impl Link {
                 writable_since_send: false,
                 calls_out: 0,
                 calls_at: CallsAt::NOBODY,
-                caller: Caller::NONE,
+                caller: 0,
+                driven: false,
                 released: false,
                 refused_full: false,
                 queue: Quota::at_most(0),
@@ -1457,7 +1451,8 @@ impl Link {
         self.writable_since_send = false;
         self.calls_out = 0;
         self.calls_at = CallsAt::NOBODY;
-        self.caller = Caller::NONE;
+        self.caller = 0;
+        self.driven = false;
         self.released = false;
         self.refused_full = false;
         self.queue = queue;
@@ -2411,9 +2406,6 @@ pub struct AppLinkTable {
     /// named from (`HeldTable::next_loan`): one count, as a program's storage for a transport holds the
     /// table and no more.
     serial: u64,
-    /// How many sessions bound the transport's drive thread ([`Self::bind_drive`]): the binding
-    /// goes with the last of them.
-    drive_binders: usize,
     /// What the program hands with every group datagram ([`Self::state_datagram_facts`]).
     facts: DatagramFacts,
     /// Group datagrams handed with a destination no open group link keeps, since this was last
@@ -2463,7 +2455,6 @@ impl AppLinkTable {
             rows: Rows::new(),
             next: 1,
             serial: 0,
-            drive_binders: 0,
             facts: DatagramFacts(0),
             for_no_link: 0,
             owed: Owed::NONE,
@@ -2490,39 +2481,25 @@ impl AppLinkTable {
         core::mem::take(&mut self.for_no_link)
     }
 
-    /// Bind the thread the program is called on to `word`, the ABI's word for the calling thread,
-    /// for one more session, the transport's calls bound to the thread `bound` names (0: to none):
-    /// the word they are bound to after. Refused for a word of 0 (no thread named) and while
-    /// another thread holds the binding.
-    pub fn bind_drive(&mut self, bound: usize, word: usize) -> Result<usize, DriveRefused> {
-        if word == 0 {
-            return Err(DriveRefused::NoThread);
-        }
-        if bound != 0 && bound != word {
-            return Err(DriveRefused::OtherThread);
-        }
-        self.drive_binders = self.drive_binders.saturating_add(1);
-        Ok(word)
+    /// Whether the session of `handle` is driven by the program, on the one thread that may call
+    /// the program for the link.
+    pub fn is_driven(&self, handle: LinkHandle) -> bool {
+        self.link(handle).is_some_and(|link| link.driven)
     }
 
-    /// One session that bound `word` lets its binding go, the transport's calls bound to the
-    /// thread `bound` names: the word they are bound to after, 0 once the last binder let go, when
-    /// any thread may call the program again. A word that does not hold the binding changes
-    /// nothing.
-    pub fn release_drive(&mut self, bound: usize, word: usize) -> usize {
-        if word == 0 || word != bound {
-            return bound;
-        }
-        self.drive_binders = self.drive_binders.saturating_sub(1);
-        if self.drive_binders == 0 {
-            0
-        } else {
-            bound
+    /// The sessions the thread whose word is `thread` drove are over with that thread gone: any
+    /// thread may make what the program is still owed for the links they let go of.
+    pub(crate) fn end_drive(&mut self, thread: usize) {
+        for row in self.rows.iter_mut() {
+            let link = &mut row.link;
+            if link.released && link.caller == thread {
+                link.driven = false;
+            }
         }
     }
 
     /// Whether a call into the program is due (a close or a drained), which a thread that may not
-    /// call it left for the drive thread.
+    /// make it left for the drive thread of its link's session.
     pub fn owes_calls(&self) -> bool {
         self.owed.closes != 0 || self.owed.drains != 0
     }
@@ -2616,29 +2593,27 @@ impl AppLinkTable {
         self.rows.find_mut(handle).map(|row| &mut row.link)
     }
 
-    /// The next thing due for the host to do, taken from the table: a close, then a drained, then
-    /// a wake, until there is none. The host does each with no lock held.
+    /// The next thing due for a host that drives no session on a thread of the program's, taken from
+    /// the table: a close, then a drained, then a wake, until there is none. The host does each with
+    /// no lock held.
     pub fn next_due(&mut self) -> Option<Due> {
-        self.next_due_where(true)
+        self.next_due_of(Some(0), true)
     }
 
-    /// [`Self::next_due`] for a host that may call the program (`calls`) or may not: without
-    /// `calls` only the wakes are handed out, and every close and drained stays due, in its order,
-    /// for a host that may.
-    pub fn next_due_where(&mut self, calls: bool) -> Option<Due> {
-        self.next_due_of(calls, true)
-    }
-
-    /// [`Self::next_due_where`] for a host that may let go of a waker (`wakes`) or may not:
-    /// without `wakes` every wake stays due for a host that may ([`Dues`], `WAKES_IN_PLACE`).
-    pub(crate) fn next_due_of(&mut self, calls: bool, wakes: bool) -> Option<Due> {
+    /// [`Self::next_due`] for the thread whose word is `caller`, which is handed the closes and
+    /// the drained of the links it may call the program for, and `None` for a host that calls it
+    /// for none: those left stay due, in their order, for one that may. One that may let go of no
+    /// waker (`wakes`) leaves every wake due too ([`Dues`], `WAKES_IN_PLACE`).
+    pub(crate) fn next_due_of(&mut self, caller: Option<usize>, wakes: bool) -> Option<Due> {
+        let may_call =
+            |link: &Link| link.calls_out == 0 && caller.is_some_and(|by| link.may_be_called_on(by));
         // A link with a call out keeps its close or drained due until that call's end is heard,
         // which hands it to the host then.
-        if calls && self.owed.closes != 0 {
+        if caller.is_some() && self.owed.closes != 0 {
             if let Some(row) = self
                 .rows
                 .iter_mut()
-                .find(|row| row.link.close_due && row.link.calls_out == 0)
+                .find(|row| row.link.close_due && may_call(&row.link))
             {
                 row.link.close_due = false;
                 row.link.calls_out = CALL_OF_ITS_SESSION;
@@ -2646,11 +2621,11 @@ impl AppLinkTable {
                 return Some(Due::Close(row.handle));
             }
         }
-        if calls && self.owed.drains != 0 {
+        if caller.is_some() && self.owed.drains != 0 {
             if let Some(row) = self
                 .rows
                 .iter_mut()
-                .find(|row| row.link.drained_due && row.link.calls_out == 0)
+                .find(|row| row.link.drained_due && may_call(&row.link))
             {
                 row.link.drained_due = false;
                 row.link.calls_out = CALL_OF_ITS_SESSION;
@@ -2674,9 +2649,9 @@ impl AppLinkTable {
         Some(Due::Wake(waker))
     }
 
-    /// Whether anything is due for a host that may call the program (`calls`) or may not, and may
-    /// let go of a waker (`wakes`) or may not, as [`Self::next_due_of`] would hand it out: with
-    /// `wakes` a wake, or with `calls` a close or a drained.
+    /// Whether anything may be due for a host that calls the program for some link (`calls`) or for
+    /// none, and may let go of a waker (`wakes`) or may not: with `wakes` a wake, or with `calls` a
+    /// close or a drained, which [`Self::next_due_of`] hands out to the thread that may make it.
     pub(crate) fn has_due_of(&self, calls: bool, wakes: bool) -> bool {
         (wakes && self.owed.wakes != 0) || (calls && self.owes_calls())
     }
@@ -2822,11 +2797,20 @@ impl HeldTable<'_> {
         let handle = self.take_row(kind, queue, lender)?;
         if let Some(link) = self.link_mut(handle) {
             link.calls_at = calls_at;
-            link.caller.is(caller);
+            link.called_on(caller);
         }
         self.mark_open_asked(handle);
         self.aim_group(handle, locator);
         Some(handle)
+    }
+
+    /// The program drives the session of `handle`, just taken, on the thread whose word is `thread`:
+    /// that one alone calls the program for the link, and for those accepted on it.
+    pub(crate) fn drive_on(&mut self, handle: LinkHandle, thread: usize) {
+        if let Some(link) = self.link_mut(handle) {
+            link.caller = thread;
+            link.driven = true;
+        }
     }
 
     /// [`Self::reserve`] for a link of the session that lent the table rows as `lender`
@@ -3013,6 +2997,7 @@ impl HeldTable<'_> {
             return Err(InboundRefusal::TooLarge);
         }
         let (queue, rows_of) = (link.queue, link.rows_of);
+        let drive = link.driven.then_some(link.caller);
         let handle = self
             .take_row(accepted_kind, queue, rows_of)
             .ok_or(InboundRefusal::NoRoom)?;
@@ -3026,6 +3011,12 @@ impl HeldTable<'_> {
         stream.remote_named = true;
         stream.accepted_by = listener;
         stream.accepted_order = order;
+        // Its session is the listener's, taken from it or not: a close it is owed first is made
+        // where the listener's calls are.
+        if let Some(thread) = drive {
+            stream.caller = thread;
+            stream.driven = true;
+        }
         // Nobody waits on the new link yet, so its entry wakes nobody.
         let _ = stream.drive(&mut dues, AppLinkEvent::LinkAccepted);
         self.accepted_waiting = self.accepted_waiting.saturating_add(1);
@@ -3520,25 +3511,32 @@ impl HeldTable<'_> {
     /// Whether a send on `handle` may go to the program now. `waker` is kept when it may not and
     /// will later.
     pub fn begin_send(&mut self, handle: LinkHandle, waker: Option<&Waker>) -> SendGate {
-        self.begin_send_by(handle, 0, waker)
+        self.begin_send_by(handle, || 0, waker)
     }
 
-    /// [`Self::begin_send`] of the thread whose word is `caller`, which the call is made on
-    /// ([`Self::calls_for`]).
+    /// [`Self::begin_send`] of the thread whose word `caller` answers, which the call is made on
+    /// ([`Self::calls_for`]): nothing of the link is marked where its session is driven on another
+    /// ([`SendGate::NotHere`]). A build that names no caller asks for the word only then.
+    #[inline(always)]
     pub(crate) fn begin_send_by(
         &mut self,
         handle: LinkHandle,
-        caller: usize,
+        caller: impl Fn() -> usize,
         waker: Option<&Waker>,
     ) -> SendGate {
         let Some(link) = self.link_mut(handle) else {
             return SendGate::Closed;
         };
+        if link.driven && !link.may_be_called_on(caller()) {
+            return SendGate::NotHere;
+        }
         if link.kind.is_listener() || link.state() != AppLinkState::Open || link.calls_out > 0 {
             return link.send_held(waker);
         }
         link.calls_out = CALL_OF_ITS_SESSION;
-        link.caller.is(caller);
+        if NAMES_CALLER {
+            link.called_on(caller());
+        }
         link.calls_at.begin();
         link.writable_since_send = false;
         // Kept now, so a writable that comes while the program's answer is on its way wakes this
@@ -3662,7 +3660,17 @@ impl HeldTable<'_> {
         !NAMES_CALLER
             || self
                 .link(handle)
-                .is_some_and(|link| link.calls_out != 0 && link.caller.word() == caller)
+                .is_some_and(|link| link.calls_out != 0 && link.caller == caller)
+    }
+
+    /// Whether the thread whose word is `caller` is inside a call into the program, of any link's,
+    /// for a caller that read one out. Where a call names no thread ([`NAMES_CALLER`]) it is.
+    pub(crate) fn is_calling_any(&self, caller: usize) -> bool {
+        !NAMES_CALLER
+            || self
+                .rows
+                .iter()
+                .any(|row| row.link.calls_out != 0 && row.link.caller == caller)
     }
 
     /// Where the calls made for `handle` are counted: nobody's for a link the table does not hold.
@@ -3677,7 +3685,7 @@ impl HeldTable<'_> {
     pub(crate) fn due_begun(&mut self, handle: LinkHandle, caller: usize, calls_at: CallsAt) {
         calls_at.begin();
         if let Some(link) = self.link_mut(handle) {
-            link.caller.is(caller);
+            link.called_on(caller);
             if link.calls_at != calls_at {
                 link.calls_out = CALL_OF_ANOTHER;
             }
@@ -3723,7 +3731,7 @@ impl HeldTable<'_> {
         // beside another thread's call is safe, and one that waits on its own is not.
         self.rows.iter().any(|row| {
             let link = &row.link;
-            link.caller.word() == caller
+            link.caller == caller
                 && match link.call_out() {
                     CALL_OF_ITS_SESSION => link.calls_at == calls_at,
                     CALL_OF_ANOTHER => true,
@@ -4288,7 +4296,7 @@ mod tests {
     /// What is due is counted where it is made and where it is taken: a wake, a drained and a
     /// close each move their count, and `owes_calls`, `take_drained` and `next_due` answer by
     /// the counts, none once all is taken. Turned red by a due set or cleared without its count
-    /// (`Link::drive`'s close, `Link::wake`, `Link::note_read`, `next_due_where`, `release`,
+    /// (`Link::drive`'s close, `Link::wake`, `Link::note_read`, `next_due_of`, `release`,
     /// `close_done`), which the recount finds, or a question that reads a count that does not
     /// come down.
     #[test]
@@ -6158,7 +6166,7 @@ mod tests {
         assert!(!link.writable_since_send && !link.released && !link.refused_full);
         assert_eq!(link.calls_out, 0);
         assert_eq!(link.calls_at, CallsAt::NOBODY);
-        assert_eq!(link.caller.word(), 0);
+        assert_eq!((link.caller, link.driven), (0, false));
         assert_eq!(link.queue, Quota::at_most(0));
         assert!(!link.close_due && !link.drained_due);
         assert!(link.wake_due.held.iter().all(Option::is_none) && link.wake_due.spill.is_empty());
@@ -7088,7 +7096,7 @@ mod tests {
         let _ = table.release(released);
         assert!(table.owes_calls(), "CONTROL: the release left a close due");
         let mut handed = Vec::new();
-        while let Some(due) = table.next_due_where(false) {
+        while let Some(due) = table.next_due_of(None, true) {
             match due {
                 Due::Wake(waker) => {
                     waker.wake();
@@ -7104,27 +7112,101 @@ mod tests {
         assert!(!table.owes_calls());
     }
 
-    /// The drive binding is one thread's: refused to a word of 0 and to another thread while held,
-    /// kept while any binder holds it, and gone with the last, after which any thread may call.
-    /// Turned red by a binding a second thread takes over, or one let go while a binder holds it.
+    /// Whose thread calls the program is each link's own: a send, a close and a drained of a link
+    /// of a session driven on one thread are that thread's, those of a link beside it driven on
+    /// another are that other's, and those of a link the library drives any thread's; a link
+    /// accepted on a driven listener is driven as it is, before its session takes it too. A link
+    /// taken into a row a driven one left is the library's again.
     #[test]
-    fn the_drive_binding_is_one_threads_until_its_last_binder_lets_it_go() {
+    fn each_link_is_called_for_on_its_own_sessions_thread() {
         let mut alone = Alone::new();
         let mut table = alone.held();
-        assert_eq!(table.bind_drive(0, 0), Err(DriveRefused::NoThread));
-        let bound = table.bind_drive(0, 7).expect("unbound: any thread binds");
-        assert_eq!(bound, 7);
-        let bound = table
-            .bind_drive(bound, 7)
-            .expect("a second session on the same thread");
-        assert_eq!(table.bind_drive(bound, 9), Err(DriveRefused::OtherThread));
-        let bound = table.release_drive(bound, 9);
-        assert_eq!(bound, 7, "a word that holds nothing lets nothing go");
-        let bound = table.release_drive(bound, 7);
-        assert_eq!(bound, 7, "one binder still holds it");
-        let bound = table.release_drive(bound, 7);
-        assert_eq!(bound, 0, "the last binder let it go");
-        assert_eq!(table.bind_drive(bound, 9), Ok(9));
+        let (mine, theirs, library) = (
+            open_stream(&mut table),
+            open_stream(&mut table),
+            open_stream(&mut table),
+        );
+        table.drive_on(mine, 7);
+        table.drive_on(theirs, 9);
+        for (link, thread, goes) in [
+            (mine, 7, true),
+            (mine, 9, false),
+            (theirs, 9, true),
+            (theirs, 7, false),
+            (library, 7, true),
+            (library, 9, true),
+        ] {
+            let gate = table.begin_send_by(link, || thread, None);
+            assert_eq!(
+                gate,
+                if goes {
+                    SendGate::Go(SendTicket { handle: link })
+                } else {
+                    SendGate::NotHere
+                },
+                "{link} on {thread}"
+            );
+            if let SendGate::Go(ticket) = gate {
+                assert!(table.is_calling(link, thread));
+                let _ = table.send_answered(ticket, 1, ProgramSend::Wrote(1));
+            }
+        }
+        let listener = table.reserve(AppLinkKind::StreamListen, Quota::at_most(64));
+        table.drive_on(listener, 9);
+        let _ = table.event(listener, ProgramEvent::Connected).expect("up");
+        let (accepted, _) = table.accepted(listener, "tcp/192.0.2.9:1").expect("room");
+        assert_eq!(
+            table.begin_send_by(accepted, || 7, None),
+            SendGate::NotHere,
+            "accepted on another thread's listener"
+        );
+
+        for link in [mine, theirs, library, listener] {
+            let _ = table.release(link);
+        }
+        let closed_on = |table: &mut HeldTable<'_>, thread| {
+            let mut closed = Vec::new();
+            while let Some(due) = table.next_due_of(Some(thread), true) {
+                if let Due::Close(link) = due {
+                    closed.push(link);
+                    let _ = table.close_done(link);
+                }
+            }
+            closed.sort_unstable();
+            closed
+        };
+        assert_eq!(closed_on(&mut table, 7), [mine, library]);
+        assert!(table.owes_calls(), "the other thread's stay due");
+        assert_eq!(closed_on(&mut table, 9), [theirs, listener, accepted]);
+        assert!(!table.owes_calls());
+
+        let next = open_stream(&mut table);
+        assert!(!table.is_driven(next), "a row a driven link left");
+    }
+
+    /// Once a session's drive thread is gone, any thread may make what the program is owed for the
+    /// links the session let go of there, and for no other: a link still held stays the drive
+    /// thread's, and so does one let go of on another drive thread.
+    #[test]
+    fn what_a_gone_drive_thread_left_due_is_any_threads() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let (left, held, theirs) = (
+            open_stream(&mut table),
+            open_stream(&mut table),
+            open_stream(&mut table),
+        );
+        for (link, thread) in [(left, 7), (held, 7), (theirs, 9)] {
+            table.drive_on(link, thread);
+        }
+        let _ = table.release(left);
+        let _ = table.release(theirs);
+        assert!(table.next_due_of(Some(1), true).is_none(), "CONTROL");
+        table.end_drive(7);
+        assert!(matches!(table.next_due_of(Some(1), true), Some(Due::Close(link)) if link == left));
+        let _ = table.close_done(left);
+        assert!(table.next_due_of(Some(1), true).is_none());
+        assert!(table.is_driven(held));
     }
 
     /// A send is not let through while the open the program reported up from inside it is still

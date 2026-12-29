@@ -38,10 +38,15 @@
 //! own; either way its program may answer the open of the listener as under way and report how it
 //! went later (`World::listening_late`), as a program whose sockets finish a listen
 //! asynchronously does.
+//!
+//! A session dialled by [`World::try_dialling_over`] may share another's transport and be stepped
+//! by a thread of its own ([`Hand`]), which makes each call it is handed while its asker waits for
+//! the answer: one thread runs at a time, in the order the test states, whichever thread it is.
 
 use core::ffi::{c_char, c_void, CStr};
 use std::ffi::CString;
-use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex as StdMutex, MutexGuard};
+use std::thread::{self, JoinHandle, ThreadId};
 
 use crate::abi::z_moved_config_t;
 use crate::app_transport::{
@@ -150,6 +155,73 @@ struct SessionRef(*const z_owned_session_t);
 // SAFETY: the handle is the test's `Node`, which stands while the turns step it.
 unsafe impl Send for SessionRef {}
 
+/// A session the turns step, and where.
+#[derive(Clone)]
+struct Stepped {
+    session: SessionRef,
+    /// The thread that steps it; none for the thread that turns the world.
+    by: Option<Arc<Hand>>,
+    /// The drive thread of a session driven by the application, on which alone it steps.
+    drives: Option<ThreadId>,
+}
+
+/// A thread that makes the calls it is handed, one at a time, each asker waiting for its answer:
+/// the read task of a session, or a thread of the program's that drives one.
+pub(crate) struct Hand {
+    calls: Option<mpsc::Sender<Box<dyn FnOnce() + Send>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Hand {
+    pub(crate) fn new() -> Arc<Self> {
+        let (calls, handed) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let thread = thread::spawn(move || handed.into_iter().for_each(|call| call()));
+        Arc::new(Self {
+            calls: Some(calls),
+            thread: Some(thread),
+        })
+    }
+
+    fn is_here(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| thread.thread().id() == thread::current().id())
+    }
+
+    /// What `call` answers, made on the hand's thread while this one waits.
+    pub(crate) fn run<T: Send + 'static>(&self, call: impl FnOnce() -> T + Send + 'static) -> T {
+        if self.is_here() {
+            return call();
+        }
+        let (answer, answered) = mpsc::channel();
+        let call = Box::new(move || drop(answer.send(call())));
+        self.calls
+            .as_ref()
+            .and_then(|calls| calls.send(call).ok())
+            .and_then(|()| answered.recv().ok())
+            .expect("the hand makes the call it is handed")
+    }
+}
+
+impl Drop for Hand {
+    fn drop(&mut self) {
+        // Its calls are over once their sender is gone.
+        self.calls = None;
+        if !self.is_here() {
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+}
+
+/// A session's node, given to another thread and back: one thread holds it at a time.
+struct Handed(Result<Node, ZResult>);
+
+// SAFETY: the node is a pointer to a place that stands wherever it is held, and the hand and its
+// asker hold it in turns.
+unsafe impl Send for Handed {}
+
 #[derive(Default)]
 struct State {
     /// The program's own reference to each transport the world made, by index, at a place of its
@@ -167,6 +239,8 @@ struct State {
     late_dial: Option<End>,
     /// Whether the next session opened states the peer mode.
     peer_next: bool,
+    /// The transport the next session opens over, one the world made; one of its own for none.
+    over_next: Option<usize>,
     /// The opens of a dial the program was asked for, as a program counts its connect attempts.
     dials: usize,
     /// How many of the dials the program is asked to open from now on it refuses, as a stack
@@ -214,8 +288,8 @@ struct State {
     inside: Option<(usize, Box<dyn FnOnce() + Send>)>,
     /// The two ends of each stream the world carries.
     streams: Vec<[End; 2]>,
-    /// The sessions a turn steps, by the address of their handle.
-    stepped: Vec<SessionRef>,
+    /// The sessions a turn steps.
+    stepped: Vec<Stepped>,
     /// The transports of the sessions whose open is under way, each waiting on an answer that only
     /// a turn brings: what they hold is the open's to read once the send it made returns.
     opening: Vec<usize>,
@@ -1149,6 +1223,35 @@ impl World {
         })
     }
 
+    /// A client session dialling the world's locator over the transport of `over`, or one of its
+    /// own for none, driven by the application where `driven`: opened on the thread of `opener`
+    /// and stepped on `stepper`'s, or on the calling thread for none. What the library refused the
+    /// open with, and no session then.
+    pub(crate) fn try_dialling_over(
+        self: &Arc<Self>,
+        over: Option<&Node>,
+        driven: bool,
+        opener: Option<&Arc<Hand>>,
+        stepper: Option<&Arc<Hand>>,
+    ) -> Result<Node, ZResult> {
+        self.state().over_next = over.map(Node::transport);
+        let node = match opener {
+            None => self.try_open(Z_CONFIG_CONNECT_KEY, driven),
+            Some(hand) => {
+                let world = Arc::clone(self);
+                let open = move || Handed(world.try_open(Z_CONFIG_CONNECT_KEY, driven));
+                hand.run(open).0
+            }
+        }?;
+        let key = node.key();
+        for stepped in &mut self.state().stepped {
+            if stepped.session == key {
+                stepped.by = stepper.cloned();
+            }
+        }
+        Ok(node)
+    }
+
     /// [`Self::try_open`], the session opened by `open`.
     fn try_open_by(
         self: &Arc<Self>,
@@ -1160,7 +1263,11 @@ impl World {
             *const z_open_options_t,
         ) -> ZResult,
     ) -> Result<Node, ZResult> {
-        let (index, transport) = self.transport();
+        let over = self.state().over_next.take();
+        let (index, transport) = match over {
+            Some(index) => (index, self.state().transports[index].0),
+            None => self.transport(),
+        };
         // SAFETY: a zeroed handle is the null one, which the open overwrites.
         let mut node = Node::new(Placed {
             session: unsafe { core::mem::zeroed() },
@@ -1246,7 +1353,11 @@ impl World {
         if opened != Z_OK {
             return Err(opened);
         }
-        self.state().stepped.push(node.key());
+        self.state().stepped.push(Stepped {
+            session: node.key(),
+            by: None,
+            drives: driven.then(|| thread::current().id()),
+        });
         Ok(node)
     }
 
@@ -1551,13 +1662,21 @@ impl World {
         }
         let stepped = self.state().stepped.clone();
         let mut soonest = u32::MAX;
-        for session in stepped {
-            let mut report = zext_session_step_report_t::default();
-            // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`),
-            // and a report of this frame.
-            let step = unsafe { zext_session_step(z_session_loan(session.0), 0, &mut report) };
+        for Stepped {
+            session,
+            by,
+            drives,
+        } in stepped
+        {
+            let (step, next_due_ms) = match by {
+                Some(hand) => hand.run(move || step_once(session)),
+                // The open under way on this thread turns the world; the session steps once its own
+                // thread does.
+                None if drives.is_some_and(|thread| thread != thread::current().id()) => continue,
+                None => step_once(session),
+            };
             if step == Z_OK {
-                soonest = soonest.min(report.next_due_ms);
+                soonest = soonest.min(next_due_ms);
             } else {
                 let mut state = self.state();
                 if state.refused.is_none() {
@@ -1582,7 +1701,7 @@ impl World {
     /// world, as the next pass tells it writable, also to a link that keeps nothing to write and
     /// drops what it finds no room for. What an opening
     /// session's transport holds is its open's to read, which no turn reaches.
-    fn rests(&self) -> bool {
+    pub(crate) fn rests(&self) -> bool {
         let (count, opening, stepped) = {
             let state = self.state();
             if !state.blocked.is_empty() {
@@ -1599,7 +1718,7 @@ impl World {
             .all(|index| self.transport_rests(index))
             && stepped
                 .into_iter()
-                .all(|session| !holds_input(session) && !owes_write(session))
+                .all(|Stepped { session, .. }| !holds_input(session) && !owes_write(session))
     }
 
     /// Turn the world once, its time standing still: what the program's stack reports and the
@@ -1667,11 +1786,11 @@ impl World {
             .count();
         let holding = stepped
             .iter()
-            .filter(|&&session| holds_input(session))
+            .filter(|stepped| holds_input(stepped.session))
             .count();
         let writing = stepped
             .into_iter()
-            .filter(|&session| owes_write(session))
+            .filter(|stepped| owes_write(stepped.session))
             .count();
         format!(
             "{streams} streams, {owing} of {count} transports owing, {holding} sessions holding \
@@ -1698,18 +1817,34 @@ impl World {
 
     /// Close `node`'s session, which the turns step no more.
     pub(crate) fn close(&self, node: &mut Node) -> ZResult {
-        let key = node.key();
-        self.state().stepped.retain(|&session| session != key);
+        let _ = self.steps_no_more(node);
         // SAFETY: a session of the world's, open or closed.
         unsafe { z_close(z_session_loan_mut(node.session_mut()), core::ptr::null()) }
     }
 
-    /// Let go of `node`'s session, which the turns step no more, while the world goes on.
-    pub(crate) fn let_go(&self, mut node: Node) {
+    /// Take `node`'s session out of what the turns step: the thread that stepped it.
+    fn steps_no_more(&self, node: &Node) -> Option<Arc<Hand>> {
         let key = node.key();
-        self.state().stepped.retain(|&session| session != key);
-        // SAFETY: the session the open wrote, let go of once, here.
-        unsafe { z_session_drop(z_session_move(node.session_mut())) };
+        let stepped = &mut self.state().stepped;
+        let at = stepped.iter().position(|stepped| stepped.session == key)?;
+        stepped.remove(at).by
+    }
+
+    /// Let go of `node`'s session, which the turns step no more, on the thread that stepped it,
+    /// while the world goes on.
+    pub(crate) fn let_go(&self, node: Node) {
+        let drops = |Handed(node): Handed| {
+            if let Ok(mut node) = node {
+                // SAFETY: the session the open wrote, let go of once, here.
+                unsafe { z_session_drop(z_session_move(node.session_mut())) };
+            }
+        };
+        let by = self.steps_no_more(&node);
+        let node = Handed(Ok(node));
+        match by {
+            Some(hand) => hand.run(move || drops(node)),
+            None => drops(node),
+        }
     }
 
     /// Let go of `nodes`, in order, then of the program's reference to every transport: each
@@ -1728,6 +1863,16 @@ impl World {
         }
         self.time.end();
     }
+}
+
+/// One step of the session whose handle lies at `session`, waiting for nothing: what it answered,
+/// and how long the session can go unstepped.
+fn step_once(session: SessionRef) -> (ZResult, u32) {
+    let mut report = zext_session_step_report_t::default();
+    // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`), and a
+    // report of this frame.
+    let step = unsafe { zext_session_step(z_session_loan(session.0), 0, &mut report) };
+    (step, report.next_due_ms)
 }
 
 /// Whether the session whose handle lies at `session` holds input its next step takes at once

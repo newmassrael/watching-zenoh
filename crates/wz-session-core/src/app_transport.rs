@@ -32,14 +32,15 @@
 //! # The drive thread
 //!
 //! A program whose stack must be called from one thread it owns opens its sessions driven by the
-//! application, and the transport is then bound to that thread ([`AppTransport::bind_drive`]):
-//! every call into the program is made on it. A call that would reach the program from another
-//! thread is not made there. A send answers that the program took nothing, so the frame stays
-//! in the link's send ring for the drive thread's next step to write; a close and a drained stay
-//! due in the table, which [`AppTransport::settle`] performs on the drive thread at the next
-//! step; an open is refused. The binding needs the ABI's reader of the calling thread
-//! ([`AppTransport::with_thread_reader`]), so
-//! a transport made without one is never bound and calls the program from any thread, as before.
+//! application, and the links of each such session are then that thread's
+//! ([`SessionTransport::driven_on`]): every call into the program for one of them is made on it. A
+//! call that would reach the program from another thread is not made there. A send answers that the
+//! program took nothing, so the frame stays in the link's send ring for the drive thread's next step
+//! to write; a close and a drained stay due in the table, which [`AppTransport::settle`] performs on
+//! the drive thread at the next step; an open is refused. Which thread it is lies in each link's row,
+//! so one transport carries the links of sessions driven on several threads and of sessions the
+//! library drives, whose calls any thread makes, each as if it were alone. The rule needs the ABI's
+//! reader of the calling thread ([`AppTransport::with_thread_reader`]).
 
 #[cfg(target_has_atomic = "ptr")]
 use alloc::boxed::Box;
@@ -50,12 +51,11 @@ use core::ffi::{c_char, c_void, CStr};
 use core::sync::atomic::Ordering;
 use core::task::Waker;
 
-use crate::atomic::{AtomicBool, AtomicU32, AtomicUsize};
+use crate::atomic::{AtomicBool, AtomicU32};
 
 use wz_own::ONE_THREAD_LETS_GO;
 use wz_platform::sync::ThreadsLock;
 
-pub use crate::app_link_table::DriveRefused;
 use crate::app_link_table::ReadyWord;
 use crate::app_link_table::{
     AppLinkKind, AppLinkTable, CallsAt, DatagramFacts, DatagramMeta, Due, Effects, HeldTable,
@@ -76,8 +76,8 @@ use crate::limits::SessionLimits;
 use crate::program_storage::StorageHold;
 
 /// The program's side of a transport: what the session calls. Each call is made with no lock of
-/// the transport held, from a thread of the session's: the drive thread alone while the transport
-/// is bound to one.
+/// the transport held, from a thread of the session's whose link it is for: the drive thread alone
+/// for a session the program drives. Calls for two links may come from two threads at once.
 pub trait AppPort: Send + Sync {
     /// Open `link`, a link of `kind`, for `locator`, which is at most the
     /// [`AppLinkKind::longest_locator`] of `kind` bytes ([`AppTransport::begin_open`]). A
@@ -390,7 +390,8 @@ pub enum Sent {
     /// It was not offered them: the calling thread is inside another call on the link, whose end it
     /// may not wait for.
     Within,
-    /// The calling thread may not call the program of a transport bound to another thread.
+    /// It was not offered them: the link's session is driven on another thread, which alone may call
+    /// the program for it.
     NotHere,
     /// The link is closing or closed.
     Closed,
@@ -402,15 +403,15 @@ pub enum Sent {
 pub struct AppTransport {
     table: ThreadsLock<AppLinkTable>,
     port: PortCalls,
-    /// The ABI's word for the calling thread, never 0, which names the drive thread; `None` for a
-    /// transport that is never bound.
+    /// The ABI's word for the calling thread, never 0, which names a session's drive thread; `None`
+    /// for a transport that carries no session its program drives.
     thread: Option<fn() -> usize>,
     /// Whether the table owes the program a close or a drained ([`AppLinkTable::owes_calls`]),
     /// what [`Self::settle`] reads without the lock, so a step that owes nothing takes none.
     /// Written at its two changes alone, each in the hold of the table that ends a
     /// [`Self::perform`]: set by a thread that may not call the program and leaves a call due,
     /// which every table method that queues one hands to `perform` as its effects, and cleared
-    /// by one that may once it made every call it could. A settle that reads it just before such
+    /// by the one that leaves none due. A settle that reads it just before such
     /// a hold sets it leaves the call to the next settle, as one made just before that hold would.
     calls_owed: AtomicBool,
     /// Datagram sends not made since this was last taken, their thread not allowed to call the
@@ -420,11 +421,6 @@ pub struct AppTransport {
     /// a write apart, and read with none by a thread that asks of itself
     /// ([`Self::in_program_call`]).
     out: AtomicU32,
-    /// The ABI's word for the thread every call into the program is made on, 0 while no session
-    /// bound one, when any thread may call the program: written in the hold of the table that
-    /// counts its binders ([`AppLinkTable::bind_drive`]), read with none, as each step looks at
-    /// it and a reader acts on what it read once a hold would have been let go of anyway.
-    drive: AtomicUsize,
     /// The word every link of the table is marked in, read with no hold of the table. It lies
     /// beside the table and not in it: a hold reaches the table as its one reach of every byte of
     /// it, so a word in it read with no hold would be read through a reach the next hold ended. It
@@ -435,8 +431,8 @@ pub struct AppTransport {
 /// Who does what is due ([`AppTransport::take_due`]).
 #[derive(Clone, Copy)]
 enum Performer {
-    /// The thread of this word, which makes the calls into the program where it may
-    /// ([`AppTransport::may_call_as`]), for the session whose word they are counted in: what called
+    /// The thread of this word, which makes the calls into the program that are its to make
+    /// ([`AppLinkTable::next_due_of`]), for the session whose word they are counted in: what called
     /// the library holds what is that session's.
     Thread(usize, CallsAt),
     /// The thread of this word, in a call the program makes into the transport: as
@@ -450,6 +446,15 @@ enum Performer {
 }
 
 impl Performer {
+    /// The thread it calls the program on, `None` for one that calls it for no link.
+    fn calls_on(self) -> Option<usize> {
+        match self {
+            Self::Thread(word, _) | Self::Program(word) => Some(word),
+            #[cfg(feature = "app-link-lend")]
+            Self::Commit => None,
+        }
+    }
+
     /// Whether what this one takes of the table may be let go of on its thread.
     fn lets_go(self) -> bool {
         !(ONE_THREAD_LETS_GO && matches!(self, Self::Program(_)))
@@ -496,13 +501,12 @@ impl AppTransport {
             calls_owed: AtomicBool::new(false),
             sends_not_made: AtomicU32::new(0),
             out: AtomicU32::new(0),
-            drive: AtomicUsize::new(0),
             ready: ReadyWord::new(),
         }
     }
 
-    /// The transport, able to be bound to a drive thread, which `thread` names: the ABI's word
-    /// for the calling thread, never 0, that no other thread has while this one runs.
+    /// The transport, able to carry sessions driven each on one thread, which `thread` names: the
+    /// ABI's word for the calling thread, never 0, that no other thread has while this one runs.
     pub fn with_thread_reader(mut self, thread: fn() -> usize) -> Self {
         self.thread = Some(thread);
         self
@@ -513,38 +517,14 @@ impl AppTransport {
         self.thread.map_or(0, |thread| thread())
     }
 
-    /// Bind the transport to the calling thread for one more session driven by the application:
-    /// the word it is bound by, which the session hands back to [`Self::release_drive`].
-    /// Refused for a transport given no reader, and while another thread holds the binding.
-    pub fn bind_drive(&self) -> Result<usize, DriveRefused> {
-        let word = self.caller();
-        self.with(|table| {
-            let bound = table.bind_drive(self.drive.load(Ordering::Relaxed), word)?;
-            self.drive.store(bound, Ordering::Release);
-            Ok(word)
-        })
-    }
-
-    /// One session bound by `word` lets its binding go. Once the last has, the calls the other
-    /// threads left due are performed on this one, any thread now being allowed to make them.
-    pub fn release_drive(&self, word: usize) {
-        self.with(|table| {
-            let bound = table.release_drive(self.drive.load(Ordering::Relaxed), word);
-            self.drive.store(bound, Ordering::Release);
-        });
+    /// A session driven on the thread whose word is `word` is over, its links let go of: what other
+    /// threads left due for them is performed on the calling one. Called from another thread, it
+    /// takes that one for gone, and performs on its own what is due for every link let go of there.
+    pub fn end_drive(&self, word: usize) {
+        if self.caller() != word {
+            self.with(|table| table.end_drive(word));
+        }
         self.settle();
-    }
-
-    /// Whether a session bound the transport to a drive thread.
-    pub fn is_bound(&self) -> bool {
-        self.drive.load(Ordering::Acquire) != 0
-    }
-
-    /// Whether the thread whose word is `word` may call the program now: any thread while no
-    /// session bound one, else the bound thread alone.
-    fn may_call_as(&self, word: usize) -> bool {
-        let bound = self.drive.load(Ordering::Acquire);
-        bound == 0 || bound == word
     }
 
     /// A call into the program is out from here until [`Self::returned`]: both in a hold of the
@@ -572,40 +552,32 @@ impl AppTransport {
     }
 
     /// Whether the thread whose word is `word`, the calling one's as its caller read it, is inside a
-    /// call into the program of a bound transport: a call back into the session from there would
-    /// re-enter what made the call. Never for a transport given no reader, which is never bound.
+    /// call into the program, for whichever session's link it was made: a step of any session from
+    /// there would re-enter what made the call. Never for a transport given no reader, whose calls
+    /// name no thread.
     pub fn in_program_call(&self, word: usize) -> bool {
-        // Every call into the program of a bound transport is made on the thread it is bound to.
+        // Read with no hold: a call of the thread's own was counted by it.
         self.out.load(Ordering::Relaxed) != 0
             && word != 0
-            && self.drive.load(Ordering::Acquire) == word
+            && self.with(|table| table.is_calling_any(word))
     }
 
     /// Whether the calling thread is inside a call into the program made for the session whose
-    /// links' calls `calls_at` counts, asked once that count holds one: bound or not, a call is
+    /// links' calls `calls_at` counts, asked once that count holds one: a call is
     /// named with the thread it is made on. Of a transport given no reader of the thread, a call out
     /// is taken as the calling thread's.
     pub fn calls_program_for(&self, calls_at: CallsAt) -> bool {
         self.with(|table| table.calls_for(calls_at, self.caller()))
     }
 
-    /// Whether the calling thread may send on a link of the transport now ([`Self::may_call_as`]):
-    /// its word is `word` where a call out names its thread, else read here where one is bound.
-    #[inline(always)]
-    fn may_send_as(&self, word: usize) -> bool {
-        if NAMES_CALLER {
-            return self.may_call_as(word);
-        }
-        !self.is_bound() || self.may_call()
+    /// Whether a wait for a program event on `link` must be a look of no time: the program may hand
+    /// the events of a session it drives in on the drive thread alone, after the call that would
+    /// wait. A transport given no reader carries no such session.
+    pub fn waits_are_looks(&self, link: LinkHandle) -> bool {
+        self.thread.is_some() && self.with(|table| table.is_driven(link))
     }
 
-    /// Whether a wait for a program event must be a look of no time: on a bound transport the
-    /// program may hand its events in on the drive thread alone, after the call that would wait.
-    pub fn waits_are_looks(&self) -> bool {
-        self.thread.is_some() && self.is_bound()
-    }
-
-    /// Count a datagram lost because the calling thread may not call the program, on a link that
+    /// Count a datagram lost because the calling thread may not call the program for its link, which
     /// does not keep it for the thread that may.
     pub fn count_send_not_made(&self) {
         self.sends_not_made.fetch_add(1, Ordering::Relaxed);
@@ -628,18 +600,9 @@ impl AppTransport {
         self.with(|table| table.take_datagrams_for_no_link())
     }
 
-    /// Whether the calling thread may call the program now: any thread for a transport that is
-    /// not bound, else the drive thread alone.
-    pub fn may_call(&self) -> bool {
-        if self.thread.is_none() {
-            return true;
-        }
-        self.may_call_as(self.caller())
-    }
-
-    /// Perform, on a thread that may call the program, the closes and drained that a thread that
-    /// may not left due ([`Self::perform`]). The drive thread settles at each step; on any other
-    /// thread, and on a transport that is never bound, this does nothing.
+    /// Perform the closes and drained that a thread that may not call the program for their links
+    /// left due ([`Self::perform`]), those the calling thread may make. The drive thread of a session
+    /// settles at each step; another thread leaves that session's due.
     #[inline]
     pub fn settle(&self) {
         if self.calls_owed.load(Ordering::Acquire) {
@@ -656,13 +619,8 @@ impl AppTransport {
         // Made by a caller that holds nothing of a session's: a session settles before its step.
         let by = Performer::Thread(word, CallsAt::NOBODY);
         let mut retired = None;
-        let first = self.with(|table| {
-            self.may_call_as(word)
-                .then(|| self.take_due(table, by, &mut retired))
-        });
-        if let Some(first) = first {
-            self.perform_from(by, first, retired);
-        }
+        let first = self.with(|table| self.take_due(table, by, &mut retired));
+        self.perform_from(by, first, retired);
     }
 
     /// Run `f` on the table with the lock held, and hand back what it returns, which is released
@@ -676,8 +634,8 @@ impl AppTransport {
     /// turn ([`AppLinkTable::next_due`]), so nothing is collected to do it. What a close's report
     /// makes due is done in the same turn.
     ///
-    /// On a thread that may not call the program ([`Self::may_call`]) only the wakes are
-    /// performed: the closes and drained stay due for the drive thread ([`Self::settle`]).
+    /// The closes and drained of a link whose session is driven on another thread stay due for that
+    /// one ([`Self::settle`]).
     #[inline(always)]
     pub fn perform(&self, link: LinkHandle, effects: Effects) {
         if !effects.is_empty() {
@@ -725,8 +683,8 @@ impl AppTransport {
     }
 
     /// Take the next thing due for `by` in this hold of the table. The hold that finds nothing past
-    /// what it takes ends the perform: a thread that may not call leaves what it queued for a
-    /// settle, one that may leaves none but a call behind one out, and the runs retired meanwhile
+    /// what it takes ends the perform: a call another thread alone may make is left for that one's
+    /// settle, one behind a call out for the end of that, and the runs retired meanwhile
     /// go to `retired`, whose keeps go back once the hold is let go. One that lets go of nothing
     /// ([`Performer::lets_go`]) leaves the wakes and those runs for a settle too.
     fn take_due(
@@ -735,15 +693,13 @@ impl AppTransport {
         by: Performer,
         retired: &mut Option<Retired>,
     ) -> Taken {
-        let calls = match by {
-            Performer::Thread(word, _) | Performer::Program(word) => self.may_call_as(word),
-            #[cfg(feature = "app-link-lend")]
-            Performer::Commit => false,
-        };
+        let calls_on = by.calls_on();
         let lets_go = by.lets_go();
-        let taken = match table.next_due_of(calls, lets_go) {
+        let taken = match table.next_due_of(calls_on, lets_go) {
             None => Taken::Done,
-            Some(Due::Wake(waker)) if !table.has_due_of(calls, lets_go) => Taken::Last(waker),
+            Some(Due::Wake(waker)) if !table.has_due_of(calls_on.is_some(), lets_go) => {
+                Taken::Last(waker)
+            }
             Some(due) => {
                 if let Due::Close(link) | Due::Drained(link) = due {
                     self.called();
@@ -819,7 +775,7 @@ impl AppTransport {
     /// table, and the answer another, so a send is two crossings, and the call is counted as out in
     /// them. What an answer left due, which few do, is taken in a hold of its
     /// own ([`Self::perform`]), so nothing of it lies on the frame the program's send stands on.
-    /// On a thread that may not call the program nothing of the link is
+    /// On a thread that may not call the program for the link nothing of it is
     /// marked and the program is not called ([`Sent::NotHere`]).
     pub fn send_once(&self, link: LinkHandle, bytes: &[u8]) -> Sent {
         self.send_by(link, bytes, None)
@@ -830,24 +786,21 @@ impl AppTransport {
     pub fn send_by(&self, link: LinkHandle, bytes: &[u8], waker: Option<&Waker>) -> Sent {
         let word = if NAMES_CALLER { self.caller() } else { 0 };
         loop {
-            let gate = self.with(|table| {
-                if !self.may_send_as(word) {
-                    return None;
-                }
-                let gate = table.begin_send_by(link, word, waker);
+            let (gate, within) = self.with(|table| {
+                let caller = || if NAMES_CALLER { word } else { self.caller() };
+                let gate = table.begin_send_by(link, caller, waker);
                 if matches!(gate, SendGate::Go(_)) {
                     self.called();
                 }
-                let within = gate == SendGate::Busy && table.is_calling(link, word);
-                Some((gate, within))
+                (gate, gate == SendGate::Busy && table.is_calling(link, word))
             });
             let ticket = match gate {
-                None => return Sent::NotHere,
-                Some((SendGate::Go(ticket), _)) => ticket,
-                Some((SendGate::Closed, _)) => return Sent::Closed,
-                Some((SendGate::Busy, true)) => return Sent::Within,
-                Some((SendGate::Busy, false)) => return Sent::Behind,
-                Some((SendGate::Blocked | SendGate::Opening, _)) => return Sent::NotNow,
+                SendGate::Go(ticket) => ticket,
+                SendGate::NotHere => return Sent::NotHere,
+                SendGate::Closed => return Sent::Closed,
+                SendGate::Busy if within => return Sent::Within,
+                SendGate::Busy => return Sent::Behind,
+                SendGate::Blocked | SendGate::Opening => return Sent::NotNow,
             };
             let out = self.unanswered(link, None);
             let answer = self.port.send(link, bytes);
@@ -951,20 +904,20 @@ impl AppTransport {
 
     /// Reserve a link of `kind` for `locator`, which queues at most `queue` bytes in each
     /// direction ([`HeldTable::reserve`]), and ask the program to open it, the lock let go
-    /// while it does: the link's handle, whose standing [`HeldTable::poll_open`] reads. On a
-    /// thread that may not call the program the open is not asked and the link is refused, and so
-    /// is one for a locator past its kind's bound ([`AppLinkKind::longest_locator`]), whichever
+    /// while it does: the link's handle, whose standing [`HeldTable::poll_open`] reads. The link
+    /// is refused with the open not asked for a locator past its kind's bound ([`AppLinkKind::longest_locator`]), whichever
     /// engine names it: a port then holds every locator it is handed in a row of
     /// [`AppLinkKind::LONGEST_LOCATOR`] bytes.
     pub fn begin_open(&self, kind: AppLinkKind, locator: &str, queue: Quota) -> LinkHandle {
         // Never refused: only a lender's rows run out.
-        self.open_in(kind, locator, queue, None, CallsAt::NOBODY)
+        self.open_in(kind, locator, queue, None, CallsAt::NOBODY, 0)
             .unwrap_or_default()
     }
 
     /// [`Self::begin_open`], in a row of `lender`'s for a link of a session that lent the table
     /// some ([`HeldTable::reserve_open_lent`]): `None`, with the program not asked, when every
-    /// one of them holds a link.
+    /// one of them holds a link. For a session driven on the thread whose word is `drive`, 0 for one
+    /// the library drives, an open on any other is refused, the program not asked.
     fn open_in(
         &self,
         kind: AppLinkKind,
@@ -972,32 +925,40 @@ impl AppTransport {
         queue: Quota,
         lender: Option<Lender>,
         calls_at: CallsAt,
+        drive: usize,
     ) -> Option<LinkHandle> {
         // What a call of the program's left for the library to let go of, where no session's step
         // settles: a row this open takes may lie in a run that one retired.
         if ONE_THREAD_LETS_GO {
             self.settle();
         }
-        let caller = if NAMES_CALLER { self.caller() } else { 0 };
+        let caller = if NAMES_CALLER || drive != 0 {
+            self.caller()
+        } else {
+            0
+        };
         let handle = self.with(|table| {
             let handle = table.open_row(kind, queue, lender, locator, calls_at, caller)?;
+            if drive != 0 {
+                table.drive_on(handle, drive);
+            }
             self.called();
             Some(handle)
         })?;
-        self.ask_open(handle, kind, locator);
+        self.ask_open(handle, kind, locator, drive == 0 || drive == caller);
         Some(handle)
     }
 
     /// Ask the program to open `handle`, whose row holds what it says meanwhile, and keep what it
-    /// answered. What the answer leaves due, which is nothing unless the link was waited on or let
+    /// answered: refused, the program not asked, on a thread that may not call it (`here`). What the answer leaves due, which is nothing unless the link was waited on or let
     /// go of inside the call, is taken in a hold of its own ([`Self::perform`]), so nothing of it
     /// lies on the frame the program's open and the link's machine stand on.
     // Out of line: the row is taken, which may map its memory, on a frame that holds none of this.
     #[inline(never)]
-    fn ask_open(&self, handle: LinkHandle, kind: AppLinkKind, locator: &str) {
+    fn ask_open(&self, handle: LinkHandle, kind: AppLinkKind, locator: &str, here: bool) {
         let answer = if locator.len() > kind.longest_locator() {
             ProgramOpen::Refused
-        } else if self.may_call() {
+        } else if here {
             let out = self.unanswered(handle, None);
             let answer = self.port.open(handle, kind, locator);
             out.answered();
@@ -1137,6 +1098,9 @@ pub struct SessionTransport {
     /// The session's word, which counts the calls into the program each link it opens makes
     /// ([`Self::lend_word`]); nobody's until it is lent.
     pub calls_at: CallsAt,
+    /// The word of the thread the program drives the session on ([`Self::driven_on`]), 0 for a
+    /// session the library drives.
+    pub drive: usize,
 }
 
 /// A session's lend of rows to its transport's table ([`SessionTransport::lend_rows`]), withdrawn
@@ -1194,7 +1158,17 @@ impl SessionTransport {
             queue: limits.app_link_queue_bytes(),
             rows: None,
             calls_at: CallsAt::NOBODY,
+            drive: 0,
         }
+    }
+
+    /// The same transport for a session the program drives on the thread whose word is `thread`, as
+    /// the transport's reader names it ([`AppTransport::caller`]): every link opened from now on, and
+    /// every one accepted on one of them, is called for on that thread alone.
+    #[must_use]
+    pub fn driven_on(mut self, thread: usize) -> Self {
+        self.drive = thread;
+        self
     }
 
     /// Count in `word`, the session's, the calls into the program every link opened from now on
@@ -1246,8 +1220,14 @@ impl SessionTransport {
     /// session's where it lent the table some ([`Self::lend_rows`]): `None`, the program not
     /// asked, when every one of them holds a link.
     pub fn begin_open(&self, kind: AppLinkKind, locator: &str) -> Option<LinkHandle> {
-        self.transport
-            .open_in(kind, locator, self.queue, self.rows, self.calls_at)
+        self.transport.open_in(
+            kind,
+            locator,
+            self.queue,
+            self.rows,
+            self.calls_at,
+            self.drive,
+        )
     }
 }
 
@@ -1255,6 +1235,7 @@ impl SessionTransport {
 mod tests {
     use super::*;
     use crate::app_link_table::TestSpan;
+    use crate::atomic::AtomicUsize;
     use alloc::string::String;
     use alloc::sync::Arc;
     use alloc::vec::Vec;
@@ -1342,7 +1323,7 @@ mod tests {
         POSED.get()
     }
 
-    /// A transport over `Port` that can be bound to a drive thread.
+    /// A transport over `Port` that can carry sessions the program drives.
     fn bindable() -> (Arc<Calls>, TransportHold) {
         read_by(posed)
     }
@@ -1354,6 +1335,25 @@ mod tests {
             "tcp/192.0.2.1:7447",
             Quota::at_most(64),
         )
+    }
+
+    /// A stream link of a session of `transport`'s driven on `DRIVE`, opened from the calling thread.
+    fn open_driven(transport: &TransportHold) -> LinkHandle {
+        driven(transport)
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("a row of the heap")
+    }
+
+    /// `transport` as a session the program drives on `DRIVE` opens links over it.
+    fn driven(transport: &TransportHold) -> SessionTransport {
+        SessionTransport {
+            transport: transport.clone(),
+            queue: Quota::at_most(64),
+            rows: None,
+            calls_at: CallsAt::NOBODY,
+            drive: 0,
+        }
+        .driven_on(DRIVE)
     }
 
     /// A session that lent its transport rows opens its links in them alone: once every one holds
@@ -1371,6 +1371,7 @@ mod tests {
             queue,
             rows: None,
             calls_at: CallsAt::NOBODY,
+            drive: 0,
         };
         // SAFETY: the test holds the storage past the lease.
         let lease = session
@@ -1458,6 +1459,7 @@ mod tests {
             queue,
             rows: None,
             calls_at: CallsAt::NOBODY,
+            drive: 0,
         };
         let lend = |session: &mut SessionTransport| {
             let (storage, queues) = TestSpan::lend(1, 0, queue);
@@ -1562,6 +1564,7 @@ mod tests {
             queue,
             rows: None,
             calls_at: CallsAt::NOBODY,
+            drive: 0,
         };
         let (mut first, mut second, heap) = (session(), session(), session());
         // SAFETY: the test holds each storage past its lease.
@@ -1642,6 +1645,7 @@ mod tests {
             queue,
             rows: None,
             calls_at: CallsAt::NOBODY,
+            drive: 0,
         };
         // SAFETY: no row: nothing is reached through the pointer.
         let none =
@@ -1670,6 +1674,7 @@ mod tests {
             queue,
             rows: None,
             calls_at: CallsAt::NOBODY,
+            drive: 0,
         };
         let (mut two, mut many, heap) = (over(), over(), over());
         // SAFETY: the test holds the storage past the lease.
@@ -1718,6 +1723,7 @@ mod tests {
             queue: Quota::at_most(64),
             rows: None,
             calls_at: CallsAt::NOBODY,
+            drive: 0,
         };
         let link = session
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
@@ -1743,40 +1749,35 @@ mod tests {
         );
     }
 
-    /// Whether the transport is bound, whether a thread may call the program, and the marks of its
-    /// links are read with no hold of its table, as at every look of a step: a thread asks them
-    /// while another holds the table and waits for the answer, in every schedule of the two. The
-    /// CONTROL is the same answers with the table free. Turned red by a reading made in a hold
-    /// (`AppTransport::waits_are_looks`, `is_bound`, `may_call`, `marked`), which is a deadlock
-    /// the model checker's search fails on.
+    /// The marks of a transport's links, and whether a thread is inside a call into the program while
+    /// none is out, are read with no hold of its table, as at every look and every step: a thread
+    /// asks them while another holds the table and waits for the answer, in every schedule of the
+    /// two. The CONTROL is the same answers with the table free. Turned red by a reading made in a
+    /// hold (`AppTransport::marked`, `in_program_call`), which is a deadlock the model checker's
+    /// search fails on.
     #[cfg(feature = "model")]
     #[test]
     fn a_bound_transport_and_its_marks_are_read_while_another_holds_the_table() {
         use wz_host_sync::model::{check, scope};
         check(|| {
             let (_, transport) = bindable();
-            let link = open(&transport);
+            let link = open_driven(&transport);
             transport.received(link, b"abc", None).unwrap();
-            let word = transport.bind_drive().expect("binds");
             let read = || {
                 elsewhere(|| {
                     (
-                        transport.is_bound(),
-                        transport.waits_are_looks(),
-                        transport.may_call(),
+                        transport.in_program_call(transport.caller()),
                         transport.marked(link),
                     )
                 })
             };
-            let answers = (true, true, false, true);
+            let answers = (false, true);
             assert_eq!(read(), answers, "CONTROL: the table free");
             scope(|threads| {
                 transport.with(|_| {
                     assert_eq!(threads.spawn(read).join(), answers, "the table held");
                 });
             });
-            transport.release_drive(word);
-            assert!(!transport.is_bound(), "the binder let it go");
         });
     }
 
@@ -1879,24 +1880,21 @@ mod tests {
         }
     }
 
-    /// On a bound transport a close another thread makes due is not made there: it waits for the
-    /// drive thread, whose settle makes it once; another thread's settle makes nothing. The CONTROL
-    /// is the transport before it is bound, whose release on another thread closes at once. Turned
-    /// red by a close made off the drive thread, and by one never made.
+    /// A close another thread makes due of a link of a session the program drives is not made there:
+    /// it waits for the drive thread, whose settle makes it once; another thread's settle makes
+    /// nothing. The CONTROL is a link beside it of a session the library drives, whose release on
+    /// another thread closes at once. Turned red by a close made off the drive thread, and by one
+    /// never made.
     #[test]
     fn a_close_made_due_off_the_drive_thread_is_made_by_the_drive_threads_settle() {
         let (calls, transport) = bindable();
-        let unbound = open(&transport);
+        let (unbound, link) = (open(&transport), open_driven(&transport));
         elsewhere(|| transport.release(unbound));
         assert_eq!(
             calls.closes.lock().as_slice(),
             [unbound],
-            "CONTROL: not bound, closed where released"
+            "CONTROL: the library's, closed where released"
         );
-        let link = open(&transport);
-        let word = transport
-            .bind_drive()
-            .expect("the opener binds the transport");
         elsewhere(|| {
             transport.release(link);
             transport.settle();
@@ -1910,7 +1908,6 @@ mod tests {
         assert_eq!(calls.closes.lock().as_slice(), [unbound, link]);
         transport.settle();
         assert_eq!(calls.closes.lock().as_slice(), [unbound, link], "made once");
-        transport.release_drive(word);
     }
 
     /// What a settle reads without the lock is set by the perform of a thread that left a close
@@ -1920,10 +1917,7 @@ mod tests {
     #[test]
     fn the_unlocked_due_follows_the_table_at_each_hold() {
         let (calls, transport) = bindable();
-        let link = open(&transport);
-        let word = transport
-            .bind_drive()
-            .expect("the opener binds the transport");
+        let link = open_driven(&transport);
         transport.settle();
         assert!(
             !transport.calls_owed.load(Ordering::Relaxed),
@@ -1941,7 +1935,6 @@ mod tests {
             !transport.calls_owed.load(Ordering::Relaxed),
             "clear once made"
         );
-        transport.release_drive(word);
     }
 
     /// A close another thread queues is never left behind a clear bit, wherever it falls beside
@@ -1954,8 +1947,7 @@ mod tests {
     #[test]
     fn a_close_queued_beside_a_settle_is_never_left_behind_a_clear_bit() {
         let (calls, transport) = bindable();
-        let (first, second) = (open(&transport), open(&transport));
-        let word = transport.bind_drive().expect("the drive thread binds");
+        let (first, second) = (open_driven(&transport), open_driven(&transport));
         let owed = || transport.calls_owed.load(Ordering::Acquire);
         transport.settle();
         assert!(!owed(), "CONTROL: nothing due");
@@ -1979,7 +1971,7 @@ mod tests {
             beside.release(second);
             POSED.set(DRIVE);
         }));
-        let third = open(&transport);
+        let third = open_driven(&transport);
         POSED.set(OTHER);
         transport.release(third);
         POSED.set(DRIVE);
@@ -1990,30 +1982,33 @@ mod tests {
             "the close queued inside the settle's call is made by that settle"
         );
         assert!(!owed(), "clear once every close is made");
-        transport.release_drive(word);
     }
 
-    /// The last binder's release makes what other threads left due, any thread being allowed to
-    /// make it from then on. Turned red by a release that leaves a close due with no binder left.
+    /// The end of a session's drive makes what other threads left due for its links, on its drive
+    /// thread or, that thread gone, on the one that ends it.
     #[test]
-    fn the_last_release_of_the_binding_makes_what_was_left_due() {
-        let (calls, transport) = bindable();
-        let link = open(&transport);
-        let word = transport.bind_drive().expect("binds");
-        elsewhere(|| transport.release(link));
-        assert!(calls.closes.lock().is_empty(), "CONTROL: left due");
-        transport.release_drive(word);
-        assert_eq!(calls.closes.lock().as_slice(), [link]);
+    fn the_end_of_a_drive_makes_what_was_left_due() {
+        for gone in [false, true] {
+            let (calls, transport) = bindable();
+            let link = open_driven(&transport);
+            elsewhere(|| transport.release(link));
+            assert!(calls.closes.lock().is_empty(), "CONTROL: left due");
+            if gone {
+                elsewhere(|| transport.end_drive(DRIVE));
+            } else {
+                transport.end_drive(DRIVE);
+            }
+            assert_eq!(calls.closes.lock().as_slice(), [link], "gone {gone}");
+        }
     }
 
-    /// On a bound transport an open asked off the drive thread asks the program nothing and is
-    /// refused; the drive thread's open is asked. Turned red by a program asked to open from
-    /// another thread.
+    /// An open of a session the program drives, made off its drive thread, asks the program nothing
+    /// and is refused; the drive thread's open is asked, and so is the library's own beside it from
+    /// any thread. Turned red by a program asked to open from another thread than the session's.
     #[test]
     fn an_open_off_the_drive_thread_asks_the_program_nothing_and_is_refused() {
         let (calls, transport) = bindable();
-        let word = transport.bind_drive().expect("binds");
-        let link = elsewhere(|| open(&transport));
+        let link = elsewhere(|| open_driven(&transport));
         assert!(
             calls.opens.lock().is_empty(),
             "the program was asked to open nothing"
@@ -2022,35 +2017,33 @@ mod tests {
             transport.with(|table| table.state(link)),
             Some(crate::app_link::AppLinkState::Open)
         );
-        let own = open(&transport);
+        let own = open_driven(&transport);
+        let library = elsewhere(|| open(&transport));
         assert_eq!(
             calls.opens.lock().as_slice(),
-            [own],
-            "CONTROL: the drive thread's open is asked"
+            [own, library],
+            "CONTROL: the drive thread's open is asked, and the library's"
         );
-        transport.release_drive(word);
     }
 
-    /// A transport given no reader of the calling thread is never bound; one that has a reader is
-    /// bound by one thread, which another cannot take over, until its binder lets it go. While
-    /// bound, its waits are looks. Turned red by a binding a second thread takes, or a bound
-    /// transport whose waits are waits.
+    /// The links of a session the program drives and of one the library drives, over one transport:
+    /// the first's waits are looks and its sends its drive thread's alone, and the second's are
+    /// neither, whichever was opened first.
     #[test]
-    fn only_the_binding_thread_may_call_a_bound_transport() {
-        let (_, plain) = transport();
-        assert_eq!(plain.bind_drive(), Err(DriveRefused::NoThread));
-        assert!(plain.may_call());
-        assert!(!plain.waits_are_looks());
+    fn a_driven_session_leaves_the_librarys_beside_it_as_it_was() {
         let (_, transport) = bindable();
-        assert!(!transport.waits_are_looks(), "CONTROL: not bound yet");
-        let word = transport.bind_drive().expect("binds");
-        assert!(transport.waits_are_looks());
-        let other = elsewhere(|| (transport.bind_drive(), transport.may_call()));
-        assert_eq!(other, (Err(DriveRefused::OtherThread), false));
-        assert!(transport.may_call());
-        transport.release_drive(word);
-        assert!(!transport.waits_are_looks(), "the binder let it go");
-        assert!(elsewhere(|| transport.may_call()));
+        let first = open(&transport);
+        let own = open_driven(&transport);
+        let second = open(&transport);
+        assert!(transport.waits_are_looks(own));
+        assert_eq!(elsewhere(|| transport.send_once(own, b"ab")), Sent::NotHere);
+        assert_eq!(transport.send_once(own, b"ab"), Sent::Took(2));
+        for library in [first, second] {
+            assert!(!transport.waits_are_looks(library));
+            assert_eq!(transport.send_once(library, b"ab"), Sent::Took(2));
+            let beside = elsewhere(|| transport.send_once(library, b"abc"));
+            assert_eq!(beside, Sent::Took(3));
+        }
     }
 
     /// `transport` as a session that counts its links' calls in a word opens links over it, and the
@@ -2062,6 +2055,7 @@ mod tests {
             queue: Quota::at_most(64),
             rows: None,
             calls_at: CallsAt::NOBODY,
+            drive: 0,
         };
         // SAFETY: the word is leaked, so it stands past every link.
         unsafe { session.lend_word(core::ptr::NonNull::from(word)) };
@@ -2080,10 +2074,11 @@ mod tests {
             .expect("a row of the heap")
     }
 
-    /// A call into the program is counted in its link's session's word for its length and named with
-    /// the thread it is made on, bound or not, nested calls each counted, and an unwind ends it as a
-    /// return does. Another session's word counts none of it. Turned red by a count left after a
-    /// call, a call another thread reads as its own, or one a session reads of another's link.
+    /// A call into the program is counted in its link's session's word for its length and named
+    /// with the thread it is made on, whoever drives the session, nested calls each counted, and an
+    /// unwind ends it as a return does. Another session's word counts none of it. Turned red by a
+    /// count left after a call, a call another thread reads as its own, or one a session reads of
+    /// another's link.
     #[test]
     fn a_call_into_the_program_is_counted_for_its_length() {
         let (calls, transport) = bindable();
@@ -2101,7 +2096,7 @@ mod tests {
         let (at, beside) = (session.calls_at, other.calls_at);
         let held = transport.clone();
         let link = opened_with(&calls, &session, move |_| {
-            assert!(!read(&held, at), "no session bound the transport");
+            assert!(read(&held, at), "the thread is inside it");
             assert_eq!(held.calls_program_for(beside), !NAMES_CALLER);
         });
         assert_eq!(
@@ -2111,11 +2106,11 @@ mod tests {
         );
         assert!(!transport.calls_program_for(at) || !NAMES_CALLER);
 
-        let bound = transport.bind_drive().expect("binds");
+        let session = session.driven_on(DRIVE);
         let (held, inner) = (transport.clone(), transport.clone());
         let word_inside = word;
         *calls.on_close.lock() = Some(Box::new(move || {
-            assert!(read(&inner, at), "bound to this thread");
+            assert!(read(&inner, at), "its drive thread is inside it");
             assert_eq!(word_inside.load(Ordering::Acquire), 2 * LinkCallsWord::CALL);
         }));
         let _ = opened_with(&calls, &session, move |_| {
@@ -2135,7 +2130,6 @@ mod tests {
             "an unwound call is out no more"
         );
         assert!(!transport.in_program_call(transport.caller()));
-        transport.release_drive(bound);
     }
 
     /// A transport given no reader of the thread cannot tell its callers apart, so a call out for a
@@ -2358,6 +2352,7 @@ mod tests {
             queue,
             rows: None,
             calls_at: CallsAt::NOBODY,
+            drive: 0,
         };
         let (storage, queues) = TestSpan::lend(1, 0, queue);
         let went = Arc::new(AtomicBool::new(false));
@@ -2424,6 +2419,7 @@ mod tests {
             queue,
             rows: None,
             calls_at: CallsAt::NOBODY,
+            drive: 0,
         };
         let (storage, queues) = TestSpan::lend(1, 0, queue);
         let went = Arc::new(AtomicBool::new(false));
@@ -2596,9 +2592,9 @@ mod tests {
 
     /// One send is the gate and the program's call: what the program took, nothing now while it
     /// would block (and the program not asked again while the link is blocked), nothing on a
-    /// thread that may not call it (the program not asked), and the end of a released link. On a
-    /// bound transport the program is called marked as inside a call and the mark is gone after,
-    /// whether the call returned or unwound; the CONTROL is a transport never bound, whose call
+    /// thread that may not call it (the program not asked), and the end of a released link. In a
+    /// session the program drives it is called marked as inside a call and the mark is gone after,
+    /// whether the call returned or unwound; the CONTROL is a transport given no reader, whose call
     /// reads no mark. Turned red by a send that leaves the mark set, one that calls the program
     /// unmarked or from a thread that may not, or one that asks a blocked link's program again.
     #[test]
@@ -2610,12 +2606,11 @@ mod tests {
         assert_eq!(
             probe.marked.lock().as_slice(),
             [false],
-            "CONTROL: a transport never bound marks nothing"
+            "CONTROL: a transport that names no thread marks nothing"
         );
 
         let (probe, transport) = probed(true);
-        let word = transport.bind_drive().expect("binds");
-        let link = open(&transport);
+        let link = open_driven(&transport);
         probe.answers.lock().push(ProgramSend::Wrote(3));
         assert_eq!(transport.send_once(link, b"abcdef"), Sent::Took(3));
         assert_eq!(probe.marked.lock().as_slice(), [true]);
@@ -2651,7 +2646,6 @@ mod tests {
 
         transport.release(link);
         assert_eq!(transport.send_once(link, b"def"), Sent::Closed);
-        transport.release_drive(word);
     }
 
     /// A send while a call of the program's is out on the link is told apart from one the program has
@@ -2666,7 +2660,7 @@ mod tests {
         let link = open(&transport);
         let (count, waker) = counted();
         let SendGate::Go(out) =
-            transport.with(|table| table.begin_send_by(link, transport.caller(), None))
+            transport.with(|table| table.begin_send_by(link, || transport.caller(), None))
         else {
             panic!("an open link takes a send");
         };
