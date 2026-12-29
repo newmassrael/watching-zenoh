@@ -5189,7 +5189,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rest.insert(at);
                 return true;
             }
-            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+            let _sending = SendingOn::enter(
+                &self.sending_on,
+                Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
+            );
             let sent = leg.send_under_promise_at(actions, at, promises, pass, rest, false);
             if sent.is_err() {
                 outcome = sent;
@@ -5569,8 +5572,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     leg.settle_offer(at, None, None);
                     return true;
                 };
-                let _sending =
-                    SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+                let _sending = SendingOn::enter(
+                    &self.sending_on,
+                    Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
+                );
                 let (sent, offered) = leg.offer_to(actions, ask);
                 #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
                 leg.settle_offer(at, offered, sent.err());
@@ -6242,7 +6247,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some((at, wire)) = core.up_wires_on(leg.put.reach).next() else {
             return Ok(0);
         };
-        let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+        let _sending = SendingOn::enter(
+            &self.sending_on,
+            Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
+        );
         #[cfg(all(test, feature = "std"))]
         self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
         #[cfg(test)]
@@ -6354,7 +6362,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     continue;
                 }
             }
-            let place = mark_of_place(at);
+            let place = wz_session_core::face_send::mark_of_place(at);
             let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(place));
             #[cfg(all(test, feature = "std"))]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);

@@ -208,11 +208,6 @@ use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::diag::Doublings;
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
-#[cfg(any(
-    all(feature = "push", not(wz_one_link)),
-    all(wz_send_legs, wz_send_lock, wz_in_place)
-))]
-use wz_session_core::face_send::mark_of_place;
 use wz_session_core::face_send::Holder;
 use wz_session_core::placed::{ValuePlace, ValueWritten};
 // What a droppable put meets of a held face's place, a put's alone.
@@ -6281,7 +6276,7 @@ impl BehindWaiters {
         if !self.droppable || !rooms.behind(at, None) {
             return false;
         }
-        let holder = Holder::Sending(mark_of_place(at));
+        let holder = Holder::Sending(wz_session_core::face_send::mark_of_place(at));
         let asked_us = at_most(self.left_us);
         let dropped = match rooms.for_held(held_drop, holder, asked_us, Some(at)) {
             Room::Held(_) => {
@@ -6790,7 +6785,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     pub(crate) fn for_held_place(&self, held_drop: HeldDrop, at: usize, wait_us: u64) -> Room {
         self.for_held(
             held_drop,
-            Holder::Sending(mark_of_place(at)),
+            Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
             wait_us,
             Some(at),
         )
@@ -19812,7 +19807,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn with_session_sending<R>(&self, at: usize, with: impl FnOnce() -> R) -> R {
         let _held = self.lock();
-        let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+        let _sending = SendingOn::enter(
+            &self.sending_on,
+            Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
+        );
         with()
     }
 
@@ -21734,7 +21732,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         outcome: &mut Result<usize, FanoutError>,
     ) {
         let step = |actions: &LinkHandle<C, SinkOf<L>>| {
-            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+            let _sending = SendingOn::enter(
+                &self.sending_on,
+                Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
+            );
             #[cfg(all(test, feature = "std", feature = "push"))]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
             leg.send_on(at, actions, wz_session_core::face_send::FaceSend::Send, 0)
@@ -31792,16 +31793,16 @@ mod sending_on_tests {
     #[cfg(all(feature = "group", wz_face_places))]
     #[test]
     fn a_droppable_put_is_judged_on_each_group_row_alone() {
-        use wz_session_core::face_send::Room;
-        let group_mark = super::mark_of_place(2);
+        use wz_session_core::face_send::{mark_of_place, Room};
+        let group_mark = mark_of_place(2);
         assert_eq!(
             Holder::of_mark(group_mark),
             Holder::Sending(group_mark),
             "a group's row is marked as a send"
         );
         let group_send = Holder::Sending(group_mark);
-        let face_send = Holder::Sending(super::mark_of_place(1));
-        let other_group_send = Holder::Sending(super::mark_of_place(3));
+        let face_send = Holder::Sending(mark_of_place(1));
+        let other_group_send = Holder::Sending(mark_of_place(3));
         let group_leg = Some(2);
         assert!(
             matches!(face_send.room::<()>(group_leg), Room::Free),

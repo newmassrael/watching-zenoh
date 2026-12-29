@@ -52,13 +52,19 @@ impl OnLease {
     }
 
     /// The own sends of the session's groups are due next at `due_ms`, as the turn left them.
-    #[cfg(wz_group_beside)]
+    #[cfg(all(
+        wz_group_beside,
+        any(feature = "paced-window", feature = "lease-beside-read")
+    ))]
     pub(super) fn groups_due(&self, due_ms: u64) {
         self.due_ms.set(self.due_ms.get().min(due_ms));
     }
 
     /// The reading the turn judges at.
-    #[cfg(wz_group_beside)]
+    #[cfg(all(
+        wz_group_beside,
+        any(feature = "paced-window", feature = "lease-beside-read")
+    ))]
     pub(super) fn now_ms(&self) -> u64 {
         self.now_ms.get()
     }

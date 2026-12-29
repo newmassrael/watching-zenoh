@@ -46,12 +46,13 @@ use super::{HostChannel, HostTlsError};
 /// [`channel::arena_peak`]. The size is a host program's room for sessions, not an image's
 /// budget.
 ///
-/// Measured against a count of sessions (a listener holding sessions from an OpenSSL client, with
-/// an RSA-2048 certificate): a held session takes about 20 KB of the arena, and the arena took
-/// 198 of them (4,040,772 B at the last) before it refused the next handshake. The library's store
+/// A held session takes about 36 KB of the arena, its receive and its send buffer 16 KB each, so the
+/// arena has room for about 114 of them, both ends of a session in one process counting as two. It
+/// is asked for no more than one for each link the session layer holds (`MAX_FACES`), and one
+/// handshake for each listener (`wz_runtime_coop::tls_stream::TlsListener`). The library's store
 /// of keys, four to a session, takes its slots from this arena as well (`wz-tls-mbedtls`'s
 /// `wz_tls_crypto_config.h`), so the arena is the one bound on sessions. A handshake the arena has
-/// no room for is dropped and the peer sees a close, so a program that expects more than about 190
+/// no room for is dropped and the peer sees a close, so a program that expects more than about 110
 /// sessions at once is the reason to raise this.
 pub const HOST_ARENA: usize = 4 << 20;
 
@@ -300,6 +301,11 @@ fn c_string(pem: &[u8]) -> Result<CString, HostTlsError<TlsError>> {
 /// Why a PEM the library is to read as a C string is refused.
 const NUL_IN_PEM: HostTlsError<TlsError> = HostTlsError::Config("a PEM holds a NUL byte");
 
+/// Why an identity whose chain no handshake could present is refused.
+const LONG_CHAIN: HostTlsError<TlsError> = HostTlsError::Config(
+    "the certificate chain this end presents is longer than one message of the handshake",
+);
+
 /// The identity of the PEM `chain` and `key`. The library reads the key with its NUL, so it is
 /// handed a copy, wiped once it is read.
 fn identity_of(chain: &[u8], key: &SecretBytes) -> Result<Identity, HostTlsError<TlsError>> {
@@ -307,7 +313,10 @@ fn identity_of(chain: &[u8], key: &SecretBytes) -> Result<Identity, HostTlsError
     text.extend_from_slice(key);
     text.push(0);
     let key = CStr::from_bytes_with_nul(&text).map_err(|_| NUL_IN_PEM)?;
-    Ok(Identity::from_pem(&c_string(chain)?, key)?)
+    Identity::from_pem(&c_string(chain)?, key).map_err(|refused| match refused {
+        TlsError::ChainTooLong => LONG_CHAIN,
+        other => HostTlsError::Tls(other),
+    })
 }
 
 /// The wall clock in seconds since the Unix epoch, which every certificate of a chain is held

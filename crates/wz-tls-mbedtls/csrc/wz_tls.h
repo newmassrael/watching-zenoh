@@ -38,6 +38,8 @@ extern "C" {
 /** A chain session was asked for without the roots it verifies against, or a PEM held no
  * certificate or key. */
 #define WZ_TLS_E_NO_TRUST (-0x10004)
+/** A certificate chain is longer than one message of the handshake the library sends holds. */
+#define WZ_TLS_E_CHAIN_TOO_LONG (-0x10005)
 
 /** What the transport callbacks return besides a byte count. */
 #define WZ_TLS_IO_WOULD_BLOCK (-1)
@@ -106,7 +108,8 @@ void wz_tls_identity_cert(const struct wz_tls_identity *id, const uint8_t **der,
  * certificate first, then its intermediates) and the private key `key` (PEM, PKCS#8 or SEC1),
  * which must be the end's own. Both are NUL-terminated and the lengths count the NUL, as Mbed TLS
  * reads PEM. The zid is the one the end's key names, as for a generated identity. The key lives in
- * the PSA key store until the identity is freed.
+ * the PSA key store until the identity is freed. A chain no session could present, as its
+ * Certificate message is longer than the library sends, is WZ_TLS_E_CHAIN_TOO_LONG.
  */
 int wz_tls_identity_from_pem(struct wz_tls_identity **out, const unsigned char *chain,
 			     size_t chain_len, const unsigned char *key, size_t key_len);
