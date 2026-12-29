@@ -8,9 +8,12 @@
 //! program sized (`crate::sized`).
 
 use crate::link_cause::zext_cause_kind_t;
-use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_SESSION_CLOSED};
+use crate::refusal::{refusal_code, Door};
+use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::sized::{Out, SizedOut};
+use wz_capi_port::{EndpointFacts, SessionApi};
+use wz_session_core::link_restriction::LinkSlot;
 
 /// What came of one endpoint of a session (`zext_session_get_endpoint`). Sized by the program: a
 /// later build appends its fields at the end, and the door writes no further than `struct_size`.
@@ -48,6 +51,22 @@ const _: () = {
     assert!(size_of::<zext_endpoint_facts_t>() == 24);
 };
 
+impl zext_endpoint_facts_t {
+    /// `facts`, as the struct tells them; `struct_size` is the door's to state.
+    fn of(facts: EndpointFacts) -> Self {
+        Self {
+            struct_size: 0,
+            reserved_size: [0; 8 - size_of::<usize>()],
+            tries: facts.tries,
+            failed: facts.failed,
+            native: facts.cause.native,
+            kind: facts.cause.kind.code(),
+            up: facts.up,
+            reserved: [0; 2],
+        }
+    }
+}
+
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the whole struct: no program was sized
 // before any of its fields.
 unsafe impl SizedOut for zext_endpoint_facts_t {
@@ -58,8 +77,8 @@ unsafe impl SizedOut for zext_endpoint_facts_t {
 /// stands now, with no callback: nothing is sent and nothing waits.
 ///
 /// `Z_ERR_NULL` for a NULL `session` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
-/// `Z_ERR_SESSION_CLOSED` for a closed session; `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no
-/// record of its endpoints, which every one is so far. `out` is written only with `Z_OK`.
+/// `ZEXT_ERR_NOT_FOUND` for a `slot` the session has no endpoint in; `Z_ERR_SESSION_CLOSED` for a
+/// closed session. `out` is written only with `Z_OK`.
 ///
 /// # Safety
 /// `session` is a loaned session of this library, or null; `out` is null or a struct of
@@ -71,17 +90,28 @@ pub unsafe extern "C" fn zext_session_get_endpoint(
     out: *mut zext_endpoint_facts_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        if let Err(code) = Out::of(out) {
-            return code;
-        }
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
         if handle.drive.is_closed() {
             return crate::session::shut_or(engine_ref(handle), Z_ERR_SESSION_CLOSED);
         }
-        let _ = slot;
-        ZEXT_ERR_UNSUPPORTED
+        let Some(slot) = LinkSlot::new(slot) else {
+            return ZEXT_ERR_NOT_FOUND;
+        };
+        match engine_ref(handle).endpoint_facts(slot) {
+            Ok(Some(facts)) => {
+                out.put_in_line(|| zext_endpoint_facts_t::of(facts));
+                Z_OK
+            }
+            Ok(None) => ZEXT_ERR_NOT_FOUND,
+            // Closed between the look above and the engine's own.
+            Err(refused) => refusal_code(refused, Door::Entity),
+        }
     })
 }
 

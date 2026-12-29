@@ -366,6 +366,12 @@ impl NthGroup {
         }
     }
 
+    /// The place of the face table its face lies at; `None` past the address space.
+    #[cfg(feature = "call-cause")]
+    pub(super) const fn place(self) -> Option<usize> {
+        FIRST_GROUP_PLACE.checked_add(self.0)
+    }
+
     /// Its row of the config's groups.
     pub(super) const fn row(self) -> usize {
         self.0

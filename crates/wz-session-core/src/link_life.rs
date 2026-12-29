@@ -79,6 +79,8 @@ use core::ptr::addr_of_mut;
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::duty_outbox::{Duties, DutyOutbox};
+#[cfg(feature = "call-cause")]
+use crate::endpoint_tries::Came;
 use crate::face_table::FaceUp;
 #[cfg(feature = "link-settings")]
 use crate::link_settings::LifeTimes;
@@ -86,6 +88,8 @@ use crate::link_settings::LifeTimes;
 use crate::link_settings::{LinkSettings, RetryStated};
 use crate::session_state::{SessionParts, SessionState};
 use crate::session_zid::SessionZid;
+#[cfg(feature = "call-cause")]
+use crate::transport_refusal::HandshakeTold;
 use crate::transport_refusal::{EndpointAt, Refusal, TransportRefusal};
 use crate::unicast_link::{
     UnicastLinkActions, UnicastLinkEvent, UnicastLinkMachine, UnicastLinkPolicy, UnicastLinkState,
@@ -2966,6 +2970,13 @@ pub trait FaceLives: SessionParts {
     /// What the life of the face at place `at` of `faces` left of its link; `None` where no face
     /// holds the place.
     fn up_mut(faces: &mut Self::Faces, at: usize) -> Option<&mut FaceUp>;
+
+    /// Note in what `engine` keeps of the session's endpoints what the try of the one in `row` of
+    /// the endpoints the life of the face at place `at` of `faces` dials came to
+    /// (`crate::endpoint_tries`). A face whose link
+    /// is to none of the session's own, one taken off a port or handed over, notes nothing.
+    #[cfg(feature = "call-cause")]
+    fn note_try(faces: &Self::Faces, engine: &mut Self::Engine, at: usize, row: usize, came: Came);
 }
 
 /// What an engine does when the life of one of its session's faces loses its established link
@@ -3013,6 +3024,11 @@ pub trait FaceIo<P: SessionParts>: LoseIo<P> + LetGoIo<P> {
     /// ([`Effects::end_handshake`]): why it ended, read off the link before the link goes, which
     /// the look keeps as the endpoint's refusal.
     fn end_handshake(&mut self, state: &mut SessionState<P>, at: usize, row: usize) -> Refusal;
+
+    /// What the link of the face at `at` was told of the end of its handshake, read before
+    /// [`Self::end_handshake`] lets go of the link.
+    #[cfg(feature = "call-cause")]
+    fn handshake_told(&mut self, state: &SessionState<P>, at: usize) -> HandshakeTold;
 
     /// Bring the link of the face at `at` up, its handshake told completed at `now_us`
     /// ([`Effects::bring_up`]).
@@ -3102,11 +3118,20 @@ impl<P: FaceLives> SessionState<P> {
                     self.keep(at, endpoint, Refusal::NoAnswerInTime);
                 }
             }
+            #[cfg(feature = "call-cause")]
+            let told = effects
+                .end_handshake()
+                .map(|_| io.handshake_told(self, at))
+                .unwrap_or_default();
             // Why the handshake ended is read off its link before the link goes, and names the
             // endpoint the life names with the end.
             if let Some(row) = effects.end_handshake() {
                 let why = io.end_handshake(self, at, row);
                 self.keep(at, EndpointAt::Dial(row), why);
+                #[cfg(feature = "call-cause")]
+                if let Some(up) = P::up_mut(&mut self.faces, at) {
+                    up.uncounted = why.handshake_cause(told).to_bits();
+                }
             }
             if effects.lose() {
                 io.lose(self, at, effects.ends_session());
@@ -3119,7 +3144,13 @@ impl<P: FaceLives> SessionState<P> {
             }
             if effects.bring_up() {
                 io.bring_up(self, at, now_us);
+                #[cfg(feature = "call-cause")]
+                self.note_try(at, effects.from, Came::Up);
             }
+            // The failure the place keeps, of the input or of these effects, is of the endpoint the
+            // life named before it walked on.
+            #[cfg(feature = "call-cause")]
+            self.count_failure(at, effects.from);
             if effects.ends_session() {
                 return Err(SessionEnded);
             }
@@ -3151,7 +3182,13 @@ impl<P: FaceLives> SessionState<P> {
                 if spent {
                     LinkInput::DialRefused
                 } else {
-                    io.dial(self, at, row)
+                    let input = io.dial(self, at, row);
+                    // One the engine did not begin keeps no refusal, and is no try.
+                    #[cfg(feature = "call-cause")]
+                    if input != LinkInput::DialRefused || self.failure_uncounted(at) {
+                        self.note_try(at, row, Came::Tried);
+                    }
+                    input
                 }
             } else {
                 // A wait to dial again is the life's: its wake brings the engine's next look.
@@ -3171,6 +3208,29 @@ impl<P: FaceLives> SessionState<P> {
         if let Some(up) = P::up_mut(&mut self.faces, at) {
             up.keep(endpoint, why);
         }
+    }
+
+    /// Whether the place of the face at `at` keeps a failure its endpoint's record does not count.
+    #[cfg(feature = "call-cause")]
+    fn failure_uncounted(&mut self, at: usize) -> bool {
+        P::up_mut(&mut self.faces, at).is_some_and(|up| up.uncounted != 0)
+    }
+
+    /// Count the failure the place of the face at `at` keeps, of the endpoint in `row`, in that
+    /// endpoint's record, once.
+    #[cfg(feature = "call-cause")]
+    fn count_failure(&mut self, at: usize, row: usize) {
+        let word =
+            P::up_mut(&mut self.faces, at).map_or(0, |up| core::mem::take(&mut up.uncounted));
+        if let Some(why) = crate::link::LinkCause::from_bits(word) {
+            self.note_try(at, row, Came::Failed(why));
+        }
+    }
+
+    /// Note what the try of the endpoint in `row` by the life of the face at `at` came to.
+    #[cfg(feature = "call-cause")]
+    fn note_try(&mut self, at: usize, row: usize, came: Came) {
+        P::note_try(&self.faces, &mut self.engine, at, row, came);
     }
 
     /// The end of the session the life of the face at `at` asked for, with the refusal the face's
@@ -3239,7 +3299,7 @@ mod state_look_tests {
     impl FaceLives for Parts {
         fn tell(
             faces: &mut Lives,
-            _: &mut (),
+            _: &mut Noted,
             at: usize,
             input: LinkInput,
             now_us: u64,
@@ -3258,13 +3318,25 @@ mod state_look_tests {
             let gone = faces.1;
             faces.0.get_mut(at).filter(|_| !gone).map(|(_, up)| up)
         }
+
+        #[cfg(feature = "call-cause")]
+        fn note_try(_: &Lives, noted: &mut Noted, at: usize, row: usize, came: Came) {
+            noted.push((at, row, came));
+        }
     }
+
+    /// What the looks of a test's session noted of its endpoints: the face's place, the endpoint's
+    /// row and what its try came to.
+    #[cfg(feature = "call-cause")]
+    type Noted = Vec<(usize, usize, Came)>;
+    #[cfg(not(feature = "call-cause"))]
+    type Noted = ();
 
     /// The parts of a session whose faces are `Lives` and that keeps no other part.
     enum Parts {}
 
     impl SessionParts for Parts {
-        type Engine = ();
+        type Engine = Noted;
         type Faces = Lives;
         type App = Tables;
         type Departed = ();
@@ -3313,7 +3385,7 @@ mod state_look_tests {
             })
             .collect();
         SessionState {
-            engine: (),
+            engine: Noted::default(),
             faces: Lives(lives, false),
             app: *crate::built_tables::of_build::<NoCallbacks>(),
             departed: (),
@@ -3394,6 +3466,14 @@ mod state_look_tests {
             Refusal::HandshakeEnded(crate::transport_refusal::HandshakeLoss::LinkLost)
         }
 
+        #[cfg(feature = "call-cause")]
+        fn handshake_told(&mut self, _state: &SessionState<Parts>, _at: usize) -> HandshakeTold {
+            HandshakeTold {
+                end: RESET,
+                peer_close: None,
+            }
+        }
+
         fn bring_up(&mut self, state: &mut SessionState<Parts>, at: usize, _now_us: u64) {
             self.note(state, "bring_up", at, 0);
         }
@@ -3465,6 +3545,48 @@ mod state_look_tests {
             Some(true),
             "the refusal is handed out once"
         );
+    }
+
+    /// Why a test's link went in its handshake, as its session was told it.
+    #[cfg(feature = "call-cause")]
+    const RESET: crate::link::LinkCause =
+        crate::link::LinkCause::new(crate::link::LinkCauseKind::Reset, 104);
+
+    /// Each try of an endpoint is noted once by its own row: a dial refused with the refusal's
+    /// cause before the next endpoint is tried, a dial given up unanswered as a timeout, a link lost
+    /// in its handshake with what the link was told, and a link that came up as up. Turned red by a
+    /// cause noted at the row the life walked on to, one noted twice, or a handshake's end noted by
+    /// its own word where its link was told more.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn each_try_of_an_endpoint_is_noted_with_its_cause_at_its_own_row() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        let failed = |row, why| (0, row, Came::Failed(why));
+        let mut refused = state(1, 2);
+        let mut io = Io {
+            refuses: true,
+            ..Io::default()
+        };
+        let _ = refused.look(0, LinkInput::Open, 0, &mut io);
+        let why = LinkCause::new(LinkCauseKind::Refused, 0);
+        assert_eq!(
+            refused.engine,
+            [
+                (0, 0, Came::Tried),
+                failed(0, why),
+                (0, 1, Came::Tried),
+                failed(1, why)
+            ]
+        );
+        let mut lost = state(1, 1);
+        let mut io = Io::default();
+        assert_eq!(lost.look(0, LinkInput::Open, 0, &mut io), Ok(()));
+        let _ = lost.look(0, LinkInput::Ended, 0, &mut io);
+        assert_eq!(lost.engine, [(0, 0, Came::Tried), failed(0, RESET)]);
+        let mut up = state(1, 1);
+        assert_eq!(up.look(0, LinkInput::Open, 0, &mut io), Ok(()));
+        assert_eq!(up.look(0, LinkInput::Established, 0, &mut io), Ok(()));
+        assert_eq!(up.engine, [(0, 0, Came::Tried), (0, 0, Came::Up)]);
     }
 
     /// An open looked at through the state dials the face's first endpoint and begins the
@@ -3644,6 +3766,11 @@ mod state_look_tests {
         ) -> Refusal {
             self.asked.push(Asked::EndHandshake(row));
             Refusal::HandshakeEnded(crate::transport_refusal::HandshakeLoss::LinkLost)
+        }
+
+        #[cfg(feature = "call-cause")]
+        fn handshake_told(&mut self, _state: &SessionState<Parts>, _at: usize) -> HandshakeTold {
+            HandshakeTold::default()
         }
 
         fn bring_up(&mut self, _state: &mut SessionState<Parts>, _at: usize, now_us: u64) {
