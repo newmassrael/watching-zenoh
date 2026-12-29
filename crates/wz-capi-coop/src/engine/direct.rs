@@ -17247,6 +17247,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.requests_kept.let_go_input(kept);
             return false;
         };
+        // As a link's step does (`Self::step_front`). No fact of the row says whether its group is
+        // owed a write, so the place is asked.
+        #[cfg(feature = "app-transport")]
+        if self.program_drives() {
+            self.write_left(face);
+        }
         // A burst read to its bound leaves the group's mark of input for the next read's
         // wait, so that read does not wait for what the socket already holds. A read that does
         // not wait in the group's receive steps it by the run of no wait, the one loop of both. A
