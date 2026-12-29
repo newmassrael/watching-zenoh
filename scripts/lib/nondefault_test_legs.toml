@@ -9705,17 +9705,17 @@
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast-accept" = ""
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast-open" = ""
 
-# What a link answered sent and dropped unwritten as its stream failed (`link-loss-count`).
-"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c" = "wz-runtime-coop|hook|stream_link::tests::a_link_that_failed_|"
-"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c alloc" = ""
-"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c link-loss-count" = ""
-"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c session-unicast" = ""
-
 # How long a stream took nothing of what its link owes it (`reader-never-waits`): the look of a
 # session that bounds it.
 "wz-runtime-coop:stream_link::tests::a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed:ca162a3a" = "wz-runtime-coop|hook|stream_link::tests::a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed|"
 "wz-runtime-coop:stream_link::tests::a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed:ca162a3a alloc" = ""
 "wz-runtime-coop:stream_link::tests::a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed:ca162a3a reader-never-waits" = ""
+
+# What a link answered sent and dropped unwritten as its stream failed (`link-loss-count`).
+"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c" = "wz-runtime-coop|hook|stream_link::tests::a_link_that_failed_|"
+"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c link-loss-count" = ""
+"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c session-unicast" = ""
 
 # The window a session's own senders write for a link with no writer (`paced-window`): a burst
 # leaves in two writes, a one-way stream's put at the quiet floor is held to the batching time
