@@ -112,7 +112,8 @@ fn asks_of(network: &Network, member: u8) -> usize {
 /// beats alone, however many the members. A member asks again, once, at the next beat of one that opened after
 /// it asked, which heard nothing of that ask; the last to open asks once. The CONTROL is every
 /// member's token told to each member. Turned red by a JOIN ahead of every answer
-/// (`DirectSink::answer_member`), or for every member met (`DirectSink::answer_arrival`). Run under each seed of `SEEDS`.
+/// (`DirectSink::answer_member`), or for every member met (`DirectSink::answer_arrival`), or
+/// for one that answered it (`JoinDebt::answered_by`). Run under each seed of `SEEDS`.
 #[test]
 fn members_that_open_together_say_no_join_for_each_ask() {
     /// zenoh-pico's interval between two JOINs.
