@@ -3394,6 +3394,18 @@ pub fn original_default(policy: &str, original: Original) -> Option<&'static str
         .map(|(_, _, value)| *value)
 }
 
+/// Each policy whose default the owner ruled apart from zenoh-pico's own value
+/// (`owner_default` in deploy/wz-config.toml), and that value: what a session opened under
+/// the profile `zenoh-pico` holds where its ABI opens at the default. A test reads them here and
+/// lists none, so a policy ruled later is a row of each test's.
+#[cfg(test)]
+pub(crate) const RULED_DEFAULTS: &[(&str, &str)] = &[
+    ("held-publish-drop", "every-face"),
+    ("tx-held-wait", "off"),
+    ("keep-alive-pace", "tick"),
+    ("lease-beside-read", "off"),
+];
+
 /// The value of every policy, as one snapshot: what a creator resolved and handed the machines of
 /// its scope. A machine reads a policy only through the accessor of its field, never from the
 /// build. Each value lies inside the build's domain of its policy ([`PolicyValue::DOMAIN`]), and a
