@@ -2410,7 +2410,7 @@ mod tests {
             get.ended.store(ended, Ordering::Relaxed);
         }
 
-        unsafe extern "C" fn on_sample(_: *mut z_loaned_sample_t, context: *mut c_void) {
+        unsafe extern "C" fn on_sample(_: *const z_loaned_sample_t, context: *mut c_void) {
             (*context.cast_const().cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
         }
 
