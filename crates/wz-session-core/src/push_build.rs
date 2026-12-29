@@ -1482,9 +1482,14 @@ mod tests {
         let mut stack = TsStack::new(point::SEND | point::RECEIVE);
         stack.record(point::SEND, alloc::vec![1, 2], false);
         // Alone, it is the one extension of the chain, and nothing follows it.
-        let alone = build_push_outer_extensions::<Vec<ExtEntryOwned>>(None, Some(&stack))
-            .expect("within the bound")
-            .expect("a chain");
+        let alone = build_push_outer_extensions::<Vec<ExtEntryOwned>>(
+            None,
+            Some(&stack),
+            #[cfg(feature = "group-link-once")]
+            None,
+        )
+        .expect("within the bound")
+        .expect("a chain");
         assert_eq!(alone.len(), 1);
         assert_eq!(alone[0].header & 0x7f, crate::ts_stack::TS_STACK_EXT_HEADER);
         assert_eq!(read_ts_stack(alone.iter()), Some(stack.clone()));
@@ -1494,6 +1499,8 @@ mod tests {
             let both = build_push_outer_extensions::<Vec<ExtEntryOwned>>(
                 Some(QosLevel::from_raw(0x11)),
                 Some(&stack),
+                #[cfg(feature = "group-link-once")]
+                None,
             )
             .expect("within the bound")
             .expect("a chain");
