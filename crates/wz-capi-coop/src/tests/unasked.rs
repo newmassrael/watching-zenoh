@@ -181,6 +181,16 @@ impl World {
         held
     }
 
+    /// Step the session through `ms` of the clock: one that owes a full link a write does not rest.
+    #[cfg(wz_asks_again)]
+    fn stands_for(&self, ms: u64) {
+        let until_us = self.sim.clock().now_us() + ms * 1_000;
+        self.sim
+            .steps_with_time(&self.engine, 10, "the time to pass", || {
+                self.sim.clock().now_us() >= until_us
+            });
+    }
+
     /// One of the puts [`Self::stall`] fills the links with.
     fn fill(&self) -> Result<usize, FanoutError> {
         self.engine.publish_on_wire_all(
@@ -815,16 +825,12 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 }
                 let since = world.engine.nodes_came();
                 assert_eq!(of_a_column(&world.engine, 1, 600_000), Ok(2), "{case}");
-                world.sim.rest(&world.engine);
+                world.stands_for(1_000);
                 if stalled.is_empty() {
                     assert_eq!(ended(1), Some(GetOutcome::Answered), "CONTROL: {case}");
                     let next = world.engine.node_after(since, true);
                     assert_eq!(next, NextNode::Awaited, "CONTROL: {case}");
                     continue;
-                }
-                for _ in 0..20 {
-                    world.sim.clock().advance_ms(50);
-                    world.sim.rest(&world.engine);
                 }
                 assert_eq!(ended(1), None, "{case}: it stands");
                 for &n in stalled {
@@ -870,7 +876,7 @@ fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
             world.stall(&[0]);
             let since = world.engine.nodes_came();
             assert_eq!(of_a_column(&world.engine, 1, 1_000), Ok(2), "{case}");
-            world.sim.rest(&world.engine);
+            world.stands_for(100);
             assert_eq!(ended(1), None, "CONTROL: {case}: it stands");
             if lost {
                 leave_stream_beside(world.peers[0].1, Leaves::Reset);
