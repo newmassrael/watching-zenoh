@@ -514,7 +514,7 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
             Some(&(
                 ZEXT_LOG_LEVEL_WARN,
                 "z_open: the config's document states what this session does not read: \
-                 transport/unicast, adminspace/enabled, transport/unicast/accept_pending"
+                 transport/unicast, transport/unicast/accept_pending, adminspace/enabled"
                     .to_owned()
             ))
         );
