@@ -40,6 +40,11 @@ pub(super) struct Network {
     pub(super) joined: Mutex<Vec<Joined>>,
     /// The members whose stacks join no group, each from its [`Network::cut_off`].
     pub(super) cut_off: Mutex<Vec<u8>>,
+    /// The pairs of members of which the second takes nothing the first sends, while both stay
+    /// joined: a stretch of lost datagrams, longer than a lease where a test holds it so.
+    pub(super) unheard: Mutex<Vec<(u8, u8)>>,
+    /// The members whose stacks have no room for the next JOIN they send, each once per JOIN.
+    pub(super) no_room: Mutex<Vec<u8>>,
     /// How many of the joins the stacks are asked next they refuse.
     pub(super) refusals: AtomicUsize,
     /// How many times a member's stack was told to leave the group.
@@ -69,6 +74,25 @@ impl Network {
             .iter()
             .filter(|sent| **sent == member)
             .count()
+    }
+
+    /// Have `member`'s stack say its group's link takes datagrams again.
+    pub(super) fn writable(&self, member: u8) {
+        let held: Vec<_> = self
+            .joined
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|joined| joined.member == member)
+            // SAFETY: as in `MemberStack`'s send.
+            .filter_map(|joined| Some((joined.link, unsafe { joined.transport.hold() }?)))
+            .collect();
+        for (link, transport) in held {
+            let _ = transport.event(
+                link,
+                wz_session_core::app_link_table::ProgramEvent::Writable,
+            );
+        }
     }
 
     /// How many times `member`'s stack was asked to join the group.
@@ -185,6 +209,11 @@ impl AppPort for MemberStack {
             .first()
             .is_some_and(|header| header & 0x1f == T_MID_JOIN)
         {
+            let mut no_room = self.network.no_room.lock().unwrap();
+            if let Some(at) = no_room.iter().position(|member| *member == self.member) {
+                no_room.remove(at);
+                return ProgramSend::WouldBlock;
+            }
             self.network.beacons.lock().unwrap().push(self.member);
         }
         self.network
@@ -198,13 +227,16 @@ impl AppPort for MemberStack {
                 self.network.probed.lock().unwrap().push(answer);
             }
         }
+        let unheard = self.network.unheard.lock().unwrap().clone();
         let others: Vec<(LinkHandle, TransportHold)> = self
             .network
             .joined
             .lock()
             .unwrap()
             .iter()
-            .filter(|joined| joined.member != self.member)
+            .filter(|joined| {
+                joined.member != self.member && !unheard.contains(&(self.member, joined.member))
+            })
             // SAFETY: a row names a transport whose storage stands (`Joined::transport`), and it
             // is held before the lock that keeps the row is let go.
             .filter_map(|joined| Some((joined.link, unsafe { joined.transport.hold() }?)))
