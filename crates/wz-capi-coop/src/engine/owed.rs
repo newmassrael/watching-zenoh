@@ -22,6 +22,13 @@
 //! (`reply_lacks_room`, [`OwedAnswers::unheld`]), as is a refused Request's Final a link's row had no
 //! place for.
 //!
+//! A put longer than a batch may not leave before its link was told the end of the declarations it is
+//! told as it comes up, whose peer may join no fragments and end the link at a gap seen before the
+//! first Final. Where each link has a store of its own the store keeps such a put, and every put after
+//! it on that link, as it was written (`wz_keeps_puts`, [`OwedAnswers::keep_put`]): its caller goes
+//! on, and the read sends it once that end left, under the wait of the answers the link owes. The
+//! puts have rows and bytes of their own beside the replies'.
+//!
 //! Where the session's block is the system's pages (`wz_replies_by_link`) each place of the faces has a
 //! store of its own ([`LinkStores`]), so a peer that reads nothing has no reply to another refused: the
 //! open reserves their addresses, and a store's pages are touched by the first reply held in it.
@@ -45,17 +52,74 @@ use wz_session_core::query_sink::ReplyError;
 use wz_session_core::session_actions::WrittenReply;
 #[cfg(wz_owes_answers)]
 use wz_session_core::unsent_replies::UnsentReplies;
+#[cfg(wz_keeps_puts)]
+use wz_session_core::{
+    session_actions::WrittenPut,
+    unsent_replies::{FreeRoom, HeldMessage, MESSAGE_HEAD, UNSENT_BYTES, UNSENT_ROWS},
+};
+
+/// The puts a link's store keeps at most beside the replies (`Session::keep_put`).
+#[cfg(wz_keeps_puts)]
+const PUT_ROWS: usize = 64;
+/// The bytes those puts share: one value of 65,535 bytes with its head, or as many shorter ones as
+/// that holds.
+#[cfg(wz_keeps_puts)]
+const PUT_BYTES: usize = 65_535 + MESSAGE_HEAD;
+
+/// What a link's store holds: the replies its link had no room for, and the puts that wait for the
+/// end of the declarations it is told as it comes up, in the order they were made.
+#[cfg(wz_keeps_puts)]
+#[derive(Clone, Copy)]
+pub(super) enum Written {
+    Reply(WrittenReply),
+    Put(WrittenPut),
+}
+
+#[cfg(wz_keeps_puts)]
+impl HeldMessage for Written {
+    fn written_len(&self) -> usize {
+        match self {
+            Self::Reply(reply) => reply.len,
+            Self::Put(put) => put.len,
+        }
+    }
+
+    fn answers(&self) -> bool {
+        matches!(self, Self::Reply(_))
+    }
+}
+
+/// What a store holds where the build keeps no put: the replies alone.
+#[cfg(all(wz_owes_answers, not(wz_keeps_puts)))]
+pub(super) type Written = WrittenReply;
+
+/// One store of what a link had no room for or may not take yet.
+#[cfg(wz_keeps_puts)]
+type Store = UnsentReplies<Written, { UNSENT_ROWS + PUT_ROWS }, { UNSENT_BYTES + PUT_BYTES }>;
+#[cfg(all(wz_owes_answers, not(wz_keeps_puts)))]
+type Store = UnsentReplies;
+
+/// The free bytes of a link's store, lent to the writer of a put it is to keep
+/// ([`OwedAnswers::keep_put`]).
+#[cfg(wz_keeps_puts)]
+pub(super) type PutRoom<'s> = FreeRoom<'s, { UNSENT_BYTES + PUT_BYTES }>;
+
+/// Whether a put of `len` bytes with its head is one no store of the build ever has the bytes for.
+#[cfg(wz_keeps_puts)]
+pub(super) const fn past_every_store(len: usize) -> bool {
+    len > PUT_BYTES
+}
 
 /// The bytes of one link's store of replies, a constant of the build.
 #[cfg(wz_replies_by_link)]
-pub(crate) const STORE_BYTES: usize = core::mem::size_of::<UnsentReplies>();
+pub(crate) const STORE_BYTES: usize = core::mem::size_of::<Store>();
 
 /// The stores of a session each of whose links has its own: one for each place of the faces a link may
 /// take, side by side in the session's arena, which the open leaves as they were taken. A group's place
 /// has none: a group drops the reply its socket refuses.
 #[cfg(wz_replies_by_link)]
 pub(super) struct LinkStores {
-    first: core::ptr::NonNull<UnsentReplies>,
+    first: core::ptr::NonNull<Store>,
     stores: usize,
     /// The places its groups' faces lie at, right past the dial role's.
     groups: usize,
@@ -82,10 +146,8 @@ impl LinkStores {
     ) -> Self {
         const fn empty_at_zero<T: wz_session_core::bounded::ZeroEmpty>() {}
         const {
-            empty_at_zero::<UnsentReplies>();
-            assert!(
-                core::mem::align_of::<UnsentReplies>() <= wz_session_core::bounded::ARENA_ALIGN
-            );
+            empty_at_zero::<Store>();
+            assert!(core::mem::align_of::<Store>() <= wz_session_core::bounded::ARENA_ALIGN);
         }
         let bytes = stores.saturating_mul(STORE_BYTES);
         Self {
@@ -113,7 +175,7 @@ impl LinkStores {
 
     /// The store of the place `at` of the faces, where it may hold a reply: none for a group's, and
     /// none for one no reply was held in since the open left its pages waiting.
-    fn of(&mut self, at: usize) -> Option<&mut UnsentReplies> {
+    fn of(&mut self, at: usize) -> Option<&mut Store> {
         let at = self.index_of(at)?;
         #[cfg(wz_rows_late)]
         if at >= self.late.committed_rows(STORE_BYTES, self.stores) {
@@ -127,7 +189,7 @@ impl LinkStores {
 
     /// [`Self::of`] of a place a reply is to be held for, its pages committed: none where the system has
     /// no page to give, too.
-    fn lent_to_hold(&mut self, at: usize) -> Option<&mut UnsentReplies> {
+    fn lent_to_hold(&mut self, at: usize) -> Option<&mut Store> {
         #[cfg(wz_rows_late)]
         {
             let needed = self
@@ -180,7 +242,7 @@ struct Held {
     #[cfg(wz_replies_by_link)]
     replies: LinkStores,
     #[cfg(not(wz_replies_by_link))]
-    replies: UnsentReplies,
+    replies: Store,
     unheld: u64,
     expired: u64,
 }
@@ -189,7 +251,7 @@ struct Held {
 impl Held {
     /// The store the replies of the place `at` of the faces are held in: its own, or the session's one.
     #[inline(always)]
-    fn replies_at(&mut self, at: usize) -> Option<&mut UnsentReplies> {
+    fn replies_at(&mut self, at: usize) -> Option<&mut Store> {
         #[cfg(wz_replies_by_link)]
         return self.replies.of(at);
         #[cfg(not(wz_replies_by_link))]
@@ -201,7 +263,7 @@ impl Held {
 
     /// [`Self::replies_at`] of a place a reply is to be held for (`LinkStores::lent_to_hold`).
     #[inline(always)]
-    fn replies_to_hold(&mut self, at: usize) -> Option<&mut UnsentReplies> {
+    fn replies_to_hold(&mut self, at: usize) -> Option<&mut Store> {
         #[cfg(wz_replies_by_link)]
         return self.replies.lent_to_hold(at);
         #[cfg(not(wz_replies_by_link))]
@@ -591,6 +653,26 @@ impl Debts {
     #[inline(always)]
     pub(super) fn requests_wait(self) -> bool {
         owes_in(self.0) || self.0 & AMID != 0
+    }
+
+    /// Whether the face owed answers its link may be sent now: not the puts it keeps for the end of
+    /// the declarations ([`OwedAnswers::keep_put`]), which wait for no room of the link.
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    pub(super) fn owes_now(self) -> bool {
+        #[cfg(wz_keeps_puts)]
+        if self.0 & AMID != 0 {
+            return owes_in(self.0 & !REPLIES);
+        }
+        self.owes()
+    }
+
+    /// Whether puts kept for the end of the declarations are all the look for what the link is owed
+    /// would visit the face for, and that end is owed still.
+    #[cfg(wz_keeps_puts)]
+    #[inline(always)]
+    pub(super) fn stands_behind_end(self) -> bool {
+        self.0 & AMID != 0 && self.0 & LOOKED == REPLIES
     }
 
     /// Whether the face's link owed its peer the end of the declarations
@@ -1071,7 +1153,7 @@ impl OwedAnswers {
                 |place: &mut MaybeUninit<Held>| {
                     let held = place.as_mut_ptr();
                     #[cfg(not(wz_replies_by_link))]
-                    let stores = UnsentReplies::none_held();
+                    let stores = Store::none_held();
                     addr_of_mut!((*held).replies).write(stores);
                     addr_of_mut!((*held).unheld).write(0);
                     addr_of_mut!((*held).expired).write(0);
@@ -1115,7 +1197,10 @@ impl OwedAnswers {
     ) -> Result<(), ReplyError> {
         let mut held = self.held.lock();
         let kept = match held.replies_to_hold(to.place()) {
+            #[cfg(not(wz_keeps_puts))]
             Some(replies) => replies.hold(to, write),
+            #[cfg(wz_keeps_puts)]
+            Some(replies) => replies.hold_in_share(to, |out| write(out).map(Written::Reply)),
             None => Err(ReplyError::NoRoom),
         };
         match kept {
@@ -1123,14 +1208,68 @@ impl OwedAnswers {
             Err(ReplyError::Unwritable) => return Err(ReplyError::Unwritable),
             Err(_) => return Err(ReplyError::NoRoom),
         }
+        self.held_one(mark);
+        Ok(())
+    }
+
+    /// A message was held for `mark`'s face, under the store's lock: the mark before.
+    #[inline(always)]
+    fn held_one(&self, mark: &OwesMark) -> usize {
         // A Final left past its wait is no reply's: the first one held behind it waits as any does, and
         // the Final with it.
         if !mark.holds_replies() && mark.word().waits_late() {
             self.mark_row(mark);
             self.take_late(mark);
         }
-        self.marking(|| mark.note(REPLIES));
-        Ok(())
+        self.marking(|| mark.note(REPLIES))
+    }
+
+    /// Keep a put for the link of generation `to` names, behind what its place's store holds, which
+    /// `write` writes into the bytes it asks of those free: `None` where a row or the bytes lack, or
+    /// `write` wrote none, and else whether the link still owed the end of its declarations as it was
+    /// kept, which sends it as it leaves (`Session::note_owing`): past that nothing would.
+    #[cfg(wz_keeps_puts)]
+    pub(super) fn keep_put(
+        &self,
+        to: UnsentFinal,
+        mark: &OwesMark,
+        write: impl FnOnce(PutRoom<'_>) -> Option<WrittenPut>,
+    ) -> Option<bool> {
+        let mut held = self.held.lock();
+        let store = held.replies_to_hold(to.place())?;
+        store
+            .hold_beside(to, |room| {
+                write(room).map(Written::Put).ok_or(ReplyError::NoRoom)
+            })
+            .ok()?;
+        Some(self.held_one(mark) & AMID != 0)
+    }
+
+    /// Whether the message place `at` has held first is a put (`Self::keep_put`): puts are held
+    /// before the end of the link's declarations and replies after it, so none is behind a reply.
+    #[cfg(wz_keeps_puts)]
+    pub(super) fn put_first_at(&self, at: usize) -> bool {
+        let mut held = self.held.lock();
+        held.replies_at(at)
+            .and_then(|store| store.first_at(at))
+            .is_some_and(|(_, written, _)| matches!(written, Written::Put(_)))
+    }
+
+    /// Let go of the puts place `at` has held first, whose link takes no more of them: how many.
+    #[cfg(wz_keeps_puts)]
+    pub(super) fn let_go_puts_at(&self, at: usize, mark: &OwesMark) -> u32 {
+        let mut held = self.held.lock();
+        let Some(store) = held.replies_at(at) else {
+            return 0;
+        };
+        let mut puts = 0u32;
+        while matches!(store.first_at(at), Some((_, Written::Put(_), _))) {
+            puts = puts.saturating_add(1);
+            if !store.let_go_first_at(at) {
+                self.unmarked(mark.take(REPLIES), REPLIES);
+            }
+        }
+        puts
     }
 
     /// Keep `to`, the Final of a Request a read of `mark`'s face refused for want of a row, in the
@@ -1294,7 +1433,7 @@ impl OwedAnswers {
         at: usize,
         mark: &OwesMark,
         of: &UnsentFinal,
-        send: impl FnOnce(&WrittenReply, &[u8]) -> Sent,
+        send: impl FnOnce(&Written, &[u8]) -> Sent,
     ) -> Option<Sent> {
         let mut held = self.held.lock();
         let replies = held.replies_at(at)?;
@@ -1343,6 +1482,8 @@ mod tests {
     use super::*;
     use wz_session_core::sample::QosLevel;
     use wz_session_core::stats::NetworkStatsClass;
+    #[cfg(not(wz_keeps_puts))]
+    use wz_session_core::unsent_replies::HeldMessage;
     use wz_session_core::unsent_replies::{UNSENT_BYTES, UNSENT_ROWS};
 
     /// A store made in a box, as the engine's place makes it.
@@ -1355,7 +1496,7 @@ mod tests {
     #[cfg(wz_replies_by_link)]
     fn stores() -> LinkStores {
         const PLACES: usize = 5;
-        let stores: alloc::boxed::Box<[MaybeUninit<UnsentReplies>]> =
+        let stores: alloc::boxed::Box<[MaybeUninit<Store>]> =
             (0..PLACES).map(|_| MaybeUninit::zeroed()).collect();
         LinkStores {
             first: core::ptr::NonNull::from(alloc::boxed::Box::leak(stores)).cast(),
@@ -1516,7 +1657,7 @@ mod tests {
         assert!(held.is_ok());
         let mut seen = None;
         let sent = owed.send_first_at(3, &three, &first, |written, bytes| {
-            seen = Some(bytes.get(..written.len).map(<[u8]>::to_vec));
+            seen = Some(bytes.get(..written.written_len()).map(<[u8]>::to_vec));
             Sent::Took
         });
         assert_eq!(sent, Some(Sent::Took));
@@ -1583,7 +1724,7 @@ mod tests {
         assert!(first_of_3.same_query(&first));
         let mut seen = None;
         let sent = owed.send_first_at(3, &three, &first, |written, bytes| {
-            seen = Some((written.len, bytes.first().copied()));
+            seen = Some((written.written_len(), bytes.first().copied()));
             Sent::Took
         });
         assert_eq!(sent, Some(Sent::Took));
@@ -1598,7 +1739,7 @@ mod tests {
             "the oldest of the place is another query's"
         );
         let sent = owed.send_first_at(3, &three, &first, |written, bytes| {
-            seen = Some((written.len, bytes.first().copied()));
+            seen = Some((written.written_len(), bytes.first().copied()));
             Sent::Took
         });
         assert_eq!(sent, Some(Sent::Took));
@@ -1660,7 +1801,7 @@ mod tests {
         let mut seen = alloc::vec::Vec::new();
         for _ in 0..2 {
             let sent = owed.send_first_at(3, &three, &first, |written, bytes| {
-                seen.push((written.len, bytes.to_vec()));
+                seen.push((written.written_len(), bytes.to_vec()));
                 Sent::NoRoom
             });
             assert_eq!(sent, Some(Sent::NoRoom));

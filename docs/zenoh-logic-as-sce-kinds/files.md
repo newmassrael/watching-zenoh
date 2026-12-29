@@ -400,6 +400,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/dtls_keys.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/final_first.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/final_first/kept.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/first_values.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/fragment_pacing.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/gap_after_sync.rs` | excluded: test | Test-only file by its name. |

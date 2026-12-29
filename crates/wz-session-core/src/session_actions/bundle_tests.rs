@@ -5955,6 +5955,79 @@ mod lent_frame_refusal {
         }
     }
 
+    /// A put written ahead and sent later, by its parts and by the head a take kept, leaves as the
+    /// frame a put of the key's whole text makes, with every field a body carries and with none, and
+    /// is not written into less room than it is told it needs. Turned red by a key left named by its
+    /// id, or by a field of the header or of how it rides dropped on the way
+    /// (`SessionLinkActions::write_kept_put`, `crate::lent_push::name_whole`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_put_written_ahead_leaves_as_the_literal_put() {
+        use crate::session_actions::{EgressAsk, HeadPut, KeptKey, KeptPut, PushAsk};
+        let long = [0x5a_u8; 200];
+        let text = "home/head/of/a/key";
+        for (raw, id) in [
+            (crate::sample::QosLevel::DEFAULT.raw, 1),
+            (0x1a, 0x80),
+            (0x05, crate::wire_id::ExprId::MAX),
+        ] {
+            let qos = crate::sample::QosLevel::from_raw(raw);
+            let send = super::super::SendAs {
+                reliable: raw & 1 == 0,
+                express: raw & 2 != 0,
+                priority: qos.priority(),
+            };
+            let mapped = crate::wire_key::MappedId::new(id).expect("not zero");
+            let key =
+                crate::named_key::NamedKey::under(text, crate::named_key::Prefix::of(mapped, text))
+                    .expect("a key under its declaration");
+            let meta = crate::metadata::PushMetadata {
+                qos: Some(qos),
+                ..Default::default()
+            };
+            for value in [&b""[..], &long[..]] {
+                let parts = || super::super::PushParts {
+                    kind: crate::sample::SampleKind::Put,
+                    value: crate::byte_run::RunRef::of(value),
+                    meta: &meta,
+                };
+                let literal = crate::named_key::NamedKey::literal(text).expect("a key");
+                let want = one_frame(&|actions| {
+                    actions
+                        .send_put(literal, parts(), send, PushAsk::Send(EgressAsk::Admission))
+                        .map(|sent| sent.map(|_| ()))
+                });
+                let by_parts = one_frame(&|actions| {
+                    let mut room = [0u8; 300];
+                    let written =
+                        actions.write_put(key, parts(), send, |len| room.get_mut(..len))?;
+                    Some(actions.send_written_put(&written, room.get(..written.len)?))
+                });
+                assert_eq!(
+                    by_parts,
+                    want,
+                    "parts, qos {raw:#04x}, {} bytes",
+                    value.len()
+                );
+                let kept = parts().kept_head(key).expect("a key an id names whole");
+                let kept_key = KeptKey::of(|| Some(key)).expect("the key it is on");
+                let put = HeadPut::of(kept, parts().value);
+                let put = KeptPut::of(kept_key, &put, &None, send, ());
+                let by_head = one_frame(&|actions| {
+                    let mut room = [0u8; 300];
+                    let written = actions.write_kept_put(text, &put, |len| room.get_mut(..len))?;
+                    assert_eq!(
+                        actions.write_kept_put(text, &put, |_| None),
+                        None,
+                        "no room for it"
+                    );
+                    Some(actions.send_written_put(&written, room.get(..written.len)?))
+                });
+                assert_eq!(by_head, want, "head, qos {raw:#04x}, {} bytes", value.len());
+            }
+        }
+    }
+
     /// A write that brings a body, sent from the head its link kept, leaves as the frame its parts
     /// make with no head: a stamp, an encoding, an attachment, a payload in two pieces, a Del, and
     /// all of them at once, with a QoS byte that rides and the one that does not. The CONTROL is
