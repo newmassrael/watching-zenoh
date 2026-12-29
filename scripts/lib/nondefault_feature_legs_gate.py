@@ -277,6 +277,19 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ),
         ),
     ),
+    ("wz-runtime-coop", "link-write-filter"): Exemption(
+        "lane",
+        "what a link states of the write filters, told to its actions as the link is made, which "
+        "the cooperative engine forwards its `link-write-filter` to; the engine's leg with it "
+        "sends puts and gets on links that state one",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/link-write-filter"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::filter_scope:::58cddb3c link-write-filter" = ""',
+            ),
+        ),
+    ),
     ("wz-runtime-coop", "key-wire-forms"): Exemption(
         "lane",
         "the key-wire form of each link a session's transport state holds, which the "

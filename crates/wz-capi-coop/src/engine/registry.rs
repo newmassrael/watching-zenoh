@@ -1293,6 +1293,27 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         })
     }
 
+    // Out of line, as `any_untold` is.
+    #[cfg(feature = "link-write-filter")]
+    #[inline(never)]
+    fn any_unfiltered(
+        &self,
+        links: wz_session_core::link_restriction::RowLinks,
+        asked: impl Fn(usize) -> bool,
+    ) -> bool {
+        standing(self).any(|(at, place)| {
+            place.held
+                && matches!(
+                    place.life.phase(),
+                    wz_session_core::link_life::LinkPhase::Up
+                )
+                && links.admits(super::link_sets::face_link(&place.row))
+                && place.row.write_filter
+                    == Some(wz_session_core::link_settings::LinkWriteFilter::Off)
+                && asked(at)
+        })
+    }
+
     // Out of line: asked of a token whose key another row of the session holds, which few are.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     #[inline(never)]
@@ -1399,6 +1420,15 @@ pub(super) trait FaceSets {
         &self,
         links: wz_session_core::link_restriction::RowLinks,
         told_all: ToldAll,
+        asked: impl Fn(usize) -> bool,
+    ) -> bool;
+
+    /// Whether a face that is up, whose link `links` admits and whose place `asked` takes, is on a
+    /// link that states no write is held back from it (`FaceRow::write_filter`).
+    #[cfg(feature = "link-write-filter")]
+    fn any_unfiltered(
+        &self,
+        links: wz_session_core::link_restriction::RowLinks,
         asked: impl Fn(usize) -> bool,
     ) -> bool;
 
@@ -2480,6 +2510,28 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
             #[cfg(feature = "publish-target")]
             Some(node) => self.names.is_some_and(|names| names(self.faces, at, node)),
             // No face is any node's where the engine reads no node.
+            #[cfg(not(feature = "publish-target"))]
+            Some(_) => {
+                let _ = at;
+                false
+            }
+        })
+    }
+
+    #[cfg(feature = "link-write-filter")]
+    fn unfiltered(
+        &self,
+        links: wz_session_core::link_restriction::RowLinks,
+        node: Option<&[u8]>,
+    ) -> bool {
+        #[cfg(feature = "router")]
+        if self.routed.is_some() {
+            return false;
+        }
+        self.faces.any_unfiltered(links, |at| match node {
+            None => true,
+            #[cfg(feature = "publish-target")]
+            Some(node) => self.names.is_some_and(|names| names(self.faces, at, node)),
             #[cfg(not(feature = "publish-target"))]
             Some(_) => {
                 let _ = at;
@@ -3730,10 +3782,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         let asking = false;
         let mut from = 0;
         let beside = loop {
-            let Some((other, _)) = faces.next_standing(from) else {
+            let Some((other, ..)) = next_beside(faces, token, from) else {
                 break false;
             };
-            if (asking || row.owed().owes(other)) && faces.token_beside(token, other).is_some() {
+            if asking || row.owed().owes(other) {
                 break true;
             }
             from = other.saturating_add(1);
@@ -3905,17 +3957,36 @@ fn read_before(
     key: &str,
 ) -> bool {
     let mut from = 0;
-    while let Some((place, set)) = faces.next_standing(from).filter(|(at, _)| *at < token.0) {
+    while let Some((place, set, id)) =
+        next_beside(faces, token, from).filter(|(at, ..)| *at < token.0)
+    {
         from = place.saturating_add(1);
-        let held = known.reads(place, set)
-            && faces
-                .token_beside(token, place)
-                .is_some_and(|id| set.peer.tokens().holds(id, key, known.given));
-        if held {
+        if known.reads(place, set) && set.peer.tokens().holds(id, key, known.given) {
             return true;
         }
     }
     false
+}
+
+/// The first face from the place `from` on whose peer is the node that declared `token` too, a place
+/// and the id its rows hold it under: its place, its set and the id its rows hold the token under
+/// ([`FaceSets::token_beside`]).
+// Out of line: a snapshot's answer and a walk of the tokens the session knows go by this one walk.
+#[cfg(all(feature = "liveliness", wz_counts_others))]
+#[cold]
+#[inline(never)]
+fn next_beside(
+    faces: &impl FaceSets,
+    token: (usize, u64),
+    mut from: usize,
+) -> Option<(usize, &FaceRow, u64)> {
+    loop {
+        let (place, set) = faces.next_standing(from)?;
+        if let Some(id) = faces.token_beside(token, place) {
+            return Some((place, set, id));
+        }
+        from = place.saturating_add(1);
+    }
 }
 
 /// The id and the key of the next of the session's own tokens, from the row `row` of `app`'s tables
@@ -4478,6 +4549,16 @@ pub(super) mod test_faces {
                         && !super::face_told_all(face, at, told_all)
                         && asked(at)
                 })
+        }
+
+        /// The sets a test lays out are of no link.
+        #[cfg(feature = "link-write-filter")]
+        fn any_unfiltered(
+            &self,
+            _: wz_session_core::link_restriction::RowLinks,
+            _: impl Fn(usize) -> bool,
+        ) -> bool {
+            false
         }
 
         /// The sets a test lays out name no node.
