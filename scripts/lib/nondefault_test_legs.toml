@@ -5399,6 +5399,19 @@
 "wz-capi-coop:tests::transport_mode:::e1936ebc transport-lowlatency" = ""
 "wz-capi-coop:tests::transport_mode:::e1936ebc transport-qos" = ""
 
+# A value a session says both on a link and through a group (`group-link-once`), handed once by the
+# policy and twice without it, with the subscribers that hear some links alone (`link-sets`).
+"wz-capi-coop:tests::two_ways:::2d581cc0" = "wz-capi-coop|hook|tests::two_ways::|"
+"wz-capi-coop:tests::two_ways:::2d581cc0 app-transport" = ""
+"wz-capi-coop:tests::two_ways:::2d581cc0 declare" = ""
+"wz-capi-coop:tests::two_ways:::2d581cc0 face-send-places" = ""
+"wz-capi-coop:tests::two_ways:::2d581cc0 group-link-once" = ""
+"wz-capi-coop:tests::two_ways:::2d581cc0 link-sets" = ""
+"wz-capi-coop:tests::two_ways:::2d581cc0 listen" = ""
+"wz-capi-coop:tests::two_ways:::2d581cc0 push" = ""
+"wz-capi-coop:tests::two_ways:::2d581cc0 query" = ""
+"wz-capi-coop:tests::two_ways:::2d581cc0 queryable" = ""
+
 # How long a message that may not be dropped waits for room on the links it goes out on, each for
 # its own statement's (`link-times`): where each face has a send place and where the session has the
 # one send lock (no `face-send-places`).
@@ -5646,6 +5659,7 @@
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
 "wz-capi-pico:*:24b1f6a5 group-answer-resume" = ""
 "wz-capi-pico:*:24b1f6a5 group-join-retry" = ""
+"wz-capi-pico:*:24b1f6a5 group-link-once" = ""
 "wz-capi-pico:*:24b1f6a5 group-own-source-filter" = ""
 "wz-capi-pico:*:24b1f6a5 group-port-kept" = ""
 "wz-capi-pico:*:24b1f6a5 group-rx-burst" = ""
@@ -11250,6 +11264,16 @@
 "wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba request-put-del" = ""
 "wz-session-core:network_message::request_read::tests::a_crossed_query_is_read_past_and_left_unjudged:b22c9dba storage-profile" = ""
 
+# The number both copies of a put carry (`group-link-once`): what a session keeps of it, its place
+# in a publication and its read off one, each test named for the number.
+"wz-session-core:number:47e55521" = "wz-session-core|hook|number|"
+"wz-session-core:number:47e55521 group-link-once" = ""
+"wz-session-core:number:47e55521 pubsub-delete" = ""
+"wz-session-core:number:47e55521 pubsub-put" = ""
+"wz-session-core:number:47e55521 rx-push" = ""
+"wz-session-core:number:47e55521 session-unicast" = ""
+"wz-session-core:number:47e55521 storage-profile" = ""
+
 # The group session's core with the three declaration planes and no Put body op
 # (`session-multicast` and the peer-declare registries, without `pubsub-put` or
 # `pubsub-delete`). Every other row that compiles the observer's cross-talk tests has a Put
@@ -11308,6 +11332,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-joins-group" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-ext-body-rules" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-link-once" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-tx-coalesce" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-regions" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-sieve" = ""
