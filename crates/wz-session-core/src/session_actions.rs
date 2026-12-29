@@ -3005,13 +3005,13 @@ pub enum UnsentShared {
 macro_rules! answer_no_room {
     (
         $actions:ident, $route:expr, $reliability:expr, $priority:expr, $count:expr,
-        lane_held: $lane_held:expr, of_group: $of_group:expr, droppable: $droppable:expr,
-        told: $told:expr, messages: $messages:expr $(,)?
+        asked: $asked:expr, lane_held: $lane_held:expr, of_group: $of_group:expr,
+        droppable: $droppable:expr, told: $told:expr, messages: $messages:expr $(,)?
     ) => {{
         #[cfg(feature = "transport-stats")]
         Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
         #[cfg(feature = "call-cause")]
-        crate::write_failure::no_room();
+        crate::write_failure::no_room($asked);
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let of_group = $of_group;
         // Lost on the link it was for, whatever its sender is told: it may have left on another. A
@@ -13265,6 +13265,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     wire_reliability,
                     priority,
                     _count,
+                    asked: matches!(pushed, Pushed::Written(_)),
                     lane_held: held_dropped,
                     of_group: stage.is_group(),
                     droppable: droppable,
@@ -18619,6 +18620,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             _reliability,
             priority,
             message.count,
+            asked: false,
             lane_held: false,
             of_group: stage.is_group(),
             droppable: droppable,
