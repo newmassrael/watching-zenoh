@@ -1961,6 +1961,8 @@ LIMIT_STORAGES = ("capacity", "quota", "both", "build-constant")
 LIMIT_BUILD_CONSTANT = "build-constant"
 # The storages only the build decides, which no snapshot holds and no `read` names.
 LIMIT_BUILD_ONLY = ("capacity", LIMIT_BUILD_CONSTANT)
+# The storages by which a limit sizes nothing.
+LIMIT_SIZES_NOTHING = ("quota", LIMIT_BUILD_CONSTANT)
 # A storage profile that does not read the limit binds it at no stage.
 LIMIT_BINDINGS = BINDINGS + ("none",)
 # What a limit's value is to the code (deploy/wz-config.toml, "Limits"): a bound, which a build
@@ -2488,8 +2490,8 @@ def per_derivation_problems(lim: dict, source: dict, each: int, plus: int) -> li
 def validate_limit_presets(data: dict) -> list[str]:
     """A limit's pico preset lowers it to a bound zenoh-pico itself has, a constant or a structure of
     its build: a positive integer the limit admits, under its default, with a reason that cites that
-    bound in zenoh-pico's source in the anchored form. A build constant (`LIMIT_BUILD_CONSTANT`) sizes
-    nothing, so its preset may be over its default too, and its reason cites what zenoh-pico does there. A limit zenoh-pico bounds by no count has
+    bound in zenoh-pico's source in the anchored form. A parameter that sizes nothing
+    (`LIMIT_SIZES_NOTHING`) may have a preset over its default too, and its reason cites what zenoh-pico does there. A limit zenoh-pico bounds by no count has
     none, and neither has a limit a zenoh-pico value switch anchors to: its default is pico's own
     constant."""
     import upstream_citation_anchor_gate as anchors
@@ -2522,7 +2524,8 @@ def validate_limit_presets(data: dict) -> list[str]:
             out.append(f"{where}: `pico_preset.value` is not a positive integer")
         elif isinstance(default, int) and value == default:
             out.append(f"{where}: its pico preset {value} is its default, so it states nothing")
-        elif isinstance(default, int) and value > default and lim.get("storage") != LIMIT_BUILD_CONSTANT:
+        elif isinstance(default, int) and value > default and not (
+                lim.get("kind") == "parameter" and lim.get("storage") in LIMIT_SIZES_NOTHING):
             out.append(f"{where}: its pico preset {value} is not under its default {default}; a "
                        f"preset only lowers what the default sizes")
         elif lim.get("kind") == "parameter" and isinstance(lim.get("range"), list) \
@@ -13345,10 +13348,16 @@ def cmd_selftest() -> int:
            any("not under its default" in p for p in preset_problems({"value": 5, "reason": "r"})))
     expect("a pico preset that is the default is refused",
            any("states nothing" in p for p in preset_problems({"value": 4, "reason": "r"})))
-    expect("a pico preset of a constant of the build, which sizes nothing, may be over the default",
-           validate_limit_presets({"limit": [{**sample["limit"][0], "storage": LIMIT_BUILD_CONSTANT,
-                                              "pico_preset": {"value": 5, "reason": pico_bound}}],
-                                   "upstream_switch": []}) == [])
+    def preset_over(kind: str, storage: str) -> list[str]:
+        return validate_limit_presets({"limit": [{**sample["limit"][0], "kind": kind, "storage": storage,
+                                                  "pico_preset": {"value": 5, "reason": pico_bound}}],
+                                       "upstream_switch": []})
+
+    expect("a pico preset of a parameter that sizes nothing may be over the default",
+           [preset_over("parameter", storage) for storage in ("quota", LIMIT_BUILD_CONSTANT)] == [[], []])
+    expect("a pico preset over the default of a bound, or of a parameter that sizes storage, is refused",
+           all(any("not under its default" in p for p in preset_over(kind, storage))
+               for kind, storage in (("bound", "quota"), ("parameter", "both"), ("parameter", "capacity"))))
     expect("a pico preset without a reason is refused",
            any("no reason" in p for p in preset_problems({"value": 2})))
     def count_problems(**lim: object) -> list[str]:

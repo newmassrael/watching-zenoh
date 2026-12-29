@@ -3215,11 +3215,11 @@ impl<'k> KeyBeside<'k> {
     }
 }
 
-/// What the heads of a frame and of the two messages it holds ([`KeyBeside`]) take past their
-/// texts, at most: the frame's (its header, a 64-bit number and its QoS), and each message's (its
+/// What the heads of a frame and of the two messages it holds
+/// ([`SessionLinkActions::frame_holds`]) take past their texts, at most: the frame's (its header, a 64-bit number and its QoS), and each message's (its
 /// header, the interest it answers and its QoS, its body's header, id, key id and length, and what
 /// a queryable or an interest says past them).
-#[cfg(wz_key_beside)]
+#[cfg(wz_data_send)]
 const BESIDE_HEADS: usize = 128;
 
 /// How a send of the caller's own on a session asks its link for room
@@ -3319,7 +3319,7 @@ impl PushParts<'_> {
         key: crate::named_key::NamedKey<'_>,
     ) -> Option<crate::lent_push::KeptHead> {
         self.form()?;
-        if !self.meta.carries_no_ts_stack() {
+        if !self.meta.outer_chain_is_qos_alone() {
             return None;
         }
         crate::lent_push::PutHead::on(key.wire(), push_qos(self.meta.qos))
@@ -4443,6 +4443,12 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Token, Some(keyexpr)) {
             return Ok(());
         }
+        #[cfg(all(feature = "shared-key-ids", feature = "declare-token"))]
+        if let Some(sent) =
+            self.answer_by_shared_id(DeclaredKind::Token, token_id, keyexpr, false, interest_id)
+        {
+            return sent;
+        }
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::TokenReply {
             token_id,
             keyexpr,
@@ -4502,6 +4508,16 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Subscriber, Some(keyexpr)) {
             return Ok(());
         }
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(sent) = self.answer_by_shared_id(
+            DeclaredKind::Subscriber,
+            subscriber_id,
+            keyexpr,
+            false,
+            interest_id,
+        ) {
+            return sent;
+        }
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::SubscriberReply {
             interest_id,
             subscriber_id,
@@ -4540,6 +4556,16 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         #[cfg(feature = "reply-egress-gate")]
         if self.answer_refused(crate::judged::DeclareArm::Queryable, Some(keyexpr)) {
             return Ok(());
+        }
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(sent) = self.answer_by_shared_id(
+            DeclaredKind::Queryable,
+            queryable_id,
+            keyexpr,
+            complete,
+            interest_id,
+        ) {
+            return sent;
         }
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::QueryableReply {
             interest_id,
@@ -7645,7 +7671,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// says of a link whose stack counts nothing of its peer that the peer still reads.
     #[inline(never)]
     pub fn frames_numbered(&self) -> u32 {
-        self.tx.conduits.numbered() as u32
+        // By way of the wire's word, one width in every build, as the count is of the build's.
+        crate::sn::to_wire(self.tx.conduits.numbered()) as u32
     }
 
     /// How many fragments left of the chain a send place of this session keeps for `sender`
@@ -11676,6 +11703,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
     }
 
+    /// This link leaves its node's books once it was told its end ([`Self::tell_link_end`]) and is
+    /// read on: they refuse a dial role's link beside one established to its node, and this one
+    /// carries nothing more to it. By a step of the link's own loop, which alone reaches the lease
+    /// while the link lives. A link whose writer a write found gone stays in them until it goes.
+    #[cfg(all(
+        feature = "link-admission",
+        feature = "session-unicast-accept",
+        target_has_atomic = "ptr"
+    ))]
+    pub(crate) fn leave_books_told(&self) {
+        if self.link_end_owed() && self.end_cause().kind == crate::link::LinkCauseKind::ClosedHere {
+            self.release_link_admission();
+        }
+    }
+
     /// The node this link's admission was last asked about, whatever the answer: the remote of a
     /// link that was refused for it, which [`Self::peer_zid`] may not name yet (an initiator
     /// refused at the InitAck has not taken the Init that carried the zid). `None` before the
@@ -12210,6 +12252,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             cause.kind,
             LinkCauseKind::ClosedByPeer | LinkCauseKind::Timeout
         );
+        // An end inside a frame is the peer's end of its stream too.
+        #[cfg(feature = "call-cause")]
+        let left = left || matches!(cause.kind, LinkCauseKind::MidFrame);
         if first.is_ok() && left {
             if let Some(link) = self.link.tx.hold() {
                 link.peer_gone();
@@ -15612,16 +15657,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             {
                 return false;
             }
-            let class = crate::transport_tx::FrameClass::Reliable;
-            let (budget, _) = self.link.tx.limits.frame(class);
-            text.checked_add(BESIDE_HEADS)
-                .is_some_and(|both| both <= budget)
+            self.frame_holds(text)
         }
         #[cfg(not(wz_key_beside))]
         {
             let _ = text;
             false
         }
+    }
+
+    /// Whether one reliable frame of the link holds two messages whose texts take `text` bytes
+    /// together.
+    #[cfg(wz_data_send)]
+    pub fn frame_holds(&self, text: usize) -> bool {
+        let class = crate::transport_tx::FrameClass::Reliable;
+        let (budget, _) = self.link.tx.limits.frame(class);
+        text.checked_add(BESIDE_HEADS)
+            .is_some_and(|both| both <= budget)
     }
 
     /// See [`Self::dispatch_push`]. The OAM-LINKSTATE TX path (c3d
@@ -16281,6 +16333,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             },
             None => (parts, send),
         };
+        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
+        let mut bare = None;
+        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
+        let parts = PushParts {
+            meta: self.numbered_meta(
+                (key.wire().id(), key.wire().suffix()),
+                parts.kind,
+                &parts.value,
+                parts.meta,
+                send.reliable,
+                &mut bare,
+            ),
+            ..parts
+        };
         let form = parts.form()?;
         if self.rewrites_originated_keys() {
             return None;
@@ -16315,6 +16381,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             encode,
         );
         Some(self.send_push_message(&message, send.express, ask))
+    }
+
+    /// `meta` as this link or group sends a publication of `key`, `kind` and `value` with it: without
+    /// the number of one sent both ways, where it would cost this way a frame
+    /// ([`crate::lent_push::numbered_within`]). One that is not open sends neither.
+    #[cfg(all(
+        feature = "group-link-once",
+        feature = "storage-profile",
+        feature = "codec-push",
+        feature = "alloc"
+    ))]
+    pub fn numbered_meta<'p>(
+        &self,
+        (mapping_id, suffix): (crate::wire_id::ExprId, Option<&str>),
+        kind: crate::sample::SampleKind,
+        value: &crate::byte_run::RunRef<'_>,
+        meta: &'p crate::metadata::PushMetadata<'p>,
+        reliable: bool,
+        bare: &'p mut Option<crate::metadata::PushMetadata<'p>>,
+    ) -> &'p crate::metadata::PushMetadata<'p> {
+        if meta.way_number.is_none() {
+            return meta;
+        }
+        let class = crate::reliability::Reliability::from_reliable_bool(reliable);
+        match self.negotiated_tx_limits_for(class) {
+            Some((mtu, _)) => {
+                crate::lent_push::numbered_within(mapping_id, suffix, kind, value, meta, mtu, bare)
+            }
+            None => meta,
+        }
     }
 
     /// The class a Push of `kind` on `key`, `len` bytes of payload with `meta` beside them, is
@@ -18208,6 +18304,47 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     .note_request(rid, key.id, key.suffix, key.senders, from_router)
             });
         }
+    }
+
+    /// Answer Interest `interest_id` with the entity `id` of `kind` on `keyexpr`, named by an id
+    /// of the dictionary as this link names it in a declaration (`Self::key_wire_on_link`): what
+    /// its send came to, and `None` with nothing sent where the link names it otherwise, whose
+    /// answer carries the key whole. An answer under any other name than the dictionary's would
+    /// ask its reader for a declaration it may not hold. A session whose namespace prefixes its
+    /// keys answers whole, as an id of the dictionary names the key without the prefix.
+    #[cfg(all(
+        feature = "shared-key-ids",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        ),
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    #[inline(never)]
+    fn answer_by_shared_id(
+        &self,
+        kind: DeclaredKind,
+        id: u64,
+        keyexpr: &str,
+        complete: bool,
+        interest_id: u64,
+    ) -> Option<crate::response_sink::ReplySent> {
+        if self.rewrites_originated_keys() {
+            return None;
+        }
+        let crate::shared_key_ids::KeyWire::Shared {
+            id: mapping_id,
+            suffix,
+        } = self.key_wire_on_link(keyexpr)
+        else {
+            return None;
+        };
+        let what = kind.declared(id, mapping_id, suffix, complete);
+        let written = what
+            .written_as(self.declare_form())
+            .in_interest(Some(interest_id));
+        Some(self.dispatch_written(written, None))
     }
 
     /// `response` with its key as the link's key ids say a reply names it: the request's id and

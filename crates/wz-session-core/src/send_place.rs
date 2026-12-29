@@ -649,9 +649,10 @@ pub enum Rides {
     #[cfg(feature = "transport-batching")]
     HeldReply = 1 << 1 | 1,
     /// A body that lays out two messages of the session's, a key expression's beside the one made
-    /// on it (`SessionLinkActions::dispatch_beside`): both are lost with their frame
+    /// on it (`SessionLinkActions::dispatch_beside`), or a declaration ahead of its end
+    /// (`multicast_tx::multicast_tx_declaration_behind`): both are lost with their frame
     /// ([`LostMessages::all`]).
-    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    #[cfg(feature = "link-loss-count")]
     Pair = 2 << 1,
 }
 
@@ -1626,9 +1627,10 @@ impl PlaceState {
         &mut self,
         io: &mut IoOf<'_, L, W>,
     ) -> PlaceOffer {
-        let lane = self.lane();
+        // Ahead of the lane, which the frame would keep across the call.
         #[cfg(feature = "link-loss-count")]
         io.wire.carries(self.loss.carries(self.messages));
+        let lane = self.lane();
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
             let batch = crate::compression::compress_batch(io.lend.written(self.len));

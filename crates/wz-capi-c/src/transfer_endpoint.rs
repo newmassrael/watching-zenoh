@@ -360,8 +360,7 @@ mod port {
                         held.session_policy(),
                     )
                     .is_ok();
-                if !admitted
-                    || !wz_capi_port::reaches_node(held.engine_ref(), zid.as_slice(), false)
+                if !admitted || !SessionApi::reaches_node(held.engine_ref(), zid.as_slice(), false)
                 {
                     return Outcome::Unreachable;
                 }

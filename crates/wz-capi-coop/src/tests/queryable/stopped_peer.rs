@@ -34,6 +34,12 @@ const ASKED: &str = "demo/stopped/a";
 /// what its peer acknowledged where `uncounted`.
 fn answering(seed: u64, keeps: bool, uncounted: bool) -> (Sim, StandIn, EngineHold<IpEngine>) {
     let sim = Sim::new(seed);
+    let (peer, engine) = answering_in(&sim, keeps, uncounted);
+    (sim, peer, engine)
+}
+
+/// The session and the peer of [`answering`], in `sim`.
+fn answering_in(sim: &Sim, keeps: bool, uncounted: bool) -> (StandIn, EngineHold<IpEngine>) {
     if uncounted {
         sim.count_nothing_of_peers();
     }
@@ -62,7 +68,7 @@ fn answering(seed: u64, keeps: bool, uncounted: bool) -> (Sim, StandIn, EngineHo
         peer.seen(|s| s.declares) >= 1
     });
     sim.rest(&engine);
-    (sim, peer, engine)
+    (peer, engine)
 }
 
 /// The query `rid`, whose answers block, as zenoh-pico's replies always do.
@@ -200,6 +206,36 @@ fn a_put_behind_an_answer_waits_for_what_is_left_of_its_peers_wait() {
                 "{waited_us} us since the answer was owed, {of}"
             );
         }
+    });
+}
+
+/// The wait of an answer on a link that counts nothing of its peer reads the frames the link took under
+/// the send place the program's sends number them under, whichever thread makes them. The CONTROL is a
+/// put of another thread the link took. Turned red by a read of that count with the place not held
+/// (`Session::owed_until`), which the lockset of a debug build stops at.
+#[cfg(all(feature = "threads", feature = "model"))]
+#[test]
+fn an_answers_wait_reads_what_the_link_took_under_its_send_place() {
+    super::super::sim::every_schedule(|sim| {
+        let (peer, engine) = answering_in(sim, true, true);
+        let put = wz_host_sync::model::scope(|threads| {
+            let put = threads.spawn(|| {
+                engine.publish_on_wire_all(
+                    "demo/beside",
+                    &WireKey::literal(),
+                    b"put",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+            });
+            put.join()
+        });
+        assert!(put.is_ok(), "CONTROL: {put:?}");
+        owing(sim, &peer, &engine, 60);
+        let waited_us = until_expired(sim, &engine, 1);
+        assert!(
+            (WAIT_US..WAIT_US + SOON_US).contains(&waited_us),
+            "{waited_us} us"
+        );
     });
 }
 

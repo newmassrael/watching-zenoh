@@ -272,6 +272,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_face_writes)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_up_wires)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_reach)");
+    println!("cargo:rustc-check-cfg=cfg(wz_two_ways)");
     println!("cargo:rustc-check-cfg=cfg(wz_reaches)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_face_sets)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_sets)");
@@ -816,10 +817,10 @@ fn main() {
     if replies_wait {
         println!("cargo:rustc-cfg=wz_replies_wait");
     }
-    // Such a reply takes its turn among the sends that wait for the same link's room, and asks that
-    // link whether it keeps a chain of its own (`Session::keeps_chain_at`): where another thread's
-    // sends stand in that line and no plan holds the reply's leg.
-    if replies_wait && behind_waiters && !plans {
+    // The answers to a link stand in one line: one that waits for the link's room and those the
+    // session's reader holds for it take turns at that room, where another thread's sends wait beside
+    // the reader (`FaceLine` in `src/engine.rs`).
+    if replies_wait && behind_waiters {
         println!("cargo:rustc-cfg=wz_replies_in_line");
     }
     // The replies of an answer wait in an open frame whose link, where each send ends in its call,
@@ -941,10 +942,18 @@ fn main() {
     // A walk of the wires of the faces a reach takes (`EngineState::up_wires_on`): the walk of every
     // face up, a get asked under the take that decides it, and a put sent under one send place, on
     // the dial role's one face, under its promises or to the nodes of a set. A write or a get whose
-    // legs go out past its take reads its faces from the kept set (`Session::faces_reached`).
+    // legs go out past its take reads its faces from the kept set (`Session::faces_reached`). A put
+    // that goes both on a link and to a group is given its number under that take
+    // (`Session::number_both_ways`).
+    let two_ways = pushes && set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_GROUP_LINK_ONCE");
+    if two_ways {
+        // A build that joins no group, or puts nothing, says nothing two ways.
+        println!("cargo:rustc-cfg=wz_two_ways");
+    }
     let asks_in_take = queries && !request_after_take;
     let puts_on_wires = pushes
         && (set("CARGO_FEATURE_PUBLISH_TARGETS")
+            || two_ways
             || !(face_places || send_lock)
             || (!face_places
                 && set("CARGO_FEATURE_LISTEN")

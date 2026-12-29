@@ -61,9 +61,9 @@ key, the form of its value and how the value is written.
 | `scouting/multicast/enabled` | `Z_CONFIG_MULTICAST_SCOUTING_KEY` 0x45 | boolean | `true` / `false` |
 | `scouting/multicast/address` | `Z_CONFIG_MULTICAST_LOCATOR_KEY` 0x46 | `"<ip>:<port>"` | `udp/<ip>:<port>` |
 | `timestamping/enabled` | `Z_CONFIG_ADD_TIMESTAMP_KEY` 0x4A | boolean (*) | `true` / `false` |
-| `transport/link/tx/queue/congestion_control/drop/wait_before_drop` | none: the session's | whole number of microseconds, a negative one no end | how long a message that may be dropped waits, for all of its peers together; 0 waits for nothing, another thread's put that is writing among them (***); the build's `WAIT_BEFORE_DROP_US` where the document states none |
+| `transport/link/tx/queue/congestion_control/drop/wait_before_drop` | none: the session's | whole number of microseconds, a negative one no end | how long a message that may be dropped waits, for all of its peers together; 0 waits for nothing, another thread's put that is writing among them (***); the session's limit `WAIT_BEFORE_DROP_US` where the document states none (its `zext/limits`, else its profile, else the build) |
 | `transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments` | none: the session's | as `wait_before_drop` | how much longer the fragments of such a message may have it wait |
-| `transport/link/tx/queue/congestion_control/block/wait_before_close` | none: the session's | as `wait_before_drop` | how long a peer may take nothing before a message that may not be dropped is given up on its link; 0 gives it up at once where the link has no room; the build's `WAIT_BEFORE_CLOSE_US` where the document states none |
+| `transport/link/tx/queue/congestion_control/block/wait_before_close` | none: the session's | as `wait_before_drop` | how long a peer may take nothing before a message that may not be dropped is given up on its link; 0 gives it up at once where the link has no room; the session's limit `WAIT_BEFORE_CLOSE_US` where the document states none, as above |
 | `zext` | none: the `zext` layer | as `zext_config_apply_document` reads it today | the layer |
 
 (*) zenoh's mode-dependent form is read too: the value itself, or an object of `router`, `peer`

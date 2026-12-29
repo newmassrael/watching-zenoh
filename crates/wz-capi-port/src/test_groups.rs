@@ -35,6 +35,8 @@ struct Joined {
 #[derive(Default)]
 pub struct Groups {
     joined: Mutex<Vec<Joined>>,
+    /// The members whose datagrams reach no other.
+    silenced: Mutex<Vec<u8>>,
 }
 
 /// The group a locator names: its text before the config span.
@@ -59,6 +61,12 @@ impl Groups {
             .filter(|joined| joined.member == member)
             .map(|joined| joined.locator.clone())
             .collect()
+    }
+
+    /// From now on hand what `member` sends to no other member, which hears it as one gone silent:
+    /// its stack answers each send as before.
+    pub fn silence(&self, member: u8) {
+        self.silenced.lock().push(member);
     }
 
     /// The transport of `member`'s stack on these groups: one the engine of a session opens its
@@ -131,6 +139,9 @@ impl AppPort for Stack {
                 .filter_map(|j| Some((j.link, unsafe { j.transport.hold() }?)))
                 .collect()
         };
+        if self.groups.silenced.lock().contains(&self.member) {
+            return ProgramSend::Wrote(bytes.len());
+        }
         let from = source(self.member);
         for (link, transport) in others {
             // A member that cannot take it now drops it, as a group socket does.

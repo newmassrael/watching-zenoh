@@ -11,9 +11,16 @@
 //! the first, one that waited on its port a bound later. Run under each seed of `SEEDS`, the
 //! clock moved 10 ms a turn.
 
-use super::listen::{closed_by_peer, raw_dial, world_listener_under};
+#[cfg(feature = "listen-in-background")]
+use super::listen::world_client;
+use super::listen::{closed_by_peer, raw_dial, world_listener_on, world_listener_under};
 use super::sim::{each_seed, HandedSession, Sim, SimStream, SESSION_HOST};
-use crate::{ListenShare, ListenShares};
+use super::{client_config, config_zid};
+use crate::{
+    CoopConfig, EndpointAt, EndpointRefusal, ListenShare, ListenShares, OpenError, OpenPersistence,
+    OpenRetry, Refusal,
+};
+use wz_session_core::WhatAmI;
 
 /// How long a taken link is given for its handshake, in milliseconds: 30 turns of the clock.
 const BOUND_MS: u64 = 300;
@@ -247,4 +254,103 @@ fn every_address_of_an_entry_is_listed_where_the_session_is_reached() {
         assert_ne!(listed[0], listed[1], "two ports: {listed:?}");
         SessionDrive::close(&*engine);
     });
+}
+
+/// The two ports a session of the tests below lists, the second held by another node.
+const LISTED: [&str; 2] = ["tcp/10.0.0.2:7447", "tcp/10.0.0.2:7448"];
+
+/// Another session of the world that holds the second port of [`LISTED`] until it is let go of.
+fn holding_the_second(sim: &Sim) -> HandedSession {
+    let (holder, held) = world_listener_on(sim, SESSION_HOST, |config| {
+        config.zid = config_zid(0xb1);
+        config.set_listen([LISTED[1]]);
+    });
+    assert_eq!(held, LISTED[1], "CONTROL: the port is held");
+    sim.hand(holder)
+}
+
+/// An open that requires its ports and finds the second of two held by another node fails naming
+/// that one, and lets the first go: a session that lists the first alone opens on it at once. The
+/// CONTROL is the second port, which another session holds. Turned red by an open that goes on with
+/// the port it has (`LinkPlan::judge_ports`), or by a refused open that keeps the port it bound.
+#[test]
+fn a_required_port_held_elsewhere_fails_the_open_and_lets_the_port_before_it_go() {
+    let sim = Sim::new(0x14_0001);
+    let _holder = holding_the_second(&sim);
+    let listing = |ports: &[&str]| {
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                persistence: OpenPersistence {
+                    listen: OpenRetry::Once,
+                    listen_required: true,
+                    ..OpenPersistence::default()
+                },
+                ..config
+            })
+            .listen(ports.iter().copied());
+        let policy = crate::engine::resolve_policy(&config);
+        sim.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+    };
+    assert!(
+        matches!(
+            listing(&LISTED).err(),
+            Some(OpenError::Listen(EndpointRefusal {
+                endpoint: EndpointAt::Listen(1),
+                why: Refusal::Link(_),
+            }))
+        ),
+        "the refusal names the second port"
+    );
+    let alone = listing(&LISTED[..1]).expect("the refused open let the first port go");
+    assert_eq!(super::listened(&alone), LISTED[..1]);
+}
+
+/// Under `listen-in-background` an open that requires no port and finds the second of two held by
+/// another node opens on the first, whose peer it takes, and listens on the second once the node
+/// lets it go, whose peer it takes too. The CONTROL is the second port while it is held, which the
+/// session does not list. Turned red by an open that fails for the port it could not bind, or by a
+/// port never tried again (`LinkSupervisor::port_due_again`). The clock is moved 10 ms a turn.
+#[cfg(feature = "listen-in-background")]
+#[test]
+fn a_port_held_at_the_open_is_listened_on_beside_the_port_that_opened_once_it_is_free() {
+    use wz_session_core::policy::ListenInBackground;
+
+    let sim = Sim::new(0x14_0002);
+    let holder = holding_the_second(&sim);
+    let (listener, first) = world_listener_under(
+        &sim,
+        SESSION_HOST,
+        |config| {
+            config.set_listen(LISTED);
+            config.persistence = OpenPersistence {
+                listen: OpenRetry::For { ms: 60_000 },
+                listen_required: false,
+                ..OpenPersistence::default()
+            };
+        },
+        |config| {
+            let mut policy = crate::engine::resolve_policy(config);
+            policy
+                .select_listen_in_background(ListenInBackground::On)
+                .expect("a build carrying listen-in-background admits on");
+            policy
+        },
+    );
+    assert_eq!(first, LISTED[0]);
+    let listener = sim.hand(listener);
+    let _at_first = world_client(&sim, LISTED[0], 3, 0xc1);
+    sim.turns_with_time(10, "the first port's peer", || listener.faces_up() == 1);
+    assert_eq!(
+        super::listened(&listener),
+        LISTED[..1],
+        "CONTROL: the second port is held"
+    );
+    drop(holder);
+    sim.turns_with_time(10, "the second port to be listened on", || {
+        super::listened(&listener) == LISTED
+    });
+    let _at_second = world_client(&sim, LISTED[1], 4, 0xc2);
+    sim.turns_with_time(10, "a peer on each port", || listener.faces_up() == 2);
 }

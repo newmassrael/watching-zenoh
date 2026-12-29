@@ -224,6 +224,9 @@ carries-multicast-loopback = []
 carries-group-tx-coalesce = []
 # A group joined from a connect locator (`connect-joins-group`), read by the pico door's open.
 carries-connect-joins-group = []
+# A put sent both on a link and to a group told once (`group-link-once`), which the cooperative
+# engine numbers and reads.
+carries-group-link-once = []
 carries-access-acl-multicast = []
 carries-link-admission = []
 carries-link-takeover = []
@@ -1050,6 +1053,13 @@ link-settings = ["alloc", "codec-open-body"]
 # for its first link, and the keep-alives a group sends in a lease. Without it a statement has none
 # of them and each is the session's.
 link-times = ["link-settings"]
+# Whether a write is held back from one link by what its peer declared, apart from the session's
+# `write-filter-scope`, in the same statement. Without it a statement has no such member and each
+# link follows the session's.
+link-write-filter = ["link-settings"]
+# How many links taken on one listened endpoint a session holds at once, in the same statement.
+# Without it a statement has no such member and the session's whole count is the only one.
+link-capacity = ["link-settings"]
 # The two buffers of a link's socket (`so_sndbuf`, `so_rcvbuf`) as keys of an endpoint's
 # `#config` the reading of a link takes (`locator_grammar`'s table of keys): an engine that sizes
 # its stream and `udp/` sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
@@ -1171,6 +1181,10 @@ pubsub-source-info = []
 # so a build without it links none of that. The `ts_stack` module's types stay with `alloc`:
 # `PushMetadata`, `Sample` and `PublishOptions` hold a stack as a value that is `None` here.
 pubsub-ts-stack = ["alloc"]
+# The number of a Push sent both on a link and to a group (extension 0x0b of wz's own): the slot of
+# it in `PushMetadata`, its write into the outer chain and its read off a Push received, and the
+# numbers a link keeps (`way_number`). A build without it writes and reads none.
+group-link-once = ["codec-push"]
 
 # R311y307 — the Push QoS extension (network ext id 0x01, ENC_ZINT) is ONE
 # compile unit. `pubsub-qos` gates its encode (`build_push_outer_extensions`)
@@ -1380,6 +1394,13 @@ app-link = ["alloc", "dep:sce-rust-runtime", "dep:wz-own", "dep:wz-platform"]
 # parses what is held where it lies. The stack's thread that gives a place back wakes the
 # session by a counted waker, so a count is let go of beside the library's calls (`threads-let-go`).
 app-link-lend = ["app-link", "wz-own/threads-let-go"]
+
+# call-cause (why a link ended, told apart where it is told as another cause's otherwise) — a stream
+# that ended inside a frame, a program's transport that said more bytes than it was given, what the
+# peer answered the handshake with refused, and this side's own record of a link found broken
+# (`link::LostCause::found`, `link::LostCause::inside`). Without it each is told as before: the peer's
+# close, or a failure with no number.
+call-cause = []
 
 # resource-snapshot (the observation plane's sampled record of a node's resources) — the session
 # counts the spacing of the transport messages it receives (`SessionCore::rx_intervals`,
@@ -2496,6 +2517,7 @@ workspace = true
 [package.metadata.wz.basis]
 carries-lease-beside-read = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
+call-cause = "use: A program told that a link ended learns whether its peer left between two frames or inside one, and whether the end was its own transport's or the library's fault, without reading a log."
 link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: A node that listens on several addresses gives one of them a budget of handshakes of its own, so that a burst on one address leaves the others theirs."
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"

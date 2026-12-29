@@ -44,9 +44,20 @@ pub struct AheadRows {
     /// Whether the open commits some of them later.
     #[cfg(all(wz_open_ahead, wz_rows_late))]
     pub(crate) late: bool,
+    /// What of the ABI's places the open leaves waiting.
+    #[cfg(all(wz_open_ahead, wz_rows_late))]
+    pub(crate) places: crate::arena::PlacesWait,
     /// A build that takes no block ahead has no value of this.
     #[cfg(not(wz_open_ahead))]
     _none: core::convert::Infallible,
+}
+
+/// The places of an open's limits and of its config, apart and each aligned for its type: addresses, for
+/// [`ReadPlaces`]'s reason.
+#[derive(Clone, Copy)]
+pub(crate) struct SettingsAt {
+    pub(crate) limits: NonNull<MaybeUninit<SessionLimits>>,
+    pub(crate) config: NonNull<MaybeUninit<CoopConfig>>,
 }
 
 /// The session's block taken before its config is read (`Session::take_ahead`): it stands until the
@@ -58,11 +69,9 @@ pub struct OpenAhead<R> {
     /// The places of the engine's limits and config in the block, each valid for writes of one and
     /// reached by nothing else before the session is assembled in it.
     #[cfg(wz_open_ahead)]
-    pub(crate) limits: core::ptr::NonNull<SessionLimits>,
-    #[cfg(wz_open_ahead)]
-    pub(crate) config: core::ptr::NonNull<CoopConfig>,
+    pub(crate) settings: SettingsAt,
     /// The room, in the session's first buffer (`ArenaPlan::first_buffer`), valid and lent as the
-    /// two above are.
+    /// places above are.
     #[cfg(all(wz_open_ahead, wz_links_lent))]
     pub(crate) room: core::ptr::NonNull<R>,
     #[cfg(not(all(wz_open_ahead, wz_links_lent)))]
@@ -79,15 +88,14 @@ impl<R> OpenAhead<R> {
     fn read_in<T>(&mut self, place: &mut impl FnMut(ReadPlaces<'_, R>) -> T) -> T {
         // The two places lie apart in the block, aligned for their types, and the borrow of the
         // block hands them out once for as long as they are used; the block stands past it.
-        let (limits, config) = (self.limits.cast(), self.config.cast());
+        let settings = self.settings;
         let ahead = Some(AheadRef(&self.block));
         #[cfg(not(wz_links_lent))]
-        return read_beside(limits, config, ahead, place);
+        return read_beside(settings, ahead, place);
         #[cfg(wz_links_lent)]
         {
             let placed = place(ReadPlaces {
-                limits,
-                config,
+                settings,
                 // As the two above, apart from both.
                 room: self.room.cast(),
                 ahead,
@@ -125,8 +133,7 @@ pub struct AheadRef<'a>(
 /// until the call returns, whether the call still uses it or not. The function takes the
 /// references inside itself ([`Self::lent`]).
 pub struct ReadPlaces<'a, R> {
-    limits: NonNull<MaybeUninit<SessionLimits>>,
-    config: NonNull<MaybeUninit<CoopConfig>>,
+    settings: SettingsAt,
     room: NonNull<MaybeUninit<R>>,
     /// The block both lie in, which the open's input names; none where they lie apart from it.
     pub ahead: Option<AheadRef<'a>>,
@@ -157,8 +164,10 @@ impl<'a, R> ReadPlaces<'a, R> {
         room: &'a mut MaybeUninit<R>,
     ) -> Self {
         Self {
-            limits: NonNull::from(limits),
-            config: NonNull::from(config),
+            settings: SettingsAt {
+                limits: NonNull::from(limits),
+                config: NonNull::from(config),
+            },
             room: NonNull::from(room),
             ahead: None,
             _lent: PhantomData,
@@ -172,8 +181,8 @@ impl<'a, R> ReadPlaces<'a, R> {
         // others and aligned for its type, and it is handed out once, this being taken whole.
         unsafe {
             LentPlaces {
-                limits: &mut *self.limits.as_ptr(),
-                config: &mut *self.config.as_ptr(),
+                limits: &mut *self.settings.limits.as_ptr(),
+                config: &mut *self.settings.config.as_ptr(),
                 room: &mut *self.room.as_ptr(),
             }
         }
@@ -210,29 +219,26 @@ pub fn read_into<R, T>(
 fn read_apart<R, T>(place: &mut impl FnMut(ReadPlaces<'_, R>) -> T) -> T {
     let mut limits = MaybeUninit::uninit();
     let mut config = MaybeUninit::uninit();
-    read_beside(
-        NonNull::from(&mut limits),
-        NonNull::from(&mut config),
-        None,
-        place,
-    )
+    let settings = SettingsAt {
+        limits: NonNull::from(&mut limits),
+        config: NonNull::from(&mut config),
+    };
+    read_beside(settings, None, place)
 }
 
 /// What `place` answers with its room in this frame, beside places of no such room: a config read
 /// apart, or in a block that has none. Out of line where the block has none, whose reading's caller
-/// would hold the room otherwise. The two places are addresses for [`ReadPlaces`]'s reason.
+/// would hold the room otherwise.
 #[cfg_attr(all(wz_open_ahead, not(wz_links_lent)), inline(never))]
 #[cfg_attr(not(all(wz_open_ahead, not(wz_links_lent))), inline(always))]
 fn read_beside<R, T>(
-    limits: NonNull<MaybeUninit<SessionLimits>>,
-    config: NonNull<MaybeUninit<CoopConfig>>,
+    settings: SettingsAt,
     ahead: Option<AheadRef<'_>>,
     place: &mut impl FnMut(ReadPlaces<'_, R>) -> T,
 ) -> T {
     let mut room = MaybeUninit::uninit();
     place(ReadPlaces {
-        limits,
-        config,
+        settings,
         room: NonNull::from(&mut room),
         ahead,
         _lent: PhantomData,
@@ -257,12 +263,18 @@ mod tests {
         ));
         let written = read_into(&mut ahead, |places| {
             assert!(places.ahead.is_some());
-            let at = (places.limits.as_ptr(), places.config.as_ptr());
+            let at = (
+                places.settings.limits.as_ptr(),
+                places.settings.config.as_ptr(),
+            );
             client_config().open_read_to(places, |_| ());
             at
         });
         let read = read_into(&mut ahead, |places| {
-            let at = (places.limits.as_ptr(), places.config.as_ptr());
+            let at = (
+                places.settings.limits.as_ptr(),
+                places.settings.config.as_ptr(),
+            );
             let lent = places.lent();
             // SAFETY: both were written by the read above, in a block that stands.
             let (limits, config) =
