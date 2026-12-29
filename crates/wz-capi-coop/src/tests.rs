@@ -8904,6 +8904,7 @@ mod listen_host;
 // `until-declarations-synced`, before and after its peer ended its initial declarations.
 #[cfg(all(
     feature = "push",
+    feature = "udp-listen",
     any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"

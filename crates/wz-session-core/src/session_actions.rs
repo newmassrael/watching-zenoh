@@ -1091,11 +1091,10 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     #[cfg(feature = "alloc")]
     peer_sync_bits: AtomicU8,
     /// When the peer last declared something while its sync was not over
-    /// ([`crate::declaration_sync::peer_sync`]): one more than the milliseconds since the
-    /// establishment, held at the most the word holds, and 0 for never. Reset with
-    /// `peer_declarations_final`.
+    /// ([`crate::declaration_sync::went_quiet`]): the milliseconds since the establishment, held
+    /// at the most the word holds, and 0 for never. Reset with `peer_declarations_final`.
     #[cfg(feature = "alloc")]
-    peer_declared: core::sync::atomic::AtomicU32,
+    peer_declared_ms: core::sync::atomic::AtomicU32,
     /// How many numbers of the peer's reliable channels were jumped over on this link, for the
     /// line that tells it (`Self::tell_missing`). Reset with `peer_declarations_final`.
     #[cfg(feature = "log")]
@@ -5332,7 +5331,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "alloc")]
                 peer_sync_bits => crate::bounded::left_empty,
                 #[cfg(feature = "alloc")]
-                peer_declared => crate::bounded::left_empty,
+                peer_declared_ms => crate::bounded::left_empty,
                 #[cfg(feature = "log")]
                 rx_numbers_missing => crate::bounded::left_empty,
                 #[cfg(all(
@@ -21057,7 +21056,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.peer_sync_bits
                 .store(0, core::sync::atomic::Ordering::Release);
             #[cfg(feature = "alloc")]
-            self.peer_declared
+            self.peer_declared_ms
                 .store(0, core::sync::atomic::Ordering::Release);
             #[cfg(feature = "log")]
             self.rx_numbers_missing
@@ -21403,27 +21402,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.peer_declarations_final_seen()
     }
 
-    /// How far the peer's initial declarations have come, now
-    /// ([`crate::declaration_sync::peer_sync`]): what the `reliable-gap-reconnect` policy judges a
-    /// jump of the peer's reliable channel by. The wait for the next of them is
+    /// Whether the peer's initial declarations are over now, settled or gone quiet
+    /// ([`crate::declaration_sync::went_quiet`]): what the `reliable-gap-reconnect` policy judges
+    /// a jump of the peer's reliable channel by. The wait for the next of them is
     /// `DECLARATION_SYNC_FINAL_TIMEOUT_MS`, as the session's snapshot holds it.
     #[cfg(feature = "codec-frame")]
-    pub(crate) fn peer_sync(&self) -> crate::sn::PeerSync {
-        if self.peer_declarations_settled() {
-            return crate::sn::PeerSync::Over;
-        }
+    pub(crate) fn peer_synced(&self) -> bool {
         #[cfg(feature = "alloc")]
-        let declared = self
-            .peer_declared
+        let declared_ms = self
+            .peer_declared_ms
             .load(core::sync::atomic::Ordering::Acquire);
         // The slot profile keeps no such word: its peer is taken to declare as the link comes up.
         #[cfg(not(feature = "alloc"))]
-        let declared = 1;
-        crate::declaration_sync::peer_sync(
-            self.ms_since_established(),
-            declared,
-            self.params.limits.declaration_sync_final_timeout_ms() as u64,
-        )
+        let declared_ms = 0;
+        self.peer_declarations_settled()
+            || crate::declaration_sync::went_quiet(
+                self.ms_since_established(),
+                declared_ms,
+                self.params.limits.declaration_sync_final_timeout_ms() as u64,
+            )
     }
 
     /// The milliseconds since the link was established, `None` before.
@@ -21437,13 +21434,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// a change and begins none.
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     fn note_peer_declared(&self) {
-        if !crate::sn::GAPS_ARE_REACTED_TO || self.peer_sync() == crate::sn::PeerSync::Over {
+        if !crate::sn::GAPS_ARE_REACTED_TO || self.peer_synced() {
             return;
         }
         if let Some(since) = self.ms_since_established() {
-            let declared = u32::try_from(since).unwrap_or(u32::MAX).saturating_add(1);
-            self.peer_declared
-                .store(declared, core::sync::atomic::Ordering::Release);
+            let declared_ms = u32::try_from(since).unwrap_or(u32::MAX);
+            self.peer_declared_ms
+                .store(declared_ms, core::sync::atomic::Ordering::Release);
         }
     }
 

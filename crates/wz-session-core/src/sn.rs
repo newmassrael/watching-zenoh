@@ -621,39 +621,23 @@ pub(crate) fn last_before(mask: Sn, sn: Sn, missing: u32) -> Sn {
     decrement(mask, sn.wrapping_sub(from_wire(u64::from(missing))))
 }
 
-/// How far a peer's initial declarations have come, as a jump of its reliable channel is judged
-/// ([`reacts_to_gap`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PeerSync {
-    /// The peer declared nothing yet, and may still.
-    Awaited,
-    /// The peer declares, and its end has not come.
-    UnderWay,
-    /// Every initial declaration the peer has came, or it is taken to have none left.
-    Over,
-}
-
-/// Whether a forward gap on the reliable channel ends the link under `mode`
-/// (the `reliable-gap-reconnect` policy), the peer's initial declarations
-/// being as far as `sync` says (`SessionLinkActions::peer_sync`). On a link
-/// that does not bring each message once (`brings_each_once`) a jump is the
-/// host's or the network's, whose cause a new link does not mend: a peer that
-/// declared nothing yet lost no declaration that is known of, and keeps its
-/// link. A pure decision: the caller has already established that the frame is
-/// a reliable-channel gap.
+/// Whether a forward gap on the reliable channel ends the link under `mode` (the
+/// `reliable-gap-reconnect` policy), the peer's initial declarations being `synced` or not
+/// (`SessionLinkActions::peer_synced`). On a link that does not bring each message once
+/// (`brings_each_once`) a jump is the host's or the network's, whose cause a new link does not
+/// mend, so the values that wait for the declarations end none of those. A pure decision: the
+/// caller has already established that the frame is a reliable-channel gap.
 pub const fn reacts_to_gap(
     mode: crate::policy::ReliableGapReconnect,
-    sync: PeerSync,
+    synced: bool,
     brings_each_once: bool,
 ) -> bool {
     use crate::policy::ReliableGapReconnect as Mode;
     match mode {
         Mode::Off => false,
-        Mode::UntilDeclarationsSynced | Mode::UntilDeclarationsSyncedWhenBegun => match sync {
-            PeerSync::Awaited => brings_each_once,
-            PeerSync::UnderWay => true,
-            PeerSync::Over => false,
-        },
+        Mode::UntilDeclarationsSynced | Mode::UntilDeclarationsSyncedWhenBegun => {
+            brings_each_once && !synced
+        }
         Mode::Always => true,
     }
 }
@@ -2025,31 +2009,29 @@ mod tests {
         );
     }
 
-    /// Every cell of the decision: `off` never reacts, `always` always does,
-    /// and `until-declarations-synced` reacts until the peer's initial
-    /// declarations are over, on a datagram link once they began.
+    /// Every cell of the decision: `off` never reacts, `always` always does, and
+    /// `until-declarations-synced` reacts on a link that brings each message once until the
+    /// peer's initial declarations are over, and on no other.
     #[test]
     fn a_reliable_gap_reacts_by_mode_and_peer_final() {
         use crate::policy::ReliableGapReconnect as Mode;
-        for sync in [PeerSync::Awaited, PeerSync::UnderWay, PeerSync::Over] {
-            for once in [true, false] {
-                let until = match sync {
-                    PeerSync::Awaited => once,
-                    PeerSync::UnderWay => true,
-                    PeerSync::Over => false,
-                };
-                for (mode, reacts) in [
-                    (Mode::Off, false),
-                    (Mode::UntilDeclarationsSynced, until),
-                    (Mode::UntilDeclarationsSyncedWhenBegun, until),
-                    (Mode::Always, true),
-                ] {
-                    assert_eq!(
-                        reacts_to_gap(mode, sync, once),
-                        reacts,
-                        "{mode:?}, {sync:?}, a link that brings each once: {once}"
-                    );
-                }
+        for (synced, once, until) in [
+            (false, true, true),
+            (true, true, false),
+            (false, false, false),
+            (true, false, false),
+        ] {
+            for (mode, reacts) in [
+                (Mode::Off, false),
+                (Mode::UntilDeclarationsSynced, until),
+                (Mode::UntilDeclarationsSyncedWhenBegun, until),
+                (Mode::Always, true),
+            ] {
+                assert_eq!(
+                    reacts_to_gap(mode, synced, once),
+                    reacts,
+                    "{mode:?}, synced: {synced}, a link that brings each once: {once}"
+                );
             }
         }
     }

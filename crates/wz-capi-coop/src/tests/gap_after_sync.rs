@@ -2,23 +2,26 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A session that dials the stand-in under `reliable-gap-reconnect`'s `until-declarations-synced`:
-//! where the stand-in says it is a peer, a jump of the reliable channel ends the link while the
-//! stand-in declares and has not ended it, and is taken as it comes once it has; where it
-//! says it is a router, the link is settled from its start and no jump ends it. The cooperative
-//! engine tells its session the peer's final of the initial interest as it hands the Declare
-//! (`SessionLinkActions::note_peer_final_in`), which the gate of the next frame reads. The stand-in
-//! runs over the host's links on a thread of its own, so the waits are of the wall clock, each for
-//! the event the step before brought about.
+//! a jump of the reliable channel ends a link that brings each message once while the peer has not
+//! ended its declarations, and no datagram link; it is taken as it comes once the peer has, and
+//! where the other end is a router, whose link is settled from its start. The cooperative engine
+//! tells its session the peer's final of the initial interest as it hands the Declare
+//! (`SessionLinkActions::note_peer_final_in`), which the gate of the next frame reads. A stand-in
+//! the session dials runs over the host's links on a thread of its own, so its waits are of the wall
+//! clock, each for the event the step before brought about; one that dials the session is the
+//! simulated world's (`tests::sim`).
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
+use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy};
 use wz_session_core::sink::SampleRef;
 
+use super::sim::{IpEngine, Sim, StandIn, SESSION_HOST};
 use super::{
     config, open_with_under, router_port, until, CatchAll, Command, Engine, Router, ROUTER_ZID,
 };
@@ -85,6 +88,36 @@ fn subscribed(router: &Router) -> (EngineHold<Engine>, Arc<AtomicUsize>) {
     (engine, heard)
 }
 
+/// A session of `sim` that listens over `scheme` under [`until_synced`] and awaits the end of a
+/// peer's sync for ever, and the stand-in of `whatami` that dialled it.
+fn dialled_by(sim: &Sim, scheme: &str, whatami: WhatAmI) -> (EngineHold<IpEngine>, StandIn) {
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let config = super::client_config()
+        .with(|config| crate::CoopConfig {
+            whatami: WhatAmI::Peer,
+            ..config
+        })
+        .listen(vec![format!("{scheme}/{listener}")])
+        .under(sync_awaited());
+    let engine = sim
+        .open_ip_keyed(
+            SESSION_HOST,
+            config,
+            until_synced(),
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the session opens");
+    let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+    let peer = match scheme {
+        "udp" => sim.udp_stand_in_dialling(host, listener, 0xc1, whatami),
+        _ => sim.tcp_stand_in_dialling(host, listener, 0xc1, whatami),
+    };
+    sim.reads_until(&engine, "the stand-in's link", || {
+        peer.established() && engine.faces_up() == 1
+    });
+    (engine, peer)
+}
+
 /// Once a peer ended its initial declarations, a jump of its reliable channel is taken as it
 /// comes: the push past it is heard and the link stays. Turned red by an engine that tells its
 /// session nothing of the peer's final (`direct::RecordActions::note_peer_final`), under which
@@ -111,23 +144,42 @@ fn a_jump_after_a_peers_initial_declarations_keeps_the_link() {
 }
 
 /// While a peer that began its initial declarations has not ended them, a jump of its reliable
-/// channel ends the link, a datagram link here, and the frame that showed it is dropped with it:
-/// the value's other half, and the CONTROL that the stand-in's skip is a jump the gate sees.
+/// channel ends the link where the link brings each message once, and the frame that showed it is
+/// dropped with it: the value's other half, and the CONTROL that the stand-in's skip is a jump the
+/// gate sees. A datagram link, whose jump is the network's, stays, and the push past the jump is
+/// heard. Turned red by a jump judged by the sync alone (`sn::reacts_to_gap`).
 #[test]
 fn a_jump_before_a_peers_initial_declarations_ends_the_link() {
-    let router = stand_in(WhatAmI::Peer);
-    let (engine, heard) = subscribed(&router);
-    router.send(Command::DeclareSubscriber(1, "demo/other"));
-    router.send(Command::SkipReliable);
-    router.send(Command::Push(KEY, b"x"));
-    until(&engine, "the link to end at the jump", || {
-        engine.faces_up() == 0
-    });
-    assert_eq!(
-        heard.load(Ordering::SeqCst),
-        1,
-        "the push past the jump is dropped with the link"
-    );
+    let sim = Sim::new(7);
+    for (scheme, stays) in [("tcp", false), ("udp", true)] {
+        let (engine, peer) = dialled_by(&sim, scheme, WhatAmI::Peer);
+        let heard = Arc::new(AtomicUsize::new(0));
+        let count = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        peer.send(Command::DeclareSubscriber(1, "demo/other"));
+        peer.send(Command::SkipReliable);
+        peer.send(Command::Push(KEY, b"x"));
+        sim.rest(&engine);
+        let stands = usize::from(stays);
+        assert_eq!(
+            (heard.load(Ordering::SeqCst), engine.faces_up()),
+            (stands, stands),
+            "over {scheme}: pushes heard past the jump and links up"
+        );
+        SessionDrive::close(&*engine);
+    }
 }
 
 /// A link dialled to a router is settled from its start: a jump of the router's reliable channel,

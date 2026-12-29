@@ -36,7 +36,6 @@
 use alloc::vec::Vec;
 
 use crate::policy_binding::in_build;
-use crate::sn::PeerSync;
 
 /// One interest sent whose final has not arrived.
 #[cfg(feature = "alloc")]
@@ -186,23 +185,15 @@ pub fn declaration_progress_in(
     progress
 }
 
-/// How far the sync of a peer that sent no end of it is `since_ms` after its link came up
-/// (`None`: not up yet). `declared` is one more than the time after the establishment its last
-/// declaration came at, 0 for none. A peer need not send that end: zenoh-pico sends its first
-/// transport none, nor does a wz session whose `initial-final-every-peer-link` is off. So a sync
-/// that went `timeout_ms` with no declaration is given up as an unanswered Interest is, and the
-/// peer has none left to tell.
-pub const fn peer_sync(since_ms: Option<u64>, declared: u32, timeout_ms: u64) -> PeerSync {
-    let last_ms = declared.saturating_sub(1) as u64;
-    if let Some(since_ms) = since_ms {
-        if since_ms.saturating_sub(last_ms) >= timeout_ms {
-            return PeerSync::Over;
-        }
-    }
-    if declared == 0 {
-        PeerSync::Awaited
-    } else {
-        PeerSync::UnderWay
+/// Whether the sync of a peer that sent no end of it is over `since_ms` after its link came up
+/// (`None`: not up yet), its last declaration `declared_ms` after the establishment (0 for none).
+/// A peer need not send that end: zenoh-pico sends its first transport none, nor does a wz session
+/// whose `initial-final-every-peer-link` is off. So a sync that went `timeout_ms` with no
+/// declaration is given up as an unanswered Interest is, and the peer has none left to tell.
+pub const fn went_quiet(since_ms: Option<u64>, declared_ms: u32, timeout_ms: u64) -> bool {
+    match since_ms {
+        Some(since_ms) => since_ms.saturating_sub(declared_ms as u64) >= timeout_ms,
+        None => false,
     }
 }
 
@@ -449,28 +440,20 @@ mod tests {
     #[test]
     fn a_peers_sync_is_over_once_it_went_the_timeout_with_no_declaration() {
         const TIMEOUT: u64 = 1_000;
-        for (since, declared, sync) in [
-            (None, 0, PeerSync::Awaited),
-            (None, 1, PeerSync::UnderWay),
-            (Some(0), 0, PeerSync::Awaited),
-            (Some(999), 0, PeerSync::Awaited),
-            (Some(1_000), 0, PeerSync::Over),
-            (Some(0), 1, PeerSync::UnderWay),
-            (Some(999), 1, PeerSync::UnderWay),
-            (Some(1_000), 1, PeerSync::Over),
-            (Some(1_700), 801, PeerSync::UnderWay),
-            (Some(1_800), 801, PeerSync::Over),
-            (
-                Some(u64::from(u32::MAX) + 998),
-                u32::MAX,
-                PeerSync::UnderWay,
-            ),
-            (Some(u64::from(u32::MAX) + 999), u32::MAX, PeerSync::Over),
+        for (since, declared, over) in [
+            (None, 0, false),
+            (Some(0), 0, false),
+            (Some(999), 0, false),
+            (Some(1_000), 0, true),
+            (Some(1_799), 800, false),
+            (Some(1_800), 800, true),
+            (Some(u64::from(u32::MAX) + 999), u32::MAX, false),
+            (Some(u64::from(u32::MAX) + 1_000), u32::MAX, true),
         ] {
             assert_eq!(
-                peer_sync(since, declared, TIMEOUT),
-                sync,
-                "{since:?} ms after the establishment, declared {declared}"
+                went_quiet(since, declared, TIMEOUT),
+                over,
+                "{since:?} ms after the establishment, declared {declared} ms after it"
             );
         }
     }

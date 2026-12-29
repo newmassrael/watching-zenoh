@@ -1149,7 +1149,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                 && !matches!(mode, Mode::Off)
                 && crate::sn::reacts_to_gap(
                     mode,
-                    actions.peer_sync(),
+                    actions.peer_synced(),
                     actions.link.brings_each_once(),
                 );
             // A gap that ends no link is told where the build writes lines, and judged no further
