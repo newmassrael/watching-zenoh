@@ -7174,7 +7174,8 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         wz_face_joins,
         feature = "link-admission",
         wz_holds_chains,
-        all(feature = "gossip", not(wz_told_at_once))
+        all(feature = "gossip", not(wz_told_at_once)),
+        all(feature = "link-settings", wz_send_waits, not(wz_one_link))
     ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>>;
 
@@ -7548,7 +7549,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         wz_face_joins,
         feature = "link-admission",
         wz_holds_chains,
-        all(feature = "gossip", not(wz_told_at_once))
+        all(feature = "gossip", not(wz_told_at_once)),
+        all(feature = "link-settings", wz_send_waits, not(wz_one_link))
     ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>> {
         // SAFETY: the caller's contract: the room holds the actions its placing wrote.
@@ -18895,6 +18897,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         freed
     }
 
+    /// What `read` reads of the actions of the link of the face at place `at`, which a send waits
+    /// on: `None` for a group's row, whose link is no peer's, and for a face whose link went.
+    #[cfg(all(feature = "link-settings", wz_send_waits, not(wz_one_link)))]
+    pub(super) fn of_waited_link<U>(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        at: usize,
+        read: impl FnOnce(&LinkActions<C, SinkOf<L>>) -> U,
+    ) -> Option<U> {
+        let face = self.direct.get(at)?;
+        #[cfg(feature = "group")]
+        if face.words.read.marks.kind() == RowKind::Group {
+            return None;
+        }
+        wz_runtime_coop::faces::LinkWire::wire(&core.faces.face(at)?.link)?;
+        // SAFETY: the session's record of the face holds its link's wire, which the record lets go
+        // of under the session's lock, held here, before the row's link is dropped
+        // (`DirectFace::drop_recorded_link`).
+        Some(read(unsafe { face.placed_actions() }))
+    }
+
     /// Those of `waited` whose link begins no chain of fragments until its peer was told the end of
     /// the declarations (`Self::hold_chains_of`), read with nothing of the session held.
     #[cfg(wz_holds_chains)]
@@ -21596,7 +21619,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(leg) = face.words.legs.leg(slot.at()) else {
                 continue;
             };
-            #[cfg(feature = "link-times")]
+            #[cfg(feature = "link-settings")]
             if pass.again.is_some_and(|again| again.leaves(at)) {
                 continue;
             }
@@ -21918,7 +21941,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass: PlanPass<'_>,
         no_room: &mut DroppedOn,
     ) {
-        #[cfg(feature = "link-times")]
+        #[cfg(feature = "link-settings")]
         if pass.again.is_some_and(|again| again.leaves(at)) {
             return;
         }
