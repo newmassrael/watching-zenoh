@@ -15,3 +15,5 @@ mod pairs;
 mod stacks;
 #[cfg(all(any(unix, windows), not(feature = "one-thread")))]
 mod waits;
+#[cfg(all(any(unix, windows), not(feature = "one-thread")))]
+mod words;

@@ -490,7 +490,15 @@ fn a_peer_that_speaks_and_takes_nothing_past_the_stated_bound_loses_its_link() {
                 assert!(step(), "round {round} (seed {seed:#x})");
             }
             sim.give_room(STAND_IN_AT);
-            assert!(step(), "round {round} (seed {seed:#x})");
+            // A step that finds input reads it before it writes, and its peer speaks beside each: the rest
+            // of the cut frame leaves in a later one. The next put is made on a link that owes nothing, as
+            // one made while the link still owes that rest has no room and its own wait is spent.
+            let mut steps = 0;
+            while steps == 0 || publisher.owes_write() {
+                assert!(step(), "round {round} (seed {seed:#x})");
+                steps += 1;
+                assert!(steps < 10, "the rest left with the room (seed {seed:#x})");
+            }
         }
         assert_eq!(sim.cut_writes().len(), 4, "CONTROL: a part went each time");
         sim.cut_the_next_write(STAND_IN_AT, 5);

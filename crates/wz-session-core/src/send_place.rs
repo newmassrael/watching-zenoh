@@ -2804,11 +2804,8 @@ impl PlaceState {
         let sender = deadline.sender();
         let on_lane = kept.lane == lane;
         // A sender that names none is not the one that gave the chain up.
-        #[cfg(feature = "replay-cache")]
         let given_up =
             kept.sender == NO_SENDER || crate::tx_deadline::names_no_ones_answer(kept.sender);
-        #[cfg(not(feature = "replay-cache"))]
-        let given_up = false;
         let its_sender = !given_up && same_sender(kept.sender, sender) && on_lane;
         let comes_back = if given_up {
             sender & MANY_MESSAGES != 0
@@ -2826,7 +2823,7 @@ impl PlaceState {
         if !its_sender && kept.to_end {
             return Some(Ok(PushOutcome::Congested));
         }
-        let gives_way = given_up || kept.sender == NO_SENDER || deadline.waited_out();
+        let gives_way = given_up || deadline.waited_out();
         if !its_sender && !gives_way && !ride.reserved {
             return Some(Ok(PushOutcome::Congested));
         }
@@ -4914,11 +4911,7 @@ mod tests {
     /// their own. Given to a sender again it holds every other up, and the message goes on under that
     /// name. CONTROL: the frames of an unbroken chain. Turned red by a chain given up that is gone on
     /// with by its length alone (`PlaceState::resume_chain`), or by one given back that others cut.
-    #[cfg(all(
-        feature = "replay-cache",
-        feature = "tx-kept-chain",
-        feature = "transport-fragmentation"
-    ))]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     #[test]
     fn a_chain_given_up_goes_on_with_its_own_message_alone() {
         const OTHER: &[u8] = b"ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihg";

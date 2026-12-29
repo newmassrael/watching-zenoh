@@ -1350,8 +1350,9 @@ link-tls-psk = [
     "wz-session-core/carries-tls-psk-at-link",
 ]
 # The `tls/` link of a pre-shared key on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256,
-# in place of TLS 1.3's exchange (`wz-tls-mbedtls`'s `psk-legacy-suite`), for a peer that speaks
-# no other: the same material and the same endpoints, and neither end meets an end of the default.
+# beside TLS 1.3's exchange (`wz-tls-mbedtls`'s `psk-legacy-suite`), for a peer that speaks no
+# other: taken by a link whose material says so (`TlsPsk::takes_tls12`). Off, such material is
+# refused.
 link-tls-psk-legacy-suite = ["link-tls-psk", "wz-tls-mbedtls/psk-legacy-suite"]
 # A `dtls/` link: datagrams sealed by DTLS 1.2 (RFC 6347) with the pre-shared key its endpoint
 # states (`tls::dtls::HostDtls`), dialled and listened on beside the host's links
@@ -1657,7 +1658,11 @@ link-settings = ["wz-runtime-coop/link-settings", "wz-session-core/link-settings
 link-times = ["link-settings", "wz-runtime-coop/link-times", "wz-session-core/link-times"]
 # Whether a write is held back from one link by what its peer declared (`wz-session-core`'s
 # `link-write-filter`). Without it every link follows the session's `write-filter-scope`.
-link-write-filter = ["link-settings", "wz-session-core/link-write-filter"]
+link-write-filter = [
+    "link-settings",
+    "wz-runtime-coop/link-write-filter",
+    "wz-session-core/link-write-filter",
+]
 # How many links taken on one listened endpoint the session holds at once (`wz-session-core`'s
 # `link-capacity`). Without it the session's whole count is the only one.
 link-capacity = ["link-settings", "wz-session-core/link-capacity"]
@@ -2153,6 +2158,9 @@ link-socket-place = "upstream: zenoh's links are placed by three keys of their e
 listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."
 session-close-ingress = "use: A supervisor of a plant closes or resets the sessions a node holds with one peer, and reads what it holds, from its own session and by the node's grant, with no program on the node written for it."
 replay-cache = "use: A subscriber that arrives late is given what a publisher last sent, and what the publisher sends while it answers comes behind that answer."
+group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
+link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
