@@ -678,6 +678,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.may_hold_unread())
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
+        on_flow!(self, flow => flow.behind_another())
+    }
+
     #[cfg(feature = "keeps-rest")]
     fn owes_write(&self) -> bool {
         on_flow!(self, flow => flow.owes_write())

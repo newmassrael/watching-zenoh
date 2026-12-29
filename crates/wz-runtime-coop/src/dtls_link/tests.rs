@@ -459,6 +459,45 @@ fn a_dtls_ports_socket_is_told_when_a_peers_link_closes() {
     assert_eq!(*open.0.forgotten.borrow(), [DIALLER]);
 }
 
+/// A `dtls/` port's peer that opens a session anew from its address is given a link beside its old
+/// one, as a `udp/` port's is, and the socket keeps its session of the address while either link
+/// stands. Turned red by a port that tells its socket the peer is gone as the old link goes
+/// (`PortRows::forget`), which would end the session the new one runs over.
+#[test]
+fn a_dtls_ports_session_outlives_the_link_its_peer_replaced() {
+    /// An `OpenAck` header, by whose sending a port's link is open.
+    const OPEN_ACK: &[u8] = &[0x22];
+    let open = TestOpen::default();
+    let mut links = links(&open);
+    let (ports, _slots) = crate::udp_link::leaked_ports(2, 4, 64);
+    assert!(links.lend_ports(ports).is_ok());
+    let port = links.open_listener(Locator::dtls(AT)).expect("a port");
+    let opened = || {
+        open.0
+            .to_port
+            .borrow_mut()
+            .push_back((DIALLER, SYN.to_vec()));
+        let link = port
+            .accepted()
+            .expect("a readable port")
+            .expect("the peer's link");
+        assert_eq!(
+            link.sink().send_blocking(OPEN_ACK, Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        link
+    };
+    let old = opened();
+    let new = opened();
+    drop(old);
+    assert!(
+        open.0.forgotten.borrow().is_empty(),
+        "the new link runs over it"
+    );
+    drop(new);
+    assert_eq!(*open.0.forgotten.borrow(), [DIALLER]);
+}
+
 /// A `dtls/` port names the time its socket's own layer is next due as the time its owner is to
 /// ask it whatever input comes, and while that time is now it is asked at the next step rather than
 /// once a wait finds its socket ready. Turned red by a port that keeps the provided answer

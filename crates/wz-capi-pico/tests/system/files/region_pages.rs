@@ -1463,6 +1463,57 @@ fn two_sessions_hold_no_more_pages_than_counted() {
     }
 }
 
+/// The most pages the block of a dialling session holds at rest, its one link up: the head of its
+/// state, five of the fields its open writes, its link's rows and its link's buffers, and one of its
+/// queue.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+const MOST_PAGES_DIALLING: usize = 7;
+
+/// A dialling session at rest holds no more pages than counted ([`MOST_PAGES_DIALLING`]), whatever
+/// bounds the build gives its tables. Turned red by a part of the state as long as those bounds that
+/// lies among the fields an open writes and moves the link's buffers behind them onto a page of
+/// their own, as the sets of the rows told do inside the tables (`RowSetsApart`).
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+#[test]
+fn a_dialling_session_at_rest_holds_no_more_pages_than_counted() {
+    let _program = crate::programs::admit();
+    // A process of the test's own: what another test maps is not read as a session's block.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_dialling_session_at_rest_holds_no_more_pages_than_counted),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let _alone = alone();
+    let joined = Joined::open();
+    at_rest();
+    let (start, end) = joined.dialler.reservation.expect("the dialler's block");
+    let held = present_pages(start, end);
+    joined.close();
+    let pages = held.iter().filter(|held| **held).count();
+    assert!(
+        pages <= MOST_PAGES_DIALLING,
+        "a dialling session holds {pages} pages, at most {MOST_PAGES_DIALLING}: {}",
+        held_runs(&held)
+    );
+}
+
 /// An advanced subscriber's declaration writes few pages of its session's block, however long the
 /// span it holds samples back in is, and one past the subscribers a session holds is refused for
 /// want of memory. Turned red by a declaration that writes the span it reserves, or by a session

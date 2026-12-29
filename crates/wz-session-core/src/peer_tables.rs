@@ -288,12 +288,12 @@ impl<P: Storage> PeerTables<P> {
         TableViewMut::from_set(&mut self.subscribers, SetLent::new(&self.keys, face))
     }
 
-    /// Read the peer's ids of the build's key table as `event` tells, where it is the receive's
+    /// Read the ids the peer declared no key by as `event` tells, where it is the receive's
     /// report of the link these tables read (`IterationEvent::KeyTable`); any other event leaves
     /// them. The one way the tables learn it: every fan of a link's events into them takes each
     /// event here first (`SlotObserverOf::dispatch_event_among`), and an engine that hands a
     /// face's events apart hands them here (`FaceRow::follow_link`).
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     pub fn follow_link(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
         self.subscribers.follow_link(event);
     }
