@@ -740,7 +740,7 @@ impl Effort {
             } else {
                 4 * Self::LEAST * LEAST_BLOCK
             },
-            reads: Self::MOST,
+            reads: Self::LEAST,
             goes: blocks + Self::LEAST,
         }
     }
@@ -1722,6 +1722,7 @@ impl RecordQueue {
         let mut asked = false;
         let mut giver = (*self, 0);
         let mut effort = Effort::of(need);
+        let mut freed = 0;
         let (record, bytes) = loop {
             if let Some(taken) = take(table, need) {
                 break taken;
@@ -1770,13 +1771,15 @@ impl RecordQueue {
             if early {
                 tell_lost(table);
             }
-            let next = queue.oldest(table);
-            // Its next may lie anywhere: no further than what is moved to reach it.
-            let until = next.filter(|&next| {
-                next > hole
-                    && (next.as_ptr() as usize - hole.as_ptr() as usize) <= need + effort.bytes
+            freed += table.free_bytes() - free;
+            // Its next goes at once where it lies no further on than its own bytes, with what lies
+            // between moved; where that is far, or behind, once more than enough went apart.
+            let until = queue.oldest(table).filter(|&next| {
+                next > hole && next.as_ptr() as usize - hole.as_ptr() as usize <= 2 * need
             });
-            draw_in(table, &mut hole, need, until, &mut effort);
+            if until.is_some() || freed >= 2 * need {
+                draw_in(table, &mut hole, need, until, &mut effort);
+            }
         };
         // SAFETY: `Self::at`'s.
         unsafe { (*queue).admitted += 1 };
@@ -1924,7 +1927,7 @@ impl RecordQueue {
             kept += queue.bytes(table);
             samples += queue.len(table);
         }
-        if loose < need || loose / (table.most_apart(kept) + 1) >= need || samples > Effort::MOST {
+        if loose < need || loose / (table.most_apart(kept) + 1) >= need || samples > Effort::LEAST {
             return loose >= need;
         }
         for queue in Self::all(table) {
