@@ -5516,12 +5516,24 @@ fn declared_in_lent(
     on_sample: impl Fn(Delivery<'_>) + Send + 'static,
     on_miss: impl Fn(Miss) + Send + 'static,
 ) -> EngineSubscriber<Arc<wz_capi_port::PortEngine>> {
+    let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
+    declared_in_lent_with(script, lent, &options, on_sample, on_miss)
+}
+
+/// [`declared_in_lent`] of a subscriber of `options`.
+fn declared_in_lent_with(
+    script: &Arc<Script>,
+    lent: LentCore<Arc<wz_capi_port::PortEngine>>,
+    options: &AdvancedSubscriberOptions,
+    on_sample: impl Fn(Delivery<'_>) + Send + 'static,
+    on_miss: impl Fn(Miss) + Send + 'static,
+) -> EngineSubscriber<Arc<wz_capi_port::PortEngine>> {
     let mut place = core::mem::MaybeUninit::uninit();
     let _ = EngineSubscriber::declare_in(
         &mut place,
         &engine(script),
         "demo/data",
-        &AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+        options,
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(on_sample)),
@@ -5685,6 +5697,74 @@ fn a_recovered_sample_in_order_goes_on_while_the_lent_ring_is_full() {
     drop(callback);
     drop(script);
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// What went for the room while a history was out is asked again of a node that was not reached, by a
+/// subscriber that recovers no hole: at once where its link had no room for the get and has some now, and
+/// of the next node that comes where the one asked went. What is held waits, and none is told missed.
+/// Turned red by such a get taken for a hole's that nobody recovers (`State::asks_unasked`,
+/// `State::owe_to_node`), which tells as missed what no node was asked for.
+#[test]
+fn what_went_for_the_room_is_asked_again_of_a_node_not_reached() {
+    for cut in [false, true] {
+        let given = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let script = Script::new(1);
+        script.tells_room.store(true, Ordering::SeqCst);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            hold_back_bytes(2, 10).expect("a span of room"),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let misses = Arc::new(Mutex::new(Vec::new()));
+        let (d, m) = (Arc::clone(&delivered), Arc::clone(&misses));
+        let subscriber = declared_in_lent_with(
+            &script,
+            lent,
+            &AdvancedSubscriberOptions::new().with_history(HistoryConfig::new()),
+            move |s| d.lock().unwrap().push(first_byte(&s)),
+            move |miss| m.lock().unwrap().push(miss.nb()),
+        );
+        let mut callback = script.callback(0);
+        for sn in 5..10 {
+            callback(&ring_sample(sn, 10 + sn as u8).record());
+        }
+        script.reply(0, 0, &reply(4, 14));
+        script.answer_leg(0, 0);
+        assert_eq!(script.get_count(), 2, "CONTROL: what went is asked for");
+        let before = delivered.lock().unwrap().clone();
+        assert!(before.len() < 6, "CONTROL: {before:?}");
+        if cut {
+            script.cut_leg(1, 0);
+            assert_eq!(script.get_count(), 2, "CONTROL: no node came");
+            script.came.fetch_add(1, Ordering::SeqCst);
+            tell_room(&script, false);
+        } else {
+            script.leave_unasked(1, 0);
+        }
+        assert_eq!(script.get_count(), 3, "asked again, {cut}");
+        assert_eq!(*delivered.lock().unwrap(), before, "held for it, {cut}");
+        assert!(misses.lock().unwrap().is_empty(), "{cut}");
+        for sn in 5..10 {
+            script.reply(2, 0, &reply(sn, 10 + sn as u8));
+        }
+        script.answer_leg(2, 0);
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            [14, 15, 16, 17, 18, 19],
+            "{cut}"
+        );
+        assert!(misses.lock().unwrap().is_empty(), "{cut}");
+        assert_eq!(script.get_count(), 3, "{cut}");
+        drop(subscriber);
+        drop(callback);
+        drop(script);
+        assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+    }
 }
 
 /// A sample of no source on `demo/data` with `payload`.
