@@ -823,8 +823,9 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         }
     }
     // The reason of a Close that ends the handshake, which the machine's event does not carry, is
-    // kept for the program that asks why the endpoint is no link.
-    #[cfg(all(feature = "call-cause", feature = "codec-close"))]
+    // kept for the owner of the dial, which goes on past one that ends a try alone, and for the
+    // program that asks why the endpoint is no link.
+    #[cfg(feature = "codec-close")]
     if let crate::inbound::ControlFacts::Close { reason, .. } = facts {
         if !read_for.actions.is_established() {
             read_for.actions.note_peer_close(*reason);
@@ -1026,16 +1027,37 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let policy = actions.params.policy.handshake_stray_message();
     let got = Message::of_header(unit.first().copied());
-    let (outcome, decided) = match judge(step, got, policy) {
+    let verdict = judge(step, got, policy);
+    // The Init the step took, which the network brought twice, or whose answer it lost: no message
+    // out of its step, so no value of the policy judges it.
+    let repeated = matches!(step, LinkStep::Awaits(_))
+        && verdict != Verdict::Pass
+        && actions.is_init_repeated(unit);
+    #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+    let asked_again = repeated && got == Message::InitSyn;
+    // Read as the first was, for its answer to be written of it (`control_unit`).
+    #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+    if asked_again && actions.answers_by_init() {
+        return None;
+    }
+    let (outcome, decided) = match verdict {
         Verdict::Pass => {
-            #[cfg(all(wz_held_answer, wz_frame_admission))]
-            if crate::session_actions::HELD_ANSWER_SLOTS != 0
-                && matches!(got, Message::InitSyn | Message::InitAck)
-            {
-                actions.note_answered_init(unit);
+            if matches!(got, Message::InitSyn | Message::InitAck) {
+                actions.note_init(unit);
+                #[cfg(all(wz_held_answer, wz_frame_admission))]
+                if crate::session_actions::HELD_ANSWER_SLOTS != 0 {
+                    actions.note_answered_init(unit);
+                }
             }
             return None;
         }
+        // The peer of an acceptor may wait for the answer yet; an initiator's has an OpenSyn to read,
+        // and asks it for nothing by its InitAck.
+        #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+        _ if asked_again && actions.fixed_cookie() && actions.answer_init_again() => {
+            (DriverLoopOutcome::HandshakeStrayReplayed, None)
+        }
+        Verdict::Reject if repeated => (DriverLoopOutcome::HandshakeStrayIgnored, None),
         Verdict::Reject => {
             // Told ahead of `note_refused`, which says of the outcome alone that it is a message out
             // of its step: the first told is kept.
@@ -1238,6 +1260,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     on_event: &mut F,
 ) -> HeadAdmission {
     use crate::policy::ReliableGapReconnect as Mode;
+    use crate::session_actions::PeerSaid as Said;
     use crate::sn::{GapEnd, RxAdmit};
     let cause = match verdict {
         Some(RxAdmit::Accept) => return HeadAdmission::Admitted { missing: 0 },
@@ -1253,7 +1276,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             if crate::sn::GAPS_ARE_REACTED_TO {
                 read_for
                     .actions
-                    .with_facts(|facts| facts.handshake.peer_initial_sn = None);
+                    .with_facts(|facts| facts.handshake.peer_said = Said::Nothing);
             }
             return HeadAdmission::Dropped;
         }
@@ -2315,7 +2338,15 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     on_event: &mut F,
 ) -> Option<usize> {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    let (outcome, decided, used) = match read {
+    #[cfg_attr(
+        not(all(
+            feature = "accept-cookie",
+            feature = "codec-init-body",
+            feature = "session-unicast-accept"
+        )),
+        allow(unused_mut)
+    )]
+    let (mut outcome, mut decided, used) = match read {
         ControlRead::Step(at) => step_verdict(at, unit, read_for.actions)?,
         ControlRead::Message(at) => read_control_in_place(unit, at, read_for),
         ControlRead::Refused(Some(error)) => (
@@ -2350,6 +2381,24 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             &mut crate::face_read::walk::Around(&mut *on_event),
         );
     }
+    // The InitSyn that is answered already, read again for the same answer (`step_verdict`): the
+    // machine awaits its peer's OpenSyn as before.
+    #[cfg(all(
+        feature = "accept-cookie",
+        feature = "codec-init-body",
+        feature = "session-unicast-accept"
+    ))]
+    if matches!(decided, Some(E::InitSynReceived))
+        && engine.get_current_state()
+            == crate::session_fsm_unicast::SessionFsmUnicastState::SentInitAck
+    {
+        decided = None;
+        outcome = if read_for.actions.answer_init_again() {
+            DriverLoopOutcome::HandshakeStrayReplayed
+        } else {
+            DriverLoopOutcome::HandshakeStrayIgnored
+        };
+    }
     if let Some(event) = decided {
         let mut sink = crate::face_read::walk::Around(&mut *on_event);
         // A client's established session answers its peer's Close where its `loss-close` policy
@@ -2358,9 +2407,12 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         // `ret = _Z_ERR_CONNECTION_CLOSED;`), and its read task's failure closes its transport
         // with EXPIRED as every other failure does, letting the link go at once. The answer is
         // written here and the machine is told the peer's Close: a session the peer closed waits
-        // for nothing more of its link.
+        // for nothing more of its link. Over a stream alone, which carries this session and no
+        // other: a datagram reaches whoever holds the address now, and a peer that dials again
+        // from it would read the answer to its last session as the answer to its InitSyn.
         #[cfg(feature = "codec-close")]
         if matches!(event, E::PeerClose)
+            && read_for.actions.link.brings_each_once()
             && read_for.actions.is_established()
             && failing_event(&read_for.actions.params, true, event) != event
         {

@@ -388,11 +388,12 @@ impl<P: FaceListener> ListenerRows<P> {
         Err(listener)
     }
 
-    /// Tell listener `id` the face of `told` as its history reads it.
-    pub fn tell_announced(&self, id: usize, told: &NumberedRow) {
+    /// Tell listener `id` the face of `told`, or one link more of it, as `kind` says and as its
+    /// history reads it.
+    pub fn tell_announced(&self, id: usize, kind: FaceEventKind, told: &NumberedRow) {
         let at = row_of(id);
         if let Some(row) = self.held(at) {
-            row.tell(plane_of(at), Some(id), FaceEventKind::Up, told);
+            row.tell(plane_of(at), Some(id), kind, told);
         }
     }
 

@@ -34,12 +34,6 @@ const ASKED: &str = "demo/stopped/a";
 /// what its peer acknowledged where `uncounted`.
 fn answering(seed: u64, keeps: bool, uncounted: bool) -> (Sim, StandIn, EngineHold<IpEngine>) {
     let sim = Sim::new(seed);
-    let (peer, engine) = answering_in(&sim, keeps, uncounted);
-    (sim, peer, engine)
-}
-
-/// The session and the peer of [`answering`], in `sim`.
-fn answering_in(sim: &Sim, keeps: bool, uncounted: bool) -> (StandIn, EngineHold<IpEngine>) {
     if uncounted {
         sim.count_nothing_of_peers();
     }
@@ -68,7 +62,7 @@ fn answering_in(sim: &Sim, keeps: bool, uncounted: bool) -> (StandIn, EngineHold
         peer.seen(|s| s.declares) >= 1
     });
     sim.rest(&engine);
-    (peer, engine)
+    (sim, peer, engine)
 }
 
 /// The query `rid`, whose answers block, as zenoh-pico's replies always do.
@@ -213,28 +207,32 @@ fn a_put_behind_an_answer_waits_for_what_is_left_of_its_peers_wait() {
 /// the send place the program's sends number them under, whichever thread makes them. The CONTROL is a
 /// put of another thread the link took. Turned red by a read of that count with the place not held
 /// (`Session::owed_until`), which the lockset of a debug build stops at.
+///
+/// The lockset judges the locks each thread takes the count under, whichever came first and however
+/// far apart, so one order of the two shows the fault of every order and none is searched. It needs a
+/// second thread to take the count, and the put is all of that thread: it alone runs in the model, as
+/// the one thread of its run (`simulate`, no preemption), and the session, its answers and their wait
+/// are the test's own thread's.
 #[cfg(all(feature = "threads", feature = "model"))]
 #[test]
 fn an_answers_wait_reads_what_the_link_took_under_its_send_place() {
-    super::super::sim::every_schedule(|sim| {
-        let (peer, engine) = answering_in(sim, true, true);
-        let put = wz_host_sync::model::scope(|threads| {
-            let put = threads.spawn(|| {
-                engine.publish_on_wire_all(
-                    "demo/beside",
-                    &WireKey::literal(),
-                    b"put",
-                    &PublishOptions::put().with_locality(Locality::Remote),
-                )
-            });
-            put.join()
+    each_seed(|seed| {
+        let (sim, peer, engine) = answering(seed, true, true);
+        let beside = engine.clone();
+        wz_host_sync::model::simulate(move || {
+            let put = beside.publish_on_wire_all(
+                "demo/beside",
+                &WireKey::literal(),
+                b"put",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            );
+            assert!(put.is_ok(), "CONTROL: {put:?}");
         });
-        assert!(put.is_ok(), "CONTROL: {put:?}");
-        owing(sim, &peer, &engine, 60);
-        let waited_us = until_expired(sim, &engine, 1);
+        owing(&sim, &peer, &engine, 60);
+        let waited_us = until_expired(&sim, &engine, 1);
         assert!(
             (WAIT_US..WAIT_US + SOON_US).contains(&waited_us),
-            "{waited_us} us"
+            "{waited_us} us, seed {seed:#x}"
         );
     });
 }

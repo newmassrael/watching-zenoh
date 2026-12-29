@@ -80,7 +80,7 @@ pub(super) const MESSAGE_MOST: usize = if caps::PICO_FRAG_MAX_BYTES > BATCH {
 pub(crate) const KEPT_REQUEST_BYTES: usize = BATCH + REQUEST_MOST;
 
 /// The bytes the source of a group's datagram takes ahead of it (`source_bytes`).
-#[cfg(wz_reads_on)]
+#[cfg(all(wz_reads_on, any(feature = "group", test)))]
 pub(super) const SOURCE: usize = 2 * core::mem::size_of::<u128>();
 
 /// The bytes of a kept Request's head: its place, its link's generation, its key's length and its

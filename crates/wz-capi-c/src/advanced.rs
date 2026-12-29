@@ -654,8 +654,10 @@ unsafe fn taken_publisher_options(
 }
 
 /// The wz options one C `ze_advanced_publisher_options_t` maps to beside its plain ones
-/// ([`taken_publisher_options`]), or `Z_EINVAL` for a value of an enum field of its cache the enum
-/// does not name.
+/// ([`taken_publisher_options`]). `Z_EINVAL` for a value of an enum field the enum does not name,
+/// and for a heartbeat of no period, which would beacon in a tight loop; `Z_EGENERIC` for a cache
+/// of no samples, as zenoh-c answers one, whose cache refuses to be made
+/// (`zenoh-ext/src/advanced_cache.rs` @ `.map_err(|_| zerror!("max_samples must not be zero"))?;`).
 ///
 /// `sample_miss_detection.is_enabled` selects the SEQUENCING mode, which is the
 /// one mapping worth stating: sequence numbers are what let a subscriber notice
@@ -697,8 +699,12 @@ unsafe fn advanced_publisher_options(
             // could set them and nothing in the tree would read them, which is
             // the "written by a caller and read by nobody" shape this
             // workspace refuses by name.
+            let max_samples = (*options).cache.max_samples;
+            if max_samples == 0 {
+                return Err(Z_EGENERIC);
+            }
             out.cache = Some(CacheConfig {
-                max_samples: (*options).cache.max_samples.max(1),
+                max_samples,
                 replies_config: RepliesConfig {
                     priority: crate::publisher::priority_of((*options).cache.priority)?,
                     congestion_control: crate::publisher::congestion_of(
@@ -711,18 +717,18 @@ unsafe fn advanced_publisher_options(
         if (*options).sample_miss_detection.is_enabled {
             out.sequencing = Sequencing::SequenceNumber;
             let period_ms = (*options).sample_miss_detection.heartbeat_period_ms;
-            if period_ms > 0 {
-                let period = Duration::from_millis(period_ms);
-                out.sample_miss_detection = match (*options).sample_miss_detection.heartbeat_mode {
-                    ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC => {
-                        MissDetectionConfig::default().heartbeat(period)
-                    }
-                    ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC => {
-                        MissDetectionConfig::default().sporadic_heartbeat(period)
-                    }
-                    _ => MissDetectionConfig::default(),
-                };
-            }
+            let period = Duration::from_millis(period_ms);
+            let detection = MissDetectionConfig::default();
+            out.sample_miss_detection = match (*options).sample_miss_detection.heartbeat_mode {
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE => detection,
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC if period_ms != 0 => {
+                    detection.heartbeat(period)
+                }
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC if period_ms != 0 => {
+                    detection.sporadic_heartbeat(period)
+                }
+                _ => return Err(Z_EINVAL),
+            };
         } else if (*options).cache.is_enabled {
             // R2485 — a cache WITHOUT miss detection selects Timestamp, which is
             // the middle arm of upstream's chain: zenoh-ext promotes a `None`
@@ -896,20 +902,6 @@ unsafe fn declare_advanced_publisher(
         return Z_ENULL;
     };
     let ke = ke.to_owned();
-    // A heartbeat mode with a ZERO period is a publisher that would beacon in
-    // a tight loop. Rejected before anything is declared, which is what the
-    // pico ABI does and what upstream's own advanced publisher does.
-    // SAFETY: the caller's contract.
-    if !options.is_null()
-        && unsafe {
-            (*options).sample_miss_detection.is_enabled
-                && (*options).sample_miss_detection.heartbeat_mode
-                    != ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE
-                && (*options).sample_miss_detection.heartbeat_period_ms == 0
-        }
-    {
-        return Z_EINVAL;
-    }
     let (opts, encoding) = match stated {
         Ok(stated) => stated,
         Err(refusal) => return refusal,
@@ -2732,6 +2724,44 @@ mod tests {
             wz_session_core::qos::Priority::RealTime
         );
         assert!(cache.replies_config.is_express);
+    }
+
+    /// A cache of no samples is refused where a cache is asked, with the code zenoh-c answers any
+    /// publisher it cannot make, and is nothing where none is; a heartbeat of a mode its enum does
+    /// not name is refused where detection is on. Turned red by a depth of 0 read as another depth,
+    /// or an unnamed mode read as no heartbeat.
+    #[test]
+    fn a_cache_of_no_samples_and_an_unnamed_heartbeat_mode_are_refused() {
+        let depth = |enabled, max_samples| {
+            let mut options = publisher_defaults();
+            options.cache.is_enabled = enabled;
+            options.cache.max_samples = max_samples;
+            // SAFETY: a live struct on this frame.
+            unsafe { advanced_publisher_options(&options) }
+                .map(|asked| asked.cache.map(|cache| cache.max_samples))
+        };
+        assert_eq!(depth(true, 0), Err(Z_EGENERIC));
+        assert_eq!(depth(true, 1), Ok(Some(1)));
+        assert_eq!(depth(true, 7), Ok(Some(7)));
+        assert_eq!(depth(false, 0), Ok(None));
+
+        let beats = |enabled, mode| {
+            let mut options = publisher_defaults();
+            options.sample_miss_detection.is_enabled = enabled;
+            options.sample_miss_detection.heartbeat_mode = mode;
+            options.sample_miss_detection.heartbeat_period_ms = 7;
+            // SAFETY: a live struct on this frame.
+            unsafe { advanced_publisher_options(&options) }.map(|_| ())
+        };
+        for mode in [
+            ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE,
+            ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC,
+            ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC,
+        ] {
+            assert_eq!(beats(true, mode), Ok(()), "CONTROL: {mode}");
+        }
+        assert_eq!(beats(true, 3), Err(Z_EINVAL));
+        assert_eq!(beats(false, 3), Ok(()), "no detection asks for no mode");
     }
 
     /// Upstream's defaults of an advanced publisher's options.

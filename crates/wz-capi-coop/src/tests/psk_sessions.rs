@@ -19,6 +19,7 @@ use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -39,13 +40,13 @@ type Place = crate::OneOf<<Streams as ComposedLinks>::Place, DtlsSockets<SimUdpS
 
 type Links = WithDtls<<Streams as ComposedLinks>::PlacedIn<Place>, SimUdpSocket, SetClock>;
 
-type Engine = Session<Links, SetClock>;
+pub(super) type Engine = Session<Links, SetClock>;
 
 /// What a subscriber heard: each sample's key and payload.
 type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// The host the listeners are on.
-const LISTENER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
+pub(super) const LISTENER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 const OTHER_KEY: &[u8] = b"fedcba9876543210fedcba9876543210";
@@ -59,9 +60,20 @@ fn open(
     sim: &Sim,
     host: IpAddr,
     config: super::Stated,
-    (key, name): (&[u8], &[u8]),
+    own: (&[u8], &[u8]),
 ) -> Result<EngineHold<Engine>, OpenError> {
     let policy = crate::engine::resolve_policy(&config);
+    open_under(sim, host, config, policy, own)
+}
+
+/// [`open`] under `policy`.
+fn open_under(
+    sim: &Sim,
+    host: IpAddr,
+    config: super::Stated,
+    policy: SessionPolicy,
+    (key, name): (&[u8], &[u8]),
+) -> Result<EngineHold<Engine>, OpenError> {
     let own = |role, endpoints: &[String]| -> Vec<EndpointTls> {
         endpoints
             .iter()
@@ -110,7 +122,16 @@ fn open(
 
 /// A session on [`LISTENER`] that listens on a port of `scheme` the system picks, and the endpoint
 /// it bound.
-fn listening(sim: &Sim, scheme: &str) -> (EngineHold<Engine>, String) {
+pub(super) fn listening(sim: &Sim, scheme: &str) -> (EngineHold<Engine>, String) {
+    listening_under(sim, scheme, SessionPolicy::defaults())
+}
+
+/// [`listening`] under `policy`.
+pub(super) fn listening_under(
+    sim: &Sim,
+    scheme: &str,
+    policy: SessionPolicy,
+) -> (EngineHold<Engine>, String) {
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
@@ -119,7 +140,7 @@ fn listening(sim: &Sim, scheme: &str) -> (EngineHold<Engine>, String) {
             ..config
         })
         .listen(vec![format!("{scheme}/{LISTENER}:0")]);
-    let engine = open(sim, LISTENER, config, (KEY, NAME))
+    let engine = open_under(sim, LISTENER, config, policy, (KEY, NAME))
         .unwrap_or_else(|refused| panic!("the {scheme}/ listener opens: {refused:?}"));
     let bound = super::listened(&engine).pop().expect("one port is bound");
     (engine, bound)
@@ -131,14 +152,60 @@ fn dialling(
     endpoint: &str,
     own: (&[u8], &[u8]),
 ) -> Result<EngineHold<Engine>, OpenError> {
-    let config = client_config()
+    open(sim, SESSION_HOST, dials(0xc1, endpoint), own)
+}
+
+/// A client of the node `zid` on `host` that dials `endpoint` with the listener's key and name.
+pub(super) fn dialling_as(
+    sim: &Sim,
+    host: IpAddr,
+    zid: u8,
+    endpoint: &str,
+) -> Result<EngineHold<Engine>, OpenError> {
+    open(sim, host, dials(zid, endpoint), (KEY, NAME))
+}
+
+/// [`dialling_as`] under `policy`, its open given `within_ms`.
+pub(super) fn dialling_under(
+    sim: &Sim,
+    host: IpAddr,
+    zid: u8,
+    endpoint: &str,
+    policy: SessionPolicy,
+    within_ms: u64,
+) -> Result<EngineHold<Engine>, OpenError> {
+    let config = dials(zid, endpoint).with(|config| CoopConfig {
+        open_timeout_ms: within_ms,
+        ..config
+    });
+    open_under(sim, host, config, policy, (KEY, NAME))
+}
+
+/// [`dialling_under`] on [`SESSION_HOST`] of a node that states batches of `batch` bytes.
+pub(super) fn dialling_in_batches_of(
+    sim: &Sim,
+    batch: u16,
+    endpoint: &str,
+    policy: SessionPolicy,
+    within_ms: u64,
+) -> Result<EngineHold<Engine>, OpenError> {
+    let config = dials(0xc1, endpoint).with(|config| CoopConfig {
+        open_timeout_ms: within_ms,
+        batch_size: batch,
+        ..config
+    });
+    open_under(sim, SESSION_HOST, config, policy, (KEY, NAME))
+}
+
+/// The config of a client of the node `zid` that dials `endpoint`.
+fn dials(zid: u8, endpoint: &str) -> super::Stated {
+    client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(0xc1),
+            zid: config_zid(zid),
             lease_ms: 60_000,
             ..config
         })
-        .dial(vec![endpoint.to_owned()]);
-    open(sim, SESSION_HOST, config, own)
+        .dial(vec![endpoint.to_owned()])
 }
 
 /// What a subscriber of `engine` on `pattern` hears.

@@ -72,10 +72,10 @@ impl Why {
         }
     }
 
-    /// Why `refused`'s endpoint came to no link, which it names by the slot its links would have: an
-    /// open refused for an endpoint counts no link lost.
+    /// Why `refused`'s open came to no link, with the slot the links of the endpoint that says so
+    /// would have: an open refused for an endpoint counts no link lost.
     pub(crate) const fn of_endpoint(refused: &EndpointRefusal) -> Self {
-        let slot = match refused.endpoint.slot() {
+        let slot = match refused.slot {
             Some(slot) => Some(slot.get()),
             None => None,
         };

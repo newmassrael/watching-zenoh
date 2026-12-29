@@ -29,7 +29,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::world::{
-    fixture_session_init_params, new_session_actions, new_session_engine,
+    fixture_session_init_params, frame_of_a_put, new_session_actions, new_session_engine,
     new_session_engine_drawing, poll_and_dispatch_one, stray_message_is_selectable, Counting,
     LifecycleRecordingDriver, QueueDriver, SessionLinkActions, SetClock, TestEngine,
 };
@@ -1109,12 +1109,11 @@ fn a_replayed_open_syn_after_established_is_not_admitted() {
 
     // Behaviour first, the state that explains it after: an assertion on a
     // slot placed first would red a control before the consequence is seen.
-    let mut driver =
-        QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_frame_wire(1, true)))]);
+    let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(frame_of_a_put(1, true)))]);
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::RxSnRejected { .. }),
-        "the already-delivered frame 1 is a duplicate and stays one; got {outcome:?}"
+        "number 1 was delivered, and a value under it is refused; got {outcome:?}"
     );
     assert_eq!(
         actions.kernel_peer().gates().row(),

@@ -1228,7 +1228,9 @@ mod by_link {
     /// A querier's get is asked on each link as the link states: under `session` of the link whose
     /// peer answers alone where the other states `On`, and under `link` of both where the other
     /// states `Off`. The CONTROLS are the links that state nothing. Turned red by a get that reads
-    /// the session's scope alone (`Session::issue_order`).
+    /// the session's scope alone (`Session::issue_order`). A build that asks no peer known to answer
+    /// nothing (`get-asks-answerers`) leaves the other link out whatever it states: a link's
+    /// statement is of the filter, and widens no get to a peer that has nothing to answer it.
     #[cfg(all(feature = "query", feature = "key-matching-listener"))]
     #[test]
     fn a_queriers_get_is_asked_on_each_link_as_the_link_states() {
@@ -1237,11 +1239,17 @@ mod by_link {
         use wz_session_core::locality::Locality;
         use wz_session_core::reply_sink::ReplyRef;
 
+        // The legs of a get no filter holds back: the second peer declared no queryable.
+        let unheld = if cfg!(feature = "get-asks-answerers") {
+            1
+        } else {
+            2
+        };
         for (scope, rule, legs) in [
-            (WriteFilterScope::Session, None, 2),
+            (WriteFilterScope::Session, None, unheld),
             (WriteFilterScope::Session, Some(LinkWriteFilter::On), 1),
             (WriteFilterScope::Link, None, 1),
-            (WriteFilterScope::Link, Some(LinkWriteFilter::Off), 2),
+            (WriteFilterScope::Link, Some(LinkWriteFilter::Off), unheld),
         ] {
             each_seed(|seed| {
                 let sim = Sim::new(seed);

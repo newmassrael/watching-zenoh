@@ -214,12 +214,6 @@ UNREAD_WITH_REASON = {
         "pico's z_open never reads it either (api.c z_open reads only auto_start_read_task "
         "and auto_start_admin_space); its DEFAULT is compared by the options-default leg"
     ),
-    "z_open_options_t.executor_task_attributes": (
-        "thread attributes of pico's executor thread; wz's drive thread takes none"
-    ),
-    "zp_task_read_options_t.task_attributes": (
-        "thread attributes of pico's read task; wz has no such thread to apply them to"
-    ),
     "zp_task_lease_options_t.task_attributes": (
         f"thread attributes of pico's lease task, itself a no-op in pico {REASONS_READ_AT}"
     ),

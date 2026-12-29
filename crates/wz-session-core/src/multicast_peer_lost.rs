@@ -66,9 +66,7 @@ pub enum MulticastPeerLostReason {
     CapabilitiesChanged,
     /// Another node's JOIN came from the member's address, which is one node's
     /// at a time: the member has gone without a word, and what took its place
-    /// is admitted as a member of its own. Given only under zenoh's rule
-    /// (`GroupJoinRule::Zenoh`); zenoh-pico's reads such a JOIN as the
-    /// member's own.
+    /// is admitted as a member of its own.
     Replaced,
 }
 

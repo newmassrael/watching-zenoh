@@ -976,7 +976,9 @@ fn an_answer_in_a_namespace_names_no_key_by_the_dictionary() {
         actions.answer_by_shared_id(DeclaredKind::Subscriber, 7, "lab/rig", false, 42)
     };
     assert_eq!(answered(bundle_in_namespace()), None, "left to go whole");
-    assert_eq!(answered(bundle()), Some(Ok(())), "CONTROL: sent by its id");
+    // What the test's link says of the send is not looked at: one of a build that sends out of a
+    // lent slot alone has none.
+    assert!(answered(bundle()).is_some(), "CONTROL: sent by its id");
 }
 
 /// [`bundle`] whose session states `entities` and `ends` for what it asks the peers beside it
@@ -5219,11 +5221,11 @@ fn a_drawn_cookie_opens_the_accept_that_echoes_it_alone() {
         return;
     };
     let sent = actions
-        .hold_accept(&mut source)
+        .hold_accept(Some(&mut source))
         .expect("the source gave eight bytes");
     assert_ne!(
         Some(sent),
-        other.hold_accept(&mut source),
+        other.hold_accept(Some(&mut source)),
         "drawn for the link"
     );
     let echoes = |cookie: &[u8]| {
@@ -11003,10 +11005,11 @@ mod facts_lock {
     }
 
     /// A link whose session keeps the declarations sends each one it is handed, a key of the
-    /// dictionary's among them, and says of itself whether it names keys to its peer by the
-    /// dictionary's ids, which the session asks before it hands it one: under the `shared` form
-    /// with a dictionary, to a peer that is no router. Turned red by a link that withholds what its
-    /// session decided to tell, or by an answer that reads no role, no form or no dictionary.
+    /// dictionary's among them, and says of itself which its peer is told, which the session asks
+    /// before it hands it one: under the `shared` form with a dictionary, to a peer that is no
+    /// router, those outside the dictionary where the peer announced it, and none where it announced
+    /// nothing. Turned red by a link that withholds what its session decided to tell, or by an answer
+    /// that reads no role, no form, no dictionary or no announcement.
     #[cfg(all(
         feature = "shared-key-ids",
         feature = "declare-keyexpr",
@@ -11016,7 +11019,7 @@ mod facts_lock {
     #[test]
     fn a_link_that_keeps_no_keys_sends_each_declaration_it_is_handed() {
         use crate::policy::KeyWireForm;
-        use crate::shared_key_ids::{KeyIds, LinkKeys};
+        use crate::shared_key_ids::{KeyIds, KeysTold, LinkKeys};
         use core::sync::atomic::Ordering;
         let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
         let (actions, link) = bundle();
@@ -11024,7 +11027,7 @@ mod facts_lock {
         actions.keep_no_keyexprs();
         actions
             .install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 1).agreed());
-        assert!(actions.names_by_shared_ids());
+        assert_eq!(actions.keys_told(), KeysTold::Outside);
         let written = || link.written.load(Ordering::SeqCst);
         let before = written();
         assert_eq!(actions.send_declare_keyexpr(40, "lab/rig"), Ok(()));
@@ -11034,15 +11037,26 @@ mod facts_lock {
         assert!(written() > declared, "and that it went");
 
         actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Router.to_wire()));
-        assert!(!actions.names_by_shared_ids(), "a router holds none");
+        assert_eq!(actions.keys_told(), KeysTold::Every, "a router holds none");
         actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Peer.to_wire()));
-        assert!(actions.names_by_shared_ids(), "CONTROL: a peer does");
-        for keys in [
-            LinkKeys::new(None, KeyWireForm::Shared, 1),
-            LinkKeys::new(Some(ids), KeyWireForm::Declared, 1),
+        assert_eq!(
+            actions.keys_told(),
+            KeysTold::Outside,
+            "CONTROL: a peer does"
+        );
+        for (keys, told) in [
+            (LinkKeys::new(None, KeyWireForm::Shared, 1), KeysTold::Every),
+            (
+                LinkKeys::new(Some(ids.clone()), KeyWireForm::Declared, 1),
+                KeysTold::Every,
+            ),
+            (
+                LinkKeys::new(Some(ids), KeyWireForm::Shared, 1),
+                KeysTold::None,
+            ),
         ] {
             actions.install_link_keys(keys);
-            assert!(!actions.names_by_shared_ids());
+            assert_eq!(actions.keys_told(), told);
         }
     }
 
@@ -23317,10 +23331,7 @@ mod retraction_naming {
         actions.install_link_keys(keys(KeyWireForm::Declared).agreed());
         assert!(actions.keeps_together(8), "CONTROL");
         actions.install_link_keys(keys(KeyWireForm::Shared));
-        assert!(
-            actions.keeps_together(8),
-            "CONTROL: a peer that told of none"
-        );
+        assert!(!actions.keeps_together(8), "a peer that told of none");
         for form in [KeyWireForm::Shared, KeyWireForm::Literal] {
             actions.install_link_keys(keys(form).agreed());
             assert!(!actions.keeps_together(8), "{form:?}");

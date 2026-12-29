@@ -1737,6 +1737,72 @@ fn a_session_started_before_the_node_it_dials_reaches_it_once_it_is_there() {
     }
 }
 
+/// A session that needs its link, a client or a peer that states it fails on its endpoints
+/// (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`), and that nobody answers closes once the connect timeout
+/// it states (`Z_CONFIG_CONNECT_TIMEOUT_KEY`) is over, though its open answered before its dial, and
+/// its puts are refused as a closed session's. The CONTROL is the peer that states nothing of failing,
+/// which goes on. Turned red by a timeout read for an open that waits alone
+/// (`UnicastLink::dial_behind`).
+#[cfg(all(feature = "config-policy", feature = "unstable-api"))]
+#[test]
+fn a_session_that_needs_a_node_closes_when_its_stated_time_is_over() {
+    use crate::config::{Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY};
+    use crate::result::Z_ERR_SESSION_CLOSED;
+    const STATED_MS: u64 = 1_000;
+    for stated in RETURNING {
+        for (peer, fails) in [(false, false), (false, true), (true, true), (true, false)] {
+            let cell = format!("{stated:?}, peer {peer}, fails {fails}");
+            let world = World::new();
+            world.refuse_dials();
+            if peer {
+                world.peer_next_open();
+            }
+            policies_next_open(&world, stated);
+            world.configure_next_open(move |config| {
+                let keys = [
+                    (Z_CONFIG_CONNECT_TIMEOUT_KEY, c"1000"),
+                    (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, c"true"),
+                ];
+                for (key, value) in &keys[..1 + usize::from(fails)] {
+                    // SAFETY: the config the open is about to consume, loaned, and a C string.
+                    let told = unsafe { crate::zp_config_insert(config, *key, value.as_ptr()) };
+                    assert_eq!(told, Z_OK, "{key:#x}");
+                }
+            });
+            let dialling = world.driven();
+            let from_ms = world.now_ms();
+            let mut closed_ms = None;
+            while world.now_ms() - from_ms <= 3 * STATED_MS {
+                let answered = step_answer(&dialling);
+                if answered != Z_OK {
+                    // A step answers for the opening it made, and an open that began the dial for
+                    // itself.
+                    let by_steps = stated[0].1 != c"at-open";
+                    let why = if by_steps {
+                        crate::result::Z_ERR_TRANSPORT_OPEN_FAILED
+                    } else {
+                        Z_ERR_SESSION_CLOSED
+                    };
+                    assert_eq!(answered, why, "{cell}");
+                    closed_ms = Some(world.now_ms() - from_ms);
+                    break;
+                }
+                world.advance_ms(1);
+            }
+            if peer && !fails {
+                assert_eq!(closed_ms, None, "CONTROL: {cell}");
+            } else {
+                assert!(
+                    closed_ms.is_some_and(|ms| (STATED_MS..=STATED_MS + 4).contains(&ms)),
+                    "{cell}: closed at {closed_ms:?}"
+                );
+                assert_eq!(put(&dialling), Z_ERR_SESSION_CLOSED, "{cell}");
+            }
+            world.end([dialling]);
+        }
+    }
+}
+
 /// A session whose open returns before its link and whose first handshake loses any one of its four
 /// messages on the way dials again once that try's time is over, though no error told it of the
 /// loss, and holds its link, up at both ends: a client as a peer, over a stream and over datagrams,
@@ -1783,47 +1849,48 @@ fn a_session_whose_first_handshake_goes_unanswered_dials_again() {
     }
 }
 
-/// An open that waits for its link and whose handshake loses its OpenAck dials the node once more
+/// An open that waits for its link and whose handshake loses its OpenAck dials the node again
 /// when it reads, where that OpenAck was due, what only a standing session sends, and answers with
-/// its link up at both ends: a client as a peer, over a stream and over datagrams. A second OpenAck
-/// lost is answered as the message zenoh-pico's open does not expect
+/// its link up at both ends however many OpenAcks are lost in a row: a client as a peer, over a stream
+/// and over datagrams. Where every one is lost it goes on within its open timeout, less often than it
+/// did at first, and is answered near its end as the message zenoh-pico's open does not expect
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`), with no third dial. The CONTROL is the open that
-/// loses nothing, which dials once. Turned red by an open that ends at the first
-/// (`UnicastLink::dial_once_more`), and by one that dials for as long as OpenAcks are lost.
+/// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`). The CONTROL is the open that loses nothing, which
+/// dials once. Turned red by an open that ends at the first or the second (`UnicastLink::dial_anew`).
 #[cfg(feature = "config-policy")]
 #[test]
-fn an_open_that_waits_dials_once_more_where_its_open_ack_was_lost() {
-    type Carries = fn() -> std::sync::Arc<World>;
+fn an_open_that_waits_dials_until_an_open_ack_comes_within_its_time() {
+    /// The open timeout of a config that states none.
+    const OPEN_MS: u64 = 10_000;
+    /// More OpenAcks than an open dials for.
+    const EVERY: usize = 1_000;
+    type Carries = fn(u64) -> std::sync::Arc<World>;
     let worlds: &[(&str, Carries)] = &[
-        ("streams", World::new),
+        ("streams", World::moving),
         #[cfg(feature = "udp-listen")]
-        ("datagrams", World::datagram),
+        ("datagrams", World::moving_datagrams),
     ];
     for (carried, world_of) in worlds {
-        for (peer, lost) in [
-            (false, 0),
-            (false, 1),
-            (false, 2),
-            (true, 0),
-            (true, 1),
-            (true, 2),
-        ] {
+        for (peer, lost) in [false, true]
+            .into_iter()
+            .flat_map(|peer| [0, 1, 2, 3, 5, EVERY].map(|lost| (peer, lost)))
+        {
             let cell = format!("{carried}, peer {peer}, {lost} lost");
-            let world = world_of();
+            let world = world_of(1);
             let listening = world.listening();
             if peer {
                 world.peer_next_open();
             }
             world.lose_open_acks(lost);
+            let from_ms = world.now_ms();
             let opened = world.try_dialling_by(|session, config, options| {
                 // SAFETY: the open's own arguments, handed on whole.
                 unsafe { crate::z_open(session, config, options) }
             });
-            assert_eq!(world.dials(), if lost == 0 { 1 } else { 2 }, "{cell}");
+            let (took_ms, dials) = (world.now_ms() - from_ms, world.dials());
             match opened {
                 Ok(dialling) => {
-                    assert!(lost < 2, "{cell}: opened");
+                    assert_eq!(dials, lost + 1, "{cell}");
                     world.turns_until(&format!("the link: {cell}"), || {
                         faces_up(&dialling) == 1 && faces_up(&listening) == 1
                     });
@@ -1832,9 +1899,14 @@ fn an_open_that_waits_dials_once_more_where_its_open_ack_was_lost() {
                 Err(code) => {
                     assert_eq!(
                         (lost, code),
-                        (2, crate::result::Z_ERR_MESSAGE_UNEXPECTED),
+                        (EVERY, crate::result::Z_ERR_MESSAGE_UNEXPECTED),
                         "{cell}"
                     );
+                    assert!(
+                        (OPEN_MS - 2_000..=OPEN_MS + 100).contains(&took_ms),
+                        "{cell}: ended after {took_ms} ms"
+                    );
+                    assert!((8..=20).contains(&dials), "{cell}: {dials} dials");
                     world.end([listening]);
                 }
             }

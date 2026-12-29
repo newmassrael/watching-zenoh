@@ -518,8 +518,11 @@ mod tests {
             });
         let head = end.record.offset();
         let bytes = head + end.cells.offset();
-        let words = std::vec![0_u128; bytes.div_ceil(16)];
-        let base = NonNull::from(Box::leak(words.into_boxed_slice())).cast::<u8>();
+        // On a page, as a block committed in parts is.
+        let block = core::alloc::Layout::from_size_align(bytes.next_multiple_of(4096), 4096)
+            .expect("a layout");
+        // SAFETY: a layout of some bytes, as the session's own places take some.
+        let base = NonNull::new(unsafe { std::alloc::alloc_zeroed(block) }).expect("a block");
         // SAFETY: the memory is zero, aligned as an arena's spans start, and the test's for good.
         let arena = unsafe { Arena::over_zeroed(base, bytes) };
         // SAFETY: the cursors lay each table apart, inside the arena's two sections.
@@ -548,6 +551,67 @@ mod tests {
         let objects: std::vec::Vec<_> =
             core::iter::from_fn(|| places.claim_object(EntityKind::AdvancedPublisher)).collect();
         assert_eq!(objects.len(), 2 * usize::from(cfg!(feature = "advanced")));
+    }
+
+    /// Where a block is committed in parts, a system that has no page for an advanced subscriber's
+    /// place refuses the subscriber alone: its place is free again and is the next one's once the
+    /// system has the page, whether the session's caches borrow its subscribers' places or it keeps
+    /// none. Turned red by a place handed out with no page under it, or by one lost to the refusal.
+    #[cfg(all(feature = "advanced", wz_pools_late))]
+    #[test]
+    fn a_subscriber_whose_page_the_system_refuses_leaves_its_place_free() {
+        use std::cell::Cell;
+        use wz_heap::late_commit::{LateBlock, LateRef, OpenCommit, PAGE};
+        const KIND: EntityKind = EntityKind::AdvancedSubscriber;
+        std::thread_local!(static GIVES: Cell<bool> = const { Cell::new(true) });
+        unsafe fn door(_: NonNull<u8>, _: usize) -> bool {
+            GIVES.get()
+        }
+        /// A place for a subscriber as an object's lending claims it: committed under the session's
+        /// lock, or by the memory of the caches that borrow it, which a refusal of gives it back.
+        fn lent_one(places: &mut PicoPlaces) -> Option<NonNull<u8>> {
+            let (at, memory) = places.claim_lent(KIND)?;
+            if memory.is_some_and(|memory| !memory.get().hold_place(at)) {
+                assert!(places.give_back_object((KIND, at)));
+                return None;
+            }
+            Some(at)
+        }
+        let rows = KindRows::NONE.with(KIND, 2);
+        for (rows, borrow) in [(rows, false), (rows.holding_cache(64 * 1024), true)] {
+            GIVES.set(true);
+            let (_, mut places) = lent(&rows);
+            assert_eq!(places.caches_borrow(), borrow && SparePlaces::LENDS);
+            let row = PicoPlaces::row_of(KIND).expect("the subscribers' table");
+            let first = places.tables[row].first().expect("the first place");
+            let account: &'static LateBlock = Box::leak(Box::new(LateBlock::new(door)));
+            let from = first.as_ptr().addr() % PAGE;
+            let place = OBJECTS[row].layout.size();
+            // SAFETY: the places' block starts on a page at or before the first one's; it and the
+            // account are the test's for good, and nothing of the places was reached yet.
+            let column = unsafe {
+                let mut walk = OpenCommit::new(first.sub(from), 0, LateRef::new(account.into()));
+                walk.column(from, place, 2, 0)
+            };
+            places.subscribers_late = TableLate::of(column.expect("the door gives"));
+            let waiting = account.waiting();
+            assert!(waiting > place, "both places wait: {waiting}");
+            // It may lie whole in the page the block has committed before the table.
+            let one = lent_one(&mut places).expect("the first place");
+            let before = account.waiting();
+            GIVES.set(false);
+            assert_eq!(lent_one(&mut places), None, "no page to give");
+            assert_eq!(places.all_held(KIND), None, "its place is free");
+            assert_eq!(account.waiting(), before, "nothing was committed");
+            GIVES.set(true);
+            let two = lent_one(&mut places).expect("the page came");
+            assert_ne!(one, two);
+            assert_eq!(places.all_held(KIND), Some(2));
+            assert!(
+                account.waiting() + place > waiting,
+                "their first pages alone"
+            );
+        }
     }
 
     /// The memory of a session's caches is made once, in its place, over the bytes the session

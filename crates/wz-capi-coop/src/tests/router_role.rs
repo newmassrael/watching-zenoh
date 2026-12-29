@@ -5234,17 +5234,18 @@ mod node_shared_key_ids {
         });
     }
 
-    /// The same world with a node that holds no dictionary: its handshake announces none, so B names
-    /// it no key by an id, and the node hears and routes all three. Turned red by a session that
-    /// names keys by the dictionary to a peer that announced none (`LinkKeys::form`), whose puts
-    /// the node reads as no key's.
+    /// The CONTROL of the test above: the same world with a node that holds no dictionary, which B's
+    /// `shared` vouches for, reads none of B's ids, and routes the literal alone.
     #[test]
     fn a_node_without_the_dictionary_routes_no_put_by_shared_ids() {
         each_seed(|seed| {
             let [at_node, at_c] = heard_from_a_face_taken(seed, false);
-            let all = [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()];
-            assert_eq!(at_node, all, "the node's own subscriber hears all three");
-            assert_eq!(at_c, all, "C hears all three, routed to its face");
+            assert_eq!(
+                at_node,
+                [b"mark".to_vec()],
+                "the node hears the literal alone"
+            );
+            assert_eq!(at_c, [b"mark".to_vec()], "C hears the literal alone");
         });
     }
 
@@ -5355,16 +5356,12 @@ mod node_shared_key_ids {
         });
     }
 
-    /// A node that holds no dictionary attaches the same face, announces none on it, and is named
-    /// each key whole: it hears all three. Turned red as
-    /// [`a_node_without_the_dictionary_routes_no_put_by_shared_ids`] is.
+    /// The CONTROL of the test above: a node that holds no dictionary attaches the same face and
+    /// reads the literal alone.
     #[test]
     fn a_node_without_the_dictionary_reads_no_put_by_shared_ids_on_a_face_it_attached() {
         each_seed(|seed| {
-            assert_eq!(
-                heard_on_a_face_attached(seed, false),
-                [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()],
-            );
+            assert_eq!(heard_on_a_face_attached(seed, false), [b"mark".to_vec()]);
         });
     }
 

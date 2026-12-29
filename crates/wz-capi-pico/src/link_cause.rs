@@ -15,7 +15,9 @@
 
 #[cfg(feature = "link-event-cause")]
 use core::ffi::c_void;
-use wz_session_core::link::{LinkCause, LinkCauseKind};
+#[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
+use wz_session_core::link::LinkCause;
+use wz_session_core::link::LinkCauseKind;
 
 #[cfg(feature = "link-event-cause")]
 use crate::closures::zext_loaned_link_event_with_cause_t;
@@ -76,8 +78,8 @@ pub const ZEXT_LINK_CAUSE_MID_FRAME: zext_cause_kind_t = LinkCauseKind::MidFrame
 pub const ZEXT_LINK_CAUSE_BROKEN_STATE: zext_cause_kind_t = LinkCauseKind::BrokenState as u8;
 /// The host name stands for no address, or the build has no resolver.
 pub const ZEXT_LINK_CAUSE_NAME_NOT_FOUND: zext_cause_kind_t = LinkCauseKind::NameNotFound as u8;
-/// The secure channel was not agreed: a certificate, a name or a key one side did not take. Or it
-/// failed on a link that stood, its peer's certificate running out among such ends.
+/// The secure channel was not agreed: a certificate, an expired one among them, a name or a key one
+/// side did not take. Or it failed on a link that stood.
 pub const ZEXT_LINK_CAUSE_SECURE: zext_cause_kind_t = LinkCauseKind::Secure as u8;
 /// The peer closed the handshake, holding as many sessions or links as it may.
 pub const ZEXT_LINK_CAUSE_PEER_FULL: zext_cause_kind_t = LinkCauseKind::PeerFull as u8;

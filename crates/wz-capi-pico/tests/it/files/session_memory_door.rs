@@ -84,8 +84,8 @@ unsafe fn report(session: *const z_loaned_session_t) -> (zext_session_memory_t, 
 
 /// Holds that all `summary` counts is committed but, where the build commits a session's block in
 /// parts, the bytes of its keys no key has reached, those of its advanced caches no sample has, the
-/// places of its advanced entities none was declared in and the rows its peers share, less the pages
-/// each shares with what lies beside it. What each face is kept of the peers' rows is committed:
+/// places of its advanced entities none was declared in, the rows its peers share, and its links'
+/// unsent replies and receive buffers, less the pages each shares with what lies beside it. What each face is kept of the peers' rows is committed:
 /// how many they are is the engine's own to hold (`late_rows`), and here they are the lesser part.
 fn all_but_the_far_keys_and_the_shared_rows_is_committed(
     summary: &zext_session_memory_t,
@@ -122,11 +122,21 @@ fn all_but_the_far_keys_and_the_shared_rows_is_committed(
     } else {
         0
     };
+    let of_links = |part: &str| -> usize {
+        rows.iter()
+            .filter(|row| in_parts && row.part == part)
+            .map(|row| row.door.total_bytes)
+            .sum()
+    };
+    let replies = of_links("unsent replies");
+    let received = of_links("link receive buffers") + of_links("link receive heads");
     let waiting = summary.total_bytes - summary.committed_bytes;
     assert!(
-        waiting <= far + advanced + pools && waiting + 8 * PAGE >= far + advanced + pools / 2,
+        waiting <= far + advanced + pools + replies + received
+            && waiting + 8 * PAGE >= far + advanced + pools / 2 + replies,
         "{waiting} bytes wait of {far} of the keys, {advanced} of the caches and the advanced \
-         entities and {pools} of the peers' rows: {summary:?}"
+         entities, {pools} of the peers' rows, {replies} of the links' unsent replies and \
+         {received} of their receive buffers: {summary:?}"
     );
 }
 
@@ -169,7 +179,10 @@ fn the_total_is_the_sum_of_the_rows() {
                 assert_eq!(door.total_bytes, door.count * door.entry_bytes, "{row:?}");
                 sum += door.total_bytes;
             }
-            eprintln!("session memory {role}: total {}", summary.total_bytes);
+            eprintln!(
+                "session memory {role}: total {}, committed {}",
+                summary.total_bytes, summary.committed_bytes
+            );
             assert_eq!(summary.total_bytes, sum);
             // The build guarantees every row of a table.
             all_but_the_far_keys_and_the_shared_rows_is_committed(&summary, &rows);
@@ -429,7 +442,7 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
 /// The declaration of an advanced subscriber commits the few pages it writes, however long the bytes
 /// it holds samples back in are, and one in a place a subscriber gave back commits none. Turned red by
 /// a declaration that commits the bytes it may hold samples back in.
-#[cfg(all(feature = "advanced", feature = "commit-rows"))]
+#[cfg(all(feature = "advanced", any(feature = "commit-rows", windows)))]
 #[test]
 fn an_advanced_subscribers_declaration_commits_the_few_pages_it_writes() {
     use wz_capi_pico::advanced::{

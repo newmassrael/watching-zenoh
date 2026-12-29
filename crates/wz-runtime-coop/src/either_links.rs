@@ -777,6 +777,11 @@ where
         on_side!(EitherListener, self, listener => listener.hold(held));
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn link_beside(&self, opening: &core::task::Waker) -> Option<core::task::Waker> {
+        on_side!(EitherListener, self, listener => listener.link_beside(opening))
+    }
+
     fn asked_when_ready(&self) -> bool {
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
     }

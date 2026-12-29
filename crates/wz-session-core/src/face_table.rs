@@ -106,19 +106,35 @@ impl FaceUp {
         if !matches!(why, Refusal::LinkLost) {
             self.uncounted = why.link_cause().to_bits();
         }
+        #[cfg(not(feature = "call-cause"))]
         self.refusal
             .put(TransportRefusal::unreachable(endpoint, why));
+        #[cfg(feature = "call-cause")]
+        {
+            let before = self.refusal.take();
+            self.keep_after(before, EndpointRefusal::new(endpoint, why));
+        }
+    }
+
+    /// Keep `refused`, told by what `before`, kept until now, was answered where it was answered
+    /// nothing itself ([`EndpointRefusal::or_answered`]).
+    #[cfg(feature = "call-cause")]
+    fn keep_after(&mut self, before: Option<TransportRefusal>, refused: EndpointRefusal) {
+        let refused = match &before {
+            Some(TransportRefusal::Unreachable(before)) => refused.or_answered(before),
+            _ => refused,
+        };
+        self.refusal.put(TransportRefusal::Unreachable(refused));
     }
 
     /// [`Self::keep`] for a handshake that ended for `why`, told as `cause`: what the link was told
     /// of the end, read before the link went.
     #[cfg(feature = "call-cause")]
     pub fn keep_ended(&mut self, endpoint: EndpointAt, why: Refusal, cause: LinkCause) {
+        let before = self.refusal.take();
         self.keep(endpoint, why);
         self.uncounted = cause.to_bits();
-        self.refusal.put(TransportRefusal::Unreachable(
-            EndpointRefusal::new(endpoint, why).told_as(cause),
-        ));
+        self.keep_after(before, EndpointRefusal::new(endpoint, why).told_as(cause));
     }
 
     /// Keep `why`, which names its endpoint, as [`Self::keep`] keeps one: a group's join the stack

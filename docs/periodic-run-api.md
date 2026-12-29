@@ -58,7 +58,8 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
       on the session; in the multi-threaded arm `zext_session_step`, whose bound says how
       long it may wait for input (0: only what is ready). Steps bounded by what is left of the
       cycle, made until its deadline passes, are then the cycle's wait as well (4.4), and what
-      arrives during them is handed out at once.
+      arrives during them is handed out at once. A session the application drives (section 4)
+      waits for nothing in a step, so its program sleeps for the cycle's wait itself.
    3. *Receive.* Try-receive on each channel until `Z_CHANNEL_NODATA`.
    4. *Wait.* Until the cycle's deadline, an absolute reading of the monotonic clock
       (`z_clock_now`, `z_clock_advance_ms`), with `z_condvar_wait_until` (multi-threaded; a
@@ -78,7 +79,7 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 | `zp_send_keep_alive` (single-threaded) | sends a keep-alive on every link that is up |
 | `zp_send_join` (single-threaded) | `Z_OK` for a live session; nothing to send (no group) |
 | `zp_spin_once` (single-threaded) | one step, as `zp_read`; `false` once the session is closed |
-| `zext_session_step` (multi-threaded) | one step on the caller's thread, waiting for input no longer than its bound, and, given a report, the report written: the next due, the links up, the datagrams and writes not sent; `ZEXT_ERR_READ_TASK_RUNS` while the read task runs; `_Z_ERR_SESSION_CLOSED` once the session is closed |
+| `zext_session_step` (multi-threaded) | one step on the caller's thread, waiting for input no longer than its bound (not at all in a session the application drives), and, given a report, the report written: the next due, the links up, the datagrams and writes not sent; `ZEXT_ERR_READ_TASK_RUNS` while the read task runs; `_Z_ERR_SESSION_CLOSED` once the session is closed |
 | `zext_config_set_drive` (multi-threaded) | the session the config opens is driven by the application on the opening thread |
 | `zp_batch_start`, `_flush`, `_stop` | opens, flushes or closes the window on the session's link |
 | `zp_read`, `zp_send_keep_alive`, `zp_send_join` on a closed or NULL session | `_Z_ERR_SESSION_CLOSED` |
@@ -96,7 +97,9 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 - **A session the application drives** (`zext_config_set_drive` with `ZEXT_DRIVE_APPLICATION`) goes
   further: no thread of the library runs for it, every call into the program's transport is made
   on the thread that opened it, inside a call of the program's, and no call waits for a transport
-  event. Its open only begins the dial, the listeners and the group joins whose open the program
+  event: a step returns at once whatever its bound. The program sleeps between two steps, for the
+  report's `next_due_ms` or until its own transport has input or it has work of its own, whichever is
+  first; one that steps again without sleeping keeps one core busy. Its open only begins the dial, the listeners and the group joins whose open the program
   reports later. A listener or a group, both listen locators to zenoh-pico, that the program
   refuses at the open or after it is opened again at the pace of the open's listen persistence
   (`Z_CONFIG_LISTEN_TIMEOUT_KEY`), counted from its first refusal; once that time is over, or at

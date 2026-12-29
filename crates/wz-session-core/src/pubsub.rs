@@ -1475,6 +1475,9 @@ impl OwedCurrent {
     const PAST_BOUND: u8 = 32;
     /// In place of [`Self::OWES`]: its answer is under way, and the row keeps the key for it.
     const UNDER_WAY: u8 = 64;
+    /// It is a group member's Interest, which asks for the key expressions as well
+    /// (`TableViewMut::owe_member_interest`).
+    const KEYEXPRS: u8 = 128;
 
     /// `read`'s CURRENT half, owed from `made_from` on.
     fn of(read: &LinkInterest<'_>, made_from: Option<crate::wire_id::EntityId>) -> Self {
@@ -1488,6 +1491,29 @@ impl OwedCurrent {
                 | bit(matches!(read.key, LinkKey::PastBound), Self::PAST_BOUND),
             // No entity id is 0, so none is lost.
             made_from: made_from.and_then(core::num::NonZeroU32::new),
+        }
+    }
+
+    /// What `row`, which keeps it, asks, its aggregated declarations told as `by` says.
+    fn read<'r, P: Storage>(
+        self,
+        row: &'r InboundSubInterest<P>,
+        by: AggregateBy,
+    ) -> LinkInterest<'r> {
+        LinkInterest {
+            id: row.interest_id,
+            subscribers: self.asks(Self::SUBSCRIBERS),
+            queryables: self.asks(Self::QUERYABLES),
+            tokens: self.asks(Self::TOKENS),
+            aggregate: self.asks(Self::AGGREGATE),
+            key: if self.asks(Self::PAST_BOUND) {
+                LinkKey::PastBound
+            } else if row.keyed {
+                LinkKey::Key(&row.keyexpr)
+            } else {
+                LinkKey::Every
+            },
+            by,
         }
     }
 
@@ -4052,6 +4078,61 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         table.interests.answer_owed(keys, answer)
     }
 
+    /// Keep the CURRENT half of a group member's Interest, sent as `sender`, owed in a row of the
+    /// group's side for [`Self::answer_owed_members`] to hand, nothing kept of its FUTURE half: what a
+    /// group owes a member that takes nothing of it yet. One that asks what one kept of its id asks,
+    /// whichever member asked it, is kept as that one, as the group is answered by the id alone; one
+    /// that asks otherwise is kept beside it. An Interest with no CURRENT half, or whose key names
+    /// nothing declared, is owed nothing. Whether what it is owed is kept.
+    #[cfg(wz_owes_interest)]
+    pub fn owe_member_interest<L: LocalSubscribers + ?Sized>(
+        &mut self,
+        subs: &L,
+        interest: &wz_codecs::interest::InterestView<'_>,
+        sender: u64,
+        out: crate::wireexpr_resolve::KeyexprOut<'_>,
+    ) -> bool {
+        let (table, keys) = self.parts();
+        let SubscriberPeer {
+            naming, interests, ..
+        } = table;
+        let body = crate::interest_build::interest_body(&interest.header_c_or_f);
+        let Some(body) = body.filter(|_| interest.c()) else {
+            return true;
+        };
+        let key = match body.keyexpr.as_option() {
+            Some(wire) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
+                &wire.body,
+                naming.spaces(keys).from_sender(sender),
+                subs.own_space().as_ref(),
+                out,
+            ) {
+                Ok(Some(key)) => LinkKey::Key(key),
+                Ok(None) => return true,
+                Err(crate::wireexpr_resolve::KeyexprPastBound) => LinkKey::PastBound,
+            },
+            None => LinkKey::Every,
+        };
+        let asked = LinkInterest {
+            id: interest.interest_id,
+            subscribers: body.su(),
+            queryables: body.qu(),
+            tokens: body.to(),
+            aggregate: false,
+            key,
+            by: AggregateBy::Current,
+        };
+        interests.owe_member(keys, &asked, body.ke())
+    }
+
+    /// Hand `each` every Interest of a member kept owed ([`Self::owe_member_interest`]), with whether
+    /// it asks for the key expressions, and let go of them.
+    #[cfg(wz_owes_interest)]
+    pub fn answer_owed_members(&mut self, each: &mut dyn FnMut(&LinkInterest<'_>, bool)) {
+        let (table, keys) = self.parts();
+        table.interests.answer_owed_members(keys, each);
+    }
+
     /// The key of the peer's Interest `id`, whose answer is under way, where a row keeps it for that
     /// answer ([`KeptTold::keeps_key`]): `None` where none does.
     #[cfg(wz_owes_interest)]
@@ -4735,6 +4816,30 @@ impl<P: Storage> SubscriberPeer<P> {
             .aliases_ref(keys)
             .find(crate::wire_id::peer_key(id))
             .map(|row| String::from(&**row.key()))
+    }
+
+    /// [`PeerTables::key_declared`](crate::peer_tables::PeerTables::key_declared), over the keys the
+    /// set lends.
+    #[cfg(all(feature = "shared-key-ids", feature = "codec-declare", wz_lent_records))]
+    pub(crate) fn key_declared<U>(
+        &self,
+        keys: &P::Keys,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+        read: impl FnOnce(crate::wire_id::ExprId, &str) -> U,
+    ) -> Option<U> {
+        let wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(declared) =
+            &declare.view().body
+        else {
+            return None;
+        };
+        let id = crate::wire_id::declared_expr_id(declared.id);
+        if let Some(whole) = crate::wireexpr_resolve::spelt_out(&declared.keyexpr.body) {
+            return whole.map(|key| read(id, key));
+        }
+        self.naming
+            .aliases_ref(keys)
+            .find(crate::wire_id::peer_key(id))
+            .map(|row| read(id, row.key()))
     }
 
     /// The delivery plan of the key the peer declared under `id`, none where it declared none or
@@ -5595,6 +5700,33 @@ impl<P: Storage> InterestSide<P> {
         self.keep_owed(keys, read, OwedCurrent::of(read, made_from))
     }
 
+    /// Keep `read`, a group member's Interest, owed (`TableViewMut::owe_member_interest`), which asks for
+    /// the key expressions where `keyexprs`: whether it is kept.
+    fn owe_member(&mut self, keys: &P::Keys, read: &LinkInterest<'_>, keyexprs: bool) -> bool {
+        let mut owed = OwedCurrent::of(read, None);
+        if keyexprs {
+            owed.asks |= OwedCurrent::KEYEXPRS;
+        }
+        let kept = self.rows_ref(keys).into_rows().any(|row| {
+            row.interest_id == read.id && row.owed.asks == owed.asks && row.keyed_as(read.key)
+        });
+        kept || self.keep_owed(keys, read, owed)
+    }
+
+    /// `TableViewMut::answer_owed_members`.
+    fn answer_owed_members(
+        &mut self,
+        keys: &P::Keys,
+        each: &mut dyn FnMut(&LinkInterest<'_>, bool),
+    ) {
+        let owed = |row: &InboundSubInterest<P>| row.owed.asks(OwedCurrent::OWES);
+        for row in self.rows_ref(keys).into_rows().filter(|row| owed(row)) {
+            let read = row.owed.read(row, AggregateBy::Current);
+            each(&read, row.owed.asks(OwedCurrent::KEYEXPRS));
+        }
+        Self::rows_mut(&mut self.rows, keys).retain(|row| !owed(row));
+    }
+
     /// Keep the key of `read`, whose answer is under way, until that ends, and count one no row
     /// could keep, which ends without the rest of its declarations.
     #[cold]
@@ -5714,25 +5846,12 @@ impl<P: Storage> InterestSide<P> {
         };
         let owed = core::mem::replace(&mut row.owed, OwedCurrent::NONE);
         let (id, future) = (row.interest_id, row.keeps_future());
-        let read = LinkInterest {
-            id,
-            subscribers: owed.asks(OwedCurrent::SUBSCRIBERS),
-            queryables: owed.asks(OwedCurrent::QUERYABLES),
-            tokens: owed.asks(OwedCurrent::TOKENS),
-            aggregate: owed.asks(OwedCurrent::AGGREGATE),
-            key: if owed.asks(OwedCurrent::PAST_BOUND) {
-                LinkKey::PastBound
-            } else if row.keyed {
-                LinkKey::Key(&row.keyexpr)
-            } else {
-                LinkKey::Every
-            },
-            by: if future {
-                AggregateBy::Kept(row.aggregate_decl_id)
-            } else {
-                AggregateBy::Current
-            },
+        let by = if future {
+            AggregateBy::Kept(row.aggregate_decl_id)
+        } else {
+            AggregateBy::Current
         };
+        let read = owed.read(row, by);
         // A subscriber declared after the Interest was read told the aggregate by the row's id
         // already: the answer, which meets the ones held as it was read, does not tell it again.
         let made_from = owed.made_from.map(core::num::NonZeroU32::get);

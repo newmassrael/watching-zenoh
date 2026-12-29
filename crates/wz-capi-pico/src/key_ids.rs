@@ -67,8 +67,9 @@ pub(crate) const DICTIONARY_DOOR: Option<wz_session_core::shared_key_ids::BlockD
 /// id `ids[i]` and the key expression `keys[i]`, a NUL-terminated UTF-8 string. The session
 /// `z_open` makes of the config holds the dictionary: it reads an id only the dictionary names,
 /// declares no key expression under one of its ids, and names a key by one as its key-wire form
-/// says, on the links whose peer told of the same dictionary in its handshake. A `count` of 0 takes back a dictionary handed before. A dictionary handed here replaces
-/// the one the config's document states (`zext_config_apply_document`, `zext/key-ids`); with none
+/// says, on the links whose peer told of the same dictionary in its handshake, or told of none and
+/// is vouched for by `shared`. A `count` of 0 takes back a dictionary handed before. A dictionary
+/// handed here replaces the one the config's document states (`zext_config_apply_document`, `zext/key-ids`); with none
 /// handed here, the document's stands.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, a NULL array with entries, or a NULL key;

@@ -376,11 +376,12 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         self.find(key).is_some()
     }
 
-    /// The row of `key` and its slot, if it has one: the liveliness token's
-    /// word on a timestamped source, which names it by its key alone.
+    /// The row of `key` and its slot, if it has one: the liveliness token's word on a timestamped
+    /// source, and a hole no listener stood for, which name it by its key alone.
     #[cfg(any(
         all(test, feature = "advanced-recovery"),
-        all(feature = "advanced-history", feature = "advanced-retention")
+        all(feature = "advanced-history", feature = "advanced-retention"),
+        feature = "engine-host"
     ))]
     pub(super) fn get_mut(&mut self, key: &K) -> Option<(usize, &mut V)> {
         let slot = self.find(key)?;
