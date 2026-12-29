@@ -13506,6 +13506,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_keep_alives_due(&self, now_us: u64) {
         use wz_session_core::drive::{check_keepalive_deadline, keepalive_wake_deadline};
         let now_ms = self.pass_at(now_us, false, false).now_ms;
+        #[cfg(wz_group_beside)]
+        let mut left_ms = self.keep_groups(now_ms).saturating_sub(now_ms);
+        #[cfg(not(wz_group_beside))]
         let mut left_ms = u64::MAX;
         for face in self.direct.walked() {
             if face.words.read.marks.kind() != RowKind::Face {
@@ -13535,6 +13538,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         self.due.hold_keeps(now_us, left_ms.saturating_mul(1000));
+    }
+
+    /// Make each group's own sends due by `now_ms`, its JOIN and its KeepAlive, through its row's
+    /// send place (`group::GroupTx::keep_beside`): for the read between two callbacks, whose step of
+    /// the group waits behind them, and for the thread that sends the session's KeepAlives beside
+    /// the read. When the first is due next, `u64::MAX` with none. A place another holds is passed
+    /// over and due again at once, as its holder may be a step that sends nothing.
+    #[cfg(wz_group_beside)]
+    pub(super) fn keep_groups(&self, now_ms: u64) -> u64 {
+        let mut due_ms = u64::MAX;
+        for (_, face) in self.direct.group_rows() {
+            #[cfg(wz_one_lock)]
+            let _core = self.lock();
+            // SAFETY: in the one-lock form the session's lock is held until the hold taken with this
+            // key is let go of, as it drops first.
+            let key = unsafe { PlaceKey::held() };
+            due_ms = due_ms.min(match face.site.try_hold_send_under(key) {
+                Lend::Lent(send) => GroupRowHold::of(send)
+                    .tx()
+                    .map_or(u64::MAX, |tx| tx.keep_beside(now_ms)),
+                Lend::Held => now_ms.saturating_add(1),
+                Lend::Empty => u64::MAX,
+            });
+        }
+        due_ms
     }
 
     /// A build whose read hands its records under a lock of the session's, or whose one face is the
@@ -15688,7 +15716,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return LinkInput::Tick;
         };
         match pump.told() {
-            Came::Up => LinkInput::Established,
+            Came::Up => {
+                // The session's lease task owes it a turn before its first tick ends.
+                #[cfg(all(wz_group_beside, wz_path_tasks))]
+                self.ring_path_leases(at);
+                LinkInput::Established
+            }
             Came::Ended => {
                 end_join_retry(core, at);
                 LinkInput::Ended

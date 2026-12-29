@@ -91,6 +91,16 @@ pub struct TickEnd<'p> {
     pub next_ms: &'p mut u64,
 }
 
+/// When a group's sends of its own are due next, in milliseconds on the session's epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnDues {
+    /// Its beacon, 0 while a JOIN is owed at once.
+    pub join_ms: u64,
+    /// Its keep-alive, 0 before the first step begins its tick and `u64::MAX` for a group that
+    /// keeps none.
+    pub alive_ms: u64,
+}
+
 /// What the holder of a group's session sends and runs beside the session's own messages, which
 /// the step asks at its fixed points.
 pub trait GroupHost<L: GroupLink + ?Sized> {
@@ -111,6 +121,17 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
         sends: OwnSends<'_>,
         stats: &R,
     ) -> bool;
+    /// When the group's own sends are due next, where the holder made some of them between two steps
+    /// (a callback of a step's reads may run for longer than a member waits to hear the group):
+    /// `dues`, the step's own, or later. Asked before the step judges them.
+    fn dues_beside(&mut self, dues: OwnDues) -> OwnDues {
+        dues
+    }
+    /// The step made its own sends: they are due next at `dues`, and its keep-alive tick lasts
+    /// `interval_ms`, told where a tick began at the step.
+    fn dues_stand(&mut self, dues: OwnDues, interval_ms: Option<u64>) {
+        let _ = (dues, interval_ms);
+    }
     /// Send what the holder sends of its own after the beacon (an image's pull seam), the socket
     /// `full` as the offer found it.
     fn drain<R: MulticastStatsRecorder + ?Sized>(&mut self, link: &mut L, full: bool, stats: &R) {
@@ -731,6 +752,14 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         self.beacon_due_ms.min(self.alive_due_ms())
     }
 
+    /// When each of the step's own sends is due.
+    fn own_dues(&self) -> OwnDues {
+        OwnDues {
+            join_ms: self.beacon_due_ms,
+            alive_ms: self.alive_due_ms(),
+        }
+    }
+
     /// When the keep-alive tick that runs ends, `u64::MAX` where none runs.
     fn alive_due_ms(&self) -> u64 {
         #[cfg(feature = "transport-keepalive")]
@@ -745,7 +774,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
 
     /// The keep-alive tick of a group whose preset keeps one, at `now`: where the tick that runs
     /// ends, which the holder ends ([`OwnSends::end_tick`]), how long a tick lasts and when the
-    /// one after it ends ([`next_due`]). The first step begins the first tick here and ends none.
+    /// one after it ends ([`next_due`]). The first step begins the first tick here and ends none:
+    /// `begun_ms` is told how long a tick that begins lasts.
     /// A tick is the group's least lease, its own and its members'
     /// ([`MulticastDispatcher::least_member_lease_ms`]), divided as `params` states, read anew at
     /// each tick as zenoh-pico's keep-alive task reads it at each wake.
@@ -756,6 +786,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         params: &MulticastParams,
         table: &TableRef<'_, MAX_PEERS, G, W2>,
         held: Hold<'_>,
+        begun_ms: &mut Option<u64>,
     ) -> Option<(u64, u64)>
     where
         G: TableGrowth,
@@ -779,6 +810,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             .map_or(own_ms, |member_ms| member_ms.min(own_ms));
         let interval_ms = conf.interval_ms(least_ms);
         let end_ms = next_due(self.alive_due_ms, now, interval_ms);
+        *begun_ms = Some(interval_ms);
         if self.alive_due_ms == 0 {
             self.alive_due_ms = end_ms;
             return None;
@@ -989,6 +1021,13 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // What the socket refused goes first, and the beacon and the keep-alive wait behind it.
         let full = host.offer_held(link, stats);
         if due_came && !full {
+            let dues = host.dues_beside(self.own_dues());
+            self.beacon_due_ms = dues.join_ms;
+            #[cfg(feature = "transport-keepalive")]
+            {
+                self.alive_due_ms = dues.alive_ms;
+            }
+            let mut begun_ms = None;
             let join = (now >= self.beacon_due_ms).then_some(params);
             if join.is_some() {
                 self.beacon_due_ms = next_due(self.beacon_due_ms, now, params.join_interval_ms);
@@ -996,7 +1035,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             // The tick ends after the beacon, whose JOIN is speech in it, as zenoh-pico's JOIN task
             // marks its transport as having transmitted.
             #[cfg(feature = "transport-keepalive")]
-            let mut tick = self.alive_tick(now, params, table, held);
+            let mut tick = self.alive_tick(now, params, table, held, &mut begun_ms);
             #[cfg(feature = "transport-keepalive")]
             let end_tick = tick.as_mut().map(|(interval_ms, next_ms)| TickEnd {
                 now_ms: now,
@@ -1013,7 +1052,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
                 self.alive_due_ms = next_ms;
             }
             #[cfg(not(feature = "transport-keepalive"))]
-            let _ = reached;
+            let _ = (reached, &mut begun_ms);
+            host.dues_stand(self.own_dues(), begun_ms);
         }
         host.drain(link, full, stats);
         None
