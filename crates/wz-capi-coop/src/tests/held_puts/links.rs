@@ -789,6 +789,64 @@ fn an_answer_whose_link_a_node_stands_for_waits_with_no_end() {
     });
 }
 
+/// A reply made in the callback of another query waits for no room on a link a node stands for: it is
+/// refused at once, and the link is read on, whose room the node's runs wait for. The CONTROL is the same
+/// callback on a link no node stands for, which waits. Turned red by a wait that asks nothing of the
+/// nodes (`Session::reply_waits`).
+#[cfg(wz_replies_wait)]
+#[test]
+fn a_callbacks_reply_waits_for_no_room_beside_a_node_of_its_link() {
+    use crate::tests::queryable::{declare, reply_own};
+    /// More than the session holds of replies this long.
+    const MADE: usize = 12;
+    each_seed(|seed| {
+        for stands in [true, false] {
+            let world = Dialled::new(seed);
+            let (sim, engine) = (&world.sim, &world.engine);
+            let publisher = Publisher::on(engine, Door::Plain, CongestionControl::Drop);
+            let program = Beside::on(engine, publisher);
+            let node = program.node();
+            let _closes = Closes(engine);
+            let row = asked_row(sim, engine, &world.kept);
+            let told: std::sync::Arc<std::sync::Mutex<Vec<bool>>> = Default::default();
+            let into = told.clone();
+            declare(engine, "demo/many", move |engine, query, row| {
+                for _ in 0..MADE {
+                    let went = reply_own(engine, query, row, &[0x5a; 3_500]).is_ok();
+                    into.lock().unwrap().push(went);
+                }
+            });
+            sim.steps_until(engine, 0, "the router to see both queryables", || {
+                world.router.seen(|seen| seen.declares) >= 2
+            });
+            sim.rest(engine);
+            if stands {
+                // SAFETY: both stand until the session is closed.
+                assert_eq!(unsafe { program.stands(engine, row, &node) }, Ok(()));
+            }
+            sim.withhold_room(STAND_IN_AT);
+            let waited = std::rc::Rc::new(Cell::new(false));
+            let waits = waited.clone();
+            sim.beside_withheld_room(move || {
+                waits.set(true);
+                crate::tests::sim::room_again(STAND_IN_AT);
+            });
+            world.router.send(Command::Query(6, "demo/many"));
+            sim.steps_until(engine, 0, "the callback to return", || {
+                told.lock().unwrap().len() == MADE
+            });
+            let whole = told.lock().unwrap().iter().all(|went| *went);
+            let of = format!("stands {stands}, seed {seed:#x}");
+            assert_eq!((waited.get(), whole), (!stands, !stands), "{of}");
+            program.lets_go.set(true);
+            engine.release_query(row);
+            sim.give_room(STAND_IN_AT);
+            sim.rest(engine);
+            assert_eq!(engine.faces_up(), 1, "{of}");
+        }
+    });
+}
+
 /// A put that is not left to the nodes goes to the link one of its publisher stands for as to any, once
 /// and at once, and one left to them, between two such, waits for the node's run, whichever of them the
 /// publisher's plan was kept by. Turned red by a put that passes over a link without saying so, whose

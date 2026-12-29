@@ -17,9 +17,9 @@
 //! `UNSENT_ROWS` replies held one after another, and none where no reply may be held. A
 //! link that owes dispatches no Request
 //! until it owes none, so the store holds what is left of one callback's replies, so one reply of any size the session allows is always held where
-//! nothing else is, and smaller ones share the same bytes. A reply past it is refused to its
-//! callback and counted ([`OwedAnswers::unheld`]), as is a refused Request's Final a link's row
-//! had no place for.
+//! nothing else is, and smaller ones share the same bytes. A reply past it waits in its callback for
+//! its link's room, or is refused to it and counted (`reply_lacks_room`, [`OwedAnswers::unheld`]), as
+//! is a refused Request's Final a link's row had no place for.
 
 #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
 use crate::atomic::AtomicUsize;
@@ -887,10 +887,10 @@ impl OwedAnswers {
     }
 
     /// Hold a reply to the query `to` names, which `write` writes into the free bytes it is
-    /// handed, `mark` the mark of the face of its place. Refused for room and counted
-    /// ([`Self::unheld`]) where every head is taken or `write` found none (the reply does not fit
-    /// the bytes left, or is not written from its parts); refused as `write` refused it, and not
-    /// counted here, where its own bytes cannot be written.
+    /// handed, `mark` the mark of the face of its place. Refused for room where every head is taken
+    /// or `write` found none (the reply does not fit the bytes left, or is not written from its
+    /// parts), its maker's to wait with or to count (`Session::reply_lacks_room`); refused as
+    /// `write` refused it where its own bytes cannot be written.
     pub(super) fn hold(
         &self,
         to: UnsentFinal,
@@ -901,10 +901,7 @@ impl OwedAnswers {
         match held.replies.hold(to, write) {
             Ok(()) => {}
             Err(ReplyError::Unwritable) => return Err(ReplyError::Unwritable),
-            Err(_) => {
-                held.unheld = held.unheld.saturating_add(1);
-                return Err(ReplyError::NoRoom);
-            }
+            Err(_) => return Err(ReplyError::NoRoom),
         }
         self.marking(|| mark.note(REPLIES));
         Ok(())
@@ -1226,7 +1223,7 @@ mod tests {
 
     /// Replies share the store's bytes in the order held: one let go of from the middle moves
     /// those after it down whole, and the bytes it took are held again; a reply past the bytes
-    /// left is refused and counted though a head is free. The CONTROL is a reply of every byte of
+    /// left is refused though a head is free. The CONTROL is a reply of every byte of
     /// the store, held alone. Turned red by bytes of a reply read from where another lay, by the
     /// bytes let go of not held again, or by a reply held past the bytes left.
     #[test]
@@ -1242,7 +1239,6 @@ mod tests {
             owed.hold(to, &three, reply(1, 0x12)) == Err(ReplyError::NoRoom),
             "no byte left"
         );
-        assert_eq!(owed.unheld(), 1);
         let owed = store();
         let three = OwesMark::new();
         let (first, other) = (to, UnsentFinal::of(1, 9, 4, QosLevel::DEFAULT));
@@ -1253,7 +1249,6 @@ mod tests {
             owed.hold(first, &three, reply(UNSENT_BYTES - 8, 0xa3)) == Err(ReplyError::NoRoom),
             "one byte past those left"
         );
-        assert_eq!(owed.unheld(), 1);
         assert_eq!(
             owed.send_first_at(4, &four, &other, |_, _| Sent::Took),
             Some(Sent::Took),
@@ -1280,12 +1275,12 @@ mod tests {
         );
     }
 
-    /// A reply past the heads or the bytes is refused for room and counted, and marks nothing; one
-    /// its writer cannot write is refused as unwritable, marks nothing and is not counted as one
-    /// with no room. Turned red by a hold that takes a head twice, a refusal of room that is not
-    /// counted, a mark set for a reply not held, or an unwritable reply told as one with no room.
+    /// A reply past the heads or the bytes is refused for room and marks nothing; one its writer
+    /// cannot write is refused as unwritable and marks nothing; neither is counted, as its maker may
+    /// come back with it. Turned red by a hold that takes a head twice, a refusal the store counts, a
+    /// mark set for a reply not held, or an unwritable reply told as one with no room.
     #[test]
-    fn answers_past_the_store_are_refused_and_counted() {
+    fn answers_past_the_store_are_refused() {
         let owed = store();
         let mark = OwesMark::new();
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
@@ -1296,7 +1291,6 @@ mod tests {
             owed.hold(to, &mark, reply(1, 0)) == Err(ReplyError::NoRoom),
             "every head taken"
         );
-        assert_eq!(owed.unheld(), 1);
         let owed = store();
         let mark = OwesMark::new();
         assert!(
@@ -1304,7 +1298,6 @@ mod tests {
             "past the bytes"
         );
         assert!(!mark.owes() && !owed.owing_any(), "nothing is held of it");
-        assert_eq!(owed.unheld(), 1);
         assert_eq!(
             owed.hold(to, &mark, |_| Err(ReplyError::Unwritable)),
             Err(ReplyError::Unwritable)
@@ -1313,7 +1306,7 @@ mod tests {
             !mark.owes() && !owed.owing_any(),
             "nor of an unwritable one"
         );
-        assert_eq!(owed.unheld(), 1, "which had room");
+        assert_eq!(owed.unheld(), 0, "a reply is its maker's to count");
     }
 
     /// How many faces the store counts as owing.
