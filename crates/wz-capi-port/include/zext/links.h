@@ -29,6 +29,50 @@
 extern "C" {
 #endif
 
+/* ================================ endpoints of a pre-shared key */
+
+/* A tls/ or a dtls/ endpoint whose two ends prove one pre-shared key in place
+ * of certificates states it in its own locator, after the '#', as key=value
+ * pairs parted by ';', and nowhere else:
+ *   psk              the key, 16 to 32 bytes as hexadecimal digits
+ *   psk_identity     the name both ends know the key by, 1 to 128 bytes. It
+ *                    crosses the network unencrypted and is no secret
+ *   transport        of a tls/ endpoint: tls, a stream over TCP (the default),
+ *                    or dtls, datagrams over UDP
+ *   min_tls_version  of a tls/ stream: 1.3 (the default), or 1.2 to take a peer
+ *                    that speaks no TLS 1.3 as well
+ *
+ * dtls/HOST:PORT#... and tls/HOST:PORT#...;transport=dtls name the same link,
+ * which reads back as dtls/HOST:PORT. Prefer dtls/: what it runs over shows
+ * in the locator. A dtls/ link is DTLS 1.2.
+ *
+ * min_tls_version=1.2 never lowers a link both of whose ends speak TLS 1.3:
+ * they run 1.3 whatever either states. A link met on TLS 1.2, a dtls/ one
+ * among them, has no forward secrecy: who learns the key later can read what
+ * was recorded before. Such an endpoint still offers TLS 1.3, so its key is
+ * used with both versions, which RFC 8446 (Appendix E.7) neither forbids nor
+ * finds analysed enough and answers by not reusing a key between them: give an
+ * endpoint of min_tls_version=1.2 a key no other endpoint has. A key is for one
+ * pair of nodes, one that dials and one that listens (RFC 9257, section 6), and
+ * is made of at least 128 bits of randomness, never of a password.
+ *
+ * z_open answers _Z_ERR_CONFIG_INVALID_VALUE and opens nothing for psk or
+ * psk_identity without the other; for either beside a certificate, a private
+ * key or enable_mtls of the same locator; for a dtls/ endpoint with no key; for
+ * a value outside the ones above; and for min_tls_version without a key, of a
+ * dtls/ link, or of 1.2 in a library without link-tls-psk-legacy-suite. A
+ * transport of dtls in a library without link-dtls is
+ * _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN.
+ *
+ * A peer of another key, or of another identity, is refused at once by a tls/
+ * link. A dtls/ port tells such a peer nothing, so its dial waits as for a
+ * peer that is not there, until the open's own timeout.
+ *
+ * zp_config_get hands back an endpoint as the program wrote it, its psk
+ * included. No log line, report or locator told to a peer holds the key.
+ * Requires: link-tls-psk; a dtls link: link-dtls; min_tls_version=1.2:
+ * link-tls-psk-legacy-suite. */
+
 /* ================================================ constants */
 
 /* The width of the sequence numbers a link offers (zext_link_settings_t). The
@@ -59,6 +103,16 @@ typedef uint8_t zext_link_crossing_t;
                                        the lower zid dialled is kept */
 #define ZEXT_LINK_CROSSING_KEEP_EACH ((zext_link_crossing_t)2)  /* each link
                                        is a peer of its own */
+
+/* How a write filter answers on one link (the write_filter member of
+ * zext_link_settings_t). */
+typedef uint8_t zext_link_write_filter_t;
+#define ZEXT_LINK_WRITE_FILTER_SESSION ((zext_link_write_filter_t)0) /* the
+                                       session's: its write-filter-scope */
+#define ZEXT_LINK_WRITE_FILTER_ON ((zext_link_write_filter_t)1)  /* held back
+                                       by what the link's own peer declared */
+#define ZEXT_LINK_WRITE_FILTER_OFF ((zext_link_write_filter_t)2) /* never held
+                                       back */
 
 /* The loopback of a group's sockets (zext_group_options_t). */
 typedef uint8_t zext_group_loopback_t;
@@ -179,7 +233,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * rule are Z_EINVAL; both before the session is read. A rule is then admitted
  * as a set is (ZEXT_ERR_NULL, ZEXT_ERR_POLICY_OFF), whatever set it reads. A
  * reserved_rule byte that is not zero is ZEXT_ERR_UNSUPPORTED.
- * Requires: entity-link-rules. Experimental. */
+ * Requires: entity-link-rules. Stable. */
 #define ZEXT_LINK_RULE_PATH_AND_PEERS ((uint8_t)1u)
 #define ZEXT_LINK_RULE_REGISTERED_ONLY ((uint8_t)2u)
 #define ZEXT_LINK_RULE_HEAR_ALL ((uint8_t)4u)
@@ -498,7 +552,19 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * A program built before send_ms hands a struct that ends at reserved_link. A
  * build without link-times has none of the members from send_ms on: a
  * statement that names one is refused there (ZEXT_ERR_UNSUPPORTED), and each is
- * the session's. */
+ * the session's.
+ *
+ * Since revision @abi-revision(link-write-filter), write_filter says whether a
+ * put, a delete or a get of an entity with a write filter is held back from
+ * this link while its peer declared no match. SESSION: as the session's
+ * write-filter-scope says. ON: held back from this link by what this link's
+ * peer declared, once that peer said it told all it holds. OFF: never held back
+ * from this link, whatever its peer declared. The entity's matching status is
+ * the same under each. A node's statement may state it, over its endpoint's,
+ * and a group's; a group is sent every write under each, as no member of it
+ * speaks for the others. z_open refuses one stated in a session that routes for
+ * other nodes (ZEXT_ERR_CONFIG_INVALID_VALUE), whose routing tables decide
+ * where its writes go. */
 typedef struct zext_link_settings_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -529,6 +595,10 @@ typedef struct zext_link_settings_t {
   bool first_open_stated;   /* true: first_open_ms is the endpoint's */
   uint8_t reserved_open[3]; /* zero */
   uint32_t group_keep_alive; /* 0: the group's; a group's alone */
+  /* Past group_keep_alive, since revision @abi-revision(link-write-filter): */
+  uint32_t max_links;       /* 0: the session's; a listener's alone */
+  zext_link_write_filter_t write_filter; /* ZEXT_LINK_WRITE_FILTER_* */
+  uint8_t reserved_filter[3]; /* zero */
 } zext_link_settings_t;
 
 /* Fill in the default statement, no further than its struct_size: the
@@ -546,8 +616,10 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * struct_size under the struct; ZEXT_ERR_UNSUPPORTED for a longer one with a
  * byte set past this library's, for ZEXT_LINK_CARRIER_PROGRAM in a build
  * without the app-transport capability, and for a member from send_ms on in one
- * without link-times; Z_EINVAL for a locator that is
- * empty or not UTF-8, a width, carrier or crossing code no constant names, an
+ * without link-times, for a write_filter in one without link-write-filter and
+ * for a max_links; Z_EINVAL for a locator that is
+ * empty or not UTF-8, a width, carrier, crossing or write_filter code no
+ * constant names, an
  * initial_sn_stated or first_open_stated byte other than false or true, a
  * first_open_ms without it, a reserved byte set, a retry_most_ms with no
  * retry_ms, and an origin past the ring of the width the

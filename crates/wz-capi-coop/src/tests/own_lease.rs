@@ -35,7 +35,8 @@ pub(super) const LEASE_MS: u64 = 600;
 const TICK_MS: u64 = LEASE_MS / 3;
 
 /// How many ticks a blocking callback of these tests holds the read for: past a lease of the
-/// session's and one of a peer's whose last word came a tick before it.
+/// session's and one of a peer's whose last word came a tick before it, and with the tick it is
+/// entered in twice the lease.
 pub(super) const HELD_TICKS: usize = (LEASE_MS / TICK_MS + 2) as usize;
 
 /// The reads a test makes in each tick, past what two links have to read and to end in one.
@@ -116,7 +117,8 @@ fn start_unread(engine: &SimEngine) -> Result<(), ReadTaskStartRefused> {
 }
 
 /// Run the read task of `engine` on the calling thread, the world's, until `over` is told: a
-/// thread beside it then stops the task as a program does.
+/// thread beside it then stops the task as a program does. A team's other threads read nothing: a
+/// world is its thread's own, and in theirs, whose waits do not block, a read would spin.
 pub(super) fn read_until<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, over: &Parker)
 where
     Session<L, SetClock>: Sync,
@@ -125,7 +127,11 @@ where
     let ended = Arc::<Parker>::default();
     engine
         .start_reader(false, |body| {
-            *made.lock() = Some(body);
+            let mut first = made.lock();
+            if first.is_some() {
+                return os::spawn(move || drop(body)).map_err(|_| ReadTaskStartRefused::NoThread);
+            }
+            *first = Some(body);
             let ended = ended.clone();
             os::spawn(move || ended.park()).map_err(|_| ReadTaskStartRefused::NoThread)
         })
@@ -190,21 +196,26 @@ fn dialling_both(sim: &Sim) -> Stated {
 /// neither link is ended for them once the callback has returned. A put the callback makes last,
 /// answered as sent, reaches the peer that subscribes to it. CONTROL: with the policy off no tick
 /// of the same callback is heard, on either link. So with a keep-alive an interval after a link's
-/// last send as with one at a tick's end. Turned red by a start that makes no lease task
-/// (`Session::start_path_tasks`), or a task that reaches one link of the two
-/// (`PathTaskTable::leases_row`).
+/// last send as with one at a tick's end, and so in a session that states no policy at all. Turned red
+/// by a start that makes no lease task (`Session::start_path_tasks`), a task that reaches one link of
+/// the two (`PathTaskTable::leases_row`), or a `lease-beside-read` that defaults to `off`.
 #[test]
 fn a_callback_that_blocks_past_the_lease_leaves_every_peer_hearing_the_session() {
     let ways = [
-        (LeaseBesideRead::On, KeepAlivePace::Tick),
+        None,
+        Some((LeaseBesideRead::On, KeepAlivePace::Tick)),
         #[cfg(feature = "keep-alive-after-send")]
-        (LeaseBesideRead::On, KeepAlivePace::AfterLastSend),
-        (LeaseBesideRead::Off, KeepAlivePace::Tick),
+        Some((LeaseBesideRead::On, KeepAlivePace::AfterLastSend)),
+        Some((LeaseBesideRead::Off, KeepAlivePace::Tick)),
     ];
-    for (value, pace) in ways {
+    for stated in ways {
+        let value = stated.map_or(LeaseBesideRead::On, |(value, _)| value);
         drawn_schedules(move |sim| {
             let nodes = two_nodes(sim);
-            let engine = open_paced(sim, dialling_both(sim), value, pace);
+            let engine = match stated {
+                Some((value, pace)) => open_paced(sim, dialling_both(sim), value, pace),
+                None => sim.open(dialling_both(sim)),
+            };
             assert_eq!(engine.faces_up(), 2);
             sim.waits_sleep();
             let over = Arc::<Parker>::default();
@@ -698,7 +709,9 @@ fn a_frame_begun_ends_no_link_in_a_long_callback_and_the_lease_alone_ends_one() 
                 puts.map(|put| put.1.clone()).collect::<Vec<_>>()
             })
         };
-        sim.waits_block();
+        // Asleep on the search's clock: a wait that only gave way would pass the peer's lease on the
+        // session's while the thread that stops the read is still to be run.
+        sim.waits_sleep();
         let over = Arc::<Parker>::default();
         {
             let (clock, over) = (sim.clock(), over.clone());

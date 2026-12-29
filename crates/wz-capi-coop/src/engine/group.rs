@@ -51,7 +51,7 @@ use wz_session_core::group_step::ChosenChains;
 use wz_session_core::group_step::OwnDues;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{
-    interest_exact, interest_final, LentDeclaration, NamedKeyexpr,
+    interest_exact, interest_final, LentDeclaration, NamedKeyexpr, WrittenDeclaration,
 };
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
@@ -5936,7 +5936,8 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
         // (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`), so the
         // declaration goes ahead of it, which a member that holds the entity takes as the one it
         // holds. It names the key whole: such a member may not know the session's declaration of it
-        // either.
+        // either. It answers an Interest nobody asked, so it is no news of an entity come alive
+        // (`UNASKED_INTEREST_ID`).
         Delta::EntityGone {
             kind,
             id,
@@ -5985,24 +5986,22 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
         _ => return true,
     };
     // One the wire cannot carry is not sent.
-    let tell = |ahead: Option<&LentDeclaration<'_>>, declaration: &LentDeclaration<'_>| {
-        let form = push.declare_form();
-        found_room(multicast_tx_declaration_behind(
-            form,
-            ahead,
-            declaration,
-            send,
-        ))
+    let tell = |ahead: Option<WrittenDeclaration<'_, '_>>, written: WrittenDeclaration<'_, '_>| {
+        found_room(multicast_tx_declaration_behind(ahead, written, send))
     };
-    let mut ahead = ahead.as_ref();
+    let form = push.declare_form();
+    let mut said = ahead.as_ref().map(|(whole, text)| {
+        let unasked = wz_session_core::extbound::UNASKED_INTEREST_ID;
+        (whole.written_as(form).in_interest(Some(unasked)), *text)
+    });
     // Two that share no frame go one behind the other, the end once the declaration found room.
-    if let Some((whole, _)) = ahead.filter(|(_, text)| !push.holds_together(*text)) {
+    if let Some((whole, _)) = said.filter(|(_, text)| !push.holds_together(*text)) {
         if !tell(None, whole) {
             return false;
         }
-        ahead = None;
+        said = None;
     }
-    tell(ahead.map(|(whole, _)| whole), &declaration)
+    tell(said.map(|(whole, _)| whole), declaration.written_as(form))
 }
 
 /// Tell the group whose face lies at `at` of `tables` and whose declarations are `told`, through

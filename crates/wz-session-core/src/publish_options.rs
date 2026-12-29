@@ -870,15 +870,15 @@ impl<'a> PublishOptions<'a> {
     #[inline(never)]
     pub fn push_metadata(&self) -> PushMetadata<'_> {
         PushMetadata {
-            timestamp: gated_timestamp(self.timestamp.as_ref()),
-            encoding: gated_encoding(self.encoding.as_ref().map(PublishEncoding::view)),
-            source_info: gated_source_info(self.source_info.as_ref()),
-            attachment: gated_attachment(self.attachment),
-            qos: gated_qos(self.qos),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.wire_ts_stack.clone().or_else(|| self.ts_stack.clone()),
-            #[cfg(feature = "group-link-once")]
-            way_number: None,
+            ..gated_metadata(
+                self.timestamp.as_ref(),
+                self.encoding.as_ref().map(PublishEncoding::view),
+                self.source_info.as_ref(),
+                self.attachment,
+                gated_qos(self.qos),
+            )
         }
     }
 
@@ -1063,17 +1063,13 @@ impl<'a> WriteBody<'a> {
     /// [`PublishOptions::push_metadata`] reads it through, and no timestamp stack, which lies
     /// before the body.
     pub fn metadata(&self, qos: Option<QosLevel>) -> PushMetadata<'_> {
-        PushMetadata {
-            timestamp: gated_timestamp(self.timestamp.as_ref()),
-            encoding: gated_encoding(self.encoding),
-            source_info: gated_source_info(self.source_info.as_ref()),
-            attachment: gated_attachment(self.attachment),
+        gated_metadata(
+            self.timestamp.as_ref(),
+            self.encoding,
+            self.source_info.as_ref(),
+            self.attachment,
             qos,
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: None,
-            #[cfg(feature = "group-link-once")]
-            way_number: None,
-        }
+        )
     }
 
     /// A write of `kind` that brings nothing beside.
@@ -1658,6 +1654,29 @@ metadata_gated!(gated_source_info, "pubsub-source-info", &SourceInfo);
 metadata_gated!(gated_source_info_lent, "pubsub-source-info", SourceRef<'_>);
 metadata_gated!(gated_attachment, "pubsub-attachment", &[u8]);
 metadata_gated!(gated_qos, "pubsub-qos", QosLevel);
+
+/// The metadata a write of these parts sends beside its body, each part but `qos` through its gate
+/// above: no timestamp stack, and no number, which its session gives it.
+#[inline]
+fn gated_metadata<'a>(
+    timestamp: Option<&'a TimestampHint>,
+    encoding: Option<EncodingRef<'a>>,
+    source_info: Option<&'a SourceInfo>,
+    attachment: Option<&'a [u8]>,
+    qos: Option<QosLevel>,
+) -> PushMetadata<'a> {
+    PushMetadata {
+        timestamp: gated_timestamp(timestamp),
+        encoding: gated_encoding(encoding),
+        source_info: gated_source_info(source_info),
+        attachment: gated_attachment(attachment),
+        qos,
+        #[cfg(feature = "pubsub-ts-stack")]
+        ts_stack: None,
+        #[cfg(feature = "group-link-once")]
+        way_number: None,
+    }
+}
 
 #[cfg(test)]
 mod plain_put_tests {

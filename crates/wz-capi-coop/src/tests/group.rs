@@ -3563,23 +3563,23 @@ fn a_member_that_joins_late_has_its_filters_listener_told_of_what_stands() {
                 )
                 .expect("a session with ids left declares")
                 .id;
-            let told = Arc::new(Mutex::new(Vec::new()));
+            let told = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
             let into = Arc::clone(&told);
             second
                 .declare_filter_matching_listener(
                     filter,
                     wz_capi_port::MatchingSink::shared(move |matching: bool| {
-                        into.lock().unwrap().push(matching);
+                        into.lock().push(matching);
                     }),
                 )
                 .expect("a row is free");
             told
         });
         turns.until("the late member's listener to be told of the match", || {
-            told[0].lock().unwrap().last() == Some(&true)
+            told[0].lock().last() == Some(&true)
         });
         turns.for_ms(200);
-        assert!(!told[1].lock().unwrap().contains(&true), "CONTROL");
+        assert!(!told[1].lock().contains(&true), "CONTROL");
         SessionDrive::close(&*first);
         SessionDrive::close(&*second);
     });
@@ -5886,6 +5886,110 @@ mod alive {
             );
             drop(heard);
             for member in [&first, &second, &third] {
+                SessionDrive::close(&**member);
+            }
+        });
+    }
+
+    /// The answer to a hole's get lost whole, its Final with it, is asked for once more as the member
+    /// falls silent for the session's keep-alive interval, a piece of the get's own time: the lost
+    /// value goes on in its place and what waited behind it after it. The CONTROLs are the instants
+    /// before. Turned red by a session in a group whose answers never fall silent
+    /// (`Session::silence_ms`), or by one that tells no column of the instant
+    /// (`Session::tells_by`).
+    #[cfg(all(feature = "advanced", feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_members_lost_answer_is_asked_for_again_once_it_falls_silent() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use wz_ext_pubsub::advanced_contract::AdvancedContract;
+        use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+        use wz_ext_pubsub::advanced_subscriber::{
+            AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig, RecoveryConfig,
+        };
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+        use wz_session_core::sample::SourceInfo;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let joins = |id| {
+                turns
+                    .open(&network, id, member_config(id, GROUP))
+                    .expect("the member joins")
+            };
+            let (first, second) = (joins(1), joins(2));
+            members_know_each_other(&turns, &first, &second);
+            let heard: Arc<wz_host_sync::Mutex<Vec<Vec<u8>>>> = Arc::default();
+            let into = heard.clone();
+            let options = AdvancedSubscriberOptions::default()
+                .with_recovery(RecoveryConfig::new())
+                .with_history(HistoryConfig::new());
+            let timeout_ms = options.query_timeout.as_millis();
+            let _subscriber =
+                EngineSubscriber::declare(&second, "demo/data", options, move |sample| {
+                    into.lock()
+                        .push(sample.with_view(|view| view.payload.to_vec()));
+                })
+                .expect("the subscriber declares on the cooperative engine");
+            turns.for_ms(200);
+
+            let mut node = String::new();
+            AdvancedContract::default().write_zid(&[1; 4], &mut node);
+            let cache = publisher_adv_ke("demo/data", &node, "7", None);
+            let asked = Arc::new(AtomicUsize::new(0));
+            let (count, answers) = (asked.clone(), network.clone());
+            first
+                .declare_entity_on_wire(
+                    &cache,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&first, move |_query, out| {
+                            if count.fetch_add(1, SeqCst) == 0 {
+                                answers.unheard.lock().unwrap().push((1, 2));
+                            }
+                            let source = SourceInfo::new(&[1; 4], 7, 1);
+                            out.send(AnswerParts::keyed_meta(
+                                "demo/data",
+                                b"lost",
+                                ReplyMeta::new().with_source_info(Some(&source)),
+                            ))
+                            .expect("a reply the query accepts");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            turns.for_ms(200);
+            for (number, payload) in [(0, b"first"), (2, b"third")] {
+                let options = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_source_info(SourceInfo::new(&[1; 4], 7, number));
+                first
+                    .publish_on_wire_all("demo/data", &WireKey::literal(), payload, &options)
+                    .expect("a put the group carries");
+            }
+            turns.until("the hole to be asked for", || asked.load(SeqCst) == 1);
+            turns.for_ms(50);
+            network.unheard.lock().unwrap().clear();
+            let silence_ms = u64::from(second.silence_ms());
+            assert!(
+                (500..=timeout_ms as u64 / 2).contains(&silence_ms),
+                "a piece of the get's own time: {silence_ms}"
+            );
+            turns.for_ms(silence_ms - 300);
+            assert_eq!(asked.load(SeqCst), 1, "CONTROL: it may answer still");
+            assert_eq!(*heard.lock(), [b"first".to_vec()], "CONTROL: held");
+            turns.for_ms(500);
+            assert_eq!(asked.load(SeqCst), 2, "asked again once");
+            assert_eq!(
+                *heard.lock(),
+                [b"first".to_vec(), b"lost".to_vec(), b"third".to_vec()]
+            );
+            for member in [&first, &second] {
                 SessionDrive::close(&**member);
             }
         });

@@ -24,6 +24,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_platform::secret_bytes::SecretBytes;
+#[cfg(feature = "link-tls-psk")]
+use wz_platform::tls_material::TlsPsk;
 use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionDial, SessionTls, TlsRole};
 use wz_runtime_coop::session_drive::WaitOn;
 #[cfg(feature = "link-expiry")]
@@ -185,12 +187,13 @@ pub trait HostChannel: 'static {
         verify_name: bool,
     ) -> Result<Self::Policy, ChannelError<Self>>;
 
-    /// The policy whose two ends prove the pre-shared key `key`, named by `identity`, in place of
-    /// certificates (RFC 4279), its key shared and wiped as [`Self::identity`]'s is.
-    /// A library with no such key exchange refuses it, as the default does: rustls has none.
+    /// The policy whose two ends prove the pre-shared key `stated` in place of certificates
+    /// (RFC 4279), on the versions of TLS it takes, its key shared and wiped as
+    /// [`Self::identity`]'s is. A library with no such key exchange refuses it, as the default
+    /// does: rustls has none.
     #[cfg(feature = "link-tls-psk")]
-    fn psk(key: &SecretBytes, identity: &[u8]) -> Result<Self::Policy, ChannelError<Self>> {
-        let _ = (key, identity);
+    fn psk(stated: &TlsPsk) -> Result<Self::Policy, ChannelError<Self>> {
+        let _ = stated;
         Err(HostTlsError::Config(
             "this secure channel has no pre-shared key exchange",
         ))
@@ -537,7 +540,7 @@ where
         // presented, so no roots are asked for.
         #[cfg(feature = "link-tls-psk")]
         if let Some(psk) = config.psk.get() {
-            let dial = TlsDial::new(inner, H::psk(&psk.key, &psk.identity)?);
+            let dial = TlsDial::new(inner, H::psk(psk)?);
             return Ok((Some(dial), None));
         }
         let mutual = config.require_client_auth;
@@ -578,11 +581,10 @@ where
         // A listener of a pre-shared key presents no chain and verifies none.
         #[cfg(feature = "link-tls-psk")]
         if let Some(psk) = config.psk.get() {
-            let dial =
-                TlsDial::new(inner, H::psk(&psk.key, &psk.identity)?).with_accept(ClockedAccept {
-                    clock: clock.clone(),
-                    timeout_ms: accept_timeout_ms,
-                });
+            let dial = TlsDial::new(inner, H::psk(psk)?).with_accept(ClockedAccept {
+                clock: clock.clone(),
+                timeout_ms: accept_timeout_ms,
+            });
             return Ok(Some((dial, None)));
         }
         let mutual = config.require_client_auth;
