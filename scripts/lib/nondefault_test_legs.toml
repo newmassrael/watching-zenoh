@@ -3626,6 +3626,12 @@
 "wz-capi-coop:tests::handshake_axes:::11e4169d listen" = ""
 "wz-capi-coop:tests::handshake_axes:::11e4169d negotiated-axes" = ""
 
+# An open over datagrams past a message its network loses or repeats, over `udp/` and over `dtls/`, told
+# by the links each end is told of (`connectivity`): the wide leg of `link-dtls` tells of none.
+"wz-capi-coop:tests::handshake_faults:::578d26fb" = "wz-capi-coop|lane|tests::handshake_faults::|"
+"wz-capi-coop:tests::handshake_faults:::578d26fb connectivity" = ""
+"wz-capi-coop:tests::handshake_faults:::578d26fb link-dtls" = ""
+
 # A network that carries each datagram twice costs a `udp/` port no value, read by the test, by reads
 # beside each other and by a team of owners (`read-team`).
 "wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673" = "wz-capi-coop|hook|tests::heard_to_end::a_datagram_that_arrives_twice|"
