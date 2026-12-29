@@ -166,22 +166,31 @@ fn synced() -> SessionPolicy {
     policy_of(ReliableGapReconnect::UntilDeclarationsSynced)
 }
 
-/// A dictionary whose id 1, the first number a peer that holds none gives a key of its own, is
-/// `key`'s.
-#[cfg(feature = "shared-key-ids")]
-fn first_is(key: &str) -> crate::OpenKeyIds {
-    crate::OpenKeyIds::shared(
-        wz_session_core::shared_key_ids::KeyIds::new([(1, key)]).expect("a valid dictionary"),
-    )
-}
-
-/// The dictionaries a session may hold beside a peer that holds none.
-fn dictionaries() -> Vec<crate::OpenKeyIds> {
-    vec![
-        crate::OpenKeyIds::none(),
-        #[cfg(feature = "shared-key-ids")]
-        first_is("vehicle/other"),
+/// How a session may be opened beside a peer that holds no dictionary of key ids: with none itself,
+/// and with one whose id 1, the first number such a peer gives a key of its own, is another key's,
+/// under each form that keeps the declarations of its own keys apart from that.
+fn dictionaries() -> Vec<(SessionPolicy, crate::OpenKeyIds)> {
+    #[cfg(feature = "shared-key-ids")]
+    let held = [
+        wz_session_core::policy::KeyWireForm::Declared,
+        wz_session_core::policy::KeyWireForm::Shared,
     ]
+    .map(|form| {
+        let mut policy = synced();
+        policy
+            .select_key_wire_form(form)
+            .expect("a test build carries every value");
+        let ids = wz_session_core::shared_key_ids::KeyIds::new([(1, "demo/dictionary")]);
+        (
+            policy,
+            crate::OpenKeyIds::shared(ids.expect("a valid dictionary")),
+        )
+    });
+    #[cfg(not(feature = "shared-key-ids"))]
+    let held = [];
+    core::iter::once((synced(), crate::OpenKeyIds::none()))
+        .chain(held)
+        .collect()
 }
 
 /// Whether a put through `filter` was sent to `peer`.
@@ -256,9 +265,9 @@ fn what_a_peer_does_not_say_again_is_let_go_of() {
 #[test]
 fn a_key_whose_number_the_link_lost_is_learnt_over_a_new_link() {
     each_seed(|seed| {
-        for (at, ids) in dictionaries().into_iter().enumerate() {
+        for (at, (policy, ids)) in dictionaries().into_iter().enumerate() {
             let what = format!("dictionary {at} (seed {seed:#x})");
-            let (sim, engine, peer) = dialled_by_keyed(synced(), ids, seed, "udp", WhatAmI::Peer);
+            let (sim, engine, peer) = dialled_by_keyed(policy, ids, seed, "udp", WhatAmI::Peer);
             let (_, told) = filtered(&engine);
             let tokens = watched(&engine);
             declares(&sim, &engine, &peer, &[(1, "demo/other")]);
@@ -293,9 +302,9 @@ fn a_key_whose_number_the_link_lost_is_learnt_over_a_new_link() {
 #[test]
 fn a_number_lost_before_it_was_used_is_learnt_as_well() {
     each_seed(|seed| {
-        for (at, ids) in dictionaries().into_iter().enumerate() {
+        for (at, (policy, ids)) in dictionaries().into_iter().enumerate() {
             let what = format!("dictionary {at} (seed {seed:#x})");
-            let (sim, engine, peer) = dialled_by_keyed(synced(), ids, seed, "udp", WhatAmI::Peer);
+            let (sim, engine, peer) = dialled_by_keyed(policy, ids, seed, "udp", WhatAmI::Peer);
             let (_, told) = filtered(&engine);
             declares(&sim, &engine, &peer, &[]);
             peer.send(Command::SkipReliable);
@@ -315,6 +324,47 @@ fn a_number_lost_before_it_was_used_is_learnt_as_well() {
             sim.rest(&engine);
             assert_eq!(*told.lock().unwrap(), [true, false, true], "{what}");
             let _ = is_let_go_of(&sim, &engine, &peer, &told, &what);
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// The peer numbers two keys and the link loses that alone: the subscriber and the token it declares
+/// next by the numbers name no key of this node's, so a publisher and a liveliness subscriber
+/// declared later still are told no false key, and the link is closed for a new one, over which
+/// both are told what the peer declared. Turned red by a number read in a dictionary the peer did
+/// not announce (`LinkKeys::reads_by_ids`): the subscriber is then one of the dictionary's key, the
+/// answer is whole, and the link stands with the key and the token never told.
+#[test]
+fn a_late_publisher_is_told_of_a_key_whose_number_alone_was_lost() {
+    each_seed(|seed| {
+        for (at, (policy, ids)) in dictionaries().into_iter().enumerate() {
+            let what = format!("dictionary {at} (seed {seed:#x})");
+            let (sim, engine, peer) = dialled_by_keyed(policy, ids, seed, "udp", WhatAmI::Peer);
+            declares(&sim, &engine, &peer, &[]);
+            peer.send(Command::SkipReliable);
+            peer.send(Command::AnswersByNumber(ByNumber {
+                subscribers: &[(2, 1)],
+                tokens: &[(5, 3)],
+            }));
+            peer.send(Command::DeclareSubscriberById(1, 2));
+            sim.rest(&engine);
+            let (_, told) = filtered(&engine);
+            let tokens = watched(&engine);
+            sim.rest(&engine);
+            assert_eq!(*told.lock().unwrap(), [true], "of any key, {what}");
+            let _ = is_let_go_of(&sim, &engine, &peer, &told, &what);
+            assert_eq!(*tokens.lock().unwrap(), [], "{what}");
+            drop(peer);
+            let peer = dials(&sim, &engine, "udp", WhatAmI::Peer);
+            peer.send(Command::DeclareToken(5, "demo/t/lost"));
+            declares(&sim, &engine, &peer, &[(2, KEY)]);
+            assert_eq!(*told.lock().unwrap(), [true, false, true], "{what}");
+            assert_eq!(
+                *tokens.lock().unwrap(),
+                [(LivelinessSampleKind::Put, "demo/t/lost".to_owned())],
+                "{what}"
+            );
             SessionDrive::close(&*engine);
         }
     });

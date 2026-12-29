@@ -816,9 +816,10 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * declared it, declares no key expression under one of its ids, and names a
  * key by one as its key-wire-form policy says (shared: the key's id, or the
  * id of the longest entry that ends at one of its slashes followed by the
- * rest, whichever is cheaper than the whole key). A count of 0 takes back a
- * dictionary handed before. Every node of the deployment must hand the same
- * dictionary; a peer without it cannot read a key named by one of its ids.
+ * rest, whichever is cheaper than the whole key). Two nodes tell each other in
+ * the handshake which dictionary they hold, and read and name keys by it only
+ * where it is the same: a link to any other peer is of the declared form. A
+ * count of 0 takes back a dictionary handed before.
  * The config's document may state the same as zext/key-ids
  * (zext_config_apply_document): a dictionary handed here replaces the
  * document's, a form stated for an endpoint here replaces the document's

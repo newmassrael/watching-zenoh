@@ -19,10 +19,9 @@
 //! the table. Where the peer announced another digest, or none, the link names its keys by the
 //! declarations it sends and reads no undeclared id in the table, as a build without one does.
 //!
-//! The dictionary is a session's and not the build's, and a deployment may state on both ends that
-//! they hold it (the `shared` value of `key-wire-form`), so its announcement answers more: the same
-//! digest is a peer whose undeclared ids are read in it whatever the form, another is a peer it is
-//! neither named to nor read from, and none leaves the form to say it
+//! The dictionary is a session's and not the build's, and is agreed the same way: the same digest is
+//! a peer whose undeclared ids are read in it whatever the link's form, and that a link stated
+//! `shared` names keys to by it; another, or none, is a peer it is neither named to nor read from
 //! (`crate::shared_key_ids::LinkKeys::reads_by_ids`). A session opened with no dictionary announces
 //! none, and its Init is the one it always sent.
 //!

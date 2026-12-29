@@ -4351,6 +4351,9 @@ struct World {
         feature = "model"
     ))]
     sleeps: Cell<bool>,
+    /// The dictionary of key ids each stand-in made from here on announces ([`Sim::stand_ins_hold`]).
+    #[cfg(feature = "shared-key-ids")]
+    dictionary: RefCell<Option<wz_session_core::shared_key_ids::KeyIds>>,
     /// How many datagrams the world's links lent (`Sim::lends`).
     lends: Cell<usize>,
     /// Whether a session holds a datagram of a link of the world now (`link_lends`).
@@ -4825,6 +4828,8 @@ impl Sim {
                 feature = "model"
             ))]
             world.sleeps.set(false);
+            #[cfg(feature = "shared-key-ids")]
+            world.dictionary.borrow_mut().take();
             world.lends.set(0);
             world.lending.set(false);
             world.read_ons.set(0);
@@ -4840,6 +4845,13 @@ impl Sim {
         WORLD.with(|world| *world.net.borrow_mut() = Some(net.clone()));
         let clock = net.state().clock.clone();
         Self { net, clock, seed }
+    }
+
+    /// Have each stand-in made from here on hold `ids`, as its handshake announces: a node of the
+    /// deployment that names keys by them, and not a stock one.
+    #[cfg(feature = "shared-key-ids")]
+    pub(super) fn stand_ins_hold(&self, ids: wz_session_core::shared_key_ids::KeyIds) {
+        WORLD.with(|world| *world.dictionary.borrow_mut() = Some(ids));
     }
 
     /// A client's config that dials the stand-in's address and redials none.
@@ -7871,6 +7883,8 @@ impl Dialler {
                 role: SessionRole::Initiator,
                 catch_all,
                 lease_ms: self.lease_ms,
+                #[cfg(feature = "shared-key-ids")]
+                dictionary: stand_in_dictionary(),
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -7911,6 +7925,8 @@ impl Dialler {
                 role: SessionRole::Initiator,
                 catch_all: CatchAll::None,
                 lease_ms: self.lease_ms,
+                #[cfg(feature = "shared-key-ids")]
+                dictionary: stand_in_dictionary(),
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -8555,7 +8571,15 @@ fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode 
         role: SessionRole::Acceptor,
         catch_all,
         lease_ms: ROUTER_LEASE_MS,
+        #[cfg(feature = "shared-key-ids")]
+        dictionary: stand_in_dictionary(),
     }
+}
+
+/// The dictionary a stand-in made now announces ([`Sim::stand_ins_hold`]).
+#[cfg(feature = "shared-key-ids")]
+fn stand_in_dictionary() -> Option<wz_session_core::shared_key_ids::KeyIds> {
+    WORLD.with(|world| world.dictionary.borrow().clone())
 }
 
 /// The links a stand-in of the world listens on TCP with ([`Sim::tcp_stand_in`]): the engine's

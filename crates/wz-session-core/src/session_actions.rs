@@ -18108,10 +18108,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "static-key-ids"))]
         let reading = crate::driver_loop::KeyTableReading::UNAGREED;
         #[cfg(feature = "shared-key-ids")]
-        let reading = reading.with_dictionary(self.with_facts(|facts| {
-            let from_router = facts.handshake.peer_whatami == Some(0);
-            facts.link_keys.reads_by_ids(from_router)
-        }));
+        let reading =
+            reading.with_dictionary(self.with_facts(|facts| facts.link_keys.reads_by_ids()));
         reading
     }
 

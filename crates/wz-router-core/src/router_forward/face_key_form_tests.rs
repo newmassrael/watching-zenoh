@@ -455,6 +455,7 @@ fn keyed_face(
 ) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
     let (actions, sink) = face(peer, false);
     actions.install_link_keys(LinkKeys::new(Some(ids.clone()), form, 8));
+    actions.admit_peer_dictionary(ids.digest());
     (actions, sink)
 }
 
@@ -745,12 +746,12 @@ fn the_egress_rules_on_another_key_let_the_named_put_by() {
 
 /// A peer that announced itself a router is sent every key whole under `shared`, as a session
 /// sends one, and a face under `literal` or `declared`, or with no dictionary, names no key by
-/// one, nor does one whose peer announced another dictionary. Turned red by `FaceKeyForm::of`
+/// one, nor does one whose peer announced another dictionary or none. Turned red by `FaceKeyForm::of`
 /// leaving the peer's role out, or naming keys under a form other than `shared`.
 #[test]
 fn only_a_face_under_shared_to_a_peer_no_router_names_keys_by_the_dictionary() {
     use super::face_key_form::FaceKeyForm;
-    let keys = |form| Some(LinkKeys::new(Some(dictionary()), form, 8));
+    let keys = |form| Some(keyed_face(0xAA, &dictionary(), form).0.link_keys());
     assert!(FaceKeyForm::of(keys(KeyWireForm::Shared), false).names_by_ids());
     assert!(
         !FaceKeyForm::of(keys(KeyWireForm::Shared), true).names_by_ids(),
@@ -764,15 +765,14 @@ fn only_a_face_under_shared_to_a_peer_no_router_names_keys_by_the_dictionary() {
     );
     assert!(!FaceKeyForm::of(None, false).names_by_ids(), "no link");
     let (apart, _) = keyed_face(0xAA, &dictionary(), KeyWireForm::Shared);
-    apart.admit_peer_dictionary(
-        KeyIds::new([(40, "lab/rig")])
-            .expect("a valid dictionary")
-            .digest(),
-    );
-    assert!(
-        !FaceKeyForm::of(Some(apart.link_keys()), false).names_by_ids(),
-        "a peer that announced another dictionary"
-    );
+    let another = KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary");
+    for announced in [another.digest(), None] {
+        apart.admit_peer_dictionary(announced);
+        assert!(
+            !FaceKeyForm::of(Some(apart.link_keys()), false).names_by_ids(),
+            "a peer that announced {announced:?}"
+        );
+    }
 }
 
 /// The key of the Request B, which declared a queryable on `lab/**` and whose link names keys
