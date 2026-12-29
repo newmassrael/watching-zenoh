@@ -346,7 +346,7 @@ fn a_peer_past_the_handshakes_admitted_is_taken_as_one_ends() {
             })
         };
         for at in 0..=admitted {
-            sim.send_again(&KeptDatagram {
+            sim.arrive_again(&KeptDatagram {
                 from: from(at),
                 ..init.clone()
             });
@@ -398,7 +398,7 @@ fn what_opened_a_link_sent_again_ends_nothing() {
         let (init, open) = (of(Message::InitSyn), of(Message::OpenSyn));
         for again in [&[init][..], &[open], &[init, open], &[open, init, open]] {
             for datagram in again {
-                sim.send_again(datagram);
+                sim.arrive_again(datagram);
                 listening.settle(&sim);
             }
             assert_eq!(*listening.lost.lock().unwrap(), 0, "seed {seed:#x}");
