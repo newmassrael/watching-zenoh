@@ -544,7 +544,9 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * the session's (a group's: its own), a member cap past the group's, a
  * keep_alive, handshake_ms, init_phase_ms, open_phase_ms, first_open_ms or
  * crossing stated for a group or a join_interval_ms, max_members or
- * group_keep_alive for a link, and the program's transport stated for a link of
+ * group_keep_alive for a link, a keep_alive or a group_keep_alive of 1 or 2 where
+ * the session's keep-alive-pace is tick, which leaves a line that lives silent
+ * for its whole lease, and the program's transport stated for a link of
  * a config handed none; a link a statement moves to the system's sockets or to
  * the program's transport is judged as the same locator over that stack is.
  * A session whose links ride both stacks is opened over both, each link on

@@ -243,6 +243,7 @@ use wz_session_core::face_table::FaceUp as CoreFaceUp;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 use wz_session_core::handed::HandedLimits;
 use wz_session_core::interest_build::InterestKinds;
+use wz_session_core::lease::pace_keeps_lease;
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::{LinkBookRows, LinkRegistry, PlacedAdmission};
@@ -269,7 +270,7 @@ use wz_session_core::link_restriction::{EntityLinks, RowLinks};
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
-    DeclarationSyncPacing, SessionPolicy, SnResolution, WriteFilterScope,
+    DeclarationSyncPacing, GroupJoinRule, SessionPolicy, SnResolution, WriteFilterScope,
 };
 use wz_session_core::policy_binding::OutsideDomain;
 #[cfg(wz_program_writes)]
@@ -2344,6 +2345,7 @@ pub(crate) fn group_policy_notice(
 #[cfg(feature = "link-settings")]
 fn outer_layer_of(
     config: &CoopConfig,
+    policy: &SessionPolicy,
     groups: &[GroupJoin<&str>],
     at: Option<EndpointAt>,
 ) -> wz_session_core::link_settings::OuterLayer {
@@ -2363,12 +2365,14 @@ fn outer_layer_of(
                 (Some(stated), Some(rows)) => Some(stated.min(rows)),
                 (stated, rows) => stated.or(rows),
             },
+            pace: policy.keep_alive_pace(),
         },
         None => OuterLayer {
             sn_resolution: config.sn_resolution,
             batch_size: config.batch_size,
             group: false,
             max_members: None,
+            pace: policy.keep_alive_pace(),
         },
     }
 }
@@ -2629,6 +2633,32 @@ fn admit_sn_widths(config: &CoopConfig, groups: &[GroupJoin<&str>]) -> Result<()
     })
 }
 
+/// Whether the session's links and its groups are heard within their lease while they live, by the
+/// keepalives the session sends in one under its `keep-alive-pace`
+/// ([`wz_session_core::lease::pace_keeps_lease`]): the config's count, and the snapshot's of a group
+/// that keeps itself alive by zenoh-pico's rule. What an endpoint states of its own is judged with
+/// its statement ([`outer_layer_of`]).
+fn admit_keep_alives(
+    config: &CoopConfig,
+    limits: &SessionLimits,
+    groups: &[GroupJoin<&str>],
+    policy: &SessionPolicy,
+) -> Result<(), OpenError> {
+    let pace = policy.keep_alive_pace();
+    let judged = |per_lease| {
+        if pace_keeps_lease(per_lease, pace) {
+            Ok(())
+        } else {
+            Err(OpenError::LeaseSpentSilent { per_lease })
+        }
+    };
+    judged(config.keep_alive.per_lease)?;
+    if !groups.is_empty() && policy.group_join_rule() == GroupJoinRule::Pico {
+        judged(u32::try_from(limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX))?;
+    }
+    Ok(())
+}
+
 /// Whether this build of the engine carries the transport `mode` names: the universal one in
 /// every build, the QoS transport with `transport-qos` and the lean one with
 /// `transport-lowlatency`.
@@ -2724,12 +2754,14 @@ fn admit_node_groups(config: &CoopConfig) -> Result<(), OpenError> {
 #[inline(always)]
 pub(crate) fn admit_config(
     config: &CoopConfig,
+    limits: &SessionLimits,
     groups: &[GroupJoin<&str>],
-    #[cfg(feature = "link-settings")] policy: &SessionPolicy,
+    policy: &SessionPolicy,
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))] key_ids: &OpenKeyIds,
     #[cfg(feature = "link-settings")] link_settings: &wz_session_core::link_settings::RowStatements,
 ) -> Result<(), OpenError> {
     admit_sn_widths(config, groups)?;
+    admit_keep_alives(config, limits, groups, policy)?;
     #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
     admit_transport_mode(config.transport_mode)?;
     #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
@@ -2738,7 +2770,7 @@ pub(crate) fn admit_config(
     }
     #[cfg(feature = "link-settings")]
     link_settings
-        .admit_under(|at| outer_layer_of(config, groups, at))
+        .admit_under(|at| outer_layer_of(config, policy, groups, at))
         .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
     #[cfg(feature = "link-settings")]
     admit_path_tasks(link_settings, policy).map_err(OpenError::PathTasks)?;
@@ -2830,6 +2862,13 @@ pub enum OpenError {
     /// build's `sn-resolution` domain leaves out: the build holds no word for its ring. Nothing
     /// was reserved, bound, joined or dialled.
     SnResolution(OutsideDomain<SnResolution>),
+    /// The keepalives the session sends in one lease leave a link, or a group, silent for all of it
+    /// under the session's `keep-alive-pace`: a peer would let go of a session that lives. Nothing
+    /// was reserved, bound, joined or dialled.
+    LeaseSpentSilent {
+        /// The count, the config's or the one of a group of zenoh-pico's rule.
+        per_lease: u32,
+    },
     /// No row of the process's table of engines was left for the session's engine (`RowClaim`, in
     /// a build that keeps the table, `engine-rows`): on the fixed storage policy every row (the
     /// build's `ENGINE_ROWS`) holds the engine of a session open now, on the heap policy the heap had
@@ -2860,9 +2899,9 @@ pub enum OpenError {
     /// dialled.
     #[cfg(wz_owners)]
     RuntimeVariable(RuntimeVariableRefused),
-    /// What a link states apart from the session cannot open under the session's width: an
-    /// origin that states no width of its own past the session's ring (`link-settings`). Nothing
-    /// was reserved, bound, joined or dialled.
+    /// What a link states apart from the session cannot open under the session: an origin that
+    /// states no width of its own past the session's ring, or a count of keepalives its pace
+    /// spends the lease with (`link-settings`). Nothing was reserved, bound, joined or dialled.
     #[cfg(feature = "link-settings")]
     LinkSettings(wz_session_core::link_settings::LinkSettingsRefused),
     /// A path asks a task the session does not run ([`PathTaskRefused`]). Nothing was reserved,
@@ -17506,8 +17545,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Every refusal of the config that costs nothing, asked before anything is taken.
         admit_config(
             config,
+            limits,
             endpoints.groups,
-            #[cfg(feature = "link-settings")]
             policy,
             #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
             &key_ids,

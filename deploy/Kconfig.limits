@@ -1789,7 +1789,10 @@ config WZ_LIMIT_PICO_KEEPALIVES_PER_LEASE
 	help
 	  How many keepalives a session of the zenoh-pico interface sends in one lease,
 	  as zenoh-pico's Z_TRANSPORT_LEASE_EXPIRE_FACTOR: whenever the line has been
-	  idle for the adopted lease divided by this, the session sends one. At least 1.
+	  idle for the adopted lease divided by this, the session sends one. At least 1,
+	  and at least 3 where keep-alive-pace is tick: a line sends none in an interval
+	  it spoke in, so 1 or 2 may leave it silent for its whole lease, and the open
+	  refuses them.
 	  The lease is the smaller of the two the peers advertised.
 
 config WZ_LIMIT_QUIC_SENT_ROWS
