@@ -1703,9 +1703,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     pub(super) fn note_lost_of(&self, wait: &SendWait, of: &DroppedOn) {
-        if !wait.lost() {
-            return;
-        }
         let mut told = wait.told_lost();
         let mut unsaid = told == 0;
         if self.live().is_none() {

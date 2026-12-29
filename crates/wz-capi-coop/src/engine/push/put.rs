@@ -5248,7 +5248,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         #[cfg(feature = "call-cause")]
-        self.note_lost_of(wait, reached);
+        if wait.lost() {
+            self.note_lost_of(wait, reached);
+        }
         ended
     }
 
@@ -5794,7 +5796,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         #[cfg(feature = "call-cause")]
-        self.note_lost_of(wait, verdicts.asked());
+        if wait.lost() {
+            self.note_lost_of(wait, verdicts.asked());
+        }
         ended
     }
 

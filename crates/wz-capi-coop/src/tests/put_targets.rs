@@ -1388,7 +1388,8 @@ fn a_put_that_loses_one_of_the_links_it_waits_for_tells_that_link_and_its_end() 
     }
 }
 
-/// A blocking put to a set of two nodes waits for the room of one's link, and in that wait the
+/// A blocking put to a set of two nodes, all of them or none, or to a list of the two, each that can be
+/// reached, waits for the room of one's link, and in that wait the
 /// connection of the other is reset: its caller is told the reset, whether the listener was told of it
 /// before the put wakes or the put's own write meets it. CONTROL: the link was lost inside the wait.
 /// Turned red by a set's lost face told as a link unknown, or not told at all.
@@ -1399,7 +1400,11 @@ fn a_put_to_a_set_that_loses_a_link_in_its_wait_tells_why_it_ended() {
     use wz_session_core::link_restriction::LinkSlot;
     use wz_session_core::write_failure;
 
-    for told_first in [true, false] {
+    let rows = [true, false]
+        .into_iter()
+        .flat_map(|told_first| [(told_first, false), (told_first, true)])
+        .filter(|&(_, list)| !list || cfg!(feature = "publish-reached-targets"));
+    for (told_first, list) in rows {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let world = TwoClients::up(&sim);
@@ -1408,6 +1413,10 @@ fn a_put_to_a_set_that_loses_a_link_in_its_wait_tells_why_it_ended() {
             let waited = Arc::new(AtomicUsize::new(0));
             let waits = Arc::clone(&waited);
             sim.withhold_room(stalled);
+            // A link with room took the list's put before the wait, and is none it loses.
+            if list {
+                sim.withhold_room(lost);
+            }
             sim.beside_withheld_room(move || {
                 waits.fetch_add(1, Ordering::Relaxed);
                 leave_stream_beside(lost, Leaves::Reset);
@@ -1421,10 +1430,18 @@ fn a_put_to_a_set_that_loses_a_link_in_its_wait_tells_why_it_ended() {
                 room_again(stalled);
             });
             write_failure::forget();
-            let (_, refused) = world.block_until_refused("demo/set/reset");
+            let refused = (0..PUT_AT_MOST)
+                .map(|_| {
+                    #[cfg(feature = "publish-reached-targets")]
+                    if list {
+                        return world.put_to_list_of_both("demo/set/reset", PublishOptions::put());
+                    }
+                    world.put_to_both("demo/set/reset", CongestionControl::Block)
+                })
+                .find(Result::is_err);
             let told = write_failure::take();
             assert_eq!(waited.load(Ordering::Relaxed), 1, "CONTROL: lost in a wait");
-            assert!(refused.is_some(), "told first {told_first}");
+            assert!(refused.is_some(), "told first {told_first}, list {list}");
             let slot = LinkSlot::listener(0)
                 .filter(|_| cfg!(feature = "link-sets"))
                 .map(LinkSlot::get);
@@ -1432,7 +1449,7 @@ fn a_put_to_a_set_that_loses_a_link_in_its_wait_tells_why_it_ended() {
             assert_eq!(
                 told,
                 Some((1, slot, LinkCauseKind::Reset)),
-                "told first {told_first}, seed {seed:#x}, {refused:?}"
+                "told first {told_first}, list {list}, seed {seed:#x}, {refused:?}"
             );
         });
     }
