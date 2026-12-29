@@ -828,14 +828,17 @@ impl<W: WordCell> RxSnWords<W> {
     }
 
     /// Each channel one before the next number a member's JOIN states for it, on the JOIN's ring; one
-    /// that admitted that very number last stays past it ([`states_last`]).
-    fn seed_pair(&self, mask: Sn, next_reliable: Sn, next_best_effort: Sn) {
+    /// that admitted that very number last stays past it ([`states_last`]), and so does one that is past
+    /// it already, where the member did not begin `anew`.
+    fn seed_pair(&self, mask: Sn, next_reliable: Sn, next_best_effort: Sn, anew: bool) {
         let seeds = [
             (&self.reliable, next_reliable),
             (&self.best_effort, next_best_effort),
         ];
         for (channel, next) in seeds {
-            if !states_last(word_rx(channel.load(Ordering::Acquire)), next) {
+            let held = word_rx(channel.load(Ordering::Acquire));
+            let past = !anew && judge_rx(mask, held, next).0 == RxAdmit::Stale;
+            if !past && !states_last(held, next) {
                 channel.store(rx_word(Some(decrement(mask, next))), Ordering::Release);
             }
         }
@@ -960,7 +963,10 @@ impl<W: WordCell> RxConduitWords<W> {
     /// on, each channel of the DEFAULT conduit holds one before the number the JOIN states for it,
     /// and every other conduit the ring's origin, whatever an earlier JOIN of the member seeded
     /// there (zenoh-pico re-copies the whole `_sn_rx_sns` from every JOIN).
-    pub fn seed_join(&self, mask: Sn, next_reliable: Sn, next_best_effort: Sn) {
+    ///
+    /// `anew` is whether the member may have begun again with this JOIN: from one that did not no
+    /// channel goes back, the JOIN having come behind frames it was sent ahead of.
+    pub fn seed_join(&self, mask: Sn, next_reliable: Sn, next_best_effort: Sn, anew: bool) {
         self.set_ring(mask);
         let stated = self.select(crate::qos::Priority::DEFAULT);
         #[cfg(feature = "transport-qos")]
@@ -969,23 +975,24 @@ impl<W: WordCell> RxConduitWords<W> {
                 conduit.hold(Some(0));
             }
         }
-        stated.seed_pair(mask, next_reliable, next_best_effort);
+        stated.seed_pair(mask, next_reliable, next_best_effort, anew);
     }
 
     /// Seed from a member's JOIN that states a pair of next numbers for every priority: each
     /// conduit one before its own pair on the JOIN's ring (zenoh's
     /// `priority_rx[i].sync(next_sns[i])`, multicast/transport.rs), not from one origin as
     /// [`Self::seed`] seeds a link's, which would refuse as stale a stream whose numbers lie far
-    /// from the DEFAULT conduit's.
+    /// from the DEFAULT conduit's. `anew` as [`Self::seed_join`]'s.
     #[cfg(feature = "transport-qos")]
     pub fn seed_join_per_priority(
         &self,
         mask: Sn,
         pairs: &[MulticastRxPair; crate::qos::Priority::NUM],
+        anew: bool,
     ) {
         self.set_ring(mask);
         for (conduit, pair) in self.conduits.iter().zip(pairs) {
-            conduit.seed_pair(mask, pair.reliable, pair.best_effort);
+            conduit.seed_pair(mask, pair.reliable, pair.best_effort, anew);
         }
     }
 
@@ -1002,9 +1009,14 @@ impl<W: WordCell> RxConduitWords<W> {
     /// Whether a member's JOIN that states `next` for the DEFAULT conduit's reliable channel says that
     /// it numbers anew from a number heard already.
     pub fn numbers_anew(&self, next: Sn) -> bool {
-        let priority = crate::qos::Priority::DEFAULT;
-        !states_last(self.select(priority).row().reliable, next)
-            && !self.admits(priority, true, next)
+        !states_last(self.last_reliable(), next)
+            && !self.admits(crate::qos::Priority::DEFAULT, true, next)
+    }
+
+    /// The number the DEFAULT conduit's reliable channel stands at: the one it admitted last, or the
+    /// one before its seed.
+    pub fn last_reliable(&self) -> Option<Sn> {
+        self.select(crate::qos::Priority::DEFAULT).row().reliable
     }
 
     /// Every channel back to having admitted nothing; the ring stays.
@@ -2261,7 +2273,7 @@ mod tests {
             reliable: 5,
             best_effort: 0,
         };
-        rx.seed_join_per_priority(mask, &pairs);
+        rx.seed_join_per_priority(mask, &pairs, true);
         assert_eq!(rx.ring(), mask, "the JOIN's ring is the one judged on");
         assert_eq!(
             rx.admit_judged(Priority::RealTime, true, 205),
@@ -2291,7 +2303,7 @@ mod tests {
         use crate::qos::Priority;
         let mask = mask_from_res(0x02);
         let rx = RxConduitWords::<core::cell::Cell<u64>>::new(0);
-        rx.seed_join(mask, 10, 20);
+        rx.seed_join(mask, 10, 20, true);
         assert_eq!(rx.ring(), mask);
         assert_eq!(
             rx.admit_judged(Priority::DEFAULT, true, 10),
@@ -2312,7 +2324,8 @@ mod tests {
     /// A JOIN that states the number a channel admitted last leaves that channel past it, so the
     /// number after it is the next one, on either channel, and under JOINs that state a pair for each
     /// priority; one that states 0 after 0 begins again. The CONTROLs are JOINs that state the number
-    /// after and one before. Turned red by a seed one before whatever a JOIN states
+    /// after and one before; one before that came behind the frame, of a member that did not begin
+    /// anew, moves nothing. Turned red by a seed one before whatever a JOIN states
     /// (`RxSnWords::seed_pair`), or by the other conduits' seed made over the one stated.
     #[test]
     fn a_join_that_states_the_last_number_heard_leaves_the_channel_past_it() {
@@ -2320,14 +2333,16 @@ mod tests {
         let mask = mask_from_res(0x02);
         for reliable in [true, false] {
             for by_priority in [false, cfg!(feature = "transport-qos")] {
-                for (last, next, then) in [
-                    (559, 559, RxAdmit::Accept),
-                    (559, 560, RxAdmit::Accept),
-                    (559, 558, RxAdmit::Gap { missing: 2 }),
-                    (0, 0, RxAdmit::Gap { missing: 1 }),
+                for (last, next, anew, then) in [
+                    (559, 559, true, RxAdmit::Accept),
+                    (559, 560, true, RxAdmit::Accept),
+                    (559, 558, true, RxAdmit::Gap { missing: 2 }),
+                    (559, 558, false, RxAdmit::Accept),
+                    (559, 562, false, RxAdmit::Stale),
+                    (0, 0, true, RxAdmit::Gap { missing: 1 }),
                 ] {
                     let rx = RxConduitWords::<core::cell::Cell<u64>>::new(0);
-                    let stated = |next| {
+                    let stated = |next, anew| {
                         let (one, other) = if reliable { (next, 7) } else { (7, next) };
                         #[cfg(feature = "transport-qos")]
                         if by_priority {
@@ -2335,16 +2350,16 @@ mod tests {
                                 reliable: one,
                                 best_effort: other,
                             };
-                            rx.seed_join_per_priority(mask, &[pair; Priority::NUM]);
+                            rx.seed_join_per_priority(mask, &[pair; Priority::NUM], anew);
                             return;
                         }
-                        rx.seed_join(mask, one, other);
+                        rx.seed_join(mask, one, other, anew);
                     };
-                    let case = (reliable, by_priority, last, next);
-                    stated(last);
+                    let case = (reliable, by_priority, last, next, anew);
+                    stated(last, true);
                     let heard = |sn| rx.admit_judged(Priority::DEFAULT, reliable, sn);
                     assert_eq!(heard(last), RxAdmit::Accept, "{case:?}");
-                    stated(next);
+                    stated(next, anew);
                     assert_eq!(heard(last + 1), then, "{case:?}");
                 }
             }
@@ -2359,7 +2374,7 @@ mod tests {
         use crate::qos::Priority;
         let mask = mask_from_res(0x00);
         let rx = RxConduitWords::<core::cell::Cell<u64>>::new(0);
-        rx.seed_join(mask, 0x7F, 0);
+        rx.seed_join(mask, 0x7F, 0, true);
         assert_eq!(
             rx.admit_judged(Priority::DEFAULT, true, 0x7F),
             RxAdmit::Accept
@@ -2390,8 +2405,8 @@ mod tests {
             reliable: 0x0800_0000,
             best_effort: 0,
         };
-        rx.seed_join_per_priority(mask, &pairs);
-        rx.seed_join(mask, 10, 20);
+        rx.seed_join_per_priority(mask, &pairs, true);
+        rx.seed_join(mask, 10, 20, true);
         assert_eq!(
             rx.admit_judged(Priority::RealTime, true, 5),
             RxAdmit::Gap { missing: 4 },
