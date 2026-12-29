@@ -860,7 +860,6 @@ fn a_group_no_try_joins_is_told_once_and_left_out() {
     assert_eq!(network.joins_of(1), 1, "the group beside them stands");
     #[cfg(feature = "call-cause")]
     for (row, tries, up) in [(0, 1, true), (1, 1, false), (2, 1, false)] {
-        use wz_capi_port::SessionApi;
         use wz_session_core::link::LinkCauseKind;
         let slot = wz_session_core::link_restriction::LinkSlot::group(row).expect("a slot");
         let facts = member

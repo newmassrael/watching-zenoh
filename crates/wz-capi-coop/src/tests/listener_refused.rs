@@ -139,7 +139,6 @@ fn a_port_no_link_carries_is_told_once_and_not_listened_on_again() {
     assert_eq!(listened(&engine).len(), 1, "CONTROL: the tcp/ port listens");
     #[cfg(feature = "call-cause")]
     {
-        use wz_capi_port::SessionApi;
         let slot = wz_session_core::link_restriction::LinkSlot::listener(0).expect("a slot");
         let facts = engine
             .endpoint_facts(slot)
