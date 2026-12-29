@@ -3405,11 +3405,12 @@ def host_library(profile: str, scratch: pathlib.Path,
     libdir.mkdir(parents=True)
     shutil.copy2(built, libdir / built.name)
     arm = scratch / "include-W"
-    pwp.stage_pico_headers(pwp.PICO_TREE, arm)
+    multi = header_multi_thread(header, f"the config.h of {said}")
+    pwp.stage_pico_headers(pwp.PICO_TREE, arm, multi)
     (arm / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     link = ["-L", str(libdir), f"-l{pwp.LIBRARY}"]
     return (Library(LIBRARY, f"{said} without std ({target}){built_under}", [arm], link, [], header_tls(header),
-                    multi=header_multi_thread(header, f"the config.h of {said}"),
+                    multi=multi,
                     on=frozenset(wz_config.pico_flag_states(header)[0]), instrumentation=instrument,
                     sanitizer_runtime=runtime, run_from=[libdir]), features)
 
@@ -3505,13 +3506,14 @@ def windows_host_library(profile: str, scratch: pathlib.Path, instrument: Instru
     if linked.pdb.is_file():
         shutil.copy2(linked.pdb, libdir / linked.pdb.name)
     arm = scratch / "include-W"
-    pwp.stage_pico_headers(pwp.PICO_TREE, arm)
     header = pwp.package_header(decl, features, plan["env"], host.width)
+    multi = header_multi_thread(header, f"the config.h of {said}")
+    pwp.stage_pico_headers(pwp.PICO_TREE, arm, multi)
     (arm / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     runtime = runtime_dir / runtime_name
     return (Library(LIBRARY, f"{said} without std ({target}) under {instrument.title}", [arm],
                     [str(implib)], [dll, runtime], header_tls(header),
-                    multi=header_multi_thread(header, f"the config.h of {said}"),
+                    multi=multi,
                     on=frozenset(wz_config.pico_flag_states(header)[0]), instrumentation=instrument,
                     sanitizer_runtime=runtime), features)
 
@@ -10212,7 +10214,7 @@ def selftest() -> int:
         if shutil.which("cc") is not None and shutil.which("c++") is not None:
             with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
                 real = pathlib.Path(tmp) / "include"
-                pwp.stage_pico_headers(pwp.PICO_TREE, real)
+                pwp.stage_pico_headers(pwp.PICO_TREE, real, header_multi_thread(header, listed_profile))
                 (real / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8")
                 unread = []
                 for path in ("tests/z_api_advanced_pubsub_test.c", "tests/z_perf_rx.c", "tests/cpp/z_cpp_clone_test.cpp",

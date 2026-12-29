@@ -760,7 +760,11 @@ mod last_timestamp;
     )
 ))]
 pub(crate) use wz_capi_port::lent;
-#[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
+#[cfg(any(
+    feature = "app-transport",
+    feature = "link-event-cause",
+    feature = "call-cause"
+))]
 pub mod link_cause;
 // Which end opened each link of a session and whether its declarations are synced: wz doors
 // (`zext.h`) of the unstable surface, read beside pico's link through the session.
@@ -1058,6 +1062,23 @@ mod scout_world;
 #[cfg(all(test, feature = "time-base"))]
 #[cfg_attr(not(any(feature = "scout", feature = "scout-mcu")), allow(dead_code))]
 mod world_time;
+// The answers of the library's caches to a peer that stops reading, over the simulated world.
+#[cfg(all(
+    test,
+    not(wz_additional_apart),
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "config-policy",
+    feature = "config-limits",
+    feature = "advanced",
+    feature = "query",
+    feature = "replay-cache"
+))]
+mod cache_answer_world;
 // Sessions of the simulated world whose stream the program's stack loses, and the dial again.
 #[cfg(all(
     test,
