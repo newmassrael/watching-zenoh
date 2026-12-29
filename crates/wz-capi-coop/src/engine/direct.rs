@@ -1086,7 +1086,9 @@ struct DirectSink<
     /// The room taken for the Request the walk was let on to, which waits for what its link owes
     /// (`EventSink::leaves_request`): what it is kept in as it is handed (`Self::keep_request`).
     #[cfg(wz_owes_answers)]
-    request_room: Option<super::parked::Room<'a>>,
+    // In its bytes alone, given back as the sink is dropped: the sink lies in the frame every
+    // record is handed under.
+    request_room: Option<super::parked::RoomLeft>,
     /// Whether the sink is handed the units of one take (`EventSink::takes_units`), within which
     /// the hold of a Declare that called nothing is kept for the record after it
     /// (`Self::end_declare`).
@@ -1097,6 +1099,16 @@ struct DirectSink<
     /// where one is kept alone, and written wherever one is.
     #[cfg(all(feature = "declare", feature = "threads"))]
     quiet: bool,
+}
+
+#[cfg(wz_owes_answers)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
+    for DirectSink<'_, L, C, Abi>
+{
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.give_room_back();
+    }
 }
 
 /// What the sink of a group's records holds beside a face's: the group's notes, which each event
@@ -1365,14 +1377,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         mut held: LiveCore<'a, L, C, Abi>,
         record: &InPlaceRecord<'_, '_>,
     ) -> Option<LiveCore<'a, L, C, Abi>> {
-        let taken = self.request_room.take();
+        let engine = self.engine;
+        let taken = self
+            .request_room
+            .take()
+            .map(|left| engine.requests_kept.room_of(left));
         let Some(wire) = record.request_wire() else {
             return Some(held);
         };
         if !self.keeps_next_request() {
             return Some(held);
         }
-        let Some(kept) = taken.or_else(|| self.engine.room_for_request(wire.len())) else {
+        let Some(kept) = taken.or_else(|| engine.room_for_request(wire.len())) else {
             if self.row.words.owes.word().keeps_requests() {
                 self.refuse_unread(held, record);
                 return None;
@@ -1398,6 +1414,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             None => self.row.words.owes.keep_requests(),
         }
         None
+    }
+
+    /// Give back the room taken for a Request that was not kept in it (`Self::request_room`).
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    fn give_room_back(&mut self) {
+        if let Some(left) = self.request_room.take() {
+            self.engine.requests_kept.give_back(left);
+        }
     }
 
     /// [`Self::keep_request`] of one whose key that body's room does not hold: composed in the longer
@@ -3711,9 +3736,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn leaves_request(&mut self, wire: usize) -> bool {
         let row = self.row;
         // The room of one the walk was let on to and did not hand is given back first.
-        self.request_room = None;
+        self.give_room_back();
         let leaves = self.keeps_next_request() && {
-            self.request_room = self.engine.room_for_request(wire);
+            self.request_room = self
+                .engine
+                .room_for_request(wire)
+                .map(super::parked::Room::left);
             self.request_room.is_none()
         };
         row.words.owes.tell_left(leaves);

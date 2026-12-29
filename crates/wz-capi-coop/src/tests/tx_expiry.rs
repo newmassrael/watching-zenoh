@@ -1472,7 +1472,7 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
         } else {
             1_000_000..CLOSE_WAIT_US
         };
-        for (first, second, reads_at_us, ends_us) in [
+        let stated = [
             (Some(leased(SHORT_LEASE_MS)), None, 1_000_000, by_lease),
             #[cfg(feature = "link-times")]
             (
@@ -1488,7 +1488,8 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
                 2_500_000,
                 2_500_000..LONG_WAIT_MS * 1_000,
             ),
-        ] {
+        ];
+        for (first, second, reads_at_us, ends_us) in stated {
             let sim = Sim::new(seed);
             let gone = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
             let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
