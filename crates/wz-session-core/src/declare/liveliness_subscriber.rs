@@ -2368,10 +2368,12 @@ impl<P: Storage> RemoteTokens<P> {
             // Another key under it is refused as the repeat of an id zenoh-pico refuses is
             // (`vendor/zenoh-pico/src/session/liveliness.c` @
             // `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`).
-            if bound
-                .row
-                .is_some_and(|row| row.keyexpr.as_ref() != resolved)
-            {
+            if let Some(row) = bound.row.filter(|row| row.keyexpr.as_ref() != resolved) {
+                // A member that opened its transport anew may be the node started anew, whose ids
+                // name other keys: the token it had is gone.
+                if row.said.unheard() && crate::wire_id::entity_sender(id) != 0 {
+                    return DeclareCame::REBINDS;
+                }
                 tell_other_key();
             }
             self.0.heard(keys, TOKEN, id);
@@ -4124,7 +4126,7 @@ mod tests {
             assert!(declare(&mut decls, &mut news, id), "{id}");
         }
         let mut peer = crate::table_view::TableViewMut::from_set(&mut decls, lent());
-        peer.mark_unheard(&mut |_, _| true);
+        peer.mark_unheard(&mut |_, _| Some(true));
         let mut tokens = peer.into_tokens();
         assert!(tokens.take_back(4, NAMES[4]), "CONTROL: it stood");
         assert!(!declare(&mut decls, &mut news, 2), "CONTROL: said again");

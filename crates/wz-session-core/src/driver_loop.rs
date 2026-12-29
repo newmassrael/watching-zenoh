@@ -480,6 +480,14 @@ pub enum IterationEvent<'a, 'f> {
     /// ended (`crate::multicast_dispatch::MulticastDispatcher::ends_ask`), no member owing it an
     /// answer. Ungated, as the others. `Copy`.
     MulticastPeerReturned,
+    /// A group's member was met at another address (`crate::multicast_dispatch::JoinOutcome::Moved`):
+    /// the host marks what the member of this tag declared unheard, and sends it the JOIN owed.
+    /// Ungated, as the others. `Copy`.
+    MulticastPeerMoved(u64),
+    /// The member of this tag did not say again, in a lease since it moved, what is marked of it
+    /// (`crate::multicast_dispatch::MulticastDispatcher::takes_unsaid`): the host lets go of that.
+    /// Ungated, as the others. `Copy`.
+    MulticastPeerUnsaid(u64),
     /// A node's JOIN was turned away for want of a row in the group's member table
     /// (`crate::multicast_dispatch::JoinRefuse::PeerTableFull`): nothing the node sends is heard
     /// until a member leaves and it announces itself again. Told only in a build whose log is
