@@ -6437,10 +6437,10 @@ fn a_listener_undeclared_from_its_own_call_returns_and_is_told_no_more() {
     assert_eq!(after_second, 1);
 }
 
-/// A hole met while no listener stands is counted lost as it is met and told to the first listener
-/// declared after, from inside its declaration, once a publisher however many its holes; the next
-/// listener is told none of it, and a hole a listener is told is not counted. Turned red by a hole that
-/// goes with neither, or one told twice.
+/// A hole met while no listener stands is counted lost until the first listener declared after is told
+/// it, from inside its declaration, once a publisher however many its holes; the next listener is told
+/// none of it, and a hole a listener is told is not counted. Turned red by a hole that goes with
+/// neither, or with both.
 #[test]
 fn a_hole_no_listener_stood_for_is_counted_and_told_to_the_next() {
     let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
@@ -6484,11 +6484,18 @@ fn a_hole_no_listener_stood_for_is_counted_and_told_to_the_next() {
     };
     let first = listen(1);
     assert_eq!(*told.lock().unwrap(), [(1, 3)], "before the door answers");
+    assert_eq!(losses.load(Ordering::SeqCst), 0, "each was told");
     let second = listen(2);
     live(&sample(8, 0).record());
     assert_eq!(*told.lock().unwrap(), [(1, 3), (1, 1), (2, 1)]);
-    assert_eq!(losses.load(Ordering::SeqCst), 3, "sn 7 was told");
     drop((first, second));
+    for sn in [10, 12] {
+        live(&sample(sn, 0).record());
+    }
+    assert_eq!(losses.load(Ordering::SeqCst), 2, "sn 9 and 11, and not 7");
+    drop(listen(3));
+    assert_eq!(told.lock().unwrap().last(), Some(&(3, 2)));
+    assert_eq!(losses.load(Ordering::SeqCst), 0);
     drop(live);
     drop(subscriber);
     drop(script);

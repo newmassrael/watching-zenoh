@@ -1,6 +1,6 @@
 summary = '''
 `zext_advanced_subscriber_get_losses` counts the samples of a sequenced source's hole met while no
-miss listener stood, which it left out, and the first miss listener declared after is told them, one
+miss listener stood, which it left out, until the first miss listener declared after is told them, one
 miss a source, before its declaration returns; before, neither said them. A full hold-back of a source
 whose history is still on its way lets go of its newest samples but the last, where it handed the oldest
 live one on and dropped the history that came after.

@@ -434,6 +434,17 @@ impl<E: SubscriberHost> Shared<E> {
         });
     }
 
+    /// Take `nb` samples a listener is told of now off the count its host lent, where it lent one.
+    fn lost_no_more(&self, nb: u32) {
+        if let Some(at) = self.losses.0 {
+            // SAFETY: as `Self::count_losses`'s.
+            let count = unsafe { at.as_ref() };
+            let _ = count.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                Some(n.saturating_sub(u64::from(nb)))
+            });
+        }
+    }
+
     /// The key expression this subscriber subscribes to.
     fn base(&self) -> &str {
         self.base_keyexpr.prefix()
@@ -1588,7 +1599,8 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
     /// Declare `callback` a sample-miss listener of this subscriber, in a row of the table its
     /// part holds: its name, or why it holds none ([`MissRefused`]). What each publisher lost while
     /// no listener stood, as the subscriber's own declaration hands a history on before one can, is
-    /// told to it from inside this call, once a publisher.
+    /// told to it from inside this call, once a publisher, and counted lost no more
+    /// ([`LentCore::counting_losses_in`]).
     pub fn declare_miss_callback(
         &self,
         callback: MissCallback,
@@ -1608,8 +1620,9 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
                 .then(|| unsafe { decide(shared, |state| state.next_untold(&mut from)) })
                 .flatten()
             {
+                shared.lost_no_more(miss.nb());
                 // SAFETY: as above.
-                unsafe { tell_miss(shared, miss, false) };
+                unsafe { tell_miss(shared, miss) };
             }
         });
         match declared {
@@ -2198,7 +2211,7 @@ unsafe fn ask_again<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
         _ => None,
     };
     // SAFETY: the caller's.
-    if !unsafe { decide(shared, |state| state.out_of_time(recovery)) } {
+    if !unsafe { decide(shared, |state| state.out_of_time(recovery, shared.base())) } {
         return;
     }
     // SAFETY: the caller's.
@@ -3057,7 +3070,7 @@ unsafe fn hand_run<E: SubscriberHost>(
         let (miss, goes) = unsafe { decide(shared, |state| state.lent_goes(&run)) };
         if let Some(miss) = miss {
             // SAFETY: the caller's.
-            unsafe { tell_miss(shared, miss, true) };
+            unsafe { tell_miss(shared, miss) };
         }
         if goes {
             shared.hand_sample(sample);
@@ -3102,7 +3115,7 @@ unsafe fn hand_drain<E: SubscriberHost>(shared: &Shared<E>, drain: &mut Drain) {
     while let Some(out) = unsafe { decide(shared, |state| state.next_out(drain)) } {
         if let Some(miss) = out.miss {
             // SAFETY: the caller's.
-            unsafe { tell_miss(shared, miss, true) };
+            unsafe { tell_miss(shared, miss) };
         }
         let Some(mut held) = shared.held() else {
             return;
@@ -3141,12 +3154,11 @@ unsafe fn place_jobs<E: SubscriberHost>(at: *const (), block: usize, jobs: NonNu
 }
 
 /// Tell `miss` to the listeners of the subscription's row, the program's and its host's alike, in
-/// its host's scope. While none stands it is kept for the next one declared, and counted lost where it
-/// is `new` and not one kept so before.
+/// its host's scope. While none stands it is kept for the next one declared, and counted lost.
 ///
 /// # Safety
 /// As [`decide`]'s.
-unsafe fn tell_miss<E: SubscriberHost>(shared: &Shared<E>, miss: Miss, new: bool) {
+unsafe fn tell_miss<E: SubscriberHost>(shared: &Shared<E>, miss: Miss) {
     let event = MissEvent::of(miss);
     let event = core::ptr::from_ref(&event).cast::<c_void>();
     let mut told = false;
@@ -3160,7 +3172,7 @@ unsafe fn tell_miss<E: SubscriberHost>(shared: &Shared<E>, miss: Miss, new: bool
     }
     if !told {
         // SAFETY: the caller's.
-        unsafe { decide(shared, |state| state.keep_untold(miss, new)) };
+        unsafe { decide(shared, |state| state.keep_untold(miss)) };
     }
 }
 
