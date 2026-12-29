@@ -21001,7 +21001,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Take the next connection that waits on the ports, as [`Self::accept_links`] does, where the
     /// session gives it no face (`untaken`): taken into a place of this frame and closed there,
     /// told why first where the session holds as many links as it may and its `link-refusal`
-    /// policy says so or the link's peer reads no end of it (`refuse_with_reason`), else unread.
+    /// policy says so or the link's peer reads no end of it (`refuse_with_reason`), else unread,
+    /// and told in the log at the first such link and at each doubling (`tell_unplaced`).
     /// What the walk of the ports came to: `None` with no connection left, a port's refusal, or
     /// `Ok` with the connection closed. Out of line and cold: the frame holds a link's place only
     /// for a connection past what the session holds.
@@ -21036,8 +21037,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "quic-datagram",
             feature = "app-transport"
         ));
-        if untaken == faces_added::Untaken::Full && (!ends || endless) {
-            refuse_with_reason(&opened, ends);
+        if untaken == faces_added::Untaken::Full {
+            if let Some(so_far) = core.engine.links_unplaced.count() {
+                tell_unplaced(&opened, core.engine.config.max_faces, so_far);
+            }
+            if !ends || endless {
+                refuse_with_reason(&opened, ends);
+            }
         }
         Some(Ok(()))
     }
@@ -25706,6 +25712,29 @@ mod hold_tests {
         type Sink = crate::engine::SinkOf<crate::tests::HostLinks>;
         let hold = super::FaceTx::<wz_runtime_posix::host::Clock, Sink> { wire: None };
         assert!(hold.lends_no_link(), "a place with no wire lends no link");
+    }
+}
+
+/// Say in the log that `opened`, a link taken off a port, is closed because the session, which holds
+/// at most `max_faces` faces, has none free for it: the `so_far`th so, named by its peer's locator.
+#[cfg(feature = "listen")]
+#[cold]
+#[inline(never)]
+fn tell_unplaced<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
+    opened: &PlacedBody<B, N>,
+    max_faces: usize,
+    so_far: u32,
+) {
+    use wz_session_core::link::BoxedLinkDriver as _;
+    let what = "the session does not take it";
+    let why = format_args!("none of its max_faces {max_faces} is free; {so_far} so far");
+    match opened.sink().link_ends() {
+        Some(ends) => crate::host_refusal::tell(
+            format_args!("link from {}", ends.kind.locator_text(ends.dst)),
+            what,
+            why,
+        ),
+        None => crate::host_refusal::tell(format_args!("a link"), what, why),
     }
 }
 
