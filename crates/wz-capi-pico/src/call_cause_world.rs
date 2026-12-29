@@ -325,8 +325,8 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
                     }
                     assert_eq!(last(), before, "{door:?}: a write taken leaves the record");
                     taken += 1;
-                    // The other peer reads what it is sent.
-                    world.turns_to_rest();
+                    // The other peer reads what it is sent; the full link keeps the world from rest.
+                    world.turn();
                     assert!(
                         taken < FILL_AT_MOST,
                         "{door:?}, {waits}, {others}: the link fills"
