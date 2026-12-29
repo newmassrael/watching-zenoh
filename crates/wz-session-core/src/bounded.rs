@@ -1060,6 +1060,14 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     #[cfg(feature = "storage-profile")]
     unsafe fn give_apart(&self, _at: core::ptr::NonNull<u8>) {}
 
+    /// Whether a key of any length the policy keeps has room now, so that [`Self::key`] refuses none
+    /// for want of it until another is made. `false` may be said of a policy that has room still, as
+    /// the room between its keys is not looked through. Takes nothing and counts no refusal.
+    #[cfg(wz_owes_interest)]
+    fn holds_any(&self) -> bool {
+        true
+    }
+
     /// `text` as a row keeps it as a key, or why it is not kept, under the bounds
     /// [`Self::bytes`] keeps bytes under. Each policy makes its keys itself: where its keys are
     /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never
