@@ -1532,6 +1532,11 @@ struct JoinFacts {
         all(feature = "admin-space", feature = "listen")
     ))]
     listed_at: Option<SocketAddr>,
+    /// The address the group is sent to from, as the stack said at the join: this node's end of
+    /// the link a member is reported on. `None` from a stack that names none, or that chooses the
+    /// address at each send.
+    #[cfg(feature = "connectivity")]
+    sent_from: Option<SocketAddr>,
     /// How many keepalives the group sends in a lease where its endpoint states it
     /// (`link-times`), told the session's step as it is opened.
     #[cfg(feature = "link-times")]
@@ -1844,15 +1849,19 @@ pub(super) trait GroupFaces<
     Abi: EngineCallbacks,
 >
 {
-    /// `peer`, a member of the group in row `row` of the config's groups as the group's face holds
-    /// it among its peers, as its row: the member's transport and its one link, labelled by the
-    /// config's group read by its row. The group's endpoint is named by that row, its locator this
-    /// node's end of the member's link (the address the program's stack sends from is the stack's to
-    /// know, as on the tokio engine's group over a program's stack); the kind of link its members
-    /// are reached on is read off the endpoint the group's joins are opened from, and whether its
-    /// transports are shared-memory ones off the config's group.
+    /// `peer`, a member of `group` as the group's face holds it among its peers, as its row: the
+    /// member's transport and its one link, labelled by the config's group read by its row. The
+    /// group's endpoint is named by that row; this node's end of the member's link is the address
+    /// the group is sent to from, or the group's locator where its stack names none, as a
+    /// program's own does; the kind of link its members are reached on is read off the endpoint the
+    /// group's joins are opened from, and whether its transports are shared-memory ones off the
+    /// config's group.
     #[cfg(feature = "connectivity")]
-    fn member_row(&self, row: usize, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow;
+    fn member_row(
+        &self,
+        group: &GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
+        peer: &wz_session_core::face_table::PeerFacts,
+    ) -> FaceLinkRow;
 
     /// Join the group the config states in row `row` as the face `face` names, whose tables the
     /// registry holds at its place, where the read steps the group's session itself, each part
@@ -1911,7 +1920,13 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
     GroupFaces<L, C, Abi> for super::EngineState<L, C, Abi>
 {
     #[cfg(feature = "connectivity")]
-    fn member_row(&self, row: usize, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow {
+    fn member_row(
+        &self,
+        group: &GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
+        peer: &wz_session_core::face_table::PeerFacts,
+    ) -> FaceLinkRow {
+        let row = group.nth().row();
+        let from = group.sent_from();
         let endpoint = super::groups_of(&self.faces)
             .plan(row)
             .map_or("", |plan| plan.locator().endpoint());
@@ -1921,7 +1936,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // The list's rows are fewer than the build's task cells; a row past a handle names no
         // endpoint, and reads as none.
         let group = EndpointId::new(u16::try_from(row).unwrap_or(u16::MAX));
-        FaceLinkRow::of_group_peer(peer, group, member_link_kind(endpoint), is_shm)
+        FaceLinkRow::of_group_peer(peer, group, member_link_kind(endpoint), is_shm, from)
     }
 
     fn join_group(
@@ -2023,6 +2038,10 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             all(feature = "admin-space", feature = "listen")
         ))]
         let listed_at = transport.group_addr();
+        #[cfg(feature = "connectivity")]
+        let sent_from = transport
+            .source_addr()
+            .filter(|from| !from.ip().is_unspecified());
         let room = transport.room_wait();
         let input = receive.input_wait();
         let awaited = awaited_input(&receive);
@@ -2071,6 +2090,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 all(feature = "admin-space", feature = "listen")
             ))]
             listed_at,
+            #[cfg(feature = "connectivity")]
+            sent_from,
             #[cfg(feature = "link-times")]
             keep_alives,
             #[cfg(feature = "transport-shm")]
@@ -2664,6 +2685,12 @@ impl<
     ))]
     pub(super) fn listed_at(&self) -> Option<SocketAddr> {
         self.facts().listed_at
+    }
+
+    /// The address the group is sent to from, where its stack named one.
+    #[cfg(feature = "connectivity")]
+    fn sent_from(&self) -> Option<SocketAddr> {
+        self.facts().sent_from
     }
 
     /// Whether the group's socket may hold a datagram not yet read, since this was last asked:
@@ -8093,6 +8120,8 @@ mod place_tests {
                 all(feature = "admin-space", feature = "listen")
             ))]
             listed_at: None,
+            #[cfg(feature = "connectivity")]
+            sent_from: None,
             #[cfg(feature = "link-times")]
             keep_alives: None,
             #[cfg(feature = "transport-shm")]
