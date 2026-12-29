@@ -149,10 +149,14 @@ fn a_dialled_link_names_the_address_it_sends_from() {
     assert_eq!(own, seen, "one end, one name");
 }
 
+/// The endpoint of one kind of link at an address.
+#[cfg(all(feature = "connectivity", feature = "config-policy"))]
+type Endpoint<'a> = &'a dyn Fn(&str) -> String;
+
 /// A session listening on every address of the host at `endpoint`, on a port the kernel chose, and
 /// that port.
 #[cfg(all(feature = "connectivity", feature = "config-policy"))]
-fn listening_everywhere(time: &ProgramTime, endpoint: &dyn Fn(&str) -> String) -> (Opened, u16) {
+fn listening_everywhere(time: &ProgramTime, endpoint: Endpoint<'_>) -> (Opened, u16) {
     let mut cfg = config(
         time,
         &[(Z_CONFIG_LISTEN_KEY, value(&endpoint("0.0.0.0:0")))],
@@ -191,7 +195,7 @@ fn a_link_accepted_on_every_address_names_the_one_its_dial_reached() {
     let time = ProgramTime::new();
     let plain = |at: &str| format!("udp/{at}");
     let sealed = |at: &str| keyed(at, KEY);
-    let kinds: [(&str, &dyn Fn(&str) -> String); 2] = [("udp", &plain), ("dtls", &sealed)];
+    let kinds: [(&str, Endpoint<'_>); 2] = [("udp", &plain), ("dtls", &sealed)];
     let cases = kinds
         .into_iter()
         .flat_map(|(scheme, endpoint)| REACHED.iter().map(move |host| (scheme, endpoint, host)));
