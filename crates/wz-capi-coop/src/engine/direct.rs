@@ -1121,7 +1121,9 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     left: bool,
     /// The tag of the member that ended, in the frame being read, an answer that said again all it
     /// declares (`DirectSink::let_go_unsaid`): 0 for none.
-    answered: u64,
+    // Of its 32 bits, the high half of the ids of the member's rows: a link's sink, which lies in the
+    // frame every record is handed under, has room for this too.
+    answered: u32,
     /// Whether the engine's router holds the group (`Session::routes_groups`): its members'
     /// Pushes are the router's to route, not the session's to hand.
     #[cfg(feature = "router")]
@@ -2147,7 +2149,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         if let Some(id) = wz_session_core::declare::remote::ended_interest(declare.view()) {
             if group.notes.note_answered(declare.sender(), id) {
-                group.answered = declare.sender();
+                group.answered = u32::try_from(declare.sender()).unwrap_or_default();
             }
         }
     }
@@ -2163,7 +2165,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         if answered != 0 {
             use wz_session_core::multicast_member_scope::MemberRows;
-            self.retract_rows(MemberRows::unheard_of(answered));
+            self.retract_rows(MemberRows::unheard_of(answered.into()));
         }
     }
 

@@ -417,7 +417,10 @@ impl InCallback {
     /// # Safety
     /// `call` was erased from a function whose first argument `argument` points at, `context`
     /// is its closure's, the call may be made from here, now, and `argument` outlives the call.
-    #[inline(never)]
+    // A mark is a call of its own, which every site would hold a copy of. With none the site's own
+    // frame, which lies under the callback, holds all there is.
+    #[cfg_attr(feature = "supervision", inline(never))]
+    #[cfg_attr(not(feature = "supervision"), inline(always))]
     pub(crate) unsafe fn call(
         call: wz_capi_port::CCall,
         argument: *const core::ffi::c_void,
@@ -449,8 +452,33 @@ impl InCallback {
         argument: *const core::ffi::c_void,
         context: *mut core::ffi::c_void,
     ) {
-        // SAFETY: the caller's, inside the mark `run` holds.
-        Self::run(|| unsafe { Self::call_marked(call, argument, context) });
+        if wz_session_core::write_failure::noted() {
+            // SAFETY: the caller's.
+            return unsafe { Self::call_inside_write(call, argument, context) };
+        }
+        let before = crate::call_cause::record_aside();
+        // SAFETY: the caller's, inside the mark.
+        Self::mark(|| unsafe { Self::call_marked(call, argument, context) });
+        crate::call_cause::record_back(before);
+    }
+
+    /// [`Self::call_beside_failure`] inside a write that noted a link it failed on: the note lies in
+    /// a frame of its own, as few callbacks are called from one.
+    ///
+    /// # Safety
+    /// [`Self::call`]'s.
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    unsafe fn call_inside_write(
+        call: wz_capi_port::CCall,
+        argument: *const core::ffi::c_void,
+        context: *mut core::ffi::c_void,
+    ) {
+        let noted = wz_session_core::write_failure::set_aside();
+        // SAFETY: the caller's.
+        unsafe { Self::call_beside_failure(call, argument, context) };
+        wz_session_core::write_failure::put_back(noted);
     }
 
     /// [`Self::call`] inside a mark the calling thread holds already ([`Self::run`]): what a

@@ -337,8 +337,7 @@ pub(crate) fn callback_left() {
     #[cold]
     #[inline(never)]
     fn clear() {
-        set_record([0; WORDS]);
-        write_failure::forget();
+        record_back([0; WORDS]);
     }
     if write_failure::any_noted() {
         clear();
@@ -356,12 +355,28 @@ struct Before {
 #[cold]
 #[inline(never)]
 fn set_aside() -> Before {
-    let record = LAST.read();
-    set_record([0; WORDS]);
     Before {
-        record,
+        record: record_aside(),
         write: write_failure::set_aside(),
     }
+}
+
+/// The calling thread's record, which reads as none after.
+#[cold]
+#[inline(never)]
+pub(crate) fn record_aside() -> [usize; WORDS] {
+    let record = LAST.read();
+    set_record([0; WORDS]);
+    record
+}
+
+/// `record` as the calling thread's again, with no link of a write noted: a callback returned that
+/// was called outside any.
+#[cold]
+#[inline(never)]
+pub(crate) fn record_back(record: [usize; WORDS]) {
+    set_record(record);
+    write_failure::forget();
 }
 
 /// What the calling thread had, as `before` kept it.

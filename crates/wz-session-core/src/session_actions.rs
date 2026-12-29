@@ -16484,6 +16484,29 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
         #[cfg(not(all(feature = "group-link-once", feature = "storage-profile")))]
         let sent = parts.meta.into();
+        self.put_sent(key, parts, (send, ask), sent)
+    }
+
+    /// [`Self::put_by`] of a Push the gate judged, its metadata as this way is sent it.
+    // Out of line where the number of a Push sent both ways is judged first: that is over with before
+    // the send, whose frames would lie on what it worked with.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[cfg_attr(
+        all(feature = "group-link-once", feature = "storage-profile"),
+        inline(never)
+    )]
+    #[cfg_attr(
+        not(all(feature = "group-link-once", feature = "storage-profile")),
+        inline(always)
+    )]
+    fn put_sent(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        // One argument, so that all of them lie in registers and the judge's frame is gone.
+        (send, ask): (SendAs, PutAsk),
+        sent: crate::metadata::SentMeta<'_>,
+    ) -> Option<Result<Probed, SendWireError>> {
         let form = PushForm::of(parts.kind, sent)?;
         if self.rewrites_originated_keys() {
             return None;
