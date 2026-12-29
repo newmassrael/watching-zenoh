@@ -121,9 +121,13 @@ pub mod session {
         _opaque: [*mut core::ffi::c_void; 2],
     }
 
-    /// A subscriber's options (pico `z_subscriber_options_t`), only pointed at.
+    /// A subscriber's options (pico `z_subscriber_options_t`), whose origin a transfer endpoint's
+    /// binding states where the arm has one; only pointed at in an arm without it.
     #[repr(C)]
     pub struct z_subscriber_options_t {
+        #[cfg(feature = "locality-options-sub")]
+        pub allowed_origin: core::ffi::c_int,
+        #[cfg(not(feature = "locality-options-sub"))]
         _opaque: [u8; 0],
     }
 }

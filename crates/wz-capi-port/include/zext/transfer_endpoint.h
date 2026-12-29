@@ -73,7 +73,9 @@ typedef uint8_t zext_transfer_event_kind_t;
 typedef uint8_t zext_transfer_end_t;
 /* it said it has the message */
 #define ZEXT_TRANSFER_END_RELEASED ((zext_transfer_end_t)0)
-/* every piece was sent, and the protocol has nothing it says to that */
+/* every piece was sent, and the protocol has nothing it says to that: the
+ * session took them for the links it has, a multicast group's among them,
+ * and what a group was given says nothing of who has it */
 #define ZEXT_TRANSFER_END_SENT ((zext_transfer_end_t)1)
 /* every piece was sent, and it never said it has the message */
 #define ZEXT_TRANSFER_END_UNCONFIRMED ((zext_transfer_end_t)2)
@@ -474,7 +476,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_find_channel(
  * endpoint has room for is taken; one it has none for is answered busy, and
  * an endpoint of no places answers every one unsupported. While the endpoint
  * keeps as many such answers for its next puts as it has room for, one more is
- * not answered, as if the network had lost it.
+ * not answered, as if the network had lost it. A piece of a protocol whose
+ * order is arrival states no place in its message: a program that hands in its
+ * first sample while a message is under way is told the rest of it as whole.
  *
  * Z_OK, a message for another node among them; ZEXT_ERR_NULL for a NULL or
  * dropped endpoint, or a NULL payload with a length; Z_EINVAL for a channel
@@ -685,8 +689,12 @@ ZEXT_API void ZEXT_CALL zext_transfer_binding_options_default(
  * came over, a sample the session made itself left alone; a transport of
  * the session closed ends every transfer with its node; and
  * zext_transfer_endpoint_drive puts what it owes, to one node through
- * zext_put's destination where the protocol says so. Its times are kept by
- * the clock options names (NULL: the defaults); the functions that hand it
+ * zext_put's destination where the protocol says so. A sample that came over
+ * a multicast group, whose link names no node, is not received; a build with
+ * log-sink says so once, at a warning. A piece put to its key goes to the
+ * session's groups too, whose nodes bound as this one is receive none of it:
+ * each needs a unicast link to this node. Its times are kept by the clock
+ * options names (NULL: the defaults); the functions that hand it
  * samples, puts or a time to act on are refused on it from now on. The
  * binding lasts until the endpoint is dropped. session outlives the
  * endpoint. refusal may be NULL.

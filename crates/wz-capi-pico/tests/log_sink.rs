@@ -534,3 +534,247 @@ fn in_sessions_the_application_drives_records_are_handed_on_their_drive_thread()
     world.close(dialler);
     unset();
 }
+
+/// A message put to the key over a multicast group: the sender is told SENT, a plain subscriber of
+/// the other member hears each piece, and the endpoint bound there receives none of it, which the
+/// sink is told once, with the channel's key, however many pieces and messages come. A put of the
+/// session's own on that key is not told of. Turned red by a binding that says nothing or says it
+/// of each piece, by one whose subscribers are handed the session's own samples, and by one that
+/// takes a group's sample as a node's.
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-fallback",
+    feature = "face-send-places",
+    feature = "link-peer",
+    feature = "connectivity",
+    feature = "locality-options-sub",
+    feature = "peer",
+    feature = "link-udp",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[test]
+fn a_bound_endpoint_passes_over_a_group_s_samples_and_tells_the_sink_once() {
+    use streams::Streams;
+    use world::{Node, World};
+    use wz_capi_pico::transfer_endpoint::{
+        zext_owned_transfer_endpoint_t, zext_transfer_endpoint_bind, zext_transfer_endpoint_drive,
+        zext_transfer_endpoint_drop, zext_transfer_endpoint_event_t, zext_transfer_endpoint_loan,
+        zext_transfer_endpoint_move, zext_transfer_endpoint_new_in,
+        zext_transfer_endpoint_next_event, zext_transfer_endpoint_options_t,
+        zext_transfer_endpoint_send, zext_transfer_endpoint_shape_t, zext_transfer_recipient_t,
+        ZEXT_TRANSFER_END_SENT, ZEXT_TRANSFER_EVENT_RECEIVER_ENDED,
+    };
+    use wz_capi_pico::zid::z_id_t;
+    use wz_capi_pico::{
+        z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
+        z_config_default, z_declare_subscriber, z_loaned_sample_t, z_owned_bytes_t,
+        z_owned_closure_sample_t, z_owned_config_t, z_owned_subscriber_t, z_put, z_session_loan,
+        z_subscriber_drop, z_subscriber_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        z_view_keyexpr_t, Z_CONFIG_LISTEN_KEY,
+    };
+
+    const GROUP: &CStr = c"udp/239.20.0.1:7447#iface=lan7";
+    const STREAM: &CStr = c"demo/group/stream";
+    const READY: &CStr = c"demo/group/ready";
+    const PROTOCOL: &CStr = cr#"{"name":"streamed","transfer":{
+        "layouts":{"part":{"record":[
+            {"name":"id","bytes":1},{"name":"bytes","bytes":4},{"name":"from","bytes":4}]}},
+        "channels":{"parts":{"layout":"part","classes":{
+            "piece":{"roles":{"id":"id","total":"bytes","offset":"from"}}}}}}}"#;
+    const PLACE_BYTES: usize = 64;
+    const MESSAGE: [u8; 25] = [7; 25];
+    const PIECES: usize = 3;
+
+    unsafe extern "C" fn count(_: *const z_loaned_sample_t, context: *mut c_void) {
+        // SAFETY: the context is a count that outlives the subscriber.
+        unsafe { &*context.cast_const().cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    unsafe fn view_of(key: &'static CStr) -> z_view_keyexpr_t {
+        let mut view = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+        view
+    }
+
+    unsafe fn counts(node: &Node, key: &'static CStr, heard: &AtomicUsize) -> z_owned_subscriber_t {
+        let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+        let context = std::ptr::from_ref(heard).cast_mut().cast();
+        assert_eq!(
+            z_closure_sample(&mut closure, Some(count), None, context),
+            Z_OK
+        );
+        let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+        assert_eq!(
+            z_declare_subscriber(
+                z_session_loan(&**node),
+                &mut subscriber,
+                z_view_keyexpr_loan(&view_of(key)),
+                z_closure_sample_move(&mut closure),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+        subscriber
+    }
+
+    unsafe fn put(node: &Node, key: &'static CStr) {
+        let mut payload: z_owned_bytes_t = std::mem::zeroed();
+        assert_eq!(z_bytes_copy_from_str(&mut payload, c"plain".as_ptr()), Z_OK);
+        assert_eq!(
+            z_put(
+                z_session_loan(&**node),
+                z_view_keyexpr_loan(&view_of(key)),
+                z_bytes_move(&mut payload),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+    }
+
+    unsafe fn bound(node: &Node, me: u64, storage: &mut [u8]) -> zext_owned_transfer_endpoint_t {
+        let shape = zext_transfer_endpoint_shape_t {
+            messages: 1,
+            receivers: 1,
+            places: 1,
+            place_bytes: PLACE_BYTES,
+            ..zext_transfer_endpoint_shape_t::default()
+        };
+        let options = zext_transfer_endpoint_options_t {
+            me,
+            piece_bytes: 10,
+            ..zext_transfer_endpoint_options_t::default()
+        };
+        let mut this: zext_owned_transfer_endpoint_t = std::mem::zeroed();
+        assert_eq!(
+            zext_transfer_endpoint_new_in(
+                &mut this,
+                storage.as_mut_ptr(),
+                storage.len(),
+                &shape,
+                PROTOCOL.as_ptr(),
+                &options,
+                std::ptr::null_mut(),
+            ),
+            Z_OK
+        );
+        let keys = [STREAM.as_ptr()];
+        assert_eq!(
+            zext_transfer_endpoint_bind(
+                zext_transfer_endpoint_loan(&this),
+                z_session_loan(&**node),
+                keys.as_ptr(),
+                keys.len(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            ),
+            Z_OK
+        );
+        this
+    }
+
+    // The end each receiver had of the messages sent since the last read; any other event is given
+    // as its kind.
+    unsafe fn events(this: &zext_owned_transfer_endpoint_t) -> (Vec<u8>, Vec<u8>) {
+        let (mut ends, mut kinds) = (Vec::new(), Vec::new());
+        let mut event = zext_transfer_endpoint_event_t::default();
+        while zext_transfer_endpoint_next_event(zext_transfer_endpoint_loan(this), &mut event)
+            == Z_OK
+        {
+            kinds.push(event.kind);
+            if event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED {
+                ends.push(event.end);
+            }
+        }
+        (ends, kinds)
+    }
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let told = || -> Vec<(u8, String)> {
+        wz_session_core::diag::flush();
+        let mut told = kept.messages("session");
+        told.retain(|(_, message)| message.contains("came over a multicast group"));
+        told
+    };
+    let (ready, heard) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: each handle is made here and let go of once, the endpoints before their sessions;
+    // the counts, the storages and the message outlive them.
+    unsafe {
+        let open = || -> Node {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            streams
+                .open_with(&world, &mut cfg, &[(Z_CONFIG_LISTEN_KEY, GROUP)])
+                .expect("a member opens")
+        };
+        let (from, to) = (open(), open());
+        let mut hears = [counts(&to, READY, &ready), counts(&to, STREAM, &heard)];
+        let mut storages = [[0u8; PLACE_BYTES]; 2];
+        let [sends, receives] = &mut storages;
+        let mut sender = bound(&from, 1, sends);
+        let mut receiver = bound(&to, 2, receives);
+        world.every_until(
+            "a put of one member to reach the other",
+            100,
+            || put(&from, READY),
+            || ready.load(Ordering::SeqCst) > 0,
+        );
+
+        put(&to, STREAM);
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "CONTROL: its own put");
+        assert_eq!(told(), [], "a sample of the session's own");
+
+        for sent in 1..=2 {
+            let recipients = [zext_transfer_recipient_t {
+                number: 2,
+                node: z_id_t { id: [0; 16] },
+            }];
+            assert_eq!(
+                zext_transfer_endpoint_send(
+                    zext_transfer_endpoint_loan(&sender),
+                    MESSAGE.as_ptr(),
+                    MESSAGE.len(),
+                    1,
+                    recipients.as_ptr(),
+                    recipients.len(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                zext_transfer_endpoint_drive(
+                    zext_transfer_endpoint_loan(&sender),
+                    std::ptr::null_mut()
+                ),
+                Z_OK
+            );
+            assert_eq!(events(&sender).0, [ZEXT_TRANSFER_END_SENT]);
+            world.until("the group to carry each piece", || {
+                heard.load(Ordering::SeqCst) == 1 + sent * PIECES
+            });
+            assert_eq!(events(&receiver).1, [], "none of a group is received");
+            let told = told();
+            assert_eq!(told.len(), 1, "after {sent} message(s): {told:?}");
+            let (level, message) = &told[0];
+            assert_eq!(*level, ZEXT_LOG_LEVEL_WARN);
+            assert!(message.contains("demo/group/stream"), "{message}");
+        }
+
+        zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut sender));
+        zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut receiver));
+        for subscriber in &mut hears {
+            z_subscriber_drop(z_subscriber_move(subscriber));
+        }
+        world.close(from);
+        world.close(to);
+    }
+    unset();
+}
