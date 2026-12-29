@@ -108,8 +108,18 @@ fn each_endpoint_is_told_apart_by_its_slot() {
     let (answers, refuses) = (number(LinkSlot::dial(0)), number(LinkSlot::dial(1)));
     let port = number(LinkSlot::listener(0));
 
+    world.for_ms(1_000);
+    eprintln!(
+        "{:?} {:?} {:?}",
+        asked(&dialler, answers),
+        asked(&dialler, refuses),
+        asked(&listener, port)
+    );
     world.until("the endpoint that answers to be up", || {
-        asked(&dialler, answers).1.up && asked(&dialler, refuses).1.failed > 0
+        asked(&dialler, answers).1.up
+    });
+    world.until("the endpoint nobody listens on to be tried", || {
+        asked(&dialler, refuses).1.failed > 0
     });
     let (code, up) = asked(&dialler, answers);
     assert_eq!(code, Z_OK);
