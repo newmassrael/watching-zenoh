@@ -2538,11 +2538,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let encoded = wz_session_core::encoded_push::RelayPush::leaf(&push, keyexpr)
                 .expect("a literal key")
                 .encode();
-            face.try_send_encoded_push_qos(encoded.spliced(), true, false, Priority::Data)
-                .is_ok()
+            let (reliable, express, offer) = (true, false, Offer::Once);
+            face.try_send_encoded_push_qos(
+                encoded.spliced(),
+                reliable,
+                express,
+                Priority::Data,
+                offer,
+            )
+            .is_ok()
         } else {
             let msg = NetworkMessage::Push(Box::new(push));
-            face.try_send_network_message_qos(&msg, true, false, Priority::Data)
+            face.try_send_network_message_qos(&msg, true, false, Priority::Data, Offer::Once)
                 .is_ok()
         })
     }
