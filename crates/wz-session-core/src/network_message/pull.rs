@@ -499,9 +499,16 @@ impl<'f> LentView<'f> for super::ResponseRead<'f> {
         WalkedRecord::Lent(crate::driver_loop::RecordView::Response(self))
     }
 
+    // An error that names no key is about the query its request id names, so no key is asked of:
+    // the rule of an owned one (`crate::namespace`).
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     fn admit(&mut self, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
-        ingress.keyed(&mut self.view.keyexpr)
+        let named = crate::wireexpr_resolve::ViewedParts::of(&self.view.keyexpr.body);
+        let no_key = matches!(
+            self.view.body,
+            wz_codecs::response::ResponseViewVariant::CodecZenohErr(_)
+        ) && matches!((named.id, named.suffix), (0, None | Some("")));
+        no_key || ingress.keyed(&mut self.view.keyexpr)
     }
 }
 
