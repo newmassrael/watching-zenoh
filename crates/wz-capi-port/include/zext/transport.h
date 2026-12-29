@@ -104,7 +104,8 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     step, a WebSocket answer that is no upgrade */
 #define ZEXT_LINK_CAUSE_ENDPOINT ((zext_cause_kind_t)16) /* the endpoint is
                     none this build dials, listens on or joins: its protocol,
-                    its address or a key it states. It is not tried again */
+                    its address or a key it states, an interface no host may
+                    have among them. It is not tried again */
 #define ZEXT_LINK_CAUSE_NO_SOCKET ((zext_cause_kind_t)17) /* the host gave no
                     socket, no port or no memory for it, or another socket
                     holds the port, or the link of a group did not open */

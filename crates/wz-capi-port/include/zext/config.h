@@ -127,7 +127,14 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * scouting/gossip as well. Each
  * locator of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of
  * those the key held, dialled in the order the list names them;
- * listen/endpoints names one (several with listen-set, below). A member zenoh
+ * listen/endpoints names one (several with listen-set, below). A udp/ endpoint
+ * whose #iface= names an interface no host may have (an empty name, "." or
+ * "..", one of 16 bytes or more, or one with a '/' or a white space in it; a
+ * group's may be an address) is refused by z_open with
+ * ZEXT_ERR_TRANSPORT_OPEN_FAILED whatever else the config names and whatever
+ * exit_on_failure states, by a key, a document or zext_config_group alike,
+ * since no later try finds it; one that no host has now is waited for. So on
+ * POSIX hosts, but for a link the program's transport carries. A member zenoh
  * has and a zenoh-pico session has no counterpart of (transport/unicast,
  * connect/retry, scouting/delay, timestamping/drop_future_timestamp,
  * adminspace, routing, ...) is stepped over, and one that states something,
