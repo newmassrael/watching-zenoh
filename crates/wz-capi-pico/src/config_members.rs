@@ -1356,6 +1356,11 @@ fn read_stated<'t>(
     depth: usize,
 ) -> Result<Stated<'t>, Refused> {
     if !per_mode || lex.peek() != Some(b'{') {
+        // zenoh takes `null` for a value left unset, and for a mode's list of endpoints, but not
+        // for the list of every mode, which it holds with no word for one it was not given.
+        if matches!(form, Form::Endpoints(_)) && at_keyword(lex) {
+            return Err(Refused);
+        }
         return Ok(Stated::One(read_value(form, lex, depth)?));
     }
     let inner = depth.checked_sub(1).ok_or(Refused)?;
@@ -1426,7 +1431,8 @@ fn judge_group_address(group: Value<'_>) -> Result<(), Refused> {
 /// judgement of it: a group's endpoint by the reading its join is made of, and every other by the
 /// one judgement of an open's endpoints (`crate::endpoint::checked`), which refuses the open for a
 /// text it refuses. What only the session tells (its role, `listen-port-zero`, whether its transport
-/// carries datagrams) stays the open's to refuse.
+/// carries datagrams) stays the open's to refuse. A config that states no pair is refused as zenoh
+/// refuses the document of it ([`states_a_pair`]), where the open reads one as none written.
 fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
     let mut decoded = alloc::string::String::new();
     let text = match locator.plain() {
@@ -1436,6 +1442,12 @@ fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
             &decoded
         }
     };
+    if text
+        .split_once('#')
+        .is_some_and(|(_, config)| !states_a_pair(config))
+    {
+        return Err(Refused);
+    }
     if crate::session::is_group_endpoint(text) {
         return parse_group_locator(text, PairRule::OF_THE_BUILD)
             .map(|_| ())
@@ -1450,6 +1462,17 @@ fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
         }),
     };
     taken.then_some(()).ok_or(Refused)
+}
+
+/// Whether `config`, an endpoint's past its `#`, is one zenoh takes: a pair at least, and each of
+/// them under a name.
+fn states_a_pair(config: &str) -> bool {
+    let mut pairs = config
+        .as_bytes()
+        .split(|byte| *byte == b';')
+        .filter(|pair| !pair.is_empty())
+        .peekable();
+    pairs.peek().is_some() && pairs.all(|pair| pair.first() != Some(&b'='))
 }
 
 /// An array of locators, each a string the open reads ([`judge_locator`]): its text and how many
@@ -1873,6 +1896,44 @@ mod tests {
             config_walk("{ scouting: { timeout: 10, gossip: {} } }"),
             Some((vec![], 1))
         );
+    }
+
+    /// A config's document is taken where zenoh takes it, whatever form of JSON5 it is written in,
+    /// and refused where zenoh refuses it. Turned red by a form of JSON5 refused, by an endpoint
+    /// taken whose `#` states no pair, or by `null` for the endpoints of every mode.
+    #[test]
+    fn a_document_is_taken_and_refused_where_zenoh_does() {
+        for (text, taken) in [
+            (r"{mode:'\x70eer'}", true),
+            (r"{mode:'\peer'}", true),
+            ("{mode:'pe\\\u{2028}er'}", true),
+            (r"{\u006dode:'peer'}", true),
+            (r"{metadata:{x:'\v'}}", true),
+            ("{metadata:{\u{e9}:1}}", true),
+            ("{metadata:{x:[Infinity,-NaN]}}", true),
+            ("{// a comment\rmode:'peer'}", true),
+            ("\u{b}{\u{a0}mode:'peer'\u{3000}}", true),
+            ("{scouting:{timeout:Infinity}}", false),
+            ("{connect:{timeout_ms:-Infinity}}", false),
+            ("{connect:{timeout_ms:NaN}}", false),
+            (r"{mode:'\1'}", false),
+            ("{\u{e9}:1}", false),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#iface=lo']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#']}}", false),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#;']}}", false),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#=lo']}}", false),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?']}}", false),
+            ("{listen:{endpoints:['tcp/127.0.0.1:1#']}}", false),
+            ("{listen:{endpoints:['udp/224.0.0.225:7447#']}}", false),
+            ("{connect:{endpoints:[]}}", true),
+            ("{connect:{endpoints:null}}", false),
+            ("{listen:{endpoints:null}}", false),
+            ("{connect:{endpoints:{peer:null}}}", true),
+            ("{connect:{timeout_ms:null}}", true),
+        ] {
+            assert_eq!(config_walk(text).is_some(), taken, "{text:?}");
+        }
     }
 
     /// A runtime's document is walked for its `zext` member alone: every other member is a
