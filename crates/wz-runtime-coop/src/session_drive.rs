@@ -464,8 +464,8 @@ pub enum ReadBy<'s> {
     /// A send that waits for its link's room, which reads only a link no other thread may.
     Sender,
     /// The thread that holds the link's read, a unit of the link handed to it or none: what the link's
-    /// own buffer has no room for goes to the store, where one is lent.
-    Reader(Option<&'s dyn InputStore>),
+    /// own buffer has no room for goes to the store.
+    Reader(&'s dyn InputStore),
 }
 
 /// What the drive loop needs from a network stack: advance its input path,
@@ -5542,14 +5542,14 @@ impl<
 
     /// Keep the lease from ending a link whose input waits unread ([`LinkSession::hear_unread`]).
     pub fn hear_unread(&self, now_ms: u64) {
-        self.session.hear_unread(now_ms);
+        self.session.hear_unread(now_ms, false);
     }
 
     /// Keep the lease from ending a link whose input lies read ahead and not taken yet
-    /// ([`LinkSession::hear_kept`]).
+    /// ([`LinkSession::hear_unread`]).
     #[cfg(wz_link_owes)]
     pub fn hear_kept(&self, now_ms: u64) {
-        self.session.hear_kept(now_ms);
+        self.session.hear_unread(now_ms, true);
     }
 
     /// Keep the lease from ending a link no input is taken of while its peer's bytes move
@@ -6051,11 +6051,17 @@ impl<
     /// judged once it could read. What a driver calls before it hands the session its
     /// time with none of its input, so the lease judged in it is the peer's silence and not the
     /// driver's. No unit of the link is out when it is called.
+    ///
+    /// `kept`: a store of the link's session holds input of the link read ahead (`InputStore`), so
+    /// nothing is asked of the link.
     // Out of line and cold: a link is asked only where its lease ends.
     #[cold]
     #[inline(never)]
-    pub fn hear_unread(&self, now_ms: u64) {
+    pub fn hear_unread(&self, now_ms: u64, kept: bool) {
         wz_session_core::drive::hear_unread(self.actions(), now_ms, || {
+            if kept {
+                return true;
+            }
             if let Some(unit) = self.link.next_unit() {
                 self.link.unit_over(unit, AfterUnit::Keep);
                 return true;
@@ -6067,16 +6073,6 @@ impl<
         wz_session_core::drive::put_off_lease(self.actions(), now_ms, || {
             self.link.may_hold_unread()
         });
-    }
-
-    /// Count the peer heard at `now_ms` where its lease ends by then, input of the link read ahead lying
-    /// in a store of its session's ([`InputStore`]), which [`Self::hear_unread`] does not look in.
-    // Out of line and cold, as `Self::hear_unread` is.
-    #[cfg(wz_link_owes)]
-    #[cold]
-    #[inline(never)]
-    pub fn hear_kept(&self, now_ms: u64) {
-        wz_session_core::drive::hear_unread(self.actions(), now_ms, || true);
     }
 
     /// Count the peer heard at `now_ms` where its lease ends by then and `moved` finds that the count
@@ -9276,7 +9272,7 @@ mod wake_budget_tests {
             over(link, |SessionPump { record, peer, .. }| {
                 let past_ms = START_US / 1_000 + record.session.actions().adopted_lease_ms() + 1;
                 if hears {
-                    record.hear_unread(past_ms);
+                    record.hear_unread(past_ms, false);
                 }
                 let rx = PumpRx {
                     session: &mut record.session,
@@ -9346,7 +9342,7 @@ mod wake_budget_tests {
                         "a lease with time left"
                     );
                     let mut judge = |at_ms: u64| {
-                        record.hear_unread(at_ms);
+                        record.hear_unread(at_ms, false);
                         let rx = PumpRx {
                             session: &mut record.session,
                             transport: &mut record.transport,

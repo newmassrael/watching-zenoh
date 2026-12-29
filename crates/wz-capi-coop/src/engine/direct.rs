@@ -8892,7 +8892,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     fn keep(&self, least: usize, apart: bool, read: &mut dyn FnMut(&mut [u8]) -> usize) -> bool {
         let engine = self.engine;
-        let live = |at, link| engine.holds_link(at, link);
         let stores = &engine.requests_kept;
         // A datagram is no longer than the batch the session said it takes, which its links' buffers
         // may be laid out past.
@@ -8902,11 +8901,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             least
         };
-        stores.keep_input(self.of, least, apart, live, &mut |room| {
-            let got = read(room);
-            self.kept.set(self.kept.get() || got > 0);
-            got
-        })
+        let live = |at, link| engine.holds_link(at, link);
+        let got = stores.keep_input(self.of, least, apart, &live, read);
+        self.kept
+            .set(self.kept.get() || got.is_some_and(|got| got > 0));
+        got.is_some()
     }
 
     fn give(&self, room: &mut [u8]) -> (usize, bool) {
@@ -23731,6 +23730,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`OwnerPool::none_left_to_read`), and those of the pool's other sessions with them
     /// (`Self::read_owned_on`); and where it is none, those no owner holds.
     #[cfg(wz_reads_on)]
+    #[cold]
+    #[inline(never)]
     pub(super) fn read_on(&self, at: usize) {
         #[cfg(wz_owners)]
         let (alone, owner) = (self.pool().none_left_to_read(), self.owner_turns_here());
@@ -23749,7 +23750,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(wz_owners))]
         let left = |_: usize| true;
-        self.read_links_on(at, left);
+        self.read_links_on(at, &left);
         #[cfg(wz_owners)]
         if alone && owner {
             self.pool().read_others_on(self.pooled_at());
@@ -23760,7 +23761,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// another session's, which left none of them to read (`OwnerPool::read_others_on`).
     #[cfg(all(wz_reads_on, wz_owners))]
     pub(super) fn read_owned_on(&self) {
-        self.read_links_on(usize::MAX, |row| {
+        let left = |row: usize| {
             self.owners.owner_of(row).is_some_and(|member| {
                 #[cfg(wz_path_reads)]
                 if self.path_task_here(member).is_some() {
@@ -23769,7 +23770,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _ = member;
                 true
             })
-        });
+        };
+        self.read_links_on(usize::MAX, &left);
     }
 
     /// Read on the link at place `at` and those of the faces `left` names. What comes lies in each
@@ -23777,7 +23779,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// hand it over once the callback returned; a link neither has room for is left to its stack. The
     /// KeepAlives due go out beside it.
     #[cfg(wz_reads_on)]
-    fn read_links_on(&self, at: usize, left: impl Fn(usize) -> bool) {
+    #[cold]
+    #[inline(never)]
+    fn read_links_on(&self, at: usize, left: &dyn Fn(usize) -> bool) {
         let mut moved = false;
         for face in self.direct.walked() {
             let own = face.at() == at;
@@ -23876,7 +23880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let live = |at, link| self.holds_link(at, link);
         let read = |slot: &mut RowRead<L, C, Abi>| {
             let pump = slot.rx_mut().pump_mut();
-            pump.is_some_and(|pump| pump.read_ahead(&self.requests_kept, of, live))
+            pump.is_some_and(|pump| pump.read_ahead(&self.requests_kept, of, &live))
         };
         #[cfg(wz_leaders)]
         if !self.sole_reader {
