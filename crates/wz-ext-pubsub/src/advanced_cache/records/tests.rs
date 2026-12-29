@@ -116,6 +116,21 @@ fn samples(queue: &RecordQueue, table: &CacheTable, mut each: impl FnMut(SampleR
     queue.each_at(table, &mut |record| each(unsafe { Record::view(record) }));
 }
 
+/// Move every sample of `table` together, however many: whether any moved.
+pub(crate) fn gather(table: &mut CacheTable) -> bool {
+    let mut any = false;
+    let all = || Effort {
+        moves: usize::MAX,
+        bytes: usize::MAX,
+        reads: usize::MAX,
+        goes: 0,
+    };
+    while join_free(table, usize::MAX, &mut all()) {
+        any = true;
+    }
+    any
+}
+
 /// The numbers of the samples `queue` keeps, oldest first.
 fn numbers(queue: &RecordQueue, table: &CacheTable) -> Vec<u32> {
     let mut sns = Vec::new();
@@ -351,8 +366,8 @@ fn a_refused_put_lets_nothing_go() {
     assert_eq!(numbers(&other, &table), [9]);
     let reserved = queue
         .admit(&mut table, &put(&fitting(2)), evict)
-        .expect("its last two lie side by side");
-    assert_eq!(numbers(&queue, &table), [0; 0], "its oldest went first");
+        .expect("its oldest two, the other cache's between them");
+    assert_eq!(numbers(&queue, &table), [2], "no more than it needs");
     queue.withdraw(&mut table, reserved);
     assert_eq!(numbers(&other, &table), [9]);
 }
