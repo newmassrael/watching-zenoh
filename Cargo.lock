@@ -6029,6 +6029,7 @@ dependencies = [
  "cc",
  "cmake",
  "dunce",
+ "log",
  "rcgen",
  "rustls",
  "wz-capi-coop",

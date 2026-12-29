@@ -54,8 +54,9 @@ refuses one it requires as `at-open` does; the first step makes the second, the 
 taken from the open on where the session listens, as zenoh-pico's peer takes one with no peer yet, and
 refused until its link is up where it only dials.
 
-Where the open returns before its dials, a config of zenoh-pico's API that states neither connect key
-dials without end, a client as a peer: the one dial of a client's default is there for an open that
+Where the open does not wait for its links, under these values or because the application drives the
+session, a config of zenoh-pico's API that states neither connect key dials without end, a client as a
+peer: the one dial of a client's default is there for an open that
 could then fail, and a client started before the node it dials would end at it. A stated time is that
 time, and a node stated required (`exit_on_failure`) is dialled once where no time is.
 

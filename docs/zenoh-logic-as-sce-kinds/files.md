@@ -528,6 +528,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/link_peer.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_policies.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_sets.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/link_unplaced.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listen.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listen_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listen_locators.rs` | excluded: test | Test-only file by its name. |
@@ -860,8 +861,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_cache.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_cache/memory.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_cache/records.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_cache/records/owed.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_cache/records/owed/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_cache/records/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_cache/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-ext-pubsub/src/advanced_cache/tests/owed.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_contract.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_ke.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_publisher.rs` | S6 | |
@@ -1978,6 +1982,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-tls-mbedtls/src/lib.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/lock.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/quic.rs` | S9 | |
+| `crates/wz-tls-mbedtls/src/refusal.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/sha256.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/stream.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/tests.rs` | excluded: test | Test-only file by its name. |

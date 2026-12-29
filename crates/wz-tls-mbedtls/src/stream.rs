@@ -44,6 +44,8 @@ use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen};
 use wz_runtime_coop::tls_stream::{self as tls, ChannelError, ChannelPolicy, DialName, Refused};
 pub use wz_runtime_coop::tls_stream::{AcceptBudget, AcceptTimer, ClockedAccept, HandshakeBudget};
 use wz_runtime_coop::tls_stream::{SealedChannel, Transport};
+#[cfg(feature = "vendored")]
+use wz_session_core::diag::{Doublings, LINK_TARGET};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 #[cfg(feature = "psk")]
@@ -276,6 +278,21 @@ pub struct MbedChannel<P: Keeps = Alone> {
     _presented: Option<Arc<P::In<Identity>>>,
 }
 
+#[cfg(feature = "vendored")]
+impl<P: Keeps> MbedChannel<P> {
+    /// Say in the log why the handshake that failed with `error` ended, where one end refused the
+    /// other: a stream's caller is told a refused link whatever the cause. Written once the session
+    /// is let go of, as a program's logger may take its time.
+    #[cold]
+    #[inline(never)]
+    fn tell_refusal(&self, error: TlsError) {
+        let why = self.state.with(|state| state.session.refusal(error));
+        if let Ok(Some(why)) = why {
+            wz_session_core::diag_warn!(target: LINK_TARGET, "tls handshake: {why}");
+        }
+    }
+}
+
 impl<P: Keeps> SealedChannel for MbedChannel<P> {
     type Error = TlsError;
 
@@ -283,8 +300,14 @@ impl<P: Keeps> SealedChannel for MbedChannel<P> {
     // before each step, and the step that ends the handshake sends nothing
     // (`vendor/mbedtls/library/ssl_tls.c` @ `static int ssl_prepare_handshake_step(`).
     fn handshake<T: Transport>(&self, io: &T) -> Result<Step<()>, TlsError> {
-        self.state
-            .call(|state| state.session.handshake(&Lent::of(io)))
+        let stepped = self
+            .state
+            .call(|state| state.session.handshake(&Lent::of(io)));
+        #[cfg(feature = "vendored")]
+        if let (true, Err(error)) = (Doublings::TELLS, stepped) {
+            self.tell_refusal(error);
+        }
+        stepped
     }
 
     fn write<T: Transport>(&self, io: &T, bytes: &[u8]) -> Result<usize, TlsError> {

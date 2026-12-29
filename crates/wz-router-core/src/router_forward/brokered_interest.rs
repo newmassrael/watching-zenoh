@@ -88,7 +88,8 @@ pub(super) struct InterestBroker<L: RouterLocks> {
     future: L::Lock<HashMap<(FaceId, u64), Vec<BrokeredCopy>>>,
     /// The future interests of the faces this node brokers for that no store of the tables keeps,
     /// by face and the id the face gave them: one that names no key, and one for tokens in a build
-    /// without their tables.
+    /// without their tables. What a face is told with nothing asked is on the face's row alone
+    /// ([`FaceTable::told_unasked`]).
     beside_the_stores: L::Lock<HashMap<(FaceId, u64), FaceAsk>>,
     /// Lives as long as the gateway's face, as the pin's face context does.
     finalized: L::Lock<HashMap<FaceId, FinalizedResources>>,
@@ -485,9 +486,11 @@ impl<
         if !asks_a_gateway(ask) {
             return;
         }
-        let stored = ask.target.is_some()
-            && (cfg!(feature = "routing-token-tables")
-                || !ask.kinds.contains(InterestKinds::TOKENS));
+        let told_all = |face: Face<'_, F, L>| face.facts.told_unasked.is_some();
+        let stored = self.tables.faces.get(&face).is_some_and(told_all)
+            || (ask.target.is_some()
+                && (cfg!(feature = "routing-token-tables")
+                    || !ask.kinds.contains(InterestKinds::TOKENS)));
         L::with(&self.broker.beside_the_stores, |held| {
             if stored {
                 held.remove(&(face, id));
@@ -509,6 +512,12 @@ impl<
                     .map(|(key, interest)| (*key, interest.clone()))
                     .collect()
             });
+        let told_all = self.tables.faces.told_unasked(self.answers_interests());
+        held.extend(
+            told_all
+                .filter(|(face, _)| self.brokers_for(*face))
+                .map(|(face, _)| ((face, INITIAL_INTEREST_ID), told_unasked::everything())),
+        );
         held.sort_unstable_by_key(|(key, _)| *key);
         let beside = held.len();
         let tables = &self.tables;

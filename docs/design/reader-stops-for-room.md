@@ -89,7 +89,10 @@ walk reads on, and the face is waited on for its input or its room.
   after its wait, is marked so in its row (`FinalHolds::refuse_reply`), and its Final leaves behind
   an Err that says the answer was cut, so its requester does not take what came for the whole. The
   row cannot tell a reply its program made again from another, so the Err leaves then too; a node
-  that waits for the room to make the refused reply again (`Awaited::Room`) takes the mark back.
+  that waits for the room to make the refused reply again (`Awaited::Room`) takes the mark back. A
+  reply refused for its size (`ReplyError::PayloadTooLarge`) marks the row too, and no wait for room
+  takes that mark back; a get of the session's own and a query a router handed it are answered an Err
+  in the place of each such reply (`ReplyParts::cut_in_place`), as no Final of a link ends them.
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
   D1). Refusals are counted. The Final waits in one place of the face it came by, named by the
@@ -510,7 +513,10 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    `CongestionControl::Block`, a get's request, a reply, a Final, a declaration, a retraction, an
    Interest's answer) waits there for its link's room, whoever makes it: the program's thread, the
    read task, or a callback on it. Nothing is kept for a later step to send: no reply, no Final, no
-   Request, no record of what a peer was told, no retraction.
+   Request, no record of what a peer was told, no retraction. The KeepAlive a tick owes is no such
+   message: the read asks the link for its room with no wait, and one it has no room for stays owed for
+   the link's next turn (`SessionLinkActions::send_owed_keep_alive`), since what fills the stream is
+   what its peer hears next, and the read has the session's other links to read.
 2. The wait has a bound: `wait_before_close`, never past the lease (`wait_within_lease_us`), the bound a
    put has in every build, since the call may hold up the read that hears the peer and the KeepAlive the
    peer waits for. What a build with `reader-never-waits` keeps for a later step holds up neither, and
@@ -665,6 +671,9 @@ one link, the rule of the room holds.
 - A peer whose answers are taken so slowly that its link has no room for the length of a send's wait is
   refused by its own session. One batch of many short replies may take longer to hand than that.
 - A datagram link holds nobody back: what its socket has no room for is lost.
+- An answer longer than the longest message the session rejoins is let go of, whoever sent it: no room
+  would hold it. Its first bytes name the get, which is told `Reply lost`, and a router sends the error
+  back to whoever asked.
 - A reply that no link's read can stop before is still let go of where the hold is full, and its get told
   `Reply lost`: one of the session's own queryables or tokens, of a group's member, or passed on by the
   engine's router.

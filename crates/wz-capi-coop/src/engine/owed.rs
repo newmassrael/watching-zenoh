@@ -232,12 +232,21 @@ const BEHIND: MarkWord = 1 << (AMID_SHIFT + cfg!(wz_holds_chains) as u32);
 /// As in the build that owes answers: a low bit, which this one leaves free.
 #[cfg(all(wz_leaves_answers, not(wz_owes_answers)))]
 const BEHIND: MarkWord = 1;
+/// The bit of a face's mark set while a write its link's read owes, a KeepAlive or a block-first
+/// message, was kept out by another send's hold of the link (`DirectSink::sends`). Apart from
+/// `OWES`: it is no answer, and the link has room for it.
+#[cfg(all(wz_close_waits_place, wz_owes_answers))]
+const KEPT_OUT: MarkWord =
+    1 << (AMID_SHIFT + cfg!(wz_holds_chains) as u32 + cfg!(wz_leaves_answers) as u32);
+/// As in the build that owes answers: a low bit, which this one leaves free.
+#[cfg(all(wz_close_waits_place, not(wz_owes_answers)))]
+const KEPT_OUT: MarkWord = 2;
 /// Every bit whose face the look for what the links are owed visits, counted while any is set.
 #[cfg(wz_owes_answers)]
 const LOOKED: usize = OWES | LATE | PUTS;
 /// What a link's own bits are, which go as the row lets the link go: its session's end, the answer
-/// its read owes, the Request it left in the link's stream, and the end of the declarations it
-/// owes its peer.
+/// its read owes, the Request it left in the link's stream, the end of the declarations it
+/// owes its peer, and the write of its read a send kept out.
 const LINKS_OWN: MarkWord = {
     let own = OVER;
     #[cfg(feature = "interest-answer")]
@@ -251,16 +260,19 @@ const LINKS_OWN: MarkWord = {
     let own = own | AMID;
     #[cfg(wz_leaves_answers)]
     let own = own | BEHIND;
+    #[cfg(wz_close_waits_place)]
+    let own = own | KEPT_OUT;
     own
 };
 /// Everything a turn of the row serves beside its link's input: the answers and the changes of the
-/// declarations it is owed, the Requests kept or left, the rest of an Interest's answer, and a wait
-/// for room to end. A build in which a face can owe none of them has no such bits.
+/// declarations it is owed, the Requests kept or left, the rest of an Interest's answer, a wait
+/// for room to end, and the write another send kept out. A build in which a face can owe none of them has no such bits.
 #[cfg(any(
     wz_owes_answers,
     not(wz_told_at_once),
     feature = "interest-answer",
-    wz_leaves_answers
+    wz_leaves_answers,
+    wz_close_waits_place
 ))]
 const SERVED: MarkWord = {
     let served = 0;
@@ -275,6 +287,8 @@ const SERVED: MarkWord = {
     let served = served | ANSWER;
     #[cfg(wz_leaves_answers)]
     let served = served | BEHIND;
+    #[cfg(wz_close_waits_place)]
+    let served = served | KEPT_OUT;
     served
 };
 /// Every bit that says the face owes answers.
@@ -283,7 +297,10 @@ const OWES: usize = FINAL | REPLIES | ROW | ROOM;
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = AMID_SHIFT + cfg!(wz_holds_chains) as u32 + cfg!(wz_leaves_answers) as u32;
+const HEAD_SHIFT: u32 = AMID_SHIFT
+    + cfg!(wz_holds_chains) as u32
+    + cfg!(wz_leaves_answers) as u32
+    + cfg!(wz_close_waits_place) as u32;
 #[cfg(wz_owes_answers)]
 const TAIL_SHIFT: u32 = HEAD_SHIFT + 3;
 /// The bits of one place's count.
@@ -346,7 +363,8 @@ impl Debts {
             wz_owes_answers,
             not(wz_told_at_once),
             feature = "interest-answer",
-            wz_leaves_answers
+            wz_leaves_answers,
+            wz_close_waits_place
         ))]
         {
             self.0 & SERVED != 0
@@ -355,7 +373,8 @@ impl Debts {
             wz_owes_answers,
             not(wz_told_at_once),
             feature = "interest-answer",
-            wz_leaves_answers
+            wz_leaves_answers,
+            wz_close_waits_place
         )))]
         {
             false
@@ -368,6 +387,13 @@ impl Debts {
     #[inline(always)]
     pub(super) fn behind(self) -> bool {
         self.0 & BEHIND != 0
+    }
+
+    /// Whether another send kept a write of the read's out ([`OwesMark::keep_out`]).
+    #[cfg(wz_close_waits_place)]
+    #[inline(always)]
+    pub(super) fn kept_out(self) -> bool {
+        self.0 & KEPT_OUT != 0
     }
 
     /// Whether the read owes a peer's Interest the rest of its answer
@@ -577,6 +603,19 @@ impl OwesMark {
     #[cfg(wz_leaves_answers)]
     pub(super) fn still_behind(&self) -> bool {
         self.note(0) & BEHIND != 0
+    }
+
+    /// Say another send's hold kept a write of the read's out, by the read.
+    #[cfg(wz_close_waits_place)]
+    pub(super) fn keep_out(&self) {
+        self.note(KEPT_OUT);
+    }
+
+    /// Say the write kept out is asked for again, by the read, whose step sets the bit again where
+    /// the link is held still.
+    #[cfg(wz_close_waits_place)]
+    pub(super) fn let_in(&self) {
+        self.take(KEPT_OUT);
     }
 
     /// Say the face's wait for room began, by the holder of its read slot.
@@ -2076,6 +2115,16 @@ mod link_end_tests {
             assert!(mark.word().serves(), "the rest of an Interest's answer");
             mark.tell_answer(false);
             assert!(!mark.word().serves());
+        }
+        #[cfg(wz_close_waits_place)]
+        {
+            mark.keep_out();
+            assert!(mark.word().serves() && mark.word().kept_out());
+            mark.let_in();
+            assert!(!mark.word().serves(), "a write kept out, asked for again");
+            mark.keep_out();
+            mark.ready_link();
+            assert!(!mark.word().kept_out(), "it goes with its link");
         }
     }
 

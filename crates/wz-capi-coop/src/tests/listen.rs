@@ -524,7 +524,7 @@ fn a_place_owing_a_departure_refuses_a_face_until_it_is_told() {
 }
 
 /// The session's policies, with `link-refusal` at `value`.
-fn refusing(
+pub(super) fn refusing(
     config: &CoopConfig,
     value: wz_session_core::policy::LinkRefusal,
 ) -> wz_session_core::policy::SessionPolicy {
@@ -1079,7 +1079,8 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
 /// A key is alive while one link says a token on it: the end of a link tells a liveliness subscriber
 /// nothing of a key another link says, whichever of the two came up first, whether one node or two
 /// are at their far ends, and however each named the key; the key is told gone once, as the last
-/// link that said it ends, in one turn with the others or after them. Where the other link says
+/// link that said it ends, in one turn with the others or after them. A token one node says over
+/// both links is told alive once, and two nodes' tokens each. Where the other link says
 /// nothing, or says another key, the end of the one link that said it tells it gone. The CONTROLs
 /// are the faces the listener holds and what was heard before the first end. Turned red by a
 /// retraction that asks no other face (`still_said`), one that asks whether the far end is
@@ -1121,7 +1122,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3]],
-            told: &[(Put, KEY), (Put, KEY)],
+            told: &[(Put, KEY)],
         },
         Run {
             what: "the new link ends and the old one stays",
@@ -1129,7 +1130,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[4]],
-            told: &[(Put, KEY), (Put, KEY)],
+            told: &[(Put, KEY)],
         },
         Run {
             what: "the old link ends before the new one comes up",
@@ -1145,7 +1146,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3], &[4]],
-            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+            told: &[(Put, KEY), (Delete, KEY)],
         },
         Run {
             what: "both links end in one turn",
@@ -1153,7 +1154,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3, 4]],
-            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+            told: &[(Put, KEY), (Delete, KEY)],
         },
         Run {
             what: "the node opened again says no token",
@@ -4721,6 +4722,96 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
             );
         });
     }
+}
+
+/// In the one-lock form, a put the session keeps for one face, dropped on the other as a send holds
+/// it, is sent there by the close that follows with no read between, ahead of the link's Close: its
+/// caller was answered as sent. One made once the close began is kept for none, and its caller told.
+/// The CONTROL is what the clients heard before the close. Turned red by a close that lets go of what
+/// was handed to the session with it (`Session::close`), and by one kept past the close
+/// (`Session::hand_off`). Run under each seed of `SEEDS`, every session handed to the world.
+#[cfg(all(feature = "push", all(feature = "std", wz_one_lock)))]
+#[test]
+fn a_put_kept_for_the_other_face_leaves_ahead_of_the_close() {
+    use wz_session_core::policy::HeldPublishDrop;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 2,
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+                    .expect("the build's domain holds the value");
+                policy
+            },
+        );
+        let listener = sim.hand(listener);
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        let heard = [
+            counting(&first, "demo/kept/**"),
+            counting(&second, "demo/kept/**"),
+        ];
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        let heard_each = || {
+            let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+            each.sort_unstable();
+            each
+        };
+        let session: &IpEngine = &listener;
+        let mut answered = None;
+        std::thread::scope(|scope| {
+            session.holding_as_a_send_on(0, || {
+                let put = scope.spawn(move || {
+                    session.publish_on_wire_all(
+                        "demo/kept/x",
+                        &WireKey::literal(),
+                        b"v",
+                        &PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(CongestionControl::Drop),
+                    )
+                });
+                answered = Some(put.join().expect("the put returns"));
+            });
+        });
+        assert_eq!(answered, Some(Ok(0)), "kept for the other face");
+        assert_eq!(
+            (listener.handed_owed(), heard_each()),
+            (true, vec![0, 0]),
+            "CONTROL: sent to none yet"
+        );
+        // What a put does that found the session held before the close marked it, and hands off after.
+        const KEPT: usize = 1;
+        const REFUSED: usize = 2;
+        let late = Arc::new(AtomicUsize::new(0));
+        let answer = Arc::clone(&late);
+        session.takes.close_marked.set(Box::new(move |session| {
+            let session = session
+                .downcast_ref::<IpEngine>()
+                .expect("the session that closes");
+            let kept = session.hands_off_past_the_first("demo/kept/late", b"v");
+            answer.store(if kept { KEPT } else { REFUSED }, Ordering::SeqCst);
+        }));
+        wz_capi_port::SessionDrive::close(session);
+        assert_eq!(
+            late.load(Ordering::SeqCst),
+            REFUSED,
+            "one handed off past the close's mark is kept for no face"
+        );
+        assert!(!listener.handed_owed(), "nothing is left with the session");
+        sim.turns_to_rest();
+        assert_eq!(
+            heard_each(),
+            vec![0, 1],
+            "the other client heard the put kept, and nothing of the late one"
+        );
+    });
 }
 
 /// The take that decides a publisher's first bare put with no plan plans its way only when
