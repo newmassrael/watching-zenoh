@@ -10893,7 +10893,7 @@ fn an_undeclared_id_names_the_dictionarys_key_only_in_a_group_of_the_shared_form
     use wz_session_core::push_build::{build_push_aliased, build_push_literal};
     use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
 
-    use super::group_said::{beacon, hand_in};
+    use super::group_wire::{beacon, hand_in};
 
     const NAMED: &str = "demo/dictionary/key";
     each_seed(|seed| {
