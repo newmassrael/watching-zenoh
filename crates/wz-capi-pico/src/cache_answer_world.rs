@@ -17,9 +17,12 @@ use crate::advanced::{
 };
 use crate::get::z_query_consolidation_none;
 use crate::pubsub::{
-    z_declare_publisher, z_loaned_sample_t, z_moved_closure_sample_t, z_owned_closure_sample_t,
-    z_owned_publisher_t, z_publisher_drop, z_publisher_loan, z_publisher_move, z_sample_payload,
+    z_declare_background_subscriber, z_declare_publisher, z_loaned_sample_t,
+    z_moved_closure_sample_t, z_owned_closure_sample_t, z_owned_publisher_t, z_publisher_drop,
+    z_publisher_loan, z_publisher_move, z_put, z_put_options_default, z_put_options_t,
+    z_sample_payload,
 };
+use crate::qos::Z_CONGESTION_CONTROL_BLOCK;
 use crate::replay_publisher::{
     zext_owned_replay_publisher_t, zext_replay_publisher_drop, zext_replay_publisher_loan,
     zext_replay_publisher_move, zext_replay_publisher_new, zext_replay_publisher_record,
@@ -485,6 +488,19 @@ fn two_nodes_that_ask_for_each_others_history_at_once_hear_all_of_it() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// What the link a history is to be asked on carries as it is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fill {
+    /// Nothing, and its program takes what it is sent: the CONTROL.
+    Open,
+    /// Nothing, but its program takes nothing now.
+    Nothing,
+    /// Puts that may not be dropped, until one was refused.
+    Puts,
+    /// The session's own cache's answer to the peer's get.
+    Answer,
+}
+
 /// What becomes of the link a history could not be asked on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Then {
@@ -496,28 +512,99 @@ enum Then {
     Ends,
 }
 
-/// What a subscriber heard of a node whose link was full of its own session's answer as it asked for
-/// every publisher's history, beside another node that answered it had none, and what it had heard before
-/// that link had room. The session is driven by the application where `driven`.
-unsafe fn asked_on_a_full_link(driven: bool, then: Then) -> (usize, Vec<Vec<u8>>) {
+/// One run of [`asked_on_a_full_link`].
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    /// Whether the application drives the session that asks.
+    driven: bool,
+    /// Whether the node asked is a peer, and not a client.
+    peer: bool,
+    /// Whether another node is linked, which keeps nothing and says so at once.
+    beside: bool,
+    fill: Fill,
+    then: Then,
+}
+
+/// Subscribe `node` to `key` for as long as its session stands, what comes let go of.
+unsafe fn take_in(node: &Node, key: &CStr) {
+    unsafe extern "C" fn nothing(_: *const z_loaned_sample_t, _: *mut c_void) {}
+    let mut closure = z_moved_closure_sample_t {
+        _this: z_owned_closure_sample_t {
+            context: core::ptr::null_mut(),
+            call: Some(nothing),
+            drop: None,
+        },
+    };
+    let key = view(key);
+    let declared = z_declare_background_subscriber(
+        z_session_loan(node.place()),
+        z_view_keyexpr_loan(&key),
+        &mut closure,
+        core::ptr::null(),
+    );
+    assert_eq!(declared, Z_OK);
+}
+
+/// Put on `key` from `node`, each put one that may not be dropped, until one is refused.
+unsafe fn fill_by_puts(node: &Node, key: &CStr) {
+    let key = view(key);
+    for at in 0..1_000 {
+        let bytes = sample_of(at, 1_500);
+        let mut payload: z_owned_bytes_t = core::mem::zeroed();
+        let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+        assert_eq!(copied, Z_OK);
+        let mut options: z_put_options_t = core::mem::zeroed();
+        z_put_options_default(&mut options);
+        options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+        let put = z_put(
+            z_session_loan(node.place()),
+            z_view_keyexpr_loan(&key),
+            z_bytes_move(&mut payload),
+            &options,
+        );
+        if put != Z_OK {
+            return;
+        }
+    }
+    panic!("CONTROL: a link its peer takes nothing of refuses no put");
+}
+
+/// What a subscriber heard of a node whose link took nothing as it asked for every publisher's history,
+/// and what it had heard by the time that link took what it is sent again.
+unsafe fn asked_on_a_full_link(asked: Asked) -> (usize, Vec<Vec<u8>>) {
     /// Past the lease, by which the loss of a link its peer does not tell is read, and short of the time
     /// of a get.
     const MOST_MS: u64 = 9_000;
     const FAR: &CStr = c"demo/cache/far";
+    const FILL: &CStr = c"demo/fill";
     let world = World::moving(STEP_MS);
-    let here = if driven {
+    let here = if asked.driven {
         world.listening_driven()
     } else {
         world.listening()
     };
-    let far = world.dialling();
-    let other = world.dialling();
-    let cache = Cache::full(Caches::Advanced, &world, &here);
+    let dial = || {
+        if asked.peer {
+            world.peer_next_open();
+        }
+        world.dialling()
+    };
+    let far = dial();
+    let mut nodes: Vec<_> = asked.beside.then(|| world.dialling()).into_iter().collect();
+    take_in(&far, FILL);
+    let cache = (asked.fill == Fill::Answer).then(|| Cache::full(Caches::Advanced, &world, &here));
     let mut publisher = advanced_with(&far, FAR, EACH, BYTES, EACH + 1);
     world.turns_to_rest();
-    // What fills the link is the answer to the peer's own get.
-    world.stop_reading(&far, 0);
-    let _asked = ask(&far);
+    if asked.fill != Fill::Open {
+        world.stop_reading(&far, 0);
+    }
+    match asked.fill {
+        Fill::Open | Fill::Nothing => {}
+        Fill::Puts => fill_by_puts(&here, FILL),
+        Fill::Answer => {
+            let _ = ask(&far);
+        }
+    }
     for _ in 0..8 {
         world.turn();
     }
@@ -528,13 +615,11 @@ unsafe fn asked_on_a_full_link(driven: bool, then: Then) -> (usize, Vec<Vec<u8>>
     let count = || heard.lock().expect("no test failed in it").len();
     let before = count();
     let from_ms = world.now_ms();
-    let mut nodes = vec![other];
-    let expected = EACH + usize::from(matches!(then, Then::Puts(_)));
-    let whole = || count() >= expected || world.now_ms() - from_ms >= MOST_MS;
-    match then {
+    let expected = EACH + usize::from(matches!(asked.then, Then::Puts(_)));
+    match asked.then {
         Then::Reads | Then::Puts(_) => {
             world.read_again();
-            if let Then::Puts(after) = then {
+            if let Then::Puts(after) = asked.then {
                 for _ in 0..after {
                     world.turn();
                 }
@@ -546,12 +631,12 @@ unsafe fn asked_on_a_full_link(driven: bool, then: Then) -> (usize, Vec<Vec<u8>>
             let moved = ze_advanced_publisher_move(&mut publisher);
             assert_eq!(ze_undeclare_advanced_publisher(moved), Z_OK);
             world.let_go(far);
-            let again = world.dialling();
+            let again = dial();
             publisher = advanced_with(&again, FAR, EACH, BYTES, EACH + 1);
             nodes.push(again);
         }
     }
-    while !whole() {
+    while count() < expected && world.now_ms() - from_ms < MOST_MS {
         world.turn();
     }
     // What would come twice comes by the time the world rests.
@@ -559,39 +644,110 @@ unsafe fn asked_on_a_full_link(driven: bool, then: Then) -> (usize, Vec<Vec<u8>>
     let heard = heard.lock().expect("no test failed in it").clone();
     let moved = ze_advanced_publisher_move(&mut publisher);
     assert_eq!(ze_undeclare_advanced_publisher(moved), Z_OK);
-    cache.let_go();
+    if let Some(cache) = cache {
+        cache.let_go();
+    }
     nodes.push(here);
     world.end(nodes);
     (before, heard)
 }
 
-/// A subscriber's history is asked of a node whose link had no room as it was asked, once the link has:
-/// whole, in order and once, beside a node that said at once that it has none, whether the application
-/// drives the session or not, and whenever a live sample of the node comes beside its answer. The
-/// CONTROL is that nothing of it came while the link was full. Turned red by a history that counts a
-/// node its question never went to as one that answered.
-#[test]
-fn a_history_is_asked_of_a_node_whose_link_was_full_once_it_has_room() {
+/// Run each of `runs` and have it hear the whole history of the node, in order and once.
+fn each_hears_the_whole(runs: impl IntoIterator<Item = Asked>) {
     let mut wrong = Vec::new();
-    let thens = [Then::Reads, Then::Ends]
-        .into_iter()
-        .chain((0..12).map(Then::Puts));
-    for then in thens {
-        for driven in [false, true] {
-            // SAFETY: the handles are of that frame, over sessions of its world's.
-            let (before, heard) = unsafe { asked_on_a_full_link(driven, then) };
-            let case = format!("driven {driven}, {then:?}");
-            assert_eq!(before, 0, "CONTROL: {case}");
-            let expected = EACH + usize::from(matches!(then, Then::Puts(_)));
-            let is_whole = heard.iter().eq((0..expected)
-                .map(|at| sample_of(at, BYTES))
-                .collect::<Vec<_>>()
-                .iter());
-            if !is_whole {
-                let counts: Vec<_> = heard.iter().map(|sample| sample[0] ^ 0x5c).collect();
-                wrong.push(format!("{case}: heard {counts:?}"));
-            }
+    for asked in runs {
+        // SAFETY: the handles are of that frame, over sessions of its world's.
+        let (before, heard) = unsafe { asked_on_a_full_link(asked) };
+        assert!(
+            before == 0 || asked.fill == Fill::Open,
+            "CONTROL: {asked:?}: {before} came while the link took nothing"
+        );
+        let expected = EACH + usize::from(matches!(asked.then, Then::Puts(_)));
+        let is_whole = heard.len() == expected
+            && (heard.iter().enumerate()).all(|(at, sample)| *sample == sample_of(at, BYTES));
+        if !is_whole {
+            let counts: Vec<_> = heard.iter().map(|sample| sample[0] ^ 0x5c).collect();
+            wrong.push(format!("{asked:?}: heard {counts:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The runs of a link that carries `fill`: the application's own drive first, of a node alone and beside
+/// another, a client and a peer.
+fn runs_of(fill: Fill, drives: &[bool]) -> Vec<Asked> {
+    let mut runs = Vec::new();
+    for &driven in drives {
+        for beside in [false, true] {
+            for peer in [false, true] {
+                runs.push(Asked {
+                    driven,
+                    peer,
+                    beside,
+                    fill,
+                    then: Then::Reads,
+                });
+            }
+        }
+    }
+    runs
+}
+
+/// The CONTROL of the three below: a history asked on a link that takes what it is sent is whole.
+#[test]
+fn a_history_asked_on_a_link_with_room_is_whole() {
+    each_hears_the_whole(runs_of(Fill::Open, &[true, false]));
+}
+
+/// A history asked while its node's program takes nothing, though nothing fills the link, is asked once
+/// it takes again. Turned red by a history that counts a node its question never went to as one that
+/// answered, or that waits for a node to come where the one there is had no room.
+#[test]
+fn a_history_asked_while_the_link_takes_nothing_is_asked_once_it_does() {
+    each_hears_the_whole(runs_of(Fill::Nothing, &[true, false]));
+}
+
+/// [`a_history_asked_while_the_link_takes_nothing_is_asked_once_it_does`] of a link full of the session's
+/// own puts: a session the application drives is refused the put that finds no room at once.
+#[test]
+fn a_history_asked_behind_puts_that_fill_the_link_is_asked_once_it_has_room() {
+    each_hears_the_whole(runs_of(Fill::Puts, &[true]));
+}
+
+/// [`a_history_asked_while_the_link_takes_nothing_is_asked_once_it_does`] of a link full of the session's
+/// own answer to the node.
+#[test]
+fn a_history_asked_behind_an_answer_that_fills_the_link_is_asked_once_it_has_room() {
+    each_hears_the_whole(runs_of(Fill::Answer, &[true, false]));
+}
+
+/// A live sample of the node that comes beside the answer to a history asked late is handed on after it
+/// and once, whichever turn it comes at. Turned red by a history given back before the question went out,
+/// whose samples would be older than the live one handed on.
+#[test]
+fn a_live_sample_beside_a_history_asked_late_goes_after_it_and_once() {
+    let runs = (0..12).flat_map(|after| {
+        [true, false].map(|driven| Asked {
+            driven,
+            peer: false,
+            beside: true,
+            fill: Fill::Answer,
+            then: Then::Puts(after),
+        })
+    });
+    each_hears_the_whole(runs);
+}
+
+/// A node whose link ended before the history could be asked on it is asked by its next link. Turned red
+/// by a question that waits for the room of a link that is gone.
+#[test]
+fn a_node_whose_full_link_ended_is_asked_its_history_by_its_next() {
+    let runs = [true, false].map(|driven| Asked {
+        driven,
+        peer: false,
+        beside: true,
+        fill: Fill::Answer,
+        then: Then::Ends,
+    });
+    each_hears_the_whole(runs);
 }
