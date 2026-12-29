@@ -182,7 +182,7 @@ pub(super) struct SendWait {
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
     legs: core::cell::Cell<usize>,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
-    #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
+    #[cfg(all(feature = "link-settings", feature = "publish-targets", wz_promises))]
     whole: core::cell::Cell<bool>,
     /// One past the place of the link a reply of the program's own thread waits on
     /// ([`Self::of_a_reply`]); zero for every other message.
@@ -288,7 +288,7 @@ impl SendWait {
             lost: core::cell::Cell::new(false),
             #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
             legs: core::cell::Cell::new(0),
-            #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
+            #[cfg(all(feature = "link-settings", feature = "publish-targets", wz_promises))]
             whole: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
             reply_at: 0,
@@ -344,15 +344,16 @@ impl SendWait {
 
     /// Wait as a message sent to every face of its set or to none: the first link whose own wait
     /// is spent ends it for all of them.
-    #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
+    #[cfg(all(feature = "link-settings", feature = "publish-targets", wz_promises))]
     pub(super) fn every_face_or_none(&self) {
         self.whole.set(true);
     }
 
-    /// Whether each link the message waits on is waited on for the wait its statement names
+    /// Whether each link the message waits on is waited on within what its own lease leaves its
+    /// KeepAlive (`SessionLinkActions::lease_left_us`), and for the wait its statement names
     /// (`SessionLinkActions::stated_send_wait_us`), which bounds a droppable one's
     /// (`PushDeadline::left_on_link`): until every link promised it room.
-    #[cfg(all(feature = "link-times", wz_send_waits))]
+    #[cfg(all(feature = "link-settings", wz_send_waits))]
     fn waits_by_link(&self) -> bool {
         #[cfg(wz_promises)]
         let to_end = self.to_end.get();
@@ -362,7 +363,7 @@ impl SendWait {
     }
 
     /// Whether the links whose own wait is spent end the wait of every other.
-    #[cfg(all(feature = "link-times", wz_send_waits))]
+    #[cfg(all(feature = "link-settings", wz_send_waits))]
     fn ends_whole(&self) -> bool {
         #[cfg(all(feature = "publish-targets", wz_promises))]
         {
@@ -595,25 +596,28 @@ impl SendWait {
         self.left.replace(false)
     }
 
-    /// The message's deadline under the session's queue `conf`, lease `lease_ms` and keep-alive
-    /// `keep_alive`, paced by `pace`, before any of its wait is spent or any fragment of it left:
-    /// its whole wait bounded by what the lease leaves its KeepAlive, whether it may be dropped or
-    /// not (`PushDeadline::within`), a blocking one's no-progress window as `conf` names it.
+    /// The message's deadline under the session's queue `conf`, before any of its wait is spent or
+    /// any fragment of it left, a blocking one's no-progress window as `conf` names it: a wait to
+    /// the end is given up a lease of `lease_ms` after the last of it left. Any other is bounded by
+    /// what a lease leaves its KeepAlive, whether it may be dropped or not: by `lease_left_us` here
+    /// (`PushDeadline::within`) where every link's is the session's, and link by link where a link
+    /// may state its own (`Spending::left_on`).
     #[cfg(wz_send_waits)]
     fn deadline(
         &self,
         conf: &TxQueueConf,
-        lease_ms: u64,
-        keep_alive: &KeepAliveConf,
-        pace: wz_session_core::policy::KeepAlivePace,
+        lease_ms: impl FnOnce() -> u64,
+        #[cfg(not(feature = "link-settings"))] lease_left_us: impl FnOnce() -> u64,
     ) -> PushDeadline {
+        #[cfg(not(wz_promises))]
+        let _ = lease_ms;
         #[cfg(wz_promises)]
         self.turned.set(false);
         #[cfg(wz_promises)]
         if self.to_end.get() {
             let until_lost = TxQueueConf {
                 wait_before_close_us: u64::MAX,
-                no_progress_us: Some(lease_ms.saturating_mul(1_000)),
+                no_progress_us: Some(lease_ms().saturating_mul(1_000)),
                 ..*conf
             };
             return PushDeadline::new(false, &until_lost);
@@ -622,7 +626,10 @@ impl SendWait {
         let droppable = self.drops_past_its_wait();
         #[cfg(not(feature = "push"))]
         let droppable = false;
-        PushDeadline::new(droppable, conf).within(true, || keep_alive.lease_left_us(lease_ms, pace))
+        let deadline = PushDeadline::new(droppable, conf);
+        #[cfg(not(feature = "link-settings"))]
+        let deadline = deadline.within(true, lease_left_us);
+        deadline
     }
 }
 
@@ -686,9 +693,8 @@ pub(super) struct Spending {
     deadline: PushDeadline,
     at_us: u64,
     counted: usize,
-    /// When the wait began, on the session's clock, which a link that states a wait of its own
-    /// counts from.
-    #[cfg(any(feature = "link-times", wz_holds_chains))]
+    /// When the wait began, on the session's clock, which a link's own bound counts from.
+    #[cfg(any(feature = "link-settings", wz_holds_chains))]
     from_us: u64,
     /// When something of the message last left, on the session's clock, which a link that states
     /// a window of its own counts from.
@@ -717,7 +723,7 @@ impl Spending {
             deadline,
             at_us: now_us,
             counted: 0,
-            #[cfg(any(feature = "link-times", wz_holds_chains))]
+            #[cfg(any(feature = "link-settings", wz_holds_chains))]
             from_us: now_us,
             #[cfg(feature = "link-times")]
             moved_us: now_us,
@@ -756,14 +762,26 @@ impl Spending {
         self.deadline.left_us()
     }
 
-    /// How long the send may still wait on a link that states `own_us` for its whole wait and
-    /// `window_us` for its window with no progress, either `None` for the session's.
-    #[cfg(feature = "link-times")]
-    fn left_on(&self, own_us: Option<u64>, window_us: Option<u64>) -> u64 {
-        self.deadline.left_on_link(
-            own_us.map(|own_us| (own_us, self.at_us.saturating_sub(self.from_us))),
+    /// How long the send may still wait on a link whose lease leaves its KeepAlive
+    /// `lease_left_us` and that states `own_us` for its whole wait and `window_us` for its window
+    /// with no progress, either `None` for the session's. The lease bounds the whole wait, what the
+    /// fragments of a droppable message add to it and what the link states with it.
+    #[cfg(feature = "link-settings")]
+    fn left_on(
+        &self,
+        lease_left_us: u64,
+        #[cfg(feature = "link-times")] own_us: Option<u64>,
+        #[cfg(feature = "link-times")] window_us: Option<u64>,
+    ) -> u64 {
+        let waited_us = self.at_us.saturating_sub(self.from_us);
+        #[cfg(feature = "link-times")]
+        let left_us = self.deadline.left_on_link(
+            own_us.map(|own_us| (own_us, waited_us)),
             window_us.map(|window_us| (window_us, self.at_us.saturating_sub(self.moved_us))),
-        )
+        );
+        #[cfg(not(feature = "link-times"))]
+        let left_us = self.left_us();
+        left_us.min(lease_left_us.saturating_sub(waited_us))
     }
 }
 
@@ -916,7 +934,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let behind = waiting.stand(&no_room);
             let mut owing = Owing::default();
             // The links whose own wait is spent before another's, for a pass of their own.
-            #[cfg(feature = "link-times")]
+            #[cfg(feature = "link-settings")]
             let mut ended = Again::outside_the_lines(DroppedOn::none(mark), true);
             let Some(left_us) = self.spend_at_links(
                 wait,
@@ -924,7 +942,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(&mut owing),
                 #[cfg(wz_holds_chains)]
                 &untold,
-                #[cfg(feature = "link-times")]
+                #[cfg(feature = "link-settings")]
                 (&mut no_room, &mut ended.faces),
             ) else {
                 #[cfg(wz_waits_find_lost)]
@@ -960,7 +978,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None,
                 #[cfg(wz_holds_chains)]
                 &untold,
-                #[cfg(feature = "link-times")]
+                #[cfg(feature = "link-settings")]
                 (&mut no_room, &mut ended.faces),
             ) else {
                 #[cfg(wz_waits_find_lost)]
@@ -970,16 +988,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let spent = left_us == 0;
             // A link whose own wait is spent before the others' is settled by a pass of its own,
             // as the last pass settles every link, and the send goes on waiting on the rest.
-            #[cfg(feature = "link-times")]
+            #[cfg(feature = "link-settings")]
             let apart = !ended.faces.is_empty() && !no_room.is_empty() && !wait.ends_whole();
-            #[cfg(not(feature = "link-times"))]
+            #[cfg(not(feature = "link-settings"))]
             let apart = false;
             // A send whose wait is spent is owed no room any more, and holds no send behind it.
             if spent && !apart {
                 waiting.leave_every_line();
             }
             let again = waiting.again();
-            #[cfg(feature = "link-times")]
+            #[cfg(feature = "link-settings")]
             let again = if apart { Some(&ended) } else { again };
             let Some(again) = again else {
                 return PassesEnded::Done;
@@ -1109,10 +1127,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the wait to come (`owing`), or, the wait made (`None`), made to write it, and the wait
     /// spent up to the session's clock then (`Spending::after_pass`; `spending` is made by the
     /// first hold, at that clock). How long the send may still wait, or `None` once the session
-    /// is closed. Under `link-times` each of the faces waited on, the first of `faces`, is waited
-    /// on for the wait its link's statement names (`LinkSettings::send_ms`), or else for the
-    /// message's, and the send for the least left of them: the wait made, a face it is spent on
-    /// goes to the second. A wait in which a link of `untold` was told its declarations on spends
+    /// is closed. Under `link-settings` each of the faces waited on, the first of `faces`, is
+    /// waited on within what its link's lease leaves its KeepAlive, for the wait its statement
+    /// names (`LinkSettings::send_ms`) or else for the message's, and the send for the least left of
+    /// them: the wait made, a face it is spent on goes to the second. A wait in which a link of `untold` was told its declarations on spends
     /// nothing (`Self::tells_on`): the deadline is whole again after it.
     // Out of line: a wait takes the session before it and after it.
     #[cfg(all(wz_send_waits, not(wz_one_link)))]
@@ -1123,9 +1141,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         spending: &mut Option<Spending>,
         owing: Option<&mut Owing>,
         #[cfg(wz_holds_chains)] untold: &DroppedOn,
-        #[cfg(feature = "link-times")] faces: (&mut DroppedOn, &mut DroppedOn),
+        #[cfg(feature = "link-settings")] faces: (&mut DroppedOn, &mut DroppedOn),
     ) -> Option<u64> {
-        #[cfg(feature = "link-times")]
+        #[cfg(feature = "link-settings")]
         let waited_out = owing.is_none();
         let core = self.live()?;
         #[cfg(not(wz_runtime_link_owes))]
@@ -1168,9 +1186,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Spending::new(
                 wait.deadline(
                     &config.tx_queue,
-                    config.lease_ms,
-                    &config.keep_alive,
-                    core.0.engine.policy.keep_alive_pace(),
+                    || {
+                        #[cfg(feature = "link-settings")]
+                        {
+                            self.longest_lease_ms(&core.0, faces.0)
+                        }
+                        #[cfg(not(feature = "link-settings"))]
+                        config.lease_ms
+                    },
+                    #[cfg(not(feature = "link-settings"))]
+                    || Self::session_lease_left_us(&core.0),
                 ),
                 now_us,
             )
@@ -1180,22 +1205,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(at) = wait.reply_at.checked_sub(1) {
             let queue = &config.tx_queue;
             let (close_us, window_us) = (queue.wait_before_close_us, queue.no_progress_us);
+            #[cfg(feature = "link-settings")]
+            let lease_left_us = self.lease_left_on(&core.0, at);
             // What its peer acknowledged is read under the link's send place, which is taken before
             // the session's lock.
             drop(core);
-            return Some(self.reply_left_us(at, spending, close_us, window_us));
+            return Some(self.reply_left_us(
+                at,
+                spending,
+                close_us,
+                window_us,
+                #[cfg(feature = "link-settings")]
+                lease_left_us,
+            ));
         }
-        // A set that names every face names no place to read a link's own wait at.
-        #[cfg(feature = "link-times")]
-        if wait.waits_by_link() && !faces.0.is_every() {
+        #[cfg(feature = "link-settings")]
+        if wait.waits_by_link() {
             let (waited, ended) = faces;
+            // A set that names every face names no place to read a link's own wait at.
+            if waited.is_every() {
+                return Some(spending.left_on(
+                    Self::session_lease_left_us(&core.0),
+                    #[cfg(feature = "link-times")]
+                    None,
+                    #[cfg(feature = "link-times")]
+                    None,
+                ));
+            }
             let (mut least_us, mut from) = (u64::MAX, 0);
             while let Some(at) = waited.next_from(from) {
                 from = at.saturating_add(1);
+                #[cfg(feature = "link-times")]
                 let face = self.direct.get(at);
-                let own_us = face.and_then(|face| face.stated_send_wait_us());
-                let window_us = face.and_then(|face| face.stated_no_progress_us());
-                let left_us = spending.left_on(own_us, window_us);
+                let left_us = spending.left_on(
+                    self.lease_left_on(&core.0, at),
+                    #[cfg(feature = "link-times")]
+                    face.and_then(|face| face.stated_send_wait_us()),
+                    #[cfg(feature = "link-times")]
+                    face.and_then(|face| face.stated_no_progress_us()),
+                );
                 if left_us == 0 && waited_out {
                     ended.insert(at);
                     waited.set(at, false);
@@ -1205,6 +1253,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Some(least_us);
         }
         Some(spending.left_us())
+    }
+
+    /// What the session's own lease leaves its KeepAlive (`KeepAliveConf::lease_left_us`): the bound
+    /// of a wait on what is no one link of a face's.
+    fn session_lease_left_us(core: &super::EngineState<L, C, Abi>) -> u64 {
+        let config = &core.engine.config;
+        let pace = core.engine.policy.keep_alive_pace();
+        config.keep_alive.lease_left_us(config.lease_ms, pace)
+    }
+
+    /// What the lease of the link of the face at place `at` leaves its KeepAlive
+    /// (`SessionLinkActions::lease_left_us`), which a wait made in the link's own send is bounded
+    /// by too; the session's for a group and for a link that went.
+    #[cfg(feature = "link-settings")]
+    fn lease_left_on(&self, core: &super::EngineState<L, C, Abi>, at: usize) -> u64 {
+        self.of_waited_link(core, at, |link| link.lease_left_us())
+            .unwrap_or_else(|| Self::session_lease_left_us(core))
+    }
+
+    /// The longest lease a link of `waited` advertises, the session's among them where one of them
+    /// is no link of a face's or none is named.
+    #[cfg(feature = "link-settings")]
+    fn longest_lease_ms(&self, core: &super::EngineState<L, C, Abi>, waited: &DroppedOn) -> u64 {
+        let session_ms = core.engine.config.lease_ms;
+        if waited.is_every() {
+            return session_ms;
+        }
+        let (mut longest_ms, mut from) = (None, 0);
+        while let Some(at) = waited.next_from(from) {
+            from = at.saturating_add(1);
+            let lease_ms = self.of_waited_link(core, at, |link| link.own_lease_ms());
+            longest_ms = longest_ms.max(Some(lease_ms.unwrap_or(session_ms)));
+        }
+        longest_ms.unwrap_or(session_ms)
     }
 
     /// How long a reply of the program's own thread may still wait for the room of the link at place
@@ -1232,16 +1314,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         spending: &mut Spending,
         close_us: u64,
         window_us: Option<u64>,
+        #[cfg(feature = "link-settings")] lease_left_us: u64,
     ) -> u64 {
-        #[cfg(not(feature = "link-times"))]
+        #[cfg(not(feature = "link-settings"))]
         let own_left_us = spending.left_us();
+        #[cfg(all(feature = "link-settings", not(feature = "link-times")))]
+        let own_left_us = spending.left_on(lease_left_us);
         #[cfg(feature = "link-times")]
         let (own_left_us, close_us, window_us) = {
             let face = self.direct.get(at);
             let own_us = face.and_then(|face| face.stated_send_wait_us());
             let own_window_us = face.and_then(|face| face.stated_no_progress_us());
             (
-                spending.left_on(own_us, own_window_us),
+                spending.left_on(lease_left_us, own_us, own_window_us),
                 own_us.unwrap_or(close_us),
                 own_window_us.or(window_us),
             )
@@ -1790,9 +1875,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 mod tests {
     use super::{LegFate, SendWait, Spending};
     use wz_session_core::limits::SessionLimits;
-    use wz_session_core::policy::KeepAlivePace::Tick;
+    use wz_session_core::policy::KeepAlivePace::{self, Tick};
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::session_init_params::{KeepAliveConf, TxQueueConf};
+    use wz_session_core::tx_deadline::PushDeadline;
 
     /// zenoh-pico's keep-alive, three in a lease.
     const PICO: KeepAliveConf = KeepAliveConf::PICO;
@@ -1822,10 +1908,45 @@ mod tests {
         }
     }
 
+    /// The deadline of `wait` under the queue `conf` in a session of the lease `lease_ms`, zenoh-pico's
+    /// keep-alive paced by `pace`.
+    fn deadline(
+        wait: &SendWait,
+        conf: &TxQueueConf,
+        lease_ms: u64,
+        pace: KeepAlivePace,
+    ) -> PushDeadline {
+        let _ = pace;
+        wait.deadline(
+            conf,
+            || lease_ms,
+            #[cfg(not(feature = "link-settings"))]
+            || PICO.lease_left_us(lease_ms, pace),
+        )
+    }
+
+    /// How long `spending` has left on a link of the lease `lease_ms` that states no time, the
+    /// keep-alive as [`deadline`]'s.
+    fn left_under(spending: &Spending, lease_ms: u64, pace: KeepAlivePace) -> u64 {
+        #[cfg(feature = "link-settings")]
+        return spending.left_on(
+            PICO.lease_left_us(lease_ms, pace),
+            #[cfg(feature = "link-times")]
+            None,
+            #[cfg(feature = "link-times")]
+            None,
+        );
+        #[cfg(not(feature = "link-settings"))]
+        {
+            let _ = (lease_ms, pace);
+            spending.left_us()
+        }
+    }
+
     /// A blocking send's wait under a window of 500 us, read at the first pass that found no room
     /// at 10 us, as `until_room` reads it.
     fn windowed(wait: &SendWait) -> Spending {
-        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60_000, &PICO, Tick), 10);
+        let mut spending = Spending::new(deadline(wait, &queue(Some(500)), 60_000, Tick), 10);
         spending.after_pass(10, wait);
         spending
     }
@@ -1840,22 +1961,37 @@ mod tests {
         let wait = SendWait::of(false);
         wait.kept(None, Some(1));
         let mut spending = windowed(&wait);
-        assert_eq!(spending.left_on(None, None), spending.left_us(), "CONTROL");
-        assert_eq!(spending.left_on(None, Some(200)), 200, "its own window");
+        /// What a lease longer than every wait here leaves.
+        const LEFT: u64 = 60_000_000;
+        assert_eq!(
+            spending.left_on(LEFT, None, None),
+            spending.left_us(),
+            "CONTROL"
+        );
+        assert_eq!(
+            spending.left_on(LEFT, None, Some(200)),
+            200,
+            "its own window"
+        );
         wait.kept(Some(1), Some(2));
         spending.after_pass(310, &wait);
         assert_eq!(
-            spending.left_on(None, Some(200)),
+            spending.left_on(LEFT, None, Some(200)),
             200,
             "whole again from the pass that moved"
         );
         wait.kept(Some(2), Some(2));
         spending.after_pass(460, &wait);
-        assert_eq!(spending.left_on(None, Some(200)), 50);
+        assert_eq!(spending.left_on(LEFT, None, Some(200)), 50);
         assert_eq!(
-            spending.left_on(Some(400), Some(1_000)),
+            spending.left_on(LEFT, Some(400), Some(1_000)),
             0,
             "its own whole wait, from the first pass at 10"
+        );
+        assert_eq!(
+            spending.left_on(500, Some(5_000), Some(1_000)),
+            50,
+            "what its lease leaves, from the first pass at 10, over a longer wait it states"
         );
     }
 
@@ -1976,7 +2112,7 @@ mod tests {
     fn a_wait_to_the_end_ends_only_a_lease_after_the_last_fragment_left() {
         let wait = SendWait::of(false);
         wait.go_to_the_end();
-        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60, &PICO, Tick), 0);
+        let mut spending = Spending::new(deadline(&wait, &queue(Some(500)), 60, Tick), 0);
         for (sent, at) in [(1, 50_000), (2, 100_000), (3, 150_000)] {
             wait.kept(Some(sent - 1), Some(sent));
             spending.after_pass(at, &wait);
@@ -2002,7 +2138,7 @@ mod tests {
         assert!(!wait.turned_to_the_end());
         wait.go_to_the_end();
         assert!(wait.turned_to_the_end());
-        let spending = Spending::new(wait.deadline(&queue(Some(500)), 60, &PICO, Tick), 5_000);
+        let spending = Spending::new(deadline(&wait, &queue(Some(500)), 60, Tick), 5_000);
         assert_eq!(spending.left_us(), 60_000, "a whole lease");
         assert!(!wait.turned_to_the_end(), "read once");
     }
@@ -2018,10 +2154,11 @@ mod tests {
         use wz_session_core::policy_binding::PolicyValue;
 
         let blocking = SendWait::of(false);
-        let whole = Spending::new(blocking.deadline(&queue(None), 60_000, &PICO, Tick), 0);
-        assert_eq!(whole.left_us(), 2_000);
+        let whole = Spending::new(deadline(&blocking, &queue(None), 60_000, Tick), 0);
+        assert_eq!(left_under(&whole, 60_000, Tick), 2_000);
         let leased = [Tick, AfterLastSend].map(|pace| {
-            Spending::new(blocking.deadline(&queue(None), 3, &PICO, pace), 0).left_us()
+            let spending = Spending::new(deadline(&blocking, &queue(None), 3, pace), 0);
+            left_under(&spending, 3, pace)
         });
         assert_eq!(
             leased,
@@ -2033,7 +2170,7 @@ mod tests {
         );
 
         let droppable = SendWait::of(true);
-        let mut drop = Spending::new(droppable.deadline(&queue(Some(50)), 60_000, &PICO, Tick), 0);
+        let mut drop = Spending::new(deadline(&droppable, &queue(Some(50)), 60_000, Tick), 0);
         drop.after_pass(0, &droppable);
         assert_eq!(drop.left_us(), 100, "the window bounds no droppable wait");
         droppable.kept(None, Some(1));

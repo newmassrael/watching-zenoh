@@ -1069,9 +1069,10 @@ fn a_links_own_wait_for_room_bounds_its_droppable_put() {
     });
 }
 
-/// A lease whose KeepAlives leave a send less than either of a queue's waits here, in milliseconds.
+/// A lease shorter than either of a queue's waits here, in milliseconds: what it leaves a send is
+/// shorter still, at either pace of the KeepAlives.
 #[cfg(feature = "link-settings")]
-const SHORT_LEASE_MS: u64 = 600;
+const SHORT_LEASE_MS: u64 = 300;
 
 /// A put waits for a link's room within what the lease that link advertises leaves its KeepAlive
 /// (`SessionLinkActions::lease_left_us`), and not what the session's would: a link of the shorter
