@@ -19,18 +19,33 @@ const ROWS: LossRows<core::ffi::c_int, 3, 4> = socket_rows(
     libc::EMSGSIZE,
     libc::EAGAIN,
     libc::ENOBUFS,
-    [libc::EBADF, libc::ENOTSOCK, libc::EPIPE, libc::ENODEV],
+    [libc::EBADF, libc::ENOTSOCK, libc::EPIPE, NO_DEVICE],
 );
+
+/// The code of a socket whose interface is no longer there ([`of_group_send`]).
+#[cfg(unix)]
+const NO_DEVICE: core::ffi::c_int = libc::ENODEV;
+
+/// See the POSIX form: Winsock has no code of its own for it, and this one, of the system's codes
+/// below Winsock's, is no answer of its calls.
+#[cfg(windows)]
+const NO_DEVICE: core::ffi::c_int =
+    windows_sys::Win32::Foundation::ERROR_DEV_NOT_EXIST as core::ffi::c_int;
 
 /// Winsock's numbers for the rows.
 #[cfg(windows)]
-const ROWS: LossRows<core::ffi::c_int, 3, 3> = {
+const ROWS: LossRows<core::ffi::c_int, 3, 4> = {
     use windows_sys::Win32::Networking::WinSock as ws;
     socket_rows(
         ws::WSAEMSGSIZE,
         ws::WSAEWOULDBLOCK,
         ws::WSAENOBUFS,
-        [ws::WSANOTINITIALISED, ws::WSAENOTSOCK, ws::WSAESHUTDOWN],
+        [
+            ws::WSANOTINITIALISED,
+            ws::WSAENOTSOCK,
+            ws::WSAESHUTDOWN,
+            NO_DEVICE,
+        ],
     )
 };
 
@@ -38,6 +53,45 @@ const ROWS: LossRows<core::ffi::c_int, 3, 3> = {
 /// alone and why, or `None` for a socket that sends no more.
 pub(crate) fn lost_datagram(code: core::ffi::c_int) -> Option<DatagramLoss> {
     ROWS.lost(code)
+}
+
+/// What a socket bound to `from` tells of a send to a group its host refused with `code`: that its
+/// interface is no longer there, which ends it, where no interface of the host holds `from` or
+/// `left` says that the one it sends by is gone; `code` otherwise, a socket bound to the wildcard
+/// and a host whose table is unread among them.
+///
+/// A host refuses such a send as it refuses one for want of a route, for as long as the address is
+/// on no interface, and a route comes back where this does not: the group's membership went with
+/// the interface, so the socket that joined it hears nothing even of an interface that comes back,
+/// and one that comes back at another address never takes a send of this socket again. zenoh-pico
+/// reads the interface's address anew each time it opens the group
+/// (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+/// `unsigned long addrlen = __get_ip_from_iface(iface, rep._iptcp->ai_family, &lsockaddr);`).
+// Out of line and cold: read at a refused send alone.
+#[cfg(feature = "host-multicast")]
+#[cold]
+#[inline(never)]
+pub(crate) fn of_group_send(
+    code: core::ffi::c_int,
+    from: core::net::IpAddr,
+    left: impl FnOnce() -> bool,
+) -> core::ffi::c_int {
+    use crate::interfaces::{interface_indices_of_address, Kept};
+    let on_none = || {
+        !from.is_unspecified()
+            && matches!(
+                interface_indices_of_address(from, &mut [0]),
+                Ok(Kept {
+                    len: 0,
+                    more: false
+                })
+            )
+    };
+    if lost_datagram(code) == Some(DatagramLoss::Refused) && (left() || on_none()) {
+        NO_DEVICE
+    } else {
+        code
+    }
 }
 
 /// The cause a link ends for at a send refused with the host's code `code`, where the socket sends
@@ -117,9 +171,48 @@ mod tests {
             assert_eq!(lost_datagram(code), Some(DatagramLoss::Refused), "{code}");
             assert_eq!(ended_by(code), None, "{code}");
         }
-        for code in [ws::WSANOTINITIALISED, ws::WSAENOTSOCK, ws::WSAESHUTDOWN] {
+        for code in [
+            ws::WSANOTINITIALISED,
+            ws::WSAENOTSOCK,
+            ws::WSAESHUTDOWN,
+            NO_DEVICE,
+        ] {
             assert_eq!(lost_datagram(code), None, "{code}: the socket has ended");
             assert_eq!(ended_by(code), Some(LostCause::OsError(code)));
+        }
+    }
+
+    /// A send to a group its host refused for no reason of the datagram's tells that the socket's
+    /// interface is gone where no interface holds the address it is bound to, or where the one it
+    /// sends by left: the documentation addresses are on no host. Bound to an address the host
+    /// holds, or to the wildcard, it tells the host's own code, and so does a send with no room,
+    /// whatever the address. Turned red by a rule that reads the address of no refused send, and by
+    /// one that ends a socket whose address stands.
+    #[cfg(all(unix, feature = "host-multicast"))]
+    #[test]
+    fn a_group_send_refused_from_an_address_that_left_the_host_ends_its_socket() {
+        use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+        let gone = [
+            IpAddr::from(Ipv4Addr::new(192, 0, 2, 1)),
+            IpAddr::from(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+        ];
+        let stands = [
+            IpAddr::from(Ipv4Addr::LOCALHOST),
+            IpAddr::from(Ipv4Addr::UNSPECIFIED),
+            IpAddr::from(Ipv6Addr::UNSPECIFIED),
+        ];
+        for from in gone {
+            let told = of_group_send(libc::ENETUNREACH, from, || false);
+            assert_eq!(lost_datagram(told), None, "{from}");
+            let told = of_group_send(libc::ENOBUFS, from, || true);
+            assert_eq!(told, libc::ENOBUFS, "{from}: no room");
+        }
+        for from in stands {
+            let told = of_group_send(libc::ENETUNREACH, from, || false);
+            assert_eq!(told, libc::ENETUNREACH, "{from}");
+            let told = of_group_send(libc::ENETUNREACH, from, || true);
+            assert_eq!(lost_datagram(told), None, "{from}: its interface left");
         }
     }
 

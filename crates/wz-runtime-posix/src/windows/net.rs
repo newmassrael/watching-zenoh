@@ -524,7 +524,15 @@ impl DatagramSocket for WindowsUdpSocket {
         if sent == len {
             Ok(())
         } else {
-            Err(WindowsNetError::Send(sent, last_error()))
+            let code = last_error();
+            #[cfg(feature = "host-multicast")]
+            let code = if to.ip().is_multicast() {
+                // The host is asked by the address alone, for either family.
+                crate::datagram_loss::of_group_send(code, self.local().ip(), || false)
+            } else {
+                code
+            };
+            Err(WindowsNetError::Send(sent, code))
         }
     }
 
