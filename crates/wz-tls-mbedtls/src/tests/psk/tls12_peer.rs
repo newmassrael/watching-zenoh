@@ -81,6 +81,39 @@ fn a_listener_that_takes_tls12_meets_a_dial_of_tls12_alone() {
     carry(&mut server, &end, &mut peer);
 }
 
+/// How a listener that takes TLS 1.2 ends the handshake of a peer of `key` named `identity`: its
+/// error, and what it sent after its hello.
+fn refusal_of(key: &[u8], identity: &[u8]) -> (Result<Step<()>, TlsError>, Vec<u8>) {
+    let psk = Psk::new(&KEY, IDENTITY).unwrap();
+    let (to_server, to_client) = (Ring::default(), Ring::default());
+    let end = End {
+        out: &to_client,
+        inn: &to_server,
+    };
+    let mut peer = Tls12Peer::new(key, identity, Pipe(end.out), Pipe(end.inn));
+    let mut server =
+        Session::<End<'_>>::open_psk(Role::Server, &psk, PskVersions::FromTls12).unwrap();
+    peer.ask().unwrap();
+    assert_eq!(server.handshake(&end), Ok(Step::Wait(Want::Read)));
+    peer.exchange().unwrap();
+    let ended = server.handshake(&end);
+    let sent = to_client.bytes.borrow().iter().copied().collect();
+    (ended, sent)
+}
+
+/// On TLS 1.2 too a peer of a name the listener does not know is refused as one of another key is,
+/// at the peer's Finished with the same answer (RFC 4279 section 2). Turned red by a listener that
+/// answers the name (`psk_named` in `csrc/wz_tls.c`).
+#[test]
+fn on_tls12_a_name_the_listener_does_not_know_is_refused_as_another_key_is() {
+    let _library = library();
+    let another_key = refusal_of(b"fedcba9876543210", IDENTITY);
+    assert!(another_key.0.is_err());
+    for name in [&b"wz-nodf"[..], b"a name of another length"] {
+        assert_eq!(refusal_of(&KEY, name), another_key, "{name:?}");
+    }
+}
+
 /// What a dial that takes `versions` comes to against a listener that answers on TLS 1.2 with a
 /// random that ends in `tail`: met, its data carried both ways, or the dial's own error.
 fn dial_of_a_tls12_listener(versions: PskVersions, tail: &[u8; 8]) -> Result<(), TlsError> {

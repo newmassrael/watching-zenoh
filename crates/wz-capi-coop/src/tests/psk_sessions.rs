@@ -17,6 +17,7 @@ use wz_platform::tls_material::{
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::NoDial;
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -290,6 +291,42 @@ fn a_dial_of_another_name_or_another_key_opens_no_session() {
             let own = dialling(&sim, &endpoint, (KEY, NAME));
             assert!(own.is_ok(), "CONTROL: {scheme}: {:?}", own.err());
         }
+    });
+}
+
+/// What a dial of the key and the name `own` meets at a `dtls/` listener that refuses it: the kind
+/// and the length of each datagram the listener sent, and how long the open took, in milliseconds.
+fn refused_dtls_dial(seed: u64, own: (&[u8], &[u8])) -> (Vec<(u8, usize)>, u64) {
+    let sim = Sim::new(seed);
+    sim.keep_datagrams();
+    sim.spend_idle_waits();
+    let (listener, endpoint) = listening(&sim, "dtls");
+    let _listens = sim.beside(&listener);
+    let began_us = sim.clock().now_us();
+    assert!(dialling(&sim, &endpoint, own).is_err());
+    let took_ms = (sim.clock().now_us() - began_us) / 1_000;
+    let sent = sim.kept_datagrams();
+    let sent = sent.iter().filter(|sent| sent.from.ip() == LISTENER);
+    let shape = sent.map(|sent| (sent.bytes[0], sent.bytes.len()));
+    (shape.collect(), took_ms)
+}
+
+/// A dial of a name the `dtls/` listener does not know ends as one of another key does: the
+/// listener sends the same datagrams, none of them an alert (RFC 6347 section 4.1.2.7), and the
+/// dial waits as long, so nothing tells a stranger which names there are. Turned red by a listener
+/// that says it knows no such name (`psk_named` in `wz-tls-mbedtls`'s `csrc/wz_tls.c`).
+#[test]
+fn a_dtls_dial_of_an_unknown_name_ends_as_one_of_another_key_does() {
+    const ALERT: u8 = 21;
+    each_seed(|seed| {
+        let another_key = refused_dtls_dial(seed, (OTHER_KEY, NAME));
+        let answers = &another_key.0;
+        assert!(!answers.is_empty(), "CONTROL: the listener's own flight");
+        assert!(
+            answers.iter().all(|(kind, _)| *kind != ALERT),
+            "{answers:?}"
+        );
+        assert_eq!(refused_dtls_dial(seed, (KEY, b"wz-nodf")), another_key);
     });
 }
 
