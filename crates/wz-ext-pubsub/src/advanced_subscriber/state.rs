@@ -970,6 +970,10 @@ impl SourceState {
     /// the subscriber recovers holes or not, as nothing but the room was short.
     #[cfg(feature = "advanced-recovery")]
     const LET_GO: Marks = Marks(1 << 1);
+    /// The get of what was let go of so is out or owed: it is no hole's, so it is asked again where its
+    /// node was not reached though the subscriber recovers none, and what is held waits for it.
+    #[cfg(feature = "advanced-recovery")]
+    const FILLS: Marks = Marks(1 << 2);
 
     /// This sequenced source's periodic job was asked to start, where the machine runs one per
     /// source (`State::SOURCE_JOBS`): asked once, as zenoh-pico spawns it once, a refused start not
@@ -1365,6 +1369,7 @@ impl SourceState {
         {
             self.marks.set(Self::ASKED_WHOLE, false);
             self.went.set(Self::LET_GO, false);
+            self.went.set(Self::FILLS, false);
         }
         #[cfg(feature = "engine-host")]
         {
@@ -1377,7 +1382,8 @@ impl SourceState {
     #[cfg(feature = "advanced-recovery")]
     fn asks(&mut self, open: bool) -> Option<u32> {
         let from = self.last_sn().map(|sn| sn.wrapping_add(1));
-        let whole = open && self.held.len() != 0 && from.is_some();
+        let waits = self.held.len() != 0 || self.went.has(Self::FILLS);
+        let whole = open && waits && from.is_some();
         self.marks.set(Self::ASKED_WHOLE, whole);
         self.asked_from = from.unwrap_or(0);
         from
@@ -1937,8 +1943,7 @@ impl Outlet<'_> {
         }
         if numbered && self.overflow == Overflow::RefuseNew {
             // An answer to the get that asked for the hole, and nothing held before it.
-            let whole = state.pending_queries != 0 && state.marks.has(SourceState::ASKED_WHOLE);
-            if !live && whole && state.held.len() == 0 {
+            if !live && state.went.has(SourceState::FILLS) && state.held.len() == 0 {
                 return Hold::First;
             }
             state.went.set(SourceState::LET_GO, true);
@@ -2947,13 +2952,11 @@ impl State {
             return None;
         }
         state.pending_queries += 1;
+        state.went.set(SourceState::FILLS, let_go);
         let from_sn = state.asks(true);
         if let_go {
-            // Whatever was let go of was put by now, held behind it or not, and the live samples that come
-            // before the answer begins wait for it as those that come after.
-            let known = from_sn.is_some();
-            state.marks.set(SourceState::ASKED_WHOLE, known);
-            state.marks.set(SourceState::ANSWERS, known);
+            // The live samples that come before the answer begins wait for it as those that come after.
+            state.marks.set(SourceState::ANSWERS, from_sn.is_some());
         }
         Some(RecoveryRequest {
             source: *source,
@@ -3381,9 +3384,7 @@ impl State {
                 Some(last) => {
                     let sn = sn_of(key);
                     let past = sn != last.wrapping_add(1) && sn_follows(last, sn);
-                    let asked =
-                        state.pending_queries != 0 && state.marks.has(SourceState::ASKED_WHOLE);
-                    if retransmission || asked {
+                    if retransmission || state.went.has(SourceState::FILLS) {
                         past.then_some(usize::MAX)
                     } else {
                         (past && (holds || state.waits(&source, held_for_history)))
@@ -3578,6 +3579,7 @@ impl State {
         let may_flush = may_flush && !history_pending;
         if may_flush {
             state.marks.set(SourceState::SECOND_GET, false);
+            state.went.set(SourceState::FILLS, false);
             if !answered {
                 state.went.set(SourceState::LET_GO, false);
             }
@@ -4531,10 +4533,12 @@ impl State {
     }
 
     /// What is asked again for the source `tag` names, a get of its own not having reached the node
-    /// that keeps it: none for what a subscriber that recovers nothing would ask as a hole.
+    /// that keeps it: none for what a subscriber that recovers nothing would ask as a hole, but for what
+    /// went for the room.
     #[cfg(feature = "engine-host")]
     pub(super) fn asks_unasked(&mut self, tag: SourceTag) -> Option<AskedMore> {
-        let recovers = self.retransmission;
+        let (_, state) = self.sources.tagged_mut(tag)?;
+        let recovers = self.retransmission || state.went.has(SourceState::FILLS);
         self.asked_more(tag)
             .filter(|asked| recovers || matches!(asked, AskedMore::History(_)))
     }
@@ -4570,7 +4574,8 @@ impl State {
     /// have been over ([`Self::note_asking`]), the count the call would give back kept. Not owed,
     /// which the answer says, once that is past, for a source that holds nothing back, whose next
     /// sample asks, for a hole of a subscriber that recovers none, and for a first sample another get
-    /// of every publisher's history is out for.
+    /// of every publisher's history is out for. What went for the room is owed, held behind or not and
+    /// recovered or not.
     #[cfg(feature = "engine-host")]
     pub(super) fn owe_to_node(&mut self, tag: SourceTag, now_ms: u64) -> bool {
         let (recovers, history) = (self.retransmission, self.global_pending_queries != 0);
@@ -4579,8 +4584,11 @@ impl State {
         };
         let by = state.owed_by;
         let owes = matches!(state.owed, Owes::Nothing | Owes::Answer)
-            && state.held.len() != 0
-            && if state.delivers() { recovers } else { !history }
+            && if state.went.has(SourceState::FILLS) {
+                true
+            } else {
+                state.held.len() != 0 && if state.delivers() { recovers } else { !history }
+            }
             && !is_come(by, now_ms);
         if owes {
             state.owed = Owes::Node;
@@ -4691,7 +4699,8 @@ impl State {
             let by = state.owed_by;
             let left = by.wrapping_sub(now_ms as u32);
             if state.owed == Owes::Node {
-                if is_come(by, now_ms) || state.held.len() == 0 {
+                let waits = state.held.len() != 0 || state.went.has(SourceState::FILLS);
+                if is_come(by, now_ms) || !waits {
                     state.owed = Owes::Nothing;
                     return Some(Owed::Unanswered(tag));
                 }
