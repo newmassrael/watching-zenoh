@@ -1214,7 +1214,7 @@ fn a_callbacks_reply_waits_behind_the_one_already_in_the_line() {
             room_again(STAND_IN_AT);
             let began = clock.now_us();
             let came = reply_own(engine, query, row, &[2; LONG]);
-            into.lock().unwrap().push((came, clock.now_us() - began));
+            *into.lock().unwrap() = Some((came, clock.now_us() - began));
         });
         sim.steps_until(&engine, 0, "the router to see each queryable", || {
             router.seen(|s| s.declares) >= 3
@@ -1234,12 +1234,12 @@ fn a_callbacks_reply_waits_behind_the_one_already_in_the_line() {
         for made in 0..MOST {
             let came = reply_kept(&engine, row, "demo/held/a", &[1; 512]);
             // The callback spent the wait of the one it ran inside as well as its own.
-            if !told.lock().unwrap().is_empty() {
+            if told.lock().unwrap().is_some() {
                 break;
             }
             assert_eq!(came, Ok(()), "reply {made}, seed {seed:#x}");
         }
-        let (behind, waited) = told.lock().unwrap().pop().expect("the callback answered");
+        let (behind, waited) = told.lock().unwrap().take().expect("the callback answered");
         assert_eq!(behind, Ok(()), "seed {seed:#x}");
         assert!(waited >= WAIT_US / 2, "{waited} us, seed {seed:#x}");
         engine.release_query(row);
