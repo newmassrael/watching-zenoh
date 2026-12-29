@@ -986,6 +986,8 @@ fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
     let own = raw(near.input_wait());
     set_buffer(own, sys::SO_SNDBUF, 1 << 20);
     let link = session_link(near);
+    // As a session's link is told: one told none hears a peer's silence as over at once.
+    link.set_lease(10_000);
     let frame = [0x5au8; 1000];
     for _ in 0..FRAMES {
         assert_eq!(
