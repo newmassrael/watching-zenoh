@@ -6,6 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use super::*;
 use crate::transfer_message::Numbers;
@@ -1640,9 +1641,7 @@ fn told_of_messages(receiver: &mut Endpoint<'_, '_>, now_ms: u64) -> (Vec<Vec<u8
 
 /// The rest of a message that failed by its silence is no message, however long it goes on: every
 /// piece under its name joins nothing up to the one that says it is the last, whether the program
-/// has heard of the failure or not. The message after it under the same name is whole. Turned red
-/// by a piece that opens a message under the name of one that failed (`PlaceSlot::is_cut_short`),
-/// or by one that goes on being passed over past the last.
+/// has heard of the failure or not. The message after it under the same name is whole.
 #[test]
 fn the_rest_of_a_silent_message_is_not_taken_for_one() {
     let plan = arriving_to_a_last();
@@ -1660,7 +1659,7 @@ fn the_rest_of_a_silent_message_is_not_taken_for_one() {
             failed = told_of_messages(&mut receiver, lease_ms).1;
         }
         // Each less than the time the name stays after the one before it.
-        let mut now_ms = 0;
+        let mut now_ms = lease_ms;
         for last in [false, false, true] {
             now_ms += lease_ms * 2 - 1;
             receiver.poll(now_ms);
@@ -1668,7 +1667,9 @@ fn the_rest_of_a_silent_message_is_not_taken_for_one() {
         }
         let (received, more) = told_of_messages(&mut receiver, now_ms);
         failed.extend(more);
-        assert_eq!((received, failed), (vec![], vec![Failure::Lease]));
+        // Once for the message, and where the program knew by then, once for what was passed over.
+        let told = vec![Failure::Lease; 1 + usize::from(told_first)];
+        assert_eq!((received, failed), (vec![], told));
         hear(&mut receiver, b"stop, ", false, now_ms);
         hear(&mut receiver, b"ready", true, now_ms);
         let (received, failed) = told_of_messages(&mut receiver, now_ms);
@@ -1676,9 +1677,143 @@ fn the_rest_of_a_silent_message_is_not_taken_for_one() {
     }
 }
 
-/// A name whose message failed is let go of once nothing under it was heard for twice its lease:
-/// a message that never says its last piece keeps the next one out no longer. Turned red by a name
-/// kept past that time.
+/// A message sent again under the name of one that failed before its last piece came cannot be told
+/// from the rest of that one, and is passed over: the program is told of a failure when its last
+/// piece is, though the message after it takes the place before the program asks.
+#[test]
+fn a_message_passed_over_under_a_failed_name_is_told_as_a_failure() {
+    let plan = arriving_to_a_last();
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let lease_ms = receiver.options.lease_ms;
+    let piece = arriving(&plan, 7, b"drive, ", false);
+    assert_eq!(receiver.receive(0, &piece, None, 0), Ok(()));
+    receiver.poll(lease_ms);
+    let told = told_of_messages(&mut receiver, lease_ms);
+    assert_eq!(told, (vec![], vec![Failure::Lease]));
+    for (chunk, last) in [(b"drive, ", false), (b"ready..", true), (b"stop...", true)] {
+        let piece = arriving(&plan, 7, chunk, last);
+        assert_eq!(receiver.receive(0, &piece, None, lease_ms), Ok(()));
+    }
+    let told = told_of_messages(&mut receiver, lease_ms);
+    assert_eq!(told, (vec![b"stop...".to_vec()], vec![Failure::Lease]));
+    assert_eq!(told_of_messages(&mut receiver, lease_ms), (vec![], vec![]));
+}
+
+/// What follows a failed message, in every form of a message no offer opens: a whole message sent
+/// again and again, under the same name or another, by the same node or another, is each time
+/// received whole or told as a failure, and never received with another's bytes. The rest of the
+/// failed one is received in no form that says which piece is the last or where each is.
+#[test]
+fn a_message_after_a_failed_one_is_received_or_told_failed() {
+    const TEXT: &[u8; 12] = b"drive, ready";
+    let forms = [
+        (r#""id":"id","last":"last""#, "arrival", true),
+        (r#""last":"last""#, "arrival", true),
+        (r#""id":"id","total":"total""#, "arrival", false),
+        (r#""total":"total""#, "arrival", false),
+        (
+            r#""id":"id","last":"last","total":"total""#,
+            "arrival",
+            true,
+        ),
+        (r#""id":"id","total":"total","offset":"from""#, "any", true),
+        (r#""total":"total","offset":"from""#, "any", true),
+    ];
+    for (roles, order, is_told_apart) in forms {
+        let plan = plan(&format!(
+            r#"{{"name":"parts","transfer":{{"layouts":{{"part":{{"record":[
+                {{"name":"id","bytes":1}},{{"name":"last","bytes":1}},
+                {{"name":"total","bytes":1}},{{"name":"from","bytes":1}}]}}}},
+            "channels":{{"parts":{{"layout":"part","classes":{{"piece":{{"roles":{{{roles}}}}}}}}}}},
+            "pieces":{{"order":"{order}"}}}}}}"#
+        ));
+        for (places, id, from) in [
+            (1, 7, 1),
+            (2, 7, 1),
+            (1, 7, 3),
+            (2, 7, 3),
+            (1, 8, 1),
+            (2, 8, 3),
+        ] {
+            let scene = format!("{roles}, {places} places, then {id} of {from}");
+            let hear =
+                |receiver: &mut Endpoint<'_, '_>, (id, from), range: Range<usize>, now_ms| {
+                    for (n, chunk) in TEXT.chunks(4).enumerate().take(range.end).skip(range.start) {
+                        let given = [
+                            (Role::Id, id),
+                            (Role::Last, u64::from(n == 2)),
+                            (Role::Total, 12),
+                            (Role::Offset, n as u64 * 4),
+                        ];
+                        let piece = said(&plan, Class::Piece, &given, chunk);
+                        let heard = receiver.receive(0, &piece, Some(node(from)), now_ms);
+                        assert_eq!(heard, Ok(()), "{scene}");
+                    }
+                };
+            let failed = || {
+                let mut receiver = endpoint(plan, options(2), 0, (places, 200));
+                let lease_ms = receiver.options.lease_ms;
+                hear(&mut receiver, (7, 1), 0..2, 0);
+                receiver.poll(lease_ms);
+                let told = told_of_messages(&mut receiver, lease_ms);
+                assert_eq!(told, (vec![], vec![Failure::Lease]), "{scene}");
+                (receiver, lease_ms)
+            };
+            let (mut receiver, now_ms) = failed();
+            for _ in 0..4 {
+                hear(&mut receiver, (id, from), 0..3, now_ms);
+                let (received, failed) = told_of_messages(&mut receiver, now_ms);
+                assert!(received.iter().all(|whole| whole == TEXT), "{scene}");
+                assert_eq!(received.len() + failed.len(), 1, "{scene}: {failed:?}");
+            }
+            if is_told_apart {
+                let (mut receiver, now_ms) = failed();
+                hear(&mut receiver, (7, 1), 2..3, now_ms);
+                let (received, _) = told_of_messages(&mut receiver, now_ms);
+                assert_eq!(received, Vec::<Vec<u8>>::new(), "{scene}");
+            }
+        }
+    }
+}
+
+/// A sender made again under another node goes on with no message of the former's: its messages
+/// under the failed name are whole from the first, whether another place is free or not, and what
+/// the former still sends is of none of them.
+#[test]
+fn a_failed_name_keeps_no_other_nodes_message_out() {
+    let plan = arriving_to_a_last();
+    for (places, told_first) in [(1, true), (2, true), (2, false)] {
+        let mut receiver = endpoint(plan, options(2), 0, (places, 200));
+        let lease_ms = receiver.options.lease_ms;
+        let hear = |receiver: &mut Endpoint<'_, '_>, from, chunk: &[u8], last, now_ms| {
+            let given = [(Role::Id, 7), (Role::Last, u64::from(last))];
+            let piece = said(&plan, Class::Piece, &given, chunk);
+            let heard = receiver.receive(0, &piece, Some(node(from)), now_ms);
+            assert_eq!(heard, Ok(()));
+        };
+        hear(&mut receiver, 1, b"drive, ", false, 0);
+        receiver.poll(lease_ms);
+        let mut failed = Vec::new();
+        if told_first {
+            failed = told_of_messages(&mut receiver, lease_ms).1;
+        }
+        let mut received = Vec::new();
+        for text in [*b"stop, ready", *b"left, right"] {
+            hear(&mut receiver, 3, &text[..6], false, lease_ms);
+            hear(&mut receiver, 1, b"on, ", false, lease_ms);
+            hear(&mut receiver, 3, &text[6..], true, lease_ms);
+            let told = told_of_messages(&mut receiver, lease_ms);
+            received.extend(told.0);
+            failed.extend(told.1);
+        }
+        let whole = vec![b"stop, ready".to_vec(), b"left, right".to_vec()];
+        let told = (received, failed);
+        assert_eq!(told, (whole, vec![Failure::Lease]), "{places} {told_first}");
+    }
+}
+
+/// A name whose message failed is let go of once nothing under it was heard for twice its lease
+/// since: a message that never says its last piece keeps the next one out no longer.
 #[test]
 fn a_failed_name_no_piece_comes_under_is_let_go_of() {
     let plan = arriving_to_a_last();
@@ -1689,16 +1824,18 @@ fn a_failed_name_no_piece_comes_under_is_let_go_of() {
     receiver.poll(lease_ms);
     let told = told_of_messages(&mut receiver, lease_ms);
     assert_eq!(told, (vec![], vec![Failure::Lease]));
-    receiver.poll(lease_ms * 2);
+    // Twice its lease since it failed, which is a lease after it was last heard.
+    receiver.poll(lease_ms * 3 - 1);
+    assert_eq!(receiver.next_due_ms(), Some(lease_ms * 3));
+    receiver.poll(lease_ms * 3);
     let piece = arriving(&plan, 7, b"stop", true);
-    assert_eq!(receiver.receive(0, &piece, None, lease_ms * 2), Ok(()));
-    let told = told_of_messages(&mut receiver, lease_ms * 2);
+    assert_eq!(receiver.receive(0, &piece, None, lease_ms * 3), Ok(()));
+    let told = told_of_messages(&mut receiver, lease_ms * 3);
     assert_eq!(told, (vec![b"stop".to_vec()], vec![]));
 }
 
 /// A failed message whose place another message was given is told by its name: its rest opens
-/// nothing there either. Turned red by a place that forgets the name with its message
-/// (`Endpoint::goes_on`), or by one given away to a third message while it remembers.
+/// nothing there either.
 #[test]
 fn the_rest_of_a_message_whose_place_was_given_away_is_not_taken_for_one() {
     let plan = arriving_to_a_last();
@@ -1720,7 +1857,12 @@ fn the_rest_of_a_message_whose_place_was_given_away_is_not_taken_for_one() {
         assert_eq!(told, (vec![text.to_vec()], vec![]), "message {id}");
     }
     hear(&mut receiver, 1, b"ready", true);
-    assert_eq!(told_of_messages(&mut receiver, lease_ms), (vec![], vec![]));
+    let told = told_of_messages(&mut receiver, lease_ms);
+    assert_eq!(
+        told,
+        (vec![], vec![Failure::Lease]),
+        "its rest was passed over"
+    );
     hear(&mut receiver, 1, b"stop", true);
     let told = told_of_messages(&mut receiver, lease_ms);
     assert_eq!(
@@ -1732,8 +1874,7 @@ fn the_rest_of_a_message_whose_place_was_given_away_is_not_taken_for_one() {
 
 /// A message whose first piece found the one place taken is passed over to its last piece, though
 /// the place is given back in between, and keeps neither the next message under its name nor one
-/// under another from it. Turned red by a message opened with a piece past its first
-/// (`Endpoint::pass_over`), or by a place that is given to none while it remembers.
+/// under another from it.
 #[test]
 fn a_message_begun_while_every_place_is_taken_is_passed_over_whole() {
     let plan = arriving_to_a_last();
@@ -1753,7 +1894,8 @@ fn a_message_begun_while_every_place_is_taken_is_passed_over_whole() {
         let told = told_of_messages(&mut receiver, 0);
         assert_eq!(told, (vec![b"west".to_vec()], vec![]), "another's");
         hear(&mut receiver, passed, b"ready", true);
-        assert_eq!(told_of_messages(&mut receiver, 0), (vec![], vec![]));
+        let told = told_of_messages(&mut receiver, 0);
+        assert_eq!(told, (vec![], vec![Failure::Incomplete]), "passed over");
         hear(&mut receiver, passed, b"stop", true);
         let told = told_of_messages(&mut receiver, 0);
         assert_eq!(
@@ -1764,8 +1906,7 @@ fn a_message_begun_while_every_place_is_taken_is_passed_over_whole() {
     }
 }
 
-/// A message the program rejects was whole, so the next piece under its name is another's. Turned
-/// red by a rejected message taken for one cut short.
+/// A message the program rejects was whole, so the next piece under its name is another's.
 #[test]
 fn the_message_after_a_rejected_one_is_whole() {
     let plan = arriving_to_a_last();
@@ -1797,8 +1938,7 @@ fn the_message_after_a_rejected_one_is_whole() {
 
 /// A sender that puts on after its receiver gave its transfer up is told so again, once for what
 /// comes between two puts, by the place and by the name it is remembered under; one that asked the
-/// end is told by the answer to that alone. Turned red by a late piece passed over in silence,
-/// which leaves a sender whose abort was lost to end its message as sent.
+/// end is told by the answer to that alone.
 #[test]
 fn a_piece_of_a_transfer_given_up_is_answered_with_an_abort() {
     let plan = plan(ASKED);

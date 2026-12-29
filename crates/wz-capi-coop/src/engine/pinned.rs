@@ -87,7 +87,7 @@ impl OwnGone {
             self.token = Some(OwnToken {
                 id,
                 #[cfg(feature = "liveliness-by-key")]
-                holders: core.key_holders(self.key.as_str(), Some(TokenAt::Own(id))),
+                holders: core.key_holders(self.key.as_str(), Some(TokenAt::Own(id)), false),
             });
         }
     }
@@ -104,8 +104,9 @@ pub(super) trait HeldKeys {
 
     /// What holds a token on `key` beside `but`: none in a session told of each token, and on a key
     /// no liveliness subscriber hears, which nothing asks. The tokens a lost link still owes the
-    /// retraction of are held until each is told.
-    fn key_holders(&self, key: &str, but: Option<TokenAt>) -> KeyHolders;
+    /// retraction of are held until each is told. `alone` says that no row of a face's peer beside
+    /// `but` keeps the key (`TokenNews::said_alone`), and none is read for it.
+    fn key_holders(&self, key: &str, but: Option<TokenAt>, alone: bool) -> KeyHolders;
 
     /// The keys alive now that the liveliness subscriber `id` hears, in the order its history reads
     /// them: what its history owes it, read under the hold that declares it, as zenoh's session
@@ -120,10 +121,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     fn news_holders(&self, news: &TokenNews, at: usize) -> KeyHolders {
         let sample = news.sample();
-        self.key_holders(sample.keyexpr, Some(TokenAt::Face(at, sample.token_id)))
+        let but = TokenAt::Face(at, sample.token_id);
+        self.key_holders(sample.keyexpr, Some(but), news.said_alone())
     }
 
-    fn key_holders(&self, key: &str, but: Option<TokenAt>) -> KeyHolders {
+    fn key_holders(&self, key: &str, but: Option<TokenAt>, alone: bool) -> KeyHolders {
         let mut holders = KeyHolders::default();
         let tables = tables(&self.app);
         let heard = || {
@@ -135,6 +137,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return holders;
         }
         for (at, place) in self.faces.held_places() {
+            if alone {
+                break;
+            }
             if place.told.departed() && !place.row.retracting {
                 continue;
             }
@@ -494,7 +499,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let read = match history.known.as_mut() {
             // A key let go of since it was read was told gone already.
             Some(known) => known
-                .find(|(_, key)| core.key_holders(key, None).reach(RowLinks::ANY))
+                .find(|(_, key)| core.key_holders(key, None, false).reach(RowLinks::ANY))
                 .is_some_and(|(token_id, key)| history.walk.take(token_id, &key)),
             None => step(&mut history.walk),
         };

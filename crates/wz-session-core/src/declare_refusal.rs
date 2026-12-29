@@ -64,9 +64,9 @@ pub enum Refusal {
     /// (`vendor/zenoh-pico/src/session/cancellation.c` @
     /// `z_result_t _z_cancellation_token_add_on_cancel_handler(`).
     Cancelled,
-    /// The session holds as many of these as its bounds allow once the slots kept past those that
-    /// went are counted, each kept until every peer told of its row took the row's retraction: room
-    /// given back as the retractions are told, not by an undeclaration.
+    /// The session's bounds allow one more, and no slot is left for it until a retraction is told:
+    /// slots are kept past rows that went, each until every peer told of its row took the row's
+    /// retraction. The same declaration is taken once one is, with nothing undeclared for it.
     RetractionsOwed,
 }
 

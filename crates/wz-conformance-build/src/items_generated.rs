@@ -387,12 +387,12 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_ADVANCED_PUBLISHERS",
         "WZ_LIMIT_MAX_ADVANCED_PUBLISHERS",
-        8,
+        100,
     ),
     (
         "MAX_ADVANCED_SUBSCRIBERS",
         "WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS",
-        8,
+        100,
     ),
     (
         "MAX_SAMPLE_MISS_LISTENERS",
@@ -710,6 +710,8 @@ pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_MAX_PENDING_REPLIES", 8),
     ("WZ_LIMIT_MAX_PENDING_FINALS", 8),
     ("WZ_LIMIT_ADVANCED_CACHE_BYTES", 1632),
+    ("WZ_LIMIT_MAX_ADVANCED_PUBLISHERS", 8),
+    ("WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS", 8),
     ("WZ_LIMIT_MAX_ADVANCED_SOURCES", 16),
     ("WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES", 1632),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", 64),
@@ -719,6 +721,15 @@ pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES", 16016),
     ("WZ_LIMIT_SESSION_MAX_REMOTE_DECLS", 17040),
     ("WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS", 16016),
+];
+
+/// The name Cargo states the width of the target's addresses by, in bits.
+pub const TARGET_WIDTH_STATED_BY: &str = "CARGO_CFG_TARGET_POINTER_WIDTH";
+/// Each limit whose default is its own in a build for a target of narrower addresses than 64
+/// bits, as the session core compiles it there: its environment name and that value.
+pub const NARROW_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_MAX_ADVANCED_PUBLISHERS", 32),
+    ("WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS", 32),
 ];
 
 /// Each policy, the environment name a build states it by, the values it may take (`off`
