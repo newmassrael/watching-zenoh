@@ -3845,6 +3845,7 @@
 "wz-capi-coop:tests::held_puts:::44be52f9 key-matching-listener" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 link-facts" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 listen" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9 local-queryable" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 push" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 query" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 queryable" = ""
