@@ -2909,16 +2909,16 @@
 
 # A link's own rule for the write filters (`link-write-filter`): each way a put is made, a
 # querier's get, the links a filter answers, a group and the open of a session that routes.
-"wz-capi-coop:tests::filter_scope:::58cddb3c" = "wz-capi-coop|hook|tests::filter_scope::|"
-"wz-capi-coop:tests::filter_scope:::58cddb3c app-transport" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c filter-links" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c group" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c key-matching-listener" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c link-write-filter" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c listen" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c query" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c queryable" = ""
-"wz-capi-coop:tests::filter_scope:::58cddb3c router" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993" = "wz-capi-coop|hook|tests::filter_scope::|"
+"wz-capi-coop:tests::filter_scope:::d363a993 app-transport" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 filter-links" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 group" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 key-matching-listener" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 link-write-filter" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 listen" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 query" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 queryable" = ""
+"wz-capi-coop:tests::filter_scope:::d363a993 router" = ""
 
 # The same build's write filter under the `fixed-keys` profile, whose deployments share a key
 # dictionary (`tests::filter_scope::`, the module path; the module asks `listen`).
@@ -3671,9 +3671,10 @@
 
 # A dial of another pre-shared key told as the secure channel's failure with the channel's own number
 # (`call-cause`), which the rows above build as a refusal of one word.
-"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:06322983" = "wz-capi-coop|hook|tests::host_tls::a_dial_of_another_pre_shared_key_is_refused|"
-"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:06322983 call-cause" = ""
-"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:06322983 link-tls-psk" = ""
+"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:82fbf19c" = "wz-capi-coop|hook|tests::host_tls::a_dial_of_another_pre_shared_key_is_refused|"
+"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:82fbf19c call-cause" = ""
+"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:82fbf19c link-tls-psk" = ""
+"wz-capi-coop:tests::host_tls::a_dial_of_another_pre_shared_key_is_refused:82fbf19c listen" = ""
 
 # The host's FIFOs as every ABI composes them (`unixpipe-host`): two clients of one listener,
 # each over a pair of its own, and the request FIFO's mode. No other row builds the feature.
@@ -11844,14 +11845,6 @@
 "wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 rx-in-place" = ""
 "wz-session-core:session_actions::bundle_tests::a_session_declares_each_key_as_it_is_handed_it:38fb42e8 session-unicast" = ""
 
-# What a link states of the write filters (`link-write-filter`), told to its actions before the
-# handshake and kept by a reopen.
-"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16" = "wz-session-core|hook|session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen|"
-"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16 codec-init-body" = ""
-"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16 codec-open-body" = ""
-"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16 link-write-filter" = ""
-"wz-session-core:session_actions::bundle_tests::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:a1ccfb16 session-unicast" = ""
-
 # The same build form as the rows of `c2f259c3` below, which has no `tcp-mss-batch` (a default
 # left out with the others): the batch a TCP link is advertised with is the configured one, as
 # zenoh-pico's is.
@@ -12116,6 +12109,15 @@
 "wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 session-keeps-keyexprs" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock::a_link_with_no_row_for_a_told_id_names_the_key_whole:3112e481 storage-profile" = ""
+
+# What a link states of the write filters (`link-write-filter`), told to its actions before the
+# handshake and kept by a reopen.
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:8419586c" = "wz-session-core|hook|session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen|"
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:8419586c codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:8419586c codec-open-body" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:8419586c link-write-filter" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:8419586c session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::a_stated_write_filter_is_read_back_and_kept_by_a_reopen:8419586c storage-profile" = ""
 
 # What a retraction names on a link under `on-use` (`keyexpr-declare-on-use`), in the heap
 # session's build with every declaration kind, where the link holds the key expressions it

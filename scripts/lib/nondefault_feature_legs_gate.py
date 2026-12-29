@@ -286,7 +286,7 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/link-write-filter"'),
             (
                 "scripts/lib/nondefault_test_legs.toml",
-                '"wz-capi-coop:tests::filter_scope:::58cddb3c link-write-filter" = ""',
+                '"wz-capi-coop:tests::filter_scope:::d363a993 link-write-filter" = ""',
             ),
         ),
     ),
