@@ -3085,7 +3085,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.members = self.members.saturating_add(1);
                 if !self.owes_join.answered_by(next, now_ms) {
                     // One that comes back past its lease is no such: a lease lies between two.
-                    self.owes_join.owe(now_ms, beside || left.is_some());
+                    self.owes_join
+                        .owe(now_ms, beside.is_some() || left.is_some());
                 }
                 self.hold_lapse(baseline.lease_ms, now_ms);
                 (idx, JoinOutcome::Admitted)
