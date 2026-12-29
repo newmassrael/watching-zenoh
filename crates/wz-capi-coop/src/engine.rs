@@ -13573,6 +13573,12 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     #[cfg(feature = "listen-in-background")]
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal>;
 
+    /// Whether the open tries each listen locator, a port or a group, once and goes on, one the
+    /// network refuses tried again behind it: under the session's `listen-in-background` policy,
+    /// where the open requires none of them.
+    #[cfg(feature = "listen-in-background")]
+    fn listens_behind(&self) -> bool;
+
     /// Take from a session that waits on its ports alone ([`LinksSoFar::PortsAlone`]) and was left
     /// with none, each let go of, the transport it held for them: asked once every port of a walk was
     /// judged, as a port let go of before the next is opened leaves that one ahead.
@@ -13657,8 +13663,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "listen")]
         {
             #[cfg(feature = "listen-in-background")]
-            let behind = !self.engine.config.persistence.listen_required
-                && self.engine.policy.listen_in_background();
+            let behind = self.listens_behind();
             #[cfg(not(feature = "listen-in-background"))]
             let behind = false;
             let rows = self.engine.transport.endpoints.listens();
@@ -13820,6 +13825,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "listen")]
     fn link_times(&self) -> LinkTimes {
         link_times(&self.engine.config)
+    }
+
+    #[cfg(feature = "listen-in-background")]
+    fn listens_behind(&self) -> bool {
+        !self.engine.config.persistence.listen_required && self.engine.policy.listen_in_background()
     }
 
     #[cfg(feature = "listen-in-background")]
@@ -14048,7 +14058,9 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         C: Clone;
 
     /// Whether the open still waits for a group (`Session::read_until_open`): one no join of
-    /// which was up yet, its life neither settled nor waiting for the program's own answer.
+    /// which was up yet, its life neither settled nor waiting for the program's own answer. Nor
+    /// for one whose join was refused and is tried again later where the open goes on past such a
+    /// listen locator (`LinkPlan::listens_behind`): its life joins it behind the open.
     #[cfg(feature = "group")]
     fn groups_open(&self) -> bool
     where
@@ -14273,7 +14285,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     where
         C: Clone,
     {
-        group_lives(&self.faces).any(|(_, life)| life.opens())
+        #[cfg(feature = "listen-in-background")]
+        let behind = self.listens_behind();
+        #[cfg(not(feature = "listen-in-background"))]
+        let behind = false;
+        group_lives(&self.faces).any(|(_, life)| {
+            use wz_session_core::link_life::LinkPhase;
+            life.opens() && !(behind && matches!(life.phase(), LinkPhase::Backoff { .. }))
+        })
     }
 
     #[cfg(feature = "group")]
