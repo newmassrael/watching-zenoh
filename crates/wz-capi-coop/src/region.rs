@@ -104,8 +104,7 @@ pub struct StateRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCal
 #[cfg(wz_rows_apart)]
 const TO_THE_PAGE: usize = {
     type Ported = Ahead<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>;
-    let end = core::mem::offset_of!(crate::image::ImageHead<Ported, ()>, state)
-        + core::mem::size_of::<Ported>();
+    let end = crate::image::state_from::<Ported>() + core::mem::size_of::<Ported>();
     end.next_multiple_of(wz_host_sync::pages::ALIGN) - end
 };
 
