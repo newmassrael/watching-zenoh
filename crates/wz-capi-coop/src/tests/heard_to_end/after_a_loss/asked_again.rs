@@ -273,6 +273,30 @@ fn a_key_whose_number_the_link_lost_is_learnt_over_a_new_link() {
     });
 }
 
+/// A token a peer of a link that lost nothing says again and again, under the id and the key it said
+/// it by, is told once, and said by a second id once more. Turned red by a repeat of an id bound
+/// anew (`RemoteTokens::told_declared`).
+#[test]
+fn a_token_a_peer_says_again_over_its_link_is_told_once() {
+    each_seed(|seed| {
+        for scheme in ["tcp", "udp"] {
+            let (sim, engine, peer) = dialled_by(seed, scheme, WhatAmI::Peer);
+            let tokens = watched(&engine);
+            let told = |ids: &[u32]| {
+                for &id in ids {
+                    peer.send(Command::DeclareToken(id, "demo/t/again"));
+                    passes(&sim, &engine, STEP_MS);
+                }
+                core::mem::take(&mut *tokens.lock().unwrap())
+            };
+            let once = [(LivelinessSampleKind::Put, "demo/t/again".to_owned())];
+            assert_eq!(told(&[5; 6]), once, "{scheme} (seed {seed:#x})");
+            assert_eq!(told(&[6, 5, 6]), once, "CONTROL: {scheme} (seed {seed:#x})");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
 /// A declaration that names a number the link lost long before it, a whole answer since, is read as
 /// one of any key, and the peer is asked again: the answer that names the number has the link
 /// closed for a new one. Turned red by a number judged in an answer alone (`Reask::unknown_number`).

@@ -950,6 +950,14 @@ fn near_above<'a, V: 'a>(
     })
 }
 
+/// Tell the log of a token said again on another key than its id is held on.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[cold]
+#[inline(never)]
+fn tell_other_key() {
+    crate::diag_warn!("a peer said a liveliness token again on another key: the first is kept");
+}
+
 /// Whether a token whose row says `said` stood for a reader told of every token bound after `given`
 /// as news: bound after no later entity id, and not taken back over another link of its node.
 #[cfg(feature = "storage-profile")]
@@ -2357,6 +2365,15 @@ impl<P: Storage> RemoteTokens<P> {
         // application that counts presence that the same token appeared twice, and the bind kept
         // the row the retraction will name, said again where the peer is asked for all it declares.
         if bound.held {
+            // Another key under it is refused as the repeat of an id zenoh-pico refuses is
+            // (`vendor/zenoh-pico/src/session/liveliness.c` @
+            // `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`).
+            if bound
+                .row
+                .is_some_and(|row| row.keyexpr.as_ref() != resolved)
+            {
+                tell_other_key();
+            }
             self.0.heard(keys, TOKEN, id);
             return DeclareCame::NOTHING;
         }
