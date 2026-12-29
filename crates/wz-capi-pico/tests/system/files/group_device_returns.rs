@@ -384,7 +384,7 @@ fn a_member_follows_its_devices_name_to_another_device() {
 /// two that were there, and they hear it. No send of theirs is refused, so nothing but the name
 /// says it. Turned red by a member that does not ask for the name again at its beacon
 /// (`GroupPump::look_at_interface`), or that asks for the address alone
-/// (`wz_runtime_posix::interfaces::name_moved`).
+/// (`wz_runtime_posix::interfaces::standing`).
 #[test]
 #[ignore = "builds a network of its own (Layer M runs it)"]
 fn a_member_follows_its_devices_name_past_a_device_that_stays() {
@@ -543,33 +543,89 @@ fn a_device_down_for_a_while_takes_no_member_from_its_group() {
         (c"udp/239.255.77.86:7447#iface=wzmove0", "10.251.39.1/24"),
         (c"udp/[ff05::4d56]:7447#iface=wzmove0", "fd00:77:89::1/64"),
     ] {
-        for &beside in READS_BESIDE {
-            device("wzmove0", &[address]);
-            let pair = [
-                Member::reading(endpoint, beside),
-                Member::reading(endpoint, beside),
-            ];
-            let names = [c"demo/alive/first", c"demo/alive/second"];
-            let alive = [
-                Alive::of(&pair[0], names[0], names[1]),
-                Alive::of(&pair[1], names[1], names[0]),
-            ];
-            hear_each_other(&pair, c"before", "on the device as it was");
-            stall::until("each member to be told of the other", || {
-                alive.iter().all(|alive| alive.told().0 > 0)
-            });
-            ip("link set wzmove0 down");
-            meet_the_absence(&pair);
-            ip("link set wzmove0 up");
-            if address.contains(':') {
-                hold("wzmove0", address);
-            }
-            hear_each_other(&pair, c"after", "on the device up again");
-            for alive in &alive {
-                assert_eq!(alive.told().1, 0, "{endpoint:?}: a member told gone");
-            }
-            drop((alive, pair));
-            ip("link del wzmove0");
+        keeps_its_members(
+            endpoint,
+            address,
+            || ip("link set wzmove0 down"),
+            || {
+                ip("link set wzmove0 up");
+                if address.contains(':') {
+                    hold("wzmove0", address);
+                }
+            },
+        );
+    }
+}
+
+/// Two members of the group `endpoint` names on `wzmove0`, which holds `address`, each saying it
+/// lives, hear each other again once `comes` brought back what `goes` took, and neither was told
+/// meanwhile that the other is gone.
+#[cfg(feature = "liveliness")]
+fn keeps_its_members(endpoint: &CStr, address: &str, goes: impl Fn(), comes: impl Fn()) {
+    for &beside in READS_BESIDE {
+        device("wzmove0", &[address]);
+        let pair = [
+            Member::reading(endpoint, beside),
+            Member::reading(endpoint, beside),
+        ];
+        let names = [c"demo/alive/first", c"demo/alive/second"];
+        let alive = [
+            Alive::of(&pair[0], names[0], names[1]),
+            Alive::of(&pair[1], names[1], names[0]),
+        ];
+        hear_each_other(&pair, c"before", "on the device as it was");
+        stall::until("each member to be told of the other", || {
+            alive.iter().all(|alive| alive.told().0 > 0)
+        });
+        goes();
+        meet_the_absence(&pair);
+        comes();
+        hear_each_other(&pair, c"after", "once the device is back");
+        for alive in &alive {
+            assert_eq!(alive.told().1, 0, "{endpoint:?}: a member told gone");
+        }
+        drop((alive, pair));
+        ip("link del wzmove0");
+    }
+}
+
+/// A device deleted and made again under its name, with the address it had or another, takes no
+/// member from its group either: the group's link is laid on it beneath the session, which knows
+/// its peer and the peer's tokens all along. Turned red by a link that ends where another device
+/// took its own's place (`GroupReceive::look_at_interface`), whose session tells its own watchers
+/// the peer gone and then there again.
+#[cfg(feature = "liveliness")]
+#[test]
+#[ignore = "builds a network of its own (Layer M runs it)"]
+fn a_device_made_again_takes_no_member_from_its_group() {
+    let _program = crate::programs::admit();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_device_made_again_takes_no_member_from_its_group),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    for (endpoint, address, other) in [
+        (
+            c"udp/239.255.77.87:7447#iface=wzmove0",
+            "10.251.40.1/24",
+            "10.251.40.2/24",
+        ),
+        (
+            c"udp/[ff05::4d57]:7447#iface=wzmove0",
+            "fd00:77:8a::1/64",
+            "fd00:77:8a::2/64",
+        ),
+    ] {
+        for then in [address, other] {
+            keeps_its_members(
+                endpoint,
+                address,
+                || ip("link del wzmove0"),
+                || device("wzmove0", &[then]),
+            );
         }
     }
 }
@@ -619,7 +675,7 @@ fn far_ends(session: &z_owned_session_t) -> Vec<String> {
 /// A group on a device that stays while its IPv6 address goes for another: each member is known to
 /// the other by the address the device holds now. The kernel refuses no send from the one it lost,
 /// so the members hear each other all along. Turned red by a member that does not ask for the
-/// address again at its beacon (`wz_runtime_posix::interfaces::name_moved`).
+/// address again at its beacon (`wz_runtime_posix::interfaces::standing`).
 #[cfg(feature = "connectivity")]
 #[test]
 #[ignore = "builds a network of its own (Layer M runs it)"]

@@ -5868,6 +5868,14 @@
 "wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 lookup-walk" = ""
 "wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 scout-datagram" = ""
 
+# The simulated world's groups in a build whose rules may govern one: a governed group is joined
+# again where another device took its interface's place, and its link is not laid again.
+"wz-capi-coop:tests::world_group:::526fd415" = "wz-capi-coop|hook|tests::world_group::|"
+"wz-capi-coop:tests::world_group:::526fd415 access-acl-multicast" = ""
+"wz-capi-coop:tests::world_group:::526fd415 group" = ""
+"wz-capi-coop:tests::world_group:::526fd415 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::world_group:::526fd415 udp-listen" = ""
+
 # The session's clock and word over a time base the program supplies (`time_base::tests::`,
 # 3, compiled with `time-base`): the clock reads the program's time, the word is the session's
 # hold of it, and the word wakes the one watch the session keeps.
