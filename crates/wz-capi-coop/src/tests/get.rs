@@ -561,8 +561,9 @@ fn an_order_is_refused_by_the_life_of_its_session() {
 }
 
 /// A get on a session its program drives reads whether a link of it is up in the hold that takes
-/// it: with none up it asks nobody and is counted under that one hold, and with the link up it is
-/// asked under it. The CONTROL is the get asked of the link's peer, which ends. Turned red by a get
+/// it: with none up it asks nobody and is counted under that one hold, in a session that tells no
+/// cut get, as a told one's row takes holds of its own to end, and with the link up it is asked under
+/// it. The CONTROL is the get asked of the link's peer, which ends. Turned red by a get
 /// that takes the session to ask for its transport before its take (`Session::write_unlinked`
 /// called ahead of the walk), or by one with no link up that is not counted.
 #[test]
@@ -570,10 +571,12 @@ fn a_driven_get_reads_its_transport_in_the_hold_that_takes_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_begun(sim.config().with(|config| CoopConfig {
+        let config = sim.config().with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             ..config
-        }));
+        });
+        let policy = telling_no_cut(&config);
+        let engine = sim.open_begun_under(config, policy);
         let takes = || engine.takes.core.load(Ordering::SeqCst);
         let before = takes();
         let (issued, _) = ask(&engine, "demo/g/a", &remote_get(), None);

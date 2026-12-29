@@ -104,9 +104,11 @@ handshake has passed; its link is then one of the stack's own datagram links.
 
 A listen binds one UDP socket at its address, the port, which holds a session of each peer it
 hears, at most 32 at once. A client hello without the cookie the port made for its address is
-answered with a cookie request and holds nothing; one with it opens a session, and a peer that
-restarts on its address replaces its own session. With every place held the session heard from
-longest ago gives way. The port hands each record up opened, from the address it came from, so the
+answered with a cookie request and holds nothing; one with it begins a handshake, and a peer that
+restarts on its address replaces its own session once that handshake is done (RFC 6347 section
+4.2.8), its open session carrying datagrams until then. With an open session in every place one
+handshake at a time waits beside them, and once done it takes the place of the session heard from
+longest ago. The port hands each record up opened, from the address it came from, so the
 stack tells its peers apart as it tells a `udp/` port's apart: a `dtls/` listen is a datagram port,
 counted and lent the port's slots as a `udp/` one is, and a build of `link-dtls` carries the udp
 listener (`udp-listen`).

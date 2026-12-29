@@ -1627,6 +1627,21 @@ abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors)."
 
+# Why a call failed, where zenoh-pico's result code is one for several reasons: the kind of the
+# failure, from the table a link's cause is told by, and the stack's own number, kept for the thread
+# that made the call. The codes stay zenoh-pico's. Off by default: zenoh-pico answers its code alone.
+# The pico ABI's doors are zext_* and part of its unstable surface.
+[[capability]]
+id = "call-cause"
+kconfig = "WZ_CAP_CALL_CAUSE"
+basis = "use: A program that is told a call failed learns which of its causes it was (a link that ended, no room to send, a table that is full, no thread) without reading a log, and answers each its own way."
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "Why a call failed, told apart where zenoh-pico's result code is one for several reasons (ZEXT_CAUSE_*, wz-own doors)."
+
 # The library's own log handed to the program: the records the library writes about itself (a link
 # that ended and why, an endpoint that came to no link), each formatted where it is written into a
 # ring of the process and handed to the sink the program set where no thread holds a lock of the
@@ -3086,6 +3101,37 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-tasks"]
 help = "A path's dispatch task: the samples the links of a path that asks one at zext_config_set_path (zext_path_tasks_t's dispatch_bytes, beside its receive) deliver are copied into a lane of that many bytes, and the subscribers' callbacks run, in the order the samples came, on a thread of the path's own named <path>/dispatch; once the bytes waiting reach the bound the path's read waits for the thread to catch up, so a slow callback holds back the path's peers by flow control and loses nothing. The session task doors count, name, arm, run and withdraw it after the path's other tasks."
+
+[[capability]]
+id = "link-write-filter"
+kconfig = "WZ_CAP_LINK_WRITE_FILTER"
+# Off by default: zenoh-pico decides a write filter once for the whole session
+# (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`), and zenoh routes
+# each put by one rule on every face. A build without it holds a write back on every link by the
+# session's write-filter-scope, and the door refuses a statement that names one. The cooperative
+# engine's; the zenoh-c ABI adds no door and no type.
+basis = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-settings"]
+help = "Whether a write is held back from one link by what that link's peer declared, apart from the session's write-filter-scope: the write_filter member of the statement of zext_config_set_link_settings, zext_config_set_node_settings and zext_config_set_path. A link that states none follows the session's. A build without it refuses a statement that names one."
+
+[[capability]]
+id = "link-capacity"
+kconfig = "WZ_CAP_LINK_CAPACITY"
+# Off by default: zenoh-pico bounds the links a peer takes by its whole session
+# (`Z_LISTEN_MAX_CONNECTION_NB`), and zenoh by `transport/unicast/max_sessions`. A build without it
+# takes links on every address until the session holds all it may, and the door refuses a statement
+# that names a count. The cooperative engine's; the zenoh-c ABI adds no door and no type.
+basis = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-settings"]
+help = "How many links taken on one listened endpoint a session holds at once, apart from the count of the whole session: the max_links member of the statement of zext_config_set_link_settings and zext_config_set_path. An endpoint that states none takes links until the session holds all it may. A build without it refuses a statement that names one."
 
 [[capability]]
 id = "task-attributes"
@@ -6836,9 +6882,12 @@ none is declared in it, so with no subscriber they keep up to
 ADVANCED_CACHE_BYTES + MAX_ADVANCED_SUBSCRIBERS * ADVANCED_SUBSCRIBER_PENDING_BYTES
 together, as their max_samples ask for. A subscriber's declaration takes its
 place's bytes back, and the samples in them move to the bytes left; the pages
-samples have reached stay the session's until it closes. No sample longer than
-ADVANCED_SUBSCRIBER_PENDING_BYTES is kept in a place, and a value below that many
-bytes borrows no more of each place than itself. A cache keeps at most its own
+samples have reached stay the session's until it closes. A put under way there
+that the rest has no room for goes out and is not kept. Places nobody holds that
+touch are borrowed as one, so a sample may be as long as they are together; a
+subscriber declared among them parts them. A value so small that the lists of
+longer blocks take over an eighth of it borrows no more of each place than
+itself. A cache keeps at most its own
 max_samples samples, and the caches share the bytes there are evenly: a cache may
 keep more than its share, the bytes over as many caches as are declared, while a
 block is free, and where none is, for a put or for a sample moved out of a place,
@@ -9900,13 +9949,17 @@ wire = "none"
 on_node = "session"
 since = 2
 help = '''
-What a write tells its program where its link failed it: a put, a
-delete, a publisher's put or a get whose link was gone or failed the write,
-and the flush or the stop of a batch window whose link failed what it held,
-where no other link or group took it. `refuse`, as zenoh-pico's client does,
-answers that the transport did not send it, and hands the session's own
+What a write tells its program where its link failed it: a put, a delete or
+a publisher's put whose link was gone or failed the write, a get whose link
+failed it, and the flush or the stop of a batch window whose link failed what
+it held, where no other link or group took it. `refuse`, as zenoh-pico's client
+does, answers that the transport did not send it, and hands the session's own
 subscribers nothing of the put. `accept`, as zenoh does, answers it sent, and
-a get so answered reached nobody. A peer answers a put, a delete and a step
+a get so answered reached nobody. A get made with no link to ask is answered as
+sent under either value, its end told by the drop of its callback. A
+declaration a client makes once its link was lost is refused under `refuse`, as
+zenoh-pico's client refuses it, and kept for the next link under `accept`; one
+made before the first link is kept under either. A peer answers a put, a delete and a step
 of a window as a client does where a link it waited on failed and no other
 took the message; one made as its last link had ended, or with none, answers
 it sent under either value. A peer's get is answered as sent whatever
@@ -13686,9 +13739,13 @@ task is withdrawn before it runs, has no link, and its close has none to end.
 What the program declared meanwhile goes out in each link's first replay. A
 write made meanwhile is answered as on a session with no link where the session
 dials, and as on one whose listener waits for a peer where it only listens. A
-get made before the session's dials and groups have come up or been given up is
-told so by an error reply at its end (`get-tells-cut-short`), under
-`dials-at-first-run` too.
+get made before each of the session's first dials was answered or refused and its
+groups were joined is told so by an error reply at its end
+(`get-tells-cut-short`), whatever link it was asked on, and after that one that
+had no link or group to ask while an endpoint that never answered is still
+dialled, under `dials-at-first-run` too. Under `at-open` that last is told of a
+session its program drives, whose open begins its dial and returns, and nothing
+of one whose open waited for its links.
 `dials-at-first-run` has the open bind the listeners and join the groups, and
 fail where one it requires does not come up, and leaves the dials to the first
 step, as `at-first-run` leaves all three: a peer reaches the session and a write
