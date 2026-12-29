@@ -100,6 +100,7 @@ fn a_pre_shared_key_leaves_nothing() {
         psk: PskMaterial::of(TlsPsk {
             key: KEY.to_vec().into(),
             identity: b"device".to_vec(),
+            takes_tls12: false,
         }),
         ..CapiTlsConfig::default()
     };
