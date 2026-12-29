@@ -458,6 +458,53 @@ fn an_own_get_is_told_of_a_reply_refused_for_its_size() {
     });
 }
 
+/// The session's own get is told once that its answer was cut, as it ends, where the program that kept
+/// its query gave the answer up, and what waits for that end is told so too. The CONTROL is the answer
+/// the program ends whole, which is told nothing. Turned red by an Err told as the answer is given up
+/// and once more as it ends, or by a wait that reads such an answer as whole
+/// (`Session::run_own_answered`).
+#[cfg(feature = "replay-cache")]
+#[test]
+fn an_own_get_is_told_once_of_an_answer_given_up() {
+    use wz_capi_port::{AfterAnswer, Awaited};
+    unsafe extern "C" fn nothing(_: *mut core::ffi::c_void) {}
+    each_seed(|seed| {
+        for awaited in [Awaited::OverShort, Awaited::Over] {
+            let node = AfterAnswer::awaiting(nothing, core::ptr::null_mut(), awaited);
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_delivering();
+            settle(&sim, &router, &engine, Command::Silence);
+            let kept: Arc<wz_host_sync::Mutex<Option<QueryRow>>> = Arc::default();
+            let slot = kept.clone();
+            declare(
+                &engine,
+                "demo/lq/**",
+                Locality::Any,
+                move |engine, query, row| {
+                    reply_own(engine, query, row, b"one").expect("a reply of the query's key");
+                    *slot.lock() = engine.keep_query(row).expect("room to keep the query");
+                },
+            );
+            let (asked, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::SessionLocal), None);
+            assert_eq!(asked, Ok(1));
+            let held = kept.lock().take().expect("the kept query");
+            // SAFETY: the node outlives the session, which runs it as the answer ends below.
+            let waits = unsafe { engine.after_answer(held, core::ptr::NonNull::from(&node)) };
+            assert_eq!(waits, Ok(()));
+            engine.release_query(held);
+            sim.rest(&engine);
+            let cut = awaited == Awaited::OverShort;
+            assert_eq!(node.was_cut(), cut, "what the wait is told");
+            let leg = leg.lock().unwrap();
+            assert!(leg.ended, "the get ended");
+            let kinds: Vec<_> = leg.replies.iter().map(|(kind, ..)| *kind).collect();
+            let told = [ReplyKind::Put, ReplyKind::Err];
+            assert_eq!(kinds, told[..1 + usize::from(cut)], "{awaited:?}");
+        }
+    });
+}
+
 /// A get made for any destination goes out and reaches the session's own queryables, and ends
 /// when both have answered: the own reply is there when the call returns, the leg is still open
 /// for the router's Final, and the router's reply and Final come with the steps. Both legs hand

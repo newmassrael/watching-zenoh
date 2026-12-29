@@ -1,0 +1,17 @@
+summary = '''
+Whoever asked a query is told the error reply "the answer was cut short" before the final where a reply
+of it did not go, and only there. A reply refused with -100 for want of room that the program makes
+again, the same in all it states, and that goes leaves no error behind: before, one was told after the
+whole answer unless the program had waited for the room with ZEXT_AFTER_ANSWER_ROOM, and none was told
+where it had waited and let the query go without that reply. An error is told now for a reply made
+inside the program's own transport, which is refused there and was told to no one else, and for a reply
+whose own bytes cannot be written, where the session does not answer it with an error of its own. The
+session's own get is told once, as its answer ends and not in the place of each reply. A query a router
+handed the session is told in the place of each reply, and of none refused inside the program's own
+transport.
+'''
+change = "meaning"
+reason = '''
+The owner's standing rules: an existing public contract is put right (2026-12-26 12:02, «배포 안내 없이 항상 올바르게 개선해»), and no defect of the reference is copied (2026-12-24). The delegate's judgement: an error told after a whole answer makes its requester ask again for nothing, and a part of an answer ended by its final alone is taken for the whole.
+'''
+approved_by = "the owner's delegate, 2026-12-29"
