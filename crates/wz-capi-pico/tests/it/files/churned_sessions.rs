@@ -177,14 +177,17 @@ fn sessions_that_stay_and_sessions_that_come_and_go_are_all_taken() {
     // the subscriber.
     unsafe {
         let mut cfg = config(c"peer");
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut cfg),
-                ZEXT_CONFIG_LIMITS_KEY,
-                c"MAX_ACCEPT_PENDING=1,MAX_FACES=10".as_ptr()
-            ),
-            Z_OK
-        );
+        // A build that does not read the key gives every session the build's bound.
+        if cfg!(feature = "config-limits") {
+            assert_eq!(
+                zp_config_insert(
+                    z_config_loan_mut(&mut cfg),
+                    ZEXT_CONFIG_LIMITS_KEY,
+                    c"MAX_ACCEPT_PENDING=1,MAX_FACES=10".as_ptr()
+                ),
+                Z_OK
+            );
+        }
         let listener = streams.open_listening(&world, &mut cfg);
         let mut closure = std::mem::zeroed();
         let context = core::ptr::from_ref(&told).cast_mut().cast();

@@ -12,13 +12,11 @@
 //! ([`DtlsPort`]), each begun only by a client hello that carries the cookie the port made for
 //! its address, so a hello from a forged address holds nothing.
 //!
-//! The keys are the endpoint's alone: a dial finds them by the row and the text of the endpoint
-//! it dials, a listen by the address it binds. A `dtls/` endpoint the config gave no keys, a
-//! listen of a host name, and a peer the session found rather than was told are refused as
-//! [`LinkOpenError::Unsupported`], never carried in the clear.
+//! The keys are the endpoint's alone: a dial and a listen each find them by the row and the text of
+//! their endpoint. A `dtls/` endpoint the config gave no keys and a peer the session found rather
+//! than was told are refused as [`LinkOpenError::Unsupported`], never carried in the clear.
 
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::net::{IpAddr, SocketAddr};
 
@@ -26,7 +24,6 @@ use wz_platform::tls_material::{SessionTls, TlsPsk, TlsRole};
 use wz_runtime_coop::dtls_link::{DtlsLinks, DtlsOpen};
 use wz_runtime_coop::erased_socket::{OneDatagram, OneOf};
 use wz_runtime_coop::link_cells::CountKind;
-use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::udp_link::{bind_refused, dial_bind, DatagramSocket, LinkSocket};
 use wz_runtime_coop::ClockSource;
@@ -34,7 +31,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{Psk, TlsError};
 pub use wz_tls_mbedtls::datagram::{DtlsPort, DtlsSocket, PortMemory};
 
-use super::{HostChannel, HostTlsError, MbedTls};
+use super::{EndpointOwn, HostChannel, HostTlsError, MbedTls};
 
 /// How many peers' sessions a host's port holds at once, their handshakes done or under way: past
 /// it the session heard from longest ago gives way to a new peer's ([`DtlsPort`]).
@@ -88,14 +85,6 @@ pub(crate) fn is_dtls(endpoint: &str) -> bool {
     endpoint.starts_with("dtls/")
 }
 
-/// The key of one endpoint the session dials, by its row among those and its text.
-#[derive(Clone)]
-struct DialKey {
-    row: usize,
-    endpoint: String,
-    psk: TlsPsk,
-}
-
 /// The DTLS sessions of a host's `dtls/` links: their keys, each its endpoint's, and how a
 /// session is opened over the datagram sockets `U` binds in their network, on the clock `C` its
 /// retransmissions are timed by.
@@ -103,8 +92,8 @@ pub struct HostDtls<U: DatagramSocket, C> {
     net: U::Net,
     local: IpAddr,
     clock: C,
-    dials: Vec<DialKey>,
-    listens: Vec<(SocketAddr, TlsPsk)>,
+    dials: Vec<EndpointOwn<TlsPsk>>,
+    listens: Vec<EndpointOwn<TlsPsk>>,
 }
 
 impl<U: DatagramSocket, C: ClockSource + Clone> HostDtls<U, C> {
@@ -132,21 +121,11 @@ impl<U: DatagramSocket, C: ClockSource + Clone> HostDtls<U, C> {
             };
             MbedTls::start()?;
             Psk::new(&psk.key, &psk.identity)?;
-            match own.role {
-                TlsRole::Dial => made.dials.push(DialKey {
-                    row: own.row,
-                    endpoint: own.endpoint.clone(),
-                    psk: psk.clone(),
-                }),
-                TlsRole::Listen => {
-                    if let Some(at) = parse_listen_locator(&own.endpoint)
-                        .ok()
-                        .and_then(|locator| locator.as_dtls().map(|dtls| dtls.at))
-                    {
-                        made.listens.push((at, psk.clone()));
-                    }
-                }
-            }
+            let keys = match own.role {
+                TlsRole::Dial => &mut made.dials,
+                TlsRole::Listen => &mut made.listens,
+            };
+            keys.push(EndpointOwn::of(own, psk.clone()));
         }
         Ok(made)
     }
@@ -155,27 +134,17 @@ impl<U: DatagramSocket, C: ClockSource + Clone> HostDtls<U, C> {
     pub fn carries_any(&self) -> bool {
         !self.dials.is_empty() || !self.listens.is_empty()
     }
-
-    /// The key of the dial of `peer`: its row's, by the text the row holds.
-    fn dial_key(&self, peer: DialPeer<'_>) -> Option<&TlsPsk> {
-        self.dials
-            .iter()
-            .find(|own| peer.row() == Some(own.row) && peer.endpoint() == own.endpoint)
-            .map(|own| &own.psk)
-    }
-
-    /// The key of the port bound at `at`.
-    fn listen_key(&self, at: SocketAddr) -> Option<&TlsPsk> {
-        self.listens
-            .iter()
-            .find(|(bound, _)| *bound == at)
-            .map(|(_, psk)| psk)
-    }
 }
 
-/// The channel's key of `psk`: none for one the channel does not hold, which [`HostDtls`] refused
-/// when it was made.
-fn channel_key(psk: &TlsPsk) -> Result<Psk, LinkOpenError> {
+/// The channel's key of the endpoint in `row` of `keys`, whose text is `endpoint`: none for one
+/// that stated none, and for one the channel does not hold, which [`HostDtls`] refused when it was
+/// made.
+fn channel_key(
+    keys: &[EndpointOwn<TlsPsk>],
+    endpoint: &str,
+    row: Option<usize>,
+) -> Result<Psk, LinkOpenError> {
+    let psk = EndpointOwn::find(keys, endpoint, row).ok_or(LinkOpenError::Unsupported)?;
     Psk::new(&psk.key, &psk.identity).map_err(|_| LinkOpenError::Unsupported)
 }
 
@@ -189,13 +158,18 @@ where
     type Port = HostPort<U, C>;
 
     fn dial(&self, at: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Session, LinkOpenError> {
-        let psk = channel_key(self.dial_key(peer).ok_or(LinkOpenError::Unsupported)?)?;
+        let psk = channel_key(&self.dials, peer.endpoint(), peer.row())?;
         let socket = U::bind(&self.net, dial_bind(self.local, at)).map_err(bind_refused::<U>)?;
         DtlsSocket::begin_dial(socket, at, &psk, self.clock.clone())
     }
 
-    fn listen(&self, at: SocketAddr) -> Result<Self::Port, LinkOpenError> {
-        let psk = channel_key(self.listen_key(at).ok_or(LinkOpenError::Unsupported)?)?;
+    fn listen(
+        &self,
+        at: SocketAddr,
+        endpoint: &str,
+        row: Option<usize>,
+    ) -> Result<Self::Port, LinkOpenError> {
+        let psk = channel_key(&self.listens, endpoint, row)?;
         let socket = U::bind(&self.net, at).map_err(bind_refused::<U>)?;
         let memory = Box::new(PortMemory::new(socket, psk, self.clock.clone()));
         // A key store with no room for the port's cookie key is worth a later try.

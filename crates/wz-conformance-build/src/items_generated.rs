@@ -1105,7 +1105,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "tx-held-wait",
         "WZ_POLICY_TX_HELD_WAIT",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "dial-address-reader",

@@ -115,8 +115,8 @@ The groups of a session are, in this order: the group the listen key names (when
 the document's `zext/groups` rows in order (a door row of one's id in its place), then the group
 entries of its `listen/endpoints` but the key's, then the door's other rows in call order. A group
 named twice among them is refused at the open with `Z_ERR_CONFIG_INVALID_VALUE`. The rows never change what the keys open: a connect locator beside a listened
-group still opens nothing, as pico's open reads it (`crates/wz-capi-pico/src/session.rs`,
-`group_endpoint`); a session that dials or listens unicast joins its rows beside those links. A
+group is dialled beside it, as zenoh's peer dials it (`crates/wz-capi-pico/src/session.rs`,
+`judged_endpoints`), where zenoh-pico answers success and dials nothing; a session that dials or listens unicast joins its rows beside those links. A
 pico session does not forward between its groups, as it forwards between none of its links.
 
 ## 2. Names and link slots (to agree with the per-entity link selection lane)

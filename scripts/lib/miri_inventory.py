@@ -247,9 +247,9 @@ MODEL_CFGS = frozenset({"loom"})
 # ("unset", what) for a name this reads as unset.
 Pred = tuple
 
-#: The `cfg`s a member's build script sets from its features, read as the predicate of them it holds
-#: under in the lane, which sets none of the script's own variables: (member, name) to the predicate. A
-#: name a build script sets from anything else stays unset.
+#: The `cfg`s a member's build script sets from its features, or in every build, read as the predicate
+#: it holds under in the lane, which sets none of the script's own variables: (member, name) to the
+#: predicate. A name a build script sets from anything else stays unset.
 SET_BY_FEATURE: dict[tuple[str, str], Pred] = {
     # `owes_answers` in crates/wz-capi-coop/build.rs: not where each send waits in place, which `reader-never-waits` alone turns
     # off while the faces have locks of their own.
@@ -257,6 +257,8 @@ SET_BY_FEATURE: dict[tuple[str, str], Pred] = {
     # crates/wz-capi-coop/build.rs asks for a host of pages beside it, which the lane's host is.
     ("wz-capi-coop", "wz_open_ahead"): ("feature", "host-pages"),
     ("wz-capi-coop", "wz_path_tasks"): ("any", [("feature", "link-tasks"), ("feature", "lease-beside-read")]),
+    # crates/wz-capi-pico-ext/build.rs: the library of the additional doors, whatever its features.
+    ("wz-capi-pico-ext", "wz_additional_library"): ("is", True),
 }
 
 #: The members whose units run under permissive provenance, each with the library it links that
@@ -1295,6 +1297,9 @@ def selftest() -> int:
     both = ("all", [("feature", "x"), ("feature", "z")])
     assert by_feature("wz-a", gated, {("wz-a", "wz_x"): both}) == ("all", [("test",), both, ("not", ("unset", "wz_y"))])
     assert by_feature("wz-b", gated, {("wz-a", "wz_x"): both}) == gated
+    # One set in every build holds in each: red if a test its member's build ignores is run.
+    always = by_feature("wz-a", ("all", [("is", True), ("unset", "wz_x")]), {("wz-a", "wz_x"): ("is", True)})
+    assert holds(always, frozenset()) and not holds(("unset", "wz_x"), frozenset())
     cases += 1
 
     # Red if a member named permissive makes a unit without the flag's variable, or one not named

@@ -3536,14 +3536,14 @@ kconfig = "WZ_CAP_CONFIG_LIMITS"
 default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's config is a map of
 # numbered keys that holds a key it does not know and whose open reads none, and its tables grow on
-# the heap, so no program of it states its counts. A library without it holds the key unread and
-# opens each table of every session at the build's value. Read by the pico ABI's own crate on either
+# the heap, so no program of it states its counts. A library without it opens each table of every
+# session at the build's value and refuses the open of a config that states the key. Read by the pico ABI's own crate on either
 # engine, not a door: the key's number is in zext.h whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, the key is held unread as zenoh-pico's config holds a key it does not know, and every session opens each table at the build's value, which a statement could only have lowered."
+help = "ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, every session opens each table at the build's value, which a statement could only have lowered, and the open of a config that states the key is refused as unsupported."
 
 [[capability]]
 id = "interest-future"
@@ -3758,10 +3758,12 @@ help = "A group's join the stack has not answered by the open's timeout is given
 
 # A member's answer the group's socket refused part of, kept in the group's row and gone on with
 # from the refused reply (wz-capi-coop's feature of the same name). Off in a build that names
-# nothing, as in the zenoh-pico preset: zenoh-pico's answer on its multicast transport stops at the
-# send that failed (`vendor/zenoh-pico/src/session/interest.c` @
-# `if (ret == _Z_RES_OK && _Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_SUBSCRIBERS)) {`), with no Final. A
-# behaviour of a group's answers, not a door.
+# nothing, as in the zenoh-pico preset, whose group send waits on a full socket
+# (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+# `return (size_t)sendto(sock._fd, ptr, len, 0, rep._iptcp->ai_addr, rep._iptcp->ai_addrlen);`), so a
+# full socket cuts no answer of its own: one is cut where a group keeps what its socket refuses
+# (multicast-send-hold) or the program's transport refuses it. What a cut answer left out is then
+# declared to the group again, with no Final. A behaviour of a group's answers, not a door.
 [[capability]]
 id = "group-answer-resume"
 kconfig = "WZ_CAP_GROUP_ANSWER_RESUME"
@@ -3770,7 +3772,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = []
-help = "A member's answer to an Interest that stopped at the reply the group's socket refused, its Final not sent, is kept in the group's row and gone on with from that reply by the row's walks until it is written whole (wz-own). Off, the answer stops at the refused reply, as zenoh-pico's answer on its multicast transport stops at the send that failed: what was written stays written, no Final follows and nothing of the answer is kept."
+help = "A member's answer to an Interest that stopped at the reply the group's socket refused, its Final not sent, is kept in the group's row and gone on with from that reply by the row's walks until it is written whole (wz-own). Off, the answer stops at the refused reply: what was written stays written, no Final follows, and what the answer left out is declared to the group again, answering no Interest, once the socket has room. A group whose send waits on its full socket, as zenoh-pico's does, has no reply refused for room, and is answered whole either way."
 
 # The multicast-loopback policy's on and off, set on a group's sockets (wz-runtime-posix's and
 # wz-capi-coop's feature of the same name). Off in a build that names nothing, as in the zenoh-pico
@@ -3793,7 +3795,8 @@ default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's session holds one
 # transport, a unicast one or a group (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h`
 # @ `} _z_transport_t;`). A behaviour of the cooperative engine (wz-capi-coop's feature of the same
-# name), not a door; the pico door never asks for a group beside unicast links. The tokio engine
+# name), not a door; the pico door asks for a group beside the links its config dials where the
+# build holds the two, and refuses that config where it does not. The tokio engine
 # holds its groups beside its links whatever is named, which is core with the capability on
 # (docs/design/multicast-one-transport.md).
 os_needs = []
@@ -6835,16 +6838,27 @@ binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
-The bytes the caches of a session's advanced publishers keep their samples in
-together, reserved when the session opens: one arena, each cache a queue in a
-block of its own and each sample a block as long as what it has: its header,
-encoding schema, payload and attachment. A cache keeps at most its own
-max_samples samples, and the caches share the bytes evenly: a cache may keep more
-than its share, the bytes over as many caches as are declared, while a block is
-free, and where none is the cache furthest past its share lets its oldest samples
-go. A cache within its share loses no sample to another's put; one that has let
+The bytes the caches of a session's advanced publishers always have to keep their
+samples in together, reserved when the session opens: one arena, each cache a
+queue in a block of its own and each sample a block as long as what it has: its
+header, encoding schema, payload and attachment. Once they are full the caches
+borrow the bytes of each place the session has for an advanced subscriber while
+none is declared in it, so with no subscriber they keep up to
+ADVANCED_CACHE_BYTES + MAX_ADVANCED_SUBSCRIBERS * ADVANCED_SUBSCRIBER_PENDING_BYTES
+together, as their max_samples ask for. A subscriber's declaration takes its
+place's bytes back, and the samples in them move to the bytes left; the pages
+samples have reached stay the session's until it closes. No sample longer than
+ADVANCED_SUBSCRIBER_PENDING_BYTES is kept in a place, and a value below that many
+bytes borrows no more of each place than itself. A cache keeps at most its own
+max_samples samples, and the caches share the bytes there are evenly: a cache may
+keep more than its share, the bytes over as many caches as are declared, while a
+block is free, and where none is, for a put or for a sample moved out of a place,
+the cache furthest past its share lets its oldest samples go. A cache within its
+share loses no sample to another's put or to a declaration; one that has let
 its own go to keep to its share, and holds more than seven eighths of it, may let
-one more of its own go for its own put where the free bytes lie in pieces. A put
+one more of its own go for its own put where the free bytes lie in pieces, and
+the cache that keeps the most, where it holds as much of its share, for a
+declaration. A put
 its cache cannot hold even so, longer than its share while the others are within
 theirs, is sent all the same and not kept, as zenoh-pico's is. A sample a cache
 loses below its max_samples, and one never kept, are told to the log, each at the
@@ -7036,7 +7050,10 @@ is reported as a miss and what follows it goes on, in order, until there is room
 An open reserves the addresses of as many as the
 session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
 and a declaration writes the first page alone: the others are taken as samples
-reach them, and stay the place's for its next subscriber. On Windows, which
+reach them, and stay the place's for its next subscriber. While no subscriber is
+declared in a place, the caches of the session's advanced publishers may keep
+samples in its bytes once theirs are full (ADVANCED_CACHE_BYTES); a declaration
+moves them out. On Windows, which
 charges memory as it is committed, they are committed so too. A subscriber the
 program lends bytes of its own (zext_declare_advanced_subscriber) holds its
 samples there instead, sized for it.
@@ -11717,7 +11734,8 @@ zenoh-pico = "off"
 id = "tx-held-wait"
 kind = "bool"
 kconfig = "WZ_POLICY_TX_HELD_WAIT"
-default = "off"
+default = "on"
+owner_default = "2026-12-29: The owner approved the structure and its defaults on 2026-12-29."
 capability = "tx-held-wait"
 upstream = "zenoh-pico's dropping send tries its transmit lock and drops the message when another send holds it."
 scope = "session"
@@ -11735,6 +11753,9 @@ that only writes, it waits for its turn within wait_before_drop either way,
 where faces send from places of their own and a send that waits holds none.
 A build without the tx-held-wait capability has only off.
 '''
+
+[policy.basis]
+on = "upstream: zenoh's queue, and so zenoh-c's, holds a droppable message for its `wait_before_drop` whatever else waits there (`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`)"
 
 [policy.original_default]
 zenoh-pico = "off"
@@ -13885,7 +13906,7 @@ scout-multicast-interfaces = "off"
 scout-rx-verdicts = "off"
 scouting-ext-read-past = "off"
 tx-fragment-credit = "off"
-tx-held-wait = "off"
+tx-held-wait = "on"
 dial-address-reader = "off"
 handshake-sieve = "off"
 interest-future = "off"

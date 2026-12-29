@@ -1962,6 +1962,148 @@ fn a_message_begun_while_every_place_is_taken_is_passed_over_whole() {
     }
 }
 
+/// A receiver of one place that remembers two failed messages, 1 by its name alone and 2 by its
+/// place's, each cut short after its first piece, and its lease; the time is twice that.
+fn after_two_failures(plan: TransferPlan<'static>) -> (Endpoint<'static, 'static>, u64) {
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let lease_ms = receiver.options.lease_ms;
+    for (id, now_ms) in [(1, 0), (2, lease_ms)] {
+        hear_at(&plan, &mut receiver, now_ms, id, b"drive, ", false);
+        receiver.poll(now_ms + lease_ms);
+        let told = told_of_messages(&mut receiver, now_ms + lease_ms);
+        assert_eq!(told, (vec![], vec![Failure::Lease]), "message {id}");
+    }
+    (receiver, lease_ms)
+}
+
+/// `receiver` hears a piece of [`arriving`] at `now_ms`.
+fn hear_at(
+    plan: &TransferPlan<'_>,
+    receiver: &mut Endpoint<'_, '_>,
+    now_ms: u64,
+    id: u64,
+    chunk: &[u8],
+    last: bool,
+) {
+    let piece = arriving(plan, id, chunk, last);
+    assert_eq!(receiver.receive(0, &piece, None, now_ms), Ok(()));
+}
+
+/// The message after more failures than the places remember is received whole: what is lost is the
+/// name of the one that failed first, whose rest is still taken for no message.
+#[test]
+fn a_message_after_more_failures_than_places_is_received() {
+    let plan = arriving_to_a_last();
+    let (mut receiver, lease_ms) = after_two_failures(plan);
+    let now_ms = lease_ms * 2;
+    hear_at(&plan, &mut receiver, now_ms, 3, b"stop, ", false);
+    hear_at(&plan, &mut receiver, now_ms, 3, b"ready", true);
+    let told = told_of_messages(&mut receiver, now_ms);
+    assert_eq!(told, (vec![b"stop, ready".to_vec()], vec![]));
+    // The place still remembers the second, so nothing can keep the name of the first again.
+    hear_at(&plan, &mut receiver, now_ms, 1, b"on, ", false);
+    hear_at(&plan, &mut receiver, now_ms, 1, b"ready", true);
+    let told = told_of_messages(&mut receiver, now_ms);
+    assert_eq!(told, (vec![], vec![]));
+    assert_eq!(receiver.messages_lost, 1);
+}
+
+/// Once a name is lost, what comes under no known name opens nothing until the rest under the lost
+/// one can come no more, and the program is told of it once a place can keep its name. The message
+/// after that is whole.
+#[test]
+fn an_unknown_name_opens_nothing_while_the_rest_of_a_lost_one_may_come() {
+    let plan = arriving_to_a_last();
+    let (mut receiver, lease_ms) = after_two_failures(plan);
+    let hear = |receiver: &mut Endpoint<'_, '_>, now_ms, id, chunk: &[u8], last| {
+        receiver.poll(now_ms);
+        hear_at(&plan, receiver, now_ms, id, chunk, last);
+        told_of_messages(receiver, now_ms)
+    };
+    let told = hear(&mut receiver, lease_ms * 2, 3, b"west", true);
+    assert_eq!(told, (vec![b"west".to_vec()], vec![]));
+    // The first failed at the lease, so its name was good for one more than this.
+    let begun_ms = lease_ms * 3 - 1;
+    let told = hear(&mut receiver, begun_ms, 4, b"drive, ", false);
+    assert_eq!(told, (vec![], vec![]));
+    // Twice the lease after that piece, whose message had its name lost too.
+    let over_ms = begun_ms + lease_ms * 2;
+    let told = hear(&mut receiver, over_ms - 1, 5, b"left", true);
+    assert_eq!(told, (vec![], vec![Failure::Incomplete]));
+    let told = hear(&mut receiver, over_ms, 6, b"stop", true);
+    assert_eq!(told, (vec![b"stop".to_vec()], vec![]));
+    assert_eq!(receiver.messages_lost, 0);
+}
+
+/// A lost name is good for as long as it would have been kept, and no longer.
+#[test]
+fn a_lost_name_holds_messages_up_no_longer_than_a_kept_one() {
+    let plan = arriving_to_a_last();
+    for (early_ms, whole) in [(1, vec![]), (0, vec![b"stop".to_vec()])] {
+        let (mut receiver, lease_ms) = after_two_failures(plan);
+        hear_at(&plan, &mut receiver, lease_ms * 2, 3, b"west", true);
+        let told = told_of_messages(&mut receiver, lease_ms * 2);
+        assert_eq!(told, (vec![b"west".to_vec()], vec![]));
+        let now_ms = lease_ms * 3 - early_ms;
+        receiver.poll(now_ms);
+        hear_at(&plan, &mut receiver, now_ms, 4, b"stop", true);
+        let (received, _) = told_of_messages(&mut receiver, now_ms);
+        assert_eq!(received, whole, "{early_ms} ms before");
+    }
+}
+
+/// A message no place takes is told as a failure though its first piece is its last, and one whose
+/// name no place can keep either is received in no part: its last piece alone is no message.
+#[test]
+fn a_message_no_place_takes_is_told_or_counted() {
+    let plan = arriving_to_a_last();
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    hear_at(&plan, &mut receiver, 0, 1, b"left", true);
+    hear_at(&plan, &mut receiver, 0, 2, b"west", true);
+    let told = told_of_messages(&mut receiver, 0);
+    assert_eq!(told, (vec![b"left".to_vec()], vec![Failure::Incomplete]));
+
+    hear_at(&plan, &mut receiver, 0, 1, b"left", true);
+    hear_at(&plan, &mut receiver, 0, 2, b"drive, ", false);
+    hear_at(&plan, &mut receiver, 0, 3, b"stop, ", false);
+    let told = told_of_messages(&mut receiver, 0);
+    assert_eq!(told, (vec![b"left".to_vec()], vec![]));
+    hear_at(&plan, &mut receiver, 0, 3, b"now", true);
+    assert_eq!(told_of_messages(&mut receiver, 0), (vec![], vec![]));
+    assert_eq!(receiver.messages_lost, 1);
+    hear_at(&plan, &mut receiver, 0, 2, b"ready", true);
+    let told = told_of_messages(&mut receiver, 0);
+    assert_eq!(told, (vec![], vec![Failure::Incomplete]));
+}
+
+/// Where a sender may ask the end of a failed message, no place gives the name of one up for the
+/// next message: answered by a stranger, the end would say the message is there.
+#[test]
+fn a_failed_name_an_end_may_ask_for_is_not_lost_to_the_next_message() {
+    let plan = plan(
+        r#"{"name":"closing","transfer":{
+        "layouts":{"part":{"record":[
+            {"name":"op","bytes":1},{"name":"id","bytes":2},{"name":"by","bytes":2},
+            {"name":"for","bytes":2},{"name":"word","bytes":1}]}},
+        "channels":{"parts":{"layout":"part","classes":{
+            "piece":{"when":{"op":1},"roles":{"id":"id","sender":"by","last":"word"}},
+            "end":{"when":{"op":2},"roles":{"id":"id","sender":"by","receiver":"for"}},
+            "end_answer":{"when":{"op":3},"roles":{"id":"id","sender":"by","receiver":"for",
+                "result":"word"}}}}},
+        "pieces":{"order":"arrival"},
+        "results":{"accepted":1,"not_held":2}}}"#,
+    );
+    let (mut receiver, lease_ms) = after_two_failures(plan);
+    let now_ms = lease_ms * 2;
+    hear_at(&plan, &mut receiver, now_ms, 3, b"stop", true);
+    let told = told_of_messages(&mut receiver, now_ms);
+    assert_eq!((told, receiver.messages_lost), ((vec![], vec![]), 1));
+    let end = about(&plan, Class::End, 1);
+    assert_eq!(receiver.receive(0, &end, None, now_ms), Ok(()));
+    let not_held = (Class::EndAnswer, 2);
+    assert_eq!(answered(&plan, &mut receiver), [not_held]);
+}
+
 /// A message the program rejects was whole, so the next piece under its name is another's.
 #[test]
 fn the_message_after_a_rejected_one_is_whole() {

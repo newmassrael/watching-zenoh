@@ -2254,18 +2254,21 @@ struct Bench {
 /// declarations and each round's own entity beside them. Each is at most the build's value, the
 /// bound a statement is held to: a config only lowers what a session opens with.
 unsafe fn bench_limits(config: &mut wz_capi_pico::z_owned_config_t) {
-    assert_eq!(
-        wz_capi_pico::zp_config_insert(
-            wz_capi_pico::z_config_loan_mut(config),
-            wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY,
-            c"MAX_SUBSCRIPTIONS=4,MAX_QUERYABLES=4,MAX_PUBLISHERS=4,MAX_QUERIERS=2,\
-              MAX_LOCAL_TOKENS=2,MAX_LIVELINESS_SUBSCRIPTIONS=2,MAX_MATCHING_LISTENERS=2,\
-              MAX_PENDING_QUERIES=2,MAX_DECLARED_KEYEXPRS=16"
-                .as_ptr()
-        ),
-        Z_OK,
-        "the bench states the counts its sessions hold"
-    );
+    // A build that does not read the key gives every session the build's bound.
+    if cfg!(feature = "config-limits") {
+        assert_eq!(
+            wz_capi_pico::zp_config_insert(
+                wz_capi_pico::z_config_loan_mut(config),
+                wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+                c"MAX_SUBSCRIPTIONS=4,MAX_QUERYABLES=4,MAX_PUBLISHERS=4,MAX_QUERIERS=2,\
+                  MAX_LOCAL_TOKENS=2,MAX_LIVELINESS_SUBSCRIPTIONS=2,MAX_MATCHING_LISTENERS=2,\
+                  MAX_PENDING_QUERIES=2,MAX_DECLARED_KEYEXPRS=16"
+                    .as_ptr()
+            ),
+            Z_OK,
+            "the bench states the counts its sessions hold"
+        );
+    }
 }
 
 /// What the bench's sessions are opened with: their counts (`bench_limits`) and, where the build
@@ -8511,15 +8514,18 @@ unsafe fn state_link_settings(config: &mut wz_capi_pico::z_owned_config_t) {
 /// Bound the run of expiries a session holds through, so each message it pushes ends a run.
 #[cfg(feature = "tx-expiry-run")]
 unsafe fn state_expiry_run(config: &mut wz_capi_pico::z_owned_config_t) {
-    assert_eq!(
-        wz_capi_pico::zp_config_insert(
-            wz_capi_pico::z_config_loan_mut(config),
-            wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY,
-            c"TX_EXPIRY_CLOSE_AFTER=3".as_ptr()
-        ),
-        Z_OK,
-        "the sessions state the run of expiries they hold through"
-    );
+    // A build that does not read the key gives every session the build's bound.
+    if cfg!(feature = "config-limits") {
+        assert_eq!(
+            wz_capi_pico::zp_config_insert(
+                wz_capi_pico::z_config_loan_mut(config),
+                wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+                c"TX_EXPIRY_CLOSE_AFTER=3".as_ptr()
+            ),
+            Z_OK,
+            "the sessions state the run of expiries they hold through"
+        );
+    }
 }
 
 /// Each region a session of the region pair lays its arena in, listener's first; and the next of

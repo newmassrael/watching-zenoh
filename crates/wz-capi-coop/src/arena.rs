@@ -4878,9 +4878,9 @@ impl EntityRows {
 
     /// What counts the ABI's places ([`PlaceRow::count`]): the rows of each kind of the session's
     /// entities, and, in a build with the advanced plane, the bytes of the arena its advanced
-    /// publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES` in whole granules). What an
-    /// advanced subscriber holds back lies in its own place, which no cache and no other subscriber
-    /// takes a byte of.
+    /// publishers' caches always have to keep their samples in (`ADVANCED_CACHE_BYTES` in whole
+    /// granules). What an advanced subscriber holds back lies in its own place, whose bytes the caches
+    /// borrow while no subscriber is there.
     const fn kind_rows(&self) -> KindRows {
         let rows = KindRows::new(self.kinds);
         #[cfg(feature = "advanced")]

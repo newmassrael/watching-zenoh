@@ -6764,7 +6764,7 @@ mod chain_cut_without_a_stop_fragment {
 
     /// A chain whose link lends no slot for its second fragment ends there: the put is refused
     /// for want of a slot, nothing follows the first fragment, and the number the second fragment
-    /// took is not taken, so the next frame carries it. Turned red by a chain that mints a
+    /// took is not taken, so the next frame carries it. One refusal is counted, the fragment's. Turned red by a chain that mints a
     /// fragment's number before its slot is lent, or a stop no slot was lent for that takes one
     /// (the next frame on SN 2), or by a stop fragment written with no slot.
     #[test]
@@ -6777,6 +6777,11 @@ mod chain_cut_without_a_stop_fragment {
             Some(Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot)))
         );
         assert_eq!(link.held(), 1, "only the first fragment left");
+        assert_eq!(
+            actions.tx_refusals().no_slot,
+            1,
+            "the fragment's refusal, and none of the stop"
+        );
         link.free();
         assert_eq!(put(&actions, 1), Some(Ok(())));
         let sent = link.sent.lock().expect("the sends");
@@ -6790,6 +6795,21 @@ mod chain_cut_without_a_stop_fragment {
             sent[1][1], 1,
             "the next frame carries the cut fragment's SN"
         );
+    }
+
+    /// A chain whose link has room for its first fragment alone, and lends no slot for the stop
+    /// behind it, is one drop, its message's: the stop is no message, and none is refused for want
+    /// of a slot. Turned red by a stop whose refused claim is counted (`PlaceState::send_empty`).
+    #[test]
+    fn a_stop_its_link_lends_no_slot_for_is_no_drop_of_its_own() {
+        let link = CuttingLink::new(1, 1);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        assert_eq!(put(&actions, long), Some(Ok(())), "dropped, not refused");
+        assert_eq!(link.held(), 1, "only the first fragment left");
+        assert_eq!(actions.tx_refusals().no_slot, 0, "no message lacked a slot");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(actions.stats_report().tx.n_dropped, 1, "the message alone");
     }
 
     /// The first fragment of a message its frame's slot is found too small for is written in that
@@ -7756,7 +7776,7 @@ mod kept_at_close {
     use std::sync::Mutex;
 
     use super::{params, NoEntropy, PlainRuntime, StillClock};
-    use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
+    use crate::link::{BoxedLinkDriver, Carried, LinkSendOutcome, TxSlot, TxSlotGrant};
     use crate::qos::Priority;
     use crate::reliability::Reliability;
     use crate::session_actions::{SessionActionsBinding, SessionLinkActions};
@@ -7828,6 +7848,7 @@ mod kept_at_close {
             len: usize,
             reliability: Reliability,
             priority: Priority,
+            _carried: Carried,
         ) -> Option<LinkSendOutcome> {
             if self.busy.load(Ordering::SeqCst) {
                 return None;
@@ -11175,6 +11196,84 @@ mod link_stamps {
                 "after messages at {receipts:?}, judged at {judged:?}"
             );
         }
+    }
+
+    /// A link this end told its end is lost a lease after the tell at the latest, though its peer
+    /// goes on speaking, and no keep-alive it sends no more asks for a step before. The CONTROLs
+    /// are a link that takes sends and one whose writer is gone, told nothing: each is lost a lease
+    /// after its last message. Turned red by a lease that counts a told link's messages
+    /// (`told_end` left out of `lease_deadlines`), or a keep-alive's deadline read of a link that
+    /// speaks no more (`check_link_deadlines`), which is due at every step once its tick ended.
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "session-unicast-accept",
+        feature = "codec-close"
+    ))]
+    #[test]
+    fn a_link_told_its_end_is_lost_a_lease_after_it_though_its_peer_speaks_on() {
+        use crate::lease::LeaseCheckOutcome;
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+        const TOLD_MS: u64 = 5_000;
+        const HEARD_MS: u64 = 9_000;
+        let up = || {
+            let (actions, link) = bundle();
+            super::lend_for_own_messages(&link);
+            actions.enter_established();
+            actions.link.set_keepalive_armed(true);
+            actions
+                .link
+                .fact_established_at(|slot| *slot = Some(TOLD_MS));
+            (actions, link)
+        };
+        let heard = |actions: &Actions| {
+            actions
+                .link
+                .fact_last_inbound_at(|slot| *slot = Some(HEARD_MS));
+            crate::drive::lease_wake_deadline(actions)
+        };
+        let (open, _link) = up();
+        let lease = open.adopted_lease_ms();
+        let last = Some(super::lapse_ms(HEARD_MS, lease));
+        assert_eq!(heard(&open), last, "CONTROL: a link that takes sends");
+        let (gone, _link) = up();
+        gone.link.tx.transport_available.close();
+        assert_eq!(heard(&gone), last, "CONTROL: a link whose writer is gone");
+
+        let (told, _link) = up();
+        told.tell_link_end(crate::close_reason::CloseReason::Generic);
+        let lost_ms = super::lapse_ms(TOLD_MS, lease);
+        assert_eq!(heard(&told), Some(lost_ms), "counted from the tell");
+        // Paced after the last send, the tell is that send, and no tick is read.
+        #[cfg(not(feature = "carries-keep-alive-after-send"))]
+        {
+            told.link
+                .fact_keepalive_tick_at(|slot| *slot = Some(TOLD_MS + 1_000));
+            assert_eq!(
+                heard(&told),
+                Some(lost_ms + 1_000),
+                "the tick it was told in"
+            );
+            told.link
+                .fact_keepalive_tick_at(|slot| *slot = Some(TOLD_MS));
+        }
+        assert!(
+            TOLD_MS + told.keepalive_interval_ms() < HEARD_MS,
+            "CONTROL: the tick it was told in ended"
+        );
+        let mut engine = machine(&told);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        told.link.rearm();
+        assert!(lease_checks(&mut timers, &mut engine, &told, HEARD_MS).is_empty());
+        assert_eq!(
+            told.link.held_due_ms(),
+            Some(lost_ms),
+            "due no sooner than its loss"
+        );
+        assert_eq!(
+            lease_checks(&mut timers, &mut engine, &told, lost_ms),
+            [LeaseCheckOutcome::Expired]
+        );
     }
 
     /// The watch of the peer's initial declarations counts from the establishment stamp the lease
@@ -19990,7 +20089,7 @@ mod link_place {
     use std::sync::Mutex;
 
     use super::PlainRuntime;
-    use crate::link::{BoxedLinkDriver, LinkSendOutcome};
+    use crate::link::{BoxedLinkDriver, Carried, LinkSendOutcome};
     #[cfg(feature = "transport-tx-lend")]
     use crate::link::{LinkRoom, RoomAnswer, RoomWait, TxSlot, TxSlotGrant};
     use crate::qos::Priority;
@@ -20124,6 +20223,7 @@ mod link_place {
             bytes: &[u8],
             reliability: Reliability,
             priority: Priority,
+            _carried: Carried,
         ) -> Option<LinkSendOutcome> {
             if self.busy.load(Ordering::SeqCst) {
                 return None;
@@ -21596,7 +21696,7 @@ mod handshake_axes {
                 batch_size: 512,
             })
         });
-        let given: Vec<_> = (0..256).map(|_| actions.alloc_next_request_id()).collect();
+        let given: std::vec::Vec<_> = (0..256).map(|_| actions.alloc_next_request_id()).collect();
         assert!(given.iter().all(|rid| *rid <= 255), "{given:?}");
         assert_eq!(given[..2], [1, 2]);
     }
