@@ -92,6 +92,61 @@ pub fn socket_addr_v6_at(inside: &[u8], port: u16) -> Option<SocketAddrV6> {
     Some(SocketAddrV6::new(address, port, 0, scope))
 }
 
+/// Whether `host`, out of the brackets around it, may be found: whether `getaddrinfo`, which
+/// zenoh-pico hands it to, reads it as an address, or a name may be written so. A text with a `:`
+/// is an IPv6 address or nothing, no name holds a bracket, and digits with a `.` among them are an
+/// IPv4 address in one of the forms of C's `inet_aton` ([`is_aton_address`]) or nothing, for the last
+/// label of a name is no number (RFC 3696 section 2). Any other text is left to the resolver, one
+/// of digits alone among them, which may be a host's name in its own domain.
+///
+/// Judged by where a resolver reads the host, which looks a text up as a name for as long as it is
+/// asked.
+// Out of line: each reader of an endpoint's host judges it so.
+#[inline(never)]
+pub fn may_be_a_host(host: &[u8]) -> bool {
+    if host.contains(&b':') {
+        return is_scoped_ipv6(host);
+    }
+    if host.iter().any(|byte| matches!(byte, b'[' | b']')) {
+        return false;
+    }
+    let dotted_number =
+        host.contains(&b'.') && host.iter().all(|byte| matches!(byte, b'0'..=b'9' | b'.'));
+    !dotted_number || is_aton_address(host)
+}
+
+/// Whether `text` is an IPv6 address and a scope of any text after a `%`: a host reads its scope as
+/// it opens the link, when the interface it names may have come up.
+fn is_scoped_ipv6(text: &[u8]) -> bool {
+    let mut parts = text.splitn(2, |&byte| byte == b'%');
+    let address = parts.next().is_some_and(|text| ipv6_of(text).is_some());
+    address && parts.next().is_none_or(|scope| !scope.is_empty())
+}
+
+/// Whether `text`, digits and dots, is an IPv4 address as C's `inet_aton` reads one: up to four
+/// numbers, each octal behind a `0`, all but the last of one octet, and the last of the octets the
+/// others leave (`127.1` is `127.0.0.1`).
+fn is_aton_address(text: &[u8]) -> bool {
+    // The numbers the ones still to read may come to.
+    let mut left = 1_u64 << 32;
+    let mut parts = text.split(|&byte| byte == b'.').peekable();
+    while let Some(part) = parts.next() {
+        let radix = if part.starts_with(b"0") { 8 } else { 10 };
+        let number = part.iter().try_fold(0_u64, |number, &byte| {
+            let digit = u64::from(byte.wrapping_sub(b'0'));
+            (digit < radix).then(|| number.saturating_mul(radix).saturating_add(digit))
+        });
+        let last = parts.peek().is_none();
+        let most = if last { left } else { 1 << 8 };
+        // A fifth number has no octet left it.
+        if part.is_empty() || left == 1 || number.is_none_or(|number| number >= most) {
+            return false;
+        }
+        left >>= 8;
+    }
+    true
+}
+
 /// The whole of `text` as a port, as a socket address's reader reads one: decimal digits only,
 /// leading zeros taken, none above 65535.
 ///
@@ -805,6 +860,59 @@ mod tests {
             );
         }
         assert_eq!(cut_host_port(b"1.2.3.4"), None);
+    }
+
+    /// A host may be found where `getaddrinfo` reads it as an address, the old forms of an IPv4 one
+    /// among them, or a name may be written so. Turned red by a name refused, by a form `inet_aton`
+    /// reads refused, or by a text no resolver finds taken.
+    #[test]
+    fn a_host_that_may_be_found_is_an_address_or_a_name() {
+        for host in [
+            "127.0.0.1",
+            "127.1",
+            "127.0.1",
+            "127.0.65535",
+            "127.16777215",
+            "0177.0.0.01",
+            "0.0",
+            "0x7f.1",
+            "::1",
+            "fe80::1%eth0",
+            "::ffff:127.0.0.1",
+            "localhost",
+            "router.example.",
+            "4294967296",
+            "20261229001234",
+            "node.1",
+            "1.node",
+        ] {
+            assert!(may_be_a_host(host.as_bytes()), "{host}");
+        }
+        for host in [
+            "127.0.0.256",
+            "256.1",
+            "1.256.0",
+            "127.0.65536",
+            "127.16777216",
+            "1.2.3.4.5",
+            "1.2.3.4.0",
+            "1..2",
+            ".1",
+            "1.",
+            ".",
+            "127.0.0.08",
+            "99999999999999999999.1",
+            "[::1",
+            "::1]",
+            "[router",
+            "router]",
+            "a:b",
+            "::zz",
+            "1::2::3",
+            "fe80::1%",
+        ] {
+            assert!(!may_be_a_host(host.as_bytes()), "{host}");
+        }
     }
 
     /// Every reader a build has reads the corpus as the corpus says: the one it links, the

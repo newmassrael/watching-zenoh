@@ -162,7 +162,10 @@ fn open_answering_as(
     debug_assertions,
     wz_place_waits
 ))]
-pub(super) fn counted_subscriber(engine: &SimEngine, key: &'static str) -> Arc<AtomicUsize> {
+pub(super) fn counted_subscriber<L: crate::CoopLinks + 'static>(
+    engine: &crate::Session<L, super::sim::SetClock>,
+    key: &'static str,
+) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine

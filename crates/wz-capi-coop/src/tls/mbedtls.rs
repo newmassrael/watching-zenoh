@@ -18,8 +18,8 @@
 //!   ([`Trust::set_now`]), so a certificate that lapsed while the program ran is refused at the
 //!   next handshake and not accepted for as long as the program lives.
 
-use core::convert::Infallible;
 use core::ffi::CStr;
+use core::fmt;
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 
@@ -36,6 +36,7 @@ use wz_platform::secret_bytes::{SecretBytes, WipedBytes};
 #[cfg(feature = "link-tls-psk")]
 use wz_tls_mbedtls::channel::Psk;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
+use wz_tls_mbedtls::refusal::Unread;
 use wz_tls_mbedtls::stream::{ChainTrust, Keepable, Keeps, MbedPolicy};
 
 use super::shared::{Made, OpenMaterial};
@@ -144,12 +145,36 @@ enum ArenaState {
 /// before the first start, or the heap's block.
 struct Arena {
     state: Mutex<ArenaState>,
+    /// The heap's block a start took, null for none: given back as the library's image is unloaded
+    /// ([`Self::let_go`]), which only Windows tells a library.
+    #[cfg(any(windows, test))]
+    heap: core::sync::atomic::AtomicPtr<u8>,
 }
 
 impl Arena {
     const fn new() -> Self {
         Self {
             state: Mutex::new(ArenaState::Heap),
+            #[cfg(any(windows, test))]
+            heap: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
+        }
+    }
+
+    /// Give back the heap's block the library started on. Memory a program placed or provides
+    /// functions for stays with the library: a region is the program's own already, and its
+    /// functions are not called while an image is unloaded, under the loader's lock.
+    ///
+    /// # Safety
+    /// The library is not called after, nor is anything it made read.
+    #[cfg(any(windows, test))]
+    unsafe fn let_go(&self) {
+        let block = self
+            .heap
+            .swap(core::ptr::null_mut(), core::sync::atomic::Ordering::AcqRel);
+        if !block.is_null() {
+            // SAFETY: the vector of these bytes `started` leaked, whose length was its capacity,
+            // taken back once; nothing reads it after (the caller's contract).
+            drop(unsafe { Vec::from_raw_parts(block, HOST_ARENA, HOST_ARENA) });
         }
     }
 
@@ -241,7 +266,13 @@ impl Arena {
                 // given back only where the library did not take them.
                 unsafe { core::slice::from_raw_parts_mut(block.as_ptr(), ASKED.size()) }
             }
-            None => vec![0u8; HOST_ARENA].leak(),
+            None => {
+                let block = vec![0u8; HOST_ARENA].leak();
+                #[cfg(any(windows, test))]
+                self.heap
+                    .store(block.as_mut_ptr(), core::sync::atomic::Ordering::Release);
+                block
+            }
         };
         let started = start(arena);
         if let (Err(TlsError::State), Some((memory, block))) = (started, asked) {
@@ -261,6 +292,34 @@ impl Arena {
 }
 
 static ARENA: Arena = Arena::new();
+
+/// A set of roots made, beside the PEM it was made of: a box leaked for as long as the library runs.
+type RootsMade = (Vec<u8>, Kept<NonNull<Trust>>);
+
+/// The roots made, one entry for each distinct bundle. None until the first, so the library's file
+/// holds none of its bytes.
+#[allow(
+    clippy::box_collection,
+    reason = "an absent box is zero, and an empty or absent vector is not"
+)]
+static ROOTS: Mutex<Option<Box<Vec<RootsMade>>>> = Mutex::new(None);
+
+/// Give back the roots made and the heap's block the library started on, as the library's image is
+/// unloaded.
+///
+/// # Safety
+/// The image is being unloaded, and no session is open.
+#[cfg(windows)]
+pub(crate) unsafe fn let_go_at_unload() {
+    let made = ROOTS.lock().take();
+    for (_, roots) in made.into_iter().flat_map(|made| *made) {
+        // SAFETY: the box `MbedTls::roots` leaked, dropped once, before the arena its values lie
+        // in goes; no session reads it (the caller's contract).
+        drop(unsafe { Box::from_raw(roots.0.as_ptr()) });
+    }
+    // SAFETY: the caller's contract, and the roots are dropped.
+    unsafe { ARENA.let_go() };
+}
 
 /// Hand the library the `len` bytes at `base` for its arena: the first start of the process
 /// takes them in place of [`HOST_ARENA`] bytes of the heap, and holds them for the process.
@@ -294,28 +353,62 @@ pub fn release_arena() -> Result<(), ArenaRefused> {
     ARENA.release()
 }
 
-fn c_string(pem: &[u8]) -> Result<CString, HostTlsError<TlsError>> {
+/// A certificate of a session's own material the library is built without an algorithm of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadMaterial {
+    /// Whether it is of the roots, or of the chain this end presents.
+    pub of_roots: bool,
+    /// Which one, and its algorithm.
+    pub unread: Unread,
+}
+
+impl fmt::Display for UnreadMaterial {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let whose = if self.of_roots {
+            "the roots a peer is held to"
+        } else {
+            "the chain this end presents"
+        };
+        write!(f, "{whose}: {}", self.unread)
+    }
+}
+
+/// Why material of a session makes no channel of the library's.
+type Refused = HostTlsError<TlsError, UnreadMaterial>;
+
+/// The refusal of the certificates `pem`, which the library refused with `error`: the algorithm it
+/// is built without where one of them is why, or the library's own.
+#[cold]
+fn unread_or(error: TlsError, pem: &CStr, of_roots: bool) -> Refused {
+    match Unread::of_pem(pem) {
+        Some(unread) => HostTlsError::Material(UnreadMaterial { of_roots, unread }),
+        None => HostTlsError::Tls(error),
+    }
+}
+
+fn c_string(pem: &[u8]) -> Result<CString, Refused> {
     CString::new(pem).map_err(|_| NUL_IN_PEM)
 }
 
 /// Why a PEM the library is to read as a C string is refused.
-const NUL_IN_PEM: HostTlsError<TlsError> = HostTlsError::Config("a PEM holds a NUL byte");
+const NUL_IN_PEM: Refused = HostTlsError::Config("a PEM holds a NUL byte");
 
 /// Why an identity whose chain no handshake could present is refused.
-const LONG_CHAIN: HostTlsError<TlsError> = HostTlsError::Config(
+const LONG_CHAIN: Refused = HostTlsError::Config(
     "the certificate chain this end presents is longer than one message of the handshake",
 );
 
 /// The identity of the PEM `chain` and `key`. The library reads the key with its NUL, so it is
 /// handed a copy, wiped once it is read.
-fn identity_of(chain: &[u8], key: &SecretBytes) -> Result<Identity, HostTlsError<TlsError>> {
+fn identity_of(chain: &[u8], key: &SecretBytes) -> Result<Identity, Refused> {
     let mut text = WipedBytes::from(Vec::with_capacity(key.len().saturating_add(1)));
     text.extend_from_slice(key);
     text.push(0);
     let key = CStr::from_bytes_with_nul(&text).map_err(|_| NUL_IN_PEM)?;
-    Identity::from_pem(&c_string(chain)?, key).map_err(|refused| match refused {
+    let chain = c_string(chain)?;
+    Identity::from_pem(&chain, key).map_err(|refused| match refused {
         TlsError::ChainTooLong => LONG_CHAIN,
-        other => HostTlsError::Tls(other),
+        other => unread_or(other, &chain, false),
     })
 }
 
@@ -346,7 +439,7 @@ pub struct MbedTls;
 
 impl HostChannel for MbedTls {
     type Error = TlsError;
-    type Material = Infallible;
+    type Material = UnreadMaterial;
     type Identity = Arc<Made<Identity>>;
     type Roots = Trust;
     type Policy = MbedPolicy<OfMaterial>;
@@ -355,37 +448,38 @@ impl HostChannel for MbedTls {
         ARENA.started(channel::start)
     }
 
-    fn identity(
-        chain: &[u8],
-        key: &SecretBytes,
-    ) -> Result<Arc<Made<Identity>>, HostTlsError<TlsError>> {
+    fn identity(chain: &[u8], key: &SecretBytes) -> Result<Arc<Made<Identity>>, Refused> {
         static OPEN: OpenMaterial<Identity> = OpenMaterial::new();
         let made = OPEN.of(chain, key, || identity_of(chain, key))?;
         Ok(made)
     }
 
     /// The roots made from `roots` (PEM), made once for each distinct bundle.
-    fn roots(roots: &[u8]) -> Result<&'static Trust, HostTlsError<TlsError>> {
-        type Entry = (Vec<u8>, &'static Kept<Trust>);
-        // None until the first, so the library's file holds none of its bytes.
-        #[allow(
-            clippy::box_collection,
-            reason = "an absent box is zero, and an empty or absent vector is not"
-        )]
-        static MADE: Mutex<Option<Box<Vec<Entry>>>> = Mutex::new(None);
-        let mut made = MADE.lock();
+    fn roots(roots: &[u8]) -> Result<&'static Trust, Refused> {
+        let mut made = ROOTS.lock();
         let made = made.get_or_insert_default();
-        if let Some((_, kept)) = made.iter().find(|(r, _)| r == roots) {
-            return Ok(&kept.0);
-        }
-        let made_now = Trust::roots(&c_string(roots)?, unix_now())?;
-        let kept: &'static Kept<Trust> = Box::leak(Box::new(Kept(made_now)));
-        made.push((roots.to_vec(), kept));
-        Ok(&kept.0)
+        let held = made
+            .iter()
+            .find(|(r, _)| r == roots)
+            .map(|(_, kept)| kept.0);
+        let kept = match held {
+            Some(kept) => kept,
+            None => {
+                let text = c_string(roots)?;
+                let made_now = Trust::roots(&text, unix_now())
+                    .map_err(|refused| unread_or(refused, &text, true))?;
+                let kept = NonNull::from(Box::leak(Box::new(made_now)));
+                made.push((roots.to_vec(), Kept(kept)));
+                kept
+            }
+        };
+        // SAFETY: a box leaked above, which goes only as the library's image does, with no code of
+        // it left to run (`let_go_at_unload`).
+        Ok(unsafe { kept.as_ref() })
     }
 
     /// None: a host's Mbed TLS dial trusts only the roots its config names.
-    fn public_roots() -> Result<Option<&'static Trust>, HostTlsError<TlsError>> {
+    fn public_roots() -> Result<Option<&'static Trust>, Refused> {
         Ok(None)
     }
 
@@ -394,7 +488,7 @@ impl HostChannel for MbedTls {
         roots: Option<&'static Trust>,
         mutual: bool,
         verify_name: bool,
-    ) -> Result<MbedPolicy<OfMaterial>, HostTlsError<TlsError>> {
+    ) -> Result<MbedPolicy<OfMaterial>, Refused> {
         Ok(MbedPolicy::chain_counted(ChainTrust {
             identity,
             roots,
@@ -405,10 +499,7 @@ impl HostChannel for MbedTls {
 
     /// The policy of the pre-shared key `key` named by `identity`.
     #[cfg(feature = "link-tls-psk")]
-    fn psk(
-        key: &SecretBytes,
-        identity: &[u8],
-    ) -> Result<MbedPolicy<OfMaterial>, HostTlsError<TlsError>> {
+    fn psk(key: &SecretBytes, identity: &[u8]) -> Result<MbedPolicy<OfMaterial>, Refused> {
         static OPEN: OpenMaterial<Psk> = OpenMaterial::new();
         let made = OPEN.of(identity, key, || Psk::new(key, identity))?;
         Ok(MbedPolicy::psk_counted(made))
@@ -642,6 +733,28 @@ mod tests {
             "the library started on the heap's block"
         );
         assert_eq!(arena.place(placed(32)), Err(ArenaRefused::Started));
+    }
+
+    /// The heap's block a library started on is given back once as its image goes, and memory a
+    /// program placed is not the library's to give. Turned red by a start that keeps no word of the
+    /// block, or a give-back of the program's.
+    #[test]
+    fn the_heaps_block_is_given_back_as_the_library_goes() {
+        let held = |arena: &Arena| !arena.heap.load(Ordering::Relaxed).is_null();
+        use core::sync::atomic::Ordering;
+        let on_heap = Arena::new();
+        assert_eq!(on_heap.started(recording(&Cell::new(None), Ok(()))), Ok(()));
+        assert!(held(&on_heap), "CONTROL: the start took the heap's block");
+        // SAFETY: the start was the test's own, which made nothing on the block.
+        unsafe { on_heap.let_go() };
+        assert!(!held(&on_heap), "given back");
+        let on_placed = Arena::new();
+        assert_eq!(on_placed.place(placed(64)), Ok(()));
+        assert_eq!(
+            on_placed.started(recording(&Cell::new(None), Ok(()))),
+            Ok(())
+        );
+        assert!(!held(&on_placed), "a program's memory is the program's");
     }
 
     /// A library the program started itself leaves placed memory unused, which one release gives
