@@ -79,7 +79,7 @@ use wz_session_core::caps;
 
 #[path = "support/program_transports.rs"]
 mod program_transports;
-use program_transports::ProgramTransports;
+use program_transports::{ProgramTransports, TransportPlace};
 
 // ---------------------------------------------------------------------------------------------
 // The allocations this process holds.
@@ -849,6 +849,8 @@ impl Pipe {
 struct SideCtx {
     pipe: Arc<Pipe>,
     side: Side,
+    /// Where the side's transport lies, given back with this in the transport's `drop`.
+    _place: TransportPlace,
 }
 
 unsafe fn ctx<'a>(context: *mut c_void) -> &'a SideCtx {
@@ -1044,9 +1046,12 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 
 /// A transport of `side` over the pipe, owned at a stable address.
 fn make_transport(pipe: &Arc<Pipe>, side: Side) {
+    let place = TransportPlace::new();
+    let storage = place.storage();
     let context = Box::into_raw(Box::new(SideCtx {
         pipe: Arc::clone(pipe),
         side,
+        _place: place,
     })) as *mut c_void;
     let calls = zext_transport_t {
         struct_size: core::mem::size_of::<zext_transport_t>(),
@@ -1059,7 +1064,7 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) {
         datagram_facts: 0,
         reserved: 0,
     };
-    pipe.transports.make(side.index(), &calls);
+    pipe.transports.make(side.index(), &calls, storage);
 }
 
 /// Release the program's reference to `side`'s transport and free its slot, once no call is
