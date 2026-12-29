@@ -8097,6 +8097,11 @@
 "wz-capi-pico:link_settings:::48f66ad6 session-step" = ""
 "wz-capi-pico:link_settings:::48f66ad6 time-base" = ""
 
+# The same door with nothing beside it: a build whose every send ends in its call waits for no link
+# outside one, and has none of the bodies that wait asks a link's own lease by.
+"wz-capi-pico:link_settings:::5d9aa174" = "wz-capi-pico|hook|link_settings::|"
+"wz-capi-pico:link_settings:::5d9aa174 link-settings" = ""
+
 # What one link is opened with apart from the session's (`link-settings`), its times among it
 # (`link-times`): the door's unit
 # tests, the integration file that reads it on the wire (`files::link_settings::` of `it`) in the
