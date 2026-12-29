@@ -7839,8 +7839,8 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     // The TLS of the `quic/` links, of the material the config's keys name for its `tls/` links:
     // material that cannot make it fails the open, as a `tls/` link's does.
     #[cfg(feature = "transport-link-quic")]
-    let quic =
-        wz_capi_coop::quic::quic_tls(&reading.tls.session).map_err(|_| crate::result::Z_EINVAL)?;
+    let quic = wz_capi_coop::quic::quic_tls_of_session(&reading.tls)
+        .map_err(|_| crate::result::Z_EINVAL)?;
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]

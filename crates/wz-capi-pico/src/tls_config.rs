@@ -687,11 +687,12 @@ fn tls_endpoints<'r, 'a>(
     endpoints(open, read).filter(|(_, _, endpoint)| reads_tls_keys(endpoint))
 }
 
-/// The ends at which a link of the session `cfg` opens may be made of the session's own material:
-/// that of an endpoint that states none of its own, of a `quic/` one, whose locator's keys are not
-/// read, and the dial's for a node no endpoint names, which a session of no endpoint finds by
-/// scouting and a gossiping peer is told of. Where there is none, that material is not read, and a
-/// file of it that is not there refuses nothing: pico reads the keys of a link as it makes it
+/// The ends at which a link of an endpoint `cfg` states is made of the session's own material, that
+/// of an endpoint that states none of its own and of a `quic/` one, whose locator's keys are not
+/// read; and whether a node no endpoint names may be dialled with it, which a session of no
+/// endpoint finds by scouting and a gossiping peer is told of. Where there is none, that material
+/// is not read, and a file of it that is not there refuses nothing: pico reads the keys of a link
+/// as it makes it
 /// (`vendor/zenoh-pico/src/link/unicast/tls.c` @ `static _z_config_t _z_tls_merge_config(`). An
 /// endpoint that leaves a key out reads the session's of it with its own ([`endpoint_material`]),
 /// which refuses as it does here.
@@ -700,18 +701,18 @@ fn session_ends<'a>(
     cfg: &crate::config::ConfigState,
     open: &crate::session::OpenConfig<'a>,
     read: &crate::session::ReadEndpoints<'a>,
-) -> Ends {
+) -> (Ends, bool) {
     let mut ends = Ends {
-        dial: crate::session::names_no_link(cfg, open),
+        dial: false,
         listen: false,
     };
+    let finds = crate::session::names_no_link(cfg, open);
     #[cfg(feature = "gossip")]
-    if !matches!(
-        crate::gossip::policy_at_open(&cfg.policies.document_gossip(), open.dial_whatami),
-        Ok(None)
-    ) {
-        ends.dial = true;
-    }
+    let finds = finds
+        || !matches!(
+            crate::gossip::policy_at_open(&cfg.policies.document_gossip(), open.dial_whatami),
+            Ok(None)
+        );
     let mut place = MaybeUninit::uninit();
     for (role, _, endpoint) in endpoints(open, read) {
         #[cfg(feature = "transport-link-quic")]
@@ -727,7 +728,7 @@ fn session_ends<'a>(
             ends.listen |= own.listen;
         }
     }
-    ends
+    (ends, finds)
 }
 
 /// A build with no `tls/` link has no endpoint of material of its own: its `quic/` links are made
@@ -740,11 +741,56 @@ fn session_ends(
     _cfg: &crate::config::ConfigState,
     _open: &crate::session::OpenConfig<'_>,
     _read: &crate::session::ReadEndpoints<'_>,
-) -> Ends {
-    Ends {
+) -> (Ends, bool) {
+    let ends = Ends {
         dial: true,
         listen: true,
+    };
+    (ends, false)
+}
+
+/// Read the session's material in `keys` into `tls` for the `stated` ends, and for the dial of a
+/// node it `finds`: one that cannot be read refuses the session where a stated end is made of it,
+/// and the found node's dial alone where only that is, as pico reads the keys of that dial as it
+/// makes it. The session is told of it here, in the library's log, before any node is found.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+fn read_session_material(
+    keys: &Keys<'_>,
+    (stated, finds): (Ends, bool),
+    tls: &mut wz_platform::tls_material::SessionTls,
+) -> Result<(), crate::result::ZResult> {
+    use wz_platform::tls_material::SessionDial;
+    let only_found = finds && !stated.dial;
+    let ends = Ends {
+        dial: stated.dial || finds,
+        ..stated
+    };
+    if ends.any() {
+        match resolve(keys, ends) {
+            Ok(session) => {
+                tls.session = session;
+                if only_found {
+                    tls.dial = SessionDial::Found;
+                }
+            }
+            Err(refused) if only_found => {
+                if stated.listen {
+                    tls.session = resolve(keys, stated)?;
+                }
+                tls.dial = SessionDial::Unread;
+                wz_session_core::diag_warn!(
+                    "a TLS key's material cannot be read ({refused}): the session dials no node \
+                     it finds over tls/"
+                );
+            }
+            Err(refused) => return Err(refused),
+        }
     }
+    Ok(())
 }
 
 /// Hand `each` every `tls/` endpoint of `open` whose locator states keys of its own, and every
@@ -800,15 +846,16 @@ pub(crate) fn unstated(refuse_empty_roots: bool) -> wz_platform::tls_material::S
             refuse_empty_roots,
             ..Default::default()
         },
-        endpoints: Vec::new(),
+        ..Default::default()
     }
 }
 
 /// The material of the session `cfg` opens, where a link may be made of it (`session_ends`), and
 /// of each `tls/` endpoint `open` states whose locator states keys of its own, that endpoint's
 /// merged over the session's as pico merges them. A value read of either that this cannot read
-/// refuses the open: a caller that asked for TLS and silently got something else is worse off than
-/// one whose open failed.
+/// refuses the open, but one only a node the session finds is dialled with
+/// ([`read_session_material`]): a caller that asked for TLS and silently got something else is
+/// worse off than one whose open failed.
 ///
 /// It is written over `tls`, which holds that of a session that states none ([`unstated`]): one that
 /// states no key and no endpoint of a link that reads one leaves it so, and its open's stack never
@@ -851,10 +898,7 @@ fn read_session_tls<'a>(
     tls: &mut wz_platform::tls_material::SessionTls,
 ) -> Result<(), crate::result::ZResult> {
     // Unread, it stays that of a session that states none: no certificate, and the name checked.
-    let ends = session_ends(cfg, open, read);
-    if ends.any() {
-        tls.session = resolve(&Keys::of_session(cfg), ends)?;
-    }
+    read_session_material(&Keys::of_session(cfg), session_ends(cfg, open, read), tls)?;
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
     {
         let mut endpoints = Vec::new();
@@ -918,7 +962,8 @@ pub(crate) fn tls_files_named<'a>(
     read: &crate::session::ReadEndpoints<'a>,
 ) -> Vec<String> {
     let mut files = Vec::new();
-    let ends = session_ends(cfg, open, read);
+    let (mut ends, finds) = session_ends(cfg, open, read);
+    ends.dial |= finds;
     if ends.any() {
         files_of(&Keys::of_session(cfg), ends, &mut files);
     }
