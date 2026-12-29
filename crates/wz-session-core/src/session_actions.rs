@@ -12352,12 +12352,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(always)]
     fn note_end_word(&self, cause: crate::link::LinkCause, beside: u64) {
         use crate::link::LinkCauseKind;
-        let first = self.end_cause.compare_exchange(
-            0,
-            cause.to_bits() | beside,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+        let first = self.keep_end_word(cause.to_bits() | beside);
         let left = matches!(
             cause.kind,
             LinkCauseKind::ClosedByPeer | LinkCauseKind::Timeout
@@ -12365,11 +12360,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // An end inside a frame is the peer's end of its stream too.
         #[cfg(feature = "call-cause")]
         let left = left || matches!(cause.kind, LinkCauseKind::MidFrame);
-        if first.is_ok() && left {
+        if first && left {
             if let Some(link) = self.link.tx.hold() {
                 link.peer_gone();
             }
         }
+    }
+
+    /// Keep `word` as why the link ended, unless an end was told already; whether it is kept.
+    #[inline(always)]
+    fn keep_end_word(&self, word: u64) -> bool {
+        self.end_cause
+            .compare_exchange(0, word, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// This end lets go of the link for a time that ran out on it with its peer still there: told
+    /// as that, and the link not told that its peer left ([`Self::note_end`]), so its close still
+    /// waits for the room of what it holds.
+    #[cfg(feature = "call-cause")]
+    pub(crate) fn note_given_up(&self) {
+        use crate::link::{LinkCause, LinkCauseKind};
+        let how = crate::transport_refusal::HandshakeLoss::LinkLost;
+        self.keep_end_word(
+            LinkCause::new(LinkCauseKind::Timeout, 0).to_bits()
+                | (u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT),
+        );
     }
 
     /// Why the session's link ended ([`Self::note_end_cause`]); unstated while nothing was told.
