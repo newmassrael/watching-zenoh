@@ -362,6 +362,34 @@ mod tests {
         );
     }
 
+    /// A declaration that finds every slot kept for retractions not yet told answers wz's code for a
+    /// call to make again, at every door that declares: the slots come back as the peers read, with
+    /// nothing undeclared. The CONTROL is a full table, which comes back by an undeclaration alone.
+    /// Turned red by a `refusal_code` that reads the one as the other.
+    #[test]
+    fn a_declaration_that_waits_on_retractions_is_told_to_try_again() {
+        use crate::result::ZEXT_ERR_BUSY;
+
+        for door in [
+            Door::Keyexpr,
+            Door::Entity,
+            Door::WriteFilter,
+            Door::MatchingListener,
+        ] {
+            assert_eq!(refusal_code(Refusal::RetractionsOwed, door), ZEXT_ERR_BUSY);
+            assert_eq!(
+                refusal_code(Refusal::TableFull, door),
+                Z_ERR_SYSTEM_OUT_OF_MEMORY,
+                "CONTROL"
+            );
+        }
+        #[cfg(feature = "liveliness")]
+        assert_eq!(
+            refusal_code(Refusal::RetractionsOwed, Door::Token),
+            ZEXT_ERR_BUSY
+        );
+    }
+
     /// A key's declaration, a token and an entity on a closed session are `Z_ERR_SESSION_CLOSED`
     /// (pico answers an entity's there as out of memory; wz names the cause, `refusal_code`); a
     /// full table is out of memory at every one of them.
