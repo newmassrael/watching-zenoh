@@ -2131,11 +2131,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// Whether `declare` answers an Interest with what a member that returned holds: the answer to
     /// this session's ask at its return (`Self::ask_returned`), or one another member asked for
-    /// that it heard first.
+    /// that it heard first. What a member says of an entity as it ends it answers none.
     #[cfg(all(feature = "group", feature = "liveliness"))]
     fn answers_a_return(&self, declare: LentDeclare<'_, '_, '_>) -> bool {
         let named = declare.view().interest_id.as_option().copied();
         wz_session_core::extbound::answers_current_interest(named)
+            && named != Some(wz_session_core::extbound::UNASKED_INTEREST_ID)
             && self
                 .group
                 .as_ref()
