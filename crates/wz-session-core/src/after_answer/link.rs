@@ -725,6 +725,7 @@ impl AfterLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "alloc")]
     use crate::after_answer::PutStands;
     use crate::bounded::BoundedVec;
     use std::{vec, vec::Vec};
@@ -1414,6 +1415,7 @@ mod tests {
 
     /// A put that no link it goes to took is refused as lost, but for one that passed a link over: that
     /// link's program sends it there. Turned red by a program told that a put is lost it is to send yet.
+    #[cfg(feature = "alloc")]
     #[test]
     fn a_put_that_passes_a_link_over_is_not_lost() {
         let mut stands = PutStands::<1>::NONE;
