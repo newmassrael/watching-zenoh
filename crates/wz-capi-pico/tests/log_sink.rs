@@ -376,30 +376,27 @@ fn the_pools_are_kept_while_a_sink_is_set_on_the_log_they_hold() {
 /// session gives is told by its name and refuses the open; and no value of either is told. Turned
 /// red by a member stepped over in silence, by a line told of a document alone or of the first
 /// session's alone, by a line of each name, or by a line that holds a value.
-#[cfg(all(
-    feature = "config-document",
-    feature = "peer",
-    feature = "link-tcp",
-    feature = "app-transport",
-    feature = "time-base",
-    feature = "session-step",
-    feature = "config-drive"
-))]
+#[cfg(all(feature = "config-document", feature = "peer", feature = "tls-mbedtls"))]
 #[test]
 fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
-    use streams::{Answers, Streams};
     use wz_capi_pico::config_policy::zext_config_apply_document;
     use wz_capi_pico::result::ZEXT_ERR_UNSUPPORTED;
     use wz_capi_pico::{
         z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-        z_owned_session_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+        z_owned_session_t, zp_config_insert, Z_CONFIG_LISTEN_KEY,
+        Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
     };
 
     let _alone = alone();
     let kept = Kept::leaked();
     set(kept);
     assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
-    let streams = Streams::new();
+    // A chain no handshake could present: the open refuses it past its reading of the config, with
+    // nothing bound.
+    let files = scratch::Scratch::new("config-told");
+    let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
+    let chain = files.file("chain.pem", &format!("{}\n", cert.trim_end()).repeat(64));
+    let key = files.file("key.pem", &key);
     let text = |text: &str| std::ffi::CString::new(text).expect("no NUL");
     let told = || {
         wz_session_core::diag::flush();
@@ -409,10 +406,9 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
     };
     // How many lines stood as the open began.
     let handed = Cell::new(0);
-    // What the open of a config of `document` and `keys` answered: its dial is refused, so none
+    // What the open of a config of `document` and `keys` answered: its chain is refused, so none
     // stays open.
     let open = |document: &str, keys: &[(u8, &str)]| {
-        streams.answer_dials(streams.next_session(), Streams::LOCATOR, Answers::Refused);
         // SAFETY: a fresh config, moved into the open, texts live for their calls, and a session
         // the failed open left unopened.
         unsafe {
@@ -424,13 +420,17 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
                 Z_OK,
                 "{document}"
             );
-            let dialled = zp_config_insert(loaned, Z_CONFIG_CONNECT_KEY, Streams::LOCATOR.as_ptr());
-            assert_eq!(dialled, Z_OK);
+            for (key, value) in [
+                (Z_CONFIG_LISTEN_KEY, c"tls/127.0.0.1:7447"),
+                (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, &chain),
+                (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, &key),
+            ] {
+                assert_eq!(zp_config_insert(loaned, key, value.as_ptr()), Z_OK);
+            }
             for (key, value) in keys {
                 assert_eq!(zp_config_insert(loaned, *key, text(value).as_ptr()), Z_OK);
             }
             handed.set(told().len());
-            streams.carry(&mut cfg);
             let mut session: z_owned_session_t = std::mem::zeroed();
             z_open(&mut session, z_config_move(&mut cfg), std::ptr::null())
         }
@@ -438,14 +438,14 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
     assert_ne!(
         open("{ transport: { unicast: null } }", &[]),
         Z_OK,
-        "the dial is refused"
+        "the chain is refused"
     );
     assert_eq!(told(), [], "CONTROL: a document that states nothing unread");
 
     const UNREAD: &str = "{ adminspace: { enabled: true }, \
                             transport: { unicast: { accept_pending: 4711 } } }";
     for session in 0..2 {
-        assert_ne!(open(UNREAD, &[]), Z_OK, "the dial is refused");
+        assert_ne!(open(UNREAD, &[]), Z_OK, "the chain is refused");
         assert_eq!(handed.get(), session, "the document alone tells nothing");
         let told = told();
         assert_eq!(told.len(), session + 1, "{told:?}");
