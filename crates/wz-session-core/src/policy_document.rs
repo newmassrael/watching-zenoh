@@ -3052,7 +3052,7 @@ mod tests {
     use super::*;
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::limits::MaxSubscriptions;
-    use crate::policy::{EventRingFull, HeldPublishDrop, KeySet, SubscriberOverload};
+    use crate::policy::{EventRingFull, KeySet, SubscriberOverload};
     use crate::policy_binding::{
         Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope,
         SelectError, Wire,
@@ -6049,8 +6049,8 @@ mod tests {
     /// state at that original's own value. A build is built at the default of each policy only the
     /// build decides, zenoh-pico's own, so it holds the profile of `zenoh-pico`; one that serves
     /// zenoh's or zenoh-c's ABI alone is built at that original's value and holds its profile. The
-    /// one policy whose default is not zenoh-pico's, `held-publish-drop`, is at zenoh-pico's under
-    /// its profile, where its ABI opens at the default.
+    /// policies whose default is not zenoh-pico's are at zenoh-pico's under its profile, where its
+    /// ABI opens at the default.
     #[test]
     fn a_session_opened_under_an_originals_id_behaves_as_that_original() {
         let held = match (
@@ -6064,8 +6064,7 @@ mod tests {
         };
         let mut own = SessionPolicy::of_original(held);
         if held == Original::ZenohPico {
-            own.select_held_publish_drop(HeldPublishDrop::EveryFace)
-                .expect("a build that holds zenoh-pico's profile holds its drop");
+            own = crate::profile_table::at_zenoh_picos_own(own);
         }
         for base in [
             SessionPolicy::defaults(),
