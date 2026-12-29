@@ -1555,35 +1555,29 @@ mod stated_waits {
 
     /// How long, in milliseconds of the world's time, each write as `waits` says took of the listening
     /// session to a peer that reads nothing, up to the first the full link gave no room, which is the
-    /// last; `stated` is the text of the document that session's config applies, none where it applies
-    /// none.
-    fn times_to_a_stopped_peer(waits: Waits, stated: Option<&str>) -> Vec<u64> {
+    /// last; `stated` holds the documents that session's config applies, in their order.
+    fn times_to_a_stopped_peer(waits: Waits, stated: &[&str]) -> Vec<u64> {
         /// More writes than a link of the build holds unsent.
         const FILL_AT_MOST: usize = 256;
         /// How far the world's time moves at each look.
         const STEP_MS: u64 = 1;
         let world = World::moving(STEP_MS);
         #[cfg(feature = "config-document")]
-        if let Some(text) = stated {
-            let text = std::ffi::CString::new(text).expect("no NUL in the document");
+        for text in stated {
+            let text = std::ffi::CString::new(*text).expect("no NUL in the document");
             world.configure_next_open(move |config| {
                 // SAFETY: the config the open is about to consume, loaned, and a C string.
                 let taken = unsafe {
                     crate::config_policy::zext_config_apply_document(config, text.as_ptr())
                 };
-                assert_eq!(taken, Z_OK, "the document is read");
-                // SAFETY: as above.
-                let after = unsafe {
-                    crate::config_policy::zext_config_apply_document(
-                        config,
-                        c"{ zext: { version: 1 } }".as_ptr(),
-                    )
-                };
-                assert_eq!(after, Z_OK, "a document that states no wait moves none");
+                assert_eq!(taken, Z_OK, "{text:?} is read");
             });
         }
         #[cfg(not(feature = "config-document"))]
-        assert_eq!(stated, None, "a build without config-document reads none");
+        assert!(
+            stated.is_empty(),
+            "a build without config-document reads none"
+        );
         let sending = world.listening();
         let stopped = world.dialling();
         world.turns_to_rest();
@@ -1670,15 +1664,15 @@ mod stated_waits {
             caps::WAIT_BEFORE_CLOSE_US as u64,
         );
         for waits in WAITS {
-            let times = times_to_a_stopped_peer(waits, None);
+            let times = times_to_a_stopped_peer(waits, &[]);
             ends_at(waits, &times, wait_ms(waits, build));
         }
     }
 
     /// A write ends, to a peer that reads nothing, at the wait the config's document states of its kind,
-    /// whatever the build's is: at two pairs of waits, so the bound is the document's. Turned red by an
-    /// open that reads no wait of the document, which waits the build's, or one that reads it in another
-    /// unit.
+    /// whatever the build's is: at two pairs of waits, so the bound is the document's, a document after
+    /// it that states none moving none. Turned red by an open that reads no wait of the document, which
+    /// waits the build's, or one that reads it in another unit.
     #[cfg(all(
         feature = "segment-sender",
         feature = "transfer-sender",
@@ -1698,8 +1692,59 @@ mod stated_waits {
                 stated.1
             );
             for waits in WAITS {
-                let times = times_to_a_stopped_peer(waits, Some(&text));
+                let times = times_to_a_stopped_peer(waits, &[&text, "{ zext: { version: 1 } }"]);
                 ends_at(waits, &times, wait_ms(waits, stated));
+            }
+        }
+    }
+
+    /// A write ends, to a peer that reads nothing, at the session's limits: those its document states
+    /// by their names, those of the profile it names in a build that declares `brisk-harbour` and
+    /// `wide-estuary` (`tests/profiles/build_profiles.toml` of the session core, which a leg builds
+    /// with, its own two limits others than theirs), and under
+    /// both, whichever states one, the document's own wait. Turned red by a wait that reads the build's
+    /// limit past its session's, or a limit that stands over the document's wait.
+    #[cfg(all(
+        feature = "segment-sender",
+        feature = "transfer-sender",
+        feature = "replay-cache",
+        feature = "link-facts",
+        feature = "config-policy",
+        feature = "config-limits",
+        feature = "config-document"
+    ))]
+    #[test]
+    fn a_write_to_a_stopped_peer_ends_at_its_sessions_limits() {
+        const PROFILES: [&str; 2] = ["brisk-harbour", "wide-estuary"];
+        let by_name = "limits: { WAIT_BEFORE_DROP_US: 60000, WAIT_BEFORE_CLOSE_US: 400000 }";
+        let mut layers = std::vec![(std::string::String::from(by_name), (60_000, 400_000))];
+        for profile in PROFILES {
+            if wz_session_core::policy_document::Profile::find(profile).is_some() {
+                layers.push((std::format!("profile: \"{profile}\""), (10_000, 500_000)));
+            }
+        }
+        let declared = option_env!("WZ_SESSION_PROFILES_FILE")
+            .is_some_and(|file| file.ends_with("tests/profiles/build_profiles.toml"));
+        assert_eq!(
+            layers.len(),
+            if declared { 1 + PROFILES.len() } else { 1 },
+            "a build of the file holds each profile"
+        );
+        let own = (90_000, 700_000);
+        let transport = std::format!(
+            "transport: {{ link: {{ tx: {{ queue: {{ congestion_control: {{ \
+             drop: {{ wait_before_drop: {} }}, block: {{ wait_before_close: {} }} }} }} }} }} }}",
+            own.0,
+            own.1
+        );
+        for (layer, stated) in layers {
+            let alone = std::format!("{{ zext: {{ version: 1, {layer} }} }}");
+            let under = std::format!("{{ {transport}, zext: {{ version: 1, {layer} }} }}");
+            for waits in WAITS {
+                for (text, ends) in [(&alone, stated), (&under, own)] {
+                    let times = times_to_a_stopped_peer(waits, &[text]);
+                    ends_at(waits, &times, wait_ms(waits, ends));
+                }
             }
         }
     }
