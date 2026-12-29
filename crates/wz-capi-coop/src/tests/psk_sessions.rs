@@ -519,3 +519,111 @@ fn over_a_network_that_loses_repeats_and_disorders_each_put_is_heard_at_most_onc
     });
     assert!(taken.into_inner().unwrap() > 0, "CONTROL");
 }
+
+/// The host of a peer that says its hellos to a `dtls/` port and nothing after them.
+#[cfg(all(feature = "std", feature = "udp-listen"))]
+const SILENT: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9));
+
+/// How long the library first waits before it sends a flight again, in milliseconds.
+#[cfg(all(feature = "std", feature = "udp-listen"))]
+const FLIGHT_AGAIN_MS: u64 = 1_000;
+
+/// The run of the tests of a flight sent again: how long after the listener's flight to a peer that
+/// fell silent mid-handshake it sent the flight again, in milliseconds of the clock, which the
+/// waits of its reads alone move. The listener holds the link of another peer, at rest. `linked`: the
+/// silent peer's hellos are taken by the read of that link, no pass told of the port
+/// (`Takes::ports_kept_out`).
+#[cfg(all(feature = "std", feature = "udp-listen"))]
+fn flight_sent_again_after(seed: u64, linked: bool) -> u64 {
+    use std::net::SocketAddr;
+    use std::sync::atomic::Ordering;
+
+    use wz_runtime_coop::dtls_link::DtlsOpen;
+    use wz_runtime_coop::stream_link::DialPeer;
+    use wz_runtime_coop::udp_link::DatagramSocket;
+
+    let sim = Sim::new(seed);
+    sim.keep_datagrams();
+    let (listener, endpoint) = listening(&sim, "dtls");
+    let _client = {
+        let _listens = sim.beside(&listener);
+        let client = dialling(&sim, &endpoint, (KEY, NAME))
+            .unwrap_or_else(|refused| panic!("the dial opens: {refused:?}"));
+        let _steps = sim.beside(&client);
+        sim.turns_to_rest();
+        client
+    };
+    let told = || {
+        let sent = sim.kept_datagrams();
+        sent.iter()
+            .filter(|sent| sent.from.ip() == LISTENER && sent.to.ip() == SILENT)
+            .count()
+    };
+    let at: SocketAddr = endpoint
+        .strip_prefix("dtls/")
+        .and_then(|at| at.parse().ok())
+        .expect("the port's address");
+    let tls = SessionTls {
+        session: CapiTlsConfig::default(),
+        endpoints: vec![EndpointTls {
+            role: TlsRole::Dial,
+            row: 0,
+            endpoint: endpoint.clone(),
+            tls: CapiTlsConfig {
+                psk: PskMaterial::of(TlsPsk {
+                    key: KEY.to_vec().into(),
+                    identity: NAME.to_vec(),
+                    takes_tls12: false,
+                }),
+                ..CapiTlsConfig::default()
+            },
+            dials: true,
+            handshake_timeout_ms: None,
+        }],
+        ..SessionTls::default()
+    };
+    let dialler = HostDtls::<SimUdpSocket, SetClock>::from_session((), SILENT, &tls, sim.clock())
+        .unwrap_or_else(|_| panic!("the silent peer's key"));
+    // The entries of the listener's wait lie as reads at rest leave them.
+    for _ in 0..4 {
+        let _ = SessionDrive::read(&*listener, false);
+    }
+    listener
+        .takes
+        .ports_kept_out
+        .store(linked, Ordering::SeqCst);
+    let silent = dialler
+        .dial(at, DialPeer::in_row(&endpoint, 0))
+        .unwrap_or_else(|_| panic!("the silent peer's dial begins"));
+    sim.reads_until(&listener, "the cookie request", || told() > 0);
+    let asked = told();
+    assert!(
+        matches!(silent.sealed(), Ok(false)),
+        "the hello again, with its cookie"
+    );
+    sim.reads_until(&listener, "the port's flight", || told() > asked);
+    let _ = SessionDrive::read(&*listener, false);
+    listener.takes.ports_kept_out.store(false, Ordering::SeqCst);
+    let flight = told();
+    let left_us = sim.clock().now_us();
+    sim.spend_idle_waits();
+    sim.reads_until(&listener, "the flight sent again", || told() > flight);
+    (sim.clock().now_us() - left_us) / 1_000
+}
+
+/// A `dtls/` port sends a lost flight again as its timer falls due to a read that waits, though the
+/// peer it handshakes with says nothing and the session's other link is at rest; whether the wait
+/// found the port for the peer's hellos, or the read of the other link took them off the one socket
+/// the two share and no wait found the port. Turned red by a wait that keeps the entries put before
+/// the handshake began (`SessionWaits::KEPT`), whose bound knows no timer of the port's stack: by a
+/// link's read that asks the port nothing (`UdpPort::pump`, `DatagramSocket::began_timer`).
+#[cfg(all(feature = "std", feature = "udp-listen"))]
+#[test]
+fn a_dtls_port_sends_a_lost_flight_again_to_a_read_that_waits() {
+    for linked in [false, true] {
+        each_seed(|seed| {
+            let after = flight_sent_again_after(seed, linked);
+            assert_eq!(after, FLIGHT_AGAIN_MS, "linked {linked}, seed {seed:#x}");
+        });
+    }
+}
