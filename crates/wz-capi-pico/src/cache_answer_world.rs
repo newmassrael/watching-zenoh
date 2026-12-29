@@ -90,11 +90,22 @@ unsafe fn advanced_on(
     kept: usize,
     bytes: usize,
 ) -> ze_owned_advanced_publisher_t {
+    advanced_with(serving, key, kept, bytes, kept)
+}
+
+/// [`advanced_on`] of a publisher whose cache has room for `depth` samples.
+unsafe fn advanced_with(
+    serving: &Node,
+    key: &CStr,
+    kept: usize,
+    bytes: usize,
+    depth: usize,
+) -> ze_owned_advanced_publisher_t {
     let key = view(key);
     let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
     ze_advanced_publisher_options_default(&mut options);
     options.cache.is_enabled = true;
-    options.cache.max_samples = kept;
+    options.cache.max_samples = depth;
     let mut publisher: ze_owned_advanced_publisher_t = core::mem::zeroed();
     let declared = ze_declare_advanced_publisher(
         z_session_loan(serving.place()),
@@ -104,18 +115,23 @@ unsafe fn advanced_on(
     );
     assert_eq!(declared, Z_OK);
     for at in 0..kept {
-        let bytes = sample_of(at, bytes);
-        let mut payload: z_owned_bytes_t = core::mem::zeroed();
-        let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
-        assert_eq!(copied, Z_OK);
-        // Whom it reached is not the question: it is kept.
-        let _ = ze_advanced_publisher_put(
-            ze_advanced_publisher_loan(&publisher),
-            z_bytes_move(&mut payload),
-            core::ptr::null_mut(),
-        );
+        put_on(&publisher, at, bytes);
     }
     publisher
+}
+
+/// Put the `at`th sample of `bytes` bytes by `publisher`. Whom it reached is not the question: it is
+/// kept.
+unsafe fn put_on(publisher: &ze_owned_advanced_publisher_t, at: usize, bytes: usize) {
+    let bytes = sample_of(at, bytes);
+    let mut payload: z_owned_bytes_t = core::mem::zeroed();
+    let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+    assert_eq!(copied, Z_OK);
+    let _ = ze_advanced_publisher_put(
+        ze_advanced_publisher_loan(publisher),
+        z_bytes_move(&mut payload),
+        core::ptr::null_mut(),
+    );
 }
 
 /// A replay publisher of the session `serving` whose cache is full, answering beside the caches of
@@ -463,6 +479,117 @@ fn two_nodes_that_ask_for_each_others_history_at_once_hear_all_of_it() {
                          {took_ms} ms, a turn of {longest_ms} ms"
                     ));
                 }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What becomes of the link a history could not be asked on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Then {
+    /// Its peer reads again.
+    Reads,
+    /// Its peer reads again, and puts a sample more so many turns after.
+    Puts(usize),
+    /// It ends, and its peer dials again.
+    Ends,
+}
+
+/// What a subscriber heard of a node whose link was full of its own session's answer as it asked for
+/// every publisher's history, beside another node that answered it had none, and what it had heard before
+/// that link had room. The session is driven by the application where `driven`.
+unsafe fn asked_on_a_full_link(driven: bool, then: Then) -> (usize, Vec<Vec<u8>>) {
+    /// Past the lease, by which the loss of a link its peer does not tell is read, and short of the time
+    /// of a get.
+    const MOST_MS: u64 = 9_000;
+    const FAR: &CStr = c"demo/cache/far";
+    let world = World::moving(STEP_MS);
+    let here = if driven {
+        world.listening_driven()
+    } else {
+        world.listening()
+    };
+    let far = world.dialling();
+    let other = world.dialling();
+    let cache = Cache::full(Caches::Advanced, &world, &here);
+    let mut publisher = advanced_with(&far, FAR, EACH, BYTES, EACH + 1);
+    world.turns_to_rest();
+    // What fills the link is the answer to the peer's own get.
+    world.stop_reading(&far, 0);
+    let _asked = ask(&far);
+    for _ in 0..8 {
+        world.turn();
+    }
+    let heard = hear(&here, FAR, 0);
+    for _ in 0..8 {
+        world.turn();
+    }
+    let count = || heard.lock().expect("no test failed in it").len();
+    let before = count();
+    let from_ms = world.now_ms();
+    let mut nodes = vec![other];
+    let expected = EACH + usize::from(matches!(then, Then::Puts(_)));
+    let whole = || count() >= expected || world.now_ms() - from_ms >= MOST_MS;
+    match then {
+        Then::Reads | Then::Puts(_) => {
+            world.read_again();
+            if let Then::Puts(after) = then {
+                for _ in 0..after {
+                    world.turn();
+                }
+                put_on(&publisher, EACH, BYTES);
+            }
+            nodes.push(far);
+        }
+        Then::Ends => {
+            let moved = ze_advanced_publisher_move(&mut publisher);
+            assert_eq!(ze_undeclare_advanced_publisher(moved), Z_OK);
+            world.let_go(far);
+            let again = world.dialling();
+            publisher = advanced_with(&again, FAR, EACH, BYTES, EACH + 1);
+            nodes.push(again);
+        }
+    }
+    while !whole() {
+        world.turn();
+    }
+    // What would come twice comes by the time the world rests.
+    world.turns_to_rest();
+    let heard = heard.lock().expect("no test failed in it").clone();
+    let moved = ze_advanced_publisher_move(&mut publisher);
+    assert_eq!(ze_undeclare_advanced_publisher(moved), Z_OK);
+    cache.let_go();
+    nodes.push(here);
+    world.end(nodes);
+    (before, heard)
+}
+
+/// A subscriber's history is asked of a node whose link had no room as it was asked, once the link has:
+/// whole, in order and once, beside a node that said at once that it has none, whether the application
+/// drives the session or not, and whenever a live sample of the node comes beside its answer. The
+/// CONTROL is that nothing of it came while the link was full. Turned red by a history that counts a
+/// node its question never went to as one that answered.
+#[test]
+fn a_history_is_asked_of_a_node_whose_link_was_full_once_it_has_room() {
+    let mut wrong = Vec::new();
+    let thens = [Then::Reads, Then::Ends]
+        .into_iter()
+        .chain((0..12).map(Then::Puts));
+    for then in thens {
+        for driven in [false, true] {
+            // SAFETY: the handles are of that frame, over sessions of its world's.
+            let (before, heard) = unsafe { asked_on_a_full_link(driven, then) };
+            let case = format!("driven {driven}, {then:?}");
+            assert_eq!(before, 0, "CONTROL: {case}");
+            let expected = EACH + usize::from(matches!(then, Then::Puts(_)));
+            let is_whole = heard.iter().eq((0..expected)
+                .map(|at| sample_of(at, BYTES))
+                .collect::<Vec<_>>()
+                .iter());
+            if !is_whole {
+                let counts: Vec<_> = heard.iter().map(|sample| sample[0] ^ 0x5c).collect();
+                wrong.push(format!("{case}: heard {counts:?}"));
             }
         }
     }
