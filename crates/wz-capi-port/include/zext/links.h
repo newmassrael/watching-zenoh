@@ -189,7 +189,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * rule are Z_EINVAL; both before the session is read. A rule is then admitted
  * as a set is (ZEXT_ERR_NULL, ZEXT_ERR_POLICY_OFF), whatever set it reads. A
  * reserved_rule byte that is not zero is ZEXT_ERR_UNSUPPORTED.
- * Requires: entity-link-rules. Experimental. */
+ * Requires: entity-link-rules. Stable. */
 #define ZEXT_LINK_RULE_PATH_AND_PEERS ((uint8_t)1u)
 #define ZEXT_LINK_RULE_REGISTERED_ONLY ((uint8_t)2u)
 #define ZEXT_LINK_RULE_HEAR_ALL ((uint8_t)4u)
