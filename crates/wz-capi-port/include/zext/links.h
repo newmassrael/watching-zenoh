@@ -66,7 +66,8 @@ extern "C" {
  *
  * A peer of another key, or of another identity, is refused at once by a tls/
  * link. A dtls/ port tells such a peer nothing, so its dial waits as for a
- * peer that is not there, until the open's own timeout.
+ * peer that is not there, until the open's own timeout. No answer of either
+ * link tells whether it was the key or the identity.
  *
  * zp_config_get hands back an endpoint as the program wrote it, its psk
  * included. No log line, report or locator told to a peer holds the key.
