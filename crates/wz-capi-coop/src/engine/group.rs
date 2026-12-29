@@ -3121,7 +3121,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             // A send that met the loss was noted by what its stack said.
             #[cfg(feature = "call-cause")]
             if !sent.failed() {
-                self.actions.note_send_failed();
+                self.actions
+                    .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
             }
             GroupsSent::row(Err(FanoutError::LinkLost), false)
         } else {
@@ -3286,7 +3287,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     fn dropped_put(&self, sent: PushOutcome, droppable: bool) -> Result<usize, FanoutError> {
         if matches!(sent, PushOutcome::Lost) {
             #[cfg(feature = "call-cause")]
-            self.actions.note_send_failed();
+            self.actions
+                .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
             return Err(FanoutError::HeldConduit);
         }
         let dropped = matches!(
@@ -3310,8 +3312,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// The group's link did not take the calling thread's put, which came to `failed` on it.
     #[cfg(feature = "call-cause")]
     fn note_unsent(&self, failed: FanoutError) {
-        self.actions
-            .note_unsent(super::room_wait::cause_of_unsent(failed));
+        super::room_wait::note_leg(&self.actions, failed);
     }
 
     /// How long `message` waits where the room it needs is an all-or-none put's
@@ -3366,7 +3367,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     ) -> Result<LegRoom, FanoutError> {
         if lost::<C, K>(&self.actions) {
             #[cfg(feature = "call-cause")]
-            self.actions.note_send_failed();
+            self.actions
+                .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
             return Err(FanoutError::LinkLost);
         }
         if !self.is_live() {
@@ -3452,7 +3454,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.arm_row();
             #[cfg(feature = "call-cause")]
             if sent.is_ok() {
-                self.actions.note_send_failed();
+                self.actions
+                    .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
             }
             return Err(FanoutError::LinkLost);
         }
