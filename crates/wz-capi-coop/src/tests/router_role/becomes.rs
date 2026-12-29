@@ -132,11 +132,13 @@ fn a_peer_routes_from_its_first_client_on() {
 /// client has it become a node, whose router sends its puts: the link that stood is sent each, a
 /// client's link none until the history's callback returned for a query that came over it, and the
 /// other client's none until the wait passed. A put named by the filter's row, one that names its
-/// publisher in its options and one addressed to a client alone are held back alike. The CONTROLs
-/// are A, whose link stood, and a put that names no publisher, which each of the three hears. Turned
-/// red by a router asked for each face with no gate (`Session::gate_admits`), by one that is asked
-/// nothing for a put to one node (`route_local_push_to`), and by a routed query that names no link
-/// (`RoutedTo::link`: C's gate opens by the wait).
+/// publisher in its options and one addressed to a client alone are held back alike, and one that
+/// names a publisher undeclared since is refused and sent nowhere. The CONTROLs are A, whose link
+/// stood, and a put that names no publisher, which each of the three hears. Turned red by a router
+/// asked for each face with no gate (`Session::gate_admits`), by one that is asked nothing for a put
+/// to one node (`route_local_push_to`), by a routed query that names no link (`RoutedTo::link`: C's
+/// gate opens by the wait), and by a put of a publisher that is gone sent on or answered as sent
+/// (`Session::gate_of`).
 #[cfg(all(feature = "link-history-gate", feature = "queryable"))]
 #[test]
 fn a_publisher_gated_as_a_peer_is_gated_as_the_node_it_becomes() {
@@ -223,10 +225,18 @@ fn a_publisher_gated_as_a_peer_is_gated_as_the_node_it_becomes() {
             "seed {seed:#x}: the wait opened D's"
         );
         hub.undeclare_write_filter(gated);
+        let refused = || {
+            let sent = hub.publish_on_wire_all(LIVE, &WireKey::literal(), b"live", &named);
+            assert_eq!(
+                sent,
+                Err(wz_capi_port::FanoutError::EntityGone),
+                "seed {seed:#x}: the publisher the put names is gone"
+            );
+        };
         assert_eq!(
-            heard(&|| by_options(&named)),
+            heard(&refused),
             [0, 0, 0],
-            "seed {seed:#x}: the publisher the put names is gone"
+            "seed {seed:#x}: and its put is sent nowhere"
         );
     });
 }
