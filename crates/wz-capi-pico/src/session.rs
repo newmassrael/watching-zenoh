@@ -9566,12 +9566,18 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
         // endpoints a config states are judged before the open (`crate::endpoint::checked`), so only
         // a found one reaches the walk so, and pico's open answers it as it answers a stated one,
         // its validators leaving an address with no host or no port to no link
-        // (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`).
+        // (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`),
+        // and a host no resolver finds to the link of the scheme
+        // (`crate::endpoint::address_judged`).
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
         Refusal::Locator(
             wz_session_core::transport_refusal::DialRefused::Unsupported
             | wz_session_core::transport_refusal::DialRefused::BadAddress,
         ) => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        // One past what the resolver's buffer holds is met here by a stated endpoint too.
+        Refusal::Locator(wz_session_core::transport_refusal::DialRefused::NoHost {
+            as_it_opens: false,
+        }) => Z_ERR_GENERIC,
         _ => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
     }
 }
@@ -10031,6 +10037,21 @@ mod coop_open_refusal_tests {
             first(Refusal::Locator(DialRefused::BadAddress)),
             crate::endpoint::checked_endpoint("tcp/127.0.0.1")
                 .expect_err("an address with no port"),
+            "the code of the same endpoint stated"
+        );
+        for (as_it_opens, code) in [
+            (false, crate::result::Z_ERR_GENERIC),
+            (true, Z_ERR_TRANSPORT_OPEN_FAILED),
+        ] {
+            assert_eq!(
+                first(Refusal::Locator(DialRefused::NoHost { as_it_opens })),
+                code,
+                "a host no resolver finds, looked up as its link opens: {as_it_opens}"
+            );
+        }
+        assert_eq!(
+            crate::endpoint::checked_endpoint("tcp/[::zz]:7447"),
+            Err(crate::result::Z_ERR_GENERIC),
             "the code of the same endpoint stated"
         );
     }
