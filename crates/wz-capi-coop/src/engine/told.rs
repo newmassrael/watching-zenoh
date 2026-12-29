@@ -575,7 +575,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     left = rest;
                 }
                 #[cfg(feature = "group")]
-                for (at, group) in groups_of(&self.faces).placed() {
+                for group in groups_of(&self.faces).joins() {
+                    let at = group.at();
                     for row in 0..group.member_rows() {
                         let member = if announced {
                             group.changes(row).and_then(|changes| changes.announced())
@@ -714,7 +715,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             counts.declared_links_lost = self.engine.declared_links_lost;
         }
         #[cfg(feature = "group")]
-        for (_, group) in groups_of(&self.faces).placed() {
+        for group in groups_of(&self.faces).joins() {
             counts.add_messages_lost(group.messages_lost_this_life());
             #[cfg(feature = "link-loss-detail")]
             {
@@ -800,7 +801,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some((snapshot, Some(read(facts))))
         });
         #[cfg(feature = "group")]
-        let faces = faces.chain(groups_of(&self.faces).placed().flat_map(move |(_, group)| {
+        let faces = faces.chain(groups_of(&self.faces).joins().flat_map(move |group| {
             let texts = FaceTexts {
                 names: None,
                 #[cfg(feature = "group")]
