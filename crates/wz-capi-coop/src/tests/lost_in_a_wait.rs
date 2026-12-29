@@ -413,12 +413,13 @@ fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent()
 }
 
 /// A get whose deadline passes while its request waits for its link's room, the session's read
-/// beside the call finding it, is told so by its callback, once, and its call answers no refusal
-/// of its own beside that: the get was taken, and asked nobody. Turned red by a call that answers
-/// the full link though the callback told the deadline.
-#[cfg(all(feature = "query", feature = "threads", not(wz_in_place)))]
+/// beside the call finding it, is refused by its call, as one whose send failed, and its callback is
+/// let go of with nothing told: the get asked nobody. So it is whether or not the session passes over a
+/// link that ends. Turned red by a read that tells the callback the deadline of a request that waits
+/// (`Session::hold_for_the_wait`).
+#[cfg(all(feature = "query", feature = "threads", wz_request_waits))]
 #[test]
-fn a_get_whose_deadline_passes_in_its_wait_is_told_by_its_callback_alone() {
+fn a_get_whose_deadline_passes_in_its_wait_is_refused_by_its_call_alone() {
     const DEADLINE_MS: u32 = 50;
     each_seed(|seed| {
         for session in [Session::Client, Session::Peer] {
@@ -438,14 +439,14 @@ fn a_get_whose_deadline_passes_in_its_wait_is_told_by_its_callback_alone() {
                 .map(|_| super::get::ask(&engine, KEY, &options, None))
                 .find(|_| passed.get())
                 .expect("CONTROL: a get waits for room");
-            assert_eq!(issued, Ok(0), "seed {seed:#x}, {session:?}");
-            let leg = leg.lock().unwrap();
-            assert!(leg.ended, "seed {seed:#x}, {session:?}");
             assert_eq!(
-                super::get::errors_after(&leg.replies),
-                (0, vec![&b"Timeout"[..]]),
+                issued,
+                Err(wz_capi_port::Refusal::Unavailable),
                 "seed {seed:#x}, {session:?}"
             );
+            let leg = leg.lock().unwrap();
+            assert!(leg.ended, "seed {seed:#x}, {session:?}");
+            assert!(leg.replies.is_empty(), "seed {seed:#x}, {session:?}");
         }
     });
 }
