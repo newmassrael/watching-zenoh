@@ -435,6 +435,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/app_listen.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/app_step.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/app_step/datagrams.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/app_step/drops.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/admission_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listener_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena.rs` | excluded: test | Test-only file by its name. |
@@ -494,6 +495,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/scout_answer.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/scout_autoconnect.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group/ended.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group/namespace.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/owed.rs` | excluded: test | Test-only file by its name. |
@@ -914,6 +916,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-heap/src/late_commit.rs` | S3 | |
 | `crates/wz-heap/src/lib.rs` | S9 | |
 | `crates/wz-heap/src/tlsf.rs` | S3 | |
+| `crates/wz-heap/src/tlsf/spans.rs` | S3 | |
 | `crates/wz-heap/src/tlsf/replay.rs` | excluded: test | The measurement of replacement PA's first step, compiled only in the crate's tests (`#[cfg(test)] mod replay;`): zenoh-pico's test programs' allocation patterns replayed through the allocator's shapes and a buddy baseline. |
 | `crates/wz-heap/src/tlsf/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-host-file/src/lib.rs` | S9 | |
