@@ -729,6 +729,21 @@ pub(crate) fn tell_lost(table: &mut CacheTable) {
     }
 }
 
+/// `queue`, a cache of `table`, had no room for a sample of `len` payload bytes, which goes out
+/// unkept: the log is told as [`tell_lost`] tells, with the share the sample is longer than.
+pub(crate) fn tell_unkept(table: &mut CacheTable, queue: &RecordQueue, len: usize) {
+    if let Some(unkept) = table.count_unkept() {
+        wz_session_core::diag_warn!(
+            "advanced cache: {} sample(s) sent and not kept, the last of {} payload bytes: longer \
+             than its cache's share of {} bytes and what the other caches keep past theirs; raise \
+             ADVANCED_CACHE_BYTES or lend the cache more memory",
+            unkept,
+            len,
+            queue.share(table)
+        );
+    }
+}
+
 /// What the bytes a program lends a cache or a subscriber of its own are laid on.
 pub(crate) const SPAN_ALIGN: usize = ALIGN;
 
@@ -1197,6 +1212,11 @@ impl RecordQueue {
         let shape = shape_at(at(table.area(), self.queue).cast());
         // SAFETY: `Self::at`'s: the head of the queue's block.
         unsafe { shape.write(shape.read() | LETS_GO) };
+    }
+
+    /// The bytes of `table` that are the queue's share ([`Shares`]).
+    pub(crate) fn share(&self, table: &CacheTable) -> usize {
+        Shares::of(table, Some(self), 0).share
     }
 
     /// The bytes of the blocks of the samples the queue keeps.
