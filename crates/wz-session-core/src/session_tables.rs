@@ -8415,13 +8415,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Whether the Interest a write filter asks the peer on `link`, the one `interest` names where it
     /// names one, asks for a declaration of `kind` on `key`: each on a key the filter's meets, or, for
-    /// an aggregated answer, the one on the filter's own key.
+    /// an aggregated answer of a peer that `aggregates`, the one on the filter's own key.
     pub fn asks_peers_for(
         &self,
         interest: Option<crate::wire_id::InterestId>,
         kind: crate::declare::remote::DeclKind,
         key: &str,
         link: crate::link_restriction::FaceLink,
+        aggregates: bool,
     ) -> bool {
         use crate::declare::remote::DeclKind;
         self.any_filter(|row| {
@@ -8435,7 +8436,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         | (DeclKind::Queryable, Plane::Queryables { .. })
                 )
                 && row.links().admits(link)
-                && if aggregate {
+                && if aggregate && aggregates {
                     text(&row.key) == key
                 } else {
                     row.meets(key)

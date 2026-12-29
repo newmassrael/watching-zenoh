@@ -15753,6 +15753,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     #[cold]
     #[inline(never)]
     fn let_go_answers(&mut self) {
+        // Once a router speaks for the session, its peers are asked for what others attached to it
+        // ask for too, which no write filter says.
+        #[cfg(feature = "router")]
+        if !self.engine.speaks_on_faces() {
+            return;
+        }
         for at in 0..self.faces.places() {
             let Some(place) = self.faces.face(at) else {
                 continue;
@@ -17099,6 +17105,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 apart,
             )
         });
+        // A session that is a peer meets a router as one south of it, which tells it what it asks for
+        // (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`). A client's router
+        // retracts what it told past the Interest's end
+        // (`zenoh/src/net/routing/hat/broker/interests.rs` @ `fn unregister_interest(`).
+        place.row.tells_as_asked = self.engine.config.whatami == WhatAmI::Peer
+            && (place.facts.get())
+                .is_some_and(|facts| facts.whatami == Some(WhatAmI::Router.to_wire()));
         // The link has named its node here, so its node's statement is read over its endpoint's
         // whichever end made the link.
         #[cfg(feature = "link-write-filter")]
