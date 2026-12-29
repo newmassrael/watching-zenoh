@@ -715,14 +715,20 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * outside the block: the queues of the links over a program's transport,
  * where the library gives each link its own as the link opens, and the process's machines.
  *
- * COMMITTED. total_bytes is what the session has reserved. A library with the
- * commit-rows capability commits the rows of each table past the ones the open
- * guarantees (OPEN_COMMITTED_ROWS) as they are first used, and committed_bytes
- * counts what is committed now; it rises as the session uses more rows and
- * never falls while the session is open. A build without this capability
- * commits the whole at the open, and committed_bytes is total_bytes, but on
- * Windows, where committed_bytes leaves out the bytes of the session's keys
- * (KEY_ARENA_BYTES) that no key has reached yet.
+ * COMMITTED. total_bytes is what the session has reserved and committed_bytes
+ * what of it is committed now, which rises as the session uses more and never
+ * falls while the session is open. A library for Windows, and one with the
+ * commit-rows capability, commits these as they are first used and the rest at
+ * the open: the keys past the first (KEY_ARENA_BYTES), the rows the session's
+ * peers share, the receive buffers of its links past two, the replies its links
+ * have not sent, the places of its advanced publishers and subscribers
+ * (MAX_ADVANCED_PUBLISHERS, MAX_ADVANCED_SUBSCRIBERS) and the memory of their
+ * caches (ADVANCED_CACHE_BYTES). With that capability the rows of each table
+ * past the ones the open guarantees (OPEN_COMMITTED_ROWS) wait as well. Every
+ * other library commits the whole at the open, and committed_bytes is
+ * total_bytes. Where the system has no memory for the place of an advanced
+ * publisher or subscriber, its declaration answers
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY and changes nothing.
  *
  * THE BOUNDS. bounded is false for a row past the address space, and then for
  * the report, whose total_bytes is 0.
@@ -1094,7 +1100,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_get_losses(
  * A session reserves all its memory at z_open: one
  * arena laid out by the bounds the session opens under. On a host the arena is
  * the system's fresh pages: z_open takes its whole address space and every
- * bound (on Windows its commit charge too), and nothing is allocated after it.
+ * bound, and no address is taken after it. On Windows it takes the commit
+ * charge too, but for the parts committed as they are first used (COMMITTED,
+ * above).
  * A page becomes resident only when the session first writes it, so the
  * resident set grows with the rows in use, up to the reservation, and a bound
  * the session never reaches costs no resident memory. On Linux a first write

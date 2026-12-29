@@ -169,7 +169,10 @@ fn the_total_is_the_sum_of_the_rows() {
                 assert_eq!(door.total_bytes, door.count * door.entry_bytes, "{row:?}");
                 sum += door.total_bytes;
             }
-            eprintln!("session memory {role}: total {}", summary.total_bytes);
+            eprintln!(
+                "session memory {role}: total {}, committed {}",
+                summary.total_bytes, summary.committed_bytes
+            );
             assert_eq!(summary.total_bytes, sum);
             // The build guarantees every row of a table.
             all_but_the_far_keys_and_the_shared_rows_is_committed(&summary, &rows);
@@ -429,7 +432,7 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
 /// The declaration of an advanced subscriber commits the few pages it writes, however long the bytes
 /// it holds samples back in are, and one in a place a subscriber gave back commits none. Turned red by
 /// a declaration that commits the bytes it may hold samples back in.
-#[cfg(all(feature = "advanced", feature = "commit-rows"))]
+#[cfg(all(feature = "advanced", any(feature = "commit-rows", windows)))]
 #[test]
 fn an_advanced_subscribers_declaration_commits_the_few_pages_it_writes() {
     use wz_capi_pico::advanced::{
