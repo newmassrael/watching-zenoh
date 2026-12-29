@@ -168,23 +168,4 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
         }
     }
-
-    /// Read the stream into `room` for a send that waits (`Self::look_ahead`), with no read left
-    /// posted there: the one the receive posted (`Self::read_room`), where it completed, and what
-    /// is queued now where none is posted.
-    fn read_ended(
-        &self,
-        right: ReadRight<'_>,
-        room: &mut [u8],
-    ) -> Result<Option<usize>, SocketFault> {
-        let socket = self.stream_socket();
-        if matches!(socket.posted_read(), PostedRead::Done) {
-            // SAFETY: the read posted (`Self::read_room`) completed, so this takes it and posts
-            // none, in the room that read was given: the link's own buffer from the part it holds,
-            // which nothing moved since, as a read is posted with nothing spent before the part.
-            unsafe { socket.read_posted_by(right, room) }
-        } else {
-            socket.try_read_by(right, room)
-        }
-    }
 }
