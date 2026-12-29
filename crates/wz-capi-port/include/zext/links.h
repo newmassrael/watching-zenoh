@@ -395,8 +395,9 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * sn_resolution is the width of the sequence numbers the link offers: in the
  * InitSyn it dials with, the InitAck it answers with (the smaller of its own
  * and the peer's, as zenoh's acceptor answers) and the Join of a group. The
- * handshake's rules are zenoh's: a dialler refuses an InitAck wider than its
- * InitSyn, and a group member refuses a Join of another width.
+ * handshake's rules are zenoh's: a dialler refuses an InitAck of a wider
+ * resolution than its InitSyn's and takes the smaller of the two batches, and a
+ * group member refuses a Join of another width or batch.
  * initial_sn, when initial_sn_stated is true, is the link's first sequence
  * number: the origin its OpenSyn or OpenAck announces, projected onto the
  * negotiated ring as zenoh projects the one it derives (initial_sn & ring),

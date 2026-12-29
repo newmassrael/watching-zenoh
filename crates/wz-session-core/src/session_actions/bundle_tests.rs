@@ -2137,8 +2137,8 @@ fn reset_for_reopen_preserves_shared_sn_while_a_link_is_live() {
 
 /// An Init states the widths its session's parameters carry and a batch no wider than its link
 /// receives, as zenoh caps its own (`io/zenoh-transport/src/unicast/establishment/open.rs` @
-/// `.min(link_unicast.config.batch.mtu)`), and an InitAck is held to the batch stated, not to the
-/// one configured. Turned red by an Init that writes one width whatever the parameters say, or the
+/// `.min(link_unicast.config.batch.mtu)`), and a peer's larger batch leaves the session the one it
+/// stated. Turned red by an Init that writes one width whatever the parameters say, or the
 /// configured 1024, which a peer would send and the link could not receive.
 #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
 #[test]
@@ -2147,7 +2147,6 @@ fn an_init_states_its_sessions_widths_and_the_batch_its_link_receives() {
     for code in 0..=3u8 {
         let mut params = params();
         params.seq_num_res = crate::policy::SnResolution::from_wire_code(code);
-        params.link_rx.wider_init_ack_batch = crate::peer_init_caps::WiderInitAckBatch::Refuse;
         let link: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BoundLink::new(
             256,
             ("near", "far"),
@@ -2172,12 +2171,11 @@ fn an_init_states_its_sessions_widths_and_the_batch_its_link_receives() {
                 "{role:?} of width {code}"
             );
         }
-        for (batch, held) in [(256, true), (257, false)] {
-            assert_eq!(
-                actions.init_ack_caps_acceptable(Some((widths, batch))),
-                held
-            );
-        }
+        assert!(actions.init_ack_caps_acceptable(Some(widths)));
+        actions.set_peer_init_caps(Some(crate::peer_init_caps::PeerInitCaps::from_init_body(
+            Some((widths, u16::MAX)),
+        )));
+        assert_eq!(actions.negotiated_batch_mtu(), 256);
     }
 }
 
