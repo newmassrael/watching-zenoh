@@ -3765,6 +3765,21 @@ impl<const BYTES: usize> LaidRows<BYTES> {
     }
 }
 
+/// A test's empty value in a block of its own, made where it lies: the rows of a host's bounds are
+/// more than a test thread's stack holds.
+#[cfg(test)]
+pub(crate) fn boxed_empty<T: ZeroEmpty>() -> std::boxed::Box<T> {
+    let layout = std::alloc::Layout::new::<T>();
+    assert_ne!(layout.size(), 0, "a value of some bytes");
+    // SAFETY: the layout is of some bytes; the zeroed block is a whole value of the type
+    // (`ZeroEmpty`), given back by the box as it was taken.
+    unsafe {
+        let block = std::alloc::alloc_zeroed(layout).cast::<T>();
+        assert!(!block.is_null(), "the test allocator answers");
+        std::boxed::Box::from_raw(block)
+    }
+}
+
 /// Rows a test lays out for the sets a description names, in a zeroed block of their own, as a
 /// region's build lays them out at each line's bound; given back when dropped, after the sets.
 #[cfg(test)]

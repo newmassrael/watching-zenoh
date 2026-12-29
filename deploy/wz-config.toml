@@ -5236,7 +5236,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 24
+default = 1024
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -5247,7 +5247,8 @@ help = '''
 The gets a session has waiting for their answers at once, queries and
 liveliness gets (snapshots of the tokens alive) alike. Issuing one more of
 either is refused while the table is full. A session of the slot node keeps
-the two apart, each in a table of this many.
+the two apart, each in a table of this many. A host's session reserves the
+rows' addresses as it opens, and a row's page is taken as a get first uses it.
 '''
 
 [limit.pico]
@@ -5256,12 +5257,12 @@ reason = "zenoh-pico keeps the queries that wait for replies on its heap, bounde
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds it: a zenoh session holds the queries it waits on in a map that grows with each get."
+reason = "No key of upstream's configuration bounds it: a zenoh session holds the queries it waits on in a map that grows with each get. The default is that of MAX_PENDING_FINALS, the queries a session answers at once, so a node of wz keeps every get another waits for."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) queries: HashMap<RequestId, QueryState>,`"]
 
-[limit.zenoh_preset]
-value = 1024
-reason = "A zenoh program may have as many gets waiting as its heap holds. A session of a zenoh preset opens with room for the default and states up to 1,024 where it asks more at once, reserved whole as it opens; the build sizes nothing by the number."
+[limit.no_os]
+value = 24
+reason = "A microcontroller's image reserves the row of each get, and of its legs, whether one waits or not."
 
 [[limit]]
 id = "LINK_NOTED_REQUESTS"
@@ -5398,7 +5399,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 100
+default = 1000
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -5408,7 +5409,9 @@ wire = "none"
 help = '''
 The publishers a session holds at once, each with the write filter that
 asks whether anything subscribes to its key. Declaring one more is
-refused while the table is full.
+refused while the table is full. A host's session reserves the rows'
+addresses as it opens, and a row's page is taken as a publisher first
+uses it.
 '''
 
 [limit.pico]
@@ -5417,7 +5420,11 @@ reason = "zenoh-pico keeps a publisher in its program's own struct and its write
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the publishers a session declares, and zenoh-pico keeps them in a list on the heap with no constant of its own; the default is the most its own tests hold on one session at once, a hundred in its client test (`vendor/zenoh-pico/tests/z_client_test.c` @ `#define SET 100`, `vendor/zenoh-pico/tests/z_client_test.c` @ `if (z_declare_publisher(z_loan(s1), pub, z_loan(rids1[i]), NULL) < 0) {`), so a session of the pico ABI takes every publisher a pico program of its tests declares."
+reason = "No key of upstream's configuration bounds the publishers a session declares, and zenoh-pico keeps them in a list on the heap with no constant of its own; the default is ten times the most its own tests hold on one session at once, a hundred in its client test (`vendor/zenoh-pico/tests/z_client_test.c` @ `#define SET 100`, `vendor/zenoh-pico/tests/z_client_test.c` @ `if (z_declare_publisher(z_loan(s1), pub, z_loan(rids1[i]), NULL) < 0) {`)."
+
+[limit.no_os]
+value = 100
+reason = "A microcontroller's image reserves the row of each publisher and of its write filter whether one is declared or not. The value takes every publisher a program of zenoh-pico's own tests declares on one session."
 
 [[limit]]
 id = "MAX_QUERIERS"
@@ -5598,7 +5605,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 516
+default = 4096
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -5608,7 +5615,9 @@ wire = "none"
 help = '''
 The key expressions a session declares to its peers at once, each held by
 the entities that name it and by the program's declarations. Declaring
-one more distinct key is refused while the table is full.
+one more distinct key is refused while the table is full. A host's session
+reserves the rows' addresses as it opens, and a row's page is taken as a
+key first uses it.
 '''
 
 [limit.pico]
@@ -5617,11 +5626,11 @@ reason = "zenoh-pico keeps the key expressions it declared on its heap, bounded 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the key expressions a session declares, and zenoh-pico has no constant for them; the default is one key for each entity the other defaults admit (100 subscribers, 100 queryables, 100 tokens, 100 liveliness subscribers, 100 publishers, 16 queriers)."
+reason = "No key of upstream's configuration bounds the key expressions a session declares, and zenoh-pico has no constant for them; the default is one key for each entity the other defaults admit (100 subscribers, 100 queryables, 100 tokens, 100 liveliness subscribers, 1,000 publishers, 16 queriers) and more than as many again for the keys a program declares by themselves."
 
 [limit.no_os]
 value = 332
-reason = "One key for each entity the defaults for no operating system admit: 8 tokens and 8 liveliness subscribers in place of a hundred of each."
+reason = "One key for each entity the defaults for no operating system admit: 100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers."
 
 [[limit]]
 id = "HELD_SESSIONS"
@@ -6158,7 +6167,7 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-# Many times the publishers a peer of this build holds (MAX_PUBLISHERS), and not every row a pool
+# Some four times the publishers a peer of this build holds (MAX_PUBLISHERS), and not every row a pool
 # names: each declaration of the session walks the Interests a peer asked.
 default = 4096
 storage = "both"
@@ -6425,8 +6434,8 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-# As many as the gets a zenoh preset waits for at once (`MAX_PENDING_QUERIES`), so a node that is
-# asked by one that states it keeps them all. A row is 16 bytes: 16 KiB a host's session reserves
+# As many as the gets a host's session waits for at once (`MAX_PENDING_QUERIES`), so a node that is
+# asked by one keeps them all. A row is 16 bytes: 16 KiB a host's session reserves
 # and writes only as queries are kept. A reply finds its query by a walk of the rows kept, so more
 # would cost every answer of a program that keeps them.
 default = 1024
