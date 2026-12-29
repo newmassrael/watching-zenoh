@@ -767,6 +767,53 @@ fn an_endpoint_refused_for_an_unread_key_tells_the_sink_that_key_once() {
     unset();
 }
 
+/// A listen on an endpoint whose metadata asks for what its link does not have names each of its keys
+/// in the log, no value of them, and goes on to what refuses it here. CONTROL: the same endpoint with
+/// no metadata tells of none. Turned red by a metadata passed over with no word
+/// (`EndpointView::tell_unread_metadata`), in a build of one thread too.
+#[cfg(all(feature = "peer", feature = "tls-mbedtls"))]
+#[test]
+fn a_listeners_metadata_no_link_reads_is_told_of_by_its_keys() {
+    use wz_capi_pico::{
+        Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY,
+        Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
+    };
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let files = scratch::Scratch::new("metadata-told");
+    let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
+    // A chain no handshake could present: the open refuses it past what it tells, with nothing
+    // bound.
+    let chain = files.file("chain.pem", &format!("{}\n", cert.trim_end()).repeat(64));
+    let key = files.file("key.pem", &key);
+    let told = |endpoint: &std::ffi::CStr| {
+        let before = kept.messages("session").len();
+        let opened = open_of(&[
+            (Z_CONFIG_LISTEN_KEY, endpoint),
+            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, &chain),
+            (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, &key),
+        ]);
+        assert_ne!(opened, Z_OK, "the chain is refused");
+        wz_session_core::diag::flush();
+        let lines = kept.messages("session").split_off(before);
+        lines
+            .into_iter()
+            .map(|(_, line)| line)
+            .filter(|line| line.contains("passed over"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        told(c"tls/127.0.0.1:7447?rel=1;prio=hidden"),
+        ["rel", "prio"].map(|key| format!(
+            "the endpoint tls/127.0.0.1:7447: the key `{key}` is passed over, unread"
+        ))
+    );
+    assert!(told(c"tls/127.0.0.1:7447").is_empty(), "CONTROL");
+    unset();
+}
+
 /// The answer of an open of `settings`, which it lets go of where it opened.
 #[cfg(any(
     all(feature = "peer", feature = "tls-mbedtls"),

@@ -425,7 +425,16 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * is not ZEXT_AFTER_ANSWER_ROOM: such an after stands past them, once for all
  * the queries it is so taken for and Z_EINVAL for one more, and runs once the
  * session looked at a link that lacked room, or as the session closes. Its run
- * asks again of each answer it goes on with, as after any. */
+ * asks again of each answer it goes on with, as after any.
+ *
+ * ZEXT_AFTER_ANSWER_ROOM with ZEXT_AFTER_ANSWER_PUTS added waits for the room of
+ * what its run puts and for nothing of query, which names the session: its
+ * answer may be over, and it counts to no 32. It runs once, as soon as no other
+ * after with ZEXT_AFTER_ANSWER_PUTS has the turn, on this thread before the call
+ * returns where none has it, and its puts and its coming again are those said of
+ * that above: for what was held back for an answer whose end the session was not
+ * to run anything behind. It is Z_EINVAL while a run it was taken for is yet to
+ * begin. */
 #if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
 ZEXT_API z_result_t ZEXT_CALL zext_interface_after_answer(
     const z_loaned_query_t *query, zext_after_answer_t *after);

@@ -608,7 +608,15 @@ const _: () = {
 /// waits for `query` already or its `awaits` names nothing; `ZEXT_ERR_BUSY` where 32 other queries
 /// of the session are waited for, and `awaits` is not `ZEXT_AFTER_ANSWER_ROOM`: such an `after` stands
 /// past them, once for all the queries it is so taken for and `Z_EINVAL` for one more, and runs once
-/// the session looked at a link that lacked room, or as the session closes. Its run asks again of each answer it goes on with, as after any.
+/// the session looked at a link that lacked room, or as the session closes. Its run asks again of each
+/// answer it goes on with, as after any.
+///
+/// `ZEXT_AFTER_ANSWER_ROOM` with `ZEXT_AFTER_ANSWER_PUTS` added waits for the room of what its run puts and
+/// for nothing of `query`, which names the session: its answer may be over, and it counts to no 32. It
+/// runs once, as soon as no other `after` with `ZEXT_AFTER_ANSWER_PUTS` has the turn, on this thread before
+/// the call returns where none has it, and its puts and its coming again are those said of that above:
+/// for what was held back for an answer whose end the session was not to run anything behind. It is
+/// `Z_EINVAL` while a run it was taken for is yet to begin.
 ///
 /// # Safety
 /// `query` is null or a live loaned query of this library. `after` is null or writable, zero past
@@ -1171,12 +1179,15 @@ mod tests {
                     zext_interface_after_answer(query, after),
                     crate::result::Z_ERR_GENERIC
                 );
-                for nothing in [
-                    ZEXT_AFTER_ANSWER_OVER_SHORT + 1,
-                    ZEXT_AFTER_ANSWER_ROOM | ZEXT_AFTER_ANSWER_PUTS,
+                for (awaits, code) in [
+                    (ZEXT_AFTER_ANSWER_OVER_SHORT + 1, Z_EINVAL),
+                    (
+                        ZEXT_AFTER_ANSWER_ROOM | ZEXT_AFTER_ANSWER_PUTS,
+                        crate::result::Z_ERR_GENERIC,
+                    ),
                 ] {
-                    (*after).awaits = nothing;
-                    assert_eq!(zext_interface_after_answer(query, after), Z_EINVAL);
+                    (*after).awaits = awaits;
+                    assert_eq!(zext_interface_after_answer(query, after), code);
                 }
                 (*after).run = None;
                 assert_eq!(zext_interface_after_answer(query, after), Z_ERR_NULL);
