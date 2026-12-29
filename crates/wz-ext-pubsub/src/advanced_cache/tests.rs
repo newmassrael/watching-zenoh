@@ -1638,74 +1638,85 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches() {
         .is_none());
 }
 
-/// Caches of one memory put into from as many threads at once keep to their shares as they do in turn:
-/// those whose samples fit theirs keep every one, those put more keep their newest without a hole, and
-/// each sample is read back whole. Turned red by a cache's sample let go of, moved or linked outside
-/// the memory's lock, or by one within its share that gives.
+/// Caches of one memory put into from as many threads at once keep to their shares as they do in turn,
+/// whatever order the threads take the memory's lock in: the one whose samples fit its share keeps every
+/// one, those put more keep their newest without a hole, and each sample is read back whole. The CONTROL
+/// is that those put more let samples go. Turned red by a cache's sample let go of, moved or linked
+/// between two takes of the lock, or by one within its share that gives.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "thousands of schedules; the other tests read the same bodies"
+)]
 fn caches_put_into_from_several_threads_keep_to_their_shares() {
+    use wz_host_sync::model::{check, scope};
     use wz_session_core::cache_arena::{table_bytes, CacheLate};
-    const PUTS: u32 = 400;
-    let sizes = [4_000, 4_000, 90, 10];
-    let len = CacheMemory::HEAD.size() + table_bytes(1 << 20);
-    let mut words = vec![0u128; len.div_ceil(16)];
-    let place = core::ptr::NonNull::slice_from_raw_parts(
-        core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
-        len,
-    );
-    // SAFETY: the words lie on a granule and outlive the memory, which alone uses them.
-    let at = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place, CacheLate::WHOLE, None)) };
-    let config = CacheConfig {
-        max_samples: PUTS as usize,
-        ..CacheConfig::default()
-    };
-    let caches = sizes.map(|size| {
-        let rows = at.get().declare(config, Overflow::EvictOldest);
-        (rows.expect("a block free"), size)
-    });
-    let share = at.get().free() / sizes.len();
-    let together = std::sync::Barrier::new(sizes.len());
-    std::thread::scope(|threads| {
+    /// The samples each cache is put, all but the last [`BESIDE`] before the threads run.
+    const PUTS: u32 = 16;
+    const BESIDE: u32 = 2;
+    check(|| {
+        let sizes = [1_500, 1_500, 40];
+        let len = CacheMemory::HEAD.size() + table_bytes(32 * 1024);
+        let mut words = vec![0u128; len.div_ceil(16)];
+        let place = core::ptr::NonNull::slice_from_raw_parts(
+            core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
+            len,
+        );
+        // SAFETY: the words lie on a granule and outlive the memory, which alone uses them.
+        let at = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place, CacheLate::WHOLE, None)) };
+        let config = CacheConfig {
+            max_samples: PUTS as usize,
+            ..CacheConfig::default()
+        };
+        let caches = sizes.map(|size| {
+            let rows = at.get().declare(config, Overflow::EvictOldest);
+            (rows.expect("a block free"), size)
+        });
+        let share = at.get().free() / sizes.len();
+        let put = |rows, size: usize, sn: u32| {
+            let cache = CacheIn::new(rows, at);
+            let payload = vec![sn as u8; size];
+            let body = numbered_body(&payload);
+            let room = cache.check_room(&body).expect("its put goes on");
+            let time = TimestampHint::new(1, &[1]).expect("a short id");
+            let source = SourceInfo::new(&[7], 9, sn);
+            cache.keep(room, &body, Some(source.view()), &time);
+        };
         for (rows, size) in caches {
-            let (cache, together) = (CacheIn::new(rows, at), &together);
-            threads.spawn(move || {
-                together.wait();
-                for sn in 0..PUTS {
-                    let payload = vec![sn as u8; size];
-                    let body = numbered_body(&payload);
-                    let room = cache.check_room(&body).expect("its put goes on");
-                    let time = TimestampHint::new(1, &[1]).expect("a short id");
-                    let source = SourceInfo::new(&[7], 9, sn);
-                    cache.keep(room, &body, Some(source.view()), &time);
-                }
+            (0..PUTS - BESIDE).for_each(|sn| put(rows, size, sn));
+        }
+        scope(|threads| {
+            for (rows, size) in caches {
+                let put = &put;
+                threads.spawn(move || (PUTS - BESIDE..PUTS).for_each(|sn| put(rows, size, sn)));
+            }
+        });
+        for (rows, size) in caches {
+            let mut kept = Vec::new();
+            at.get().with_table(|table| {
+                rows.queue.each_at(table, &mut |record| {
+                    // SAFETY: a record the cache keeps, read under the memory's lock.
+                    let sample = unsafe { records::Record::view(record) };
+                    let sn = sample.source_info.map_or(u32::MAX, |by| by.sn());
+                    assert_eq!(sample.payload.len(), size);
+                    assert!(sample.payload.iter().all(|&byte| byte == sn as u8));
+                    kept.push(sn);
+                });
             });
+            let newest: Vec<u32> = (PUTS - kept.len() as u32..PUTS).collect();
+            assert_eq!(kept, newest, "{size} bytes: the newest without a hole");
+            // Two puts under way at once are in no share, and each may have cost one sample more.
+            let least = (share / (size + 128)).saturating_sub(2);
+            assert!(least > 0, "CONTROL: a share holds more than those two");
+            assert!(
+                kept.len() >= least.min(PUTS as usize),
+                "{size} bytes: {}",
+                kept.len()
+            );
+            let whole = kept.len() == PUTS as usize;
+            assert_eq!(whole, size == 40, "{size} bytes: {}", kept.len());
         }
     });
-    for (rows, size) in caches {
-        let mut kept = Vec::new();
-        at.get().with_table(|table| {
-            rows.queue.each_at(table, &mut |record| {
-                // SAFETY: a record the cache keeps, read under the memory's lock.
-                let sample = unsafe { records::Record::view(record) };
-                let sn = sample.source_info.map_or(u32::MAX, |by| by.sn());
-                assert_eq!(sample.payload.len(), size);
-                assert!(sample.payload.iter().all(|&byte| byte == sn as u8));
-                kept.push(sn);
-            });
-        });
-        let newest: Vec<u32> = (PUTS - kept.len() as u32..PUTS).collect();
-        assert_eq!(kept, newest, "{size} bytes: the newest without a hole");
-        // Two puts under way at once are in no share, and each may have cost one sample more.
-        let least = (share / (size + 128)).saturating_sub(2);
-        assert!(
-            kept.len() >= least.min(PUTS as usize),
-            "{size} bytes: {}",
-            kept.len()
-        );
-    }
-    assert!(caches[2..]
-        .iter()
-        .all(|(rows, _)| CacheIn::new(*rows, at).len() == PUTS as usize));
 }
 
 /// A reading chosen for each query reads and holds a range as the reader it names does, each
