@@ -4494,6 +4494,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                     let room = self.room_end(bytes, held, need, pooled);
                     let asked = room.saturating_sub(held);
+                    // A read of no room reads no bytes, as one at the peer's end does. No part
+                    // that needs more leaves none unless what the link counts of its buffer is
+                    // wrong: that is this end's failure to read, and told as one.
+                    if asked == 0 {
+                        cold_path();
+                        unit = Front::Refused;
+                        continue;
+                    }
                     match self.read_room(
                         right.lend(),
                         bytes.get_mut(held..room).unwrap_or_default(),
@@ -4501,13 +4509,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     ) {
                         Ok(Some(0)) => {
                             cold_path();
-                            // With the room the read was asked for: a read of no room reads no
-                            // bytes whatever its peer did.
                             wz_session_core::diag_debug!(
                                 target: wz_session_core::diag::LINK_TARGET,
                                 "closed-by-peer decided at the receive's read: 0 bytes into a room \
-                                 of {}, {held} held of a part that needs {need}",
-                                room.saturating_sub(held)
+                                 of {asked}, {held} held of a part that needs {need}"
                             );
                             self.end(LostCause::PeerClosed);
                             break None;
@@ -11045,6 +11050,20 @@ mod tests {
     fn a_length_the_buffer_cannot_hold_ends_the_link() {
         let link = link();
         queue(&link, &batch(&[7u8; 33]));
+        assert_eq!(received(&link), None);
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
+    }
+
+    /// A link whose count of its receive buffer says more than the buffer holds has no room to read
+    /// the rest of a part into, and ends by this end's refusal: a read of no room reads no bytes,
+    /// which is not the peer's end. Turned red by a receive that reads its stream there all the same
+    /// and ends the link as `PeerClosed`.
+    #[test]
+    fn a_link_with_no_room_for_the_rest_of_a_part_says_it_was_not_the_peer() {
+        let link = link();
+        queue(&link, &batch(&[7u8; 4]));
+        let len = link.rx.len();
+        link.rx.held.set(len + 1);
         assert_eq!(received(&link), None);
         assert_eq!(link.lost(), Some(LostCause::Unreadable));
     }
