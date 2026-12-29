@@ -347,18 +347,19 @@ fn a_put_in_shared_memory_is_its_last_subscribers_to_write_in_the_callback() {
 
 /// A reply in a buffer of shared memory is the getter's alone while its callback runs, as upstream
 /// moves it out of the message (`zenoh/src/api/sample.rs` @
-/// `payload: mem::take(&mut put.payload).into(),`). Turned red by an engine that holds its reference
-/// through the get's call.
+/// `payload: mem::take(&mut put.payload).into(),`): one handed as it came, to a get that consolidates
+/// nothing, and one its get held to its end, as the default consolidation does. Turned red by an engine
+/// that holds its reference through the get's call, on either way.
 #[test]
 fn a_reply_in_shared_memory_is_the_getters_to_write_in_the_callback() {
     const BODY: &[u8] = b"a reply to be written over";
     let linked = Linked::over(true, "");
-    let answer = Mutex::new(Some(linked.in_shm(BODY)));
+    let answers = Mutex::new(vec![linked.in_shm(BODY), linked.in_shm(BODY)]);
     let _queryable = linked
         .listener
         .declare_queryable("lab/shm/own/get")
         .callback(move |query| {
-            let answer = answer.lock().unwrap().take().expect("asked once");
+            let answer = answers.lock().unwrap().pop().expect("asked twice");
             query
                 .reply("lab/shm/own/get", answer)
                 .wait()
@@ -367,19 +368,25 @@ fn a_reply_in_shared_memory_is_the_getters_to_write_in_the_callback() {
         .wait()
         .expect("declares");
     linked.world.turns_to_rest();
-    let (teller, heard) = mpsc::channel();
-    let teller = Mutex::new(teller);
-    linked
-        .dialler
-        .get("lab/shm/own/get")
-        .callback(move |mut reply| {
-            let sample = reply.result_mut().expect("a sample, not an error");
-            let _ = teller.lock().unwrap().send(found(sample.payload_mut()));
-        })
-        .wait()
-        .expect("asks");
-    linked.world.turns_to_rest();
-    assert_eq!(told(&heard), [Found::Writable]);
+    for mode in [
+        crate::query::ConsolidationMode::None,
+        crate::query::ConsolidationMode::Latest,
+    ] {
+        let (teller, heard) = mpsc::channel();
+        let teller = Mutex::new(teller);
+        linked
+            .dialler
+            .get("lab/shm/own/get")
+            .consolidation(mode)
+            .callback(move |mut reply| {
+                let sample = reply.result_mut().expect("a sample, not an error");
+                let _ = teller.lock().unwrap().send(found(sample.payload_mut()));
+            })
+            .wait()
+            .expect("asks");
+        linked.world.turns_to_rest();
+        assert_eq!(told(&heard), [Found::Writable], "{mode:?}");
+    }
 }
 
 /// A large plain put, a large plain value and a large plain reply, from the threshold the document

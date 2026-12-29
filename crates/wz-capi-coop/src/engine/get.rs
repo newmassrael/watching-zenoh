@@ -197,8 +197,12 @@ pub(crate) fn hand_ended<Abi: EngineCallbacks>(
     };
     let rid = wz_session_core::session_tables::request_of(taken.handle);
     // SAFETY: the tables stand and keep their rows apart from themselves (`ROWS_STAY_APART`),
-    // and the rows of the chain are lent to this walk alone.
-    unsafe { taken.held.each(|reply| hand(&reply.record(rid))) };
+    // and the rows of the chain are lent to this walk alone, which reads each once.
+    unsafe {
+        taken
+            .held
+            .each(|reply| hand(&reply.record(rid).in_its_last_call()))
+    };
     let told = callback.reply.owned_context().is_none();
     if let Some(reply) = taken.cut_reply(rid).filter(|_| told) {
         hand(&reply);

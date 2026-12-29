@@ -989,7 +989,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if let Some(call) = &left.call {
                     // SAFETY: the tables stand and keep their rows apart from themselves
                     // (`ROWS_STAY_APART`), and the rows of the chain are lent to this walk alone.
-                    unsafe { waited.held.each(|reply| call.hand(&reply.record(rid))) };
+                    unsafe {
+                        waited
+                            .held
+                            .each(|reply| call.hand(&reply.record(rid).in_its_last_call()))
+                    };
                 }
             });
             // SAFETY: as above, and no row of the chain is read after.

@@ -191,6 +191,20 @@ impl<'a> ReplyRef<'a> {
         }
     }
 
+    /// The reply as the last call that reads its payload is handed it (`Self::last_call`), in a build
+    /// that says so; the same reply in any other.
+    #[inline(always)]
+    pub fn in_its_last_call(self) -> Self {
+        #[cfg(feature = "transport-shm")]
+        let this = Self {
+            last_call: true,
+            ..self
+        };
+        #[cfg(not(feature = "transport-shm"))]
+        let this = self;
+        this
+    }
+
     /// The reply with no timestamp and every other field its own: what a querier that did not opt
     /// in to timestamps is handed (`timestamp_visibility`).
     #[cfg(feature = "storage-profile")]
