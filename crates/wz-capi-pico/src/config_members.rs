@@ -17,8 +17,8 @@
 //! takes it: the value of the session's mode is written, the document's `mode`, else the mode the
 //! config holds, else `client`, pico's default.
 //!
-//! The same table holds the members of `zext`, wz's own, and `scouting/gossip`, which no key of
-//! zenoh-pico's spells: each is read into the rows of the document by its form
+//! The same table holds the members of `zext`, wz's own, `scouting/gossip` and the two waits of
+//! `transport/link/tx/queue/congestion_control`, which no key of zenoh-pico's spells: each is read into the rows of the document by its form
 //! ([`ReadsRows`], `crate::config_policy`'s reader of each). One loop ([`Walk::read`]) reads the
 //! members of every object the table holds, the objects of ids the build's own tables name among
 //! them, and hands a member of one word or number on as it read it, so one walk reads the whole
@@ -140,6 +140,10 @@ pub(crate) enum ValueForm {
     Policies,
     /// `zext/limits`, of a limit's id and its value.
     Limits,
+    /// `transport/link/tx/queue/congestion_control/drop/wait_before_drop`, in microseconds.
+    WaitBeforeDrop,
+    /// `transport/link/tx/queue/congestion_control/block/wait_before_close`, in microseconds.
+    WaitBeforeClose,
 }
 
 /// The value of such a member, as the document writes it.
@@ -280,7 +284,7 @@ const TOP: &[Member] = &[
     member("routing", OVER),
     member("aggregation", OVER),
     member("qos", OVER),
-    member("transport", OVER),
+    member("transport", object(TRANSPORT)),
     member("adminspace", OVER),
     member("namespace", Node::Unset(None)),
     member("downsampling", OVER),
@@ -343,6 +347,55 @@ const TIMESTAMPING: &[Member] = &[
     member("enabled", key(ADD_TIMESTAMP_KEY, Form::Bool, true)),
     member("drop_future_timestamp", OVER),
 ];
+
+const TRANSPORT: &[Member] = &[
+    member("unicast", OVER),
+    member("multicast", OVER),
+    member("link", object(LINK)),
+    member("shared_memory", OVER),
+    member("auth", OVER),
+];
+
+const LINK: &[Member] = &[
+    member("protocols", OVER),
+    member("tx", object(TX)),
+    member("rx", OVER),
+    member("tls", OVER),
+    member("tcp", OVER),
+    member("unixpipe", OVER),
+];
+
+const TX: &[Member] = &[
+    member("sequence_number_resolution", OVER),
+    member("lease", OVER),
+    member("keep_alive", OVER),
+    member("batch_size", OVER),
+    member("queue", object(QUEUE)),
+    member("threads", OVER),
+];
+
+const QUEUE: &[Member] = &[
+    member("size", OVER),
+    member("congestion_control", object(CONGESTION_CONTROL)),
+    member("batching", OVER),
+    member("allocation", OVER),
+];
+
+const CONGESTION_CONTROL: &[Member] =
+    &[member("drop", object(DROP)), member("block", object(BLOCK))];
+
+const DROP: &[Member] = &[
+    member(
+        "wait_before_drop",
+        Node::Leaf(Leaf::Value(ValueForm::WaitBeforeDrop)),
+    ),
+    member("max_wait_before_drop_fragments", OVER),
+];
+
+const BLOCK: &[Member] = &[member(
+    "wait_before_close",
+    Node::Leaf(Leaf::Value(ValueForm::WaitBeforeClose)),
+)];
 
 /// What a table takes for members and for every object below them.
 struct Room {
@@ -1504,7 +1557,7 @@ mod tests {
     use super::*;
 
     /// Every object the reader walks.
-    fn objects() -> [(&'static str, &'static [Member]); 7] {
+    fn objects() -> [(&'static str, &'static [Member]); 14] {
         [
             ("", TOP),
             ("zext", ZEXT),
@@ -1513,6 +1566,13 @@ mod tests {
             ("scouting", SCOUTING),
             ("scouting/multicast", MULTICAST),
             ("timestamping", TIMESTAMPING),
+            ("transport", TRANSPORT),
+            ("transport/link", LINK),
+            ("transport/link/tx", TX),
+            ("transport/link/tx/queue", QUEUE),
+            ("congestion_control", CONGESTION_CONTROL),
+            ("congestion_control/drop", DROP),
+            ("congestion_control/block", BLOCK),
         ]
     }
 
@@ -1824,6 +1884,54 @@ mod tests {
             Node::Leaf(Leaf::ListenEntries) => member.name == "listen-entries",
             _ => false,
         }));
+    }
+
+    /// The two waits of `transport/link/tx/queue/congestion_control` are handed on as whole numbers,
+    /// and every other member zenoh has on the way to them, whole objects among them, is stepped
+    /// over; a name zenoh does not have there, a wait stated twice, or by a word, a negative number
+    /// or `null`, is refused. A runtime's document steps over `transport` whole. Turned red by a
+    /// `transport` stepped over whole, which takes a wait and says nothing, or by a member of
+    /// zenoh's left out of the table.
+    #[test]
+    fn the_waits_of_a_congested_queue_are_read_from_the_transport_member() {
+        let queue = |congestion: &str| {
+            alloc::format!(
+                "{{ transport: {{ unicast: {{ max_links: 1 }}, multicast: {{}}, auth: {{}},
+                    shared_memory: {{ enabled: false }}, link: {{ protocols: ['tcp'], rx: {{}},
+                    tls: {{}}, tcp: {{}}, unixpipe: {{}}, tx: {{ lease: 1000, keep_alive: 4,
+                    sequence_number_resolution: '32bit', batch_size: 65535, threads: 3,
+                    queue: {{ size: {{ data: 2 }}, batching: {{}}, allocation: {{ mode: 'lazy' }},
+                    congestion_control: {{ {congestion} }} }} }} }} }} }}"
+            )
+        };
+        let whole = |form, value| Handed::Whole(form, "".into(), value);
+        let both = queue(
+            "drop: { wait_before_drop: 500000, max_wait_before_drop_fragments: 1 },
+             block: { wait_before_close: 700000 }",
+        );
+        assert_eq!(
+            config_walk(&both),
+            Some((
+                vec![
+                    whole(ValueForm::WaitBeforeDrop, 500_000),
+                    whole(ValueForm::WaitBeforeClose, 700_000)
+                ],
+                0
+            ))
+        );
+        assert_eq!(runtime_walk(&both), Some(vec![]));
+        assert_eq!(config_walk(&queue("")), Some((vec![], 0)), "states no wait");
+        for refused in [
+            "drop: { wait_before_drop: 1, wait_before_drop: 1 }",
+            "drop: { wait_before_drop: -1 }",
+            "drop: { wait_before_drop: null }",
+            "drop: { wait_before_dorp: 1 }",
+            "block: { wait_before_drop: 1 }",
+            "drops: {}",
+        ] {
+            assert_eq!(config_walk(&queue(refused)), None, "{refused}");
+        }
+        assert_eq!(config_walk("{ transport: { links: {} } }"), None);
     }
 
     /// One walk reads a config's document: the keys into the keys, the members of `zext` into the
