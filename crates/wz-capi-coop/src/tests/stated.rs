@@ -138,6 +138,15 @@ impl Stated {
         Self { statements, ..self }
     }
 
+    /// Have the links of this read `statements`, as [`Self::stating`] does.
+    #[cfg(feature = "link-capacity")]
+    pub(crate) fn state_links(
+        &mut self,
+        statements: wz_session_core::link_settings::LinkStatements,
+    ) {
+        self.statements = statements;
+    }
+
     /// This, speaking `dialect`.
     #[cfg(any(
         wz_initial_final,

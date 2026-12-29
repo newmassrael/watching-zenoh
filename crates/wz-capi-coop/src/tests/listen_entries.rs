@@ -112,6 +112,42 @@ fn two_entries_that_state_no_budget_share_the_sessions() {
     });
 }
 
+/// Two addresses that state one link each hold one each: a peer on the second is taken beside the
+/// first's, and one more on the first is refused as it ends its handshake, though the session holds
+/// room for it. Turned red by a count of every address's links together, or by one port's links
+/// counted on another's (`LinkBook::port_is_full`).
+#[cfg(feature = "link-capacity")]
+#[test]
+fn each_address_holds_the_links_it_states_by_itself() {
+    use super::listen::{answer_init_ack, holding_at_most, init_acked, read_to_end};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (engine, _) = world_listener_on(&sim, SESSION_HOST, |config| {
+            config.set_listen([
+                format!("tcp/{SESSION_HOST}:0"),
+                format!("tcp/{SESSION_HOST}:0"),
+            ]);
+            config.max_faces = 3;
+            holding_at_most(config, Some(1));
+        });
+        let [first, second]: [String; 2] = super::listened(&engine)
+            .try_into()
+            .expect("both ports are bound, in their rows' order");
+        let listener = sim.hand(engine);
+        let _held = super::listen::world_client(&sim, &first, 3, 0xc1);
+        let _beside = super::listen::world_client(&sim, &second, 4, 0xc2);
+        sim.turns_until("a link on each address", || listener.faces_up() == 2);
+        let mut past = raw_dial(&first, 5);
+        let ack = init_acked(&sim, &mut past, 0xc3);
+        answer_init_ack(&mut past, &ack);
+        let mut read = Vec::new();
+        sim.turns_with_time(10, "the link past the count to be refused", || {
+            read_to_end(&past, &mut read)
+        });
+        assert_eq!(listener.faces_up(), 2, "the two stand");
+    });
+}
+
 /// Two entries of a budget of one each count apart: a handshake on the first port neither holds
 /// the second, whose connection is taken beside it, nor leaves room for a second connection on
 /// the first, which waits on its port until the first handshake ends. Turned red by a budget
