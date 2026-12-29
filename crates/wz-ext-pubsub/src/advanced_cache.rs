@@ -309,7 +309,7 @@ impl QueuedSamples<'_> {
 /// One sample a cache on the heap keeps: the record a cache in a [`CacheMemory`] keeps, in a box of
 /// its own, with its key.
 #[cfg(any(test, feature = "cache-heap"))]
-struct HeapRecord(alloc::boxed::Box<[u64]>);
+struct HeapRecord(alloc::boxed::Box<[core::cell::UnsafeCell<u64>]>);
 
 #[cfg(any(test, feature = "cache-heap"))]
 impl HeapRecord {
@@ -321,12 +321,16 @@ impl HeapRecord {
         timestamp: &TimestampHint,
     ) -> Option<Self> {
         let sample = records::sample_of(body.keyexpr, body, source_info, Some(timestamp));
-        let bytes = Record::bytes(&sample, records::shared_in(body))?;
-        let mut record =
-            Self(vec![0; bytes.div_ceil(core::mem::size_of::<u64>())].into_boxed_slice());
+        let bytes = Record::bytes(&sample, records::shared_in(body))?
+            .next_multiple_of(wz_heap::tlsf::GRANULE);
+        let words = vec![0u64; bytes / core::mem::size_of::<u64>()];
+        let mut record = Self(words.into_iter().map(Into::into).collect());
         // SAFETY: the box is as long as the record, laid on its alignment (asserted below), and this
         // record's alone.
-        let written = unsafe { records::write_body(record.at_mut(), bytes, body, &sample) };
+        let written = unsafe {
+            Record::lay_apart(record.at_mut(), bytes);
+            records::write_body(record.at_mut(), bytes, body, &sample)
+        };
         written.then_some(record)
     }
 
