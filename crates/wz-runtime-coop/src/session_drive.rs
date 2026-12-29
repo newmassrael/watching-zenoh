@@ -163,6 +163,14 @@ pub trait LinkReadiness {
     #[cfg(wz_link_owes)]
     fn fact_write_owed_now(&self) -> Result<(), LostCause>;
 
+    /// [`SessionDatagramLink::read_ahead`].
+    #[cfg(wz_link_owes)]
+    fn fact_read_ahead(&self) -> Option<bool>;
+
+    /// [`SessionDatagramLink::holds_input`].
+    #[cfg(any(wz_link_owes, wz_waits_in_call))]
+    fn fact_holds_input(&self) -> bool;
+
     /// [`SessionDatagramLink::peer_counts`].
     #[cfg(wz_link_owes)]
     fn fact_peer_counts(&self) -> Option<PeerCounts>;
@@ -194,6 +202,16 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     #[cfg(wz_link_owes)]
     fn fact_write_owed_now(&self) -> Result<(), LostCause> {
         self.write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn fact_read_ahead(&self) -> Option<bool> {
+        self.read_ahead()
+    }
+
+    #[cfg(any(wz_link_owes, wz_waits_in_call))]
+    fn fact_holds_input(&self) -> bool {
+        self.holds_input()
     }
 
     #[cfg(wz_link_owes)]
@@ -512,6 +530,17 @@ pub trait SessionDatagramLink: LinkReadiness {
     #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         Ok(())
+    }
+
+    /// Read what the link's stack holds, handing none of it over, before a wait for the link's room
+    /// that nothing reads the link beside: a send of the session's one thread. The link's next step
+    /// is handed all of it, in its order. Whether the wait is to end on the link's input too, or
+    /// `None` where the peer left, by a Close among what the link holds or by the stream's end: the
+    /// link writes nothing more then, as one whose stack failed a write. The provided form reads
+    /// nothing: a link another thread reads, or one that does not tell its peer's leaving so.
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        Some(false)
     }
 
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
@@ -1408,6 +1437,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).write_owed_now()
     }
 
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        (**self).read_ahead()
+    }
+
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         (**self).close_turn(now_us)
     }
@@ -1530,6 +1564,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).write_owed_now()
     }
 
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        (**self).read_ahead()
+    }
+
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         (**self).close_turn(now_us)
     }
@@ -1650,6 +1689,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        (**self).read_ahead()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -6515,6 +6559,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        self.0.read_ahead()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

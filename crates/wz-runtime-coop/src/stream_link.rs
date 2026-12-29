@@ -118,6 +118,7 @@ use wz_session_core::byte_cells::CountCell;
 #[cfg(feature = "transport-lowlatency")]
 use wz_session_core::runtime_cell::FlagCell;
 
+mod ahead;
 mod datagram;
 // What becomes of the bytes a stream did not take as it was handed a frame: one of the two.
 #[cfg(not(feature = "keeps-rest"))]
@@ -1908,6 +1909,17 @@ impl StreamFraming {
         Front::Refused
     }
 
+    /// The first byte of the batch that lies at `body` of `unit`, whose front was read without
+    /// consuming it ([`Self::front`]): `None` past the unit's end.
+    fn header(&self, unit: &[u8], body: usize) -> Option<u8> {
+        match self {
+            // A client's frames lie masked until a front consumes them.
+            #[cfg(feature = "ws")]
+            Self::Ws(_) => crate::ws_link::WsFraming::header(unit, body),
+            _ => unit.get(body).copied(),
+        }
+    }
+
     /// The batch the last consuming [`Self::front`] answered has been passed over: the bytes
     /// behind it are the next unit's.
     fn passed(&self) {
@@ -2124,6 +2136,14 @@ impl Framing<'_> {
         match self {
             Self::Stream(framing) => framing.length_prefixed(),
             Self::Datagram => false,
+        }
+    }
+
+    /// [`StreamFraming::header`]; a datagram's batch lies as it was sent.
+    fn header(self, unit: &[u8], body: usize) -> Option<u8> {
+        match self {
+            Self::Stream(framing) => framing.header(unit, body),
+            Self::Datagram => unit.get(body).copied(),
         }
     }
 
@@ -4095,26 +4115,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             unsafe { self.stream_socket().read_posted_by(right, room) }
         } else {
             self.stream_socket().try_read_by(right, room)
-        }
-    }
-
-    /// Read the stream into `room` for a send that waits (`Self::read_ahead`), with no read left
-    /// posted there: the one the receive posted (`Self::read_room`), where it completed, and what
-    /// is queued now where none is posted.
-    #[cfg(not(feature = "keeps-rest"))]
-    fn read_ended(
-        &self,
-        right: ReadRight<'_>,
-        room: &mut [u8],
-    ) -> Result<Option<usize>, SocketFault> {
-        let socket = self.stream_socket();
-        if matches!(socket.posted_read(), PostedRead::Done) {
-            // SAFETY: the read posted (`Self::read_room`) completed, so this takes it and posts
-            // none, in the room that read was given: the link's own buffer from the part it holds,
-            // which nothing moved since, as a read is posted with nothing spent before the part.
-            unsafe { socket.read_posted_by(right, room) }
-        } else {
-            socket.try_read_by(right, room)
         }
     }
 
