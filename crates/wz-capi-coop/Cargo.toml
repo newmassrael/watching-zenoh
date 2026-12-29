@@ -1650,6 +1650,12 @@ link-settings = ["wz-runtime-coop/link-settings", "wz-session-core/link-settings
 # handshake's exchanges, the open's wait for its first link and a group's keep-alives in a lease.
 # Without it each is the session's.
 link-times = ["link-settings", "wz-runtime-coop/link-times", "wz-session-core/link-times"]
+# Whether a write is held back from one link by what its peer declared (`wz-session-core`'s
+# `link-write-filter`). Without it every link follows the session's `write-filter-scope`.
+link-write-filter = ["link-settings", "wz-session-core/link-write-filter"]
+# How many links taken on one listened endpoint the session holds at once (`wz-session-core`'s
+# `link-capacity`). Without it the session's whole count is the only one.
+link-capacity = ["link-settings", "wz-session-core/link-capacity"]
 # `link-tasks`: a path's receive task (`src/engine/path_tasks.rs`, `docs/design/link-paths.md`
 # section 4): the links of a path that asks one are read by a thread of the path's own, the owner of
 # their faces apart from the process's pool, so a link outside the path, or a callback blocked on
