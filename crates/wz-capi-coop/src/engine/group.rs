@@ -5034,6 +5034,10 @@ impl<
         let Some((row, table)) = member_row(sender).zip(self.member_table()) else {
             return false;
         };
+        // The ask put off behind a JOIN asks for more than the last did, whose answers end nothing.
+        if self.cells().awaits(AWAITS_OWN_ASK) {
+            return false;
+        }
         let last = u64::from(self.cells().asked_returned.get());
         match last.checked_sub(id) {
             Some(0) => table.note_answered(row, unsaid),

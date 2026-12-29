@@ -2832,7 +2832,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.by_src.admitted(src, idx);
                 self.peers.relink(|peer| peer.src.map(source_hash));
                 self.members = self.members.saturating_add(1);
-                if returned || !self.owes_join.answered_by(next, now_ms) {
+                if !self.owes_join.answered_by(next, now_ms) {
                     self.owes_join.owe(now_ms);
                 }
                 self.hold_lapse(baseline.lease_ms, now_ms);
