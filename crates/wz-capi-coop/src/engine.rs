@@ -30484,6 +30484,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the session's, or by the thread that sits in the reader's seat, may be what they wait for.
         #[cfg(feature = "threads")]
         let waits = joins && !self.seat.sits_here();
+        // A write that waits as the session closes is told that close, and no end of a link before
+        // it. A session its links ended keeps what they ended by.
+        #[cfg(feature = "call-cause")]
+        if self.shut().is_none() {
+            use wz_session_core::link::{LinkCause, LinkCauseKind};
+            self.last_end
+                .tell(None, LinkCause::new(LinkCauseKind::ClosedHere, 0));
+        }
         #[cfg(feature = "threads")]
         self.raise(Standing::CLOSING);
         #[cfg(not(feature = "threads"))]

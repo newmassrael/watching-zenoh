@@ -4849,6 +4849,18 @@
 "wz-capi-coop:tests::put_targets:::8cb79542 query" = ""
 "wz-capi-coop:tests::put_targets:::8cb79542 queryable" = ""
 
+# Where a send waits for its links' room with nothing held (`reader-never-waits`): a put that loses
+# one of several links it waits for is told that link's slot (`link-sets`) and its end
+# (`call-cause`).
+"wz-capi-coop:tests::put_targets:::c0dcae10" = "wz-capi-coop|hook|tests::put_targets::|"
+"wz-capi-coop:tests::put_targets:::c0dcae10 call-cause" = ""
+"wz-capi-coop:tests::put_targets:::c0dcae10 link-sets" = ""
+"wz-capi-coop:tests::put_targets:::c0dcae10 listen" = ""
+"wz-capi-coop:tests::put_targets:::c0dcae10 publish-targets" = ""
+"wz-capi-coop:tests::put_targets:::c0dcae10 query" = ""
+"wz-capi-coop:tests::put_targets:::c0dcae10 queryable" = ""
+"wz-capi-coop:tests::put_targets:::c0dcae10 reader-never-waits" = ""
+
 # A publish addressed to a set of nodes (`publish-targets`): a listener's put to sets of the two
 # clients that dialled it, the session's own subscribers among them.
 "wz-capi-coop:tests::put_targets:::ca9cb1ab" = "wz-capi-coop|hook|tests::put_targets::|"
