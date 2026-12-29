@@ -1262,7 +1262,7 @@ struct Seen {
     #[cfg(all(
         wz_owes_answers,
         not(wz_one_link),
-        any(feature = "push", all(wz_answers_go_on, feature = "listen"))
+        any(feature = "push", all(feature = "replay-cache", feature = "listen"))
     ))]
     replies: Vec<(u32, Vec<u8>)>,
     /// The header of each ResponseFinal, in the order they arrived: its Z flag says whether an
@@ -2300,7 +2300,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         #[cfg(all(
                             wz_owes_answers,
                             not(wz_one_link),
-                            any(feature = "push", all(wz_answers_go_on, feature = "listen"))
+                            any(
+                                feature = "push",
+                                all(feature = "replay-cache", feature = "listen")
+                            )
                         ))]
                         if let wz_codecs::response::ResponseViewVariant::CodecZenohReply(reply) =
                             &response.body
