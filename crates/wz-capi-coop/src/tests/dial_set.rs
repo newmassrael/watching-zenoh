@@ -1078,6 +1078,7 @@ fn a_node_behind_endpoints_that_say_nothing_is_linked_within_their_timeouts() {
             .with(|config| CoopConfig {
                 dial_set: DialSet::FirstAnswering,
                 whatami: WhatAmI::Client,
+                wire_dialect: wz_session_core::wire_dialect::WireDialect::Pico,
                 open_timeout_ms: 10_000,
                 persistence: OpenPersistence {
                     connect: OpenRetry::For { ms: T_MS },
@@ -1133,6 +1134,7 @@ fn a_node_that_listens_after_the_connect_timeout_is_linked_by_a_peer_that_opened
             .with(|config| CoopConfig {
                 dial_set: DialSet::Every,
                 whatami: WhatAmI::Peer,
+                wire_dialect: wz_session_core::wire_dialect::WireDialect::Pico,
                 open_timeout_ms: 10_000,
                 persistence: OpenPersistence {
                     connect: OpenRetry::For { ms: 1_000 },
