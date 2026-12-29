@@ -10247,15 +10247,6 @@ fn group_at<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
     groups_of(faces).group(group_key_at(faces, at)?)
 }
 
-/// The key a walk of the groups' members names the member in row `row` of the member table of
-/// the group whose face lies at place `at` by: the place, then the row, so the keys run in the
-/// order of both.
-#[cfg(feature = "group")]
-fn member_key(at: usize, row: usize) -> u64 {
-    // A place and a row each fit 32 bits: the table holds far fewer of either.
-    ((at as u64) << 32) | (row as u64 & u64::from(u32::MAX))
-}
-
 /// The life of each group's face of `faces`, with the face's place: where the group stands, as a
 /// link's life says of the link, whether or not its row holds a join.
 #[cfg(feature = "group")]
@@ -30604,26 +30595,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         told.try_now_ntp64().ok().map(|now| now.as_word())
     }
 
-    /// A member's key is its group's face's place and its row of the group's member table, which
-    /// names it while it stands: a walk reads each member that stands throughout it once,
-    /// whatever comes or goes meanwhile, in the order of the places and of the rows.
+    /// The members are read in the order of their zids, not of their rows: a node keeps its zid
+    /// whatever group it comes into or goes of, so a walk reads each node that stands throughout
+    /// it once, and a node two groups hold once, with nothing kept of what was read.
     #[cfg(feature = "group")]
     #[inline(never)]
-    pub(crate) fn next_group_member(&self, from: u64) -> Option<(u64, SessionZid)> {
+    pub(crate) fn next_group_member(&self, after: Option<SessionZid>) -> Option<SessionZid> {
         let core = self.live()?;
-        // One walk that keeps the least key it met: a minimum taken of an iterator reads its first
+        // One walk that keeps the least zid it met: a minimum taken of an iterator reads its first
         // item apart from the rest, and so laid the search of a group's members out twice.
-        let mut least: Option<(u64, SessionZid)> = None;
-        for (at, group) in groups_of(&core.0.faces).placed() {
-            let Some((key, zid)) = group
-                .members()
-                .map(|(row, facts)| (member_key(at, row), facts.zid))
-                .find(|(key, _)| *key >= from)
-            else {
-                continue;
-            };
-            if least.is_none_or(|(held, _)| key < held) {
-                least = Some((key, zid));
+        let mut least: Option<SessionZid> = None;
+        for group in groups_of(&core.0.faces).joins() {
+            for (_, facts) in group.members() {
+                if Some(facts.zid) > after && least.is_none_or(|held| facts.zid < held) {
+                    least = Some(facts.zid);
+                }
             }
         }
         least
@@ -31936,8 +31922,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "group")]
     #[inline(always)]
-    fn next_group_member(&self, from: u64) -> Option<(u64, SessionZid)> {
-        Session::next_group_member(self, from)
+    fn next_group_member(&self, after: Option<SessionZid>) -> Option<SessionZid> {
+        Session::next_group_member(self, after)
     }
 
     #[cfg(feature = "group")]
