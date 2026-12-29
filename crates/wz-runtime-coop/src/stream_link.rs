@@ -3074,6 +3074,9 @@ enum Behind {
     /// read, as an edge-triggered wait is consumed); a read short of its room, or one that found
     /// nothing, says the stack held no more.
     PartMore,
+    /// As `Part`, which the receive read more of: the peer spoke, though no unit says so yet.
+    /// Told once (`StreamFlow::part_came`).
+    PartCame,
     /// What the next receive takes with no read: a whole batch, an empty one included, or what
     /// ends the link, a length past the buffer or the peer's end inside the framing.
     Whole,
@@ -3977,7 +3980,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         let held = match self.rx.behind.get() {
             Behind::Whole | Behind::WholeMore | Behind::PartMore => true,
-            Behind::Unread | Behind::Part => false,
+            Behind::Unread | Behind::Part | Behind::PartCame => false,
         };
         held || self.stream_holds_unread()
     }
@@ -4397,6 +4400,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             unit = self.front_of(bytes, start, held, true);
         };
+        // The part of a unit grew past the one the last receive left.
+        let part = self.rx.held.get().wrapping_sub(self.rx.spent.get());
+        let came = held.wrapping_sub(start) > part;
         // Nothing of the link's own is left in the buffer, no part of a batch: a pooled buffer goes
         // back for any link to read into. The facts of a part of a batch are
         // this link's (`held`, `spent`), so its buffer stays its own while one is there; no read
@@ -4408,7 +4414,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         self.rx.spent.set(start);
         self.rx.held.set(held);
-        self.rx.behind.set(Behind::after(last, more));
+        self.rx.behind.set(match last {
+            // The last read of a receive that ends on a part found nothing, so `more` is not lost.
+            Some(Front::Partial { .. }) if came => Behind::PartCame,
+            _ => Behind::after(last, more),
+        });
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         self.keep_pool(buf);
         None
@@ -6248,6 +6258,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     pub(crate) fn holds_input(&self) -> bool {
         self.input_held()
+    }
+
+    /// [`crate::session_drive::SessionDatagramLink::part_came`]. A serial line's part tells nothing:
+    /// it may be noise, which the check at the end of its frame alone finds.
+    pub(crate) fn part_came(&self) -> bool {
+        #[cfg(feature = "serial")]
+        if matches!(self.framing(), Framing::Stream(StreamFraming::Serial(_))) {
+            return false;
+        }
+        let came = self.rx.behind.get() == Behind::PartCame;
+        if came {
+            self.rx.behind.set(Behind::Part);
+        }
+        came
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -10306,6 +10330,34 @@ mod tests {
         assert_eq!(second, first, "read and lent at the front again");
         assert_eq!(link.rx.moves.get(), 0, "nothing was left to move");
         assert_eq!(link.rx.moved.get(), 0);
+    }
+
+    /// A receive that reads more of a batch and hands none says so once, whatever the part it held
+    /// already, and one that reads nothing, or hands the batch, does not. Turned red by a part that
+    /// tells for as long as it is held, or by one behind a batch handed told as come at a receive
+    /// that read nothing.
+    #[test]
+    fn a_receive_tells_the_part_of_a_batch_that_came() {
+        let link = link();
+        assert_eq!(received(&link), None);
+        assert!(!link.part_came(), "nothing came");
+        let wire = [batch(b"one"), batch(b"two")].concat();
+        for piece in [&wire[..1], &wire[1..4]] {
+            queue(&link, piece);
+            assert_eq!(received(&link), None);
+            assert!(!link.holds_input(), "a part is no input");
+            assert!(link.part_came(), "{piece:?}");
+            assert!(!link.part_came(), "told once");
+            assert_eq!(received(&link), None);
+            assert!(!link.part_came(), "nothing more came");
+        }
+        queue(&link, &wire[4..7]);
+        assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
+        assert!(!link.part_came(), "the batch says it");
+        assert_eq!(received(&link), None);
+        assert!(!link.part_came(), "read with the batch before it");
+        queue(&link, &wire[7..]);
+        assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
     }
 
     /// A receive says whether a whole batch lies behind what it lent, from the one reading of the
