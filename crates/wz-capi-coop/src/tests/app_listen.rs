@@ -2526,14 +2526,14 @@ mod under_way {
 
     /// A dial that never came up, which the program reports refused after the open returned, is
     /// judged by the open's connect persistence, as a listen locator is by its listen one: under
-    /// a retry it is dialled again at the retry's pace, a wait of 100 ms and then one of 200, past
-    /// a bound of 150 too, which the open that would answer for it did not wait for; at once where
-    /// it tries nothing again, the step that hears it ends the session where the open requires its
+    /// a retry it is dialled again at the retry's pace until the bound passes, a wait of 100 ms
+    /// and then the 50 ms left of a bound of 150; once the retry is over, and at once where it
+    /// tries nothing again, the step that hears it ends the session where the open requires its
     /// endpoints to dial (`OpenPersistence::connect_required`) or nothing else is left, and
     /// otherwise passes the dial over, never dialled again, while the session goes on listening.
     /// The CONTROL is the step before the report. Turned red by a refusal read as a lost link
     /// whatever the persistence, by a dial passed over beside nothing (`LinkPlan::holds_else`
-    /// counting the dial itself), and by a retry that dials again at once or that its bound ends.
+    /// counting the dial itself), and by a retry that dials again at once or past its bound.
     #[test]
     fn a_dial_refused_after_the_open_is_judged_by_the_connect_persistence() {
         let sim = Sim::new(SEED);
@@ -2611,14 +2611,19 @@ mod under_way {
         assert_eq!(asked.opens(DIALLED_LATE), 2, "dialled again after 100 ms");
         refuse_dial(&transport, &asked);
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        sim.advance_ms(199);
+        sim.advance_ms(50);
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        assert_eq!(asked.opens(DIALLED_LATE), 2, "no wait cut to the bound");
-        sim.advance_ms(1);
-        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        assert_eq!(asked.opens(DIALLED_LATE), 3, "dialled again past the bound");
+        assert_eq!(
+            asked.opens(DIALLED_LATE),
+            3,
+            "dialled again with what the bound left"
+        );
         refuse_dial(&transport, &asked);
-        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()), "and waits");
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Err(StepRefused::Closed),
+            "the bound is over and nothing else is left"
+        );
         drop(engine);
         transport.release_drive(word);
     }
