@@ -875,6 +875,7 @@ link-socket-place = "upstream: zenoh's links are placed by three keys of their e
 listen-set = "use: An address whose handshakes are as many as it admits takes no further link while the other addresses of the node go on taking theirs."
 placed-reads = "use: A stream that holds what it received in memory of its own has its link read it there, and only a batch split between two pieces is copied."
 reader-never-waits = "use: A link that keeps what its peer has not taken says how long that peer has taken nothing, so its session can bound it."
+link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
