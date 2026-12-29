@@ -2267,9 +2267,9 @@ fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_c
 }
 
 /// A face whose peer takes a little at a time is kept however old what the router holds for it
-/// grows: C takes one write each four seconds, under the five its hub waits for a peer that takes
-/// nothing, while what waits for it waits three times as long; then C reads, and hears every put in
-/// order. The CONTROL is that C hears more after each write, and not all. Turned red by a router
+/// grows: C takes the writes that bring it a put or more each four seconds, under the five its hub
+/// waits for a peer that takes nothing, while what waits for it waits three times as long; then C
+/// reads, and hears every put in order. The CONTROL is that C hears more after each write, and not all. Turned red by a router
 /// that closes a destination by the age of what it holds (`FaceRouter::sweep_egress`), or by an
 /// engine that tells it nothing of what its peers took (`FaceIo::peer_rested`).
 #[cfg(wz_peer_progress)]
@@ -2281,8 +2281,11 @@ fn a_face_that_takes_a_little_at_a_time_is_not_closed_for_the_age_of_what_waits(
         gated.put_held(&sim);
         for write in 0..3 {
             let heard = gated.at_c.lock().unwrap().len();
-            super::sim::room_for_one_write(gated.to_c);
             for _ in 0..HELD_TURNS {
+                // A write may carry the link's keep-alive alone, or the rest of a batch.
+                if gated.at_c.lock().unwrap().len() == heard {
+                    super::sim::room_for_one_write(gated.to_c);
+                }
                 sim.turn();
                 sim.advance_ms(HELD_STEP_MS);
             }
