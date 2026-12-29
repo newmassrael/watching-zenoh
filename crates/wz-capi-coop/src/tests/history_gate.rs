@@ -264,8 +264,8 @@ fn only_the_link_the_history_answered_opens_and_the_wait_opens_the_rest() {
 /// publisher's gates, as one its filter names does: to the first router alone while the later
 /// links' gates are closed, and to every router once the wait opened them. Once the publisher is
 /// undeclared, as a session's close on another thread may do between the program's put and its
-/// take, a put that still names it is sent nowhere. The CONTROL is a put on the same key that names
-/// no publisher, which every router receives. Turned red by a take that reads no gate for a key
+/// take, a put that still names it is refused as one of an entity gone and sent nowhere. The CONTROL
+/// is a put on the same key that names no publisher, which every router receives. Turned red by a take that reads no gate for a key
 /// its caller lends (`Session::key_of`), or that sends for a publisher it holds no more
 /// (`Session::gates_of_publisher`).
 #[test]
@@ -293,12 +293,17 @@ fn a_put_that_lends_its_key_goes_by_the_gates_of_the_publisher_it_names() {
             .with_locality(Locality::Remote)
             .with_publisher(filter);
         let unnamed = PublishOptions::put().with_locality(Locality::Remote);
-        let sent = |opts: &PublishOptions<'_>| {
+        let answered = |opts: &PublishOptions<'_>| {
             sim.rest(engine);
             let before = pushes_of([first, second, third]);
             let put = engine.publish_on_wire_all(KEY, &WireKey::literal(), b"live", opts);
+            let to = pushes_since_after_a_barrier(&sim, engine, [first, second, third], before);
+            (put, to)
+        };
+        let sent = |opts: &PublishOptions<'_>| {
+            let (put, to) = answered(opts);
             assert!(put.is_ok(), "seed {seed:#x}: {put:?}");
-            pushes_since_after_a_barrier(&sim, engine, [first, second, third], before)
+            to
         };
         assert_eq!(
             sent(&unnamed),
@@ -318,8 +323,8 @@ fn a_put_that_lends_its_key_goes_by_the_gates_of_the_publisher_it_names() {
         );
         engine.undeclare_write_filter(filter);
         assert_eq!(
-            sent(&named),
-            [0, 0, 0],
+            answered(&named),
+            (Err(wz_capi_port::FanoutError::EntityGone), [0, 0, 0]),
             "seed {seed:#x}: the publisher the put names is gone"
         );
     });
