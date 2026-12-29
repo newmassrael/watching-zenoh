@@ -233,13 +233,13 @@ impl Arena {
     }
 
     /// Start the library through `start` on the placed memory, or on the heap's block with none
-    /// placed, once; later calls answer the first start's result. A placed memory with no block to
+    /// placed, once, told whether every byte of it is zero; later calls answer the first start's result. A placed memory with no block to
     /// give is a start not made ([`TlsError::OutOfMemory`]), and the next call asks it again. A library the program started
     /// itself (`State`) is used as it is, and leaves placed memory unused, for a release to give
     /// back.
     fn started(
         &self,
-        start: impl FnOnce(&'static mut [u8]) -> Result<(), TlsError>,
+        start: impl FnOnce(&'static mut [u8], bool) -> Result<(), TlsError>,
     ) -> Result<(), TlsError> {
         let mut state = self.state.lock();
         if let ArenaState::Started { result, .. } = *state {
@@ -252,6 +252,12 @@ impl Arena {
         // A block asked of a memory, handed back when the library does not take it.
         let mut asked = None;
         let placed = source.is_some();
+        // A region is the program's, which says nothing of its bytes.
+        let zeroed = match source {
+            Some(ArenaSource::Region { .. }) => false,
+            Some(ArenaSource::Asked(memory)) => memory.reserves_zeroed(),
+            None => true,
+        };
         let arena: &'static mut [u8] = match source {
             // SAFETY: `place_arena`'s caller handed the `len` writable bytes at `base` over until
             // a release, which can no longer come once the state below is `Started` on them.
@@ -273,7 +279,7 @@ impl Arena {
                 block
             }
         };
-        let started = start(arena);
+        let started = start(arena, zeroed);
         if let (Err(TlsError::State), Some((memory, block))) = (started, asked) {
             // SAFETY: the block the memory gave for the layout, which the library did not take,
             // given back once.
@@ -410,7 +416,15 @@ impl HostChannel for MbedTls {
     type Policy = MbedPolicy<OfMaterial>;
 
     fn start() -> Result<(), TlsError> {
-        ARENA.started(channel::start)
+        ARENA.started(|arena, zeroed| {
+            if zeroed {
+                // SAFETY: `started` says so of the heap's block, asked for zeroed, and of a block
+                // of a memory whose blocks are (`ArenaMemory::reserves_zeroed`), neither written since.
+                unsafe { channel::start_zeroed(arena) }
+            } else {
+                channel::start(arena)
+            }
+        })
     }
 
     fn identity(
@@ -632,12 +646,40 @@ mod tests {
         assert_eq!(arena.provide(None), Err(ArenaRefused::Started));
     }
 
+    /// The library is told its memory is zero where it is the heap's block, or a block of a memory
+    /// that says its blocks are, and is told nothing of a program's region or of another memory's.
+    /// Turned red by a start that says so of memory a program may have written.
+    #[test]
+    fn the_library_is_told_which_memory_is_zero() {
+        let told = |source: Option<ArenaSource>| {
+            let arena = Arena::new();
+            assert_eq!(arena.provide(source), Ok(()));
+            let said = Cell::new(None);
+            let started = arena.started(|bytes, zeroed| {
+                assert!(!zeroed || bytes.iter().all(|&byte| byte == 0));
+                said.set(Some(zeroed));
+                Ok(())
+            });
+            assert_eq!(started, Ok(()));
+            said.get()
+        };
+        assert_eq!(told(None), Some(true), "the heap's block");
+        assert_eq!(told(Some(placed(64))), Some(false), "a region");
+        let memory = |memory| Some(ArenaSource::Asked(memory));
+        assert_eq!(told(memory(AnyMemory::of(asked(false)))), Some(false));
+        #[cfg(any(unix, windows))]
+        assert_eq!(
+            told(memory(AnyMemory::of(&crate::arena::HostPages))),
+            Some(true)
+        );
+    }
+
     /// A start that records the arena it was handed and answers `answer`.
     fn recording(
         seen: &Cell<Option<(usize, usize)>>,
         answer: Result<(), TlsError>,
-    ) -> impl FnOnce(&'static mut [u8]) -> Result<(), TlsError> + '_ {
-        move |arena| {
+    ) -> impl FnOnce(&'static mut [u8], bool) -> Result<(), TlsError> + '_ {
+        move |arena, _| {
             seen.set(Some((arena.as_ptr() as usize, arena.len())));
             answer
         }
