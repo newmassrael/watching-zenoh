@@ -18,6 +18,8 @@ use std::sync::Mutex;
 
 use wz_capi_pico::{ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY};
 use wz_host_test_support::kept_port::KeptPort;
+#[cfg(feature = "connectivity")]
+use wz_host_test_support::socket_place::datagram_port_on_every_address;
 use wz_host_test_support::socket_place::{datagram_port_at, own_address};
 
 use crate::links::program_time::ProgramTime;
@@ -147,19 +149,16 @@ fn a_dialled_link_names_the_address_it_sends_from() {
     assert_eq!(own, seen, "one end, one name");
 }
 
-/// A session listening on every address of the host for `scheme` links, and its port: one the kernel
-/// had free, which the open itself claims, so a port another took meanwhile is asked for again.
+/// A session listening on every address of the host at `endpoint`, on a port the kernel chose, and
+/// that port.
 #[cfg(feature = "connectivity")]
 fn listening_everywhere(time: &ProgramTime, endpoint: &dyn Fn(&str) -> String) -> (Opened, u16) {
-    use std::net::{Ipv4Addr, UdpSocket};
-    wz_host_test_support::stall::until("a listener on every address", || {
-        let free = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("a free port");
-        let port = free.local_addr().expect("its port").port();
-        drop(free);
-        let listen = endpoint(&format!("0.0.0.0:{port}"));
-        let session = open(time, &[(Z_CONFIG_LISTEN_KEY, &listen)]).ok()?;
-        Some((session, port))
-    })
+    let listen = endpoint("0.0.0.0:0");
+    let session = opened(
+        open(time, &[(Z_CONFIG_LISTEN_KEY, &listen)]),
+        "the listener on every address",
+    );
+    (session, datagram_port_on_every_address())
 }
 
 /// The addresses of the loopback a dial of this host reaches: one its routes answer from, and, where
