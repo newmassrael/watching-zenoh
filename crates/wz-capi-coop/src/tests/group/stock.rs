@@ -143,11 +143,11 @@ impl Stock {
 /// The members that join after the declarations, each of which asks the group what it declared.
 const JOINING: [u8; 3] = [3, 4, 5];
 
-/// Two members each declare an entity of `kind` on a key of its own, both numbered from `numbered`
-/// where it is stated and as their sessions number them otherwise, and three members join one after
+/// Two members each declare an entity of `kind` on a key of its own, each numbered as `numbered`
+/// says where it is stated and as their sessions number them otherwise, and three members join one after
 /// another, ask and leave: the zenoh-pico member of the group with the two standing, and once each
 /// ended its entity.
-fn group_of(seed: u64, kind: Kind, numbered: Option<u32>) -> [Stock; 2] {
+fn group_of(seed: u64, kind: Kind, numbered: Option<[u32; 2]>) -> [Stock; 2] {
     let turns = Turns::new(seed);
     let network = Arc::new(Network::default());
     let open = |member| {
@@ -156,13 +156,14 @@ fn group_of(seed: u64, kind: Kind, numbered: Option<u32>) -> [Stock; 2] {
     };
     let holders = [open(1), open(2)];
     members_know_each_other(&turns, &holders[0], &holders[1]);
-    let entities =
-        [(&holders[0], "demo/stock/1"), (&holders[1], "demo/stock/2")].map(|(member, key)| {
-            if numbered.is_some() {
-                member.entity_ids_from(numbered);
-            }
-            (member, declare(member, key, kind))
-        });
+    let declared = |at: usize, key| {
+        let member = &holders[at];
+        if let Some(ids) = numbered {
+            member.entity_ids_from(Some(ids[at]));
+        }
+        (member, declare(member, key, kind))
+    };
+    let entities = [declared(0, "demo/stock/1"), declared(1, "demo/stock/2")];
     turns.for_ms(200);
     for member in JOINING {
         let joining = open(member);
@@ -183,10 +184,10 @@ fn group_of(seed: u64, kind: Kind, numbered: Option<u32>) -> [Stock; 2] {
 }
 
 const KINDS: &[Kind] = &[
+    Kind::Token,
     Kind::Subscriber,
     #[cfg(feature = "queryable")]
     Kind::Queryable(true),
-    Kind::Token,
 ];
 
 /// A zenoh-pico member keeps its one transport of the group, and holds what each of two members
@@ -213,13 +214,22 @@ fn a_pico_member_holds_what_each_member_declares_on_one_transport() {
 
 /// The CONTROL of the member modelled: of two members made to number alike, it ends its transport at
 /// the second's token and at each answer to a member that joins, and at no subscriber or queryable,
-/// of which it holds the first's alone. Turned red by a model that keeps what it is told by member,
-/// or that takes a second key of an id. Run under each seed of `SEEDS`.
+/// of which it holds the first's alone; of two made to number apart it holds both, on one
+/// transport. Turned red by a model that keeps what it is told by member, or that takes a second
+/// key of an id. Run under each seed of `SEEDS`.
 #[test]
 fn a_pico_member_reads_two_members_that_number_alike_as_one() {
     for &kind in KINDS {
         each_seed(|seed| {
-            let [standing, _] = group_of(seed, kind, Some(7));
+            let [standing, ended] = group_of(seed, kind, Some([7, 1 << 20]));
+            assert_eq!(ended.reopened, 0, "{kind:?}: numbered apart");
+            assert_eq!(
+                standing.keys(),
+                ["demo/stock/1", "demo/stock/2"],
+                "{kind:?}"
+            );
+            assert_eq!(ended.keys(), [""; 0], "{kind:?}");
+            let [standing, _] = group_of(seed, kind, Some([7, 7]));
             let of_token = matches!(kind, Kind::Token);
             let reopened = if of_token { 1 + JOINING.len() } else { 0 };
             assert_eq!(standing.reopened, reopened, "{kind:?}");
