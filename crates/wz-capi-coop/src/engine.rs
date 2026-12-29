@@ -700,15 +700,6 @@ use {
 type FacePlane<Abi> =
     wz_session_core::face_plane::FacePlane<CoopLocks, <Abi as EngineCallbacks>::FaceListeners>;
 
-/// The place of the session's [`FacePlane`] with the seats of its queue beside it, two for each
-/// cell of the faces the build fixes (`told::FACE_SEATS`).
-#[cfg(feature = "connectivity")]
-type SeatedFaces<Abi> = wz_session_core::face_plane::SeatedPlace<
-    CoopLocks,
-    <Abi as EngineCallbacks>::FaceListeners,
-    { told::FACE_SEATS },
->;
-
 /// What an operation on a query's answer reads, under the session's lock, of the place it writes
 /// to (`Session::write_at_query_place`).
 #[cfg(feature = "queryable")]

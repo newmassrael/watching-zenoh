@@ -271,6 +271,23 @@ impl SeatCells {
     }
 }
 
+/// Room for the `SEATS` seats of a plane's queue, which an owner that fixes the cells of its faces
+/// reserves apart from the plane: none of it is written as the plane is made, so it lies past what
+/// the owner writes.
+#[repr(transparent)]
+pub struct SeatRoom<const SEATS: usize>([MaybeUninit<Seat>; SEATS]);
+
+impl<const SEATS: usize> SeatRoom<SEATS> {
+    /// The cells of the room at `at`, to lend the plane it is reserved for.
+    ///
+    /// # Safety
+    /// As [`SeatCells::lent`] asks of the room's cells.
+    pub unsafe fn cells(at: NonNull<Self>) -> SeatCells {
+        // SAFETY: the caller's contract; the room is its cells alone (`repr(transparent)`).
+        unsafe { SeatCells::lent(NonNull::slice_from_raw_parts(at.cast(), SEATS)) }
+    }
+}
+
 /// The most seats a plane's queue holds: past it a growth is refused, so the ring's sums stay in a
 /// word.
 pub const MOST_SEATS: usize = 1 << 31;
@@ -487,41 +504,6 @@ pub struct FacePlane<K: LockFamily, L: FaceListeners = ()> {
     /// The order of the faces' changes, and whether one is owed, which every delivery reads with
     /// no lock taken: it looks for a change on each of its passes and almost never finds one.
     order: Queued<K, Order>,
-}
-
-/// The place of a plane with the seats of its queue beside it, `SEATS` of them: the room an owner
-/// that fixes the cells of its faces reserves for its plane, made there as the plane is
-/// ([`Self::init_at`]). The seats are the plane's alone, lent to its queue, and lie last
-/// (`repr(C)`): a plane made writes none of them.
-#[repr(C)]
-pub struct SeatedPlace<K: LockFamily, L: FaceListeners, const SEATS: usize> {
-    plane: MaybeUninit<FacePlane<K, L>>,
-    seats: [MaybeUninit<Seat>; SEATS],
-}
-
-impl<K: LockFamily, L: FaceListeners, const SEATS: usize> SeatedPlace<K, L, SEATS> {
-    /// The plane made in its place at `at` with its locks, watched by none and owing nothing, its
-    /// listeners bounded as `limits` say, its queue lent the seats beside it: where it lies.
-    ///
-    /// # Safety
-    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
-    /// without being dropped. The place is not moved, nor its seats reached but through the plane,
-    /// until the plane is dropped there.
-    pub unsafe fn init_at(at: NonNull<Self>, limits: &SessionLimits) -> NonNull<FacePlane<K, L>> {
-        let at = at.as_ptr();
-        // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract), so
-        // each field is too: the plane is written once in its own, and the seats, whole whatever
-        // their bytes, are lent to it alone for as long as it lives.
-        unsafe {
-            let seats = SeatCells::lent(NonNull::slice_from_raw_parts(
-                NonNull::new_unchecked(addr_of_mut!((*at).seats).cast::<MaybeUninit<Seat>>()),
-                SEATS,
-            ));
-            let plane = NonNull::new_unchecked(addr_of_mut!((*at).plane).cast::<FacePlane<K, L>>());
-            FacePlane::init_at(plane, limits, seats);
-            plane
-        }
-    }
 }
 
 impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {

@@ -507,25 +507,26 @@ fn the_registry_starts_a_page_of_the_block() {
     assert_eq!(registry_at % PAGE, 0, "at {registry_at} of the block");
 }
 
-/// Everything an open writes ahead of the registry lies on the block's first page: only the seats of
-/// the faces' changes, which it leaves unwritten, reach past it. The CONTROL is the places' bytes,
-/// which are more than a page. Turned red by a field of the places declared after the seats, or by
-/// fields ahead of them that no longer fit the page.
+/// What an open writes whole ahead of the registry lies on the block's first page: the seats of the
+/// faces' changes, which it leaves unwritten and which reach past it, end the places. The CONTROL is
+/// the places' bytes, which are more than a page. Turned red by a field of the places declared after
+/// the seats, or by fields ahead of the faces' plane that no longer leave it the page.
 #[cfg(all(wz_rows_apart, feature = "connectivity"))]
 #[test]
 fn what_an_open_writes_ahead_of_the_registry_lies_on_the_first_page() {
     let (state_at, _, _) = crate::image::parts_of::<Own, Engine>();
     type Places = StatePlaces<FaceRec<Clock, Links, Abi>, Abi>;
     assert!(size_of::<Places>() > PAGE, "CONTROL");
-    assert_eq!(
-        Places::FACES_AT + size_of::<SeatedFaces<Abi>>(),
-        size_of::<Places>(),
+    let (faces_end, seats_at) = Places::FACES_AND_SEATS;
+    let seats = size_of::<wz_session_core::face_plane::SeatRoom<{ told::FACE_SEATS }>>();
+    assert!(
+        size_of::<Places>() - (seats_at + seats) < core::mem::align_of::<Places>(),
         "nothing lies past the seats"
     );
-    let seats_at = state_at + Own::PLACES_AT + Places::FACES_AT + size_of::<FacePlane<Abi>>();
+    let ends = state_at + Own::PLACES_AT + faces_end;
     assert!(
-        seats_at <= PAGE,
-        "the seats start {seats_at} bytes into the block"
+        ends <= PAGE,
+        "the faces' plane ends {ends} bytes into the block"
     );
 }
 
