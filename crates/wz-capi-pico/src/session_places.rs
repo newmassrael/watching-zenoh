@@ -23,7 +23,7 @@ use wz_session_core::byte_cells::LentByteCells;
 #[cfg(feature = "advanced")]
 use wz_session_core::cache_arena::CacheLate;
 #[cfg(feature = "advanced")]
-use wz_session_core::held_place::TableLate;
+use wz_session_core::held_place::{SparePlaces, TableLate};
 use wz_session_core::session_tables::EntityKind;
 
 /// The layout of the place of the session's value: of no bytes in a build whose sessions keep
@@ -205,11 +205,31 @@ impl PicoPlaces {
                     self.publishers_late
                         .reach(first, at, object_place(kind).size())
                 }
+                // Its memory is told of the place once the session's lock is let go of.
+                EntityKind::AdvancedSubscriber if self.caches_borrow() => true,
                 EntityKind::AdvancedSubscriber => {
                     self.subscribers_late.open(first, at, &SUBSCRIBER_PLACE)
                 }
                 _ => true,
             }
+        }
+    }
+
+    /// Whether the session's caches borrow the bytes of its subscribers' places none holds, so every
+    /// place lent and given back is told their memory ([`Self::cache_memory`]), which commits it too.
+    #[cfg(feature = "advanced")]
+    fn caches_borrow(&self) -> bool {
+        SparePlaces::LENDS && !self.cache_place.is_empty()
+    }
+
+    /// The memory of the session's caches where they borrow its subscribers' places: `None` where
+    /// they do not.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn borrowing_memory(&mut self, (): ()) -> Option<CacheMemoryAt> {
+        if self.caches_borrow() {
+            self.cache_memory(())
+        } else {
+            None
         }
     }
 
@@ -280,10 +300,28 @@ impl PicoPlaces {
                 if self.cache_place.is_empty() {
                     return None;
                 }
+                let subscribers = Self::row_of(EntityKind::AdvancedSubscriber)
+                    .and_then(|row| self.tables.get(row));
+                let spare = subscribers
+                    .filter(|_| SparePlaces::LENDS)
+                    .and_then(|table| Some((table.first()?, table.capacity())))
+                    // SAFETY: the table's places, zero as the arena is at the open, stand while these
+                    // places do; none was lent yet, and the memory is told of each from here on
+                    // (`Self::caches_borrow`).
+                    .map(|(first, count)| unsafe {
+                        SparePlaces::new(
+                            first,
+                            count,
+                            &crate::object_slot::SUBSCRIBER_PLACE,
+                            self.subscribers_late,
+                        )
+                    });
                 // SAFETY: the row's place is the memory's head and the caches' bytes after it,
                 // aligned as the head is, zero as the arena is at the open, committed as far as the
-                // open said, and the memory's alone until the places drop it.
-                let memory = unsafe { CacheMemory::make_in(self.cache_place, self.cache_late) };
+                // open said, and the memory's alone until the places drop it. The table lies in the
+                // same arena.
+                let memory =
+                    unsafe { CacheMemory::make_in(self.cache_place, self.cache_late, spare) };
                 self.cache = Some(memory);
                 memory
             }

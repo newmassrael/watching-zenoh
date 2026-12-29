@@ -60,6 +60,15 @@
 //! bitmap, which the allocator holds itself, says which second-level bitmaps stand, and one that
 //! stands says which heads do. Neither is read before that, so a line of the control is written
 //! with the first free block of a class that lies in it.
+//!
+//! # Spans joined
+//!
+//! An area may take on spans that lie below it, of one length each, and give each up again
+//! ([`Tlsf::join`], [`Tlsf::leave`]): what lies between two of them, and between the last and the area,
+//! is one held block, its head in the last granule of the span before it. So a walk crosses from one to
+//! the next as from block to block, no free block reaches across, and every other step reads them as
+//! the area's own. The blocks are counted from below the lowest span ([`Tlsf::count_from`]), and where
+//! the first of them lies is the holder's to keep.
 
 use core::mem::size_of;
 use core::ptr::NonNull;
@@ -193,7 +202,12 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// Call `each` with every block, its bytes and whether it is free, in the order they lie, the
     /// untouched tail last as one free block.
     pub fn each_block(&self, each: &mut dyn FnMut(NonNull<u8>, usize, bool)) {
-        let mut at = 0u32;
+        self.each_block_from(0, each);
+    }
+
+    /// [`Self::each_block`] of an area whose first block is the granule `first` ([`Self::join`]).
+    pub fn each_block_from(&self, first: u32, each: &mut dyn FnMut(NonNull<u8>, usize, bool)) {
+        let mut at = first;
         while at < self.fresh {
             // SAFETY: the blocks lie one after another from the area's start, each as long as its
             // head says, so this one is a block's start.
@@ -227,13 +241,15 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     ///
     /// # Safety
     /// A block `moves` answers for is its holder's bytes alone, read and written by nothing while
-    /// this runs, and is reached after it where `moved` said it lies.
+    /// this runs, and is reached after it where `moved` said it lies. The area's first block is the
+    /// granule `first`.
     pub unsafe fn gather(
         &mut self,
+        first: u32,
         moves: impl Fn(NonNull<u8>) -> bool,
         mut moved: impl FnMut(&Self, NonNull<u8>, NonNull<u8>),
     ) -> bool {
-        let (mut at, mut any) = (0u32, false);
+        let (mut at, mut any) = (first, false);
         while at < self.fresh {
             // SAFETY: as in [`Self::each_block`]; the block after a free one is held. The free block is
             // off its list before the held one is written over it, and the granules it had lie after
@@ -312,7 +328,23 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             }
             None => self.walk(granules)?,
         };
-        // SAFETY: a free block of the lists.
+        // SAFETY: a free block of the lists, that long.
+        Some(unsafe { self.cut_free(block, granules, holder) })
+    }
+
+    /// A block of `granules` cut from the front of the free block `block`, and the bytes it has: the
+    /// whole of it where what is left after it is less than a least block.
+    ///
+    /// # Safety
+    /// `block` is a free block of at least `granules`, on its list.
+    #[inline(always)]
+    unsafe fn cut_free(
+        &mut self,
+        block: u32,
+        granules: u32,
+        holder: usize,
+    ) -> (NonNull<u8>, usize) {
+        // SAFETY: the caller's.
         let had = unsafe { self.granules_of(block) };
         // SAFETY: as above.
         unsafe { self.remove(block, had) };
@@ -334,7 +366,195 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
                 Ordering::Relaxed,
             )
         };
-        Some((self.place(block), held as usize * GRANULE))
+        (self.place(block), held as usize * GRANULE)
+    }
+
+    /// Count the blocks from `base`, a granule below the area, instead of from the area's start:
+    /// which granule the area starts at then, or `None`, changing nothing, where `base` lies on no
+    /// granule below it or too far for one block to reach across. Asked before a block is taken.
+    pub fn count_from(&mut self, base: NonNull<u8>) -> Option<u32> {
+        let below = (self.area.as_ptr() as usize).checked_sub(base.as_ptr() as usize)?;
+        let own = u32::try_from(below / GRANULE).ok()?;
+        let granules = self.granules.checked_add(own).filter(|&all| all < NONE)?;
+        if self.fresh != 0 || !below.is_multiple_of(GRANULE) || below > SIZE_MASK {
+            return None;
+        }
+        (self.area, self.granules, self.fresh) = (base, granules, own);
+        Some(own)
+    }
+
+    /// The granules of the longest block the lists have a class for.
+    pub const fn longest(&self) -> u32 {
+        match 1u32.checked_shl(self.first_levels + Self::SMALL_BITS - 1) {
+            Some(past) => past - 1,
+            None => NONE - 1,
+        }
+    }
+
+    /// Which granule the area counts `place` as.
+    fn index_of(&self, place: NonNull<u8>) -> u32 {
+        ((place.as_ptr() as usize).wrapping_sub(self.area.as_ptr() as usize) / GRANULE) as u32
+    }
+
+    /// The head of the block between the spans joined around `start`, none where none lies below it,
+    /// and what starts at `start` or first above it: a span of `granules`, as each is, or the area.
+    ///
+    /// # Safety
+    /// `first` is the area's first block, and `start` lies below the area.
+    unsafe fn around(&self, first: u32, start: u32, granules: u32) -> (Option<u32>, u32) {
+        let (mut between, mut at) = (None, first);
+        while at < start {
+            let head = at + granules - 1;
+            between = Some(head);
+            // SAFETY: the caller's: a span joined lies at `at`, whose last granule is a block's head.
+            at = head + unsafe { self.granules_of(head) };
+        }
+        (between, at)
+    }
+
+    /// Make the held block whose head is the granule `head` end at `next`.
+    ///
+    /// # Safety
+    /// The head is that of a block between two spans, and nothing but it lies before `next`.
+    unsafe fn end_at(&self, head: u32, next: u32) {
+        // SAFETY: the caller's.
+        let word = unsafe { self.size_word(head) };
+        let kept = word.load(Ordering::Relaxed) & PREV_FREE;
+        word.store(room_of(next - head) | kept, Ordering::Relaxed);
+    }
+
+    /// Whether the span of `granules` at `start` is joined to the area, whose first block is `first`.
+    ///
+    /// # Safety
+    /// As [`Self::join`]'s.
+    pub unsafe fn is_joined(&self, first: u32, start: NonNull<u8>, granules: u32) -> bool {
+        let start = self.index_of(start);
+        // SAFETY: the caller's.
+        unsafe { self.around(first, start, granules).1 == start }
+    }
+
+    /// Join the `granules` at `start` to the area as one free block and the head after it, zero but
+    /// for its size, and answer the area's first block, which was `first`.
+    ///
+    /// # Safety
+    /// The bytes are valid for reads and writes and the area's alone until [`Self::leave`]. They lie
+    /// between what the blocks are counted from ([`Self::count_from`]) and the area, touch no other
+    /// span joined, and are as many as each other's: at least a least block and a granule, and no more
+    /// than [`Self::longest`]. The area is one allocation with them.
+    #[inline(never)]
+    pub unsafe fn join(&mut self, first: u32, start: NonNull<u8>, granules: u32) -> u32 {
+        let start = self.index_of(start);
+        let head = start + granules - 1;
+        // SAFETY: the caller's: the span's last granule, and the rest of it a block of its own.
+        unsafe {
+            let (between, next) = self.around(first, start, granules);
+            self.area_at(head).write_bytes(0, GRANULE);
+            self.end_at(head, next);
+            self.lay_free(start, granules - 1);
+            match between {
+                Some(between) => {
+                    self.end_at(between, start);
+                    first
+                }
+                None => start,
+            }
+        }
+    }
+
+    /// Give up the span of `granules` at `start`, and answer the area's first block, which was
+    /// `first`: its bytes are the caller's again.
+    ///
+    /// # Safety
+    /// [`Self::join`] joined it; every block of it is held, and reached by its holder no more.
+    pub unsafe fn leave(&mut self, first: u32, start: NonNull<u8>, granules: u32) -> u32 {
+        let start = self.index_of(start);
+        let head = start + granules - 1;
+        // SAFETY: the caller's; no block of the span is on a list.
+        unsafe {
+            let (between, _) = self.around(first, start, granules);
+            let next = head + self.granules_of(head);
+            match between {
+                Some(between) => {
+                    self.end_at(between, next);
+                    first
+                }
+                None => next,
+            }
+        }
+    }
+
+    /// Hold every free block from `from` to `to`, and tell `held` each: a take finds none there.
+    ///
+    /// # Safety
+    /// Both are blocks' starts, or `to` the end of one, and `to` lies before the untouched tail.
+    pub unsafe fn hold_free(
+        &mut self,
+        from: NonNull<u8>,
+        to: NonNull<u8>,
+        held: &mut dyn FnMut(NonNull<u8>),
+    ) {
+        let (mut at, to) = (self.index_of(from), self.index_of(to));
+        while at < to {
+            // SAFETY: the caller's: the blocks lie one after another; the one after a free one is held.
+            unsafe {
+                let granules = self.granules_of(at);
+                if self.is_free(at) {
+                    self.remove(at, granules);
+                    self.set_prev_free(at + granules, false);
+                    self.size_word(at)
+                        .store(room_of(granules), Ordering::Relaxed);
+                    held(self.place(at));
+                }
+                at += granules;
+            }
+        }
+    }
+
+    /// [`Self::take`] of a block no span joined holds: at the granule `own`, the area's start, or
+    /// past it. The first free block that long, by a walk of the blocks.
+    ///
+    /// # Safety
+    /// `own` is what [`Self::count_from`] answered.
+    pub unsafe fn take_past(&mut self, own: u32, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        let granules = u32::try_from(bytes.div_ceil(GRANULE)).ok()?.max(LEAST);
+        if granules <= self.granules - self.fresh {
+            return Some(self.cut_from_tail(granules, 0));
+        }
+        let mut at = own;
+        while at < self.fresh {
+            // SAFETY: as in [`Self::each_block_from`].
+            unsafe {
+                let had = self.granules_of(at);
+                if self.is_free(at) && had >= granules {
+                    return Some(self.cut_free(at, granules, 0));
+                }
+                at += had;
+            }
+        }
+        None
+    }
+
+    /// The block after the one at `place`, or the first, the granule `first`, for none: where it lies,
+    /// its bytes and whether it is free; `None` where the untouched tail starts.
+    ///
+    /// # Safety
+    /// `place` is a block's start, and `first` the area's first block.
+    pub unsafe fn block_after(
+        &self,
+        first: u32,
+        place: Option<NonNull<u8>>,
+    ) -> Option<(NonNull<u8>, usize, bool)> {
+        // SAFETY: the caller's.
+        unsafe {
+            let at = match place.map(|place| self.index_of(place)) {
+                Some(before) => before + self.granules_of(before),
+                None => first,
+            };
+            (at < self.fresh).then(|| {
+                let bytes = self.granules_of(at) as usize * GRANULE;
+                (self.place(at), bytes, self.is_free(at))
+            })
+        }
     }
 
     /// A block of `granules` cut from the front of the untouched tail, which holds them, and the
@@ -368,14 +588,17 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// The allocator was made over the column's bytes from the area's start to the column's end
     /// ([`Self::new`]), and `late` is that column's, whose committed part no block has passed.
     pub unsafe fn end_at_committed(&mut self, (rows, room): (NonNull<u8>, usize), late: &LateRows) {
-        let committed = late.committed_rows(1, room);
+        // By where they end: the blocks may be counted from below the column ([`Self::count_from`]).
+        let ends = (rows.as_ptr() as usize).saturating_add(late.committed_rows(1, room));
         // At most the granules the area was made of, a `u32`.
-        self.granules = (committed.saturating_sub(self.past(rows)) / GRANULE) as u32;
+        self.granules = (ends.saturating_sub(self.area.as_ptr() as usize) / GRANULE) as u32;
     }
 
-    /// The bytes from `rows`, the start of the column the area lies in, to the area.
+    /// The bytes from `rows`, the start of the column the area lies in, to the untouched tail.
     fn past(&self, rows: NonNull<u8>) -> usize {
-        (self.area.as_ptr() as usize).wrapping_sub(rows.as_ptr() as usize)
+        (self.area.as_ptr() as usize)
+            .wrapping_add(self.reached_bytes())
+            .wrapping_sub(rows.as_ptr() as usize)
     }
 
     /// [`Self::take_holding`] of an area whose tail ends where it is committed
@@ -401,7 +624,6 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             .div_ceil(GRANULE)
             .max(LEAST as usize)
             .checked_mul(GRANULE)?
-            .checked_add(self.reached_bytes())?
             .checked_add(self.past(rows))?;
         // SAFETY: the caller's: `ends` is within the column.
         if ends > room || !unsafe { late.reach(rows, ends) } {

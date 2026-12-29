@@ -7,6 +7,9 @@ use wz_session_core::sample::SourceInfo;
 #[cfg(feature = "owed-answers")]
 mod owed;
 
+/// The caches of a session in the places of its subscribers nobody holds.
+pub(super) mod borrowed;
+
 /// A recorded source identity `(zid_prefix, eid, sn)`, or `None` when the
 /// reply carried none.
 type RecSource = Option<(Vec<u8>, u32, u32)>;
@@ -1592,7 +1595,7 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches() {
         len,
     );
     // SAFETY: the words lie on a granule and outlive the memory, which alone uses them.
-    let memory = unsafe { CacheMemory::make_in(place, CacheLate::WHOLE) };
+    let memory = unsafe { CacheMemory::make_in(place, CacheLate::WHOLE, None) };
     assert_eq!(memory.cast::<u8>(), place.cast::<u8>());
     // SAFETY: as above.
     let at = unsafe { CacheMemoryAt::new(memory) };
@@ -1628,7 +1631,7 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches() {
         head.size(),
     );
     // SAFETY: as above.
-    let bare = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place, CacheLate::WHOLE)) };
+    let bare = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place, CacheLate::WHOLE, None)) };
     assert!(bare
         .get()
         .declare(CacheConfig::default(), Overflow::EvictOldest)
@@ -1651,7 +1654,7 @@ fn caches_put_into_from_several_threads_keep_to_their_shares() {
         len,
     );
     // SAFETY: the words lie on a granule and outlive the memory, which alone uses them.
-    let at = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place, CacheLate::WHOLE)) };
+    let at = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place, CacheLate::WHOLE, None)) };
     let config = CacheConfig {
         max_samples: PUTS as usize,
         ..CacheConfig::default()
