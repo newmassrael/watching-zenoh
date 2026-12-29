@@ -1793,6 +1793,7 @@ fn open_error(error: OpenError, scope: OpenScope) -> zenoh_result::Error {
         OpenError::Listen(EndpointRefusal {
             endpoint: EndpointAt::Listen(row),
             why: Refusal::Link(why),
+            ..
         }) if why != LinkOpenError::Unsupported => scope
             .listen
             .get(row)

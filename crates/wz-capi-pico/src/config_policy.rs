@@ -399,6 +399,18 @@ impl PolicyStatements {
         self.document.said.unread
     }
 
+    /// The ids of the policies the config states, by its document or a door of the caller.
+    #[cfg(feature = "log-sink")]
+    pub(crate) fn stated_policies(&self) -> impl Iterator<Item = &'static str> + Clone + use<> {
+        self.stated.stated_ids()
+    }
+
+    /// The ids of the limits its document states.
+    #[cfg(all(feature = "config-document", feature = "log-sink"))]
+    pub(crate) fn stated_limits(&self) -> impl Iterator<Item = &'static str> + Clone + use<> {
+        self.document.limits.stated_ids()
+    }
+
     /// The document let go, what the caller's own doors state staying.
     #[cfg(feature = "config-document")]
     fn leave_document(&mut self) {
@@ -1985,6 +1997,8 @@ fn runtime_limits_of(text: &str) -> Result<RuntimeLimits, ZResult> {
         .said
         .unread
         .tell("the runtime's document states what a runtime does not read: ");
+    #[cfg(feature = "log-sink")]
+    crate::unread_settings::tell_runtime_limits(runtime.stated());
     Ok(limits)
 }
 

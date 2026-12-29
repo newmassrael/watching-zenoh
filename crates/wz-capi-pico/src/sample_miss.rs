@@ -158,7 +158,7 @@ pub unsafe extern "C" fn ze_closure_miss_call(
     closure: *const ze_loaned_closure_miss_t,
     miss: *const ze_miss_t,
 ) {
-    let _ = guarded(|| {
+    let _ = crate::ffi::catch(|| {
         if closure.is_null() {
             return Z_OK;
         }

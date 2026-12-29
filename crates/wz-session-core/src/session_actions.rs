@@ -3311,10 +3311,21 @@ enum PushForm<'a> {
     Plain(core::marker::PhantomData<&'a ()>),
     /// A Put or a Del written with its metadata's fields.
     #[cfg(feature = "transport-tx-lend")]
-    Publication(
-        crate::sample::SampleKind,
-        &'a crate::metadata::PushMetadata<'a>,
-    ),
+    Publication(crate::sample::SampleKind, crate::metadata::SentMeta<'a>),
+}
+
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+impl<'a> PushForm<'a> {
+    /// The form of a Push of `kind` one way sends with `sent` ([`PushParts::form`]).
+    fn of(kind: crate::sample::SampleKind, sent: crate::metadata::SentMeta<'a>) -> Option<Self> {
+        if kind == crate::sample::SampleKind::Put && sent.is_plain_apart_from_qos() {
+            return Some(Self::Plain(core::marker::PhantomData));
+        }
+        #[cfg(feature = "transport-tx-lend")]
+        return Some(Self::Publication(kind, sent));
+        #[cfg(not(feature = "transport-tx-lend"))]
+        None
+    }
 }
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
@@ -3323,13 +3334,7 @@ impl PushParts<'_> {
     /// fields for the rest. `None` where the build writes no publication from its parts (no
     /// `transport-tx-lend`), which its sender then sends as the owned message.
     fn form(&self) -> Option<PushForm<'_>> {
-        if self.kind == crate::sample::SampleKind::Put && self.meta.is_plain_apart_from_qos() {
-            return Some(PushForm::Plain(core::marker::PhantomData));
-        }
-        #[cfg(feature = "transport-tx-lend")]
-        return Some(PushForm::Publication(self.kind, self.meta));
-        #[cfg(not(feature = "transport-tx-lend"))]
-        None
+        PushForm::of(self.kind, self.meta.into())
     }
 
     /// The head kept for every write of a publisher on `key`, as the links it reaches name it,
@@ -7054,6 +7059,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             seq_num_res,
             req_id_res,
             batch_size,
+            #[cfg(feature = "shared-key-ids")]
+            dictionary: self.with_facts(|facts| {
+                let ids = facts.link_keys.ids();
+                ids.and_then(crate::shared_key_ids::KeyIds::digest)
+            }),
         }
     }
 
@@ -12418,6 +12428,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         const MESSAGE_REFUSED: u8 = HandshakeLoss::MessageRefused as u8;
         const PATCH_REFUSED: u8 = HandshakeLoss::PatchRefused as u8;
         const OPEN_ACK_LOST: u8 = HandshakeLoss::OpenAckLost as u8;
+        const SESSION_HELD: u8 = HandshakeLoss::SessionHeld as u8;
         const UNANSWERED: u8 = HandshakeLoss::Unanswered as u8;
         let word = self.end_cause.load(Ordering::Acquire);
         if word == 0 {
@@ -12431,6 +12442,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 MESSAGE_REFUSED => HandshakeLoss::MessageRefused,
                 PATCH_REFUSED => HandshakeLoss::PatchRefused,
                 OPEN_ACK_LOST => HandshakeLoss::OpenAckLost,
+                SESSION_HELD => HandshakeLoss::SessionHeld,
                 _ => HandshakeLoss::LinkLost,
             },
         )
@@ -16519,20 +16531,49 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             None => (parts, send),
         };
         #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
-        let mut bare = None;
-        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
-        let parts = PushParts {
-            meta: self.numbered_meta(
+        let numbered = self
+            .numbered_meta(
                 (key.wire().id(), key.wire().suffix()),
                 parts.kind,
                 &parts.value,
                 parts.meta,
                 send.reliable,
-                &mut bare,
-            ),
-            ..parts
-        };
-        let form = parts.form()?;
+            )
+            .is_numbered();
+        self.put_sent(
+            key,
+            &parts,
+            (send, ask),
+            #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
+            numbered,
+        )
+    }
+
+    /// [`Self::put_by`] of a Push the gate judged, its number left in where `numbered`.
+    // Out of line where the number of a Push sent both ways is judged first: that is over with before
+    // the send, whose frames would lie on what it worked with. Its arguments lie in registers, so the
+    // judge's frame is gone as this is called.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[cfg_attr(
+        all(feature = "group-link-once", feature = "storage-profile"),
+        inline(never)
+    )]
+    #[cfg_attr(
+        not(all(feature = "group-link-once", feature = "storage-profile")),
+        inline(always)
+    )]
+    fn put_sent(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: &PushParts<'_>,
+        (send, ask): (SendAs, PutAsk),
+        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))] numbered: bool,
+    ) -> Option<Result<Probed, SendWireError>> {
+        #[cfg(all(feature = "group-link-once", feature = "storage-profile"))]
+        let sent = crate::metadata::SentMeta::of(parts.meta, numbered);
+        #[cfg(not(all(feature = "group-link-once", feature = "storage-profile")))]
+        let sent = parts.meta.into();
+        let form = PushForm::of(parts.kind, sent)?;
         if self.rewrites_originated_keys() {
             return None;
         }
@@ -16584,17 +16625,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         value: &crate::byte_run::RunRef<'_>,
         meta: &'p crate::metadata::PushMetadata<'p>,
         reliable: bool,
-        bare: &'p mut Option<crate::metadata::PushMetadata<'p>>,
-    ) -> &'p crate::metadata::PushMetadata<'p> {
+    ) -> crate::metadata::SentMeta<'p> {
         if meta.way_number.is_none() {
-            return meta;
+            return meta.into();
         }
         let class = crate::reliability::Reliability::from_reliable_bool(reliable);
         match self.negotiated_tx_limits_for(class) {
             Some((mtu, _)) => {
-                crate::lent_push::numbered_within(mapping_id, suffix, kind, value, meta, mtu, bare)
+                crate::lent_push::numbered_within(mapping_id, suffix, kind, value, meta, mtu)
             }
-            None => meta,
+            None => meta.into(),
         }
     }
 
@@ -16787,24 +16827,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return None;
         }
         #[cfg(feature = "group-link-once")]
-        let mut bare = None;
-        #[cfg(feature = "group-link-once")]
-        let parts = PushParts {
-            meta: self.numbered_meta(
-                (0, Some(key.text())),
-                parts.kind,
-                &parts.value,
-                parts.meta,
-                send.reliable,
-                &mut bare,
-            ),
-            ..parts
-        };
+        let sent = self.numbered_meta(
+            (0, Some(key.text())),
+            parts.kind,
+            &parts.value,
+            parts.meta,
+            send.reliable,
+        );
+        #[cfg(not(feature = "group-link-once"))]
+        let sent = parts.meta.into();
         let write = PushWire {
             named: (0, Some(key.text())),
             value: &parts.value,
             qos: push_qos(parts.meta.qos),
-            form: parts.form()?,
+            form: PushForm::of(parts.kind, sent)?,
         };
         let encode = crate::tx_buf::WireWriter::of(&write, PushWire::write_wire);
         let out = room(crate::tx_buf::encoded_len(encode))?;
@@ -18319,6 +18355,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
     }
 
+    /// Take the peer's announcement of its key-id dictionary off an Init the session's step
+    /// admitted: `digest`, `None` for an Init that announced none
+    /// (`crate::shared_key_ids::LinkKeys` says what follows).
+    #[cfg(all(feature = "shared-key-ids", feature = "codec-init-body"))]
+    pub fn admit_peer_dictionary(&self, digest: Option<u64>) {
+        let told_apart = self.with_facts(|facts| facts.link_keys.admit_peer_ids(digest));
+        if told_apart {
+            crate::diag_warn!(
+                target: crate::diag::LINK_TARGET,
+                "{} holds another dictionary of key ids: the link names its keys as declared",
+                crate::diag::PeerId(self.peer_session_zid().as_deref())
+            );
+        }
+    }
+
     /// Whether the peer announced the key table the build was made with
     /// (`Self::admit_peer_key_table`): `false` until an Init that did is admitted.
     #[cfg(feature = "static-key-ids")]
@@ -18327,17 +18378,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .load(core::sync::atomic::Ordering::Acquire)
     }
 
-    /// What the readers of the link's records read an id of the build's key table by, as the
-    /// session holds it now ([`Self::key_table_agreed`]): what its receive tells them after each
-    /// message its machine took (`IterationEvent::KeyTable`), and what a reader that holds the
-    /// link only once its handshake is done reads off it. Never read in a build without the table.
-    #[cfg(feature = "static-key-ids")]
+    /// What the readers of the link's records read an undeclared id by, as the session holds it
+    /// now (`Self::key_table_agreed`, `LinkKeys::reads_by_ids`): what its receive tells them after
+    /// each message its machine took (`IterationEvent::KeyTable`), and what a reader that holds
+    /// the link only once its handshake is done reads off it. Never read in a build with no list.
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     pub fn key_table_reading(&self) -> crate::driver_loop::KeyTableReading {
-        crate::driver_loop::KeyTableReading::of_agreement(self.key_table_agreed())
+        #[cfg(feature = "static-key-ids")]
+        let reading = crate::driver_loop::KeyTableReading::of_agreement(self.key_table_agreed());
+        #[cfg(not(feature = "static-key-ids"))]
+        let reading = crate::driver_loop::KeyTableReading::UNAGREED;
+        #[cfg(feature = "shared-key-ids")]
+        let reading =
+            reading.with_dictionary(self.with_facts(|facts| facts.link_keys.reads_by_ids()));
+        reading
     }
 
-    /// No table in this build: its readers read none.
-    #[cfg(not(feature = "static-key-ids"))]
+    /// No list of key ids in this build: its readers read none.
+    #[cfg(not(any(feature = "static-key-ids", feature = "shared-key-ids")))]
     pub fn key_table_reading(&self) -> crate::driver_loop::KeyTableReading {
         crate::driver_loop::KeyTableReading::UNAGREED
     }

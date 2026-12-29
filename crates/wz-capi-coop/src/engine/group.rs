@@ -168,6 +168,7 @@ type MemberColumns = wz_runtime_coop::reassembly_rx::SessionMemberRow<
         crate::arena::LinkCellFlag,
     >>::OwnChains,
     MemberToldColumn,
+    { cfg!(feature = "declare") },
 >;
 
 /// What each row of a group's member table keeps of its member for the session's watchers of its
@@ -570,21 +571,14 @@ impl<'a> JoinsToRead<'a> {
         #[cfg(not(feature = "link-settings"))]
         let _ = row;
         join.with_endpoint(|endpoint| {
-            let read = GroupPlan::read(
+            GroupPlan::read(
                 endpoint,
                 wz_runtime_coop::group_transport::GroupOptions {
                     loopback: join.loopback,
                 },
                 #[cfg(feature = "link-settings")]
                 self.statements.of(Some(super::EndpointAt::Group(row))),
-            );
-            // Told here, as no row keeps the text of an endpoint that names no group.
-            if wz_session_core::diag::Doublings::TELLS {
-                if let Err(why) = &read {
-                    tell_not_joined(endpoint, *why);
-                }
-            }
-            read
+            )
         })
     }
 
@@ -596,8 +590,19 @@ impl<'a> JoinsToRead<'a> {
     /// `place` is valid for a write of one join, which nothing reads before it.
     #[inline(never)]
     unsafe fn read_into(self, join: (usize, &GroupJoin<&str>), place: *mut ReadJoin) {
-        // SAFETY: the caller's contract.
-        unsafe { place.write(self.read(join)) }
+        let (_, stated) = join;
+        // SAFETY: the caller's contract, which has the place hold the join written into it here.
+        let read = unsafe {
+            place.write(self.read(join));
+            &(*place).endpoint
+        };
+        // Told here, as no row keeps the text of an endpoint that names no group, and of the row's
+        // own plan: one kept to be asked is a second of them on this frame.
+        if wz_session_core::diag::Doublings::TELLS {
+            if let Err(why) = read {
+                tell_not_joined(stated.endpoint, *why);
+            }
+        }
     }
 }
 
@@ -3293,15 +3298,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         let mut droppable = false;
         #[cfg(wz_two_ways)]
-        let mut bare = None;
-        #[cfg(wz_two_ways)]
         let meta = self.actions.numbered_meta(
             (key.mapping_id, suffix),
             put.kind,
             &wz_session_core::byte_run::RunRef::of(put.payload),
             put.meta,
             put.reliable,
-            &mut bare,
         );
         #[cfg(not(wz_two_ways))]
         let meta = put.meta;
@@ -4870,15 +4872,20 @@ impl<
 
     /// The member whose records are handed under the tag `sender` ended its answer to the Interest
     /// `id`: the last ask of `GroupFace::ask_returned`, or another's, which ends nothing. Whether
-    /// it so said again all it declares (`MulticastDispatcher::note_answered`). Under the session's
-    /// lock.
-    pub(super) fn note_answered(&self, sender: u64, id: u64) -> bool {
+    /// it so said again all it declares (`MulticastDispatcher::note_answered`, which `unsaid` is
+    /// for). Under the session's lock.
+    pub(super) fn note_answered(
+        &self,
+        sender: u64,
+        id: u64,
+        unsaid: impl FnOnce() -> bool,
+    ) -> bool {
         let Some((row, table)) = member_row(sender).zip(self.member_table()) else {
             return false;
         };
         let last = u64::from(self.cells().asked_returned.get());
         match last.checked_sub(id) {
-            Some(0) => table.note_answered(row),
+            Some(0) => table.note_answered(row, unsaid),
             Some(ahead) if ahead <= u64::from(table.tokens_asked()) => {
                 table.note_tokens_answered(row);
                 false
@@ -4894,6 +4901,14 @@ impl<
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
             table.note_unread(row);
         }
+    }
+
+    /// Whether the declarations of the member whose records are handed under the tag `sender` are in
+    /// doubt since it moved (`MulticastDispatcher::in_doubt_at`). Under the session's lock.
+    pub(super) fn in_doubt(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_some_and(|(row, table)| table.in_doubt_at(row))
     }
 
     /// Whether what the member whose records are handed under the tag `sender` says in answer to an
@@ -5640,11 +5655,13 @@ impl<
     /// back for it. Nothing is read of a group whose walk stopped inside a datagram, which its receive
     /// lends again first. Whether it read any.
     #[cfg(wz_reads_on)]
+    #[cold]
+    #[inline(never)]
     pub(super) fn read_ahead(
         &mut self,
         store: &super::parked::KeptRequests,
         of: (usize, u16),
-        live: impl Fn(usize, u16) -> bool + Copy,
+        live: &dyn Fn(usize, u16) -> bool,
     ) -> bool {
         use super::parked::{source_bytes, SOURCE};
         let batch = usize::from(self.row.slot.run().params.batch_size);

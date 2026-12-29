@@ -214,11 +214,13 @@ pub unsafe extern "C" fn z_closure_matching_status_take(
         take z_owned_closure_matching_status_t, z_closure_matching_status_take,
         facts || crate::abi::CLOSURE
     );
-    if closure.is_null() || src.is_null() {
-        return Z_ERR_NULL;
-    }
-    crate::abi::obj_move(closure.cast(), src.cast(), crate::abi::CLOSURE);
-    Z_OK
+    guarded(|| {
+        if closure.is_null() || src.is_null() {
+            return Z_ERR_NULL;
+        }
+        crate::abi::obj_move(closure.cast(), src.cast(), crate::abi::CLOSURE);
+        Z_OK
+    })
 }
 
 /// Release a matching-status closure (pico `z_closure_matching_status_drop`),
@@ -231,7 +233,7 @@ pub unsafe extern "C" fn z_closure_matching_status_drop(
         drop z_owned_closure_matching_status_t, z_closure_matching_status_drop,
         facts || crate::abi::CLOSURE
     );
-    crate::abi::closure_drop(closure.cast())
+    guarded(|| crate::abi::closure_drop(closure.cast()))
 }
 
 // --- matching-listener ownership family ------------------------------------
@@ -295,15 +297,17 @@ pub unsafe extern "C" fn z_matching_listener_take(
     src: *mut z_moved_matching_listener_t,
 ) -> ZResult {
     crate::abi::owned_row!(take z_owned_matching_listener_t, z_matching_listener_take);
-    if listener.is_null() || src.is_null() {
-        return Z_ERR_NULL;
-    }
-    crate::abi::obj_move(
-        listener.cast(),
-        src.cast(),
-        <z_owned_matching_listener_t>::facts(),
-    );
-    Z_OK
+    guarded(|| {
+        if listener.is_null() || src.is_null() {
+            return Z_ERR_NULL;
+        }
+        crate::abi::obj_move(
+            listener.cast(),
+            src.cast(),
+            <z_owned_matching_listener_t>::facts(),
+        );
+        Z_OK
+    })
 }
 
 crate::abi::retire_doors! {

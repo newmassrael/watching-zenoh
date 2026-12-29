@@ -151,6 +151,10 @@ pub mod establishment_ext_id {
     /// from the next id upstream assigns. Not mandatory, so a peer that does not know it reads past
     /// it.
     pub const KEY_TABLE: u8 = 0x0F;
+    /// wz's own, not upstream's: the digest of the key-id dictionary a node was opened with
+    /// (`crate::extkeytable`), a z64 on both Init messages, not mandatory, on the id below the
+    /// key table's for the reason that one is at the top.
+    pub const DICTIONARY: u8 = 0x0E;
 }
 
 /// Ext ids in the ZENOH-BODY space — the chain that rides a `Put` / `Del` /

@@ -17,13 +17,15 @@ struct Block([u8; ARENA_ALIGN]);
 /// outlives the rows.
 pub(crate) fn holds(rows: usize) -> FinalHolds<Lent> {
     let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");
-    let blocks = held.div_ceil(ARENA_ALIGN) + 2;
+    let refused = Arena::table_bytes::<RefusedReplies>(rows).expect("rows the address space holds");
+    let blocks = (held + refused).div_ceil(ARENA_ALIGN) + 2;
     let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
     // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds `blocks` whole
     // blocks, and is leaked, so nothing else uses it and it outlives every lent table.
     let mut arena =
         unsafe { Arena::over(NonNull::from(region).cast::<u8>(), blocks * ARENA_ALIGN) };
-    FinalHolds::over(arena.lend(rows).expect("the arena has the rows"))
+    let held = arena.lend(rows).expect("the arena has the rows");
+    FinalHolds::over(held, arena.lend(rows).expect("the arena has the rows"))
 }
 
 /// A Request that arrives with every row taken is refused: no call of a queryable is admitted for
@@ -444,13 +446,67 @@ fn a_rows_keeps_stay_with_it_as_the_rows_before_it_go() {
     assert!(!holds.is_kept(1, 10));
 }
 
-/// A row of the queries a session answers is sixteen bytes and two for each refused reply it keeps the
-/// digest of, whatever the target's word: a table of `MAX_PENDING_FINALS` of them is the session's one
-/// reservation for its queries. Turned red by a column that widens the row (a word-wide count or place,
-/// or a mark of its own).
+/// A row of the queries a session answers is sixteen bytes, whatever the target's word: every reply finds
+/// its query by a walk of them, so what only a refused reply needs lies apart ([`RefusedReplies`]), sixteen
+/// bytes for each it keeps the print of and a word. Turned red by a column that widens the row (a word-wide
+/// count or place, a mark of its own, or what is kept of the refused).
 #[test]
 fn a_row_of_the_queries_answered_is_as_wide_as_its_columns() {
-    assert_eq!(core::mem::size_of::<FinalHold>(), 16 + 2 * REFUSED_KEPT);
+    assert_eq!(core::mem::size_of::<FinalHold>(), 16);
+    assert_eq!(
+        core::mem::size_of::<RefusedReplies>(),
+        16 * REFUSED_KEPT + 4
+    );
+}
+
+/// The replies refused of a query stay its own as the rows before it go and move it down, and go with its
+/// row: the query that takes its place was refused none. The CONTROL is a table none was refused in, which
+/// keeps no row of them. Turned red by a row that goes without moving the others' refused, or without
+/// letting go of its own.
+#[test]
+fn the_replies_refused_of_a_query_move_and_go_with_its_row() {
+    let mut holds = holds(3);
+    for rid in [7, 8, 9] {
+        assert!(holds.arrive(1, rid, 3));
+    }
+    assert!(holds.refused_replies.is_empty(), "CONTROL");
+    for rid in [8, 9] {
+        holds.refuse_reply(1, rid, REPLY);
+    }
+    holds.close(1, 7);
+    let read = [8, 9].map(|rid| holds.answer_of(1, rid).expect("the row").refused);
+    assert_eq!(read, [true; 2]);
+    holds.reply_went(1, 9, print(0x5a5a));
+    assert_eq!([8, 9].map(|rid| holds.is_cut(1, rid)), [true, false]);
+    assert_eq!(holds.refused_replies.len(), 1, "the other's alone");
+    holds.close(1, 8);
+    assert!(holds.refused_replies.is_empty(), "it went with its row");
+    assert!(holds.arrive(1, 10, 3));
+    assert_eq!([9, 10].map(|rid| holds.is_cut(1, rid)), [false; 2]);
+    holds.refuse_reply(1, 9, REPLY);
+    holds.clear();
+    assert!(holds.refused_replies.is_empty(), "as the rows");
+}
+
+/// The replies refused of a query and counted lost nowhere are read of its own row once those before it
+/// went, its Final owed. Turned red by a count read of the place the row left.
+#[cfg(all(feature = "link-loss-count", feature = "query-reply-err"))]
+#[test]
+fn the_refused_to_count_are_read_of_the_row_that_moved() {
+    let mut holds = holds(2);
+    for rid in [7, 8] {
+        assert!(holds.arrive(1, rid, 3));
+        holds.owe(1, rid, QosLevel::DEFAULT);
+        assert!(!holds.say_refused(1, rid, print(rid), true));
+        holds.refuse_reply(1, rid, Some(print(rid)));
+    }
+    assert!(!holds.say_refused(1, 8, print(1), true));
+    let _ = holds.end_turn(1, 7, Some(false), false);
+    let _ = holds.end_turn(1, 8, Some(false), true);
+    let owed = holds.row_final_at(3).expect("the Final of the other");
+    assert_eq!((owed.of.rid(), owed.unsaid), (8, 2));
+    holds.refused_said(&owed.of);
+    assert_eq!(holds.row_final_at(3).expect("still owed").unsaid, 0);
 }
 
 /// Within `keeping_finals` the Final that leaves keeps its row, owed, which the query's own id no
@@ -599,9 +655,14 @@ fn a_final_owed_is_read_with_whether_its_query_fell_short() {
     assert_eq!(holds.row_final_at(3), read(fine, false, false));
 }
 
-/// The digest of the reply a query below is refused, and of one that is another.
-const REPLY: Option<u32> = Some(0x5a5a);
-const OTHER: Option<u32> = Some(0xa5a5);
+/// The print of the reply numbered `number`.
+const fn print(number: u32) -> ReplyPrint {
+    ReplyPrint::of([number as u64, 1])
+}
+
+/// The print of the reply a query below is refused, and of one that is another.
+const REPLY: Option<ReplyPrint> = Some(print(0x5a5a));
+const OTHER: Option<ReplyPrint> = Some(print(0xa5a5));
 
 /// A query one reply of which was refused to its maker takes others, and its Final leaves behind an
 /// Err unless that reply goes after all: made again it may be refused again, and it is one still. The
@@ -612,7 +673,7 @@ const OTHER: Option<u32> = Some(0xa5a5);
 #[test]
 fn a_refused_reply_leaves_its_query_short_until_it_is_made_again() {
     // What the query of request id `rid` is read as while it is held, and as its turn ends.
-    let ends = |refused: &[Option<u32>], went: &[Option<u32>]| {
+    let ends = |refused: &[Option<ReplyPrint>], went: &[Option<ReplyPrint>]| {
         let mut holds = holds(2);
         assert!(holds.arrive(1, 7, 3));
         assert!(holds.arrive(1, 8, 4));
@@ -660,12 +721,12 @@ fn a_refused_reply_leaves_its_query_short_until_it_is_made_again() {
         holds.refuse_reply(1, 7, REPLY);
         holds.give_up(1, 7);
         holds.refuse_reply(1, 7, REPLY);
-        holds.reply_went(1, 7, 0x5a5a);
+        holds.reply_went(1, 7, print(0x5a5a));
         assert!(holds.answer_of(1, 7).expect("the row").short, "CONTROL");
         holds.clear();
     }
     holds.refuse_reply(1, 7, REPLY);
-    holds.reply_went(1, 7, 0x5a5a);
+    holds.reply_went(1, 7, print(0x5a5a));
     assert!(holds.is_empty(), "a query of no row");
 }
 
@@ -681,10 +742,30 @@ fn a_refused_reply_is_one_of_its_own_query() {
         holds.refuse_reply(link, rid, REPLY);
     }
     for (made, &(link, rid)) in queries.iter().enumerate().skip(1) {
-        holds.reply_went(link, rid, 0x5a5a);
+        holds.reply_went(link, rid, print(0x5a5a));
         let cut = queries.map(|(link, rid)| holds.is_cut(link, rid));
         let left = |at: usize| at == 0 || at > made;
         assert_eq!(cut, core::array::from_fn(left));
+    }
+}
+
+/// A reply that agrees with one refused in all of its print but one word is another: it takes neither its
+/// place nor its count. Turned red by a print kept or compared short of its 128 bits.
+#[test]
+fn a_reply_that_agrees_in_part_of_a_print_is_another() {
+    let refused = print(0x5a5a);
+    let words = |at: usize| 1u64 << (32 * (at % 2));
+    for at in 0..4 {
+        let mut half = [0x5a5a, 1];
+        half[at / 2] ^= words(at);
+        let near = ReplyPrint::of(half);
+        let mut holds = holds(1);
+        assert!(holds.arrive(1, 7, 3));
+        holds.refuse_reply(1, 7, Some(refused));
+        holds.reply_went(1, 7, near);
+        assert!(holds.is_cut(1, 7), "word {at}");
+        holds.reply_went(1, 7, refused);
+        assert!(!holds.is_cut(1, 7), "CONTROL: word {at}");
     }
 }
 
@@ -695,17 +776,15 @@ fn a_refused_reply_is_one_of_its_own_query() {
 /// forgotten.
 #[test]
 fn a_query_is_whole_once_each_reply_refused_of_it_went() {
-    // The first folds to the zero of an empty place.
-    let print = |at: usize| 0x100 * at as u32;
     let ends = |refused: usize, went: usize| {
         let mut holds = holds(1);
         assert!(holds.arrive(1, 7, 3));
         for at in (0..refused).chain(0..refused.min(REFUSED_KEPT)) {
-            holds.refuse_reply(1, 7, Some(print(at)));
+            holds.refuse_reply(1, 7, Some(print(at as u32)));
         }
         for at in (0..went).rev() {
             assert!(holds.is_cut(1, 7), "one is missing yet");
-            holds.reply_went(1, 7, print(at));
+            holds.reply_went(1, 7, print(at as u32));
         }
         holds.is_cut(1, 7)
     };
@@ -730,7 +809,7 @@ fn a_query_is_whole_once_each_reply_refused_of_it_went() {
 fn a_refused_reply_is_said_to_be_lost_once() {
     #[derive(Clone, Copy)]
     enum Step {
-        /// The reply of this digest refused for room, counted by its link or not.
+        /// The reply of this number refused for room, counted by its link or not.
         Refused(u32, bool),
         /// The same to a maker that says itself where it gives the answer up.
         Left(u32),
@@ -742,8 +821,8 @@ fn a_refused_reply_is_said_to_be_lost_once() {
         FellShort,
     }
     use Step::*;
-    const fn room(print: u32) -> Step {
-        Refused(print, true)
+    const fn room(number: u32) -> Step {
+        Refused(number, true)
     }
     let lost = |steps: &[Step]| {
         let mut holds = holds(1);
@@ -751,15 +830,15 @@ fn a_refused_reply_is_said_to_be_lost_once() {
         let mut lost = 0;
         for step in steps {
             match *step {
-                Refused(print, unsaid) => {
-                    lost += u32::from(holds.say_refused(1, 7, print, unsaid));
-                    holds.refuse_reply(1, 7, Some(print));
+                Refused(number, unsaid) => {
+                    lost += u32::from(holds.say_refused(1, 7, print(number), unsaid));
+                    holds.refuse_reply(1, 7, Some(print(number)));
                 }
-                Left(print) => lost += u32::from(holds.say_refused(1, 7, print, true)),
+                Left(number) => lost += u32::from(holds.say_refused(1, 7, print(number), true)),
                 TooLong => holds.refuse_reply(1, 7, None),
-                Went(print) => {
+                Went(number) => {
                     assert!(holds.answer_of(1, 7).expect("the row").refused);
-                    holds.reply_went(1, 7, print);
+                    holds.reply_went(1, 7, print(number));
                 }
                 #[cfg(feature = "replay-cache")]
                 GivenUp => holds.give_up(1, 7),
@@ -797,7 +876,10 @@ fn a_refused_reply_is_said_to_be_lost_once() {
         assert_eq!(lost(&[Left(1), GivenUp]), 1);
         assert_eq!(lost(&[room(1), GivenUp]), 1);
     }
-    assert!(holds(1).say_refused(1, 7, 1, true), "a query of no row");
+    assert!(
+        holds(1).say_refused(1, 7, print(1), true),
+        "a query of no row"
+    );
 }
 
 /// A query one reply of which was refused for its size takes others, and its Final leaves behind an
@@ -806,13 +888,13 @@ fn a_refused_reply_is_said_to_be_lost_once() {
 /// Turned red by a refusal for size read as one for room, or by one that ends the query's replies.
 #[test]
 fn a_reply_refused_for_its_size_leaves_its_query_short() {
-    let ends = |refusals: &[Option<u32>]| {
+    let ends = |refusals: &[Option<ReplyPrint>]| {
         let mut holds = holds(1);
         assert!(holds.arrive(1, 7, 3));
         for &print in refusals {
             holds.refuse_reply(1, 7, print);
         }
-        holds.reply_went(1, 7, 0x5a5a);
+        holds.reply_went(1, 7, print(0x5a5a));
         assert!(
             !holds.answer_of(1, 7).expect("the row").short,
             "it takes others"
@@ -1025,13 +1107,11 @@ fn lent_rows_take_their_bound_and_keep_their_count() {
 
 #[test]
 fn on_use_rows_take_their_bound_and_keep_their_count() {
-    rows_take_their_bound_and_keep_their_count(FinalHolds::over(BoundedVec::<
-        _,
-        { caps::MAX_PENDING_FINALS },
-        OnUse,
-    >::counted(
-        caps::MAX_PENDING_FINALS
-    )));
+    let bound = caps::MAX_PENDING_FINALS;
+    rows_take_their_bound_and_keep_their_count(FinalHolds::<OnUse>::over(
+        BoundedVec::counted(bound),
+        BoundedVec::counted(bound),
+    ));
 }
 
 /// Rows of the on-use policy made with their count take no memory until the first request
@@ -1044,8 +1124,7 @@ fn on_use_rows_take_their_memory_at_the_first_request_and_hold_their_count() {
         // A build of one row cannot tell a count of one from its bound.
         return;
     }
-    let mut rows =
-        FinalHolds::over(BoundedVec::<_, { caps::MAX_PENDING_FINALS }, OnUse>::counted(1));
+    let mut rows = FinalHolds::<OnUse>::over(BoundedVec::counted(1), BoundedVec::counted(1));
     assert!(!rows.holds.holds_rows());
     assert!(rows.arrive(1, 1, 0));
     assert!(rows.holds.holds_rows(), "the first request took the rows");

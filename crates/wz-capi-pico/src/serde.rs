@@ -296,7 +296,7 @@ unsafe fn writer_in<'a>(ptr: *mut c_void) -> Option<&'a mut WriterState> {
         return None;
     }
     if ptr.cast::<*mut c_void>().read().is_null() {
-        ze_serializer_empty(ptr.cast());
+        crate::ffi::aside(|| ze_serializer_empty(ptr.cast()));
     }
     Some(&mut *ptr.cast::<WriterState>())
 }
@@ -400,7 +400,7 @@ pub unsafe extern "C" fn z_bytes_writer_finish(
     writer: *mut z_moved_bytes_writer_t,
     bytes: *mut z_owned_bytes_t,
 ) {
-    let _ = guarded(|| {
+    let _ = crate::ffi::catch(|| {
         let collected = take_written(writer.cast());
         if bytes.is_null() {
             return Z_ERR_NULL;
@@ -501,7 +501,7 @@ pub unsafe extern "C" fn ze_serializer_serialize_buf(
                 return crate::bytes::no_room_code(NoRoom);
             }
         }
-        let rc = ze_serializer_serialize_sequence_length(serializer, len);
+        let rc = crate::ffi::step(|| ze_serializer_serialize_sequence_length(serializer, len));
         if rc != Z_OK {
             return rc;
         }
@@ -515,10 +515,12 @@ pub unsafe extern "C" fn ze_serializer_serialize_slice(
     serializer: *mut ze_loaned_serializer_t,
     val: *const crate::abi::z_loaned_slice_t,
 ) -> ZResult {
-    let Some(view) = val.as_ref() else {
-        return Z_ERR_NULL;
-    };
-    ze_serializer_serialize_buf(serializer, view._start, view._len)
+    guarded(|| {
+        let Some(view) = val.as_ref() else {
+            return Z_ERR_NULL;
+        };
+        crate::ffi::step(|| ze_serializer_serialize_buf(serializer, view._start, view._len))
+    })
 }
 
 /// Write a length-prefixed substring (pico `ze_serializer_serialize_substr`).
@@ -830,7 +832,9 @@ unsafe fn deserialize_record(
         // A string's handle is laid out as a slice's, so either is nulled, and refused, as one.
         *out = z_owned_slice_t::null_value();
         let mut len = 0usize;
-        let rc = ze_deserializer_deserialize_sequence_length(deserializer, &mut len);
+        let rc = crate::ffi::step(|| {
+            ze_deserializer_deserialize_sequence_length(deserializer, &mut len)
+        });
         if rc != Z_OK {
             return rc;
         }
@@ -926,10 +930,10 @@ unsafe fn one_value_past_the_quota(bytes: *mut z_owned_bytes_t, n: usize) -> Opt
 /// bytes, the bytes of a type every pattern of which is a value.
 #[inline(never)]
 unsafe fn deserialize_fixed(bytes: *const z_loaned_bytes_t, out: *mut u8, width: usize) -> ZResult {
-    if out.is_null() {
-        return Z_ERR_NULL;
-    }
     guarded(|| {
+        if out.is_null() {
+            return Z_ERR_NULL;
+        }
         let Some(buf) = bytes_read(bytes) else {
             return Z_ERR_NULL;
         };
@@ -1089,7 +1093,7 @@ pub unsafe extern "C" fn ze_serialize_bool(bytes: *mut z_owned_bytes_t, val: boo
             return code;
         }
         let octet: [u8; 1] = [u8::from(val)];
-        crate::bytes::z_bytes_copy_from_buf(bytes, octet.as_ptr(), 1)
+        crate::ffi::step(|| crate::bytes::z_bytes_copy_from_buf(bytes, octet.as_ptr(), 1))
     })
 }
 
@@ -1157,12 +1161,14 @@ unsafe fn deserialize_whole(
     out: *mut z_owned_slice_t,
     kept: RecordAs,
 ) -> ZResult {
-    let mut deserializer = ze_deserializer_from_bytes(bytes);
-    let rc = deserialize_record(&mut deserializer, out, kept);
-    if bytes.is_null() {
-        return Z_ERR_NULL;
-    }
-    rc
+    guarded(|| {
+        let mut deserializer = ze_deserializer_from_bytes(bytes);
+        let rc = crate::ffi::step(|| deserialize_record(&mut deserializer, out, kept));
+        if bytes.is_null() {
+            return Z_ERR_NULL;
+        }
+        rc
+    })
 }
 
 /// Read one length-prefixed string out of a whole payload (pico
@@ -1193,21 +1199,23 @@ pub unsafe extern "C" fn ze_deserialize_bool(
     bytes: *const z_loaned_bytes_t,
     dst: *mut bool,
 ) -> ZResult {
-    if dst.is_null() {
-        return Z_ERR_NULL;
-    }
-    // No bool's octet, so one that stands after the read is a payload of none or one that is no bool.
-    let mut octet = 2u8;
-    let rc = deserialize_fixed(bytes, &mut octet, 1);
-    if octet <= 1 {
-        *dst = octet == 1;
-        return rc;
-    }
-    if rc == Z_OK {
-        Z_EDESERIALIZE
-    } else {
-        rc
-    }
+    guarded(|| {
+        if dst.is_null() {
+            return Z_ERR_NULL;
+        }
+        // No bool's octet, so one that stands after the read is a payload of none or one that is no bool.
+        let mut octet = 2u8;
+        let rc = crate::ffi::step(|| deserialize_fixed(bytes, &mut octet, 1));
+        if octet <= 1 {
+            *dst = octet == 1;
+            return rc;
+        }
+        if rc == Z_OK {
+            Z_EDESERIALIZE
+        } else {
+            rc
+        }
+    })
 }
 
 /// Adopt a loaned serializer into an owned one, emptying the source (pico
