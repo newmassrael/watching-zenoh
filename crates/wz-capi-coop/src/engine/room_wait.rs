@@ -1341,6 +1341,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// What the session's own lease leaves its KeepAlive (`KeepAliveConf::lease_left_us`): the bound
     /// of a wait on what is no one link of a face's.
+    #[cfg(any(feature = "link-settings", all(wz_send_waits, not(wz_one_link))))]
     fn session_lease_left_us(core: &super::EngineState<L, C, Abi>) -> u64 {
         let config = &core.engine.config;
         let pace = core.engine.policy.keep_alive_pace();

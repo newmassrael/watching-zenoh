@@ -18732,7 +18732,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waits for the end of that chain (`FaceSite::stands_behind_chain`). A wait for room would end at
     /// once on a link that has some, which is the chain's, and the read would turn again without
     /// sleeping until that thread ran.
-    #[cfg(wz_place_waits)]
+    #[cfg(all(
+        wz_place_waits,
+        any(feature = "interest-answer", wz_plans, wz_owes_answers)
+    ))]
     #[cold]
     #[inline(never)]
     fn note_chain_ahead(&self, face: &DirectFace<L, C, Abi>, actions: &LinkActions<C, SinkOf<L>>) {
