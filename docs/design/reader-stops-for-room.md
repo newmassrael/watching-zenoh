@@ -515,7 +515,8 @@ one link and one thread, or one whose sends end in their call, has none of this 
 - A session its spent wait does not close (`tx-expiry-keeps-session`) refuses that reply alone:
   what is held for the same link was told as sent and keeps a wait of its own, which begins anew once
   the callback's ends.
-- It leaves no link of the session unread (next subsection). It is refused at once in three places: on a
+- It leaves no link of the session unread (next subsection). A reply made in a callback is refused at once
+  in a session whose `callback-reply-waits` policy is off, and in three places whatever it says: on a
   link a node of the program stands for, whose runs come back for the room; in a session its program
   drives, whose own steps make the room; and where the wait would hold the last of the receive buffers
   the owners of a pool share, which only a build that states fewer of them than owners has: no link
