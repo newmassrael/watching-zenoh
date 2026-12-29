@@ -3460,6 +3460,12 @@ fn a_refused_reply_made_again_once_there_is_room_leaves_the_answer_whole() {
                 (went + 1, refusals - 1, 1),
                 "{refusals} refused, one made again (seed {seed:#x})"
             );
+            #[cfg(feature = "link-facts")]
+            assert_eq!(
+                lost_on_links(&engine),
+                refusals as u64 - 1,
+                "the one not made again (seed {seed:#x})"
+            );
         });
     }
 }
@@ -5152,7 +5158,11 @@ impl BesideAnAnswer {
 }
 
 /// How many messages the links of `engine` lost.
-#[cfg(all(wz_owes_answers, feature = "push", feature = "link-facts"))]
+#[cfg(all(
+    wz_owes_answers,
+    any(feature = "push", feature = "replay-cache"),
+    feature = "link-facts"
+))]
 fn lost_on_links(engine: &super::sim::IpEngine) -> u64 {
     wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life
 }
