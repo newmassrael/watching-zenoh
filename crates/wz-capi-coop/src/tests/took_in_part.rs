@@ -233,6 +233,17 @@ impl World {
                     let write = wz_capi_port::FilteredWrite::Bare(facts, own);
                     self.listener.put_as_door(self.publisher, &payload, write)
                 });
+                // One the session's own subscriber hears too goes the general way, as a door makes
+                // it.
+                #[cfg(wz_kept_reports)]
+                let own = own.map(|put| match put {
+                    FilteredPut::NotPlain => {
+                        let write = wz_capi_port::FilteredWrite::Options(&opts);
+                        self.listener
+                            .publish_filtered(self.publisher, &payload, write)
+                    }
+                    put => put,
+                });
                 #[cfg(not(wz_kept_reports))]
                 let own = opts.states_link_report().then(|| {
                     let write = wz_capi_port::FilteredWrite::Options(&opts);
