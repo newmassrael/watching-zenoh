@@ -59,18 +59,40 @@ fn a_dial_of_the_listeners_key_and_name_alone_opens_a_session() {
         "the tls/ listener",
     );
     let dial = |key, name| open(&time, Z_CONFIG_CONNECT_KEY, &at(key, name));
-    for (key, name, what) in [(OTHER_KEY, NAME, "key"), (KEY, "wz-other", "name")] {
-        assert!(dial(key, name).is_err(), "a dial of another {what}");
-        // Why, though the last dial of the open's time may have been cut before its answer.
-        #[cfg(feature = "call-cause")]
-        assert_eq!(
-            super::call_cause::record().kind,
-            wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_SECURE,
-            "a dial of another {what}"
-        );
-    }
+    assert!(dial(OTHER_KEY, NAME).is_err(), "a dial of another key");
+    assert!(dial(KEY, "wz-other").is_err(), "a dial of another name");
     let client = opened(dial(KEY, NAME), "the dial over tls/");
     each_hears_the_other(&client, &listener);
+}
+
+/// An open refused for its key or for its name says that its link's channel was not made, though the
+/// last dial of its time was cut before the listener answered it. Turned red by an open that tells the
+/// dial its own deadline cut.
+#[cfg(all(feature = "call-cause", feature = "link-tcp"))]
+#[test]
+fn an_open_of_another_key_or_name_tells_the_channel_that_was_not_made() {
+    use super::call_cause::{record, stand_ins};
+    use wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_SECURE;
+
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let port = KeptPort::take();
+    let at = |key, name| keyed(port.port(), key, name);
+    let _listener = opened(
+        open(&time, Z_CONFIG_LISTEN_KEY, &at(KEY, NAME)),
+        "the tls/ listener",
+    );
+    let mut told = Vec::new();
+    for mode in stand_ins::MODES {
+        for (key, name) in [(OTHER_KEY, NAME), (KEY, "wz-other")] {
+            let (code, _refused) = stand_ins::open(mode, &at(key, name));
+            told.push((mode, name, code != 0, record().kind));
+        }
+    }
+    let right: Vec<_> = (told.iter())
+        .map(|&(mode, name, _, _)| (mode, name, true, ZEXT_LINK_CAUSE_SECURE))
+        .collect();
+    assert_eq!(told, right);
 }
 
 /// A `tls/` endpoint that states half of a key, a key that is no hex or of a length no key has, a
