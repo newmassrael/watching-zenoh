@@ -602,7 +602,8 @@ fn a_cache_that_refuses_joins_the_bytes_free_a_put_at_a_time() {
 
 /// A put whose cache may let others' oldest go lets go of no more than its length asks: where the puts
 /// under way lie between all of those, so that none joins another, it is refused, and admitted once
-/// they are done. Turned red by a put that lets everything go for room it does not come to.
+/// they are done. The log is told of the pieces and not of a length it has the bytes for. Turned red by a put
+/// that lets everything go for room it does not come to, or by the one told as the other.
 #[test]
 fn a_put_lets_go_of_no_more_than_its_length_asks_for_room_it_does_not_find() {
     const PAIRS: usize = 600;
@@ -625,6 +626,15 @@ fn a_put_lets_go_of_no_more_than_its_length_asks_for_room_it_does_not_find() {
         Err(PublishError::ExceedsCacheRoom)
     );
     assert_eq!(fills.len(&table), PAIRS - asked);
+    let (most, why) = own.unkept(&table, 2 * BLOCK, false);
+    assert!(
+        most >= 2 * BLOCK,
+        "its length is within what it may have: {most}"
+    );
+    assert_eq!(why, "its room lies in pieces");
+    assert_eq!(own.unkept(&table, most + 1, false), (most, "too long"));
+    let taken = "a subscriber took its room back";
+    assert_eq!(own.unkept(&table, 2 * BLOCK, true), (most, taken));
     for reserved in under_way {
         holds.withdraw(&mut table, reserved);
     }

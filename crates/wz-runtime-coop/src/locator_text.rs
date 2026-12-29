@@ -1891,7 +1891,12 @@ mod tests {
             ("tls/127.1:7447", None),
             ("tls/localhost", None),
             ("tls/localhost:7447?;", None),
-            ("tls/localhost:7447#iface", None),
+            // A key with no value under zenoh's rule, which names the host where the link reads it.
+            (
+                "tls/localhost:7447#iface",
+                (cfg!(feature = "link-socket-place") && !PairRule::OF_THE_BUILD.is_pico())
+                    .then_some("localhost"),
+            ),
             (
                 "quic/localhost:7447",
                 cfg!(feature = "quic").then_some("localhost"),
