@@ -347,7 +347,9 @@ pub(crate) type Unwritten = core::convert::Infallible;
 /// reader refuses; `None` for a text its row holds.
 fn text_refusal(endpoint: RowText<'_>, batch: TextBatch) -> Option<TextRefusal> {
     // Judged on the endpoint as the ABI keeps it: a made text has left its material's keys out.
-    if !wz_session_core::locator_grammar::endpoint_config(endpoint.text).is_empty()
+    // Asked of one that states a part past its locator, as few do.
+    let locator = wz_session_core::locator_grammar::endpoint_locator(endpoint.text);
+    if locator.len() != endpoint.text.len()
         && !wz_runtime_coop::locator_text::admits_keys(endpoint.text)
     {
         return Some(TextRefusal::KeyUnread);

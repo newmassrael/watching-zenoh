@@ -125,7 +125,10 @@
                                       sent with it. Nothing was changed; the
                                       same call is taken once that is over.
                                       And a write that states a retry: no link
-                                      had room for it on any pass */
+                                      had room for it on any pass. And a
+                                      declaration: the session has room for it
+                                      once a peer is told that an entity
+                                      undeclared before it went */
 #define ZEXT_ERR_SESSION_CLOSING (-13) /* zext_close with
                                       ZEXT_CLOSE_STAY_CLOSING and a
                                       timeout_ms: the session's threads and

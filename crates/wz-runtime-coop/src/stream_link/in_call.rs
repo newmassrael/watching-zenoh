@@ -26,14 +26,13 @@
 //! ([`StreamFlow::end_wait`]). In a build of one thread nothing else reads the link while the send
 //! waits, so the send reads it ahead: the wait ends on the stream's input too, which is kept
 //! behind what the link holds for its next receive, and looked through for the peer's Close, and
-//! no further ([`StreamFlow::read_ahead`]). Every form's wait ends as the peer ends its stream.
+//! no further ([`super::ahead`]). Every form's wait ends as the peer ends its stream.
 //! What is read ahead is handed over by the reads after the call, as the callbacks it may run are
 //! the program's, which is inside its own send.
 
 use core::sync::atomic::fence;
 
-use wz_session_core::wire_const::T_MID_CLOSE;
-
+use super::ahead::Ahead;
 use super::*;
 
 /// Whether the ring may hold a record behind the one written: frames published out of the order
@@ -41,116 +40,6 @@ use super::*;
 const MANY: bool = wz_session_core::tx_ring::RING_RECORDS > 1;
 
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
-    /// Whether the thread that sends is the one that reads the link, so a send that waits reads it
-    /// ahead: where the link's cells are one thread's.
-    const READS_AHEAD: bool = !<C::Count as wz_session_core::byte_cells::CountCell>::ATOMIC;
-
-    /// Look for the peer's Close among the whole batches the link holds, for a send that waits for
-    /// its stream's room, what the stream holds read behind them first where `reads`: whether the
-    /// read added input, so that more of it is worth a wait, or the failure of a link whose peer
-    /// left. None is read while the session is handed a batch of the buffer, nor where the buffer
-    /// is full, the pool has none, or the link reads through or in places of the stream's own. A
-    /// Close behind another message of its batch, or in a batch written compressed, is the next
-    /// receive's to find.
-    // Cold and apart: a send reaches it only to wait.
-    #[cold]
-    #[inline(never)]
-    fn read_ahead(&self, reads: bool) -> Result<bool, SocketFault> {
-        let socket = self.stream_socket();
-        // A read the stream completes into the buffer takes the input the wait is to end on, so
-        // such a stream is read before the wait too.
-        let posts = socket.completes_into_buffer();
-        let reads = reads || posts;
-        if self.rx.out.get()
-            || self.reads_in_place()
-            || (!reads && self.rx.spent.get() == self.rx.held.get())
-        {
-            return Ok(false);
-        }
-        #[cfg(feature = "handshake-sieve")]
-        if self.reading_through() {
-            return Ok(false);
-        }
-        #[cfg(feature = "ws")]
-        if self.framing().opening() {
-            return Ok(false);
-        }
-        let Ok(mut reading) = self.rx.reading.try_borrow_mut() else {
-            return Ok(false);
-        };
-        let Reading { buf, right } = &mut *reading;
-        let Some((bytes, holders)) = buf.bytes_watched() else {
-            return Ok(false);
-        };
-        let pooled = holders.is_some();
-        // A payload may keep the bytes below what was read, which a move to the front would write.
-        let shared = holders.is_some_and(|count| count.get(Ordering::Acquire) > 1);
-        // One posted is ended here, or found done, in the room the receive that posted it left it,
-        // which nothing moved since.
-        if posts {
-            socket.wait_readable_by(right.lend(), 0);
-            if matches!(socket.posted_read(), PostedRead::Pending) {
-                return Ok(false);
-            }
-        }
-        let mut start = self.rx.spent.get();
-        let mut held = self.rx.held.get();
-        if start > 0 && held == bytes.len() && !shared {
-            if let Some(whole) = bytes.get_mut(..held).filter(|_| start < held) {
-                whole.copy_within(start.., 0);
-            }
-            held = held.saturating_sub(start);
-            start = 0;
-        }
-        let room = bytes.get_mut(held..).unwrap_or_default();
-        let asked = room.len();
-        let read = match asked {
-            0 => None,
-            _ if reads => self.read_ended(right.lend(), room)?,
-            _ => None,
-        };
-        if read == Some(0) {
-            return Err(SocketFault::PEER_LEFT);
-        }
-        let more = match read {
-            Some(got) => got == asked,
-            None => self.rx.behind.get().more(),
-        };
-        held = held.saturating_add(read.unwrap_or(0));
-        self.rx.spent.set(start);
-        self.rx.held.set(held);
-        let first = self.front_of(bytes, start, held, false);
-        self.rx.behind.set(Behind::after(Some(first), more));
-        let (mut at, mut unit) = (start, first);
-        loop {
-            at = match unit {
-                Front::Skip(used) if used > 0 => at.saturating_add(used),
-                Front::Batch {
-                    at: body,
-                    len,
-                    used,
-                } if used > 0 => {
-                    let body = at.saturating_add(body);
-                    let header = bytes.get(body).filter(|_| len > 0);
-                    if header.is_some_and(|header| header & 0x1F == T_MID_CLOSE) {
-                        return Err(SocketFault::PEER_LEFT);
-                    }
-                    at.saturating_add(used)
-                }
-                Front::Closed => return Err(SocketFault::PEER_LEFT),
-                _ => break,
-            };
-            unit = self.front_of(bytes, at, held, false);
-        }
-        // As the receive leaves it: a pool's buffer that holds nothing of the link's goes back.
-        if pooled && start == held {
-            self.rx.spent.set(0);
-            self.rx.held.set(0);
-            buf.idle();
-        }
-        Ok(read.is_some())
-    }
-
     /// Whether a published record leads the ring unwritten: the rest of a frame its stream took in
     /// part, one published behind a frame the session still writes, which leaves with that frame, or
     /// one left for a later write.
@@ -192,7 +81,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let watched = self.lost().is_none();
         // The peer's Close may lie in what the link holds already.
         let mut ahead = match Self::READS_AHEAD && watched {
-            true => self.read_ahead(false).map(|_| true),
+            true => self.look_ahead(false).map(|_| true),
             false => Ok(false),
         };
         let room = loop {
@@ -215,7 +104,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 WriteWake::PeerLeft => break Err(SocketFault::PEER_LEFT),
                 // Input the link has no room for, or cannot read now, is waited for no more, so
                 // each turn of the wait but the last adds to what the link holds.
-                WriteWake::Input if Self::READS_AHEAD => ahead = self.read_ahead(true),
+                WriteWake::Input if Self::READS_AHEAD => {
+                    ahead = self.look_ahead(true).map(|found| found == Ahead::Added);
+                }
                 WriteWake::Input => ahead = Ok(false),
             }
         };
@@ -546,7 +437,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Room for a frame in `lane`, lent with `lend`. The stream is asked only where the last frame
     /// found it full (`TxHalf::met_full`), and for its writes' word where they say nothing of the
     /// room left (`StreamSocket::WRITES_NOW`): a message that may be dropped is then dropped before
-    /// a byte of it is written. A frame that asks for bytes and is lent none has no room, whatever the
+    /// a byte of it is written. A question that lends nothing and waits for nothing always asks: its
+    /// sender is told whether a send would wait. A frame that asks for bytes and is lent none has no room, whatever the
     /// stream says. One that may not be dropped and is lent its room asks nothing: it waits in
     /// its write, as zenoh-pico's waits. The link's send half is not held across the wait, which is a
     /// write's ([`Self::wait_room`]). The rest of a frame the stream took in part goes first, and
@@ -566,8 +458,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return (answer, None);
         }
         let waits_in_write = lend && matches!(wait, RoomWait::Block { wait_us } if wait_us != 0);
+        let asks = !lend && wait.wait_us() == 0;
         if !waits_in_write
-            && (self.tx.met_full() || !self.stream_socket().writes_now())
+            && (asks || self.tx.met_full() || !self.stream_socket().writes_now())
             && !self.unwritable()
         {
             let (room, waited_us) = self.wait_room(&mut wait.wait_us());

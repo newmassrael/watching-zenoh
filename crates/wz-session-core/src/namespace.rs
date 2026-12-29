@@ -223,15 +223,35 @@ pub fn apply_egress_request(
 /// `dispatch_response` seam), so the decorator must hook there too; factoring
 /// the rule here keeps both call sites byte-identical. zenoh decorates
 /// `send_response` (`net/routing/namespace.rs:106-109`).
+///
+/// An error that names no key goes as it is: the namespace alone would be a key it does not name.
 #[cfg(feature = "codec-response")]
 pub fn apply_egress_response(
     ns: &OwnedNonWildKeyExpr,
     r: &mut crate::wire::ResponseOwned,
 ) -> Result<(), CodecError> {
+    if names_no_key(r) {
+        return Ok(());
+    }
     if let Some(new) = literal_prefix(ns, &r.keyexpr) {
         crate::response_build::set_response_keyexpr_literal(r, &new)?;
     }
     Ok(())
+}
+
+/// Whether `response` is an error that names no key, as the one that tells a query's timeout is
+/// (`build_response_timeout_err`). It is about the query its request id names and no key of any
+/// namespace, so no namespace is put on it, and none drops it. A reply without a key is malformed,
+/// and dropped as any key outside the namespace is. Upstream's session under a namespace drops the
+/// error too (`zenoh/src/net/routing/namespace.rs` @
+/// `self.handle_namespace_ingress(&mut msg.wire_expr, None)`), and its query ends with nothing
+/// told where a node said why.
+#[cfg(feature = "codec-response")]
+fn names_no_key(response: &crate::wire::ResponseOwned) -> bool {
+    matches!(
+        response.body,
+        crate::wire::ResponseOwnedVariant::CodecZenohErr(_)
+    ) && matches!(id_suffix(&response.keyexpr), (0, None | Some("")))
 }
 
 /// The Interest egress rule — the SSOT for the `NetworkMessage::Interest` arm of
@@ -509,7 +529,7 @@ impl NamespaceIngress {
             #[cfg(feature = "codec-request")]
             NetworkMessage::Request(r) => self.strip(&mut r.keyexpr, None),
             #[cfg(feature = "codec-response")]
-            NetworkMessage::Response(r) => self.strip(&mut r.keyexpr, None),
+            NetworkMessage::Response(r) => names_no_key(r) || self.strip(&mut r.keyexpr, None),
             NetworkMessage::Interest(i) => self.interest_ingress(i),
             #[cfg(feature = "codec-declare")]
             NetworkMessage::Declare(d) => self.declare_ingress(d),
@@ -1054,6 +1074,47 @@ mod tests {
         assert_eq!(literal_prefix(&n, &we), Some("myns/foo/bar".to_string()));
         // aliased (id!=0) -> not prefixed on egress.
         assert_eq!(literal_prefix(&n, &aliased_sender(5, Some("x"))), None);
+    }
+
+    /// An error that names no key keeps to its query both ways: it goes out with no key put on it
+    /// and is kept as it came. The CONTROL is an error on a key, which takes the namespace on and
+    /// off and is dropped outside it, and a reply that names no key, which is dropped. Turned red
+    /// by an error decorated with the namespace alone, or dropped for the key it does not name.
+    #[cfg(feature = "codec-response")]
+    #[test]
+    fn an_error_that_names_no_key_passes_a_namespace_both_ways() {
+        use crate::response_build::{
+            build_response_err, build_response_reply, build_response_timeout_err,
+        };
+        use crate::wire_key::WireKey;
+        use alloc::boxed::Box;
+
+        let mut ing = NamespaceIngress::new(keyed("myns"));
+        let mut kept = |response: &crate::wire::ResponseOwned| {
+            let mut msg = NetworkMessage::Response(Box::new(response.clone()));
+            ing.apply(&mut msg).then(|| match msg {
+                NetworkMessage::Response(r) => suffix_of(&r.keyexpr),
+                _ => unreachable!("a Response stays one"),
+            })
+        };
+
+        let mut timeout = build_response_timeout_err(7, &[0x11]).expect("a timeout");
+        let as_built = timeout.clone();
+        apply_egress_response(&ns("myns"), &mut timeout).expect("nothing to write");
+        assert_eq!(timeout, as_built, "sent as it was built");
+        assert_eq!(kept(&timeout), Some(None), "and kept, with no key");
+
+        let on = |key| WireKey::literal(key).expect("a literal key");
+        let mut named = build_response_err(7, on("demo/a"), b"no").expect("an error on a key");
+        apply_egress_response(&ns("myns"), &mut named).expect("a short key");
+        assert_eq!(suffix_of(&named.keyexpr), Some("myns/demo/a".to_string()));
+        assert_eq!(kept(&named), Some(Some("demo/a".to_string())), "CONTROL");
+        let outside = build_response_err(7, on("other/a"), b"no").expect("an error on a key");
+        assert_eq!(kept(&outside), None, "CONTROL: a key outside");
+
+        let mut keyless = build_response_reply(7, on("demo/a"), b"v").expect("a reply");
+        keyless.keyexpr = timeout.keyexpr.clone();
+        assert_eq!(kept(&keyless), None, "CONTROL: a reply with no key");
     }
 
     #[test]

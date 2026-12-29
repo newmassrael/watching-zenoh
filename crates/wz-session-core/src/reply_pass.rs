@@ -12,7 +12,8 @@
 //! the rows (a publisher's cache answering a history query) would be refused the rest.
 //!
 //! A pass refuses a reply of its own only by its length ([`ReplyError::PayloadTooLarge`],
-//! counted), and never as full.
+//! counted), and never as full; it hands on an Err in that reply's place
+//! ([`ReplyParts::cut_in_place`]).
 
 use crate::bounded::Profile;
 use crate::query_sink::ReplyError;
@@ -41,8 +42,8 @@ impl Passed for Result<(), ReplyError> {
 }
 
 /// Where a responder's replies go when each is to leave as it is made: `pass` is handed every
-/// reply the bounds admit, borrowed, at the call that made it, and keeps nothing of it past the
-/// call unless it copies it. What it answers is the queryable's answer ([`Passed`]).
+/// reply the bounds admit, borrowed, at the call that made it, and an Err in the place of each they
+/// do not, and keeps nothing of it past the call unless it copies it. What it answers is the queryable's answer ([`Passed`]).
 pub struct ReplyPass<F> {
     /// The payload bound the session's creator stated (`MAX_REPLY_PAYLOAD_BYTES`).
     bounds: ReplyBounds,
@@ -65,6 +66,19 @@ impl<F: FnMut(&ReplyParts<'_>) -> R, R: Passed> ReplyPass<F> {
     pub fn refusals(&self) -> ReplyRefusals {
         self.refusals
     }
+
+    /// Count the reply `parts` as refused for its length, and hand on the Err in its place, which
+    /// the bound of the program's replies does not hold: its queryable alone would know otherwise,
+    /// and whoever asked would take the rest for the whole answer.
+    #[cold]
+    #[inline(never)]
+    fn refuse(&mut self, parts: &ReplyParts<'_>) {
+        self.refusals.payload_too_large = self.refusals.payload_too_large.saturating_add(1);
+        if let Some(cut) = parts.cut_in_place() {
+            // One its link does not take is lost as any reply is, and its maker is refused already.
+            let _ = (self.pass)(&cut).passed();
+        }
+    }
 }
 
 impl<F: FnMut(&ReplyParts<'_>) -> R, R: Passed> StagesReplies for ReplyPass<F> {
@@ -72,7 +86,7 @@ impl<F: FnMut(&ReplyParts<'_>) -> R, R: Passed> StagesReplies for ReplyPass<F> {
         // Held as this build's profile holds a reply, so a reply is refused by its length alike
         // on every runtime of the build.
         if let Err(refused) = self.bounds.admit::<Profile>(parts) {
-            self.refusals.payload_too_large = self.refusals.payload_too_large.saturating_add(1);
+            self.refuse(parts);
             return Err(refused);
         }
         (self.pass)(parts).passed()
@@ -299,7 +313,9 @@ mod tests {
     }
 
     /// The payload bound holds a pass as it holds a stage: stated as two, a reply of three is
-    /// refused to the responder and counted, and never handed on; a reply of two is.
+    /// refused to the responder and counted, and an Err handed on in its place; a reply of two is
+    /// handed on as it is. Turned red by a pass that says nothing of the reply it refused, or one
+    /// that holds the Err to the bound.
     #[test]
     fn a_pass_refuses_a_payload_past_the_stated_bound_and_hands_none_of_it_on() {
         let mut limits = SessionLimits::defaults();
@@ -310,11 +326,11 @@ mod tests {
         }
         stated.expect("two is inside the domain");
 
-        let mut handed = 0usize;
-        // The pass borrows the count for as long as it stands, so it stands in this block alone.
+        let mut handed = std::vec::Vec::new();
+        // The pass borrows the list for as long as it stands, so it stands in this block alone.
         let refusals = {
-            let mut pass = ReplyPass::new(ReplyBounds::of(&limits), |_parts: &ReplyParts<'_>| {
-                handed += 1;
+            let mut pass = ReplyPass::new(ReplyBounds::of(&limits), |parts: &ReplyParts<'_>| {
+                handed.push((parts.rid, parts.keyexpr == "a/b", parts.bounded_lengths().0));
             });
             assert_eq!(
                 pass.stage_reply(&put(1, &AnswerParts::put(b"abc"))),
@@ -329,7 +345,14 @@ mod tests {
                 payload_too_large: 1,
             }
         );
-        assert_eq!(handed, 1, "only the reply within the bound was handed on");
+        #[cfg(feature = "query-reply-err")]
+        assert_eq!(
+            handed,
+            [(1, true, ReplyParts::CUT_PAYLOAD.len()), (2, true, 2)],
+            "an Err for the first, and the reply within the bound"
+        );
+        #[cfg(not(feature = "query-reply-err"))]
+        assert_eq!(handed, [(2, true, 2)], "a build with no Err says nothing");
     }
 
     /// A reply made under the lock is refused, whatever it carries, and the refusal says the query

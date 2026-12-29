@@ -1384,6 +1384,19 @@ where
             .map_or(&[], |open| self.staging.bytes(&open.chain))
     }
 
+    /// The bytes staged of the message `frag`, of the slots its `plan` read, would take past the
+    /// longest a chain may reach, which its ingest gives back with the chain; none where it takes
+    /// none there, or begins the message.
+    pub(crate) fn overrun(&self, plan: &IngestPlan, frag: &Fragment<'_>) -> &[u8] {
+        let slot = plan.census.active().and_then(|idx| self.slots.get(idx));
+        slot.and_then(|slot| slot.open.as_ref())
+            .filter(|open| {
+                let (len, most) = (frag.payload.len(), self.config.max_message_bytes);
+                !Self::chain_admits(&self.staging, &open.chain, len, most)
+            })
+            .map_or(&[], |open| self.staging.bytes(&open.chain))
+    }
+
     /// Whether `frag`, of the slots `census` read, would open a chain now that finds no room: no
     /// chain of its channel is open, it begins one (where the session uses fragment markers, it
     /// carries the start marker), the peer is under its quota, and either the staging has no

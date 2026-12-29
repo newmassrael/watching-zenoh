@@ -409,7 +409,7 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
-    #[cfg(not(feature = "keeps-rest"))]
+    #[cfg(wz_waits_in_call)]
     fn ended_a_wait(&self) -> bool {
         on_flow!(self, flow => flow.ended_a_wait())
     }
@@ -614,6 +614,10 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.lost())
     }
 
+    fn part_came(&self) -> bool {
+        on_flow!(self, flow => flow.part_came())
+    }
+
     // Out of line, this entry and `waits_for_buffer`: the turn asks each and so do the readiness
     // facts a wait reads (`crate::session_drive::LinkReadiness`), and a copy of the flow's answer
     // in each is larger than the body and its calls.
@@ -656,6 +660,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     #[cfg(feature = "keeps-rest")]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         on_flow!(self, flow => flow.write_owed_now())
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn read_ahead(&self) -> Option<bool> {
+        on_flow!(self, flow => flow.read_ahead())
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

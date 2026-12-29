@@ -10,7 +10,8 @@
 //!
 //! And a chain of such keys, an end certificate under an intermediate, is presented by a listener
 //! and by a dial of mutual TLS, and a chain of three RSA-4096 certificates is taken from a peer:
-//! the peer is rustls over a connection in memory.
+//! the peer is rustls over a connection in memory. So are chains whose signatures are over SHA-384
+//! or SHA-512 and chains whose keys are P-384.
 #![cfg(all(feature = "rsa", unix))]
 
 use wz_test_panics as _;
@@ -27,6 +28,8 @@ use std::sync::{Arc, MutexGuard};
 
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose,
+    SignatureAlgorithm, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, PKCS_RSA_SHA256,
+    PKCS_RSA_SHA384, PKCS_RSA_SHA512,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
@@ -90,8 +93,19 @@ impl Drop for Scratch {
     }
 }
 
-/// `count` RSA keys of `bits` bits, made by `openssl`: the peer's library makes none.
+/// `count` RSA keys of `bits` bits, made by `openssl`: the peer's library makes none. A
+/// certificate one of them signs is signed over SHA-256.
 fn rsa_keys(name: &str, bits: u32, count: usize) -> Vec<KeyPair> {
+    rsa_keys_signing(name, bits, count, &PKCS_RSA_SHA256)
+}
+
+/// As [`rsa_keys`], each signing certificates by `signing`.
+fn rsa_keys_signing(
+    name: &str,
+    bits: u32,
+    count: usize,
+    signing: &'static SignatureAlgorithm,
+) -> Vec<KeyPair> {
     let dir = Scratch::new(name);
     (0..count)
         .map(|n| {
@@ -103,8 +117,16 @@ fn rsa_keys(name: &str, bits: u32, count: usize) -> Vec<KeyPair> {
                 ),
             );
             let text = std::fs::read_to_string(dir.0.join(&file)).expect("the key openssl wrote");
-            KeyPair::from_pem(&text).expect("an RSA key")
+            KeyPair::from_pem_and_sign_algo(&text, signing).expect("an RSA key")
         })
+        .collect()
+}
+
+/// Elliptic curve keys, each of its algorithm.
+fn ec_keys<const N: usize>(signing: [&'static SignatureAlgorithm; N]) -> Vec<KeyPair> {
+    signing
+        .into_iter()
+        .map(|alg| KeyPair::generate_for(alg).expect("a key"))
         .collect()
 }
 
@@ -244,6 +266,49 @@ impl Chain {
     }
 }
 
+impl Chain {
+    /// Listen for a peer that takes this chain, and serve the peer one exchange.
+    fn listen_for_a_peer(&self) {
+        let network = Network::new();
+        let listener = TlsDial::chain(
+            network.dial(),
+            ChainTrust {
+                identity: Some(self.identity()),
+                roots: None,
+                mutual: false,
+                verify_name: false,
+            },
+        )
+        .with_accept(AcceptBudget {
+            clock: || 0,
+            timeout_ms: 5_000,
+        })
+        .listen(at(0))
+        .expect("the port opens");
+        let client = network.ping(listener.local().port(), self.peer_client());
+        let mut stream = network
+            .until(|| listener.accepted().expect("the listener is sound"))
+            .expect("the client takes the chain");
+        let mut buf = [0u8; 16];
+        let read = network.until(|| stream.try_read(&mut buf).expect("a read"));
+        assert_eq!(read, Some(4));
+        stream.write_all(&buf[..4]).expect("the echo leaves");
+        client.ended().expect("the client verified the chain");
+    }
+
+    /// The chain proves its end both ways: a peer's is taken where it dials and where it listens,
+    /// and this end's by a peer in each place.
+    fn is_taken_by_both_ends(&self) {
+        self.listen_for_a_peer();
+        let presented = self.dial_a_peer(true);
+        assert_eq!(
+            presented.as_deref(),
+            Some(self.presented[0].der().as_ref()),
+            "the server verified the client's own certificate"
+        );
+    }
+}
+
 /// The most the certificates of a chain of two held while a message of this end's was 1,500 bytes.
 const HELD_BY_1500: usize = 1_500 - (4 + 1 + 3) - 2 * 5;
 
@@ -260,38 +325,36 @@ fn a_chain_of_two_rsa_certificates_is_presented_by_a_listener_and_by_a_mutual_di
         chain.len()
     );
 
-    let network = Network::new();
-    let listener = TlsDial::chain(
-        network.dial(),
-        ChainTrust {
-            identity: Some(chain.identity()),
-            roots: None,
-            mutual: false,
-            verify_name: false,
-        },
-    )
-    .with_accept(AcceptBudget {
-        clock: || 0,
-        timeout_ms: 5_000,
-    })
-    .listen(at(0))
-    .expect("the port opens");
-    let client = network.ping(listener.local().port(), chain.peer_client());
-    let mut stream = network
-        .until(|| listener.accepted().expect("the listener is sound"))
-        .expect("the client takes the chain");
-    let mut buf = [0u8; 16];
-    let read = network.until(|| stream.try_read(&mut buf).expect("a read"));
-    assert_eq!(read, Some(4));
-    stream.write_all(&buf[..4]).expect("the echo leaves");
-    client.ended().expect("the client verified the chain");
+    chain.is_taken_by_both_ends();
+}
 
-    let presented = chain.dial_a_peer(true);
-    assert_eq!(
-        presented.as_deref(),
-        Some(chain.presented[0].der().as_ref()),
-        "the server verified the client's own certificate"
-    );
+/// Chains whose every certificate an RSA key signs over SHA-384 or over SHA-512, the root's and the
+/// intermediate's among them, are read, presented and taken. Turned red by a library built without
+/// the hash (`PSA_WANT_ALG_SHA_384`, `PSA_WANT_ALG_SHA_512`).
+#[test]
+fn a_chain_of_rsa_certificates_signed_over_sha_384_or_sha_512_is_taken_by_both_ends() {
+    let _library = library();
+    for (name, signing) in [("sha384", &PKCS_RSA_SHA384), ("sha512", &PKCS_RSA_SHA512)] {
+        Chain::of(&rsa_keys_signing(name, 2048, 3, signing), 2).is_taken_by_both_ends();
+    }
+}
+
+/// A chain of P-384 keys is read, presented and taken, the end's key signing its handshakes.
+/// Turned red by a library built without the curve (`PSA_WANT_ECC_SECP_R1_384`).
+#[test]
+fn a_chain_of_p_384_keys_is_taken_by_both_ends() {
+    let _library = library();
+    Chain::of(&ec_keys([&PKCS_ECDSA_P384_SHA384; 3]), 2).is_taken_by_both_ends();
+}
+
+/// A P-256 end under an authority whose key is P-384, as an authority of the stronger curve issues
+/// one: its own key is the driver's, its issuer's signature the library's. Turned red as the chain
+/// of P-384 keys is, or by a P-256 key the driver no longer takes.
+#[test]
+fn a_p_256_end_under_a_p_384_authority_is_taken_by_both_ends() {
+    let _library = library();
+    let keys = ec_keys([&PKCS_ECDSA_P384_SHA384, &PKCS_ECDSA_P256_SHA256]);
+    Chain::of(&keys, 1).is_taken_by_both_ends();
 }
 
 /// A peer's chain of three RSA-4096 certificates is taken: what a peer sends is bound by the

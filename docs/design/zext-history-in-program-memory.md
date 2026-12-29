@@ -121,9 +121,10 @@ other member of the bundle must then be zero.
   88-byte header and `b` bytes of key, payload, encoding schema and attachment, each padded to 8,
   plus the queues of that ring; `zext_advanced_subscriber_storage_size(1, 0)` is the least the door
   takes (`Z_EINVAL` below it).
-- Overflow, for a sample the ring has no room for: `ZEXT_HISTORY_EVICT_OLDEST` gives up the wait, as
-  the build's span does: what its source holds goes on first, in order, a miss told for each hole given
-  up, and then it. `ZEXT_HISTORY_REFUSE_NEW` neither holds nor delivers it and keeps what is held: the
+- Overflow, for a sample the ring has no room for: `ZEXT_HISTORY_EVICT_OLDEST` gives up the oldest
+  wait, as the build's span does: the hole that the source holding the most waits on is told as a miss
+  and what follows it goes on, in order, until there is room; later holes wait on. An answer that
+  comes before all its source holds goes on at once. `ZEXT_HISTORY_REFUSE_NEW` neither holds nor delivers it and keeps what is held: the
   order of what is delivered is kept, and a sequenced source's refused sample is a hole its recovery
   asks for again, or a miss once given up; a timestamped source's is lost, as zenoh loses a
   timestamped sample its buffer lets go.

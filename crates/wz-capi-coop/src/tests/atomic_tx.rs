@@ -443,7 +443,11 @@ fn an_all_or_none_put_on_a_key_a_full_link_was_not_told_reaches_no_face() {
         let put_on = || {
             peers.each_ref().map(|peer| {
                 peer.seen(|s| {
-                    assert_eq!(s.undeclared_pushes, [], "a put the peer cannot resolve");
+                    assert_eq!(
+                        s.undeclared_pushes,
+                        [] as [wz_session_core::wire_id::ExprId; 0],
+                        "a put the peer cannot resolve"
+                    );
                     let of_key = |(named, rest): &&(_, Option<String>)| {
                         *named == id || rest.as_deref() == Some(TOLD_KEY)
                     };
@@ -508,7 +512,11 @@ fn a_publishers_puts_are_kept_once_the_full_link_was_told_its_key() {
             first(&peers[0]).is_some_and(|(_, rest)| rest.as_deref() == Some(TOLD_KEY))
         });
         assert!(!listener.prepared_stands(filter), "a key sent whole");
-        assert_eq!(keys_told(&peers)[1], [], "CONTROL: the full link");
+        assert_eq!(
+            keys_told(&peers)[1],
+            [] as [u64; 0],
+            "CONTROL: the full link"
+        );
         sim.give_room(full);
         sim.turns_until("the second peer to be told the key", || {
             keys_told(&peers)[1].len() == 1
