@@ -3477,6 +3477,22 @@ impl PushWire<'_> {
     }
 }
 
+/// A publication written for a later send on one link ([`SessionLinkActions::write_put`],
+/// [`SessionLinkActions::write_kept_put`]): how many bytes it is and how it rides, which that send reads
+/// as the publication's own would have ([`SessionLinkActions::send_written_put`]).
+#[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrittenPut {
+    /// The bytes of the network message written.
+    pub len: usize,
+    /// How it rides.
+    pub send: SendAs,
+    /// The QoS the message carries.
+    pub qos: crate::sample::QosLevel,
+    /// What the link's statistics count it as.
+    pub class: crate::stats::NetworkStatsClass,
+}
+
 /// A Put a take kept, as every link it goes to is sent it ([`SessionLinkActions::send_kept`]): the
 /// message its link's dispatch reads, made once of the head the take kept and the payload the put
 /// brings ([`Self::of`]) and handed down by address, so no leg writes a fact of it again.
@@ -11585,6 +11601,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         R::with_mutex_mut(&self.link.link_lease, |slot| *slot = Some(lease));
     }
 
+    /// Tell the admission this link has a place in that it was taken on the listened endpoint in row
+    /// `port`, which holds at most `most` links at once
+    /// ([`crate::link_admission::LinkAdmission::taken_on`]): after its place is installed and before
+    /// its handshake runs. Nothing for a link the node does not guard.
+    #[cfg(all(feature = "link-capacity", target_has_atomic = "ptr"))]
+    pub fn state_taken_on(&self, port: u8, most: u16) {
+        R::with_mutex_mut(&self.link.link_lease, |slot| {
+            if let Some(lease) = slot {
+                lease.taken_on(port, most);
+            }
+        });
+    }
+
     /// The node's answer to the remote's zid, once known; `true` for a link the node does not
     /// guard. See [`crate::link_admission::LinkAdmission::reserve`].
     // Called from the admission of a frame walk alone (`drive::decide_admitted`).
@@ -12336,12 +12365,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(always)]
     fn note_end_word(&self, cause: crate::link::LinkCause, beside: u64) {
         use crate::link::LinkCauseKind;
-        let first = self.end_cause.compare_exchange(
-            0,
-            cause.to_bits() | beside,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+        let first = self.keep_end_word(cause.to_bits() | beside);
         let left = matches!(
             cause.kind,
             LinkCauseKind::ClosedByPeer | LinkCauseKind::Timeout
@@ -12349,11 +12373,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // An end inside a frame is the peer's end of its stream too.
         #[cfg(feature = "call-cause")]
         let left = left || matches!(cause.kind, LinkCauseKind::MidFrame);
-        if first.is_ok() && left {
+        if first && left {
             if let Some(link) = self.link.tx.hold() {
                 link.peer_gone();
             }
         }
+    }
+
+    /// Keep `word` as why the link ended, unless an end was told already; whether it is kept.
+    #[inline(always)]
+    fn keep_end_word(&self, word: u64) -> bool {
+        self.end_cause
+            .compare_exchange(0, word, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// This end lets go of the link for a time that ran out on it with its peer still there: told
+    /// as that, and the link not told that its peer left ([`Self::note_end`]), so its close still
+    /// waits for the room of what it holds.
+    #[cfg(feature = "call-cause")]
+    pub(crate) fn note_given_up(&self) {
+        use crate::link::{LinkCause, LinkCauseKind};
+        let how = crate::transport_refusal::HandshakeLoss::LinkLost;
+        self.keep_end_word(
+            LinkCause::new(LinkCauseKind::Timeout, 0).to_bits()
+                | (u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT),
+        );
     }
 
     /// Why the session's link ended ([`Self::note_end_cause`]); unstated while nothing was told.
@@ -16722,6 +16767,145 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             };
             Some(self.send_push_message(message, put.express, PutAsk::Asked(how)))
         }
+    }
+
+    /// The publication of `parts` written into the room `room` hands for as many bytes as it is
+    /// told, as the network message this link would be handed for it, for a sender that holds it
+    /// until the link may take it and sends it then ([`Self::send_written_put`]). Its key is named by
+    /// its whole text: an id of the session's may be told gone before then, or not told yet. `None`
+    /// where there is no such room, and where this link judges what it sends or rewrites it, which
+    /// is done as it is sent. Nothing is dispatched, and nothing is counted as sent.
+    #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+    pub fn write_put<'o>(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+        room: impl FnOnce(usize) -> Option<&'o mut [u8]>,
+    ) -> Option<WrittenPut> {
+        if self.settles_as_it_sends() {
+            return None;
+        }
+        #[cfg(feature = "group-link-once")]
+        let mut bare = None;
+        #[cfg(feature = "group-link-once")]
+        let parts = PushParts {
+            meta: self.numbered_meta(
+                (0, Some(key.text())),
+                parts.kind,
+                &parts.value,
+                parts.meta,
+                send.reliable,
+                &mut bare,
+            ),
+            ..parts
+        };
+        let write = PushWire {
+            named: (0, Some(key.text())),
+            value: &parts.value,
+            qos: push_qos(parts.meta.qos),
+            form: parts.form()?,
+        };
+        let encode = crate::tx_buf::WireWriter::of(&write, PushWire::write_wire);
+        let out = room(crate::tx_buf::encoded_len(encode))?;
+        let len = crate::tx_buf::over_slice(out, |out| write.write_wire(out)).ok()?;
+        Some(WrittenPut {
+            len,
+            send,
+            qos: write.qos,
+            class: self.push_class(key, parts.kind, parts.value.len(), parts.meta),
+        })
+    }
+
+    /// [`Self::write_put`] of a Put a take kept, whose key's whole text is `text`.
+    #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+    pub fn write_kept_put<'o, B>(
+        &self,
+        text: &str,
+        put: &KeptPut<'_, B>,
+        room: impl FnOnce(usize) -> Option<&'o mut [u8]>,
+    ) -> Option<WrittenPut> {
+        if self.settles_as_it_sends() {
+            return None;
+        }
+        let body = put.message.body;
+        let most =
+            crate::tx_buf::encoded_len(body).saturating_add(crate::lent_push::whole_name_len(text));
+        let out = room(most)?;
+        let by_id = crate::tx_buf::write_body_into(body, out)?;
+        #[cfg(feature = "transport-stats")]
+        let class = {
+            let (kind, meta) = put.parts.read(None);
+            self.push_class(put.parts.key, kind, put.parts.put.value.len(), &meta)
+        };
+        #[cfg(not(feature = "transport-stats"))]
+        let class = crate::stats::NetworkStatsClass::unread();
+        let conduit = put.message.outbound.conduit;
+        Some(WrittenPut {
+            len: crate::lent_push::name_whole(out, by_id, text)?,
+            send: SendAs {
+                reliable: conduit.reliable,
+                express: put.express,
+                priority: conduit.priority,
+            },
+            qos: put.message.outbound.qos,
+            class,
+        })
+    }
+
+    /// Whether a publication is judged by this link's egress gate or rewritten as it is sent, so one
+    /// written before that is not what leaves.
+    #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+    fn settles_as_it_sends(&self) -> bool {
+        #[cfg(wz_egress_gate)]
+        if self.judges_egress() {
+            return true;
+        }
+        self.rewrites_originated_keys()
+    }
+
+    /// Whether the publication `written` leaves on this link in more than one frame, one that fits
+    /// its frame by the last bytes counted among them ([`crate::frame_encode::chain_frames`]): what
+    /// a link that begins no chain has no room for ([`Self::hold_chains`]).
+    #[cfg(all(
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "storage-profile",
+        wz_chain_hold
+    ))]
+    pub fn leaves_in_fragments(&self, written: &WrittenPut) -> bool {
+        let class = crate::reliability::Reliability::from_reliable_bool(written.send.reliable);
+        self.negotiated_tx_limits_for(class)
+            .is_some_and(|(mtu, _)| crate::frame_encode::chain_frames(written.len, mtu) > 1)
+    }
+
+    /// Send `bytes`, a publication written as `written` says, as its own send would have sent it,
+    /// under the way the caller asks for room (`Self::set_room_ask`): refused as
+    /// [`SendWireError::NoRoom`] where the link had none. A chain kept of it is told by its bytes, as
+    /// one of a reply held is ([`Self::send_written_reply`]).
+    #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+    pub fn send_written_put(
+        &self,
+        written: &WrittenPut,
+        bytes: &[u8],
+    ) -> Result<(), SendWireError> {
+        let body = crate::tx_buf::kept_body(bytes);
+        let message = crate::transport_tx::OutboundMessage::publication(
+            written.send.priority,
+            written.send.reliable,
+            written.qos,
+            crate::transport_tx::size_hint(|| bytes.len()),
+            written.class,
+            crate::tx_buf::WireWriter::new(&body),
+        );
+        #[cfg(feature = "tx-kept-chain")]
+        let named =
+            self.set_chain_sender(crate::tx_deadline::of_many_messages(self.chain_sender()));
+        let ask = PutAsk::Asked(PushAsk::Send(EgressAsk::Qos));
+        let sent = self.send_push_message(&message, written.send.express, ask);
+        #[cfg(feature = "tx-kept-chain")]
+        self.set_chain_sender(named);
+        sent.map(|_| ())
     }
 
     /// The caller's own send of the Put or the Del `parts` hold, on `key`, in the one form its

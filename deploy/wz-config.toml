@@ -3124,13 +3124,15 @@ kconfig = "WZ_CAP_LINK_CAPACITY"
 # Off by default: zenoh-pico bounds the links a peer takes by its whole session
 # (`Z_LISTEN_MAX_CONNECTION_NB`), and zenoh by `transport/unicast/max_sessions`. A build without it
 # takes links on every address until the session holds all it may, and the door refuses a statement
-# that names a count. The cooperative engine's; the zenoh-c ABI adds no door and no type.
+# that names a count. The links of an endpoint are counted in the table a session admits its links by
+# (link-admission), whose policy of that name stays as it is. The cooperative engine's; the zenoh-c
+# ABI adds no door and no type.
 basis = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["link-settings"]
+implies = ["link-settings", "link-admission"]
 help = "How many links taken on one listened endpoint a session holds at once, apart from the count of the whole session: the max_links member of the statement of zext_config_set_link_settings and zext_config_set_path. An endpoint that states none takes links until the session holds all it may. A build without it refuses a statement that names one."
 
 [[capability]]
@@ -9943,6 +9945,38 @@ zenoh-c = "off"
 zenoh = "off"
 
 [[policy]]
+id = "callback-reply-waits"
+kind = "bool"
+kconfig = "WZ_POLICY_CALLBACK_REPLY_WAITS"
+default = "on"
+upstream = "Writes a blocking reply in the callback of its query until its link took it, the thread that reads the session held meanwhile (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "timing"
+on_node = "session"
+since = 2
+help = '''
+What becomes of a reply made inside its query's callback, on the thread that
+reads the session, once its link has no room for it and the session holds as
+many replies as it may. On, as zenoh-pico, it waits there for as long as the
+link's peer goes on taking what it was sent, and is refused once that stood
+still for the whole of the session's wait before close; the replies after it to
+that peer are refused at once until it takes something again. The links nothing
+else reads are read on meanwhile and nothing of them is handed over, so no
+callback runs inside another. Off, it is refused at once, so no callback is held up by a
+peer that is slow, and its query is answered by an error before its Final.
+In a step the program makes on its own cycle (zext_session_step) it is refused
+at once either way. A reply made outside every callback waits either way, and so does each send of a
+build without reader-never-waits, which ends in its call.
+'''
+
+[policy.original_default]
+# zenoh's reply waits for a batch of the link's pipeline too, as each of its blocking messages does
+# (`io/zenoh-transport/src/common/pipeline.rs` @ `pub(crate) fn push_network_message(`).
+zenoh-pico = "on"
+
+[[policy]]
 id = "send-without-link"
 kind = "choice"
 kconfig = "WZ_POLICY_SEND_WITHOUT_LINK"
@@ -14084,6 +14118,7 @@ tcp-keepalive = "on"
 udp-interface-bind = "address"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "on"
+callback-reply-waits = "on"
 send-without-link = "refuse"
 declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
@@ -14211,6 +14246,7 @@ tcp-keepalive = "on"
 udp-interface-bind = "address"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "on"
+callback-reply-waits = "on"
 send-without-link = "refuse"
 declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"

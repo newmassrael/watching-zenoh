@@ -22,14 +22,17 @@
 
 use core::marker::PhantomData;
 
+#[cfg(feature = "group-port-kept")]
+use wz_runtime_coop::group_transport::GroupsApart;
 use wz_runtime_coop::group_transport::{
-    GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupRx, GroupsApart, JoinedGroup, RxBytes,
+    GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupRx, JoinedGroup, RxBytes,
 };
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
+#[cfg(feature = "multicast-beside-unicast")]
+use wz_runtime_posix::multicast::links_read_their_own;
 use wz_runtime_posix::multicast::{
-    bind_link, links_read_their_own, HostGroupTransport, IfaceRule, Loopback, MulticastError,
-    SocketConfig,
+    bind_link, HostGroupTransport, IfaceRule, Loopback, MulticastError, SocketConfig,
 };
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 #[cfg(feature = "multicast-loopback")]
