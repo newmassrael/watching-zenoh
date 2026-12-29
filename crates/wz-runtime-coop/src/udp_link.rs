@@ -2512,7 +2512,7 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
     fn error_code(error: &Self::Error) -> Option<i32> {
         match error {
             PortPeerError::Socket(error) => S::error_code(error),
-            PortPeerError::Unbound => None,
+            PortPeerError::Unbound | PortPeerError::Replaced => None,
         }
     }
 
