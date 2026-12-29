@@ -1776,7 +1776,8 @@ impl<H> PortRows<H> {
     }
 
     /// What wakes the reader of the link of `port` that the answer to the Open of the one whose reader
-    /// `opening` wakes puts an end to ([`Self::opened`]): another of that one's peer at the address.
+    /// `opening` wakes puts an end to ([`Self::opened`]): another of that one's peer at the address,
+    /// but none for one the peer closed before it opened, which never was up.
     fn beside(&self, port: u32, opening: &core::task::Waker) -> Option<core::task::Waker> {
         let own = self.peers.iter().find(|row| {
             row.port == port
@@ -1792,6 +1793,7 @@ impl<H> PortRows<H> {
                     && row.port == port
                     && row.peer == own.peer
                     && row.stage != PeerStage::Replaced
+                    && !row.given_up()
             })?
             .waker
             .clone()
@@ -3778,6 +3780,15 @@ mod tests {
             assert_eq!(rows.route(0, PEER, got), Route::Row(1), "{got:?}");
         }
         assert!(rows.holds_for(old), "it reads the Close");
+        for share in [old, new] {
+            let waker = core::task::Waker::from(std::sync::Arc::new(Wakes::default()));
+            rows.row_mut(share).expect("its row").waker = Some(waker);
+        }
+        let opening = rows.row(new).and_then(|row| row.waker.clone());
+        assert!(
+            rows.beside(0, &opening.expect("its waker")).is_none(),
+            "a link that never was up is ended by nobody's opening"
+        );
         assert_eq!(rows.forget(old).0, None, "another link stands there");
         assert_eq!(rows.forget(new).0, Some(PEER));
     }
