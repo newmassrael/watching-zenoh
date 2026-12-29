@@ -185,8 +185,10 @@ pub struct LinkTimes {
 
 /// What the time an open of an endpoint is given counts from: its dial, the handshake having what
 /// that left of it, or each of the two from its own beginning, so that a connection slow to come
-/// leaves the handshake no less. Only a build with `link-times` tells them apart, and holds which;
-/// in another each has the whole time and this is empty.
+/// leaves the handshake no less. The first bounds the whole of what it opens, and so its dials by the
+/// time the open's retry has too; the second reads that time between the rounds of its dials, each
+/// endpoint of a round having its own. Only a build with `link-times` tells them apart, and holds
+/// which; in another each has the whole time and this is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenCounts {
     #[cfg(feature = "link-times")]
@@ -596,7 +598,9 @@ impl PaceRule {
 pub enum OpenRetry {
     /// Each endpoint is dialled once.
     Once,
-    /// Again until this many milliseconds after the open, when a dial under way is given up too.
+    /// Again until this many milliseconds after the open: no round of dials begins past them. A
+    /// dial under way then is given up in zenoh's dialect alone, whose original bounds its whole
+    /// connect ([`OpenCounts`]).
     For {
         /// The bound, in milliseconds.
         ms: u64,
@@ -1180,6 +1184,7 @@ struct LinkData {
     /// Whether the time the open's retry has bounds the dials: until the link was up, and never of
     /// the endpoints of a node looked up ([`UnicastLink::walk_over`]), which are dialled once it is
     /// found, however long that took of it, nor of a face told so ([`UnicastLink::own_dial_time`]).
+    /// Read by `Self::bounds_dials`, as only zenoh's dialect bounds any.
     bounded: bool,
     /// The pace of the open's retry, counted from its open.
     pace: RetryPace,
@@ -1430,13 +1435,18 @@ impl LinkData {
         let _ = now_us;
     }
 
-    /// When a deadline set at `now_us` passes. Before the link was ever up that is never later than
-    /// the time its open's retry has (`RetryPace::until_us`), which bounds the dial under way as it
-    /// does the wait before the next, as zenoh bounds its whole connect
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `let res = tokio::time::timeout(timeout, async {`) and zenoh-pico states of its own
-    /// (`vendor/zenoh-pico/docs/config.rst` @
-    /// `Zenoh-Pico tries them until one succeeds or the configured timeout expires.`).
+    /// Whether the time the open's retry has bounds the dial under way as it does the wait before the
+    /// next, as zenoh bounds its whole connect (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `let res = tokio::time::timeout(timeout, async {`). zenoh-pico reads that time between the
+    /// rounds of its dials alone, so an endpoint that answers nothing keeps none after it from its
+    /// dial (`vendor/zenoh-pico/src/net/session.c` @
+    /// `if (!_z_backoff_sleep(&now, timeout_ms, &sleep_ms)) {`).
+    fn bounds_dials(&self) -> bool {
+        self.times.counts.is_from_dial() && self.bounded
+    }
+
+    /// When a deadline set at `now_us` passes: never later than the time the open's retry has
+    /// (`RetryPace::until_us`) where that bounds the dials (`Self::bounds_dials`).
     // Out of line: each report of a dial inlined it whole.
     #[inline(never)]
     fn deadline_from(&self, now_us: u64) -> u64 {
@@ -1456,7 +1466,7 @@ impl LinkData {
         } else {
             deadline_us
         };
-        if self.bounded {
+        if self.bounds_dials() {
             deadline_us.min(self.pace.until_us)
         } else {
             deadline_us
@@ -1668,12 +1678,16 @@ impl UnicastLink {
     }
 
     /// Have each try of the open's retry that is refused, whatever for, be followed by the next at
-    /// the retry's pace ([`Self::end_retry`] ends nothing): what an open that returns without its
-    /// links asks. No caller is left for the refusal to answer, and an answer that reads as refused
-    /// need not be the node's own fault: over a carrier that lost its OpenAck, a node sends its next
-    /// message where that answer should come. Asked before the open.
+    /// the retry's pace ([`Self::end_retry`] ends nothing), and a retry bounded in time go on without
+    /// end: what an open that returns without its links asks. No caller is left for the refusal, or
+    /// for the end of that time, to answer, and an answer that reads as refused need not be the
+    /// node's own fault: over a carrier that lost its OpenAck, a node sends its next message where
+    /// that answer should come. An endpoint tried once stays so. Asked before the open.
     pub fn dial_behind(&mut self) {
         self.data.behind = true;
+        if let OpenRetry::For { .. } = self.data.times.retry {
+            self.data.times.retry = OpenRetry::Endless;
+        }
     }
 
     /// Whether the open's retry goes on past a refusal ([`Self::dial_behind`]).
@@ -2471,7 +2485,8 @@ impl UnicastLink {
     }
 
     /// The event that takes the walk over the endpoints on to `row` at `now_us`, by `from`:
-    /// that endpoint dialled while there is one and the open's retry has time; past the last,
+    /// that endpoint dialled while there is one, and, where the open's retry bounds the dials
+    /// (`LinkData::bounds_dials`), while that has time; past the last,
     /// before the link was ever up, a wait of the open's retry while it lasts; then a wait counted
     /// from `now_us` when the session dials again, and its end otherwise, or the life's rest where
     /// the session goes on without it. A taken face walks nowhere: it goes; an added one goes once
@@ -2500,8 +2515,8 @@ impl UnicastLink {
         if self.data.is_reopened() {
             return self.reopen_again(now_us, from);
         }
-        // Past the time the open's retry has, an endpoint left has none.
-        let spent = self.data.bounded && self.data.pace.is_past(now_us);
+        // Past the time that bounds the dials, an endpoint left has none.
+        let spent = self.data.bounds_dials() && self.data.pace.is_past(now_us);
         let row = if spent { usize::MAX } else { row };
         if row < self.walk_end() {
             self.dial_row(row);
