@@ -3181,12 +3181,14 @@
 "wz-capi-coop:tests::group_rules:::8eb0dba0 interceptors" = ""
 
 # A group governed by the session's traffic policy, in both directions, with the rate, overwrite
-# and query kinds the rules judge on it, a get of its members' tokens among them.
+# and query kinds the rules judge on it, a get of its members' tokens among them, and what a get's
+# report notes of it (`link-report`).
 "wz-capi-coop:tests::group_rules:::9822528a" = "wz-capi-coop|hook|tests::group_rules::|"
 "wz-capi-coop:tests::group_rules:::9822528a access-acl-multicast" = ""
 "wz-capi-coop:tests::group_rules:::9822528a access-downsampling" = ""
 "wz-capi-coop:tests::group_rules:::9822528a access-qos-overwrite" = ""
 "wz-capi-coop:tests::group_rules:::9822528a app-transport" = ""
+"wz-capi-coop:tests::group_rules:::9822528a link-report" = ""
 "wz-capi-coop:tests::group_rules:::9822528a liveliness-get" = ""
 "wz-capi-coop:tests::group_rules:::9822528a query" = ""
 "wz-capi-coop:tests::group_rules:::9822528a queryable" = ""
