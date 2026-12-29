@@ -592,41 +592,43 @@ unsafe fn copy_run(
     terminated: bool,
     take: bool,
 ) -> ZResult {
-    let Some(view) = src.as_ref() else {
-        return if dst.is_null() {
-            Z_ERR_NULL
-        } else {
-            refuse_owned(dst.cast())
+    guarded(|| {
+        let Some(view) = src.as_ref() else {
+            return if dst.is_null() {
+                Z_ERR_NULL
+            } else {
+                refuse_owned(dst.cast())
+            };
         };
-    };
-    // The copy is a constructor's ([`slice_from`]): a view of no bytes, one that starts nowhere
-    // among them, is copied empty, as zenoh-pico copies it whatever its start
-    // (`vendor/zenoh-pico/src/collections/slice.c` @
-    // `assert(src->len == 0 || src->start != NULL);`), and one that counts bytes at no start is
-    // refused.
-    let mode = if terminated {
-        SliceMode::STRING_COPY
-    } else {
-        SliceMode::SLICE_COPY
-    };
-    let rc = slice_from(
-        dst.cast(),
-        view._start,
-        view._len,
-        None,
-        core::ptr::null_mut(),
-        mode,
-    );
-    if rc == Z_OK && take {
-        (*src)._start = core::ptr::null();
-        (*src)._len = 0;
-        if !terminated {
-            // A slice's writable loan is of an owned slice or a view, each of four words: what it is
-            // of is no value any more, a slice of no bytes among them.
-            (*src.cast::<z_owned_slice_t>())._pad[EMPTY_MARK_AT] = core::ptr::null_mut();
+        // The copy is a constructor's ([`slice_from`]): a view of no bytes, one that starts nowhere
+        // among them, is copied empty, as zenoh-pico copies it whatever its start
+        // (`vendor/zenoh-pico/src/collections/slice.c` @
+        // `assert(src->len == 0 || src->start != NULL);`), and one that counts bytes at no start is
+        // refused.
+        let mode = if terminated {
+            SliceMode::STRING_COPY
+        } else {
+            SliceMode::SLICE_COPY
+        };
+        let rc = slice_from(
+            dst.cast(),
+            view._start,
+            view._len,
+            None,
+            core::ptr::null_mut(),
+            mode,
+        );
+        if rc == Z_OK && take {
+            (*src)._start = core::ptr::null();
+            (*src)._len = 0;
+            if !terminated {
+                // A slice's writable loan is of an owned slice or a view, each of four words: what it is
+                // of is no value any more, a slice of no bytes among them.
+                (*src.cast::<z_owned_slice_t>())._pad[EMPTY_MARK_AT] = core::ptr::null_mut();
+            }
         }
-    }
-    rc
+        rc
+    })
 }
 /// Build an empty payload (pico `z_bytes_empty`).
 #[no_mangle]
@@ -657,7 +659,7 @@ pub unsafe extern "C" fn z_string_from_str(
     deleter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     context: *mut c_void,
 ) -> ZResult {
-    slice_from(
+    slice_door(
         str_out.cast(),
         value as *const u8,
         0,
@@ -673,6 +675,21 @@ pub(crate) unsafe fn store_owned_bytes(
     made: Result<ByteBuf, NoRoom>,
 ) -> ZResult {
     store_bytes(dst, made)
+}
+
+/// [`slice_from`] as the whole answer of a door.
+///
+/// # Safety
+/// As [`slice_from`]'s.
+unsafe fn slice_door(
+    out: *mut c_void,
+    data: *const u8,
+    len: usize,
+    deleter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    context: *mut c_void,
+    mode: SliceMode,
+) -> ZResult {
+    guarded(|| slice_from(out, data, len, deleter, context, mode))
 }
 
 /// Put in `dst` a slice, or a `text` a string's terminator ends, of the `len` bytes of `from` at
@@ -826,7 +843,7 @@ unsafe fn slice_from(
     context: *mut c_void,
     mode: SliceMode,
 ) -> ZResult {
-    guarded(|| {
+    guard_val(|| {
         // A door that takes the caller's buffer took it with the call, so its deleter is owed on
         // every path, a refusal included; the other doors hand none.
         let release = Release::new(deleter, data as *mut c_void, context);
@@ -935,7 +952,7 @@ pub unsafe extern "C" fn z_bytes_copy_from_buf(
     data: *const u8,
     len: usize,
 ) -> ZResult {
-    slice_from(
+    slice_door(
         bytes.cast(),
         data,
         len,
@@ -951,7 +968,7 @@ pub unsafe extern "C" fn z_bytes_copy_from_str(
     bytes: *mut z_owned_bytes_t,
     value: *const c_char,
 ) -> ZResult {
-    slice_from(
+    slice_door(
         bytes.cast(),
         value.cast(),
         0,
@@ -1037,7 +1054,7 @@ pub unsafe extern "C" fn z_bytes_from_static_str(
     bytes: *mut z_owned_bytes_t,
     value: *const c_char,
 ) -> ZResult {
-    slice_from(
+    slice_door(
         bytes.cast(),
         value.cast(),
         0,
@@ -1231,7 +1248,7 @@ pub unsafe extern "C" fn z_view_slice_from_buf(
     data: *const u8,
     len: usize,
 ) -> ZResult {
-    slice_from(
+    slice_door(
         slice.cast(),
         data,
         len,
@@ -1415,7 +1432,14 @@ pub unsafe extern "C" fn z_bytes_copy_from_slice(
         if slice.is_null() {
             return Z_ERR_NULL;
         }
-        z_bytes_copy_from_buf(bytes, (*slice)._start, (*slice)._len)
+        slice_from(
+            bytes.cast(),
+            (*slice)._start,
+            (*slice)._len,
+            None,
+            core::ptr::null_mut(),
+            SliceMode::BYTES_COPY,
+        )
     })
 }
 
@@ -1505,7 +1529,7 @@ pub unsafe extern "C" fn z_bytes_from_str(
     deleter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     context: *mut c_void,
 ) -> ZResult {
-    slice_from(
+    slice_door(
         bytes.cast(),
         value as *const u8,
         0,
@@ -1577,7 +1601,7 @@ pub unsafe extern "C" fn z_slice_copy_from_buf(
     data: *const u8,
     len: usize,
 ) -> ZResult {
-    slice_from(
+    slice_door(
         slice.cast(),
         data,
         len,
@@ -1606,7 +1630,7 @@ pub unsafe extern "C" fn z_slice_from_buf(
     deleter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     context: *mut c_void,
 ) -> ZResult {
-    slice_from(
+    slice_door(
         slice.cast(),
         data,
         len,
@@ -1625,7 +1649,7 @@ pub unsafe extern "C" fn z_slice_from_buf(
 /// `slice` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_empty(slice: *mut z_owned_slice_t) {
-    let _ = guarded(|| {
+    let _ = crate::ffi::catch(|| {
         if slice.is_null() {
             return Z_ERR_NULL;
         }
@@ -1650,7 +1674,7 @@ pub unsafe extern "C" fn z_slice_is_empty(slice: *const z_loaned_slice_t) -> boo
 /// `str_out` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_string_empty(str_out: *mut z_owned_string_t) {
-    let _ = guarded(|| {
+    let _ = crate::ffi::catch(|| {
         if str_out.is_null() {
             return Z_ERR_NULL;
         }
@@ -1678,7 +1702,7 @@ pub unsafe extern "C" fn z_string_copy_from_str(
     str_out: *mut z_owned_string_t,
     value: *const c_char,
 ) -> ZResult {
-    slice_from(
+    slice_door(
         str_out.cast(),
         value.cast(),
         0,
@@ -1700,7 +1724,7 @@ pub unsafe extern "C" fn z_string_copy_from_substr(
     value: *const c_char,
     len: usize,
 ) -> ZResult {
-    slice_from(
+    slice_door(
         str_out.cast(),
         value.cast(),
         len,
@@ -1756,7 +1780,7 @@ pub unsafe extern "C" fn z_view_string_from_str(
     str_out: *mut z_view_string_t,
     value: *const c_char,
 ) -> ZResult {
-    slice_from(
+    slice_door(
         str_out.cast(),
         value.cast(),
         0,
@@ -1778,7 +1802,7 @@ pub unsafe extern "C" fn z_view_string_from_substr(
     value: *const c_char,
     len: usize,
 ) -> ZResult {
-    slice_from(
+    slice_door(
         str_out.cast(),
         value.cast(),
         len,

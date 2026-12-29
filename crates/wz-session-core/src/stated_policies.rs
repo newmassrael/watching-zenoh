@@ -14,6 +14,7 @@
 use core::mem::size_of;
 
 use crate::policy::{SessionPolicy, POLICIES, POLICY_COUNT};
+use crate::policy_binding::PolicyEntry;
 use crate::policy_document::{admitted_place, PolicySet};
 
 /// How many bytes keep a bit for each policy.
@@ -65,7 +66,7 @@ impl Layered {
 
     /// Each place this states, in the order of the table. Walked a word at a time: a layer states few
     /// of the many it has a bit for.
-    fn places(self) -> impl Iterator<Item = usize> {
+    fn places(self) -> impl Iterator<Item = usize> + Clone {
         (0..BYTES).step_by(WORD).flat_map(move |byte| {
             let mut left = self.word(byte);
             core::iter::from_fn(move || {
@@ -196,6 +197,12 @@ impl StatedPolicies {
     /// Whether the document states a policy.
     pub fn document_states(&self) -> bool {
         self.document != Layered::NONE
+    }
+
+    /// The ids of the policies the document or a door of the caller states, in the table's order.
+    pub fn stated_ids(&self) -> impl Iterator<Item = &'static str> + Clone + use<> {
+        let places = self.document.with(self.doors).places();
+        places.filter_map(|place| POLICIES.get(place).map(PolicyEntry::id))
     }
 
     /// The policies the document states and no door of the caller does, each at its value: for a
@@ -330,6 +337,11 @@ mod tests {
                 assert_eq!(alone.value_in(snapshot), *own);
                 assert_eq!(stated.of_doors().value_of(both.id()), Some(*high));
                 assert_eq!(stated.of_doors().len(), 1);
+                assert_eq!(
+                    stated.stated_ids().collect::<Vec<_>>(),
+                    [both.id(), alone.id()],
+                    "each once, in the table's order"
+                );
                 assert_eq!(stated.of_document().value_of(alone.id()), Some(*own));
                 assert_eq!(stated.of_document().len(), 1);
             }

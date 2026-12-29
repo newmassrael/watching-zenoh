@@ -70,7 +70,10 @@ extern "C" {
  * link tells whether it was the key or the identity.
  *
  * zp_config_get hands back an endpoint as the program wrote it, its psk
- * included. No log line, report or locator told to a peer holds the key.
+ * included. No locator told to a peer holds the key. A log line shows the key's
+ * length in its place where it is written under psk, under a name that is none
+ * of an endpoint's, or under no name; a key written as the value of another of
+ * an endpoint's names (iface=KEY) is shown there as that name's value is.
  * Requires: link-tls-psk; a dtls link: link-dtls; min_tls_version=1.2:
  * link-tls-psk-legacy-suite. */
 
@@ -222,11 +225,13 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * named.
  * PATH_AND_PEERS makes them two conditions that must both hold: the link of
  * the set, and a peer the table names on the set's links or one it does not
- * name at all. REGISTERED_ONLY, with PATH_AND_PEERS alone, admits only the
- * peers the table names. HEAR_ALL, a subscriber's alone, declares it to the
- * links of its set but hears a sample from every link. The rule is fixed at
- * the declaration, against the table as it stands then. EVERY_LINK, and a
- * token's link_rule, are there since revision @abi-revision(every-link).
+ * name at all. A set that names no link's slot limits no link, and one that
+ * names no peer of the table, or every one, limits no peer. REGISTERED_ONLY,
+ * with PATH_AND_PEERS alone, admits only the peers the table names. HEAR_ALL,
+ * a subscriber's alone, declares it to the links of its set but hears a sample
+ * from every link. The rule is fixed at the declaration, against the table as
+ * it stands then. EVERY_LINK, and a token's link_rule, are there since
+ * revision @abi-revision(every-link).
  *
  * A bit no rule names, and any rule in a build without entity-link-rules, is
  * ZEXT_ERR_UNSUPPORTED; REGISTERED_ONLY without PATH_AND_PEERS, HEAR_ALL of
@@ -501,13 +506,17 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * link has room or its peer acknowledged nothing for that wait, once for a peer
  * that stopped: the next such replies to it are refused at once until it takes
  * more. The session's other links are read meanwhile, and what they brought is
- * handed to the callbacks after. With the policy off it is refused at once, and
- * so it is, whatever the policy, in a step the program makes with
- * zext_session_step, which waits for no room, and where the library has no
- * thread to read the other links meanwhile. A program with more to answer keeps the query with z_query_clone
- * and answers from a thread of its own. A reply such a thread makes to a query a link brought waits
- * for as long as the peer's host tells of more it took within each wait. It is
- * refused between one and two of its waits after the last byte
+ * handed to the callbacks after. That holds however many links the session has.
+ * @arm(single-threaded)
+ * The library has no thread of its own to read them: the reply that waits reads
+ * them itself, in the zp_read or zp_spin_once its callback runs in.
+ * @arm-end
+ * With the policy off it is refused at once, and so it is, whatever the policy,
+ * in a step the program makes with zext_session_step, which waits for no room.
+ * A program with more to answer keeps the query with z_query_clone and answers
+ * from a thread of its own. A reply such a thread makes to a query a link
+ * brought waits for as long as the peer's host tells of more it took within
+ * each wait. It is refused between one and two of its waits after the last byte
  * the peer acknowledged: its wait is send_ms as above, or, where the link states
  * none, 5 seconds whatever the lease, so 5 to 10 seconds after that byte; under
  * the tx-no-progress-deadline policy it is the policy's window where that is
@@ -1024,9 +1033,12 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * it. A reply refused for want of room is counted as its answer ends, and not
  * at all where the program made it again, the same in all it states, and it
  * went; one past those of a query the library knows at once
- * (zext_link_settings_t) is counted as it is refused. A link that comes back is
- * a new link and starts at 0, and messages_lost_every_life goes on across the
- * links one dial brought up; a group's member reports its group's link. */
+ * (zext_link_settings_t) is counted as it is refused. Two replies of a query
+ * that state the same, byte for byte, are one here: where one was refused and
+ * the other went, none is counted, and the answer is told whole, as it holds
+ * all that was said. A link that comes back is a new link and starts at 0, and
+ * messages_lost_every_life goes on across the links one dial brought up; a
+ * group's member reports its group's link. */
 typedef struct zext_link_facts_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu

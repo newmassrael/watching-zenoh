@@ -436,30 +436,27 @@ fn the_pools_are_kept_while_a_sink_is_set_on_the_log_they_hold() {
 /// session gives is told by its name and refuses the open; and no value of either is told. Turned
 /// red by a member stepped over in silence, by a line told of a document alone or of the first
 /// session's alone, by a line of each name, or by a line that holds a value.
-#[cfg(all(
-    feature = "config-document",
-    feature = "peer",
-    feature = "link-tcp",
-    feature = "app-transport",
-    feature = "time-base",
-    feature = "session-step",
-    feature = "config-drive"
-))]
+#[cfg(all(feature = "config-document", feature = "peer", feature = "tls-mbedtls"))]
 #[test]
 fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
-    use streams::{Answers, Streams};
     use wz_capi_pico::config_policy::zext_config_apply_document;
     use wz_capi_pico::result::ZEXT_ERR_UNSUPPORTED;
     use wz_capi_pico::{
         z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-        z_owned_session_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+        z_owned_session_t, zp_config_insert, Z_CONFIG_LISTEN_KEY,
+        Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
     };
 
     let _alone = alone();
     let kept = Kept::leaked();
     set(kept);
     assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
-    let streams = Streams::new();
+    // A chain no handshake could present: the open refuses it past its reading of the config, with
+    // nothing bound.
+    let files = scratch::Scratch::new("config-told");
+    let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
+    let chain = files.file("chain.pem", &format!("{}\n", cert.trim_end()).repeat(64));
+    let key = files.file("key.pem", &key);
     let text = |text: &str| std::ffi::CString::new(text).expect("no NUL");
     let told = || {
         wz_session_core::diag::flush();
@@ -469,10 +466,9 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
     };
     // How many lines stood as the open began.
     let handed = Cell::new(0);
-    // What the open of a config of `document` and `keys` answered: its dial is refused, so none
+    // What the open of a config of `document` and `keys` answered: its chain is refused, so none
     // stays open.
     let open = |document: &str, keys: &[(u8, &str)]| {
-        streams.answer_dials(streams.next_session(), Streams::LOCATOR, Answers::Refused);
         // SAFETY: a fresh config, moved into the open, texts live for their calls, and a session
         // the failed open left unopened.
         unsafe {
@@ -484,13 +480,17 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
                 Z_OK,
                 "{document}"
             );
-            let dialled = zp_config_insert(loaned, Z_CONFIG_CONNECT_KEY, Streams::LOCATOR.as_ptr());
-            assert_eq!(dialled, Z_OK);
+            for (key, value) in [
+                (Z_CONFIG_LISTEN_KEY, c"tls/127.0.0.1:7447"),
+                (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, &chain),
+                (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, &key),
+            ] {
+                assert_eq!(zp_config_insert(loaned, key, value.as_ptr()), Z_OK);
+            }
             for (key, value) in keys {
                 assert_eq!(zp_config_insert(loaned, *key, text(value).as_ptr()), Z_OK);
             }
             handed.set(told().len());
-            streams.carry(&mut cfg);
             let mut session: z_owned_session_t = std::mem::zeroed();
             z_open(&mut session, z_config_move(&mut cfg), std::ptr::null())
         }
@@ -498,14 +498,14 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
     assert_ne!(
         open("{ transport: { unicast: null } }", &[]),
         Z_OK,
-        "the dial is refused"
+        "the chain is refused"
     );
     assert_eq!(told(), [], "CONTROL: a document that states nothing unread");
 
     const UNREAD: &str = "{ adminspace: { enabled: true }, \
                             transport: { unicast: { accept_pending: 4711 } } }";
     for session in 0..2 {
-        assert_ne!(open(UNREAD, &[]), Z_OK, "the dial is refused");
+        assert_ne!(open(UNREAD, &[]), Z_OK, "the chain is refused");
         assert_eq!(handed.get(), session, "the document alone tells nothing");
         let told = told();
         assert_eq!(told.len(), session + 1, "{told:?}");
@@ -531,11 +531,160 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
         Some(
             &[(
                 ZEXT_LOG_LEVEL_WARN,
-                "z_open: this library does not protect a session by transport/auth, \
-                 Z_CONFIG_USER_KEY, Z_CONFIG_PASSWORD_KEY, which its config asks for"
+                "z_open: the config asks for what no session of this library protects by: \
+                 transport/auth/usrpwd/user, Z_CONFIG_USER_KEY, Z_CONFIG_PASSWORD_KEY"
                     .to_owned()
             )][..]
         )
+    );
+    unset();
+}
+
+/// The settings an open took and no reader reads are told as it opens, each kind in a line: the keys
+/// by their numbers, a mode the listener overrides, a key of an endpoint its link does not read, a
+/// policy and a limit of a machine this build has not, and the attributes of a thread; and no value
+/// of any. Turned red by any of them stepped over in silence, or by a line that holds a value.
+#[cfg(all(feature = "config-document", feature = "peer", feature = "tls-mbedtls"))]
+#[test]
+fn an_open_tells_the_sink_each_setting_no_reader_reads() {
+    use wz_capi_pico::config_policy::zext_config_apply_document;
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
+        z_open_options_t, z_owned_config_t, z_owned_session_t, zp_config_insert,
+        Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY,
+        Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
+    };
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    // A chain no handshake could present: the open refuses it past what it tells, with nothing
+    // bound.
+    let files = scratch::Scratch::new("settings-told");
+    let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
+    let chain = files.file("chain.pem", &format!("{}\n", cert.trim_end()).repeat(64));
+    let key = files.file("key.pem", &key);
+    // The attributes of no thread: the open reads no more of them than that they are there.
+    #[cfg(feature = "multi-thread")]
+    let mut attributes = std::mem::MaybeUninit::<wz_capi_pico::sync::z_task_attr_t>::zeroed();
+    // SAFETY: a fresh config, moved into the open, texts and options live for their calls, and a
+    // session the failed open left unopened.
+    unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        let loaned = z_config_loan_mut(&mut cfg);
+        let document = c"{ zext: { policies: { 'routing-face-drive': 'one-task' }, \
+                           limits: { ROUTER_MAX_TOKENS: 4711 } } }";
+        assert_eq!(zext_config_apply_document(loaned, document.as_ptr()), Z_OK);
+        for (key, value) in [
+            (Z_CONFIG_MODE_KEY, c"client"),
+            (
+                Z_CONFIG_LISTEN_KEY,
+                c"tls/127.0.0.1:7447#verify_name_on_connect=4711",
+            ),
+            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, &chain),
+            (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, &key),
+            (Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY, c"/4711"),
+            (0x46, c"udp/224.0.0.224:4711"),
+        ] {
+            assert_eq!(zp_config_insert(loaned, key, value.as_ptr()), Z_OK);
+        }
+        // The key of limits, which a build without `config-limits` refuses.
+        #[cfg(feature = "config-limits")]
+        assert_eq!(
+            zp_config_insert(loaned, 0xC0, c"ROUTER_MAX_QUERYABLES=4711".as_ptr()),
+            Z_OK
+        );
+        let mut options: z_open_options_t = std::mem::zeroed();
+        z_open_options_default(&mut options);
+        #[cfg(feature = "multi-thread")]
+        {
+            options.executor_task_attributes = attributes.as_mut_ptr();
+        }
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        let opened = z_open(&mut session, z_config_move(&mut cfg), &options);
+        assert_ne!(opened, Z_OK, "the chain is refused");
+    }
+    wz_session_core::diag::flush();
+    let told = kept.messages("session");
+    let mut expected = vec![
+        "z_open: the config holds keys this session does not read: 0x54, 0x46",
+        "z_open: the config listens, so the session is a peer, whatever Z_CONFIG_MODE_KEY says",
+        "the endpoint tls/127.0.0.1:7447: the key `verify_name_on_connect` is passed over, unread",
+        "z_open: the config states policies this build has not: routing-face-drive",
+        "z_open: the config's document states limits this build has not: ROUTER_MAX_TOKENS",
+    ];
+    if cfg!(feature = "config-limits") {
+        expected.push(
+            "z_open: ZEXT_CONFIG_LIMITS_KEY states limits this build has not: ROUTER_MAX_QUERYABLES",
+        );
+    }
+    if cfg!(feature = "multi-thread") {
+        expected.push("z_open: the task attributes it is handed are not read");
+    }
+    let lines: Vec<&str> = told.iter().map(|(_, line)| line.as_str()).collect();
+    assert_eq!(lines.get(..expected.len()), Some(&expected[..]), "{told:?}");
+    assert!(!lines.iter().any(|line| line.contains("4711")), "{told:?}");
+
+    // The two starts of a task, asked of no session, which they refuse once they told.
+    #[cfg(feature = "multi-thread")]
+    {
+        use wz_capi_pico::{zp_start_lease_task, zp_start_read_task, zp_task_read_options_t};
+        let options = zp_task_read_options_t {
+            task_attributes: attributes.as_mut_ptr(),
+        };
+        let none = zp_task_read_options_t {
+            task_attributes: std::ptr::null_mut(),
+        };
+        let before = kept.messages("session").len();
+        for options in [&none, &options] {
+            let options = std::ptr::from_ref(options).cast();
+            // SAFETY: no session, and options live for the calls.
+            unsafe {
+                assert_ne!(zp_start_read_task(std::ptr::null_mut(), options), Z_OK);
+                assert_ne!(zp_start_lease_task(std::ptr::null_mut(), options), Z_OK);
+            }
+        }
+        wz_session_core::diag::flush();
+        let told = kept.messages("session").split_off(before);
+        let lines: Vec<&str> = told.iter().map(|(_, line)| line.as_str()).collect();
+        assert_eq!(
+            lines,
+            [
+                "zp_start_read_task: the task attributes it is handed are not read",
+                "zp_start_lease_task: the task attributes it is handed are not read",
+            ]
+        );
+    }
+    unset();
+}
+
+/// A runtime's document that states limits no reader reads is told them, whether or not the
+/// process still takes one, and those it reads are not. Turned red by a door that takes the limit in
+/// silence.
+#[cfg(feature = "config-document")]
+#[test]
+fn a_runtimes_document_tells_the_sink_the_limits_no_reader_reads() {
+    use wz_capi_pico::config_policy::zext_runtime_limits_apply_document;
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let document = c"{ zext: { limits: { MAX_LOCATOR_LEN: 64, MAX_STATIC_CONNECT: 1 } } }";
+    // SAFETY: a NUL-terminated text that lives for the call. Its answer is whether a session of
+    // this process has read the limits already.
+    let _ = unsafe { zext_runtime_limits_apply_document(document.as_ptr()) };
+    wz_session_core::diag::flush();
+    assert_eq!(
+        kept.messages("session"),
+        [(
+            ZEXT_LOG_LEVEL_WARN,
+            "the runtime's document states limits this build has not: \
+             MAX_LOCATOR_LEN, MAX_STATIC_CONNECT"
+                .to_owned()
+        )]
     );
     unset();
 }
@@ -916,6 +1065,9 @@ fn no_record_at_any_level_holds_the_key_of_an_endpoint() {
         for beside in [
             format!("psk={KEY}"),
             format!("pks={KEY};psk_identity=n"),
+            KEY.to_string(),
+            format!("psk_identity=n;{KEY}"),
+            format!("{KEY}==;psk_identity=n"),
             format!("psk={KEY}zz;psk_identity=n"),
             format!("psk={KEY};psk_identity=n;min_tls_version=1.1"),
             format!("psk_identity=n;psk={KEY};psk={KEY};unheard_of={KEY}"),

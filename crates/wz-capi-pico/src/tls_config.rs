@@ -207,6 +207,17 @@ impl<'a> LocatorTls<'a> {
         Ok(made.as_str())
     }
 
+    /// Whether the session's keys fill those the locator leaves out: not of a link of a pre-shared
+    /// key, whose locator's keys make the whole of it, nor of a `dtls/` one, which is of one or
+    /// refused.
+    fn merges(&self) -> bool {
+        #[cfg(feature = "link-tls-psk")]
+        if self.states_psk() {
+            return false;
+        }
+        !self.is_dtls()
+    }
+
     /// Whether the locator is written `dtls/`.
     #[cfg(feature = "link-tls-psk")]
     fn is_written_dtls(&self) -> bool {
@@ -419,6 +430,25 @@ impl<'a> Keys<'a> {
     fn mutual(&self) -> bool {
         self.get(Z_CONFIG_TLS_ENABLE_MTLS_KEY)
             .is_some_and(opt_is_true)
+    }
+
+    /// Whether a link that stands at `ends` is made of the value of `key`, as [`resolve`] reads
+    /// them: a listener's pair where one listens, a client's where one dials under mutual TLS, and a
+    /// path only where its base64 form is not given.
+    #[cfg(feature = "log-sink")]
+    fn reads(&self, key: u8, ends: Ends) -> bool {
+        let of_pair = |used: bool, pair: &[Stated; 2]| {
+            used && pair
+                .iter()
+                .any(|&(path, base64)| key == base64 || (key == path && self.get(base64).is_none()))
+        };
+        match key {
+            Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY
+            | Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY
+            | Z_CONFIG_TLS_ENABLE_MTLS_KEY => ends.any(),
+            Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY => ends.dial,
+            _ => of_pair(ends.listen, &LISTENER) || of_pair(ends.dial && self.mutual(), &CLIENT),
+        }
     }
 }
 
@@ -836,6 +866,77 @@ fn each_own_endpoint<'a, E>(
     Ok(())
 }
 
+/// Whether a link of the session `cfg` opens is made of the value the session states of `key`, one
+/// of the twelve: one that stands at an end the key is read for, of an endpoint that leaves the key
+/// out. A key none is made of protects nothing: a certificate where no listener is sealed, a
+/// client's pair with no mutual TLS, `enable_mtls` where every link is of a pre-shared key.
+#[cfg(all(
+    feature = "log-sink",
+    any(
+        feature = "transport-link-tls",
+        feature = "transport-link-quic",
+        feature = "tls-mbedtls"
+    )
+))]
+pub(crate) fn reads_session_key<'a>(
+    cfg: &crate::config::ConfigState,
+    open: &crate::session::OpenConfig<'a>,
+    read: &crate::session::ReadEndpoints<'a>,
+    key: u8,
+) -> bool {
+    let (mut ends, finds) = session_ends(cfg, open, read);
+    ends.dial |= finds;
+    let read_so = Keys::of_session(cfg).reads(key, ends);
+    #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+    let read_so = read_so
+        || each_own_endpoint(open, read, |role, _, own| {
+            let left_out = own.merges() && own.get(key).is_none();
+            if left_out && Keys::of_endpoint(cfg, own).reads(key, Ends::of(role)) {
+                Err(())
+            } else {
+                Ok(())
+            }
+        })
+        .is_err();
+    read_so
+}
+
+/// Tell the log each key of the material an endpoint of `open` states and its link is not made of,
+/// by its name ([`Keys::reads`]), and the session's `enable_mtls` at each endpoint of a pre-shared
+/// key, whose link asks its peer for that key and for no certificate.
+#[cfg(all(
+    feature = "log-sink",
+    any(feature = "transport-link-tls", feature = "tls-mbedtls")
+))]
+pub(crate) fn tell_unread_endpoint_keys<'a>(
+    cfg: &crate::config::ConfigState,
+    open: &crate::session::OpenConfig<'a>,
+    read: &crate::session::ReadEndpoints<'a>,
+) {
+    let told = each_own_endpoint(open, read, |role, _, own| {
+        let view = read_endpoint(own.endpoint);
+        let merged = Keys::of_endpoint(cfg, own);
+        for (key, name) in KEY_IDS.into_iter().zip(TLS_MATERIAL) {
+            let stated = own.get(key).is_some();
+            let passed = if own.merges() {
+                stated && !merged.reads(key, Ends::of(role))
+            } else if key == Z_CONFIG_TLS_ENABLE_MTLS_KEY {
+                // One the locator states on is refused beside the pre-shared key.
+                !stated && merged.mutual()
+            } else {
+                stated
+            };
+            if passed {
+                view.tell_passed_over(name.name());
+            }
+        }
+        Ok::<(), core::convert::Infallible>(())
+    });
+    match told {
+        Ok(()) => {}
+    }
+}
+
 /// Whether `cfg` states a key of a TLS link's material.
 #[cfg(all(
     feature = "app-transport",
@@ -991,8 +1092,7 @@ pub(crate) fn tls_files_named<'a>(
     match each_own_endpoint(open, read, |role, _, own| {
         // A link of a pre-shared key reads no file, of its own or of the session's, and a
         // `dtls/` link is of one or refused.
-        #[cfg(feature = "link-tls-psk")]
-        if own.states_psk() || own.is_dtls() {
+        if !own.merges() {
             return Ok(());
         }
         files_of(&Keys::of_endpoint(cfg, own), Ends::of(role), &mut files);

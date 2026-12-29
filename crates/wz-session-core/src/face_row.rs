@@ -154,11 +154,11 @@ impl<P: Storage, R> FaceRow<P, R> {
         self.peer.queries.set_reply_keys(dialect);
     }
 
-    /// Read in the face's tables an id of the build's key table no declaration names as `event`
+    /// Read in the face's tables an id no declaration of its peer's names as `event`
     /// tells, where it is the receive's report of the face's link (`PeerTables::follow_link`).
     /// Each link the face is opened over reports its own after each handshake message, before any
     /// record, as the face's peer may differ from one link to the next.
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     pub fn follow_link(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
         self.peer.follow_link(event);
     }

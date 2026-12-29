@@ -3,7 +3,9 @@
 
 //! The `0xF` KEY-TABLE establishment extension: the digest of the key ids a node was built with
 //! (`crate::static_key_ids`), announced on both Init messages, so that each end of a link knows
-//! whether the other holds the same table before either names a key by an id of it.
+//! whether the other holds the same table before either names a key by an id of it; and the `0xE`
+//! DICTIONARY one, the digest of the key-id dictionary a node was opened with
+//! (`crate::shared_key_ids`), for the same reason.
 //!
 //! # Why the handshake
 //!
@@ -17,30 +19,48 @@
 //! the table. Where the peer announced another digest, or none, the link names its keys by the
 //! declarations it sends and reads no undeclared id in the table, as a build without one does.
 //!
+//! The dictionary is a session's and not the build's, and is agreed the same way: the same digest is
+//! a peer whose undeclared ids are read in it whatever the link's form, and that a link stated
+//! `shared` names keys to by it; another, or none, is a peer it is neither named to nor read from
+//! (`crate::shared_key_ids::LinkKeys::reads_by_ids`). A session opened with no dictionary announces
+//! none, and its Init is the one it always sent.
+//!
 //! # Wire form
 //!
-//! A z64 entry, not mandatory, so a peer that does not know the id reads past it: zenoh's Init
+//! Each is a z64 entry, not mandatory, so a peer that does not know the id reads past it: zenoh's Init
 //! decoder skips an unknown entry that is not mandatory
 //! (`commons/zenoh-codec/src/transport/init.rs` @ `has_ext = extension::skip(reader, "InitSyn", ext)?;`),
 //! and zenoh-pico's likewise
 //! (`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_skip_non_mandatory(_z_msg_ext_t *extension, void *ctx) {`).
-//! The id is wz's own ([`crate::ext_header::establishment_ext_id::KEY_TABLE`]). A session stages
-//! the entry on each Init it sends, after its patch level and before the region name the encoder
-//! writes (`session_actions::init_ext_chain`, `handshake_encode::encode_init_patch_into`).
+//! The ids are wz's own ([`crate::ext_header::establishment_ext_id::KEY_TABLE`] and `DICTIONARY`
+//! there). A session stages the table's entry on each Init it sends, after its patch level and
+//! before the region name the encoder writes (`session_actions::init_ext_chain`,
+//! `handshake_encode::encode_init_patch_into`), and the encoder writes the dictionary's last, from
+//! what the message advertises (`handshake_encode::InitCaps`), so no chain holds a place for it.
 
+#[cfg(feature = "static-key-ids")]
 use crate::transport_profile::{ExtEntryOwned, ExtEntryOwnedVariant};
 
+/// The dictionary's entry's header: its id, the z64 encoding, and no mandatory bit.
+#[cfg(feature = "shared-key-ids")]
+pub const DICTIONARY_EXT_HEADER: u8 =
+    crate::ext_header::establishment_ext_id::DICTIONARY | crate::ext_header::EXT_ENC_Z64;
+
 /// The extension's id in the establishment space.
+#[cfg(feature = "static-key-ids")]
 pub const KEY_TABLE_EXT_ID: u8 = crate::ext_header::establishment_ext_id::KEY_TABLE;
 
 /// The entry's header: the id, the z64 encoding, and no mandatory bit.
+#[cfg(feature = "static-key-ids")]
 pub const KEY_TABLE_EXT_HEADER: u8 = KEY_TABLE_EXT_ID | crate::ext_header::EXT_ENC_Z64;
 
 /// What this build announces: its table's digest, `None` for a build made with no key in its
 /// table, which announces nothing and agrees with no peer.
+#[cfg(feature = "static-key-ids")]
 pub const OWN_DIGEST: Option<u64> = crate::static_key_ids::DIGEST;
 
 /// The entry announcing `digest`.
+#[cfg(feature = "static-key-ids")]
 pub fn encode_key_table_ext(digest: u64) -> ExtEntryOwned {
     ExtEntryOwned {
         header: KEY_TABLE_EXT_HEADER,
@@ -50,33 +70,44 @@ pub fn encode_key_table_ext(digest: u64) -> ExtEntryOwned {
     }
 }
 
-/// The digest `ext` announces when it is this extension with its z64 body, `None` otherwise.
+/// The digest `extensions` announce by the entry of `header`, `None` where they hold none.
 /// Matched on the identity, the id with the encoding, so an entry of another encoding parked on
-/// the id is another extension.
-pub fn digest_of_entry<E: crate::ext_view::ExtEntryView>(ext: &E) -> Option<u64> {
-    if ext.eid() != crate::ext_header::ext_eid(KEY_TABLE_EXT_HEADER) {
-        return None;
-    }
-    ext.zint()
-}
-
-/// The digest an Init's chain announces, `None` where it announces none. A chain that carries
-/// the extension twice announces its last entry's, as a chain's patch level is read.
-pub fn peer_digest_in<E: crate::ext_view::ExtEntryView>(
+/// the id is another extension. A chain that carries the extension twice announces its last
+/// entry's, as a chain's patch level is read.
+fn digest_under<E: crate::ext_view::ExtEntryView>(
+    header: u8,
     extensions: impl IntoIterator<Item = E>,
 ) -> Option<u64> {
     extensions
         .into_iter()
-        .filter_map(|ext| digest_of_entry(&ext))
+        .filter(|ext| ext.eid() == crate::ext_header::ext_eid(header))
+        .filter_map(|ext| ext.zint())
         .last()
 }
 
+/// The digest of the key table an Init's chain announces, `None` where it announces none.
+#[cfg(feature = "static-key-ids")]
+pub fn peer_digest_in<E: crate::ext_view::ExtEntryView>(
+    extensions: impl IntoIterator<Item = E>,
+) -> Option<u64> {
+    digest_under(KEY_TABLE_EXT_HEADER, extensions)
+}
+
+/// The digest of the dictionary an Init's chain announces, `None` where it announces none.
+#[cfg(feature = "shared-key-ids")]
+pub fn peer_dictionary_in<E: crate::ext_view::ExtEntryView>(
+    extensions: impl IntoIterator<Item = E>,
+) -> Option<u64> {
+    digest_under(DICTIONARY_EXT_HEADER, extensions)
+}
+
 /// Whether a peer that announced `peer` holds this build's table: both announced, and the same.
+#[cfg(feature = "static-key-ids")]
 pub const fn agrees(peer: Option<u64>) -> bool {
     matches!((OWN_DIGEST, peer), (Some(own), Some(peer)) if own == peer)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "static-key-ids"))]
 mod tests {
     use super::*;
 

@@ -4350,6 +4350,44 @@ fn a_history_out_of_time_is_asked_of_the_next_node_alone_and_once() {
     assert_eq!(script.get_count(), 2, "asked once");
 }
 
+/// What a history out of its time twice did not bring of a numbered publisher is told by the next
+/// value the publisher puts, its number all that shows how many were left behind: missed, each counted
+/// once, by a subscriber that recovers nothing, and by one that recovers once its get for them brings
+/// none. Turned red by a hole passed over behind a history that was cut, or counted by what was held.
+#[test]
+fn what_a_history_out_of_time_left_behind_is_told_at_the_next_value() {
+    for recovers in [false, true] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = if recovers {
+            told_of_room(&script)
+        } else {
+            recovering_nothing(&script)
+        };
+        for sn in 0..3 {
+            script.reply(0, 0, &reply(sn, 10 + sn as u8));
+        }
+        script.time_out_leg(0, 0);
+        assert_eq!(script.get_count(), 2, "CONTROL: asked once more");
+        for sn in 0..5 {
+            script.reply(1, 0, &reply(sn, 10 + sn as u8));
+        }
+        script.time_out_leg(1, 0);
+        assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13, 14]);
+        assert!(misses.lock().unwrap().is_empty(), "no number shows more");
+        script.callback(0)(&sample(9, 19).record());
+        if recovers {
+            assert_eq!(
+                delivered.lock().unwrap().len(),
+                5,
+                "held for the hole's get"
+            );
+            script.end_leg(2, 0);
+        }
+        assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13, 14, 19]);
+        assert_eq!(*misses.lock().unwrap(), [4], "recovers: {recovers}");
+    }
+}
+
 /// A node that came by a new link while the get was out is asked at once as it runs out of its time,
 /// and its live sample held meanwhile stays held for the answer. Turned red by nodes counted from
 /// the get's end, or by a sample of a node just asked let go of (`State::node_asked`).
@@ -4570,6 +4608,40 @@ fn a_second_get_no_row_is_left_for_leaves_the_history_owed() {
     script.reply(1, 0, &reply(4, 14));
     script.end_leg(1, 0);
     assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
+}
+
+/// Two gets of one publisher that found no row as they were asked again, a hole's recovery and the
+/// history its token asked for, are asked once as a row comes, and the end of that one get lets go of
+/// what the publisher's samples waited for: the hole told where no cache answers, and what comes
+/// after delivered. CONTROL: both were out, and neither found a row. Turned red by a second debt
+/// counted beside the one that stands (`State::owe_recovery`), whose count no get's end gives back,
+/// so the publisher's samples are held for good.
+#[test]
+fn two_gets_of_a_publisher_refused_a_row_owe_it_one() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_room(&script);
+    script.end_leg(0, 0);
+    script.callback(0)(&sample(0, 10).record());
+    script.callback(0)(&sample(2, 12).record());
+    script.token_callback(0)(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        token_id: 1,
+    });
+    assert_eq!(script.get_count(), 3, "CONTROL: a recovery and a history");
+    with_gets_refused(&script, || {
+        script.leave_unasked(1, 0);
+        script.leave_unasked(2, 0);
+    });
+    assert_eq!(script.get_count(), 3, "CONTROL: both refused");
+    assert_eq!(*delivered.lock().unwrap(), [10], "CONTROL: held for them");
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 4, "one get asks for what both would");
+    script.answer_leg(3, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 12]);
+    assert_eq!(*misses.lock().unwrap(), [1], "the hole no cache filled");
+    script.callback(0)(&sample(3, 13).record());
+    assert_eq!(*delivered.lock().unwrap(), [10, 12, 13], "and goes on");
 }
 
 /// A subscriber of the history that detects no late publisher, declared while its session's

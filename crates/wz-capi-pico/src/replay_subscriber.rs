@@ -521,7 +521,7 @@ unsafe extern "C" fn hand_over(handing: *mut c_void) {
 unsafe fn payload_bytes<'a>(payload: *const z_loaned_bytes_t) -> Option<&'a [u8]> {
     let mut data = core::ptr::null();
     let mut len = 0usize;
-    if zext_interface_bytes_view(payload, &mut data, &mut len) != Z_OK {
+    if crate::ffi::aside(|| zext_interface_bytes_view(payload, &mut data, &mut len)) != Z_OK {
         return None;
     }
     Some(bytes_arg(data, len))
@@ -568,10 +568,12 @@ impl State {
         // not wait for the callback that is calling it.
         // SAFETY: `hand_over` reads the handing only during the call, which it outlives.
         unsafe {
-            zext_interface_run_in_callback(
-                Some(hand_over),
-                core::ptr::addr_of!(handing).cast_mut().cast::<c_void>(),
-            );
+            crate::ffi::aside(|| {
+                zext_interface_run_in_callback(
+                    Some(hand_over),
+                    core::ptr::addr_of!(handing).cast_mut().cast::<c_void>(),
+                )
+            });
         }
     }
 
@@ -859,13 +861,15 @@ unsafe fn declare_watch(
             .cast_mut()
             .cast::<c_void>(),
     );
-    zext_declare_declaration_listener(
-        &shared.session,
-        listener,
-        ZEXT_ENTITY_QUERYABLE,
-        zext_closure_declaration_event_move(&mut closure),
-        core::ptr::null(),
-    )
+    crate::ffi::step(|| {
+        zext_declare_declaration_listener(
+            &shared.session,
+            listener,
+            ZEXT_ENTITY_QUERYABLE,
+            zext_closure_declaration_event_move(&mut closure),
+            core::ptr::null(),
+        )
+    })
 }
 
 /// Ask the publisher `ask` names, by a get on the replay key; its reply closure tells the
@@ -878,7 +882,7 @@ unsafe fn ask(shared: &Arc<Shared>, ask: Ask) {
     // The loan is held under its lock for the call, which hands the program nothing. A session that
     // tells nothing ahead tells its declarations as it does, and is asked all the same.
     if let Some(subscriber) = locked(&shared.told_first).as_ref() {
-        let _ = zext_interface_tell_subscriber_first(subscriber);
+        let _ = crate::ffi::aside(|| zext_interface_tell_subscriber_first(subscriber));
     }
     let context = Box::into_raw(Box::new(ReplyContext {
         shared: Arc::clone(shared),
@@ -888,7 +892,10 @@ unsafe fn ask(shared: &Arc<Shared>, ask: Ask) {
     .cast::<c_void>();
     let mut view: z_view_keyexpr_t = core::mem::zeroed();
     let key = &shared.replay_key;
-    if z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast::<c_char>(), key.len()) != Z_OK {
+    if crate::ffi::aside(|| {
+        z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast::<c_char>(), key.len())
+    }) != Z_OK
+    {
         // The key was checked when the subscriber was made; a query that cannot be asked is over.
         on_reply_drop(context);
         return;
@@ -910,22 +917,26 @@ unsafe fn ask(shared: &Arc<Shared>, ask: Ask) {
         ext.struct_size = core::mem::size_of::<zext_get_options_t>();
         zext_get_options_default(&mut ext);
         ext.destination = &peer;
-        zext_get(
-            &shared.session,
-            z_view_keyexpr_loan(&view),
-            core::ptr::null(),
-            z_closure_reply_move(&mut callback),
-            &mut options,
-            &ext,
-        )
+        crate::ffi::aside(|| {
+            zext_get(
+                &shared.session,
+                z_view_keyexpr_loan(&view),
+                core::ptr::null(),
+                z_closure_reply_move(&mut callback),
+                &mut options,
+                &ext,
+            )
+        })
     } else {
-        z_get(
-            &shared.session,
-            z_view_keyexpr_loan(&view),
-            core::ptr::null(),
-            z_closure_reply_move(&mut callback),
-            &mut options,
-        )
+        crate::ffi::aside(|| {
+            z_get(
+                &shared.session,
+                z_view_keyexpr_loan(&view),
+                core::ptr::null(),
+                z_closure_reply_move(&mut callback),
+                &mut options,
+            )
+        })
     };
 }
 
@@ -1180,11 +1191,13 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         // Every round asks under this key: a text no view holds is refused now, as the round would
         // find it, and not left to rounds that ask nothing.
         let mut asked: z_view_keyexpr_t = core::mem::zeroed();
-        let made = z_view_keyexpr_from_substr(
-            &mut asked,
-            replay_key.as_ptr().cast::<c_char>(),
-            replay_key.len(),
-        );
+        let made = crate::ffi::step(|| {
+            z_view_keyexpr_from_substr(
+                &mut asked,
+                replay_key.as_ptr().cast::<c_char>(),
+                replay_key.len(),
+            )
+        });
         if made != Z_OK {
             return made;
         }
@@ -1280,7 +1293,9 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         });
 
         let mut view: z_view_keyexpr_t = core::mem::zeroed();
-        let made = z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast::<c_char>(), key.len());
+        let made = crate::ffi::step(|| {
+            z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast::<c_char>(), key.len())
+        });
         if made != Z_OK {
             let callback = close(&mut locked(&shared.state));
             drop(callback);
@@ -1297,13 +1312,15 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
                 .cast::<c_void>(),
         );
         let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
-        let declared = z_declare_subscriber(
-            &shared.session,
-            &mut subscriber,
-            z_view_keyexpr_loan(&view),
-            z_closure_sample_move(&mut sample_closure),
-            core::ptr::null(),
-        );
+        let declared = crate::ffi::step(|| {
+            z_declare_subscriber(
+                &shared.session,
+                &mut subscriber,
+                z_view_keyexpr_loan(&view),
+                z_closure_sample_move(&mut sample_closure),
+                core::ptr::null(),
+            )
+        });
         if declared != Z_OK {
             let callback = close(&mut locked(&shared.state));
             drop(callback);
@@ -1315,7 +1332,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         if watched != Z_OK {
             let callback = close(&mut locked(&shared.state));
             *locked(&shared.told_first) = None;
-            z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+            crate::ffi::aside(|| z_undeclare_subscriber(z_subscriber_move(&mut subscriber)));
             drop(callback);
             return watched;
         }
@@ -1471,7 +1488,7 @@ unsafe fn free_replay_subscriber(handle: *mut c_void) {
     };
     undeclare(listener);
     *locked(&handle.shared.told_first) = None;
-    z_undeclare_subscriber(z_subscriber_move(&mut handle.subscriber));
+    crate::ffi::aside(|| z_undeclare_subscriber(z_subscriber_move(&mut handle.subscriber)));
     drop(callback);
 }
 

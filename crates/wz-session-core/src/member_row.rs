@@ -28,6 +28,11 @@ pub trait MemberRow {
     type Chains: MemberColumn;
     /// What the session's watchers of its faces are still to be told of the row's member.
     type Told: MemberTold;
+    /// Whether a member met at another address while it stands at one keeps its row, and what it
+    /// declared, in doubt until it says it again
+    /// (`crate::multicast_dispatch::JoinOutcome::Moved`): of a host that marks a member's
+    /// declarations and lets go of those left marked.
+    const TAKES_OVER: bool = false;
 }
 
 /// What a row of a group's member table keeps of its member's messages between two datagrams.
@@ -69,11 +74,16 @@ impl<W: WordCell> MemberRow for W {
 }
 
 /// A row whose member's gates are kept in `W`, whose member's chains lie in it, in `C`, and whose
-/// told column is `T`.
-pub struct RowWithChains<W, C, T = ()>(core::marker::PhantomData<(W, C, T)>);
+/// told column is `T`, and which a member met at another address keeps where `TAKES_OVER`.
+pub struct RowWithChains<W, C, T = (), const TAKES_OVER: bool = false>(
+    core::marker::PhantomData<(W, C, T)>,
+);
 
-impl<W: WordCell, C: MemberColumn, T: MemberTold> MemberRow for RowWithChains<W, C, T> {
+impl<W: WordCell, C: MemberColumn, T: MemberTold, const TAKES_OVER: bool> MemberRow
+    for RowWithChains<W, C, T, TAKES_OVER>
+{
     type Word = W;
     type Chains = C;
     type Told = T;
+    const TAKES_OVER: bool = TAKES_OVER;
 }

@@ -176,6 +176,8 @@ struct ReplyTo<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> StagesReplies
     for ReplyTo<'_, L, C, Abi>
 {
+    // Its one staging body is made in the reply's own frame, over which the link writes.
+    #[inline(always)]
     fn stage_reply(&mut self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         self.engine.send_reply(self.answer, parts)
     }
@@ -204,8 +206,8 @@ pub(super) enum Release {
 pub(super) type QueryPlane<Abi> = wz_session_core::query_plane::QueryPlane<CoopCalls<Abi>>;
 
 // The rows a form that lays its state out at the open lends the queries answered.
-pub(crate) use wz_session_core::query_plane::FinalHold;
-pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals};
+pub(crate) use wz_session_core::query_plane::{FinalHold, RefusedReplies};
+pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals, RefusedRows};
 
 /// The queries the plane answers, of the session's policy: named where a value of it is made
 /// (`state_places`, tests).
@@ -242,16 +244,20 @@ pub(super) fn leaked_plane<Abi: EngineCallbacks>(rows: usize) -> Box<QueryPlane<
 fn leaked_holds(rows: usize) -> PlaneHolds {
     use wz_session_core::bounded::Arena;
     let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");
+    let bytes = Arena::table_bytes::<RefusedReplies>(rows)
+        .and_then(|refused| refused.checked_add(held))
+        .expect("rows the address space holds");
     let arena: &'static mut crate::arena::SessionArena = Box::leak(Box::new(
         crate::arena::SessionArena::of_bytes(
-            held,
+            bytes,
             crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
         )
         .expect("the host has the memory"),
     ));
-    // SAFETY: the arena holds the one table, made at its start, once.
-    let laid = unsafe { arena.laid(held) };
-    FinalHolds::over(laid.table(wz_session_core::bounded::At::START, rows))
+    // SAFETY: the arena holds the two tables, made one after the other from its start, once.
+    let laid = unsafe { arena.laid(bytes) };
+    let at = wz_session_core::bounded::At::START;
+    FinalHolds::over(laid.table(at, rows), laid.table(at.past(held), rows))
 }
 
 /// The session's node clock stamps a reply left bare, where it stamps for the session's role.

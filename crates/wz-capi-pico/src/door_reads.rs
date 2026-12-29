@@ -27,7 +27,7 @@ pub(crate) fn runtime_facts(
     let mut facts: zext_runtime_facts_t = unsafe { core::mem::zeroed() };
     facts.struct_size = core::mem::size_of::<zext_runtime_facts_t>();
     // SAFETY: a local the door may write, its size stated.
-    match unsafe { zext_interface_runtime_facts(&mut facts) } {
+    match unsafe { crate::ffi::step(|| zext_interface_runtime_facts(&mut facts)) } {
         crate::result::Z_OK => Ok(facts),
         code => Err(code),
     }
@@ -184,7 +184,7 @@ impl Clock {
             use crate::ext_interface::zext_interface_time_base_hold;
             // SAFETY: a pointer is all-zero bytes, the gravestone, until the core writes a hold.
             let mut held: crate::time_base::zext_owned_time_base_t = core::mem::zeroed();
-            match zext_interface_time_base_hold(time_base, &mut held) {
+            match crate::ffi::step(|| zext_interface_time_base_hold(time_base, &mut held)) {
                 crate::result::Z_OK => Ok(Self::Program(HeldTimeBase(held))),
                 code => Err(code),
             }
@@ -210,7 +210,9 @@ impl Clock {
                 let mut now = 0u32;
                 // SAFETY: the hold this clock keeps, and a local the core writes.
                 (unsafe {
-                    zext_interface_time_base_now_ms32(zext_time_base_loan(&held.0), &mut now)
+                    crate::ffi::aside(|| {
+                        zext_interface_time_base_now_ms32(zext_time_base_loan(&held.0), &mut now)
+                    })
                 } == crate::result::Z_OK)
                     .then_some(now)
             }
@@ -241,7 +243,9 @@ impl Clock {
                 let mut now = 0u64;
                 // SAFETY: the hold this clock keeps, and a local the core writes.
                 (unsafe {
-                    zext_interface_time_base_now_ms64(zext_time_base_loan(&held.0), &mut now)
+                    crate::ffi::aside(|| {
+                        zext_interface_time_base_now_ms64(zext_time_base_loan(&held.0), &mut now)
+                    })
                 } == crate::result::Z_OK)
                     .then_some(now)
             }

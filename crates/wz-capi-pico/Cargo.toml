@@ -1713,12 +1713,14 @@ link-event-cause = ["connectivity"]
 # a link's end told by the kinds 8 to 10 and 15 where they fit (`wz-session-core`'s feature),
 # the link a write failed on with the number its stack gave, which the engine notes, and what
 # came of each endpoint of a session (`zext_session_get_endpoint`), which the engine keeps.
+# It names a link by slot, which the cooperative engine numbers with its `link-sets`, selected here.
 # Off by default, as zenoh-pico answers its code alone, which each call answers whatever this says.
 call-cause = [
     "unstable-api",
     "wz-session-core/call-cause",
     "wz-capi-port/call-cause",
     "wz-capi-coop?/call-cause",
+    "wz-capi-coop?/link-sets",
 ]
 # `log-sink`: the library's own log handed to a sink the program sets (`zext_log_set_callback`,
 # `zext_log_set_level`), each record formatted where it is written into a ring of the process and

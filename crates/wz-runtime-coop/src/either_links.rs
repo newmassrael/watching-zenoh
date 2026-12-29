@@ -1782,6 +1782,10 @@ mod tests {
         type Listener = crate::session_drive::NoListener<HeapBody>;
         const IPV6: bool = false;
         type Waits = Room<true>;
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
+
         fn waits(&self) -> Room<true> {
             Room
         }
@@ -1867,6 +1871,10 @@ mod tests {
             1
         }
         type Waits = Room<false>;
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
+
         fn waits(&self) -> Room<false> {
             Room
         }
@@ -2204,6 +2212,10 @@ mod tests {
             type Listener = crate::session_drive::NoListener<HeapBody>;
             const STREAMS: bool = false;
             type Waits = Room<true>;
+            fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+                crate::group_transport::GroupsApart::ByNothing
+            }
+
             fn waits(&self) -> Room<true> {
                 Room
             }
