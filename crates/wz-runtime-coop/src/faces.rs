@@ -4501,6 +4501,15 @@ impl<
         totals
     }
 
+    /// `lifetime-counts` — count `messages` lost to links let go of before their senders, which
+    /// waited for their room, came back to them: no such link's own count took them.
+    #[cfg(feature = "lifetime-counts")]
+    pub fn retire_lost(&mut self, messages: usize) {
+        let messages = u64::try_from(messages).unwrap_or(u64::MAX);
+        self.retired_totals.lost_messages =
+            self.retired_totals.lost_messages.saturating_add(messages);
+    }
+
     /// The count of the reaches of a face or a port to change it, and of the ports that came to
     /// be asked, since the session began: equal at two reads, no face and no port was changed
     /// through the supervisor between them, and a face's link moved on only by its task, whose

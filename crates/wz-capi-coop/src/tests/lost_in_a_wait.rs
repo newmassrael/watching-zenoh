@@ -436,3 +436,64 @@ fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
     let wrong = wrong.into_inner();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A put that waited as its link's peer left, and left nowhere, is counted once among the messages
+/// the session's links lost, whatever its call answered and however the peer left. Those before it
+/// are not: their link had taken them, and held them for a stream with no room. Turned red by a wait
+/// that ends on a link that is gone and counts nothing (`Session::count_lost_waiting`), by one that
+/// counts again what the link it asked counted (`SendWait::met`), or by a send gate that counts
+/// nothing of a put its caller is told of (`SessionLinkActions::dispatch_network_message_at`).
+#[cfg(feature = "session-counts")]
+#[test]
+fn a_put_whose_link_goes_in_its_wait_is_counted_lost_once() {
+    for session in [Session::Client, Session::Peer] {
+        for unsent in [SendWithoutLink::Refuse, SendWithoutLink::Accept] {
+            for call in [Call::Blocking, Call::Droppable] {
+                for leaves in [
+                    Leaves::Close,
+                    Leaves::CloseThenEnd,
+                    Leaves::End,
+                    Leaves::Reset,
+                ]
+                .into_iter()
+                .filter(|&leaves| is_held(session, leaves))
+                {
+                    each_seed(|seed| {
+                        let sim = Sim::new(seed);
+                        let (router, engine) = session_of(&sim, session, unsent);
+                        router.freeze();
+                        sim.withhold_room(STAND_IN_AT);
+                        let left = Rc::new(Cell::new(false));
+                        let (mark, clock) = (Rc::clone(&left), sim.clock());
+                        #[cfg(all(feature = "threads", not(wz_in_place)))]
+                        let beside = engine.clone();
+                        sim.beside_withheld_room(move || {
+                            clock.advance_ms(LEAVES_MS);
+                            mark.set(true);
+                            leave_stream_beside(STAND_IN_AT, leaves);
+                            #[cfg(all(feature = "threads", not(wz_in_place)))]
+                            while beside.faces_up() > 0 {
+                                let _ = wz_capi_port::SessionDrive::read(&*beside, false);
+                            }
+                        });
+                        (0..FILL)
+                            .find(|_| {
+                                let _ = call.make(&engine);
+                                left.get()
+                            })
+                            .expect("CONTROL: a call waits for room");
+                        sim.reads_until(&engine, "the session to know of the end", || {
+                            engine.faces_up() == 0
+                        });
+                        let counts = wz_capi_port::SessionApi::session_counts(&*engine)
+                            .expect("an open session reads its counts");
+                        assert_eq!(
+                            counts.messages_lost, 1,
+                            "seed {seed:#x}: {session:?} {unsent:?} {call:?} {leaves:?}"
+                        );
+                    });
+                }
+            }
+        }
+    }
+}

@@ -3173,6 +3173,13 @@
 "wz-capi-coop:tests::group_members:::4b7bf944 push" = ""
 "wz-capi-coop:tests::group_members:::4b7bf944 query" = ""
 
+# How long a group is silent whose session paces its keep-alives after its last send
+# (`keep-alive-after-send`, which the engine's default holds): a keep-alive interval and a turn at
+# most, wherever in the interval it spoke last (`tests::group_pace::`, 1).
+"wz-capi-coop:tests::group_pace:::65bc6508" = "wz-capi-coop|hook|tests::group_pace::|"
+"wz-capi-coop:tests::group_pace:::65bc6508 app-transport" = ""
+"wz-capi-coop:tests::group_pace:::65bc6508 group" = ""
+
 # A group beside a traffic policy in a build that cannot govern it: the policy leaves it alone
 # and the open says so.
 "wz-capi-coop:tests::group_rules:::8eb0dba0" = "wz-capi-coop|hook|tests::group_rules::|"
@@ -3751,6 +3758,11 @@
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 listen" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 model" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 publish-targets" = ""
+
+# A put whose link goes in its wait is counted lost once by its session (`session-counts`).
+"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 session-counts" = ""
 
 # The same calls where the faces share the send lock and a call waits for room with nothing held
 # (`reader-never-waits` without `face-send-places`).
@@ -11307,6 +11319,7 @@
 "wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb" = "wz-session-core|hook|session_actions::bundle_tests::keep_alive_pace::|"
 "wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb carries-keep-alive-after-send" = ""
 "wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb session-multicast" = ""
 "wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb session-unicast" = ""
 
 # The keep-alive's after-last-send refused by a build without `carries-keep-alive-after-send`,
