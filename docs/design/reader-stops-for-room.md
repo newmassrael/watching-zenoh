@@ -82,8 +82,13 @@ walk reads on, and the face is waited on for its input or its room.
   read stops at the record that left it owing, so what is held is what is left of one callback's
   replies on each link that stopped: one reply of any size the session allows is held where
   nothing else is, and smaller ones share the same bytes; one let go of moves those after it down.
+  Where the session's block is the system's pages (`wz_replies_by_link`) each place of the faces has
+  such a store of its own (`LinkStores`), so a peer that reads nothing has no reply to another peer
+  refused: the open reserves the stores' addresses, and the first reply held in one touches its pages.
+  A session in static memory or on a heap with no pages, a microcontroller's among them, keeps one
+  store for all its links, as each more would take its bytes for good.
   The query's Final stays in its row while a reply of it is held, and leaves after them. A reply
-  past the store waits for its link's room in the callback where the wait leaves no other link
+  past its link's store, or past the one where the links share it, waits for its link's room in the callback where the wait leaves no other link
   unread (section 6, "A reply longer than the store"), and is refused to it with an explicit error
   and counted where it may not wait or its wait was spent (ruling D2); a program that answers more
   there takes the query and answers it outside the callback, where a reply past the store waits as the
@@ -453,7 +458,7 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 
 | What is kept | Where | Bound | Past the bound |
 |---|---|---|---|
-| A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), one per session | `UNSENT_ROWS` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | waited with outside a callback, and in one where the wait leaves no other link unread, and else, or that wait spent, refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`), an Err before its query's Final; the session stays |
+| A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), a store for each place of the faces where the block is the system's pages, one per session elsewhere | `UNSENT_ROWS` replies a store, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | waited with outside a callback, and in one where the wait leaves no other link unread, and else, or that wait spent, refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`), an Err before its query's Final; the session stays |
 | A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by an Err and its Final (next rows) |
 | A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
 | A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
@@ -495,7 +500,7 @@ with the same two guarantees. The store follows the build's limits and needs no 
 
 ### A reply longer than the store
 
-The store's bytes are the build's (`UNSENT_BYTES`: `MAX_REPLY_PAYLOAD_BYTES` and a head), and a
+A store's bytes are the build's (`UNSENT_BYTES`: `MAX_REPLY_PAYLOAD_BYTES` and a head), and a
 program may make a longer reply, or more of them than it holds, while its link has no room. Such a
 reply waits for that room in the call that makes it, as the originals' does (section 2):
 `Session::reply_lacks_room` in `crates/wz-capi-coop/src/engine/reply_lacks_room.rs`. Nothing is
@@ -553,10 +558,12 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    (`tx-expiry-keeps-session`): off, the link is closed; on, the message is dropped and counted, as
    zenoh-pico's client leaves its session open past a send its socket failed. A stream that took
    nothing for its wait is asked once by each send behind, with no wait, until it takes a byte, which
-   gives its link the whole wait again. A frame the stream took a part of and no more ends the link
-   under either, as its peer would read what follows as the rest. A link so closed drains as every
-   closed link does, within its keep-alive interval (`docs/upstream-parity.md`, the row on a link's
-   close).
+   gives its link the whole wait again. A frame the stream took a part of was sent: its rest stands
+   first in the link's ring, and the next send of the link, its KeepAlive or its close writes it on
+   before anything of its own, so the peer reads every frame whole. No wait's end ends a link: its
+   lease alone judges its time, and a peer that is slow and speaks keeps it. A session closed by the
+   policy drains its links as every closed link does, within its keep-alive interval
+   (`docs/upstream-parity.md`, the row on a link's close).
 3. Nothing is lost without a word. A close is the link's departure, with its cause, which the
    program's link and connectivity events tell it; a message refused or dropped is answered to its
    sender and counted.
@@ -570,15 +577,15 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    it held, each within the bound: a frame past a change's first, and the rows that stand told to a
    link that comes up, which are read out of the tables that lock guards as they are written.
 6. Two sessions that fill each other's streams, each read waiting for the room only the other's read
-   makes, stop until the bound, when their links close. A session whose program needs otherwise names
-   `reader-never-waits`.
+   makes, stop until the bound, when each wait is spent as clause 2 says. A session whose program
+   needs otherwise names `reader-never-waits`.
 
 ### Against zenoh-pico
 
 | | zenoh-pico (the pinned version) | this build |
 |---|---|---|
 | A client's link with no room | the socket blocks and the write waits in it (`vendor/zenoh-pico/src/link/link.c` @ `size_t wb = link->_write_f(link, bs.start, n, socket);`), no send timeout being set on it; the read task waits so for a reply it makes | the same wait, in the send |
-| Its bound | none: the write waits as long as the other end does not read. Two zenoh-pico sessions do not wait on each other, since the listener's accepted sockets do not block (next row) | `wait_before_close`, never past the lease, as every wait in a call is, then the close of clause 2 |
+| Its bound | none: the write waits as long as the other end does not read. Two zenoh-pico sessions do not wait on each other, since the listener's accepted sockets do not block (next row) | `wait_before_close`, never past the lease, as every wait in a call is, then what clause 2 says |
 | A link to a peer with no room | the socket does not block (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`); the write that took a part or nothing is a failure (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`) the send to the peers does not read, so the message is lost with no word and the next batch follows a torn one on the stream | the wait of a client's link |
 | A sender behind another | a blocking one waits for the transmit lock, a droppable one tries it (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`) | clause 4 and clause 5 |
 
@@ -602,8 +609,8 @@ for 10 seconds over TCP sockets held to 64 KB of buffer, the load of `coop_sends
   the fourth did not hear.
 - Two gets had no answer within their 30 seconds.
 
-So the reference passes where this build's links close after `wait_before_close`, and passes by
-losing what it answered as sent. Under this load clause 6 is what this build does instead.
+So the reference passes where this build refuses what found no room within `wait_before_close`, and
+passes by losing what it answered as sent. Under this load clause 6 is what this build does instead.
 
 ### The locks, form by form
 

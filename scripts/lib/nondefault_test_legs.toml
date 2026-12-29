@@ -5024,6 +5024,16 @@
 "wz-capi-coop:tests::session_counts:::21c3a5c7 listen" = ""
 "wz-capi-coop:tests::session_counts:::21c3a5c7 session-counts" = ""
 
+# The same counts in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), where a link is read under the
+# session's lock (`Session::under_places`). One build with the lifecycle queries' leg below.
+"wz-capi-coop:tests::session_counts:::363bfa4a" = "wz-capi-coop|hook|tests::session_counts::|"
+"wz-capi-coop:tests::session_counts:::363bfa4a @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::session_counts:::363bfa4a listen" = ""
+"wz-capi-coop:tests::session_counts:::363bfa4a query" = ""
+"wz-capi-coop:tests::session_counts:::363bfa4a session-close-ingress" = ""
+"wz-capi-coop:tests::session_counts:::363bfa4a session-counts" = ""
+"wz-capi-coop:tests::session_counts:::363bfa4a tls-rustls" = ""
+
 # The session lifecycle queries over the engine's links (`tests::session_lifecycle::`,
 # `session-close-ingress`): a commander whose link proved its zid reads and closes a peer's links,
 # a peer that only claims that zid closes none, and a node's router names who asked (`router`) and
@@ -5033,6 +5043,16 @@
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe router" = ""
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe session-close-ingress" = ""
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe tls-rustls" = ""
+
+# The same queries in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), which a `router` build is not
+# made in: a peer's links are read and closed under the session's lock.
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a" = "wz-capi-coop|hook|tests::session_lifecycle::|"
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a listen" = ""
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a query" = ""
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a session-close-ingress" = ""
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a session-counts" = ""
+"wz-capi-coop:tests::session_lifecycle:::363bfa4a tls-rustls" = ""
 
 # A shared dictionary's keys where a link is told any other key at its first use
 # (`keyexpr-declare-on-use`): a face that comes up after a put was kept is told the key before the
@@ -6638,6 +6658,23 @@
 "wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:bb073a13 device-requires" = ""
 "wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:bb073a13 listen-set" = ""
 "wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:bb073a13 udp-listen" = ""
+
+# The waits a config's document states: a put to a peer of the simulated world that reads nothing
+# ends at the one stated, and the one stated is before the build's window.
+"wz-capi-pico:documents_wait:71dc79a4" = "wz-capi-pico|hook|documents_wait|"
+"wz-capi-pico:documents_wait:71dc79a4 app-transport" = ""
+"wz-capi-pico:documents_wait:71dc79a4 config-document" = ""
+"wz-capi-pico:documents_wait:71dc79a4 config-drive" = ""
+"wz-capi-pico:documents_wait:71dc79a4 config-limits" = ""
+"wz-capi-pico:documents_wait:71dc79a4 config-policy" = ""
+"wz-capi-pico:documents_wait:71dc79a4 connectivity" = ""
+"wz-capi-pico:documents_wait:71dc79a4 link-facts" = ""
+"wz-capi-pico:documents_wait:71dc79a4 peer" = ""
+"wz-capi-pico:documents_wait:71dc79a4 replay-cache" = ""
+"wz-capi-pico:documents_wait:71dc79a4 segment-sender" = ""
+"wz-capi-pico:documents_wait:71dc79a4 session-step" = ""
+"wz-capi-pico:documents_wait:71dc79a4 time-base" = ""
+"wz-capi-pico:documents_wait:71dc79a4 transfer-sender" = ""
 
 # A kind that writes its own handle, handed its door's node (`switch-doors`).
 "wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03" = "wz-capi-pico|hook|door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node|"
@@ -8687,6 +8724,12 @@
 # the build whose words the model is told of.
 "wz-host-sync:files:::e3927ecf" = "wz-host-sync|hook|files::|"
 "wz-host-sync:files:::e3927ecf model" = ""
+
+# A thread on a small stack in a program whose thread-locals are wider than it (`thread-stacks`), as
+# a program that opens a session gives the library's threads: a process of its own, whose every thread
+# carries them (`tests/system/files/stacks.rs`).
+"wz-host-sync:files::stacks:::8389347d" = "wz-host-sync|hook|files::stacks::|"
+"wz-host-sync:files::stacks:::8389347d thread-stacks" = ""
 
 # The model checker (`wz-host-sync`'s `model`): the models of the crate's lock, condition
 # variable, parker, clock and threads, each run under every schedule of its threads up to the

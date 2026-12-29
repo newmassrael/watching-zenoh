@@ -5316,8 +5316,9 @@ mod tests {
     /// good is the writer's end, and the link's, which its session then reads as lost. The
     /// CONTROLs are the send before the refusal and the link that stands past each loss. Turned red
     /// by a `send_datagram` that answers every refused send as `WriterGone`, by one that reads a
-    /// failed send as a lost datagram, by one that reads a datagram too long as a full buffer, and
-    /// by one whose link stands with its writer gone.
+    /// failed send as a lost datagram, by one that reads a datagram too long as a full buffer, by
+    /// one whose link stands with its writer gone, and by one that tells its sender nothing of it,
+    /// whose reader then waits for input that never comes.
     fn a_datagram_the_socket_has_no_room_for_is_lost_and_the_link_goes_on<P: LoopPlace>() {
         let link = driver::<P>(LoopState::default());
         assert_eq!(
@@ -5360,10 +5361,22 @@ mod tests {
         );
         assert_eq!(link.lost(), None, "CONTROL: the link stands");
         assert!(!link.holds_input(), "CONTROL: nothing waits to be read");
+        #[cfg(feature = "keeps-rest")]
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(false),
+            "CONTROL: a datagram lost alone leaves the reader nothing to end"
+        );
         link.looped().refusing.set(Some(Refused::Failed));
         assert_eq!(
             link.send_blocking(b"failed", Reliability::Reliable),
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
+        #[cfg(feature = "keeps-rest")]
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(true),
+            "a sender tells the reader the link owes its end"
         );
         assert_eq!(
             link.lost(),

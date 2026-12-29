@@ -1075,7 +1075,8 @@ pub struct EntityKey<Key> {
     /// matched against it does not scan the key again. In the bytes the key's other fields leave, so
     /// the row has room for the faces it was told to.
     facts: KeyFacts,
-    /// What its retraction names beside its id, written as its row goes owing it ([`told`]): the
+    /// What its retraction names beside its id, or for one retracted by its id alone the form it was
+    /// announced in, which a group is told it by, written as its row goes owing it ([`told`]): the
     /// declaration it names may go before the last face takes the retraction.
     went: WentNamed,
 }
@@ -1110,13 +1111,9 @@ impl WentNamed {
 }
 
 impl<Key: KeyBacking> EntityKey<Key> {
-    /// The declaration and the rest of the key the retraction of its row, which went, names beside
-    /// its id; `None` for one retracted by its id alone.
-    fn went_named(&self) -> Option<(ExprId, &str)> {
-        match self.retraction {
-            Retraction::ById => None,
-            Retraction::AsAnnounced | Retraction::Own => Some(self.went.get().names(self.as_str())),
-        }
+    /// The declaration and the rest of the key its row, which went, named it by ([`Self::went`]).
+    fn went_named(&self) -> (ExprId, &str) {
+        self.went.get().names(self.as_str())
     }
 
     /// The key.
@@ -5046,6 +5043,8 @@ pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     gate: Option<P::Key>,
     /// What the get is begun with, read where its caller wrote it.
     ask: &'a PendingGetAsk<'a>,
+    /// The request id its legs carry in place of its handle's, 0 for the handle's.
+    narrow: u16,
     #[cfg(feature = "liveliness-get")]
     interest: crate::wire_id::InterestId,
 }
@@ -5081,6 +5080,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             until: self.ask.deadline,
             fate: get_row::FateCell::standing(),
             expose,
+            narrow: self.narrow,
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
             #[cfg(feature = "storage-profile")]
@@ -5252,6 +5252,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     ending: u32,
     /// The get that ended last, for the claim that holds it alone.
     last_ended: Option<PendingGetHandle>,
+    /// The request ids its queries carry while a link of the session keeps them narrow
+    /// ([`Self::keep_requests_to`]).
+    requests: crate::wire_id::NarrowRequests,
     /// What the consolidating gets hold back (`admit_reply`).
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldReplies<P>,
@@ -5737,6 +5740,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             get_due: 0,
             ending: 0,
             last_ended: None,
+            requests: crate::wire_id::NarrowRequests::default(),
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldReplies::default(),
             rows: Default::default(),
@@ -7645,7 +7649,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             row.told.keep_closed(keeps);
             #[cfg(feature = "told-rows")]
             if owes {
-                row.key.went.set(names.unwrap_or(RetractionKey::literal()));
+                row.key.went.set(names.unwrap_or(wire));
                 told::goes_owing(
                     &mut self.told,
                     ToldTable::Entities,
@@ -8723,20 +8727,31 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         ask: &'a PendingGetAsk<'a>,
     ) -> Result<GetSlot<'a, F, P>, RegisterError> {
         let kind = ask.kind;
-        if !self.has_room_for_get(kind) {
+        // A build with no liveliness get keeps no row of a snapshot.
+        if !cfg!(feature = "liveliness-get") && kind != GetKind::Query {
             return Err(RegisterError::TableFull);
         }
-        let gate = match ask.accept {
-            crate::reply_acceptance::ReplyAcceptance::Any => None,
-            crate::reply_acceptance::ReplyAcceptance::Matching(key) => {
-                Some(KeyMaker::key(&self.keys, key).map_err(unkept)?)
-            }
+        let narrow = if self.requests.is_narrow() {
+            Some(self.narrow_request(kind)?)
+        } else {
+            None
         };
         let lend = self.pending_gets_lend();
         let vacant =
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
                 .and_then(|gets| gets.vacant_in(lend))
                 .ok_or(RegisterError::TableFull)?;
+        let vacant = match narrow {
+            None => vacant,
+            Some(_) => vacant.at_least_generation(crate::wire_id::NarrowRequests::ROWS_FROM),
+        };
+        let narrow = narrow.unwrap_or(0);
+        let gate = match ask.accept {
+            crate::reply_acceptance::ReplyAcceptance::Any => None,
+            crate::reply_acceptance::ReplyAcceptance::Matching(key) => {
+                Some(KeyMaker::key(&self.keys, key).map_err(unkept)?)
+            }
+        };
         // Taken once the row has room, so a refused get spends no id.
         #[cfg(feature = "liveliness-get")]
         let interest = match kind {
@@ -8744,21 +8759,92 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             GetKind::Snapshot => self.next_entity.take().ok_or(RegisterError::IdsExhausted)?,
         };
         let handle = vacant.handle();
+        let request = if narrow == 0 {
+            request_of(handle)
+        } else {
+            RequestId::from(narrow)
+        };
         #[cfg(feature = "liveliness-get")]
         let asked = match kind {
-            GetKind::Query => request_of(handle),
+            GetKind::Query => request,
             GetKind::Snapshot => interest,
         };
         #[cfg(not(feature = "liveliness-get"))]
-        let asked = request_of(handle);
+        let asked = request;
         Ok(GetSlot {
             vacant,
             get_due: &mut self.get_due,
             begun: GetBegun { handle, asked },
             gate,
             ask,
+            narrow,
             #[cfg(feature = "liveliness-get")]
             interest,
+        })
+    }
+
+    /// A link of the session came up whose ends agreed on a request id of `bits`: every query begun
+    /// from here on is asked under an id within it, whatever faces it is asked of.
+    pub fn keep_requests_to(&mut self, bits: crate::wire_id::RequestIdBits) {
+        self.requests.keep_to(bits);
+    }
+
+    /// The request id the get about to begin carries in place of its handle's, where a link keeps
+    /// the session's requests narrow: 0 for a snapshot, which no request asks. Refused as a full
+    /// table is once a query waits under every id of the size.
+    #[cold]
+    #[inline(never)]
+    fn narrow_request(&mut self, kind: GetKind) -> Result<u16, RegisterError> {
+        if kind != GetKind::Query {
+            return Ok(0);
+        }
+        let mut requests = self.requests;
+        // A row begun before the session's requests were narrow is found by its handle's id.
+        let given = requests.next(|id| {
+            self.pending_get_where(|handle, row| {
+                RequestId::from(row.narrow) == id || request_of(handle) == id
+            })
+            .is_some()
+        });
+        self.requests = requests;
+        given.ok_or(RegisterError::TableFull)
+    }
+
+    /// The first pending get `is` picks.
+    fn pending_get_where(
+        &self,
+        is: impl Fn(PendingGetHandle, &PendingGet<F, P>) -> bool,
+    ) -> Option<PendingGetHandle> {
+        let mut cursor = 0;
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            if is(handle, row) {
+                return Some(handle);
+            }
+        }
+        None
+    }
+
+    /// The query whose legs carry the id `missed` makes ([`request_of`]), where no row is of that
+    /// handle: one asked under a narrow id ([`Self::keep_requests_to`]). What the read of an answer
+    /// asks once its id's own row does not stand, so an answer to a query asked under its handle's
+    /// id looks no further than its row.
+    #[cold]
+    #[inline(never)]
+    fn narrow_get_of(&self, missed: PendingGetHandle) -> Option<PendingGetHandle> {
+        if !self.requests.is_narrow() {
+            return None;
+        }
+        let request = request_of(missed);
+        self.pending_get_where(|_, row| row.narrow != 0 && RequestId::from(row.narrow) == request)
+    }
+
+    /// The request id the legs of the query `handle` names carry; `None` for a get that is no
+    /// longer pending.
+    pub fn request_carried(&self, handle: PendingGetHandle) -> Option<RequestId> {
+        let row = self.kept_pending_get(handle)?;
+        Some(match row.narrow {
+            0 => request_of(handle),
+            narrow => RequestId::from(narrow),
         })
     }
 
@@ -8777,8 +8863,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// compared, so an id of a get retired since names no later get of the same row.
     pub fn pending_get(&self, request: RequestId) -> Option<(PendingGetHandle, &PendingGet<F, P>)> {
         let handle = get_of_request(request)?;
-        let row = self.kept_pending_get(handle)?;
-        Some((handle, row))
+        if let Some(row) = self.kept_pending_get(handle) {
+            return Some((handle, row));
+        }
+        let handle = self.narrow_get_of(handle)?;
+        Some((handle, self.kept_pending_get(handle)?))
     }
 
     /// Whether an answer to `request` from the face at place `at` is waited for: a query whose legs
@@ -8841,7 +8930,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
                 .and_then(|gets| gets.get_mut_in(lend, handle))
         else {
-            return AnswerPlace::Unneeded;
+            return match self.narrow_get_of(handle) {
+                Some(get) if answers == GetKind::Query => {
+                    self.place_answer(get, answers, at, bytes)
+                }
+                _ => AnswerPlace::Unneeded,
+            };
         };
         if !row.is_of(answers) || row.fate() != GetFate::Standing || !row.owed.owes(at) {
             return AnswerPlace::Unneeded;
@@ -8925,7 +9019,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
                 .and_then(|gets| gets.get_mut_in(lend, handle))
         else {
-            return ReplyAdmitted::Dropped;
+            return match self.narrow_get_of(handle) {
+                Some(get) if answers == GetKind::Query => {
+                    self.admit_reply_of(get, answers, at, member, reply, taken)
+                }
+                _ => ReplyAdmitted::Dropped,
+            };
         };
         if !row.is_of(answers)
             || row.fate() != GetFate::Standing
@@ -8992,7 +9091,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         member: Option<&[u8]>,
     ) {
         use crate::get_legs::LegColumn;
-        if let Some(row) = self.kept_pending_get(handle) {
+        // Found as an answer read whole finds it (`Self::admit_reply_of`).
+        let row = self
+            .kept_pending_get(handle)
+            .or_else(|| self.kept_pending_get(self.narrow_get_of(handle)?));
+        if let Some(row) = row {
             if row.is_of(answers) && row.owed.owes(at) && row.answered_by(member) {
                 row.cut(GetFate::Short);
             }
@@ -9111,7 +9214,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Option<LegEnded> {
         use crate::get_legs::LegColumn;
         let ending = self.ending;
-        let row = self.kept_pending_get_mut(handle)?;
+        let Some(row) = self.kept_pending_get_mut(handle) else {
+            // A Final's handle is read off the id it carries, which a query asked under a narrow
+            // id does not make: every other change names its get by the get's own handle.
+            return match settle {
+                LegSettle::Final { .. } => {
+                    let get = self.narrow_get_of(handle)?;
+                    self.settle_leg(get, settle)
+                }
+                _ => None,
+            };
+        };
         let stands = row.fate() == GetFate::Standing;
         let cut = match settle {
             LegSettle::Lost { .. } => Some(GetFate::Lost),
