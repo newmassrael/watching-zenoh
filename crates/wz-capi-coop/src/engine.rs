@@ -5712,10 +5712,27 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let _ = (core, lock);
     }
 
-    /// Let the lock go, wait on `changed` until told, and hold the lock again: the hold made
-    /// again as a take makes it, its thread's marks kept across the wait.
+    /// Let the lock go, wait on `changed` until told, and hold the lock again.
     #[cfg(feature = "threads")]
     fn wait(self, changed: &os::monitor::Condvar) -> Self {
+        self.waited(|guard| (changed.wait(guard), ())).0
+    }
+
+    /// [`Self::wait`] for at most `ms` milliseconds of the host's time, and whether they ran out:
+    /// it may end early with neither.
+    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    fn wait_ms(self, changed: &os::monitor::Condvar, ms: u64) -> (Self, bool) {
+        self.waited(|guard| changed.wait_timeout_ms(guard, ms))
+    }
+
+    /// The lock let go for the length of `wait`, which is handed its guard and hands it back: the
+    /// hold made again as a take makes it, its thread's marks kept across the wait.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn waited<T>(
+        self,
+        wait: impl FnOnce(SessionGuard<'a, ()>) -> (SessionGuard<'a, ()>, T),
+    ) -> (Self, T) {
         let this = core::mem::ManuallyDrop::new(self);
         this.0.publish_verdicts(this.lock.published());
         // Written whether or not what it is read off moved: a wait blocks, so a comparison would
@@ -5732,7 +5749,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 core::ptr::read(&this._rank),
             )
         };
-        Self::taken(changed.wait(guard), lock, held, rank)
+        let (guard, ended) = wait(guard);
+        (Self::taken(guard, lock, held, rank), ended)
     }
 
     /// The proof that this hold holds the lock that guards the session's key arena, for as long as
@@ -9306,6 +9324,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// close reads to close the row's life (`Session::close_row`), so a read that closes a row
     /// before the close does finds it set, and a loss it reads is no loss of the peer's.
     released: bool,
+    /// Whether a walk that lets a closed session's rows go sleeps on the session's wake, or was
+    /// woken off it and has not told the others yet: they wait on `Session::changed` meanwhile
+    /// (`Session::wait_for_a_holder`).
+    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    walk_led: bool,
     /// What the session's links came to so far, read for whether it holds a transport
     /// ([`transport_under`]).
     links_so_far: LinksSoFar,
@@ -18264,6 +18287,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "open-plan")]
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             left_empty(addr_of_mut!((*at).engine.released));
+            #[cfg(all(wz_leaders, wz_close_waits_place))]
+            left_empty(addr_of_mut!((*at).engine.walk_led));
             left_empty(addr_of_mut!((*at).engine.lives));
             left_empty(addr_of_mut!((*at).engine.standing));
             left_empty(addr_of_mut!((*at).engine.links_so_far));
@@ -18433,6 +18458,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "open-plan")]
                             aggregation: _,
                         released: _,
+                        #[cfg(all(wz_leaders, wz_close_waits_place))]
+                            walk_led: _,
                         links_so_far: _,
                         #[cfg(feature = "listen")]
                             links_unplaced: _,
