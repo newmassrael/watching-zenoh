@@ -218,12 +218,12 @@ pub(super) fn raw_dial(endpoint: &str, last: u8) -> SimStream {
 
 /// The InitSyn of a client whose zid is four bytes `zid`, behind the stream's two bytes of length:
 /// the header, the protocol's version, the length of its zid and its role in one byte, and its zid.
-fn init_syn(zid: u8) -> [u8; 9] {
+pub(super) fn init_syn(zid: u8) -> [u8; 9] {
     [7, 0, 0x01, 0x09, 0x32, zid, zid, zid, zid]
 }
 
 /// How many bytes wait on `stream` now, taken off it.
-fn waiting(stream: &SimStream) -> usize {
+pub(super) fn waiting(stream: &SimStream) -> usize {
     let mut buf = [0u8; 256];
     let mut read = 0;
     while let Ok(Some(n @ 1..)) = stream.read_now(&mut buf) {

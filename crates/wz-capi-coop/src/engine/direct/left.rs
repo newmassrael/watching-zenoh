@@ -334,6 +334,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Leave what waits still for the calls of the gets owed to the pool (`OwnerPool::owe`), from an
+    /// owner in a turn of the session whose calls took long since `began_us` (`CALLS_US`): whether it
+    /// was left. The answers read meanwhile are left behind
+    /// it, as those read while a step's call is owed what waited.
+    #[cfg(wz_owners)]
+    pub(in crate::engine) fn owe_waiting(&self, began_us: u64) -> bool {
+        let long = self.owners_now_us().saturating_sub(began_us) >= CALLS_US;
+        if !long || !self.owner_turns_here() {
+            return false;
+        }
+        self.waits_owed.store(true, Ordering::Release);
+        self.owe_to_pool(SeatCalls {
+            gets_ended: true,
+            ..SeatCalls::default()
+        })
+    }
+
     /// The step that read `read`'s link is over: what it took for an answer it did not hand is let go
     /// of. Whether it left one.
     #[inline(always)]
