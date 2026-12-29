@@ -452,7 +452,6 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
 /// all, or by a link the refusal ends.
 #[cfg(all(
     feature = "listen",
-    feature = "link-admission",
     feature = "query",
     feature = "queryable",
     feature = "threads",

@@ -559,7 +559,18 @@ fn open_syn(ack: &[u8]) -> Vec<u8> {
 /// The InitAck, whole, a listener answers the InitSyn of a client of zid `zid` ([`init_syn`]) with
 /// on `stream`: the handshake the test holds there is then the test's to end
 /// ([`answer_init_ack`]).
-#[cfg(feature = "link-admission")]
+#[cfg(any(
+    feature = "link-admission",
+    all(
+        wz_rows_late,
+        wz_links_lent,
+        feature = "memory-rows",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        unix
+    )
+))]
 pub(super) fn init_acked(sim: &Sim, stream: &mut SimStream, zid: u8) -> Vec<u8> {
     assert!(
         matches!(stream.write(&init_syn(zid)), Ok(9)),
@@ -579,7 +590,18 @@ pub(super) fn init_acked(sim: &Sim, stream: &mut SimStream, zid: u8) -> Vec<u8> 
 
 /// End the handshake of `stream` from its client's side: the OpenSyn that answers `ack`
 /// ([`open_syn`]).
-#[cfg(feature = "link-admission")]
+#[cfg(any(
+    feature = "link-admission",
+    all(
+        wz_rows_late,
+        wz_links_lent,
+        feature = "memory-rows",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        unix
+    )
+))]
 pub(super) fn answer_init_ack(stream: &mut SimStream, ack: &[u8]) {
     let framed = open_syn(ack);
     assert!(
