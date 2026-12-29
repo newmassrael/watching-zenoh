@@ -4372,6 +4372,31 @@ fn a_reply_whose_link_is_lost_in_its_wait_is_refused_whatever_its_session_says_o
 #[cfg(all(wz_owes_answers, wz_behind_waiters, feature = "push"))]
 #[test]
 fn a_put_of_the_thread_that_reads_writes_the_answers_it_waits_behind() {
+    a_put_behind_owed_answers(|_, put| put());
+}
+
+/// [`a_put_of_the_thread_that_reads_writes_the_answers_it_waits_behind`] of a session a driver of the
+/// program's turns, on the driver's own thread between two turns. Turned red by a driven read taken
+/// for one another thread makes (`Session::is_read_elsewhere`).
+#[cfg(all(
+    wz_owes_answers,
+    wz_behind_waiters,
+    feature = "push",
+    feature = "driven-reader"
+))]
+#[test]
+fn a_put_between_the_turns_of_a_driven_read_writes_the_answers_it_waits_behind() {
+    a_put_behind_owed_answers(|engine, put| {
+        let run = engine.arm_driven_reader().expect("armed");
+        put();
+        engine.end_driven_reader(run);
+    });
+}
+
+/// The body of [`a_put_of_the_thread_that_reads_writes_the_answers_it_waits_behind`], its put made
+/// inside `around`.
+#[cfg(all(wz_owes_answers, wz_behind_waiters, feature = "push"))]
+fn a_put_behind_owed_answers(around: fn(&EngineHold<super::sim::IpEngine>, &mut dyn FnMut())) {
     use wz_session_core::session_init_params::TxQueueConf;
     /// The put's whole wait for room, well inside the session's lease.
     const WAIT_US: u64 = 1_000_000;
@@ -4421,16 +4446,23 @@ fn a_put_of_the_thread_that_reads_writes_the_answers_it_waits_behind() {
                 sim.room_again_at(STAND_IN_AT, from_us + later_us);
             }
             assert!(engine.owes_answers_room(), "CONTROL: the answers are owed");
-            let sent = engine.publish_on_wire_all(
-                "demo/alone/put",
-                &WireKey::literal(),
-                b"put",
-                &wz_session_core::publish_options::PublishOptions::put()
-                    .with_locality(Locality::Remote)
-                    .with_congestion_control(wz_session_core::qos::CongestionControl::Block),
-            );
+            let options = wz_session_core::publish_options::PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(wz_session_core::qos::CongestionControl::Block);
+            let mut sent = None;
+            around(&engine, &mut || {
+                sent = Some(engine.publish_on_wire_all(
+                    "demo/alone/put",
+                    &WireKey::literal(),
+                    b"put",
+                    &options,
+                ));
+            });
             let took_us = clock.now_us() - from_us;
-            assert!(sent.is_ok(), "the put is sent: {sent:?} (seed {seed:#x})");
+            assert!(
+                matches!(sent, Some(Ok(_))),
+                "the put is sent: {sent:?} (seed {seed:#x})"
+            );
             assert!(
                 took_us <= later_us + LOOKS_US,
                 "the put took {took_us} us, its link's room back at {later_us} (seed {seed:#x})"

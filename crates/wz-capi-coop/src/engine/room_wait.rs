@@ -802,7 +802,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send is owed is not taken by one that came after it. A send passed over on every face it
     /// waits on sleeps until the line moves, as the generation ahead of it leaves by its own
     /// sends or expiries, or the answers its face's link is owed left
-    /// (`WaitingOnSet::slept_passed_over`), which it writes itself in a session with no read task
+    /// (`WaitingOnSet::slept_passed_over`), which it writes itself where no other thread reads
     /// (`Self::unread_debts`). Once its wait is spent the send is counted out of every line at once
     /// (`WaitingOnSet::leave_every_line`) and its last pass asks each face as a send in no line:
     /// its expiry is settled at its deadline whether or not the line ahead of it moved.
@@ -1455,19 +1455,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How long a send held back on `no_room` for what the session's reader owes those links
     /// (`Self::owed_first`) sleeps of its `left_us`: until it is rung, as the read task writes that
-    /// and rings. In a session with no read task the thread that reads may be this very one, so no
-    /// ring comes: what is owed is written here first, as that read would, and the send looks again
-    /// after a look at most. It writes alone, so nothing is read here, and holds nothing.
+    /// and rings. In a session with no read task, or one a driver of the program's turns, the thread
+    /// that reads may be this very one, so no ring comes: what is owed is written here first, as that
+    /// read would, and the send looks again after a look at most. It writes alone, so nothing is read
+    /// here, and holds nothing.
     #[cfg(all(wz_behind_waiters, feature = "queryable"))]
     fn unread_debts(&self, no_room: &DroppedOn, left_us: u64) -> u64 {
         let owed = || {
             (0..crate::arena::MAX_FACE_SETS).any(|at| no_room.contains(at) && self.owed_first(at))
         };
-        if !owed() || self.read_task_is_running() {
+        if !owed() || self.is_read_elsewhere() {
             return left_us;
         }
         self.send_answers_owed();
         left_us.min(wz_runtime_coop::session_drive::LOOK_US)
+    }
+
+    /// Whether a thread that is not the caller's reads the session: its read task's, asked by a send
+    /// that waits, which no callback of that task's makes. A driven read is turned between the calls
+    /// of the thread that turns it.
+    #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+    fn is_read_elsewhere(&self) -> bool {
+        #[cfg(feature = "driven-reader")]
+        if self.driven_read_armed() {
+            return false;
+        }
+        self.read_task_is_running()
     }
 
     /// A build that owes no answer has its reader owe no send a ring.
