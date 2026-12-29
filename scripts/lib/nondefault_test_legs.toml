@@ -2908,6 +2908,13 @@
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d std" = ""
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d threads" = ""
 
+# A group whose place a send holds, met by the keep-alives an ABI's own thread sends beside the
+# read (`paced-window`): that thread is woken as the place is let go of.
+"wz-capi-coop:tests::group::a_turn_beside_the_read_that_finds_a_group_held:fbbaf4b6" = "wz-capi-coop|hook|tests::group::a_turn_beside_the_read_that_finds_a_group_held|"
+"wz-capi-coop:tests::group::a_turn_beside_the_read_that_finds_a_group_held:fbbaf4b6 app-transport" = ""
+"wz-capi-coop:tests::group::a_turn_beside_the_read_that_finds_a_group_held:fbbaf4b6 group" = ""
+"wz-capi-coop:tests::group::a_turn_beside_the_read_that_finds_a_group_held:fbbaf4b6 paced-window" = ""
+
 # The history of an advanced subscriber (`advanced`) on a group no member of which came yet, asked of
 # the first that comes.
 "wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes|"
@@ -3074,8 +3081,9 @@
 
 # A group kept alive while the callbacks of a read hold its step (`tests::group_beside::`), by the
 # read between two callbacks and by the lease task beside it (`lease-beside-read`), searched
-# (`model`): 53 s.
+# (`model`): 53 s. A group's place is held as a program's send to it holds it (`app-transport`).
 "wz-capi-coop:tests::group_beside:::8c1bae2e" = "wz-capi-coop|lane|tests::group_beside::|"
+"wz-capi-coop:tests::group_beside:::8c1bae2e app-transport" = ""
 "wz-capi-coop:tests::group_beside:::8c1bae2e declare" = ""
 "wz-capi-coop:tests::group_beside:::8c1bae2e group" = ""
 "wz-capi-coop:tests::group_beside:::8c1bae2e lease-beside-read" = ""
@@ -3085,6 +3093,26 @@
 "wz-capi-coop:tests::group_beside:::8c1bae2e push" = ""
 "wz-capi-coop:tests::group_beside:::8c1bae2e query" = ""
 "wz-capi-coop:tests::group_beside:::8c1bae2e queryable" = ""
+
+# The same lease task where the session's faces share one send lock, which a turn of its takes
+# before a group's place as a send does: a build without `face-send-places`, searched: 42 s.
+"wz-capi-coop:tests::group_beside:::ad18c37f" = "wz-capi-coop|lane|tests::group_beside::|"
+"wz-capi-coop:tests::group_beside:::ad18c37f -default" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f app-transport" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f declare" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f group" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f keep-alive-after-send" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f lease-beside-read" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f listen" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f model" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f push" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f query" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f query-replies-with-final" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f queryable" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f reader-never-waits" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f std" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f threads" = ""
 
 # The same module in a build of one thread, which only a build without the defaults is: the read
 # between two callbacks alone keeps the group.
