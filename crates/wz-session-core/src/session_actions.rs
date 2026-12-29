@@ -23623,18 +23623,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "session-unicast-accept"
     ))]
     pub(crate) fn answers_by_init(&self) -> bool {
-        if self.fixed_cookie() {
-            return false;
-        }
         #[cfg(feature = "session-extauth")]
-        if R::with_mutex_mut(&self.auth, |d| d.method_count()) != 0 {
-            return false;
-        }
+        let by_method = R::with_mutex_mut(&self.auth, |d| d.method_count()) != 0;
+        #[cfg(not(feature = "session-extauth"))]
+        let by_method = false;
         #[cfg(feature = "transport-multilink")]
-        if self.fact_multilink(|slot| slot.is_some()) {
-            return false;
-        }
-        true
+        let by_link = self.fact_multilink(|slot| slot.is_some());
+        #[cfg(not(feature = "transport-multilink"))]
+        let by_link = false;
+        !(self.fixed_cookie() || by_method || by_link)
     }
 
     /// Whether the link answered its peer's InitSyn again since this was last asked: the wait for its

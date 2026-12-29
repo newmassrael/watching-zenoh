@@ -285,6 +285,190 @@ fn relays() -> impl Iterator<Item = bool> {
     [false, true].into_iter()
 }
 
+/// A node of the test's own on one address, which says what it is told to and answers nothing.
+struct Node {
+    socket: super::sim::SimUdpSocket,
+}
+
+impl Node {
+    /// The first of its zid's bytes, of each node a test runs.
+    const ZID: u8 = 0xd1;
+    const CLOSE: [u8; 2] = [0x23, 0x02];
+
+    fn on(host: IpAddr) -> Self {
+        Self {
+            socket: super::sim::SimUdpSocket::bind(SocketAddr::new(host, 7449))
+                .expect("a socket of the test's"),
+        }
+    }
+
+    /// What the listener says once the node said `bytes` to it, the clock standing.
+    fn says(&mut self, sim: &Sim, bytes: &[u8]) -> Vec<Vec<u8>> {
+        use wz_runtime_coop::udp_link::DatagramSocket;
+        self.socket.send_to(PORT, bytes).expect("it goes");
+        for _ in 0..4 {
+            sim.turns_to_rest();
+        }
+        let mut heard = Vec::new();
+        let mut into = [0u8; 512];
+        while let Ok(Some(got)) = self.socket.try_recv(&mut into) {
+            heard.push(into[..got.len].to_vec());
+        }
+        heard
+    }
+
+    /// The InitSyn of the client `zid`.
+    const fn init_syn(zid: u8) -> [u8; 7] {
+        [0x01, 0x09, 0x32, zid, zid, zid, zid]
+    }
+
+    /// The cookie the one InitAck among `heard` carries, which is all that was heard: past its header,
+    /// the version, the byte of its zid's length and its role, the zid, and, where its S flag is set,
+    /// the resolutions and the batch size.
+    fn cookie(heard: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+        let [ack] = heard else {
+            return Err(format!("no one InitAck: {heard:02x?}"));
+        };
+        if Message::of_header(ack.first().copied()) != Message::InitAck {
+            return Err(format!("no InitAck: {ack:02x?}"));
+        }
+        let sizes = if ack[0] & 0x40 != 0 { 3 } else { 0 };
+        let at = 4 + usize::from(ack[2] >> 4) + sizes;
+        Ok(ack[at + 1..][..usize::from(ack[at])].to_vec())
+    }
+
+    /// The OpenSyn that echoes `cookie`, its lease ten seconds and its first number 0.
+    fn open_syn(cookie: &[u8]) -> Vec<u8> {
+        let len = u8::try_from(cookie.len()).expect("a cookie below 0x80 bytes");
+        [&[0x02, 0x90, 0x4e, 0x00, len], cookie].concat()
+    }
+
+    /// Open as `zid`, which the listener answers with an InitAck and then an OpenAck.
+    fn opens(&mut self, sim: &Sim, zid: u8) -> Result<(), String> {
+        let cookie = Self::cookie(&self.says(sim, &Self::init_syn(zid)))?;
+        let heard = self.says(sim, &Self::open_syn(&cookie));
+        let first = heard.first().and_then(|unit| unit.first().copied());
+        if Message::of_header(first) != Message::OpenAck {
+            return Err(format!("no OpenAck: {heard:02x?}"));
+        }
+        Ok(())
+    }
+}
+
+/// A Close over `udp/` is answered by nothing, whatever of its sender's the listener holds: a handshake
+/// under way, a link that stands, one that ended, nothing, or no room for a link; and the same
+/// address opens at once behind it, whatever was closed.
+#[test]
+fn a_close_over_datagrams_is_answered_by_nothing() {
+    /// What the listener holds of the node as it closes.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Held {
+        Nothing,
+        Handshake,
+        Link,
+        Ended,
+        NoRoom,
+    }
+    let places = [
+        Held::Nothing,
+        Held::Handshake,
+        Held::Link,
+        Held::Ended,
+        Held::NoRoom,
+    ];
+    let red = Mutex::new(Vec::new());
+    for policy in policies() {
+        for held in places {
+            each_seed(|seed| {
+                let run = || {
+                    let sim = Sim::new(seed);
+                    let faces = if held == Held::NoRoom { 1 } else { 4 };
+                    let listener = udp_listening(&sim, 1, faces, policy);
+                    let _steps = sim.beside(&listener);
+                    let mut node = Node::on(DIALLER);
+                    let mut other = Node::on(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)));
+                    match held {
+                        Held::Nothing => {}
+                        Held::Handshake => {
+                            let _ = Node::cookie(&node.says(&sim, &Node::init_syn(Node::ZID)))?;
+                        }
+                        Held::Link => node.opens(&sim, Node::ZID)?,
+                        Held::Ended => {
+                            node.opens(&sim, Node::ZID)?;
+                            node.says(&sim, &Node::CLOSE);
+                        }
+                        Held::NoRoom => {
+                            other.opens(&sim, Node::ZID + 1)?;
+                            let told = node.says(&sim, &Node::init_syn(Node::ZID));
+                            if told != [[0x03, 0x04]] {
+                                return Err(format!("CONTROL: refused by {told:02x?}"));
+                            }
+                        }
+                    }
+                    for _ in 0..2 {
+                        let heard = node.says(&sim, &Node::CLOSE);
+                        if !heard.is_empty() {
+                            return Err(format!("answered by {heard:02x?}"));
+                        }
+                    }
+                    if held == Held::NoRoom {
+                        return Ok(());
+                    }
+                    if listener.faces_up() != 0 {
+                        return Err("the link stands".to_owned());
+                    }
+                    node.opens(&sim, Node::ZID)
+                };
+                if let Err(why) = run() {
+                    red.lock().unwrap().push(format!(
+                        "seed {seed:#x}, {}, {held:?}: {why}",
+                        named(&policy)
+                    ));
+                }
+            });
+        }
+    }
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// The same over `dtls/`: a listener whose peer closes the session sends it no record of data after.
+#[cfg(feature = "link-dtls")]
+#[test]
+fn a_close_over_dtls_is_answered_by_nothing() {
+    use super::psk_sessions::{dialling_under, listening_under, LISTENER};
+    use std::sync::atomic::AtomicUsize;
+    const DATA_RECORD: u8 = 23;
+    for policy in policies() {
+        each_seed(|seed| {
+            let cell = format!("seed {seed:#x}, {}", named(&policy));
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listening_under(&sim, "dtls", policy);
+            let _steps = sim.beside(&listener);
+            let engine = dialling_under(&sim, SESSION_HOST, 0xc1, &endpoint, policy, OPEN_MS)
+                .unwrap_or_else(|refused| panic!("{cell}: {refused:?}"));
+            sim.turns_to_rest();
+            assert_eq!(listener.faces_up(), 1, "CONTROL: {cell}");
+            let said: Arc<[AtomicUsize; 2]> = Arc::default();
+            let count = said.clone();
+            sim.carry_by(move |from, bytes| {
+                if bytes[0] == DATA_RECORD {
+                    count[usize::from(from.ip() == LISTENER)].fetch_add(1, Ordering::SeqCst);
+                }
+                Carried::Once
+            });
+            SessionDrive::close(&*engine);
+            for _ in 0..4 {
+                sim.turns_to_rest();
+            }
+            let [closed, answered] = [0, 1].map(|at: usize| said[at].load(Ordering::SeqCst));
+            assert_eq!(listener.faces_up(), 0, "{cell}");
+            assert!(closed > 0, "CONTROL: {cell}");
+            assert_eq!(answered, 0, "{cell}");
+        });
+    }
+}
+
 /// How long an open whose time no cell states is given.
 const OPEN_MS: u64 = 10_000;
 

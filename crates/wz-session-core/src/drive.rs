@@ -2406,9 +2406,12 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         // `ret = _Z_ERR_CONNECTION_CLOSED;`), and its read task's failure closes its transport
         // with EXPIRED as every other failure does, letting the link go at once. The answer is
         // written here and the machine is told the peer's Close: a session the peer closed waits
-        // for nothing more of its link.
+        // for nothing more of its link. Over a stream alone, which carries this session and no
+        // other: a datagram reaches whoever holds the address now, and a peer that dials again
+        // from it would read the answer to its last session as the answer to its InitSyn.
         #[cfg(feature = "codec-close")]
         if matches!(event, E::PeerClose)
+            && read_for.actions.link.brings_each_once()
             && read_for.actions.is_established()
             && failing_event(&read_for.actions.params, true, event) != event
         {
