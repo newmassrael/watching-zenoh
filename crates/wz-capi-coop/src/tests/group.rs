@@ -5217,14 +5217,15 @@ mod watched {
 mod alive {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{EntityRow, LivelinessSink, SessionDrive, WireKey};
+    use wz_capi_port::{EntityRow, LivelinessSink, PeerLists, SessionDrive, WireKey};
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
     use wz_session_core::frame_encode::encode_frame_with_declare;
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
     use wz_session_core_test_support as fx;
 
     use super::{
-        each_seed, member_config, members_know_each_other, open_member, Network, Turns, GROUP,
+        each_seed, member_config, members_know_each_other, open_member, Network, Turns,
+        WorldMember, GROUP,
     };
     use crate::tests::group_said::{beacon, hand_in};
 
@@ -5624,6 +5625,171 @@ mod alive {
                 [(LivelinessSampleKind::Delete, SHARED.to_owned())]
             );
             SessionDrive::close(&*session);
+        });
+    }
+
+    /// The keys the members two and three say beside [`SHARED`], and their tokens told the first.
+    const OF_TWO: &str = "demo/alive/two";
+    const OF_THREE: &str = "demo/alive/three";
+
+    /// Three members of `network` that know each other, the second and the third saying
+    /// [`SHARED`] and a key of its own each, and what the first's liveliness subscriber, declared
+    /// with `history`, heard once it was told of all four.
+    fn three_that_say(
+        turns: &Turns,
+        network: &Arc<Network>,
+        history: bool,
+    ) -> ([crate::EngineHold<WorldMember>; 3], Heard) {
+        let members = [1, 2, 3].map(|member| {
+            turns
+                .open(network, member, member_config(member, GROUP))
+                .expect("the member joins")
+        });
+        turns.until("each member to list the others", || {
+            members
+                .iter()
+                .all(|member| member.group_member_zids().len() == 2)
+        });
+        let [first, second, third] = &members;
+        let (_, heard) = subscribe(first, "demo/alive/**", history);
+        for (member, own) in [(second, OF_TWO), (third, OF_THREE)] {
+            for key in [SHARED, own] {
+                member
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the engine has liveliness");
+            }
+        }
+        turns.until("CONTROL: each member's tokens to be told alive", || {
+            heard.lock().unwrap().len() == 4
+        });
+        taken(&heard);
+        (members, heard)
+    }
+
+    /// The messages `member` sent on the group that are no JOIN and no KeepAlive.
+    fn frames_of(network: &Network, member: u8) -> usize {
+        use wz_session_core::wire_const::T_MID_FRAME;
+        let sent = network.datagrams.lock().unwrap();
+        sent.iter()
+            .filter(|(from, datagram)| {
+                *from == member
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_FRAME)
+            })
+            .count()
+    }
+
+    /// A member whose datagrams were lost for longer than its lease, and which is heard again, has
+    /// its token told alive again, once, whether or not the subscriber asked for history: the
+    /// token was told gone, and the member, which lost nothing, says it no more of itself. The key
+    /// another member says all along is told neither gone nor alive. The session asks the group
+    /// once a return and no more, and it is so for each loss. The CONTROL is the token told gone.
+    /// Turned red by a return the session asks nothing at (`DirectSink::ask_returned`), by a
+    /// returned member's answer told as history (`registry::lend_token`), or by one told beside
+    /// another member's row on its key (`DirectSink::said_beside`). Run under each seed of
+    /// `SEEDS`.
+    #[test]
+    fn a_member_lost_and_heard_again_has_its_token_told_alive_again_once() {
+        use LivelinessSampleKind::{Delete, Put};
+        each_seed(|seed| {
+            for history in [false, true] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let (members, heard) = three_that_say(&turns, &network, history);
+                for loss in 1..=2 {
+                    network.unheard.lock().unwrap().push((2, 1));
+                    turns.until("CONTROL: the token of the member not heard to go", || {
+                        !heard.lock().unwrap().is_empty()
+                    });
+                    turns.for_ms(200);
+                    assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "loss {loss}");
+                    let before = frames_of(&network, 1);
+                    network.unheard.lock().unwrap().clear();
+                    turns.until("the token of the member heard again", || {
+                        !heard.lock().unwrap().is_empty()
+                    });
+                    turns.for_ms(1_000);
+                    assert_eq!(
+                        taken(&heard),
+                        [(Put, OF_TWO.to_owned())],
+                        "loss {loss}, history {history}"
+                    );
+                    assert_eq!(frames_of(&network, 1) - before, 1, "one ask a return");
+                }
+                for member in &members {
+                    SessionDrive::close(&**member);
+                }
+            }
+        });
+    }
+
+    /// Two members lost together and heard again one after the other: the key both say, told gone
+    /// with the last of them, is told alive with the first that returns and not with the second,
+    /// each with its own key. The third's own losses are the same whether it lost the first too,
+    /// so the ask reaches a member that has to admit the first again. The CONTROL is the three
+    /// keys told gone. Turned red by a return told of a key while another member's row on it
+    /// stands, or by one told of none (`DirectSink::said_beside`), and by an ask that leaves
+    /// ahead of the JOIN its member admits the session by (`GroupTx::join_ahead`). Run under each
+    /// seed of `SEEDS`.
+    #[test]
+    fn a_key_two_lost_members_say_is_told_alive_with_the_first_that_returns() {
+        use LivelinessSampleKind::{Delete, Put};
+        let sorted = |heard: &Heard| {
+            let mut told = taken(heard);
+            told.sort_by(|a, b| a.1.cmp(&b.1));
+            told
+        };
+        let each = |kind: LivelinessSampleKind, keys: &[&str]| -> Vec<_> {
+            keys.iter().map(|key| (kind, (*key).to_owned())).collect()
+        };
+        each_seed(|seed| {
+            for both_ways in [false, true] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let (members, heard) = three_that_say(&turns, &network, false);
+                {
+                    let mut unheard = network.unheard.lock().unwrap();
+                    unheard.extend([(2, 1), (3, 1)]);
+                    if both_ways {
+                        unheard.extend([(1, 2), (1, 3)]);
+                    }
+                }
+                turns.until("CONTROL: the three keys to go", || {
+                    heard.lock().unwrap().len() == 3
+                });
+                // Past the lease of the ones that hear the first no more, too.
+                turns.for_ms(1_000);
+                assert_eq!(
+                    sorted(&heard),
+                    each(Delete, &[SHARED, OF_THREE, OF_TWO]),
+                    "both ways: {both_ways}"
+                );
+                for (returning, expected) in [(2, &[SHARED, OF_TWO][..]), (3, &[OF_THREE][..])] {
+                    network
+                        .unheard
+                        .lock()
+                        .unwrap()
+                        .retain(|(from, to)| *from != returning && *to != returning);
+                    turns.until("the returned member's own key", || {
+                        heard.lock().unwrap().len() >= expected.len()
+                    });
+                    turns.for_ms(1_000);
+                    assert_eq!(
+                        sorted(&heard),
+                        each(Put, expected),
+                        "both ways: {both_ways}, member {returning}"
+                    );
+                }
+                for member in &members {
+                    SessionDrive::close(&**member);
+                }
+            }
         });
     }
 
@@ -6275,6 +6441,72 @@ mod mapped {
                 !first.write_filter_holds_back(filter)
             });
             first.undeclare_write_filter(filter);
+            SessionDrive::close(&*first);
+            SessionDrive::close(&*second);
+        });
+    }
+
+    /// What a member's loss took back of its subscribers and its queryables is asked for with its
+    /// tokens as it is heard again: a write filter of either plane, closed by the loss, opens
+    /// again. The CONTROLs are each filter open before the loss and closed by it. Turned red by a
+    /// return that asks for the tokens alone (`GroupFace::ask_returned`). Run under each seed of
+    /// `SEEDS`, every member stepped by the test's turns.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_member_heard_again_opens_the_write_filters_its_loss_closed() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = open_mapped_in(&turns, &network, 1).expect("the first joins");
+            let second = open_mapped_in(&turns, &network, 2).expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
+            let _heard = subscribe(&second, "demo/mapped/**");
+            second
+                .declare_entity_on_wire(
+                    "demo/mapped/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&second, |_query, _out| {}),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            let complete_required = false;
+            let filters = [
+                FilterPlane::Subscribers,
+                FilterPlane::Queryables { complete_required },
+            ]
+            .map(|plane| {
+                first
+                    .declare_write_filter(
+                        plane,
+                        "demo/mapped/a",
+                        &WireKey::literal(),
+                        None,
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("a session with ids left declares a filter")
+                    .id
+            });
+            let held_back = || filters.map(|filter| first.write_filter_holds_back(filter));
+            turns.until("CONTROL: the filters to open", || {
+                held_back() == [false, false]
+            });
+            network.unheard.lock().unwrap().push((2, 1));
+            turns.until("CONTROL: the loss to close them", || {
+                held_back() == [true, true]
+            });
+            network.unheard.lock().unwrap().clear();
+            turns.until("the return to open them again", || {
+                held_back() == [false, false]
+            });
+            for filter in filters {
+                first.undeclare_write_filter(filter);
+            }
             SessionDrive::close(&*first);
             SessionDrive::close(&*second);
         });

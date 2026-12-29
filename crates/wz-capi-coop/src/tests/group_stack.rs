@@ -40,6 +40,9 @@ pub(super) struct Network {
     pub(super) joined: Mutex<Vec<Joined>>,
     /// The members whose stacks join no group, each from its [`Network::cut_off`].
     pub(super) cut_off: Mutex<Vec<u8>>,
+    /// The pairs of members of which the second takes nothing the first sends, while both stay
+    /// joined: a stretch of lost datagrams, longer than a lease where a test holds it so.
+    pub(super) unheard: Mutex<Vec<(u8, u8)>>,
     /// How many of the joins the stacks are asked next they refuse.
     pub(super) refusals: AtomicUsize,
     /// How many times a member's stack was told to leave the group.
@@ -198,13 +201,16 @@ impl AppPort for MemberStack {
                 self.network.probed.lock().unwrap().push(answer);
             }
         }
+        let unheard = self.network.unheard.lock().unwrap().clone();
         let others: Vec<(LinkHandle, TransportHold)> = self
             .network
             .joined
             .lock()
             .unwrap()
             .iter()
-            .filter(|joined| joined.member != self.member)
+            .filter(|joined| {
+                joined.member != self.member && !unheard.contains(&(self.member, joined.member))
+            })
             // SAFETY: a row names a transport whose storage stands (`Joined::transport`), and it
             // is held before the lock that keeps the row is let go.
             .filter_map(|joined| Some((joined.link, unsafe { joined.transport.hold() }?)))
