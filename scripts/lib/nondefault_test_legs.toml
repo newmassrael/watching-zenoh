@@ -2918,6 +2918,14 @@
 "wz-capi-coop:tests::faces::a_watcher_is_told_what_the_link_of_the_face_said:36969f89 session-extqos" = ""
 "wz-capi-coop:tests::faces::a_watcher_is_told_what_the_link_of_the_face_said:36969f89 told-link-facts" = ""
 
+# An address that states one link (`link-capacity`) refuses the next peer's open and takes another
+# once the first goes. One build with the row of `tests::listen::` that ends two handshakes.
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055" = "wz-capi-coop|hook|tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes|"
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055 connectivity" = ""
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055 link-capacity" = ""
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055 query" = ""
+"wz-capi-coop:tests::faces::an_address_holds_the_links_it_states_and_takes_another_once_one_goes:df400055 queryable" = ""
+
 # The filters' scopes where a publisher may be declared for one node (`publish-target`): its put is
 # kept for that node's face. The faces share the session's send lock in this form.
 "wz-capi-coop:tests::filter_scope:::4980712b" = "wz-capi-coop|hook|tests::filter_scope::|"
@@ -3922,6 +3930,13 @@
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e query" = ""
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e queryable" = ""
 
+# A count of links past what the session holds, or stated for an endpoint it dials, refused at the
+# open (`link-capacity`).
+"wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:82ef1996" = "wz-capi-coop|hook|tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open|"
+"wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:82ef1996 link-capacity" = ""
+"wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:82ef1996 query" = ""
+"wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:82ef1996 queryable" = ""
+
 # A datagram the host refuses, and one that meets the end of its link's socket, counted lost to the
 # link (`link-facts`) at both ends of a `udp/` link, and the ended link dialled again at once; and the
 # put that met it told that link by its slot (`link-sets`) and the host's number (`call-cause`).
@@ -3934,6 +3949,14 @@
 "wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 query" = ""
 "wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 queryable" = ""
 "wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 udp-listen" = ""
+
+# A link past the count its address states, refused as it ends its handshake and told to nobody
+# (`link-capacity`).
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055" = "wz-capi-coop|hook|tests::listen::a_link_past_the_count_its_address_states_never_comes_up|"
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 connectivity" = ""
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 link-capacity" = ""
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 query" = ""
+"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 queryable" = ""
 
 # The listener on a `udp/` port read as a team under the concurrent-reads policy (`read-team`,
 # its owners a driver turns, `driven-reader`, on faces the session takes and joins,
@@ -3975,6 +3998,7 @@
 "wz-capi-coop:tests::listen_entries:::97b1c6db" = "wz-capi-coop|hook|tests::listen_entries::|"
 "wz-capi-coop:tests::listen_entries:::97b1c6db accept-pending-close" = ""
 "wz-capi-coop:tests::listen_entries:::97b1c6db host-locators" = ""
+"wz-capi-coop:tests::listen_entries:::97b1c6db link-capacity" = ""
 "wz-capi-coop:tests::listen_entries:::97b1c6db listen-set" = ""
 "wz-capi-coop:tests::listen_entries:::97b1c6db query" = ""
 "wz-capi-coop:tests::listen_entries:::97b1c6db queryable" = ""
@@ -8059,6 +8083,7 @@
 "wz-capi-pico:link_settings:::b81a045f app-transport" = ""
 "wz-capi-pico:link_settings:::b81a045f config-drive" = ""
 "wz-capi-pico:link_settings:::b81a045f config-policy" = ""
+"wz-capi-pico:link_settings:::b81a045f link-capacity" = ""
 "wz-capi-pico:link_settings:::b81a045f link-settings" = ""
 "wz-capi-pico:link_settings:::b81a045f link-times" = ""
 "wz-capi-pico:link_settings:::b81a045f link-write-filter" = ""
@@ -11474,6 +11499,12 @@
 "wz-session-core:link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol:0cdc68d1" = "wz-session-core|hook|link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol|"
 "wz-session-core:link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol:0cdc68d1 link-dtls" = ""
 
+# The table that admits a session's links, counting those of an endpoint that states how many it
+# holds (`link-capacity`), in a build whose new links may take a held one's place.
+"wz-session-core:link_admission::book_tests:::329794c5" = "wz-session-core|hook|link_admission::book_tests::|"
+"wz-session-core:link_admission::book_tests:::329794c5 carries-link-takeover" = ""
+"wz-session-core:link_admission::book_tests:::329794c5 link-capacity" = ""
+
 # A node's book of its links where two to one node both ran the multilink extension.
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7" = "wz-session-core|hook|link_admission::book_tests::links_that_both_ran|"
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7 link-admission" = ""
@@ -11549,6 +11580,7 @@
 # One build for the three rows.
 "wz-session-core:link_settings:::9102cf10" = "wz-session-core|hook|link_settings::|"
 "wz-session-core:link_settings:::9102cf10 codec-push" = ""
+"wz-session-core:link_settings:::9102cf10 link-capacity" = ""
 "wz-session-core:link_settings:::9102cf10 link-loss-count" = ""
 "wz-session-core:link_settings:::9102cf10 link-settings" = ""
 "wz-session-core:link_settings:::9102cf10 link-times" = ""

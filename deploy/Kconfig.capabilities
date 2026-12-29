@@ -1122,6 +1122,7 @@ config WZ_CAP_LINK_CAPACITY
 	bool "link-capacity"
 	default n
 	select WZ_CAP_LINK_SETTINGS
+	select WZ_CAP_LINK_ADMISSION
 	help
 	  How many links taken on one listened endpoint a session holds at once, apart from the count of the whole session: the max_links member of the statement of zext_config_set_link_settings and zext_config_set_path. An endpoint that states none takes links until the session holds all it may. A build without it refuses a statement that names one.
 	  Exported by: pico.
