@@ -1730,12 +1730,15 @@ mod stalled_link {
         }
     }
 
-    /// pico's queue profile, read as the session is opened.
+    /// pico's queue profile under zenoh-pico's own `tx-held-wait`, read as the session is opened.
     fn picos() -> TxQueueConf {
-        TxQueueConf::pico_of_snapshot(
-            &SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        )
+        TxQueueConf {
+            held_drop: HeldDrop::DropAtOnce,
+            ..TxQueueConf::pico_of_snapshot(
+                &SessionPolicy::defaults(),
+                &wz_session_core::limits::SessionLimits::BUILD,
+            )
+        }
     }
 
     /// A publish that states a bounded retry (policy `publisher-admission-retry`), carried out
@@ -4011,12 +4014,17 @@ mod stalled_link {
             let publisher = sim.open_ip(config);
             sim.rest(&publisher);
             sim.withhold_room(STAND_IN_AT);
-            let full = (0..FILL_AT_MOST)
-                .any(|_| blocking_on_stall(&publisher, b"fill") == Err(FanoutError::Expired));
-            assert!(
-                full,
-                "CONTROL: a blocking publish found the link full and expired"
-            );
+            let fills = (0..FILL_AT_MOST)
+                .position(|_| blocking_on_stall(&publisher, b"fill") == Err(FanoutError::Expired))
+                .expect("CONTROL: a blocking publish found the link full and expired");
+            // Full again, of a peer that read since: one that takes nothing is waited for once.
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&publisher);
+            sim.withhold_room(STAND_IN_AT);
+            for _ in 0..fills {
+                let filled = blocking_on_stall(&publisher, b"fill");
+                assert!(filled.is_ok(), "CONTROL: {filled:?}");
+            }
             let ahead = publisher.waits_in_line(0);
             let ahead_alone = counted_line(&publisher);
             let passes = || {

@@ -36,6 +36,10 @@ pub struct FaceRow<P: Storage = crate::bounded::Profile, R = ()> {
     /// liveliness subscribers: they stay in `peer` until each `Delete` is taken, or until the
     /// face goes.
     pub retracting: bool,
+    /// The face's link may lose a declaration of its peer's with nobody told
+    /// (`SessionLinkActions::brings_each_once`), so what the peer did not declare is not known to
+    /// be absent, whatever end of its declarations arrived. Said of each link as it comes up.
+    pub loses_unseen: bool,
     /// What the session dropped of what the face's peer sent since its link came up, as its log is
     /// told of it: nothing in a build that writes no log.
     pub dropped: DroppedLog,
@@ -56,6 +60,7 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
                 peer: _,
                 replies: _,
                 retracting: _,
+                loses_unseen: _,
                 dropped: _,
             } = row;
         };
@@ -63,6 +68,7 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
         unsafe {
             addr_of_mut!((*at).replies).write(R::default());
             addr_of_mut!((*at).retracting).write(false);
+            addr_of_mut!((*at).loses_unseen).write(false);
             addr_of_mut!((*at).dropped).write(DroppedLog::default());
         }
     }
@@ -98,6 +104,7 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
     pub fn give_back(&mut self) {
         self.peer.forget_peer();
         self.retracting = false;
+        self.loses_unseen = false;
         self.dropped = DroppedLog::default();
     }
 }

@@ -147,11 +147,10 @@ mod port {
     use crate::keyexpr::z_view_keyexpr_loan;
     use crate::link_peer::zext_sample_get_link_peer;
     use crate::link_report::{zext_link_outcome_t, zext_link_report_t};
-    pub(super) use crate::publication::ALONE_ASKS_NO_POLICY;
     use crate::publication::{
-        put_alone, zext_put, zext_put_options_t, zext_send_outcome_t, zext_send_report_t,
-        ZEXT_SEND_DROPPED, ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_PARTIAL,
-        ZEXT_SEND_SENT,
+        zext_put, zext_put_options_t, zext_send_outcome_t, zext_send_report_t,
+        ZEXT_DESTINATION_BY_LIBRARY, ZEXT_SEND_DROPPED, ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE,
+        ZEXT_SEND_PARTIAL, ZEXT_SEND_SENT,
     };
     use crate::pubsub::{
         z_closure_sample_move, z_declare_subscriber, z_sample_payload, z_subscriber_move,
@@ -392,12 +391,15 @@ mod port {
         links.struct_size = core::mem::size_of::<zext_link_report_t>();
         links.entries = entries.as_mut_ptr();
         links.capacity = entries.len();
-        let ext = zext_put_options_t {
+        let mut ext = zext_put_options_t {
             destination: node.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
             report: &mut report,
             link_report: &mut links,
             ..zext_put_options_t::default()
         };
+        if alone {
+            ext.destination_by = ZEXT_DESTINATION_BY_LIBRARY;
+        }
         // An endpoint's puts are for other nodes: the session's own subscribers, the endpoint's
         // among them, are not handed them. A build whose options state no locality has no word
         // for it, and hands them on where the session's `local-subscriber` says so.
@@ -413,8 +415,7 @@ mod port {
         #[cfg(not(feature = "locality-options-sub"))]
         let stated = core::ptr::null();
         // What the put answers is the outcome it writes in `report`, a refusal's code said again.
-        let door = if alone { put_alone } else { zext_put };
-        let _ = door(
+        let _ = zext_put(
             session,
             z_view_keyexpr_loan(key),
             crate::bytes::z_bytes_move(&mut payload),

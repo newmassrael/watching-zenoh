@@ -420,12 +420,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_none_or(|get| self.pin_query(&mut held, get, &mut calls));
         // The session's own leg is the last the issue asks, so its Final owed now may end the get,
         // which the delivery after the issue hands out.
+        let ends = |core: &mut EngineState<L, C, Abi>| {
+            core.hand().end_local_leg(rid);
+            self.note_ended_gets(core, ended);
+        };
+        let mut turn = wz_session_core::query_plane::FinalTurn::default();
         let end = |core: &mut EngineState<L, C, Abi>| {
             self.plane
                 .with_holds(|holds| holds.owe(query::LOCAL_QUERY, rid, qos));
-            if own.release().is_some() {
-                core.hand().end_local_leg(rid);
-                self.note_ended_gets(core, ended);
+            turn = own.release();
+            if turn.due.is_some() && !turn.short {
+                ends(core);
             }
         };
         match &mut get {
@@ -435,14 +440,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.call_queryables(&mut calls, whole, get, &from);
                 // A callback may have closed the session, whose close then ends the get.
                 let _ = self.live_or_unreleased(end);
+                if let Some(qos) = turn.due.filter(|_| turn.short) {
+                    self.cut_own_get(rid, qos);
+                    let _ = self.live_or_unreleased(ends);
+                }
                 // What waits for this answer runs behind the end of the get, handed out here.
                 #[cfg(feature = "replay-cache")]
                 {
                     self.end_gets(ended.take());
-                    self.run_answered(Some(wz_capi_port::QueryRow {
+                    let own = wz_capi_port::QueryRow {
                         generation: query::LOCAL_QUERY,
                         rid,
-                    }));
+                    };
+                    self.run_own_answered(own, turn.due.is_some() && !turn.short);
                 }
             }
             _ => end(&mut held.0),

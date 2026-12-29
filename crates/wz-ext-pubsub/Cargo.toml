@@ -62,7 +62,7 @@ cache-heap = []
 # the cache's memory until the host is told of room and goes on with it. For
 # a host whose engine tells it so (`SessionApi::after_answer`); off, a sample refused is warned about and
 # the answer goes on to the next, as upstream's does.
-owed-answers = []
+owed-answers = ["wz-session-core/replay-cache"]
 # Which upstream's advanced rules an image links (`docs/design/advanced-bytes-by-part.md`,
 # D-S9-1): each door crate turns on the contract it hands (`AdvancedContract`), zenoh's for the
 # Rust and zenoh-c hosts and zenoh-pico's for the zenoh-pico C ABI. With one alone on, every rule
