@@ -753,6 +753,13 @@ pub trait StreamSocket: Sized {
     fn step_due_ms(&self) -> Option<u64> {
         None
     }
+
+    /// Whether the stream ever names such a time: a stream that answers [`Self::step_due_ms`] with
+    /// one says so here, or no wait of its owner's asks. The provided form is one with no timer.
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        false
+    }
 }
 
 /// Who a dial reaches besides the address it connects to: the endpoint whose dial it is, as the
@@ -2424,6 +2431,12 @@ enum PeerRead {
     More,
 }
 
+/// Whether a frame of `len` bytes at `priority` is the session's Close, which alone goes in
+/// `CLOSE_BYTES` at `Priority::Control` (`StreamFlow::tx_last`).
+const fn is_close(priority: Priority, len: usize) -> bool {
+    matches!(priority, Priority::Control) && len == CLOSE_BYTES
+}
+
 /// Whether a frame is written whole in the call that sends it (`in_call`), so one its stream took
 /// no byte of is let go there; of one it took in part a rest is left for the link's next write.
 const WRITES_IN_CALL: bool = cfg!(not(feature = "keeps-rest"));
@@ -3133,10 +3146,6 @@ struct RxHalf<C: CellFlag> {
     /// ([`StreamFlow::take_back`]).
     #[cfg(feature = "keeps-rest")]
     aside: Cell<bool>,
-    /// Whether the last read ahead into a store left the socket with nothing more, and the store with
-    /// room: the input is worth a wait.
-    #[cfg(feature = "keeps-rest")]
-    quiet: Cell<bool>,
 }
 
 /// Where a place of a stream's own starts that its link holds (`RxHalf::place`).
@@ -4052,8 +4061,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 owner_waits: false,
                 #[cfg(feature = "keeps-rest")]
                 aside: Cell::new(false),
-                #[cfg(feature = "keeps-rest")]
-                quiet: Cell::new(false),
             });
             core::ptr::addr_of_mut!((*at).tx).write(TxHalf::new(tx));
             core::ptr::addr_of_mut!((*at).error).write(FirstError::none());
@@ -4185,14 +4192,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Whether the link takes no frame of `len` bytes at `priority`: it writes nothing more, but for
-    /// the session's Close, which alone goes in `CLOSE_BYTES` at `Priority::Control`
-    /// (`Self::tx_last`), where the link ended by what it read, a unit it could not or the end of
-    /// what its peer sends: the peer may read still, and is told of the end
+    /// the session's Close ([`is_close`]), where the link ended by what it read, a unit it could not
+    /// or the end of what its peer sends: the peer may read still, and is told of the end
     /// (`LostCause::may_tell_peer`).
     #[inline(always)]
     fn refuses(&self, priority: Priority, len: usize) -> bool {
-        self.unwritable()
-            && (priority != Priority::Control || len != CLOSE_BYTES || !self.takes_close())
+        self.unwritable() && !(is_close(priority, len) && self.takes_close())
     }
 
     /// Whether a link that writes nothing more takes its session's Close all the same
@@ -5793,7 +5798,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 self.seal(bytes, at, end)
             },
             |frame| {
-                self.write_frame(&tx, frame, lane_mark(priority))
+                let last = is_close(priority, len);
+                self.write_frame(&tx, frame, lane_mark(priority), last)
                     .unwrap_or_else(|e| {
                         failed = Some(e);
                         0
@@ -6645,6 +6651,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    pub(crate) fn behind_another(&self) -> bool {
+        #[cfg(feature = "udp-listen")]
+        let behind = self.datagram().is_some() && self.datagram_socket().behind_another();
+        #[cfg(not(feature = "udp-listen"))]
+        let behind = false;
+        behind
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
     pub(crate) fn waits_for_buffer(&self) -> bool {
         let starved = self.starved();
         // A source the read took off a socket the link shares with its port waits for the port,
@@ -6699,6 +6714,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return None;
         }
         self.stream_socket().step_due_ms()
+    }
+
+    #[cfg(wz_link_steps)]
+    pub(crate) fn keeps_timer(&self) -> bool {
+        if self.datagram().is_some() {
+            #[cfg(feature = "dtls")]
+            return self.datagram_socket().keeps_timer();
+            #[cfg(not(feature = "dtls"))]
+            return false;
+        }
+        self.stream_socket().keeps_timer()
     }
 
     // A datagram link's socket is no secure channel's.
@@ -12560,6 +12586,39 @@ mod tests {
             }
         }
 
+        /// The Close of a link its stream has no room for waits for none where it is handed over: it
+        /// stands first in the ring, whole or behind the byte the stream took, and the turns of the
+        /// link's close write it once the stream takes it. To a peer told gone it is let go, the link
+        /// standing. CONTROL: a frame waits the whole wait. Turned red by a Close that waits in its
+        /// hand-over, or by one let go there.
+        #[test]
+        fn a_close_waits_for_no_room_and_stands_for_the_turns_of_the_close() {
+            let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
+            for taken in [0, 1] {
+                let link = shaped(WAIT_US);
+                link.pipe().takes.set(Some(taken));
+                assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent);
+                let waits = link.pipe().room_waits.borrow().clone();
+                assert!(waits.iter().all(|wait| *wait == 0), "{taken}: {waits:?}");
+                assert!(!ring_is_free(&link), "{taken}: the Close is kept");
+                assert!(matches!(link.close_turn(0), CloseTurn::Owes { .. }));
+                link.pipe().takes.set(None);
+                assert!(!matches!(link.close_turn(1), CloseTurn::Owes { .. }));
+                assert_eq!(link.pipe().writes.borrow().concat(), batch(&close));
+            }
+
+            let link = shaped(WAIT_US);
+            link.peer_gone();
+            link.pipe().takes.set(Some(0));
+            assert_ne!(link.tx_last(&close), LinkSendOutcome::Sent);
+            assert!(ring_is_free(&link));
+            assert_eq!(link.lost(), None);
+
+            let link = shaped(WAIT_US);
+            let _ = send_lent(&link, b"first", Some(0));
+            assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US], "CONTROL");
+        }
+
         /// A frame its stream takes no byte of for the link's whole wait is let go, its send answers
         /// no room, and the link stands: a frame behind it asks the stream for no wait,
         /// and the next the stream takes leaves whole and gives the wait back. CONTROL: the first
@@ -12943,6 +13002,41 @@ mod tests {
             assert_eq!(link.read_ahead(ReadBy::Sender), Some(true), "room again");
         }
 
+        /// A link whose full buffer is moved up to read it ahead hands over each batch it still holds,
+        /// whole and in order, where that read finds the stream's end or a failure. The CONTROL is that
+        /// the read ended the link. Turned red by a move whose new place is told only once a read
+        /// brought more (`StreamFlow::look_ahead`).
+        #[test]
+        fn a_link_read_ahead_as_its_stream_ends_hands_over_what_it_moved_up() {
+            let numbered = |one: u8| [wz_session_core::wire_const::T_MID_FRAME, one];
+            for fails in [false, true] {
+                let link = trying();
+                // To the buffer's last byte, so a move is all that makes room.
+                let whole = link.rx.len() / batch(&numbered(0)).len();
+                let sent = u8::try_from(whole).expect("a batch's number is a byte");
+                for one in 0..sent {
+                    queue(&link, &batch(&numbered(one)));
+                }
+                let left = link.rx.len() - whole * batch(&numbered(0)).len();
+                queue(&link, &batch(&[0; 8])[..left]);
+                while link.read_ahead(ReadBy::Sender) == Some(true) {}
+                assert_eq!(link.rx.held.get(), link.rx.len(), "CONTROL: it is full");
+                assert_eq!(received(&link).as_deref(), Some(&numbered(0)[..]));
+                match fails {
+                    true => link.pipe().fails.set(true),
+                    false => link.pipe().ends.set(true),
+                }
+                assert_eq!(link.read_ahead(ReadBy::Sender), None, "fails {fails}");
+                for one in 1..sent {
+                    assert_eq!(
+                        received(&link).as_deref(),
+                        Some(&numbered(one)[..]),
+                        "batch {one} of {sent}, fails {fails}"
+                    );
+                }
+            }
+        }
+
         /// A link read ahead tells that its peer left, by its Close or the end of its stream, and is
         /// asked no more; what came before is handed over first. Turned red by a leaving read as input.
         #[test]
@@ -12972,7 +13066,7 @@ mod tests {
             queue(&link, &[batch(b"lent"), batch(&numbered(0))].concat());
             let unit = link.next_unit().expect("CONTROL: a unit is handed out");
             let mut sent = 1u8;
-            while link.read_ahead(ReadBy::Reader(None)) == Some(true) {
+            while link.read_ahead(ReadBy::Reader(&KeptInput::of(0))) == Some(true) {
                 assert!(link.pipe().pieces.borrow().is_empty(), "all of it read");
                 assert!(sent < u8::MAX, "the buffer fills");
                 queue(&link, &batch(&numbered(sent)));
@@ -13001,12 +13095,13 @@ mod tests {
                 queue(&link, &batch(b"lent"));
                 let unit = link.next_unit().expect("CONTROL: a unit is handed out");
                 assert_eq!(
-                    link.read_ahead(ReadBy::Reader(None)),
+                    link.read_ahead(ReadBy::Reader(&KeptInput::of(0))),
                     Some(true),
                     "CONTROL: it stands"
                 );
                 leaves(&link, ends);
-                assert_eq!(link.read_ahead(ReadBy::Reader(None)), None, "ends {ends}");
+                let ahead = link.read_ahead(ReadBy::Reader(&KeptInput::of(0)));
+                assert_eq!(ahead, None, "ends {ends}");
                 link.unit_over(unit, AfterUnit::Passed);
                 ends_for_its_peer(&link, ends);
             }
@@ -13026,7 +13121,7 @@ mod tests {
             let numbered = |one: u8| [wz_session_core::wire_const::T_MID_FRAME, one];
             for (most, whole) in [(1 << 12, true), (32, false)] {
                 let (link, store) = (trying(), KeptInput::of(most));
-                let by = ReadBy::Reader(Some(&store));
+                let by = ReadBy::Reader(&store);
                 queue(&link, &batch(b"lent"));
                 let unit = link.next_unit().expect("CONTROL: a unit is handed out");
                 let mut looks = Vec::new();
@@ -13038,7 +13133,7 @@ mod tests {
                 assert_eq!(link.pipe().pieces.borrow().is_empty(), whole, "CONTROL");
                 assert_eq!(looks.iter().all(|look| *look == Some(true)), whole);
                 assert_eq!(looks.last(), Some(&Some(whole)));
-                assert_eq!(link.read_ahead(ReadBy::Reader(None)), Some(whole));
+                assert_eq!(link.read_ahead(by), Some(whole));
                 assert_eq!(link.read_ahead(ReadBy::Sender), Some(false), "not a send's");
                 assert!(!link.take_back(&store), "the session holds a unit");
                 link.unit_over(unit, AfterUnit::Passed);
@@ -13069,7 +13164,7 @@ mod tests {
                 queue(&link, &batch(b"data"));
             }
             link.pipe().ends.set(true);
-            assert_eq!(link.read_ahead(ReadBy::Reader(Some(&store))), None);
+            assert_eq!(link.read_ahead(ReadBy::Reader(&store)), None);
             assert!(!store.units.borrow().is_empty(), "CONTROL: past the buffer");
             link.unit_over(unit, AfterUnit::Passed);
             for one in 0..SENT {
@@ -13103,7 +13198,7 @@ mod tests {
                     queue(&link, &batch(&numbered(one)));
                 }
                 link.pipe().ends.set(ends);
-                let store_took = link.read_ahead(ReadBy::Reader(Some(&store)));
+                let store_took = link.read_ahead(ReadBy::Reader(&store));
                 assert_eq!(store_took, Some(false), "CONTROL: the store is full");
                 assert!(!link.pipe().pieces.borrow().is_empty(), "CONTROL");
                 link.unit_over(unit, AfterUnit::Passed);

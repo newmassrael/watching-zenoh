@@ -87,7 +87,7 @@ fn times_named(network: &Network, since: usize, key: &str) -> usize {
 
 /// An entity a test declares; a queryable with its completeness.
 #[derive(Debug, Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Subscriber,
     #[cfg(feature = "queryable")]
     Queryable(bool),
@@ -96,7 +96,10 @@ enum Kind {
 }
 
 /// Declare an entity of `kind` on `key` of `member`.
-fn declare<L: crate::CoopLinks + 'static, C: wz_runtime_coop::ClockSource + Clone + 'static>(
+pub(super) fn declare<
+    L: crate::CoopLinks + 'static,
+    C: wz_runtime_coop::ClockSource + Clone + 'static,
+>(
     member: &crate::Session<L, C>,
     key: &str,
     kind: Kind,
@@ -264,17 +267,16 @@ fn meet<D, W>(
     ([first, second], declared, watched)
 }
 
-/// The end of a token a member did not hear declared tells a liveliness subscriber without history
-/// of none come alive. One that joined after the token holds it, answered as it asked the group on
-/// joining, and is told its end alone. One that lost the declaration is told the end alone in a
-/// build that tells one of a token not held (`unheld-token-retraction`), as zenoh does, and nothing
-/// in any other, as zenoh-pico does. The CONTROLs are the member that heard the declaration, told
-/// both, and a token declared next, told alive to each. Turned red by the token said ahead of its
-/// end as news (`UNASKED_INTEREST_ID` left out of its envelope), or by a member that joins and asks
-/// nothing (`Groups::ask_group`). Run under each seed of `SEEDS`.
+/// The end of a token a member never held, whether it joined after the token was declared or lost
+/// the declaration, tells a liveliness subscriber without history of none come alive: of the end
+/// alone in a build that tells one of a token not held (`unheld-token-retraction`), as zenoh does,
+/// and of nothing in any other, as zenoh-pico does. The CONTROLs are the member that heard the
+/// declaration, told both, and a token declared next, told alive to each. Turned red by the token
+/// said ahead of its end as news (`UNASKED_INTEREST_ID` left out of its envelope), or by a member
+/// that asks for the tokens as it joins (`Groups::ask_returned`). Run under each seed of `SEEDS`.
 #[cfg(feature = "liveliness")]
 #[test]
-fn a_tokens_end_tells_a_member_that_did_not_hear_it_declared_of_none_come_alive() {
+fn a_tokens_end_tells_a_member_that_never_held_it_of_none_come_alive() {
     use wz_session_core::declare::liveliness_sample::LivelinessSampleKind::{Delete, Put};
     for heard in HEARD {
         each_seed(|seed| {
@@ -297,9 +299,8 @@ fn a_tokens_end_tells_a_member_that_did_not_hear_it_declared_of_none_come_alive(
             let (alive, gone) = ((Put, "demo/ended/0"), (Delete, "demo/ended/0"));
             let expected = match heard {
                 Heard::All => vec![alive, gone],
-                Heard::JoinedLate => vec![gone],
-                Heard::Lost if cfg!(feature = "unheld-token-retraction") => vec![gone],
-                Heard::Lost => vec![],
+                _ if cfg!(feature = "unheld-token-retraction") => vec![gone],
+                _ => vec![],
             };
             assert_eq!(told, expected, "{heard:?}");
             for member in [second, first] {

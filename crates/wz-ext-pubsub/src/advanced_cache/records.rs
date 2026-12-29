@@ -665,14 +665,15 @@ pub(crate) fn at(area: NonNull<u8>, id: NonZeroU32) -> NonNull<Record> {
 }
 
 /// The record before `id` in its queue's chain, as [`set_back`] wrote it: none for one that was not
-/// told, and for a queue's oldest the last one let go of, till it is told.
-fn back_of(area: NonNull<u8>, id: NonZeroU32) -> Option<NonZeroU32> {
+/// told, and for a queue's oldest the last one let go of, till it is told. Of a sample a source holds
+/// back, the first of those before it below it in the source's tree.
+pub(crate) fn back_of(area: NonNull<u8>, id: NonZeroU32) -> Option<NonZeroU32> {
     // SAFETY: a kept record, whose chain's holder alone writes the word.
     NonZeroU32::new(unsafe { addr_of!((*at(area, id).as_ptr()).rest).read() } >> LEFT_BITS)
 }
 
 /// Tell the kept record `id` which is before it in its queue's chain.
-fn set_back(area: NonNull<u8>, id: NonZeroU32, before: Option<NonZeroU32>) {
+pub(crate) fn set_back(area: NonNull<u8>, id: NonZeroU32, before: Option<NonZeroU32>) {
     let before = before.map_or(0, NonZeroU32::get) << LEFT_BITS;
     // SAFETY: as [`back_of`]'s.
     unsafe {
@@ -1328,8 +1329,17 @@ pub(crate) unsafe fn late_table(span: NonNull<[u8]>, late: CacheLate) -> Option<
     if !(base.as_ptr() as usize).is_multiple_of(SPAN_ALIGN) {
         return None;
     }
+    // A record names another by the bits its [`Record`]'s `rest` leaves, as many as reach so far.
+    let bytes = span.len().min(CacheTable::BORROWS_UP_TO);
+    if bytes != span.len() {
+        wz_session_core::diag_warn!(
+            "advanced cache or subscriber: samples are kept in the first {} of the {} bytes lent",
+            bytes,
+            span.len()
+        );
+    }
     // SAFETY: the caller's.
-    unsafe { CacheTable::over_late(base, span.len(), 0, late, 0) }
+    unsafe { CacheTable::over_late(base, bytes, 0, late, 0) }
 }
 
 /// A queue, past the head of the block its arena lent it: its samples, oldest first, how many puts it
@@ -1361,8 +1371,7 @@ const _: () = assert!(
         && offset_of!(Record, shape) + size_of::<u32>() <= GRANULE
 );
 
-/// Records of one arena linked one after another, by their ids: a queue's samples, or what one
-/// source holds back. Plain data its holder keeps beside the arena.
+/// Records of one arena linked one after another, by their ids: a queue's samples. Plain data its holder keeps beside the arena.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Chain {
     first: Option<NonZeroU32>,
@@ -1384,74 +1393,37 @@ impl Chain {
         self.first
     }
 
-    /// The chain's last record.
-    #[cfg(feature = "advanced-recovery")]
-    pub(crate) fn last(&self) -> Option<NonZeroU32> {
-        self.last
-    }
-
     /// The record after `id` in its chain, in the arena whose blocks start at `area`.
     pub(crate) fn next(area: NonNull<u8>, id: NonZeroU32) -> Option<NonZeroU32> {
         // SAFETY: a record of the arena, whose link its chain's holder alone writes.
         NonZeroU32::new(unsafe { addr_of!((*at(area, id).as_ptr()).next).read() })
     }
 
-    /// Link the record `id` after `before`, or first where there is none.
-    // Out of line: a cache's newest sample and a held-back one are linked through this one body.
-    #[inline(never)]
-    pub(crate) fn link_after(
-        &mut self,
-        area: NonNull<u8>,
-        before: Option<NonZeroU32>,
-        id: NonZeroU32,
-    ) {
-        let after = match before {
-            Some(before) => Self::next(area, before),
-            None => self.first,
-        };
-        set_next(area, id, after);
-        match before {
-            Some(before) => set_next(area, before, Some(id)),
+    /// Link the record `id` last.
+    fn push(&mut self, area: NonNull<u8>, id: NonZeroU32) {
+        set_next(area, id, None);
+        match self.last {
+            Some(last) => set_next(area, last, Some(id)),
             None => self.first = Some(id),
         }
-        if after.is_none() {
-            self.last = Some(id);
-        }
+        self.last = Some(id);
         self.len = self.len.wrapping_add(1);
-    }
-
-    /// Take the record `id` out of the chain; `false`, changing nothing, where it holds none such.
-    // Out of line: an eviction and a hand-on unlink through this one body.
-    #[inline(never)]
-    pub(crate) fn unlink(&mut self, area: NonNull<u8>, id: NonZeroU32) -> bool {
-        let (mut before, mut next) = (None, self.first);
-        while let Some(here) = next {
-            let after = Self::next(area, here);
-            if here == id {
-                match before {
-                    Some(before) => set_next(area, before, after),
-                    None => self.first = after,
-                }
-                if after.is_none() {
-                    self.last = before;
-                }
-                self.len = self.len.wrapping_sub(1);
-                return true;
-            }
-            (before, next) = (Some(here), after);
-        }
-        false
     }
 
     /// Take the chain's first record out of it.
     pub(crate) fn pop(&mut self, area: NonNull<u8>) -> Option<NonZeroU32> {
         let first = self.first?;
-        self.unlink(area, first).then_some(first)
+        self.first = Self::next(area, first);
+        if self.first.is_none() {
+            self.last = None;
+        }
+        self.len = self.len.wrapping_sub(1);
+        Some(first)
     }
 }
 
 /// Write the link of the record `id`, its chain's holder's to write.
-fn set_next(area: NonNull<u8>, id: NonZeroU32, next: Option<NonZeroU32>) {
+pub(crate) fn set_next(area: NonNull<u8>, id: NonZeroU32, next: Option<NonZeroU32>) {
     // SAFETY: a record of the arena, whose link its chain's holder alone writes.
     unsafe { addr_of_mut!((*at(area, id).as_ptr()).next).write(next.map_or(0, NonZeroU32::get)) };
 }
@@ -2010,7 +1982,7 @@ impl RecordQueue {
         unsafe {
             let chain = &mut (*self.at(table)).chain;
             let last = chain.last;
-            chain.link_after(area, last, reserved.record);
+            chain.push(area, reserved.record);
             set_back(area, reserved.record, last);
             let bytes = table.bytes_of(at(area, reserved.record).cast());
             self.count(table, bytes, 0);

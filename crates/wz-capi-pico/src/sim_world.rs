@@ -574,6 +574,7 @@ impl World {
                 feature = "config-limits"
             ),
             all(feature = "replay-cache", feature = "advanced"),
+            feature = "call-cause",
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -924,6 +925,7 @@ impl World {
                 feature = "config-limits"
             ),
             all(feature = "replay-cache", feature = "advanced"),
+            feature = "call-cause",
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -957,6 +959,7 @@ impl World {
                 feature = "config-limits"
             ),
             all(feature = "replay-cache", feature = "advanced"),
+            feature = "call-cause",
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",

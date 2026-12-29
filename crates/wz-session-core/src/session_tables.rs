@@ -9465,6 +9465,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .is_some()
     }
 
+    /// The next pending get at or after `cursor` whose column holds place `at`, the cursor moved past
+    /// it.
+    pub fn next_owing_get(&self, at: usize, cursor: &mut usize) -> Option<PendingGetHandle> {
+        use crate::get_legs::LegColumn;
+        loop {
+            let (handle, row) = self.next_kept_pending_get(cursor)?;
+            if row.owed.owes(at) {
+                return Some(handle);
+            }
+        }
+    }
+
     /// A hold of the issue of the get `handle` names is done with its legs: what the faces whose
     /// bit `links` sets owe is taken back, their legs having gone out to nobody, a group's with the
     /// Final of each member it was asked of, and the get's end is read once, cut short where it goes
@@ -11655,15 +11667,15 @@ impl<'k> PinnedFanOut<'k> {
         }
     }
 
-    /// This walk, of the second copy of a peer's message its node sent two ways, the first told
+    /// Make this the walk of the second copy of a peer's message its node sent two ways, the first told
     /// through `first`: a row that hears that face was handed it. `None` for a message told by no
     /// other way.
     #[cfg(feature = "group-link-once")]
-    pub fn told_through(mut self, first: Option<FaceLink>) -> Self {
+    // In its place: the walk lies in the frame every callback it makes runs over.
+    pub fn told_through(&mut self, first: Option<FaceLink>) {
         if let FanReach::Samples { told, .. } = &mut self.reach {
             *told = first;
         }
-        self
     }
 
     /// This walk, of a token whose key `holders` hold beside it: a row one of them reaches hears

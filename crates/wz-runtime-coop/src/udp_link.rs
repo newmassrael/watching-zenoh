@@ -49,10 +49,12 @@ use wz_session_core::byte_cells::CellFlag;
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use wz_session_core::byte_cells::LentByteCells;
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-use wz_session_core::datagram_peer::is_init_syn;
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use wz_session_core::diag::Doublings;
 use wz_session_core::link::LostCause;
+#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+use wz_session_core::link::{LinkCause, LinkCauseKind};
+#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+use wz_session_core::link_step::Message;
 use wz_session_core::policy::UdpInterfaceBind;
 use wz_session_core::policy_binding::PolicyValue;
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -137,13 +139,13 @@ pub struct Received {
     pub from: SocketAddr,
     /// Whether the datagram was longer than the buffer, so the bytes written are only its head.
     pub cut: bool,
-    /// The address it was sent to, from a socket asked to tell it
+    /// The address of the node it reached, from a socket asked to tell it
     /// ([`DatagramSocket::tell_destinations`]).
     pub to: Destination,
 }
 
-/// The address a datagram was sent to, where its socket told one: what the link a port on every
-/// address of a node opens for its sender names its own end by. Kept in the builds that have such a
+/// The address of the node a datagram reached, where its socket told one: what the link a port on
+/// every address of a node opens for its sender names its own end by, and answers it from. Kept in the builds that have such a
 /// port ([`Self::KEPT`]), and of no size in any other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Destination {
@@ -158,7 +160,8 @@ impl Destination {
     /// The destination of a datagram whose socket told none.
     pub const UNTOLD: Self = Self::told(None);
 
-    /// The destination the socket told, if it did.
+    /// The destination the socket told, if it did: the address the datagram was sent to, or, for one
+    /// sent to many nodes at once, the node's own its stack names.
     pub const fn told(address: Option<IpAddr>) -> Self {
         #[cfg(not(all(feature = "udp-listen", not(feature = "session-slot"))))]
         let _ = address;
@@ -341,6 +344,16 @@ pub trait DatagramSocket: Sized {
     /// is sent. The provided form learns none.
     fn learn_source(&mut self, peer: SocketAddr) {
         let _ = peer;
+    }
+
+    /// Send one datagram to `to` as [`Self::send_to`] does, from the node's address `own` where the
+    /// stack takes one of a socket on every address: what a port's links answer their peers by, each
+    /// from the address its peer reached, as a peer takes no datagram from another. The provided form
+    /// has the stack pick the source by its routes, as a stack that takes none does; and a socket
+    /// that keeps each peer's address itself (a sealed port's) needs no telling.
+    fn send_from(&self, own: IpAddr, to: SocketAddr, bytes: &[u8]) -> Result<(), Self::Error> {
+        let _ = own;
+        self.send_to(to, bytes)
     }
 
     /// Have the stack tell, with each datagram this socket reads from now on, the address it was
@@ -603,6 +616,14 @@ pub trait DatagramSocket: Sized {
         None
     }
 
+    /// Whether the socket ever names such a time: one that answers [`Self::step_due_ms`] with one
+    /// says so here, or no wait on a link over it asks. The provided answer is a socket with no
+    /// timer.
+    #[cfg(feature = "dtls")]
+    fn keeps_timer(&self) -> bool {
+        false
+    }
+
     /// Whether the socket carries the session's datagrams yet: a socket whose own layer makes the
     /// link first (a DTLS dial, whose handshake comes before the session's first message) steps
     /// that making here without waiting, `Ok(false)` while it is under way and the failure once
@@ -611,6 +632,16 @@ pub trait DatagramSocket: Sized {
     #[cfg(feature = "dtls")]
     fn sealed(&self) -> Result<bool, Self::Error> {
         Ok(true)
+    }
+
+    /// Why the link is not made whose making failed with `error` ([`Self::sealed`]), or why one that
+    /// stood ends whose send failed so ([`Self::lost_datagram`] naming no loss): a failure of the
+    /// socket's own layer among them, which a receive ends no link for ([`Self::lost_cause_of`]).
+    /// The provided answer is what a link that stands is lost for, and for an error that ends none
+    /// a failure with no number.
+    #[cfg(feature = "dtls")]
+    fn unsealed_cause_of(error: &Self::Error) -> LostCause {
+        Self::lost_cause_of(error).unwrap_or(LostCause::OsError(0))
     }
 
     /// The link over `peer` that this socket's port handed up is gone: a socket that keeps a
@@ -663,6 +694,14 @@ pub trait DatagramSocket: Sized {
     #[cfg(feature = "udp-listen")]
     fn may_hold_unread(&self, starved: bool) -> bool {
         starved
+    }
+
+    /// Whether the link's peer has another link at its address on the socket the link shares with its
+    /// port (a listener's, `PortPeer`), which this one put an end to and which is not gone yet: this
+    /// one is not up before. The provided answer is no, for a socket that is its link's alone.
+    #[cfg(feature = "udp-listen")]
+    fn behind_another(&self) -> bool {
+        false
     }
 
     /// Whether the platform opens datagram sockets at all: `Present` for a socket that is one.
@@ -1328,6 +1367,10 @@ pub fn hand_new_sources_to_links(port: u16, pause_ms: u32) -> u32 {
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 pub struct UdpPort<S: DatagramSocket, N: CountKind = OneTask> {
     socket: S,
+    /// What its peers' links send by, chosen as the port is made: a port on every address answers
+    /// each peer from the address that peer reached, and one on one address sends as its socket does,
+    /// with nothing looked at.
+    sends: PortSend<S>,
     /// The number this port's rows carry in the book its stack's ports share.
     id: u32,
     /// Whether a source this port's reads sorted may wait in the book for the listener
@@ -1336,6 +1379,9 @@ pub struct UdpPort<S: DatagramSocket, N: CountKind = OneTask> {
     fresh: N::Flag,
     /// Whether the node takes nothing off the port now ([`Self::hold`]).
     held: N::Flag,
+    /// Whether a row of the port is in its turn ([`PortRows::in_turn`]), written under the book's
+    /// hold: what a send asks with nothing of the book held.
+    in_turn: N::Flag,
     /// What the port's reads took off its socket, as the socket's buffer is charged for it
     /// ([`ReceiveRoom`]), wrapped: written under the reads' hold alone, and read past it.
     read: AtomicU32,
@@ -1346,6 +1392,11 @@ pub struct UdpPort<S: DatagramSocket, N: CountKind = OneTask> {
     /// what the reads dropped: one reader at a time, whichever link reads.
     reads: N::Local<PortReads<N::Flag>>,
 }
+
+/// A send of a port's link: to the address, of the bytes, from the share's own end.
+#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+type PortSend<S> =
+    fn(&S, SocketAddr, &[u8], &Option<IpAddr>) -> Result<(), <S as DatagramSocket>::Error>;
 
 /// What the reads of a [`UdpPort`] keep.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -1366,6 +1417,9 @@ struct PortReads<F: CellFlag> {
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 #[derive(Debug, Clone)]
 pub struct PortPeerRow {
+    /// The number the link's share of the port names its row by ([`PortPeer`]): two links may stand
+    /// at one address while a peer that restarted there opens its new one.
+    share: u32,
     port: u32,
     peer: SocketAddr,
     /// What wakes the reader of the peer's link ([`DatagramSocket::wake_on_input`]).
@@ -1374,11 +1428,12 @@ pub struct PortPeerRow {
     /// How many datagrams wait in the queue for this peer, so the backlog and the reads ask the
     /// row and not the queue. At most [`PORT_PEER_BACKLOG`]; it lies in the row's padding.
     queued: u8,
-    /// The address of the node the peer reached, at a port on every address of it: that of the
-    /// datagram that opened the link, or, where the socket told none, the one its stack named as
-    /// the link was taken ([`UdpPort::take_peer`]). Not written again, so the link's own end is
-    /// one for as long as it lasts, though the node's routes change.
-    own: Option<IpAddr>,
+    /// Whether the link answered its peer's Open, whose cookie it took: the peer reads at the address.
+    /// It lies in the row's padding.
+    open: bool,
+    /// Where the datagram that opened the link was sent, where the socket told it: what the link's
+    /// share takes as its own end ([`PortPeer::own`]).
+    reached: Option<IpAddr>,
     /// What the port had read ([`UdpPort::read`]) as the lease of the peer's link was first put off
     /// ([`PeerStage::PutOff`]).
     put_off_at: u32,
@@ -1395,14 +1450,20 @@ enum PeerStage {
     /// It has a link whose lease ended with the port not read to its end, and nothing of the peer's
     /// was read since.
     PutOff,
+    /// Its peer opened a link anew from the address: the link reads what was sorted for it and ends
+    /// ([`PortPeerError::Replaced`]).
+    Replaced,
+    /// The link that stood at its address before is gone, and its reader has not looked since: it
+    /// stands now ([`PortRows::behind`]).
+    Next,
 }
 
 /// A datagram one of a stack's udp ports sorted for a peer, held in `H` until the peer's link
 /// reads it. One row for each datagram the ports may hold at once.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 pub struct QueuedDatagram<H = LentHeld> {
-    port: u32,
-    peer: SocketAddr,
+    /// The peer's row ([`PortPeerRow::share`]).
+    share: u32,
     held: H,
 }
 
@@ -1416,6 +1477,8 @@ pub struct QueuedDatagram<H = LentHeld> {
 pub struct PortRows<H = LentHeld> {
     peers: BoundedVec<PortPeerRow, { usize::MAX }, Lent>,
     queue: BoundedVec<QueuedDatagram<H>, { usize::MAX }, Lent>,
+    /// The number the next row looks from ([`PortPeerRow::share`]).
+    next_share: u32,
     /// The datagrams the ports let go of with no link to read them, told in the log
     /// ([`UdpPort::tell_let_go`]).
     let_go: Doublings,
@@ -1432,6 +1495,31 @@ const NO_PEER_ROW: &str = "no place is left for one more peer";
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 const PAST_THE_READ: &str = "it is longer than the port reads";
 
+/// Where a port hands a datagram it read ([`PortRows::route`]).
+#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// To the peer of the row at this place, which stands until a row is let go of.
+    Row(usize),
+    /// To a new row: an `InitSyn` of a source that has none, or of one whose link is open.
+    Opens,
+    /// To none.
+    Stray,
+}
+
+/// What becomes of a datagram a share sends while a row of its port is in its turn
+/// ([`PortRows::goes`]).
+#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Goes {
+    /// It goes.
+    On,
+    /// It is not sent, and the link is told nothing: its address is another link's still.
+    Kept,
+    /// The address is another link's now.
+    Gone,
+}
+
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 impl<H> PortRows<H> {
     /// The rows a session lent: `peers` for the peers its ports take, `queue` for the datagrams
@@ -1443,126 +1531,243 @@ impl<H> PortRows<H> {
         Self {
             peers,
             queue,
+            next_share: 0,
             let_go: Doublings::new(),
         }
     }
 
-    fn row_mut(&mut self, port: u32, peer: SocketAddr) -> Option<&mut PortPeerRow> {
-        self.peers
-            .iter_mut()
-            .find(|row| row.port == port && row.peer == peer)
+    fn row(&self, share: u32) -> Option<&PortPeerRow> {
+        self.peers.iter().find(|row| row.share == share)
     }
 
-    /// How many datagrams wait for `peer` of `port`, `None` for a peer the port did not take.
-    fn queued_for(&self, port: u32, peer: SocketAddr) -> Option<usize> {
-        self.peers
-            .iter()
-            .find(|row| row.port == port && row.peer == peer)
-            .map(|row| usize::from(row.queued))
+    fn row_mut(&mut self, share: u32) -> Option<&mut PortPeerRow> {
+        self.peers.iter_mut().find(|row| row.share == share)
     }
 
-    /// Queue for `peer` of `port` the datagram `keep` holds, while fewer than
-    /// [`PORT_PEER_BACKLOG`] wait for the peer: `Some(false)`, the datagram let go of, past the
-    /// backlog (`keep` not called), when `keep` holds nothing, or when the queue is full;
-    /// `None`, `keep` not called, for a peer the port did not take. One
-    /// look at the peer's row serves its backlog and its count.
-    fn queue_for(
-        &mut self,
-        port: u32,
-        peer: SocketAddr,
-        keep: impl FnOnce() -> Option<H>,
-    ) -> Option<bool> {
+    /// Where a datagram of `peer`'s that begins with `got` goes on `port`.
+    ///
+    /// An `InitSyn` from the address of an open link says that its peer may have restarted there, or
+    /// that anyone sent one under its address: it opens a link beside that one, which goes on, and
+    /// each `InitSyn` and `OpenSyn` from the address is the new link's from then on, since an open
+    /// link reads neither. The `OpenSyn` that carries the new link's cookie is what tells the two
+    /// apart: the link answers it, and the old one is over ([`Self::opened`]). Everything else is the
+    /// old link's until then. An `InitSyn` from the address of a link not open yet is that link's,
+    /// as a network that carries a datagram twice hands the port one.
+    fn route(&self, port: u32, peer: SocketAddr, got: Message) -> Route {
+        let mut own = self.peers.iter().enumerate().filter(|(_, row)| {
+            row.port == port && row.peer == peer && row.stage != PeerStage::Replaced
+        });
+        let stands = own.next();
+        let row = match got {
+            Message::InitSyn => own.next().or(stands.filter(|(_, row)| !row.open)),
+            Message::OpenSyn => own.next().or(stands),
+            _ => stands,
+        };
+        match row {
+            Some((at, _)) => Route::Row(at),
+            None if got == Message::InitSyn => Route::Opens,
+            None => Route::Stray,
+        }
+    }
+
+    /// Queue for the peer of the row at `at` the datagram `keep` holds, while fewer than
+    /// [`PORT_PEER_BACKLOG`] wait for the peer: `false`, the datagram let go of, past the
+    /// backlog (`keep` not called), when `keep` holds nothing, or when the queue is full. An
+    /// `InitSyn` (`opens`) for a source its listener has not taken takes the place of the one that
+    /// waits: its peer reads the answer to the last it sent.
+    fn queue_at(&mut self, at: usize, opens: bool, keep: impl FnOnce() -> Option<H>) -> bool {
         let Self { peers, queue, .. } = self;
-        let row = peers
-            .iter_mut()
-            .find(|row| row.port == port && row.peer == peer)?;
-        Some(
-            usize::from(row.queued) < PORT_PEER_BACKLOG
-                && keep().is_some_and(|held| {
-                    let queued = queue.push(QueuedDatagram { port, peer, held }).is_ok();
-                    if queued {
-                        row.queued = row.queued.saturating_add(1);
-                        if row.stage == PeerStage::PutOff {
-                            row.stage = PeerStage::Taken;
-                        }
+        let Some(row) = peers.get_mut(at) else {
+            return false;
+        };
+        if opens && row.stage == PeerStage::Fresh {
+            let share = row.share;
+            let Some(held) = keep() else {
+                return false;
+            };
+            queue.retain(|queued| queued.share != share);
+            row.queued = 0;
+            let queued = queue.push(QueuedDatagram { share, held }).is_ok();
+            row.queued = u8::from(queued);
+            return queued;
+        }
+        usize::from(row.queued) < PORT_PEER_BACKLOG
+            && keep().is_some_and(|held| {
+                let share = row.share;
+                let queued = queue.push(QueuedDatagram { share, held }).is_ok();
+                if queued {
+                    row.queued = row.queued.saturating_add(1);
+                    if row.stage == PeerStage::PutOff {
+                        row.stage = PeerStage::Taken;
                     }
-                    queued
-                }),
-        )
+                }
+                queued
+            })
     }
 
-    /// What wakes the reader of the link of `peer` of `port`, where the datagram just queued for it
+    /// What wakes the reader of the link of the row at `at`, where the datagram just queued for it
     /// is the one it has waiting: a link with more is told of the first, and reads on while it
     /// holds one.
-    fn woken_by_first(&self, port: u32, peer: SocketAddr) -> Option<core::task::Waker> {
+    fn woken_by_first(&self, at: usize) -> Option<core::task::Waker> {
         self.peers
-            .iter()
-            .find(|row| row.port == port && row.peer == peer)
+            .get(at)
             .filter(|row| row.queued == 1)?
             .waker
             .clone()
     }
 
-    /// Take `peer` of `port`, whose `InitSyn`, sent to `own`, opened a link, with `held` its first datagram;
-    /// `false`, nothing taken, when the peers' or the queue's rows are all held. Both tables' room is made before either is written, so a peer is never taken without
-    /// its first datagram.
-    fn take(&mut self, port: u32, peer: SocketAddr, own: Option<IpAddr>, held: H) -> bool {
+    /// Take `peer` of `port`, whose `InitSyn`, sent to `reached`, opened a link, with `held` its first
+    /// datagram: the number of its row, the last of the rows; `None`, nothing taken, when the peers'
+    /// or the queue's rows are all held. Both tables' room is made before either is written, so a
+    /// peer is never taken without its first datagram.
+    fn take(
+        &mut self,
+        port: u32,
+        peer: SocketAddr,
+        reached: Option<IpAddr>,
+        held: H,
+    ) -> Option<u32> {
         if !(self.peers.make_room() && self.queue.make_room()) {
-            return false;
+            return None;
         }
+        // The count goes round, past rows that stand: each step passes one of them.
+        let mut share = self.next_share;
+        while self.row(share).is_some() {
+            share = share.wrapping_add(1);
+        }
+        self.next_share = share.wrapping_add(1);
         // The row counts its first datagram as it is written: the room made, neither push fails.
         let row = PortPeerRow {
+            share,
             port,
             peer,
             waker: None,
             stage: PeerStage::Fresh,
             queued: 1,
-            own,
+            open: false,
+            reached,
             put_off_at: 0,
         };
-        self.peers.push(row).is_ok() && self.queue.push(QueuedDatagram { port, peer, held }).is_ok()
+        (self.peers.push(row).is_ok() && self.queue.push(QueuedDatagram { share, held }).is_ok())
+            .then_some(share)
     }
 
-    /// The address of the node `peer` of `port` reached ([`PortPeerRow::own`]).
-    fn own_end(&self, port: u32, peer: SocketAddr) -> Option<IpAddr> {
-        self.peers
-            .iter()
-            .find(|row| row.port == port && row.peer == peer)?
-            .own
-    }
-
-    /// The source of `port` that waits longest for its listener, left waiting.
-    fn next_fresh(&self, port: u32) -> Option<SocketAddr> {
+    /// The source of `port` that waits longest for its listener, left waiting: its row's number and
+    /// its address.
+    fn next_fresh(&self, port: u32) -> Option<(u32, SocketAddr)> {
         self.peers
             .iter()
             .find(|row| row.port == port && row.stage == PeerStage::Fresh)
-            .map(|row| row.peer)
+            .map(|row| (row.share, row.peer))
     }
 
-    /// Take the source `peer` of `port`, which waits for its listener: whether it still did.
-    fn take_fresh(&mut self, port: u32, peer: SocketAddr) -> bool {
+    /// Take the source of the row `share`, which waits for its listener, and what it reached where that
+    /// was told ([`PortPeerRow::reached`]); `None` where it no longer waits.
+    fn take_fresh(&mut self, share: u32) -> Option<Option<IpAddr>> {
         let row = self
-            .row_mut(port, peer)
-            .filter(|row| row.stage == PeerStage::Fresh);
-        row.map(|row| row.stage = PeerStage::Taken).is_some()
+            .row_mut(share)
+            .filter(|row| row.stage == PeerStage::Fresh)?;
+        row.stage = PeerStage::Taken;
+        Some(row.reached)
+    }
+
+    /// Whether a row of `port` is in its turn: its link not open yet, or its address another's. What
+    /// a share sends is read against the rows only then ([`UdpPort::send_in_turn`]).
+    fn in_turn(&self, port: u32) -> bool {
+        self.peers.iter().any(|row| {
+            row.port == port
+                && (!row.open || matches!(row.stage, PeerStage::Replaced | PeerStage::Next))
+        })
+    }
+
+    /// Whether the link of the row `share` opened beside one its peer had at the address, which is
+    /// over and not gone yet: it reads nothing and is up for nobody until then, so what the program
+    /// is told of the peer's old link, and what that link declared, ends before the new one stands.
+    fn behind(&self, share: u32) -> bool {
+        self.row(share).is_some_and(|own| {
+            self.peers.iter().any(|row| {
+                row.share != share
+                    && row.port == own.port
+                    && row.peer == own.peer
+                    && row.stage == PeerStage::Replaced
+            })
+        })
+    }
+
+    /// The link of the row `share` was read with nothing for it: whether it is over, its address
+    /// another's. Its reader has looked, where the one before it went.
+    fn looked(&mut self, share: u32) -> bool {
+        let Some(row) = self.row_mut(share) else {
+            return false;
+        };
+        if row.stage == PeerStage::Next {
+            row.stage = PeerStage::Taken;
+        }
+        row.stage == PeerStage::Replaced
+    }
+
+    /// What becomes of a datagram the link of the row `share` sends that begins with `got`. A link
+    /// that opens beside another sends its two answers alone: a Close of its own would reach the
+    /// peer of the other as that one's.
+    fn goes(&self, share: u32, got: Message) -> Goes {
+        let Some(own) = self.row(share) else {
+            return Goes::Gone;
+        };
+        if own.stage == PeerStage::Replaced {
+            return Goes::Gone;
+        }
+        let beside = !own.open
+            && !matches!(got, Message::InitAck | Message::OpenAck)
+            && self.peers.iter().any(|row| {
+                row.share != share
+                    && row.port == own.port
+                    && row.peer == own.peer
+                    && row.stage != PeerStage::Replaced
+            });
+        if beside {
+            Goes::Kept
+        } else {
+            Goes::On
+        }
+    }
+
+    /// The link of the row `share` answers its peer's Open, whose cookie it took: its peer reads at
+    /// the address, and a link that stood there before is over. Where one did, what wakes its reader,
+    /// to find it so.
+    fn opened(&mut self, share: u32) -> Option<Option<core::task::Waker>> {
+        let row = self.row_mut(share)?;
+        row.open = true;
+        let (port, peer) = (row.port, row.peer);
+        let old = self.peers.iter_mut().find(|row| {
+            row.share != share
+                && row.port == port
+                && row.peer == peer
+                && row.stage != PeerStage::Replaced
+        })?;
+        old.stage = PeerStage::Replaced;
+        Some(old.waker.take())
     }
 
     // The queue is read only for a peer that has a datagram in it, which its row tells.
-    fn take_for(&mut self, port: u32, peer: SocketAddr) -> Option<H> {
-        let row = self.row_mut(port, peer)?;
+    fn take_for(&mut self, share: u32) -> Option<(SocketAddr, H)> {
+        if self.behind(share) {
+            return None;
+        }
+        let row = self.row_mut(share)?;
         row.queued = row.queued.checked_sub(1)?;
-        let at = self
-            .queue
-            .iter()
-            .position(|row| row.port == port && row.peer == peer)?;
-        Some(self.queue.remove(at).held)
+        let peer = row.peer;
+        let at = self.queue.iter().position(|row| row.share == share)?;
+        Some((peer, self.queue.remove(at).held))
     }
 
-    fn holds_for(&self, port: u32, peer: SocketAddr) -> bool {
-        self.queued_for(port, peer).is_some_and(|queued| queued > 0)
+    /// Whether a datagram waits for the link of the row `share`, or its end does, or its turn.
+    fn holds_for(&self, share: u32) -> bool {
+        self.row(share).is_some_and(|row| {
+            row.queued > 0 || matches!(row.stage, PeerStage::Replaced | PeerStage::Next)
+        }) && !self.behind(share)
     }
 
-    /// Let go of the datagram queued last for `peer` of `port`, a source its port has not taken yet,
+    /// Let go of the datagram queued last for the row `share`, a source its port has not taken yet,
     /// and of the source with its first, where a link of the ports is taken: whether one was. For a
     /// datagram that took the last of the room at a held port ([`UdpPort::hold`]): a source waits for
     /// as long as its port is held, and the links read nothing of their peers' meanwhile if sources
@@ -1572,7 +1777,7 @@ impl<H> PortRows<H> {
     /// keeps it, as there is no link to read for.
     #[cold]
     #[inline(never)]
-    fn give_way(&mut self, port: u32, peer: SocketAddr) -> bool {
+    fn give_way(&mut self, share: u32) -> bool {
         let mut taken = false;
         for row in self
             .peers
@@ -1588,20 +1793,17 @@ impl<H> PortRows<H> {
             return false;
         }
         let Some(row) = self
-            .row_mut(port, peer)
+            .row_mut(share)
             .filter(|row| row.stage == PeerStage::Fresh)
         else {
             return false;
         };
         row.queued = row.queued.saturating_sub(1);
         if row.queued == 0 {
-            self.forget(port, peer);
+            self.forget(share);
             return true;
         }
-        let last = self
-            .queue
-            .iter()
-            .rposition(|row| row.port == port && row.peer == peer);
+        let last = self.queue.iter().rposition(|row| row.share == share);
         if let Some(at) = last {
             self.queue.remove(at);
         }
@@ -1612,30 +1814,28 @@ impl<H> PortRows<H> {
     #[cold]
     #[inline(never)]
     fn shed_fresh(&mut self, port: u32) -> Option<SocketAddr> {
-        let last = self
+        let (share, peer) = self
             .peers
             .iter()
             .rfind(|row| row.port == port && row.stage == PeerStage::Fresh)
-            .map(|row| row.peer);
-        last.filter(|&peer| self.give_way(port, peer))
+            .map(|row| (row.share, row.peer))?;
+        self.give_way(share).then_some(peer)
     }
 
-    /// Whether a datagram of `peer`'s may wait on the socket of `port`, whose reads took `read`
-    /// ([`UdpPort::read`]) off it and left some there or not (`unread`), its link's lease ended. A
+    /// Whether a datagram for the link of the row `share` may wait on the socket of its port, whose
+    /// reads took `read` ([`UdpPort::read`]) off it and left some there or not (`unread`), the
+    /// link's lease ended. A
     /// socket hands its datagrams out in the order they came, so once as much was read as it holds
     /// at most since the first such look, none of it the peer's, none came before that look.
-    fn may_wait_for(
-        &mut self,
-        port: u32,
-        peer: SocketAddr,
-        unread: bool,
-        (read, room): (u32, ReceiveRoom),
-    ) -> bool {
-        let Some(row) = self.row_mut(port, peer) else {
+    fn may_wait_for(&mut self, share: u32, unread: bool, (read, room): (u32, ReceiveRoom)) -> bool {
+        let Some(row) = self.row_mut(share) else {
             return false;
         };
-        if row.queued > 0 {
+        if row.queued > 0 || row.stage == PeerStage::Next {
             return true;
+        }
+        if row.stage == PeerStage::Replaced {
+            return false;
         }
         if !unread {
             row.stage = PeerStage::Taken;
@@ -1653,25 +1853,53 @@ impl<H> PortRows<H> {
         self.queue.free_slots() > 0
     }
 
-    /// The datagram `take_for` would take.
-    fn head_for(&self, port: u32, peer: SocketAddr) -> Option<&H> {
-        self.holds_for(port, peer).then_some(())?;
+    /// The datagram `take_for` would take, and who sent it.
+    fn head_for(&self, share: u32) -> Option<(SocketAddr, &H)> {
+        let row = self
+            .row(share)
+            .filter(|row| row.queued > 0 && !self.behind(share))?;
         self.queue
             .iter()
-            .find(|row| row.port == port && row.peer == peer)
-            .map(|row| &row.held)
+            .find(|queued| queued.share == share)
+            .map(|queued| (row.peer, &queued.held))
     }
 
-    fn forget(&mut self, port: u32, peer: SocketAddr) {
-        self.peers
-            .retain(|row| !(row.port == port && row.peer == peer));
-        self.queue
-            .retain(|row| !(row.port == port && row.peer == peer));
+    /// Let go of the row `share` and of what waits for it: its address, where no other link of its
+    /// port stands there. The link its peer opened anew there, if it did, stands from now on
+    /// ([`Self::behind`]): what wakes that one's reader, to find it so.
+    fn forget(&mut self, share: u32) -> (Option<SocketAddr>, Option<core::task::Waker>) {
+        let Some((port, peer, over)) = self
+            .row(share)
+            .map(|row| (row.port, row.peer, row.stage == PeerStage::Replaced))
+        else {
+            return (None, None);
+        };
+        self.peers.retain(|row| row.share != share);
+        self.queue.retain(|row| row.share != share);
+        let mut there = self
+            .peers
+            .iter_mut()
+            .filter(|row| row.port == port && row.peer == peer)
+            .peekable();
+        if there.peek().is_none() {
+            return (Some(peer), None);
+        }
+        let next = there.find(|row| over && row.open && row.stage != PeerStage::Replaced);
+        let waker = next.and_then(|row| {
+            row.stage = PeerStage::Next;
+            row.waker.clone()
+        });
+        (None, waker)
     }
 
     fn forget_port(&mut self, port: u32) {
-        self.peers.retain(|row| row.port != port);
-        self.queue.retain(|row| row.port != port);
+        let Self { peers, queue, .. } = self;
+        queue.retain(|queued| {
+            !peers
+                .iter()
+                .any(|row| row.share == queued.share && row.port == port)
+        });
+        peers.retain(|row| row.port != port);
     }
 }
 
@@ -1809,14 +2037,22 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
     pub(crate) fn in_book(socket: S, book: &SharedBook<N>) -> Option<Self> {
         let (id, rx) = N::with_local::<PortBook<N::Flag>, _>(book, PortBook::open_port)?;
         let room = socket.receive_room();
-        if socket.local().ip().is_unspecified() {
+        let sends: PortSend<S> = if socket.local().ip().is_unspecified() {
             socket.tell_destinations();
-        }
+            |socket, to, bytes, own| match *own {
+                Some(own) => socket.send_from(own, to, bytes),
+                None => socket.send_to(to, bytes),
+            }
+        } else {
+            |socket, to, bytes, _| socket.send_to(to, bytes)
+        };
         Some(Self {
             socket,
+            sends,
             id,
             fresh: <N::Flag as FlagCell>::new(false),
             held: <N::Flag as FlagCell>::new(false),
+            in_turn: <N::Flag as FlagCell>::new(false),
             read: AtomicU32::new(0),
             room,
             book: book.clone(),
@@ -1832,8 +2068,9 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
     }
 
     /// Run `f` on the book the stack's ports share, waiting for another thread's hold to end. A
-    /// hold is a walk of the book's rows: it takes no other lock, calls neither the program nor a
-    /// waker, and lets go of no link, so nothing waits on what waits here.
+    /// hold is a walk of the book's rows, and a send of a link in its turn ([`Self::send_in_turn`]):
+    /// it takes no lock but the socket's own, which holds none of a port, calls neither the program
+    /// nor a waker, and lets go of no link, so nothing waits on what waits here.
     fn with_book<U>(&self, f: impl FnOnce(&mut PortBook<N::Flag>) -> U) -> U {
         N::with_local::<PortBook<N::Flag>, U>(&self.book, f)
     }
@@ -1949,7 +2186,7 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
     /// The next source whose `InitSyn` opened a link, after the socket was read, left waiting: what
     /// a listener makes room for before it takes the source ([`Self::take_peer`]). `Ok(None)` when no
     /// new source waits; the socket's error when the read failed and no new source waits either.
-    pub(crate) fn next_fresh(&self) -> Result<Option<SocketAddr>, S::Error> {
+    pub(crate) fn next_fresh(&self) -> Result<Option<(u32, SocketAddr)>, S::Error> {
         #[cfg(all(feature = "model", any(unix, windows)))]
         let pumped = if self.handed_to_links() {
             Ok(false)
@@ -1968,52 +2205,39 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
             next
         });
         match next {
-            Some(peer) => Ok(Some(peer)),
+            Some(source) => Ok(Some(source)),
             None => pumped.map(|_| None),
         }
     }
 
-    /// The share of `port` of the source `peer`, which waited for the listener
+    /// The share of `port` of the source of the row `share`, which waited for the listener
     /// ([`Self::next_fresh`]); `None` where it gave way since.
-    pub(crate) fn take_peer(port: &CellRc<Self, N>, peer: SocketAddr) -> Option<PortPeer<S, N>> {
-        if !port.with_book(|book| book.rows.take_fresh(port.id, peer)) {
-            return None;
-        }
-        port.settle_own_end(peer);
+    pub(crate) fn take_peer(port: &CellRc<Self, N>, share: u32) -> Option<PortPeer<S, N>> {
+        let (reached, peer) = port.with_book(|book| {
+            let peer = book.rows.row(share)?.peer;
+            Some((book.rows.take_fresh(share)?, peer))
+        })?;
+        // The stack is asked with the book let go of.
+        let own = port
+            .local()
+            .ip()
+            .is_unspecified()
+            .then(|| reached.unwrap_or_else(|| port.socket.local_toward(peer).ip()));
         Some(PortPeer {
             port: port.clone(),
-            peer,
+            share,
+            own: own.filter(|own| !own.is_unspecified()),
         })
-    }
-
-    /// Write the own end of the link of `peer`, just taken, where the port is on every address and
-    /// the datagram that opened the link told none: the socket's stack is asked once, with the book
-    /// let go of, before the link is handed to anyone who could ask for it.
-    fn settle_own_end(&self, peer: SocketAddr) {
-        if !self.local().ip().is_unspecified() || self.own_end(peer).is_some() {
-            return;
-        }
-        let own = self.socket.local_toward(peer).ip();
-        self.with_book(|book| {
-            if let Some(row) = book.rows.row_mut(self.id, peer) {
-                row.own = Some(own);
-            }
-        });
-    }
-
-    /// The address of the node the link of `peer` was opened at ([`PortPeerRow::own`]).
-    fn own_end(&self, peer: SocketAddr) -> Option<IpAddr> {
-        self.with_book(|book| book.rows.own_end(self.id, peer))
     }
 
     /// The share of the port of the next source that waits ([`Self::next_fresh`]), taken with no room
     /// made for its link first.
     pub fn take_fresh(port: &CellRc<Self, N>) -> Result<Option<PortPeer<S, N>>, S::Error> {
         let next = port.next_fresh()?;
-        Ok(next.and_then(|peer| Self::take_peer(port, peer)))
+        Ok(next.and_then(|(share, _)| Self::take_peer(port, share)))
     }
 
-    /// Take what the socket holds and sort it, in a read of the link of the peer `reader` or, with
+    /// Take what the socket holds and sort it, in a read of the link of the row `reader` or, with
     /// `None`, the listener's look for a new source, while the port has room to hold one more datagram
     /// (`Self::claims_room`). What it has no room for stays on the socket, in the stack's receive
     /// buffer, until a link's read gives a slot back, as upstream's listener leaves the socket
@@ -2026,7 +2250,7 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
     /// inside another's receive, or one on another thread) leaves the socket to it. The answer is
     /// whether the read left what the socket may still hold: it stopped for no room, or the socket
     /// was another reader's.
-    fn pump(&self, reader: Option<SocketAddr>) -> Result<bool, S::Error> {
+    fn pump(&self, reader: Option<u32>) -> Result<bool, S::Error> {
         self.try_with_reads(|reads| -> Result<bool, S::Error> {
             let mut next = None;
             if S::LENT_CAPACITY.is_some() {
@@ -2077,7 +2301,8 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
     }
 
     /// Hand the datagram the reads just read (`got`) to the link of its peer, open a link for the
-    /// source of an `InitSyn` that has none, and drop and count anything else: a datagram cut to
+    /// source of an `InitSyn` that has none open yet ([`PortRows::route`]), and drop and count
+    /// anything else: a datagram cut to
     /// the read is counted as cut and reaches no link, nor opens one. The reader of a link other
     /// than `reader`'s, whose read this is, is woken for the first datagram that waits for it: its
     /// wait is on the socket, which the datagram is no longer on. A datagram that is held takes the
@@ -2087,7 +2312,7 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
         got: Received,
         reads: &mut PortReads<N::Flag>,
         next: &mut Option<ByteBuf<N::Flag>>,
-        reader: Option<SocketAddr>,
+        reader: Option<u32>,
     ) {
         let id = self.id;
         let read = self.read.load(Ordering::Relaxed);
@@ -2114,9 +2339,10 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
             return;
         }
         let mut woken = None;
+        let what = Message::of_header(rx.read(len).first().copied());
         // A test's widening of the span before the port is told (`hand_new_sources_to_links`).
         #[cfg(all(feature = "model", any(unix, windows)))]
-        if reader.is_some() && self.handed_to_links() && is_init_syn(rx.read(len)) {
+        if reader.is_some() && self.handed_to_links() && what == Message::InitSyn {
             let pause_ms = NEW_SOURCE_PAUSE_MS.load(Ordering::Relaxed);
             if pause_ms != 0 {
                 NEW_SOURCE_PAUSES.fetch_add(1, Ordering::Relaxed);
@@ -2128,32 +2354,48 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
             // Read under the book's hold, which a hold of the port takes past its word
             // ([`Self::hold`]): a source is let go of by one of the two.
             let held = self.held.load(Ordering::Acquire);
-            if let Some(kept) = rows.queue_for(id, from, || rx.keep(len, next)) {
-                if !kept {
-                    return Some(LINK_HOLDS_ITS_MOST);
-                }
-                if reader != Some(from) {
-                    if held && !(rx.has_room() && rows.has_room()) && rows.give_way(id, from) {
-                        return Some(SOURCES_HOLD_ALL);
+            let mut opens = false;
+            let sorted = match rows.route(id, from, what) {
+                Route::Row(at) => {
+                    if !rows.queue_at(at, what == Message::InitSyn, || rx.keep(len, next)) {
+                        return Some(LINK_HOLDS_ITS_MOST);
                     }
-                    woken = rows.woken_by_first(id, from);
+                    let share = rows.peers.get(at).map(|row| row.share);
+                    if reader == share {
+                        return None;
+                    }
+                    woken = rows.woken_by_first(at);
+                    share
                 }
-            } else if is_init_syn(rx.read(len)) {
-                if !rx
-                    .keep(len, next)
-                    .is_some_and(|held| rows.take(id, from, to.address(), held))
-                {
-                    return Some(NO_PEER_ROW);
+                Route::Opens => {
+                    let taken = rx
+                        .keep(len, next)
+                        .and_then(|held| rows.take(id, from, to.address(), held));
+                    if taken.is_none() {
+                        return Some(NO_PEER_ROW);
+                    }
+                    self.in_turn.store(true, Ordering::Release);
+                    opens = true;
+                    taken
                 }
-                if held && !(rx.has_room() && rows.has_room()) && rows.give_way(id, from) {
-                    return Some(SOURCES_HOLD_ALL);
+                Route::Stray => {
+                    *strays = strays.saturating_add(1);
+                    return None;
                 }
+            };
+            if held
+                && !(rx.has_room() && rows.has_room())
+                && sorted.is_some_and(|share| rows.give_way(share))
+            {
+                woken = None;
+                self.in_turn.store(rows.in_turn(id), Ordering::Release);
+                return Some(SOURCES_HOLD_ALL);
+            }
+            if opens {
                 // No wait on the socket finds the source now: the port names none and is asked at
                 // every step until a take finds none, and its links wait as for a buffer
                 // (`PortPeer::holds_port_source`).
                 self.fresh.store(true, Ordering::Release);
-            } else {
-                *strays = strays.saturating_add(1);
             }
             None
         });
@@ -2167,62 +2409,161 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
         }
     }
 
-    /// The next datagram taken for `peer`.
-    fn take_for(&self, peer: SocketAddr) -> Option<LentHeld<N::Flag>> {
-        self.with_book(|book| book.rows.take_for(self.id, peer))
+    /// The next datagram taken for the link of the row `share`, and who sent it.
+    fn take_for(&self, share: u32) -> Option<(SocketAddr, LentHeld<N::Flag>)> {
+        self.with_book(|book| book.rows.take_for(share))
     }
 
     /// The bytes of the datagram [`Self::take_for`] would take, in the slot that holds them until it
-    /// is taken or `peer`'s link is gone ([`Self::forget`]).
-    fn head_for(&self, peer: SocketAddr) -> Option<core::ptr::NonNull<[u8]>> {
+    /// is taken or the link is gone ([`Self::forget`]), and who sent it.
+    fn head_for(&self, share: u32) -> Option<(SocketAddr, core::ptr::NonNull<[u8]>)> {
         self.with_book(|book| {
             book.rows
-                .head_for(self.id, peer)
-                .map(|held| core::ptr::NonNull::from_ref(held.as_ref()))
+                .head_for(share)
+                .map(|(peer, held)| (peer, core::ptr::NonNull::from_ref(held.as_ref())))
         })
     }
 
-    /// Whether a datagram taken for `peer` waits to be read.
-    fn holds_for(&self, peer: SocketAddr) -> bool {
-        self.with_book(|book| book.rows.holds_for(self.id, peer))
+    /// Whether a datagram taken for the link of the row `share` waits to be read, or the link's end
+    /// ([`Self::drained`]).
+    fn holds_for(&self, share: u32) -> bool {
+        self.with_book(|book| book.rows.holds_for(share))
     }
 
-    /// Whether a datagram of `peer`'s may wait to be read, the socket read here first, whether or not
-    /// `peer`'s link has a buffer to read into: one is sorted for it, or another reader sorts what
+    /// What a read of the link of the row `share` that found nothing sorted for it comes to, the
+    /// port's read of the socket having come to `pumped`: the link's end, where its address is
+    /// another's.
+    fn drained(
+        &self,
+        share: u32,
+        pumped: Result<bool, S::Error>,
+    ) -> Result<(), PortPeerError<S::Error>> {
+        let replaced = self.in_turn.load(Ordering::Acquire)
+            && self.with_book(|book| {
+                let over = book.rows.looked(share);
+                self.in_turn
+                    .store(book.rows.in_turn(self.id), Ordering::Release);
+                over
+            });
+        if replaced {
+            return Err(PortPeerError::Replaced);
+        }
+        pumped.map(|_| ()).map_err(PortPeerError::Socket)
+    }
+
+    /// Whether the link of the row `share` opened beside one that is not gone yet
+    /// ([`PortRows::behind`]).
+    fn behind(&self, share: u32) -> bool {
+        self.in_turn.load(Ordering::Acquire) && self.with_book(|book| book.rows.behind(share))
+    }
+
+    /// Send `bytes` to `to` for the link of the row `share`, from its own end `own`
+    /// ([`Self::sends`]).
+    fn send_for(
+        &self,
+        share: u32,
+        to: SocketAddr,
+        bytes: &[u8],
+        own: &Option<IpAddr>,
+    ) -> Result<(), PortPeerError<S::Error>> {
+        if self.in_turn.load(Ordering::Acquire) {
+            return self.send_in_turn(share, to, bytes, own);
+        }
+        (self.sends)(&self.socket, to, bytes, own).map_err(PortPeerError::Socket)
+    }
+
+    /// [`Self::send_for`] while a row of the port is in its turn: a link that opens beside another at
+    /// one address sends nothing the address's peer would read as the other's, and the other nothing
+    /// once the new one answered its Open, which this send is where it is that answer
+    /// ([`PortRows::goes`], [`PortRows::opened`]). The book is held over the send, so no datagram of
+    /// the old link's follows that answer.
+    #[cold]
+    #[inline(never)]
+    fn send_in_turn(
+        &self,
+        share: u32,
+        to: SocketAddr,
+        bytes: &[u8],
+        own: &Option<IpAddr>,
+    ) -> Result<(), PortPeerError<S::Error>> {
+        let what = Message::of_header(bytes.first().copied());
+        let (sent, over) = self.with_book(|book| {
+            let rows = &mut book.rows;
+            match rows.goes(share, what) {
+                Goes::On => {}
+                Goes::Kept => return (Ok(()), None),
+                Goes::Gone => return (Err(PortPeerError::Replaced), None),
+            }
+            let over = if what == Message::OpenAck {
+                let over = rows.opened(share);
+                self.in_turn.store(rows.in_turn(self.id), Ordering::Release);
+                over
+            } else {
+                None
+            };
+            let sent = (self.sends)(&self.socket, to, bytes, own);
+            (sent.map_err(PortPeerError::Socket), over)
+        });
+        if let Some(waker) = over {
+            wz_session_core::diag_info!(
+                target: wz_session_core::diag::LINK_TARGET,
+                "{} opened a link anew: it restarted at its address, and the link it had is over",
+                Locator::udp(to)
+            );
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
+        sent
+    }
+
+    /// Whether a datagram for the link of the row `share` may wait to be read, the socket read here
+    /// first, whether or not the link has a buffer to read into: one is sorted for it, or another reader sorts what
     /// the socket held or the reads stop for no room, with the rest on the socket, and the port has
     /// not read on past what the socket held then (`PortRows::may_wait_for`). A read that ends for
-    /// want of a datagram read the socket to its end, so what it found of `peer`'s is in the book;
+    /// want of a datagram read the socket to its end, so what it found of the link's is in the book;
     /// one that stopped for no room says so itself, as the room may be back by now. A socket that
     /// fails holds nothing the port reads.
-    fn may_hold_for(&self, peer: SocketAddr) -> bool {
-        let unread = self.pump(Some(peer)).unwrap_or(false);
+    fn may_hold_for(&self, share: u32) -> bool {
+        let unread = self.pump(Some(share)).unwrap_or(false);
         let read = self.read.load(Ordering::Relaxed);
-        self.with_book(|book| {
-            book.rows
-                .may_wait_for(self.id, peer, unread, (read, self.room))
-        })
+        self.with_book(|book| book.rows.may_wait_for(share, unread, (read, self.room)))
     }
 
-    /// Keep `waker`, what wakes the reader of `peer`'s link ([`DatagramSocket::wake_on_input`]).
-    fn wake_for(&self, peer: SocketAddr, waker: &core::task::Waker) {
+    /// Keep `waker`, what wakes the reader of the link of the row `share`
+    /// ([`DatagramSocket::wake_on_input`]).
+    fn wake_for(&self, share: u32, waker: &core::task::Waker) {
         let waits = self.with_book(|book| {
-            book.rows.row_mut(self.id, peer).is_some_and(|row| {
+            if let Some(row) = book.rows.row_mut(share) {
                 row.waker = Some(waker.clone());
-                row.queued > 0
-            })
+            }
+            book.rows.holds_for(share)
         });
         if waits {
             waker.wake_by_ref();
         }
     }
 
-    /// `peer`'s link is gone: what was taken for it goes, and its next `InitSyn` opens a link. It
-    /// waits for a read on another thread: a row left behind holds its peer out, and a new peer
-    /// from every port of the stack once no row is free.
-    fn forget(&self, peer: SocketAddr) {
-        self.with_book(|book| book.rows.forget(self.id, peer));
+    /// The link of the row `share` is gone: what was taken for it goes, and its peer's next `InitSyn`
+    /// opens a link. It waits for a read on another thread: a row left behind holds its peer out, and
+    /// a new peer from every port of the stack once no row is free. The socket forgets the address
+    /// only where no other link of the port stands there.
+    fn forget(&self, share: u32) {
+        let (left, next) = self.with_book(|book| {
+            let left = book.rows.forget(share);
+            self.in_turn
+                .store(book.rows.in_turn(self.id), Ordering::Release);
+            left
+        });
+        if let Some(waker) = next {
+            waker.wake();
+        }
         #[cfg(feature = "dtls")]
-        self.socket.forget_peer(peer);
+        if let Some(peer) = left {
+            self.socket.forget_peer(peer);
+        }
+        #[cfg(not(feature = "dtls"))]
+        let _ = left;
     }
 }
 
@@ -2244,6 +2585,9 @@ pub enum PortPeerError<E> {
     Socket(E),
     /// A share of a port is made by its listener and never bound.
     Unbound,
+    /// The peer opened a link anew from the address of the share's: it restarted there, and the
+    /// address is that link's now.
+    Replaced,
 }
 
 /// One peer's share of a [`UdpPort`]: the socket of the link a listener took for that peer. It
@@ -2252,21 +2596,20 @@ pub enum PortPeerError<E> {
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 pub struct PortPeer<S: DatagramSocket, N: CountKind = OneTask> {
     port: CellRc<UdpPort<S, N>, N>,
-    peer: SocketAddr,
-}
-
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<S: DatagramSocket, N: CountKind> PortPeer<S, N> {
-    /// The peer this share reads and sends for.
-    pub fn peer(&self) -> SocketAddr {
-        self.peer
-    }
+    /// The peer's row in the port's book ([`PortPeerRow::share`]).
+    share: u32,
+    /// The address of the node the peer reached, at a port on every address of it: that of the
+    /// datagram that opened the link, or, where the socket told none, the one its stack named as
+    /// the link was taken ([`UdpPort::take_peer`]); `None` at a port on one address, and where the
+    /// stack named none either. Never written again, so the link's own end is one for as long as it
+    /// lasts, though the node's routes change.
+    own: Option<IpAddr>,
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 impl<S: DatagramSocket, N: CountKind> Drop for PortPeer<S, N> {
     fn drop(&mut self) {
-        self.port.forget(self.peer);
+        self.port.forget(self.share);
     }
 }
 
@@ -2292,21 +2635,35 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
     fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
         match error {
             PortPeerError::Socket(error) => S::lost_cause_of(error),
+            // What a stream whose peer restarted at its address ends by.
+            PortPeerError::Replaced => {
+                Some(LostCause::Stated(LinkCause::new(LinkCauseKind::Reset, 0)))
+            }
             PortPeerError::Unbound => None,
+        }
+    }
+
+    #[cfg(feature = "dtls")]
+    fn unsealed_cause_of(error: &Self::Error) -> LostCause {
+        match error {
+            PortPeerError::Socket(error) => S::unsealed_cause_of(error),
+            // The cause the link's receive names for the same end ([`Self::lost_cause_of`]).
+            PortPeerError::Replaced => LostCause::Stated(LinkCause::new(LinkCauseKind::Reset, 0)),
+            PortPeerError::Unbound => LostCause::OsError(0),
         }
     }
 
     fn lost_datagram(error: &Self::Error) -> Option<DatagramLoss> {
         match error {
             PortPeerError::Socket(error) => S::lost_datagram(error),
-            PortPeerError::Unbound => None,
+            PortPeerError::Unbound | PortPeerError::Replaced => None,
         }
     }
 
     fn error_code(error: &Self::Error) -> Option<i32> {
         match error {
             PortPeerError::Socket(error) => S::error_code(error),
-            PortPeerError::Unbound => None,
+            PortPeerError::Unbound | PortPeerError::Replaced => None,
         }
     }
 
@@ -2325,15 +2682,11 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
         self.port.local()
     }
 
-    // Of a port on every address, the end the link was opened at, which its row keeps.
     fn local_toward(&self, peer: SocketAddr) -> SocketAddr {
-        let bound = self.port.local();
-        if bound.ip().is_unspecified() {
-            if let Some(own) = self.port.own_end(peer) {
-                return SocketAddr::new(own, bound.port());
-            }
+        match self.own {
+            Some(own) => SocketAddr::new(own, self.port.local().port()),
+            None => self.port.socket.local_toward(peer),
         }
-        self.port.socket.local_toward(peer)
     }
 
     fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
@@ -2341,10 +2694,7 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
     }
 
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Self::Error> {
-        self.port
-            .socket
-            .send_to(to, bytes)
-            .map_err(PortPeerError::Socket)
+        self.port.send_for(self.share, to, bytes, &self.own)
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -2390,32 +2740,32 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
         _right: ReadRight<'_>,
         buf: &mut [u8],
     ) -> Result<Option<Received>, Self::Error> {
-        let pumped = self.port.pump(Some(self.peer));
-        if let Some(held) = self.port.take_for(self.peer) {
+        let pumped = self.port.pump(Some(self.share));
+        if let Some((peer, held)) = self.port.take_for(self.share) {
             let datagram = held.as_ref();
             // Cut to the buffer and told so, as the stack tells a datagram longer than the read.
-            let got = Received::copied(datagram.len(), buf.len(), self.peer);
+            let got = Received::copied(datagram.len(), buf.len(), peer);
             if let (Some(to), Some(from)) = (buf.get_mut(..got.len), datagram.get(..got.len)) {
                 to.copy_from_slice(from);
             }
             return Ok(Some(got));
         }
-        pumped.map(|_| None).map_err(PortPeerError::Socket)
+        self.port.drained(self.share, pumped).map(|()| None)
     }
 
     // The datagram is lent where the port holds it, at the head of the peer's queue until its reader
     // is done with it, so one the session holds or keeps lies where it was lent.
     fn lend_recv(&self, mut f: OnDatagram<'_>) -> Result<bool, Self::Error> {
-        let pumped = self.port.pump(Some(self.peer));
-        if let Some(head) = self.port.head_for(self.peer) {
+        let pumped = self.port.pump(Some(self.share));
+        if let Some((peer, head)) = self.port.head_for(self.share) {
             // SAFETY: the slot keeps the datagram, unwritten, until this peer's one share takes it,
             // below, or is dropped.
-            if f.call(unsafe { head.as_ref() }, self.peer) {
-                drop(self.port.take_for(self.peer));
+            if f.call(unsafe { head.as_ref() }, peer) {
+                drop(self.port.take_for(self.share));
             }
             return Ok(true);
         }
-        pumped.map(|_| false).map_err(PortPeerError::Socket)
+        self.port.drained(self.share, pumped).map(|()| false)
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -2423,11 +2773,11 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
     }
 
     fn holds_datagram(&self) -> bool {
-        self.port.holds_for(self.peer)
+        self.port.holds_for(self.share)
     }
 
     fn wake_on_input(&self, waker: &core::task::Waker) {
-        self.port.wake_for(self.peer, waker);
+        self.port.wake_for(self.share, waker);
     }
 
     // A source the port's book holds for its listener, whichever read took it off the socket.
@@ -2436,7 +2786,11 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
     }
 
     fn may_hold_unread(&self, _starved: bool) -> bool {
-        self.port.may_hold_for(self.peer)
+        self.port.may_hold_for(self.share)
+    }
+
+    fn behind_another(&self) -> bool {
+        self.port.behind(self.share)
     }
 }
 
@@ -2540,14 +2894,14 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for LinkSocket<S, N> {
     fn refuses_address(error: &Self::Error) -> bool {
         match error {
             PortPeerError::Socket(error) => S::refuses_address(error),
-            PortPeerError::Unbound => false,
+            PortPeerError::Unbound | PortPeerError::Replaced => false,
         }
     }
 
     fn address_in_use(error: &Self::Error) -> bool {
         match error {
             PortPeerError::Socket(error) => S::address_in_use(error),
-            PortPeerError::Unbound => false,
+            PortPeerError::Unbound | PortPeerError::Replaced => false,
         }
     }
 
@@ -2579,6 +2933,11 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for LinkSocket<S, N> {
     // The error is the share's type for either kind, so the share's reading is both's.
     fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
         PortPeer::<S, N>::lost_cause_of(error)
+    }
+
+    #[cfg(feature = "dtls")]
+    fn unsealed_cause_of(error: &Self::Error) -> LostCause {
+        PortPeer::<S, N>::unsealed_cause_of(error)
     }
 
     fn lost_datagram(error: &Self::Error) -> Option<DatagramLoss> {
@@ -2736,6 +3095,13 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for LinkSocket<S, N> {
         match self {
             Self::Own(socket) => socket.may_hold_unread(starved),
             Self::Port(share) => share.may_hold_unread(starved),
+        }
+    }
+
+    fn behind_another(&self) -> bool {
+        match self {
+            Self::Own(socket) => socket.behind_another(),
+            Self::Port(share) => share.behind_another(),
         }
     }
 }
@@ -3109,9 +3475,10 @@ mod tests {
     /// A link of a port on every address names its own end by where the datagram that opened it was
     /// sent, or, of a stack that tells none, by the address the stack named as the link was taken,
     /// and by that one for as long as it lasts: neither a later datagram sent elsewhere nor a route
-    /// that changed moves it. A port on one address is asked nothing and names that one. Turned red
-    /// by a link that asks the port's socket each time, or by a port that does not ask for its
-    /// datagrams' destinations.
+    /// that changed moves it. What it sends leaves from there, as its peer takes no answer of another
+    /// address. A port on one address is asked nothing, names that one and sends as its socket does.
+    /// Turned red by a link that asks the port's socket each time, by a port that does not ask for its
+    /// datagrams' destinations, or by one whose links leave their source to the stack's routes.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_link_of_a_port_on_every_address_keeps_the_end_it_was_opened_at() {
@@ -3143,6 +3510,9 @@ mod tests {
                 assert!(matches!(link.try_recv(&mut buf), Ok(Some(_))));
             }
             assert_eq!(link.local_toward(PEER), own, "{reached:?}: once it moved");
+            assert_eq!(link.send_to(PEER, b"answer"), Ok(()));
+            assert_eq!(*port.socket.sources.borrow(), [own.ip()], "{reached:?}");
+            assert_eq!(*port.socket.sent.borrow(), [(PEER, b"answer".to_vec())]);
         }
         let port = port_on(at(9), Some(at(2).ip()));
         assert!(!port.socket.asked.get(), "CONTROL: a port on one address");
@@ -3151,6 +3521,9 @@ mod tests {
             .expect("the socket reads")
             .expect("the peer's share");
         assert_eq!(link.local_toward(PEER), at(9));
+        assert_eq!(link.send_to(PEER, b"answer"), Ok(()));
+        assert!(port.socket.sources.borrow().is_empty(), "told no source");
+        assert_eq!(*port.socket.sent.borrow(), [(PEER, b"answer".to_vec())]);
     }
 
     /// A port whose queue has no row free reads no further, whoever the next datagram is for: one
@@ -3225,43 +3598,125 @@ mod tests {
     fn a_peers_row_counts_what_waits_for_it() {
         let other = SocketAddr::from(([192, 0, 2, 9], 7447));
         let mut rows = lent_rows(2, 4);
+        let queued = |rows: &PortRows<Vec<u8>>, share| rows.row(share).map(|row| row.queued);
         assert_eq!(
-            rows.queued_for(0, PEER),
-            None,
+            rows.route(0, PEER, Message::Data),
+            Route::Stray,
             "CONTROL: a peer the port did not take"
         );
-        assert!(!rows.holds_for(0, PEER));
-        assert!(rows.take(0, PEER, None, b"syn".to_vec()));
-        assert!(rows.take(0, other, None, b"theirs".to_vec()));
+        let peers = rows.take(0, PEER, None, b"syn".to_vec()).expect("a row");
+        let others = rows
+            .take(0, other, None, b"theirs".to_vec())
+            .expect("a row");
+        assert_eq!(rows.route(0, PEER, Message::Data), Route::Row(0));
+        assert!(rows.queue_at(0, false, || Some(b"two".to_vec())));
+        assert_eq!(queued(&rows, peers), Some(2));
         assert_eq!(
-            rows.queue_for(0, PEER, || Some(b"two".to_vec())),
-            Some(true)
-        );
-        assert_eq!(rows.queued_for(0, PEER), Some(2));
-        assert_eq!(
-            rows.queued_for(1, PEER),
-            None,
+            rows.route(1, PEER, Message::Data),
+            Route::Stray,
             "the same peer on another port"
         );
-        assert_eq!(rows.take_for(0, PEER).as_deref(), Some(&b"syn"[..]));
-        assert_eq!(rows.take_for(0, PEER).as_deref(), Some(&b"two"[..]));
-        assert_eq!(rows.queued_for(0, PEER), Some(0));
-        assert!(!rows.holds_for(0, PEER));
-        assert_eq!(rows.take_for(0, PEER), None);
+        assert_eq!(rows.take_for(peers), Some((PEER, b"syn".to_vec())));
+        assert_eq!(rows.take_for(peers), Some((PEER, b"two".to_vec())));
+        assert_eq!(queued(&rows, peers), Some(0));
+        assert!(!rows.holds_for(peers));
+        assert_eq!(rows.take_for(peers), None);
         assert!(
-            rows.holds_for(0, other),
+            rows.holds_for(others),
             "the other peer's datagram waits still"
         );
-        rows.forget(0, other);
-        assert_eq!(rows.queued_for(0, other), None);
-        assert_eq!(rows.take_for(0, other), None);
+        assert_eq!(rows.forget(others).0, Some(other));
+        assert_eq!(queued(&rows, others), None);
+        assert_eq!(rows.take_for(others), None);
+    }
+
+    /// An `InitSyn` from the address of a link not open yet is that link's, and from an open one's
+    /// opens a link beside it, which takes each `InitSyn` and `OpenSyn` from there on and sends its two
+    /// answers alone, the old link going on. Its answer to the Open ends the old one, and it reads
+    /// nothing until that one is gone, whose end its reader is told of. Turned red by a
+    /// `PortRows::forget` that names the address free with the new link standing there.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn an_open_links_peer_opens_another_beside_it_whose_answer_ends_it() {
+        let mut rows = lent_rows(3, 8);
+        let old = rows.take(0, PEER, None, b"syn".to_vec()).expect("a row");
+        assert_eq!(rows.route(0, PEER, Message::InitSyn), Route::Row(0));
+        assert!(rows.take_fresh(old).is_some());
+        assert!(rows.take_for(old).is_some());
+        assert_eq!(
+            rows.route(0, PEER, Message::InitSyn),
+            Route::Row(0),
+            "its link is not open"
+        );
+        assert!(rows.opened(old).is_none(), "CONTROL: it ends no other");
+        assert!(!rows.in_turn(0));
+        assert_eq!(rows.route(0, PEER, Message::InitSyn), Route::Opens);
+        assert_eq!(rows.route(0, PEER, Message::OpenSyn), Route::Row(0));
+
+        let new = rows.take(0, PEER, None, b"first".to_vec()).expect("a row");
+        assert!(rows.in_turn(0));
+        assert!(rows.queue_at(1, true, || Some(b"last".to_vec())));
+        assert!(rows.take_fresh(new).is_some());
+        assert_eq!(rows.take_for(new), Some((PEER, b"last".to_vec())));
+        assert_eq!(rows.take_for(new), None, "the InitSyn before it went");
+        for (got, to) in [
+            (Message::InitSyn, 1),
+            (Message::OpenSyn, 1),
+            (Message::Data, 0),
+            (Message::Close, 0),
+        ] {
+            assert_eq!(rows.route(0, PEER, got), Route::Row(to), "{got:?}");
+        }
+        for (got, goes) in [
+            (Message::InitAck, Goes::On),
+            (Message::OpenAck, Goes::On),
+            (Message::Close, Goes::Kept),
+        ] {
+            assert_eq!(rows.goes(new, got), goes, "{got:?}");
+        }
+        assert_eq!(rows.goes(old, Message::Data), Goes::On);
+
+        assert!(rows.opened(new).is_some(), "it ends the old one");
+        assert_eq!(rows.goes(old, Message::Data), Goes::Gone);
+        assert_eq!(rows.route(0, PEER, Message::Data), Route::Row(1));
+        assert!(rows.queue_at(1, false, || Some(b"said".to_vec())));
+        assert!(rows.behind(new) && !rows.holds_for(new));
+        assert!(rows.head_for(new).is_none() && rows.take_for(new).is_none());
+        assert!(rows.holds_for(old) && rows.looked(old));
+
+        assert_eq!(rows.forget(old).0, None, "another link stands there");
+        assert!(!rows.behind(new));
+        assert_eq!(rows.take_for(new), Some((PEER, b"said".to_vec())));
+        assert!(rows.holds_for(new), "its reader is told that it stands");
+        assert!(!rows.looked(new) && !rows.holds_for(new));
+        assert!(!rows.in_turn(0));
+        assert_eq!(rows.forget(new).0, Some(PEER));
+    }
+
+    /// The number of a row passes over those that stand once the count came round. Turned red by two
+    /// rows of one number.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn a_rows_number_is_no_standing_rows() {
+        let mut rows = lent_rows(3, 3);
+        let take = |rows: &mut PortRows<Vec<u8>>, port| {
+            rows.take(
+                0,
+                SocketAddr::from(([192, 0, 2, 9], port)),
+                None,
+                Vec::new(),
+            )
+        };
+        assert_eq!(take(&mut rows, 1), Some(0));
+        rows.next_share = u32::MAX;
+        assert_eq!(take(&mut rows, 2), Some(u32::MAX));
+        assert_eq!(take(&mut rows, 3), Some(1), "0 stands");
     }
 
     /// A datagram for a peer the port took is queued while the peer's backlog has room, and kept
-    /// only then: a peer the port did not take, and one whose backlog is full, have nothing kept
-    /// (`keep` not called), and a keep that holds nothing queues nothing. Turned red by a
-    /// `PortRows::queue_for` that keeps past the backlog or for a peer the port did not take,
-    /// or that counts a datagram it did not queue.
+    /// only then: one whose backlog is full has nothing kept (`keep` not called), and a keep that
+    /// holds nothing queues nothing. Turned red by a `PortRows::queue_at` that keeps past the
+    /// backlog, or that counts a datagram it did not queue.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_datagram_is_kept_only_for_a_taken_peer_with_room_in_its_backlog() {
@@ -3271,27 +3726,22 @@ mod tests {
             kept.set(kept.get() + 1);
             Some(b"d".to_vec())
         };
-        assert_eq!(rows.queue_for(0, PEER, keep), None, "a peer not taken");
-        assert_eq!(kept.get(), 0, "and nothing kept for it");
-        assert!(rows.take(0, PEER, None, b"syn".to_vec()));
-        assert_eq!(rows.queue_for(0, PEER, || None), Some(false));
+        let share = rows.take(0, PEER, None, b"syn".to_vec()).expect("a row");
+        let queued = |rows: &PortRows<Vec<u8>>| rows.row(share).map(|row| usize::from(row.queued));
+        assert!(!rows.queue_at(0, false, || None));
         assert_eq!(
-            rows.queued_for(0, PEER),
+            queued(&rows),
             Some(1),
             "a keep that holds nothing queues nothing"
         );
         for _ in 1..PORT_PEER_BACKLOG {
-            assert_eq!(rows.queue_for(0, PEER, keep), Some(true));
+            assert!(rows.queue_at(0, false, keep));
         }
-        assert_eq!(rows.queued_for(0, PEER), Some(PORT_PEER_BACKLOG));
+        assert_eq!(queued(&rows), Some(PORT_PEER_BACKLOG));
         let before = kept.get();
-        assert_eq!(
-            rows.queue_for(0, PEER, keep),
-            Some(false),
-            "the backlog is full"
-        );
+        assert!(!rows.queue_at(0, false, keep), "the backlog is full");
         assert_eq!(kept.get(), before, "and nothing kept past it");
-        assert_eq!(rows.queued_for(0, PEER), Some(PORT_PEER_BACKLOG));
+        assert_eq!(queued(&rows), Some(PORT_PEER_BACKLOG));
     }
 
     /// The rows of a stack's ports refuse a peer past those lent and a datagram past the queue's,
@@ -3301,21 +3751,18 @@ mod tests {
     fn lent_rows_refuse_a_peer_and_a_datagram_past_them() {
         let other = SocketAddr::from(([192, 0, 2, 9], 7447));
         let mut rows = lent_rows(1, 2);
-        assert!(rows.take(0, PEER, None, b"syn".to_vec()));
-        assert!(
-            !rows.take(0, other, None, b"theirs".to_vec()),
+        let share = rows.take(0, PEER, None, b"syn".to_vec()).expect("a row");
+        assert_eq!(
+            rows.take(0, other, None, b"theirs".to_vec()),
+            None,
             "a peer past the rows"
         );
-        assert_eq!(
-            rows.queue_for(0, PEER, || Some(b"two".to_vec())),
-            Some(true)
-        );
-        assert_eq!(
-            rows.queue_for(0, PEER, || Some(b"three".to_vec())),
-            Some(false),
+        assert!(rows.queue_at(0, false, || Some(b"two".to_vec())));
+        assert!(
+            !rows.queue_at(0, false, || Some(b"three".to_vec())),
             "a datagram past the rows"
         );
-        assert_eq!(rows.queued_for(0, PEER), Some(2));
+        assert_eq!(rows.row(share).map(|row| row.queued), Some(2));
     }
 
     /// The allocations each of three rounds makes in which a peer sends two datagrams that its
@@ -3626,7 +4073,7 @@ mod tests {
     /// still told, one far past the default included, and begins the count anew. Turned red by a look
     /// that counts none of the reads, or takes the looks for them, or holds every socket to one
     /// buffer (`PortRows::may_wait_for`), and a count that goes on past the peer's datagram
-    /// (`PortRows::queue_for`).
+    /// (`PortRows::queue_at`).
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_silent_peer_is_told_silent_beside_one_that_fills_the_port() {
@@ -3676,7 +4123,10 @@ mod tests {
             let mut read = |peer: &mut PortPeer<Loop>| {
                 peer.try_recv(&mut buf).expect("the socket reads").is_some()
             };
-            while !port.holds_for(PEER) {
+            while !port.with_book(|book| match book.rows.route(port.id, PEER, Message::Data) {
+                Route::Row(at) => book.rows.peers[at].queued > 0,
+                _ => false,
+            }) {
                 assert!(silent.may_hold_unread(false), "its own waits, {bytes}");
                 queued_from(&port.socket, &LARGE, Sender::Stranger);
                 assert!(read(&mut busy));
@@ -3850,8 +4300,8 @@ mod tests {
 
     /// What the platform's socket says of a refused datagram is said through a link socket of
     /// either kind (`LinkSocket`): one with no room or too long is lost alone and the next goes,
-    /// and only a failed send ends the writer. Turned red by a `LinkSocket` whose `lost_datagram`
-    /// is not its socket's.
+    /// and only a failed send ends the writer, for why the socket's own layer says. Turned red by a
+    /// `LinkSocket` whose `lost_datagram` or `unsealed_cause_of` is not its socket's.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_refused_datagram_is_lost_alone_through_a_link_socket_of_either_kind() {
@@ -3886,7 +4336,7 @@ mod tests {
                     LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
                 ]
             );
-            assert_eq!(link.lost(), Some(LostCause::OsError(0)), "the link ended");
+            assert_eq!(link.lost(), Some(SEND_ENDED), "the link ended");
         }
         fn link(
             socket: LinkSocket<Loop>,
@@ -4750,6 +5200,9 @@ mod tests {
         reached: Cell<Option<IpAddr>>,
         #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
         asked: Cell<bool>,
+        /// The address each datagram was sent from, of those told one (`send_from`).
+        #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+        sources: core::cell::RefCell<Vec<IpAddr>>,
         /// Whether the socket was bound to the loopback device (`bind_to_device`).
         on_device: Cell<bool>,
         /// What the socket says its receive buffer holds; `None` is a host that does not say.
@@ -4796,6 +5249,17 @@ mod tests {
             &self.0
         }
     }
+
+    /// Why a link over the test socket ends whose send failed: the number the socket's own layer
+    /// gives, in a build that holds sockets with one.
+    const SEND_ENDED: LostCause = if cfg!(feature = "dtls") {
+        LostCause::Stated(wz_session_core::link::LinkCause::new(
+            wz_session_core::link::LinkCauseKind::Secure,
+            -7,
+        ))
+    } else {
+        LostCause::OsError(0)
+    };
 
     /// Why the test socket refused a call: a send it had no room for at that moment
     /// (`Full`), a datagram longer than it sends (`TooLong`), one its host lets through no more
@@ -4995,6 +5459,11 @@ mod tests {
             None
         }
 
+        #[cfg(feature = "dtls")]
+        fn unsealed_cause_of(_: &Refused) -> wz_session_core::link::LostCause {
+            SEND_ENDED
+        }
+
         fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
             #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
             if let Some(toward) = self.toward.get() {
@@ -5006,6 +5475,12 @@ mod tests {
         #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
         fn tell_destinations(&self) {
             self.asked.set(true);
+        }
+
+        #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+        fn send_from(&self, own: IpAddr, to: SocketAddr, bytes: &[u8]) -> Result<(), Refused> {
+            self.sources.borrow_mut().push(own);
+            self.send_to(to, bytes)
         }
 
         fn interfaces_of(&self, _: core::net::IpAddr, _: &mut dyn FnMut(&str)) -> bool {
@@ -5485,9 +5960,7 @@ mod tests {
     #[test]
     fn a_datagram_link_read_on_into_a_store_hands_over_each_datagram_in_order() {
         use crate::session_drive::{KeptInput, ReadBy};
-        let link: DatagramLink =
-            DatagramLink::initiator_with_buffers(Loop::default(), PEER, 64, TxRegion::heap(2, 32))
-                .expect("the place holds the socket's type");
+        let link: DatagramLink = driver(LoopState::default());
         let queue = |bytes: &[u8], from| {
             let mut inbound = link.looped().inbound.borrow_mut();
             inbound.push_back((bytes.to_vec(), from));
@@ -5499,7 +5972,7 @@ mod tests {
         queue(b"stranger's", SocketAddr::from(([192, 0, 2, 77], 7)));
         queue(&[0x5a; 65], PEER);
         queue(b"second", PEER);
-        assert_eq!(link.read_ahead(ReadBy::Reader(Some(&store))), Some(true));
+        assert_eq!(link.read_ahead(ReadBy::Reader(&store)), Some(true));
         assert!(link.looped().inbound.borrow().is_empty(), "all of it read");
         assert_eq!(store.units.borrow().len(), 2);
         queue(b"later", PEER);
@@ -5787,7 +6260,7 @@ mod tests {
         );
         assert_eq!(
             link.lost(),
-            Some(LostCause::OsError(0)),
+            Some(SEND_ENDED),
             "a link that writes nothing more has ended"
         );
         assert!(link.holds_input(), "its end is read without a wait");

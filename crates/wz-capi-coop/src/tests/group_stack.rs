@@ -43,6 +43,8 @@ pub(super) struct Network {
     /// The pairs of members of which the second takes nothing the first sends, while both stay
     /// joined: a stretch of lost datagrams, longer than a lease where a test holds it so.
     pub(super) unheard: Mutex<Vec<(u8, u8)>>,
+    /// The members whose address went, each once for each time ([`Network::moves`]).
+    pub(super) moved: Mutex<Vec<u8>>,
     /// The members whose stacks have no room for the next JOIN they send, each once per JOIN.
     pub(super) no_room: Mutex<Vec<u8>>,
     /// How many of the joins the stacks are asked next they refuse.
@@ -135,6 +137,23 @@ impl Network {
     pub(super) fn cut_off(&self, member: u8) {
         self.cut_off.lock().unwrap().push(member);
         self.cut(member);
+    }
+
+    /// [`Self::cut`], and `member`'s datagrams come from another address from then on, as those of
+    /// one whose interface was taken away and made again.
+    #[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
+    pub(super) fn moves(&self, member: u8) {
+        self.moved.lock().unwrap().push(member);
+        self.cut(member);
+    }
+
+    /// The address `member`'s datagrams come from now: [`source`]'s until it moves.
+    fn source_of(&self, member: u8) -> String {
+        let moved = self.moved.lock().unwrap();
+        match moved.iter().filter(|moved| **moved == member).count() {
+            0 => source(member),
+            times => format!("udp/192.0.2.{member}:{}", 7447 + times),
+        }
     }
 
     /// `member`'s stack loses its group link, as an interface that goes down loses it: the stack
@@ -261,7 +280,7 @@ impl AppPort for MemberStack {
                 Some((joined.member, joined.link, transport))
             })
             .collect();
-        let from = source(self.member);
+        let from = self.network.source_of(self.member);
         let keeps = self.network.keeps.load(Ordering::SeqCst);
         for (member, link, transport) in others {
             // Behind what the member's stack keeps already, or it would overtake it.
@@ -575,7 +594,8 @@ impl Turns {
 
     /// Open a session for `member` over a stack of `network`, stepped by each turn from here:
     /// what the tests of a group's traffic policy (`tests/group_rules.rs`), of its members
-    /// (`tests/group.rs`) and of members that open together (`tests/group_start.rs`) open.
+    /// (`tests/group.rs`), of members that open together (`tests/group_start.rs`) and of an
+    /// advanced subscriber of theirs (`tests/advanced.rs`) open.
     #[cfg(any(
         feature = "interceptors",
         feature = "threads",

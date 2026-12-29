@@ -14,6 +14,8 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::atomic64::AtomicU64;
+
 use wz_platform::os::ThreadWords;
 
 use crate::link::{LinkCause, LinkCauseKind};
@@ -26,6 +28,12 @@ static FAILED: ThreadWords<WORDS> = ThreadWords::new();
 
 /// Why the stack under a thread's last failed send refused it, until the write reads it.
 static REFUSED: ThreadWords<WORDS> = ThreadWords::new();
+
+/// The words of a thread that hold the record its door keeps of its last call that failed.
+pub const RECORD_WORDS: usize = 16usize.div_ceil(size_of::<usize>());
+
+/// The door's record of each thread's last call that failed, laid as the door lays it, zero for none.
+static RECORD: ThreadWords<RECORD_WORDS> = ThreadWords::new();
 
 /// Whether anything was noted on any thread of the process: until it is, no thread's notes are read
 /// around a callback.
@@ -70,13 +78,8 @@ impl WriteFailure {
 /// `bits` in the words of a thread.
 fn words_of(bits: u64) -> [usize; WORDS] {
     let mut words = [0; WORDS];
-    for (word, bytes) in words
-        .iter_mut()
-        .zip(bits.to_ne_bytes().chunks_exact(size_of::<usize>()))
-    {
-        let mut whole = [0; size_of::<usize>()];
-        whole.copy_from_slice(bytes);
-        *word = usize::from_ne_bytes(whole);
+    for (word, bytes) in words.iter_mut().zip(bits.to_ne_bytes().as_chunks().0) {
+        *word = usize::from_ne_bytes(*bytes);
     }
     words
 }
@@ -84,8 +87,8 @@ fn words_of(bits: u64) -> [usize; WORDS] {
 /// The bits [`words_of`] laid.
 fn bits_of(words: [usize; WORDS]) -> u64 {
     let mut bits = [0; size_of::<u64>()];
-    for (bytes, word) in bits.chunks_exact_mut(size_of::<usize>()).zip(words) {
-        bytes.copy_from_slice(&word.to_ne_bytes());
+    for (bytes, word) in bits.as_chunks_mut().0.iter_mut().zip(words) {
+        *bytes = word.to_ne_bytes();
     }
     u64::from_ne_bytes(bits)
 }
@@ -169,6 +172,44 @@ pub fn take() -> Option<WriteFailure> {
     WriteFailure::from_bits(take_from(&FAILED))
 }
 
+/// The link of a session that ended last, of those that came up: what a write made with no link left
+/// is told ([`Self::on_write`]). Its session tells it as it carries out the link's end; no write a
+/// link takes reads it.
+pub struct LastEnd(AtomicU64);
+
+impl LastEnd {
+    /// No link has ended.
+    pub const NONE: Self = Self(AtomicU64::new(0));
+
+    /// The link `slot` names ended for `cause`.
+    #[cold]
+    #[inline(never)]
+    pub fn tell(&self, slot: Option<u8>, cause: LinkCause) {
+        let links = 1;
+        let told = WriteFailure { links, slot, cause };
+        self.0.store(told.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Why the last link ended if it was of the slot `slot`, `None` where it was another's or its
+    /// end stated no cause.
+    #[cold]
+    pub fn of_slot(&self, slot: Option<u8>) -> Option<LinkCause> {
+        WriteFailure::from_bits(self.0.load(Ordering::Relaxed))
+            .filter(|told| told.slot == slot && told.cause.is_stated())
+            .map(|told| told.cause)
+    }
+
+    /// The calling thread's write found no link of the session's: noted ([`on_link`]) as the last
+    /// one ended, and not at all where none has.
+    #[cold]
+    #[inline(never)]
+    pub fn on_write(&self) {
+        if let Some(told) = WriteFailure::from_bits(self.0.load(Ordering::Relaxed)) {
+            on_link(told.slot, told.cause);
+        }
+    }
+}
+
 /// The calling thread's write is answered as sent: what was noted of it is no failure's.
 #[cold]
 #[inline(never)]
@@ -189,13 +230,90 @@ pub fn mark_noted() {
     ANY.store(true, Ordering::Relaxed);
 }
 
+/// Whether the calling thread's write noted a link that did not take it, which no door told yet.
+#[cold]
+#[inline(never)]
+pub fn noted() -> bool {
+    bits_of(FAILED.read()) != 0
+}
+
+/// The calling thread's record, as its door laid it.
+pub fn record() -> [usize; RECORD_WORDS] {
+    RECORD.read()
+}
+
+/// The calling thread's record as `words`, written only where it is another: a thread on which
+/// nothing failed takes no place of its own for it.
+pub fn set_record(words: [usize; RECORD_WORDS]) {
+    if RECORD.read() != words {
+        let _ = RECORD.write(words);
+    }
+}
+
 /// What a thread's notes held as a callback of the program's began ([`set_aside`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Aside(u64);
 
-impl Aside {
-    /// Nothing noted.
-    pub const NONE: Self = Self(0);
+/// What a thread had as a callback began: its record, and what a write that is still being made
+/// noted of its links.
+struct Before {
+    record: [usize; RECORD_WORDS],
+    write: Aside,
+}
+
+/// Run `call`, a call into the program, with nothing noted and no record on its thread, and put back
+/// what the thread had. While no call of the process has failed nothing is read of the thread.
+#[inline(always)]
+pub fn in_callback<R>(call: impl FnOnce() -> R) -> R {
+    let before = if any_noted() {
+        all_aside()
+    } else {
+        Before {
+            record: [0; RECORD_WORDS],
+            write: Aside(0),
+        }
+    };
+    let answer = call();
+    if any_noted() {
+        all_back(before);
+    }
+    answer
+}
+
+/// What the calling thread has, which reads as none until [`all_back`].
+#[cold]
+#[inline(never)]
+fn all_aside() -> Before {
+    Before {
+        record: record_aside(),
+        write: set_aside(),
+    }
+}
+
+/// What the calling thread had, as `before` kept it.
+#[cold]
+#[inline(never)]
+fn all_back(before: Before) {
+    set_record(before.record);
+    put_back(before.write);
+}
+
+/// The calling thread's record, which reads as none after.
+#[cold]
+#[inline(never)]
+pub fn record_aside() -> [usize; RECORD_WORDS] {
+    let record = record();
+    set_record([0; RECORD_WORDS]);
+    record
+}
+
+/// `record` as the calling thread's again, with no link of a write noted: a callback returned that
+/// was called outside any.
+#[cold]
+#[inline(never)]
+pub fn record_back(record: [usize; RECORD_WORDS]) {
+    set_record(record);
+    forget();
 }
 
 /// The calling thread's notes, kept from the calls a callback of the program's makes: they read as
@@ -224,6 +342,7 @@ pub unsafe fn let_go_at_unload() {
     unsafe {
         FAILED.let_go();
         REFUSED.let_go();
+        RECORD.let_go();
     }
 }
 
@@ -258,11 +377,24 @@ mod tests {
         forget();
         assert_eq!(take(), None, "the write was answered as sent");
 
+        assert!(!noted());
         on_link(Some(0), ROOM);
+        assert!(noted());
         let before = set_aside();
-        assert_eq!(take(), None, "a callback starts with none");
+        assert!(!noted());
         on_link(Some(9), RESET);
         put_back(before);
+        set_record([7; RECORD_WORDS]);
+        let answer = in_callback(|| {
+            assert_eq!(take(), None, "a callback starts with none");
+            assert_eq!(record(), [0; RECORD_WORDS]);
+            on_link(Some(9), RESET);
+            set_record([9; RECORD_WORDS]);
+            5
+        });
+        assert_eq!(answer, 5);
+        assert_eq!(record(), [7; RECORD_WORDS]);
+        set_record([0; RECORD_WORDS]);
         assert_eq!(
             take(),
             Some(WriteFailure {
@@ -295,6 +427,31 @@ mod tests {
             no_room(asked);
             assert_eq!(refusal(), Some(told), "{said:?}, {given_up}, {asked}");
         }
+    }
+
+    /// A write with no link left is told the end of the last one that came up, and one that names a
+    /// slot that end only where it was that slot's. Turned red by an earlier end kept over a later
+    /// one, and by another slot's end told as its own.
+    #[test]
+    fn a_write_with_no_link_left_is_told_the_last_end() {
+        let ends = LastEnd::NONE;
+        forget();
+        ends.on_write();
+        assert_eq!(take(), None, "no link has ended");
+        assert_eq!(ends.of_slot(None), None);
+        ends.tell(None, ROOM);
+        ends.tell(Some(3), RESET);
+        ends.on_write();
+        let told = WriteFailure {
+            links: 1,
+            slot: Some(3),
+            cause: RESET,
+        };
+        assert_eq!(take(), Some(told));
+        assert_eq!(ends.of_slot(Some(3)), Some(RESET));
+        assert_eq!(ends.of_slot(Some(4)), None);
+        ends.tell(Some(3), LinkCause::UNSTATED);
+        assert_eq!(ends.of_slot(Some(3)), None, "its end stated no cause");
     }
 
     /// Every note reads back as it was written: a number of either sign, each kind, a slot at each

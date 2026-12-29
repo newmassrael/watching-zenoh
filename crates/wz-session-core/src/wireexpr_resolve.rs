@@ -371,6 +371,11 @@ struct PeerHalf<'a, P: Storage> {
     /// hold.
     #[cfg(feature = "shared-key-ids")]
     shared: Option<&'a crate::shared_key_ids::KeyIds>,
+    /// Whether that dictionary is read, held by the half or lent beside our own space given apart
+    /// ([`MappingSpaces::reading_key_table`]): where the link says its peer holds it too. Not read
+    /// otherwise, so an id a peer never declared reads as nothing.
+    #[cfg(feature = "shared-key-ids")]
+    reads_shared: bool,
     /// Whether the build's key table is read beside the spaces ([`MappingSpaces::with_key_table`]):
     /// on a link whose peer announced the same table, for an id the space its `M` bit names does
     /// not hold. Not read otherwise, so an id a peer never declared reads as nothing.
@@ -393,15 +398,26 @@ impl<'a, P: Storage> PeerHalf<'a, P> {
             peer,
             #[cfg(feature = "shared-key-ids")]
             shared: None,
+            #[cfg(feature = "shared-key-ids")]
+            reads_shared: false,
             #[cfg(feature = "static-key-ids")]
             key_table: false,
         }
     }
 
+    /// The key the dictionary the half holds names `id`, `None` where the half does not read it.
+    #[cfg(feature = "shared-key-ids")]
+    fn dictionary_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        if !self.reads_shared {
+            return None;
+        }
+        self.shared.and_then(|ids| ids.key_of(id))
+    }
+
     /// The key the shared dictionary names `id`, when the half holds one that does.
     #[cfg(all(feature = "shared-key-ids", not(feature = "static-key-ids")))]
     fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        self.shared.and_then(|ids| ids.key_of(id))
+        self.dictionary_literal(id)
     }
 
     /// The key the ids every node of the deployment holds name `id`: the dictionary the half
@@ -409,8 +425,7 @@ impl<'a, P: Storage> PeerHalf<'a, P> {
     /// an id (`crate::shared_key_ids::KeyIds::new` refuses an entry that contradicts the table).
     #[cfg(all(feature = "shared-key-ids", feature = "static-key-ids"))]
     fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        self.shared
-            .and_then(|ids| ids.key_of(id))
+        self.dictionary_literal(id)
             .or_else(|| self.table_literal(id))
     }
 
@@ -826,12 +841,14 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// dictionary holds names the same key in both spaces, since every node holds the same
     /// dictionary and declares nothing under its ids; it is read only for an id the space the
     /// `M` bit names does not hold, so a peer's own declaration of an id is read first, and the
-    /// two declared spaces are still never read for each other.
+    /// two declared spaces are still never read for each other. Read whatever the link says of its
+    /// peer, until [`Self::reading_key_table`] says otherwise.
     #[cfg(feature = "shared-key-ids")]
     pub fn with_shared(self, ids: &'a crate::shared_key_ids::KeyIds) -> Self {
         Self(PairRows {
             half: PeerHalf {
                 shared: Some(ids),
+                reads_shared: true,
                 ..self.0.half
             },
             ..self.0
@@ -867,16 +884,29 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         })
     }
 
-    /// This pair read as `reading` says of the build's key table ([`Self::with_key_table`]): for
-    /// a reader that holds the link's reading as its receive told it. A build without the table
-    /// reads none, whatever it holds.
-    #[cfg(feature = "static-key-ids")]
+    /// This pair read as `reading` says of the build's key table ([`Self::with_key_table`]) and of
+    /// the dictionary, wherever the pair is given it: beside it ([`Self::with_shared`]) or beside
+    /// our own space given apart. For a reader that holds the link's reading as its receive told
+    /// it, once the pair holds its dictionary.
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     pub fn reading_key_table(self, reading: crate::driver_loop::KeyTableReading) -> Self {
-        self.with_key_table(reading.reads_table())
+        #[cfg(feature = "static-key-ids")]
+        let this = self.with_key_table(reading.reads_table());
+        #[cfg(not(feature = "static-key-ids"))]
+        let this = self;
+        #[cfg(feature = "shared-key-ids")]
+        let this = Self(PairRows {
+            half: PeerHalf {
+                reads_shared: reading.reads_dictionary(),
+                ..this.0.half
+            },
+            ..this.0
+        });
+        this
     }
 
-    /// No table in this build: the pair as it is.
-    #[cfg(not(feature = "static-key-ids"))]
+    /// No list of key ids in this build: the pair as it is.
+    #[cfg(not(any(feature = "static-key-ids", feature = "shared-key-ids")))]
     #[inline(always)]
     pub fn reading_key_table(self, _reading: crate::driver_loop::KeyTableReading) -> Self {
         self
@@ -2004,7 +2034,10 @@ where
             // The dictionary beside our own space given apart, which is lent for no longer than that
             // space: copied out of it, as a literal of the space is.
             #[cfg(feature = "shared-key-ids")]
-            if let Some(base) = apart.and_then(|apart| apart.shared_literal(id)) {
+            if let Some(base) = apart
+                .filter(|_| pair.half.reads_shared)
+                .and_then(|apart| apart.shared_literal(id))
+            {
                 out.push_str(base).map_err(|_| KeyexprPastBound)?;
                 if let Some(suffix) = suffix_opt {
                     out.push_str(suffix).map_err(|_| KeyexprPastBound)?;

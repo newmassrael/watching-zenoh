@@ -8,8 +8,8 @@
 //!
 //! A datagram socket has no connection to lose. Remove the device a UDP link
 //! runs over and the kernel gives the READ half nothing: `recvfrom` just does not
-//! return. It is the WRITE half that fails, with `ENODEV` or `ENETUNREACH`. The
-//! link's loss used to be reported only from the read half, so neither the
+//! return. It is the WRITE half that fails, with `ENODEV` or `ENETUNREACH`, or
+//! another code of a source address the host no longer holds. The link's loss used to be reported only from the read half, so neither the
 //! multicast group link nor a unicast UDP link ever reported an interface loss:
 //! the group session kept its peers until their leases expired and a unicast
 //! session ran on to its own lease, with the writer task logging a failure that
@@ -27,6 +27,12 @@
 //! socket a UDP link sends through, and the one table of refused datagram sends the
 //! link reads its refusal by, where `None` ends the link's writer.
 //!
+//! The two answer the loss apart. A group's membership is the interface's: it goes with
+//! it, and the joined socket hears nothing even of one that comes back, so the link is
+//! lost and the group is joined again. A dialled link's socket is bound to no interface:
+//! it sends again as soon as a route is back, so the refused datagram alone is lost, and
+//! a peer that stays away is the lease's to end.
+//!
 //! # What this does not witness
 //!
 //! The re-join that follows a lost group link is witnessed by its own tests and,
@@ -40,6 +46,7 @@ use std::time::{Duration, Instant};
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{netns_privileged, NetnsPair};
+use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::group_transport::{
     GroupHalves, GroupReceive, GroupRx, GroupSend, GroupTransport,
 };
@@ -130,15 +137,18 @@ fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write(
         transport: mut watched,
         receive: mut joined,
     } = member();
-    let mut other = member().transport;
+    let mut other = member();
     assert!(
-        watched.open() && other.open(),
+        watched.open() && other.transport.open(),
         "both members hold their sockets"
     );
 
     // Up: a write works, and another member reads it, so the link demonstrably
     // carries data before anything is removed.
-    assert_eq!(other.try_send_to_group(b"before"), GroupSend::Sent);
+    assert_eq!(
+        other.transport.try_send_to_group(b"before"),
+        GroupSend::Sent
+    );
     assert_eq!(
         read(&mut joined, ARRIVES_WITHIN).as_deref(),
         Some(&b"before"[..]),
@@ -170,15 +180,34 @@ fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write(
         !watched.carrier_up(),
         "a group link whose write failed must be lost"
     );
+
+    // Why the link is lost and not the datagram: on the interface put back, a group joined
+    // anew carries, and a socket joined before hears none of it: the other member's, whose
+    // own link met no refused send, so nothing but its membership keeps it silent.
+    ns.reattach();
+    let mut anew = member();
+    let mut beside = member().transport;
+    assert_eq!(beside.try_send_to_group(b"back"), GroupSend::Sent);
+    assert_eq!(
+        read(&mut anew.receive, ARRIVES_WITHIN).as_deref(),
+        Some(&b"back"[..]),
+        "CONTROL: a group joined again hears the interface put back"
+    );
+    assert_eq!(
+        read(&mut other.receive, SILENT_FOR),
+        None,
+        "the membership went with the interface"
+    );
 }
 
 #[test]
 #[ignore = "builds a network namespace in a stack of its own; Layer M runs via --ignored"]
-fn in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write() {
+fn in_a_netns_a_dial_link_whose_route_is_removed_loses_that_write_alone_and_sends_once_it_is_back()
+{
     if wz_codegen_build::enter_network(
         "multicast-loopback",
         &wz_codegen_build::libtest_name!(
-            in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write
+            in_a_netns_a_dial_link_whose_route_is_removed_loses_that_write_alone_and_sends_once_it_is_back
         ),
         &[],
     ) == wz_codegen_build::NetworkRun::RanInChild
@@ -221,15 +250,18 @@ fn in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write() {
         "removal must leave the read half silent"
     );
 
-    // The write is refused by the kernel, and the table reads the refusal as a
-    // socket that sends no more: the end of the link's writer.
+    // The write is refused by the kernel, and the table reads the refusal as that
+    // datagram's loss alone: the same socket sends once the route is back.
     let refused = socket
         .send_to(peer, b"after")
         .expect_err("a write must be refused once its route is gone");
     assert_eq!(
         UdpSocket::lost_datagram(&refused),
-        None,
-        "a dial link whose write was refused for good must be lost, not lose one \
-         datagram: {refused:?}"
+        Some(DatagramLoss::Refused),
+        "a write refused for want of a route loses its datagram alone: {refused:?}"
     );
+    ns.reattach();
+    socket
+        .send_to(peer, b"back")
+        .expect("the same socket sends once its route is back");
 }

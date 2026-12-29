@@ -177,9 +177,11 @@ pub const WZ_CAPI_C_LINK_CAUSE_UNREACHABLE: wz_capi_c_link_cause_kind_t = 4;
 pub const WZ_CAPI_C_LINK_CAUSE_CLOSED_BY_PEER: wz_capi_c_link_cause_kind_t = 5;
 /// The host name stands for no address, or the build has no resolver.
 pub const WZ_CAPI_C_LINK_CAUSE_NAME_NOT_FOUND: wz_capi_c_link_cause_kind_t = 11;
-/// The secure channel was not agreed: a certificate, a name or a key one side did not take.
+/// The secure channel was not agreed: a certificate, a name or a key one side did not take. Or it
+/// failed on a link that stood, its peer's certificate running out among such ends.
 pub const WZ_CAPI_C_LINK_CAUSE_SECURE: wz_capi_c_link_cause_kind_t = 12;
-/// The host gave no socket, port or memory for the link, or another socket holds its port.
+/// The host gave no socket, port or memory for the link, or another socket holds its port, or the
+/// link of a group joined did not open.
 pub const WZ_CAPI_C_LINK_CAUSE_NO_SOCKET: wz_capi_c_link_cause_kind_t = 17;
 /// Another failure; its number says which.
 pub const WZ_CAPI_C_LINK_CAUSE_OTHER: wz_capi_c_link_cause_kind_t = 255;

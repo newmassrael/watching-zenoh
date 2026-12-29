@@ -566,14 +566,23 @@ pub(crate) const FIRST_BUILD_PROFILE: u8 = {
 #[cfg(wz_profile_when_built)]
 pub(crate) use built::BUILD_PROFILE_UNAPPLIED;
 
+/// Zenoh-pico's own value of `policy` where the owner ruled its default apart from it: what a session
+/// opened under the profile `zenoh-pico` holds, where its ABI opens at the default.
+#[cfg(test)]
+pub(crate) fn ruled_apart(policy: &str) -> Option<&'static str> {
+    crate::policy::RULED_DEFAULTS
+        .iter()
+        .find(|(id, _)| *id == policy)
+        .map(|(_, own)| *own)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::limit_binding::LimitValue;
     use crate::limits::{SessionLimits, CAPACITY_LIMITS};
     use crate::policy::{
-        original_default, HeldPublishDrop, KeepAlivePace, LeaseBesideRead, SessionPolicy,
-        TxHeldWait, ORIGINAL_PROFILES, PROFILES, STATABLE_POLICY_NAMES,
+        original_default, SessionPolicy, ORIGINAL_PROFILES, PROFILES, STATABLE_POLICY_NAMES,
     };
     use crate::policy_binding::{
         Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope, Wire,
@@ -665,19 +674,11 @@ mod tests {
     }
 
     /// The value `original`'s own build gives `policy`: its own where the declaration states one
-    /// apart, else the policy's default, which `standard` states. The policies of
-    /// `owner_default` in deploy/wz-config.toml are those whose default is not zenoh-pico's own
-    /// value, which a session that states nothing does not open at.
+    /// apart, else the policy's default, which `standard` states.
     fn column(policy: &str, original: Original) -> Option<&'static str> {
         if original == Original::ZenohPico {
-            let own = [
-                (HeldPublishDrop::POLICY, HeldPublishDrop::EveryFace.id()),
-                (KeepAlivePace::POLICY, KeepAlivePace::Tick.id()),
-                (LeaseBesideRead::POLICY, LeaseBesideRead::Off.id()),
-                (TxHeldWait::POLICY, TxHeldWait::Off.id()),
-            ];
-            if let Some((_, value)) = own.iter().find(|(id, _)| *id == policy) {
-                return Some(*value);
+            if let Some(own) = ruled_apart(policy) {
+                return Some(own);
             }
         }
         original_default(policy, original).or_else(|| standard().statements.value_of(policy))
@@ -730,22 +731,19 @@ mod tests {
                     );
                 }
                 if base == SessionPolicy::defaults() {
-                    let mut opened = SessionPolicy::of_original(one.original);
-                    if one.original == Original::ZenohPico {
-                        opened
-                            .select_keep_alive_pace(KeepAlivePace::Tick)
-                            .expect("a build that holds the profile holds its pace");
-                        opened
-                            .select_held_publish_drop(HeldPublishDrop::EveryFace)
-                            .expect("a build that holds the profile holds its drop");
-                        opened
-                            .select_lease_beside_read(LeaseBesideRead::Off)
-                            .expect("a build that holds the profile holds its one executor");
-                        opened
-                            .select_tx_held_wait(TxHeldWait::Off)
-                            .expect("a build that holds the profile holds its drop at once");
+                    let opened = SessionPolicy::of_original(one.original);
+                    let ruled = |policy| match one.original {
+                        Original::ZenohPico => ruled_apart(policy),
+                        Original::ZenohC | Original::Zenoh => None,
+                    };
+                    for entry in POLICIES.iter() {
+                        assert_eq!(
+                            entry.value_in(&resolved.policy),
+                            ruled(entry.id()).unwrap_or(entry.value_in(&opened)),
+                            "{id}: {}",
+                            entry.id()
+                        );
                     }
-                    assert_eq!(resolved.policy, opened, "{id}");
                 }
             }
         }

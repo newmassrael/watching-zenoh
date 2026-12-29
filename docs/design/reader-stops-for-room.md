@@ -87,6 +87,14 @@ walk reads on, and the face is waited on for its input or its room.
   refused: the open reserves the stores' addresses, and the first reply held in one touches its pages.
   A session in static memory or on a heap with no pages, a microcontroller's among them, keeps one
   store for all its links, as each more would take its bytes for good.
+- A put past one frame, made before a link was told the end of the declarations it is told as it comes
+  up, lies in the same store (`Session::keep_put`, `wz_keeps_puts`), where each link has its own: a peer
+  may end the link on a fragment before that end, so its first one waits, and the caller does not. It has
+  rows and bytes past the replies' own (`PUT_ROWS`, `PUT_BYTES`), so neither kind takes the other's room.
+  What the store holds leaves in the order it was made, and a put made after one held goes behind it; no
+  reply is held before that end, as the Requests read meanwhile are kept, so none waits behind a put for
+  longer than the puts take to leave. Until the end left the puts are no debt the link may be sent
+  (`Debts::owes_now`): the declarations go before them, whoever writes them.
   The query's Final stays in its row while a reply of it is held, and leaves after them. A reply
   past its link's store, or past the one where the links share it, waits for its link's room in the callback where the wait leaves no other link
   unread (section 6, "A reply longer than the store"), and is refused to it with an explicit error
@@ -97,9 +105,9 @@ walk reads on, and the face is waited on for its input or its room.
   an Err that says the answer was cut, so its requester does not take what came for the whole. A
   reply made inside the program's own transport is refused as one with no room, and marks the row
   alike. The mark is taken back by each reply refused, made again and gone (`FinalHolds::reply_went`):
-  the row knows them by a digest of the key and all else each states (`ReplyParts::digest`), so a
-  program that asks for the room and lets the query go, or makes another reply in the place of one,
-  leaves the Err. A row keeps a few of them (`REFUSED_KEPT`), as each of the queryables that answer one
+  the table knows them by a print of 128 bits of the key and all else each states
+  (`ReplyParts::print`), kept apart from the row (`RefusedReplies`), so a program that asks for the
+  room and lets the query go, or makes another reply in the place of one, leaves the Err. A row keeps a few of them (`REFUSED_KEPT`), as each of the queryables that answer one
   query may be refused one at once; one refused past those leaves the Err though all go, which says too
   much and loses nothing. Two refused replies of the same bytes are read as one made twice. A cache that
   stops at the reply it was refused and goes on from it marks nothing (`ReplyOut::goes_on`): it alone
@@ -505,6 +513,7 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 |---|---|---|---|
 | A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), a store for each place of the faces where the block is the system's pages, one per session elsewhere | `UNSENT_ROWS` replies a store, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | waited with where it is made ("A reply longer than the store"); that wait spent, or where its maker may not wait, refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`), an Err before its query's Final; the session stays |
 | A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by an Err and its Final (next rows) |
+| A put past one frame, or behind one kept, made before its link was told the end of its declarations | the same store, in a form with one for each place and a send place for each face | `PUT_ROWS` puts and `PUT_BYTES` bytes a link, beside the replies' | as a put the link has no room for: refused to a program that drives the session, waited with or dropped past its wait elsewhere; one of more than `PUT_BYTES` waits for the end itself, its wait counted from there |
 | A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
 | What a link brings while a reply waits in a callback, past the link's own buffer | `KeptRequests`, beside the Requests | of a stream, what the batch of the row above leaves; a datagram, or a group's, is let in as a Request is, while no more than that batch is kept | the link alone is left to its stack: a stream's peer waits, a datagram socket's queue goes on taking until it is full |
 | A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |

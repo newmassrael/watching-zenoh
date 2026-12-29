@@ -624,7 +624,7 @@ pub unsafe extern "C" fn zext_message_payload_new(
         }
         (*this_).handle = core::ptr::null_mut();
         let mut entry = zext_message_entry_t::default();
-        let found = zext_message_catalog_get_entry(catalog, index, &mut entry);
+        let found = crate::ffi::step(|| zext_message_catalog_get_entry(catalog, index, &mut entry));
         if found != Z_OK {
             return found;
         }

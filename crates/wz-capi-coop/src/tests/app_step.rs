@@ -45,6 +45,11 @@ mod datagrams;
 // What a put answers and what each link counts where the program's stack of a link is full.
 #[cfg(feature = "link-facts")]
 mod drops;
+// A long put amid the declarations a link of the program's transport is told.
+#[cfg(wz_keeps_puts)]
+mod kept_puts;
+// A put made as the program first sees a link.
+mod seen_link;
 
 /// The seed of the sessions' entropy, which no test here reads.
 const SEED: u64 = 0x5eed_57e9;
@@ -83,6 +88,11 @@ struct Net {
     /// Whether the program leaves a dial it is asked unanswered, and the last it left so: the
     /// session that asked and its link.
     late: Mutex<(bool, Option<(usize, LinkHandle)>)>,
+    /// What was written to each link whose far end is the test's own bytes, with its session: one the
+    /// test dialled ([`Self::dials_by_hand`]) or answered ([`Self::answers_by_hand`]).
+    by_hand: Mutex<HashMap<(usize, LinkHandle), Vec<u8>>>,
+    /// Whether the test's own bytes answer each dial from here on.
+    answers_by_hand: Mutex<bool>,
     /// The writes the program still takes of a session that is not here without bound.
     writes_left: Mutex<HashMap<usize, usize>>,
     /// The links the program's stack takes no write of, each with its session.
@@ -115,6 +125,41 @@ impl Net {
         far.insert((session, link), (SUBJECT, accepted));
         far.insert((SUBJECT, accepted), (session, link));
         true
+    }
+
+    /// A dial from `from` whose far end is the test, accepted on the port of the session that
+    /// listens: the test hands its bytes in, and reads what is written there ([`Self::by_hand`]).
+    fn dials_by_hand(&self, from: &str) -> LinkHandle {
+        let port = self.port.lock().unwrap().expect("the session listens");
+        let link = self
+            .transport(SUBJECT)
+            .accepted(port, from)
+            .expect("the port takes the link");
+        self.by_hand
+            .lock()
+            .unwrap()
+            .insert((SUBJECT, link), Vec::new());
+        link
+    }
+
+    /// The far end of each dial from here on is the test, as that of one it dialled itself is.
+    fn answers_by_hand(&self) {
+        *self.answers_by_hand.lock().unwrap() = true;
+    }
+
+    /// The link of `session` whose far end is the test.
+    fn link_by_hand(&self, session: usize) -> LinkHandle {
+        let links = self.by_hand.lock().unwrap();
+        let mut of_session = links.keys().filter(|(of, _)| *of == session);
+        of_session
+            .next()
+            .expect("the session's link is the test's")
+            .1
+    }
+
+    /// What `session` wrote to `link` so far.
+    fn by_hand(&self, session: usize, link: LinkHandle) -> Vec<u8> {
+        self.by_hand.lock().unwrap()[&(session, link)].clone()
     }
 
     /// The transport of the next session, bound to the test's thread.
@@ -250,6 +295,13 @@ impl AppPort for End {
                 ProgramOpen::Up
             }
             AppLinkKind::StreamDial | AppLinkKind::Datagram => {
+                if *net.answers_by_hand.lock().unwrap() {
+                    net.by_hand
+                        .lock()
+                        .unwrap()
+                        .insert((*session, link), Vec::new());
+                    return ProgramOpen::Up;
+                }
                 let mut late = net.late.lock().unwrap();
                 if late.0 {
                     late.1 = Some((*session, link));
@@ -278,6 +330,10 @@ impl AppPort for End {
         #[cfg(feature = "link-facts")]
         if net.full.lock().unwrap().contains(&(*session, link)) {
             return ProgramSend::WouldBlock;
+        }
+        if let Some(written) = net.by_hand.lock().unwrap().get_mut(&(*session, link)) {
+            written.extend_from_slice(bytes);
+            return ProgramSend::Wrote(bytes.len());
         }
         let far = net.far.lock().unwrap().get(&(*session, link)).copied();
         let Some((to, at)) = far else {
@@ -1688,12 +1744,9 @@ fn a_short_step_finds_what_came_since_the_last() {
             Some(&sample),
             "CONTROL: the step hands it out"
         );
-        // A link whose stack may keep a timer rests by no word of its row, so the step after its
-        // turn looks.
-        let looks = usize::from(cfg!(wz_runtime_link_steps));
         assert_eq!(
             short(&world.subject, STEPS),
-            [STEPS - looks, looks],
+            [STEPS, 0],
             "the steps after sample {sample}"
         );
     }
@@ -1723,9 +1776,7 @@ fn read_ends(session: &Driven, reads: usize) -> [usize; 3] {
 /// A read the program makes of a session whose config waits for nothing ends as a step bounded at
 /// nothing does: with nothing asked where nothing came, and with the marked link's row turned where
 /// a sample did, which it hands out. The CONTROL is the sample. Turned red by a read that takes its
-/// bound from its caller alone (`Session::read_for_program`), which gathers a wait each time. A
-/// build whose stacks keep a timer of their own marks no link.
-#[cfg(not(wz_runtime_link_steps))]
+/// bound from its caller alone (`Session::read_for_program`), which gathers a wait each time.
 #[test]
 fn a_read_of_a_session_that_waits_for_nothing_ends_as_a_step_does() {
     const READS: usize = 50;
@@ -1842,14 +1893,12 @@ fn a_step_inside_the_callback_of_the_sessions_own_put_reads_nothing() {
 
 /// The steps of `session` that turned the rows their door found marked, and those that asked its
 /// links' stack.
-#[cfg(not(wz_runtime_link_steps))]
 fn turned_or_asked(session: &Driven) -> [usize; 2] {
     let takes = &session.engine.takes;
     [&takes.marked_turns, &takes.links_asked].map(|count| count.load(Ordering::SeqCst))
 }
 
 /// The steps of `session` that read a link's session for what its row tells of it.
-#[cfg(not(wz_runtime_link_steps))]
 fn sessions_read(session: &Driven) -> usize {
     session.engine.takes.sessions_read.load(Ordering::SeqCst)
 }
@@ -1860,10 +1909,7 @@ fn sessions_read(session: &Driven) -> usize {
 /// the later link's handshake had read. Turned red by a step that looks again before its turn
 /// (`Session::rows_named`) or after it (`Session::leaves_look`), by bits kept past a wait gathered anew
 /// (`SessionWaits::MARKED` in `Session::seat_wait`), by a look that names no later link, and by a
-/// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`). A build
-/// whose stacks keep a timer of their own asks each link at every look, as no row tells of one that
-/// moved.
-#[cfg(not(wz_runtime_link_steps))]
+/// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`).
 #[test]
 fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     let mut world = World::with_room(
@@ -1927,7 +1973,7 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
 /// the samples. Turned red by a step that looks again once its rows were turned, by one that leaves
 /// nothing (`Session::leaves_look`), and by a turn by the marks that walks every row
 /// (`Session::pump`).
-#[cfg(all(feature = "push", not(wz_runtime_link_steps)))]
+#[cfg(feature = "push")]
 #[test]
 fn a_step_that_looked_leaves_its_look_past_its_turn() {
     let world = World::new(2, client_config().limits, SessionPolicy::defaults(), true);
@@ -1957,7 +2003,6 @@ fn a_step_that_looked_leaves_its_look_past_its_turn() {
 /// itself, hands the sample out, and the connection is taken after it. The CONTROL is the step
 /// with the link alone marked. Turned red by a read that turns the marked rows and leaves a port's
 /// mark to nobody (`ReaderOwn::others` in `Session::rows_named`).
-#[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
     let mut world = World::with_room(
@@ -2019,12 +2064,7 @@ fn a_step_handed_its_threads_word_reads_as_any_other() {
 /// end, looks for itself: no row is turned by the old marks, and the steps after it end at the door.
 /// The CONTROL is the same step with nothing between. Turned red by a read that turns rows by what
 /// its door read before another sat (`Session::pump_wait`).
-#[cfg(all(
-    feature = "query",
-    feature = "queryable",
-    feature = "threads",
-    not(wz_runtime_link_steps)
-))]
+#[cfg(all(feature = "query", feature = "queryable", feature = "threads"))]
 #[test]
 fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {
     // A step bounded at nothing whose seat is taken only after `between` ran, its door having

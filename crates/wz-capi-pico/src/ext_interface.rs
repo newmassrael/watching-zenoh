@@ -414,7 +414,9 @@ pub unsafe extern "C" fn zext_interface_declare_history_queryable(
     callback: *mut crate::query::z_moved_closure_query_t,
     options: *const crate::query::z_queryable_options_t,
 ) -> ZResult {
-    crate::query::declare_history_queryable(session, queryable, keyexpr, callback, options)
+    guarded(|| {
+        crate::query::declare_history_queryable(session, queryable, keyexpr, callback, options)
+    })
 }
 
 /// `awaits` of `zext_after_answer_t`: the end of the answer, its final gone.
@@ -958,16 +960,18 @@ pub unsafe extern "C" fn zext_interface_run_in_callback(
     body: Option<unsafe extern "C" fn(context: *mut c_void)>,
     context: *mut c_void,
 ) -> ZResult {
-    let Some(body) = body else {
-        return Z_ERR_NULL;
-    };
-    // `body` is a C function: nothing unwinds out of it into this frame.
-    let run = || InCallback::run(&mut || unsafe { body(context) });
-    #[cfg(wz_bodies_noted)]
-    BODIES.within(run);
-    #[cfg(not(wz_bodies_noted))]
-    run();
-    Z_OK
+    guarded(|| {
+        let Some(body) = body else {
+            return Z_ERR_NULL;
+        };
+        // `body` is a C function: nothing unwinds out of it into this frame.
+        let run = || InCallback::run(&mut || unsafe { body(context) });
+        #[cfg(wz_bodies_noted)]
+        BODIES.within(run);
+        #[cfg(not(wz_bodies_noted))]
+        run();
+        Z_OK
+    })
 }
 
 /// A struct that stands for a link over a session of the simulated world.

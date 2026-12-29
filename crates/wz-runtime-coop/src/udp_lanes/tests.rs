@@ -342,8 +342,16 @@ impl DatagramSocket for Sealing {
         Some(5)
     }
 
+    fn keeps_timer(&self) -> bool {
+        true
+    }
+
     fn forget_peer(&self, peer: SocketAddr) {
         self.forgotten.borrow_mut().push(peer);
+    }
+
+    fn unsealed_cause_of(_: &()) -> wz_session_core::link::LostCause {
+        wz_session_core::link::LostCause::Timeout
     }
 
     fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
@@ -367,8 +375,8 @@ impl DatagramSocket for Sealing {
 /// datagram into the link's buffer as that type is read, and is sealed from the start with no
 /// timer of its own; a socket of the link's own answers for itself. Turned red by a lane that
 /// lends where its link's own socket reads into a buffer (`LaneSocket`'s `LENT_CAPACITY`), a lane
-/// whose `sealed`, `step_due_ms` or `forget_peer` are not its own, or an own socket's not
-/// forwarded.
+/// whose `sealed`, `step_due_ms` or `forget_peer` are not its own, or an own socket's, or why it
+/// was not made, not forwarded.
 #[cfg(feature = "dtls")]
 #[test]
 fn a_lane_beside_another_socket_type_reads_the_port_and_an_own_socket_answers_for_itself() {
@@ -380,7 +388,7 @@ fn a_lane_beside_another_socket_type_reads_the_port_and_an_own_socket_answers_fo
     let (_hold, lane) = port.reserve_lane(A).expect("a lane for a");
     let mut lane = lane.beside::<Sealing>();
     assert_eq!(lane.sealed(), Ok(true));
-    assert_eq!(lane.step_due_ms(), None);
+    assert_eq!((lane.step_due_ms(), lane.keeps_timer()), (None, false));
     let queue = port.socket().expect("the port's socket");
     queue.arrive(b"for a", A);
     let mut buf = [0u8; 8];
@@ -391,7 +399,7 @@ fn a_lane_beside_another_socket_type_reads_the_port_and_an_own_socket_answers_fo
 
     let own = LaneSocket::<Queue, Sealing>::bind(&(), PORT).expect("a socket of its own");
     assert_eq!(own.sealed(), Ok(false), "its handshake is under way");
-    assert_eq!(own.step_due_ms(), Some(5));
+    assert_eq!((own.step_due_ms(), own.keeps_timer()), (Some(5), true));
     let LaneSocket::Own(sealing) = &own else {
         panic!("a bound socket is the link's own");
     };
@@ -399,4 +407,9 @@ fn a_lane_beside_another_socket_type_reads_the_port_and_an_own_socket_answers_fo
     assert_eq!(own.sealed(), Ok(true));
     own.forget_peer(B);
     assert_eq!(*sealing.forgotten.borrow(), [B]);
+    assert_eq!(
+        LaneSocket::<Queue, Sealing>::unsealed_cause_of(&()),
+        wz_session_core::link::LostCause::Timeout,
+        "why its own socket's layer was not made"
+    );
 }

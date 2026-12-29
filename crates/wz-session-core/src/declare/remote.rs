@@ -48,6 +48,11 @@ use super::queryable::QuerierCriterion;
 #[cfg(feature = "storage-profile")]
 use super::subscriber::PublisherCriterion;
 
+/// How a peer's declarations are marked unheard: asked for the mark of each by its kind, its id and
+/// its key, and of each kind with no row (`TableViewMut<RemoteDeclPeer>::mark_unheard`).
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+pub type Marks<'a> = dyn FnMut(DeclKind, Option<(u64, &str)>) -> Option<bool> + 'a;
+
 /// Which of a peer's declarations a table holds: what names the Declare variants it reads, the
 /// slots its rows and their repeats are lent, and whether the peer's first declarations end, for
 /// it, on the initial interest's final.
@@ -145,6 +150,10 @@ impl DeclareCame {
     pub const REFUSED: Self = Self(2);
     /// The declaration names its key by a number the peer is not known to have said the key of.
     pub const UNKNOWN_NUMBER: Self = Self(4);
+    /// The declaration names by its id a token of a group's member held on another key and in doubt
+    /// since the member moved: the token is gone, and the declaration is to be read again once its
+    /// retraction is told.
+    pub const REBINDS: Self = Self(8);
 
     /// [`Self::MOVED`] where `moved`, [`Self::NOTHING`] elsewhere.
     #[inline(always)]
@@ -169,6 +178,13 @@ impl DeclareCame {
     #[inline(always)]
     pub const fn names_unknown_number(self) -> bool {
         self.0 & Self::UNKNOWN_NUMBER.0 != 0
+    }
+
+    /// Whether the declaration is to be read again once the token its id names is told gone
+    /// ([`Self::REBINDS`]).
+    #[inline(always)]
+    pub const fn rebinds(self) -> bool {
+        self.0 & Self::REBINDS.0 != 0
     }
 
     /// This, whatever moved: for a caller that reads nothing of what did.
@@ -818,17 +834,25 @@ impl<P: Storage> RemoteDeclPeer<P> {
         self.changed(kind);
     }
 
-    /// Mark every row of each kind unheard, as the peer is asked for all it declares, or, with
-    /// `unheard` false, take the marks back, as the ask came to no answer. The rows miss what they
-    /// missed, and no key's reach changes.
+    /// Mark each row unheard or not as `marks` says of it, by its kind, its id and its key, and leave
+    /// the mark it has where it says nothing: unheard as the peer is asked for all it declares of
+    /// it, and heard where the ask came to no answer. `marks` is asked of a kind with no row whether
+    /// the peer is asked for any of it. The rows miss what they missed, and no key's reach changes.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn mark_unheard(&mut self, keys: &P::Keys, unheard: bool) {
+    fn mark_unheard(&mut self, keys: &P::Keys, marks: &mut Marks<'_>) {
         use crate::id_map::IdMap;
         for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
             // SAFETY: as `declared_ref`'s.
             let mut rows =
                 unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
-            rows.change_each(&mut |row| row.said = row.said.marked(unheard));
+            rows.change_each(&mut |id, row| {
+                if let Some(unheard) = marks(kind, Some((id, row.keyexpr.as_ref()))) {
+                    row.said = row.said.marked(unheard);
+                }
+            });
+            let Some(unheard) = marks(kind, None) else {
+                continue;
+            };
             let missing = self.missing.of_mut(kind);
             if *missing != Missing::Nothing {
                 *missing = if unheard {
@@ -1361,16 +1385,17 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
         crate::table_view::TableViewMut::from_set(peer.kind_mut::<K>(), lent)
     }
 
-    /// Mark all the peer declared unheard, as it is asked for all it declares: each declaration of
-    /// it from here on clears its own mark, and what its answer leaves marked it declares no more.
-    /// With `unheard` false, the marks are taken back, as the ask came to no answer. What the peer
-    /// is read as declaring moves with neither.
+    /// Mark what the peer declared as `marks` says of each, by its kind, its id and its key: `true`
+    /// as it is asked for it, or in doubt of it, from when each declaration of it clears its own
+    /// mark, and what its whole answer leaves marked it declares no more; `false` as it is not, or
+    /// the ask came to no answer; `None` leaves the mark. `marks` is asked of a kind with no row
+    /// whether any of it is asked for. What the peer is read as declaring moves with none.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     #[inline(never)]
-    pub fn mark_unheard(&mut self, unheard: bool) {
+    pub fn mark_unheard(&mut self, marks: &mut Marks<'_>) {
         let (peer, keys) = self.parts();
-        peer.mark_unheard(keys, unheard);
+        peer.mark_unheard(keys, marks);
     }
 
     /// The view of the kind `K` names, for a shorter lend.
@@ -2970,8 +2995,7 @@ mod tests {
     /// of them reaches (`UNHEARD`), or by the last token marked read as one taken back.
     #[test]
     fn a_mark_unheard_changes_nothing_a_row_states() {
-        let mut last = FilterMoves::default();
-        last.0 = FilterMoves::UNCOUNTED.0 - 1;
+        let last = FilterMoves(FilterMoves::UNCOUNTED.0 - 1);
         let (nth, past) = (usize::from(u16::MAX >> 1) - 3, Meeting::SOME);
         assert_eq!(Meeting::alone(nth).nth(), Some(nth), "CONTROL: the last");
         assert_eq!(Meeting::alone(nth + 1), past, "no row keeps a later one");
@@ -2996,6 +3020,38 @@ mod tests {
             assert_eq!(taken.marked(unheard), taken);
         }
         assert!(!taken.unheard());
+    }
+
+    /// A row is marked as it is said of by its key and its id, and one nothing is said of keeps its
+    /// mark. The CONTROL is the ask for all. Turned red by a mark that reads no key, or that is
+    /// taken back unasked (`RemoteDeclPeer::mark_unheard`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn an_ask_marks_the_rows_of_the_keys_it_names_alone() {
+        let sub = DeclKind::Subscriber;
+        let mut own: HashMap<crate::wire_id::ExprId, String> = HashMap::new();
+        for id in 1..=2 {
+            own.insert(id, alloc::format!("held/{id}"));
+        }
+        let keys = <Profile as Storage>::Keys::default();
+        let mut table = Table::default();
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        for id in [1, 2] {
+            let _ = declare_on_ours(&mut table, &mut peer, id, id as _, &own);
+        }
+        let marked = |peer: &RemoteDeclPeer<Profile>| {
+            [1, 2].map(|id| peer.least_unheard(&keys, sub, id..=id).is_some())
+        };
+        peer.mark_unheard(&keys, &mut |_, _| Some(true));
+        assert_eq!(marked(&peer), [true, true], "CONTROL");
+        peer.mark_unheard(&keys, &mut |_, row| {
+            Some(row.is_none_or(|(_, key)| key == "held/2"))
+        });
+        assert_eq!(marked(&peer), [false, true]);
+        peer.mark_unheard(&keys, &mut |_, row| (row?.0 == 1).then_some(true));
+        assert_eq!(marked(&peer), [true, true], "the other's mark stays");
+        peer.mark_unheard(&keys, &mut |_, _| Some(false));
+        assert_eq!(marked(&peer), [false, false]);
     }
 
     /// The end of a peer's answer takes what it did not say again as undeclared, told as an
@@ -3041,17 +3097,17 @@ mod tests {
                 let _ = declare_on_ours(&mut table, &mut peer, id, id as _, &own);
             }
             table.missed_unread(sub, &mut peer, &keys, local);
-            peer.mark_unheard(&keys, true);
+            peer.mark_unheard(&keys, &mut |_, _| Some(true));
             assert!(peer.misses(sub), "CONTROL: {ends:?}");
             assert_eq!(peer.declared_count(&keys, sub), 2, "CONTROL: {ends:?}");
             let _ = declare_on_ours(&mut table, &mut peer, 1, 1, &own);
             let _ = declare_on_ours(&mut table, &mut peer, 3, 3, &own);
             match ends {
                 Ends::Whole => {}
-                Ends::GivenUp => peer.mark_unheard(&keys, false),
+                Ends::GivenUp => peer.mark_unheard(&keys, &mut |_, _| Some(false)),
                 Ends::LostAnother => {
                     table.missed_unread(sub, &mut peer, &keys, local);
-                    peer.mark_unheard(&keys, false);
+                    peer.mark_unheard(&keys, &mut |_, _| Some(false));
                 }
                 Ends::UnknownKey => {
                     let _ = declare_on_ours(&mut table, &mut peer, 2, 9, &own);

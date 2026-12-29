@@ -60,23 +60,25 @@ pub unsafe extern "C" fn zext_link_set_from_slots(
     slots: *const u8,
     count: usize,
 ) -> ZResult {
-    if out.is_null() || (slots.is_null() && count != 0) {
-        return Z_ERR_NULL;
-    }
-    let named: &[u8] = if count == 0 {
-        &[]
-    } else {
-        // SAFETY: the caller's: `slots` is readable for `count` bytes, and not null here.
-        unsafe { core::slice::from_raw_parts(slots, count) }
-    };
-    match LinkRestriction::only(named.iter().copied()) {
-        Ok(LinkRestriction::Only(mask)) => {
-            // SAFETY: the caller's: `out` is writable, and not null here.
-            unsafe { out.write(zext_link_set_t { slots: mask }) };
-            Z_OK
+    crate::ffi::guarded(|| {
+        if out.is_null() || (slots.is_null() && count != 0) {
+            return Z_ERR_NULL;
         }
-        Ok(LinkRestriction::Any) | Err(_) => Z_EINVAL,
-    }
+        let named: &[u8] = if count == 0 {
+            &[]
+        } else {
+            // SAFETY: the caller's: `slots` is readable for `count` bytes, and not null here.
+            unsafe { core::slice::from_raw_parts(slots, count) }
+        };
+        match LinkRestriction::only(named.iter().copied()) {
+            Ok(LinkRestriction::Only(mask)) => {
+                // SAFETY: the caller's: `out` is writable, and not null here.
+                unsafe { out.write(zext_link_set_t { slots: mask }) };
+                Z_OK
+            }
+            Ok(LinkRestriction::Any) | Err(_) => Z_EINVAL,
+        }
+    })
 }
 
 /// The set a value names, `Z_EINVAL` for one that names no slot.
@@ -683,19 +685,25 @@ pub(crate) unsafe fn subscriber_on(
     options: *const z_subscriber_options_t,
     ext: *const zext_subscriber_options_t,
 ) -> ZResult {
-    // SAFETY: the caller's.
-    unsafe {
-        crate::door::declare_stated(
-            &crate::pubsub::SUBSCRIBER,
-            crate::pubsub::SUBSCRIBER_MOVES,
-            zs,
-            subscriber.cast(),
-            keyexpr,
-            callback.cast(),
-            options.cast(),
-            crate::door::Stated::on(&stated_in(zs, ext.cast(), zext_subscriber_options_t::SHAPE)),
-        )
-    }
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        unsafe {
+            crate::door::declare_stated(
+                &crate::pubsub::SUBSCRIBER,
+                crate::pubsub::SUBSCRIBER_MOVES,
+                zs,
+                subscriber.cast(),
+                keyexpr,
+                callback.cast(),
+                options.cast(),
+                crate::door::Stated::on(&stated_in(
+                    zs,
+                    ext.cast(),
+                    zext_subscriber_options_t::SHAPE,
+                )),
+            )
+        }
+    })
 }
 
 /// `z_declare_queryable`, limited to the links `ext` states (none for no limit), as
@@ -732,19 +740,25 @@ pub(crate) unsafe fn queryable_on(
     options: *const z_queryable_options_t,
     ext: *const zext_queryable_options_t,
 ) -> ZResult {
-    // SAFETY: the caller's.
-    unsafe {
-        crate::door::declare_stated(
-            &crate::query::QUERYABLE,
-            crate::query::QUERYABLE_MOVES,
-            zs,
-            queryable.cast(),
-            keyexpr,
-            callback.cast(),
-            options.cast(),
-            crate::door::Stated::on(&stated_in(zs, ext.cast(), zext_queryable_options_t::SHAPE)),
-        )
-    }
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        unsafe {
+            crate::door::declare_stated(
+                &crate::query::QUERYABLE,
+                crate::query::QUERYABLE_MOVES,
+                zs,
+                queryable.cast(),
+                keyexpr,
+                callback.cast(),
+                options.cast(),
+                crate::door::Stated::on(&stated_in(
+                    zs,
+                    ext.cast(),
+                    zext_queryable_options_t::SHAPE,
+                )),
+            )
+        }
+    })
 }
 
 /// `z_liveliness_declare_token`, limited to the links `ext` states (none for no limit): the token
@@ -779,23 +793,25 @@ pub(crate) unsafe fn token_on(
     _options: *const z_liveliness_token_options_t,
     ext: *const zext_liveliness_token_options_t,
 ) -> ZResult {
-    // SAFETY: the caller's.
-    unsafe {
-        crate::door::declare_stated(
-            &crate::liveliness::TOKEN,
-            crate::liveliness::TOKEN_MOVES,
-            zs,
-            token.cast(),
-            keyexpr,
-            core::ptr::null_mut(),
-            core::ptr::null(),
-            crate::door::Stated::on(&stated_in(
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        unsafe {
+            crate::door::declare_stated(
+                &crate::liveliness::TOKEN,
+                crate::liveliness::TOKEN_MOVES,
                 zs,
-                ext.cast(),
-                zext_liveliness_token_options_t::SHAPE,
-            )),
-        )
-    }
+                token.cast(),
+                keyexpr,
+                core::ptr::null_mut(),
+                core::ptr::null(),
+                crate::door::Stated::on(&stated_in(
+                    zs,
+                    ext.cast(),
+                    zext_liveliness_token_options_t::SHAPE,
+                )),
+            )
+        }
+    })
 }
 
 /// `z_liveliness_declare_subscriber`, limited to the links `ext` states (none for no limit): its
@@ -833,23 +849,25 @@ pub(crate) unsafe fn liveliness_subscriber_on(
     options: *mut z_liveliness_subscriber_options_t,
     ext: *const zext_liveliness_subscriber_options_t,
 ) -> ZResult {
-    // SAFETY: the caller's.
-    unsafe {
-        crate::door::declare_stated(
-            &crate::liveliness::LIVELINESS_SUBSCRIBER,
-            crate::liveliness::LIVELINESS_SUBSCRIBER_MOVES,
-            zs,
-            subscriber.cast(),
-            keyexpr,
-            callback.cast(),
-            options.cast_const().cast(),
-            crate::door::Stated::on(&stated_in(
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        unsafe {
+            crate::door::declare_stated(
+                &crate::liveliness::LIVELINESS_SUBSCRIBER,
+                crate::liveliness::LIVELINESS_SUBSCRIBER_MOVES,
                 zs,
-                ext.cast(),
-                zext_liveliness_subscriber_options_t::SHAPE,
-            )),
-        )
-    }
+                subscriber.cast(),
+                keyexpr,
+                callback.cast(),
+                options.cast_const().cast(),
+                crate::door::Stated::on(&stated_in(
+                    zs,
+                    ext.cast(),
+                    zext_liveliness_subscriber_options_t::SHAPE,
+                )),
+            )
+        }
+    })
 }
 
 /// `z_declare_querier`, every get through the querier limited to the links `ext` states (none for
@@ -884,19 +902,21 @@ pub(crate) unsafe fn querier_on(
     options: *mut z_querier_options_t,
     ext: *const zext_querier_options_t,
 ) -> ZResult {
-    // SAFETY: the caller's.
-    unsafe {
-        crate::door::declare_stated(
-            &crate::querier::QUERIER,
-            crate::querier::QUERIER_MOVES,
-            zs,
-            querier.cast(),
-            keyexpr,
-            core::ptr::null_mut(),
-            options.cast_const().cast(),
-            crate::door::Stated::on(&stated_in(zs, ext.cast(), zext_querier_options_t::SHAPE)),
-        )
-    }
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        unsafe {
+            crate::door::declare_stated(
+                &crate::querier::QUERIER,
+                crate::querier::QUERIER_MOVES,
+                zs,
+                querier.cast(),
+                keyexpr,
+                core::ptr::null_mut(),
+                options.cast_const().cast(),
+                crate::door::Stated::on(&stated_in(zs, ext.cast(), zext_querier_options_t::SHAPE)),
+            )
+        }
+    })
 }
 
 #[cfg(test)]
