@@ -1095,6 +1095,53 @@ fn a_get_is_told_of_the_links_ahead_only_while_one_is() {
     });
 }
 
+/// A querier's get is held back by no filter while a get of the session would be told that a node is
+/// ahead, on a session that listens too, whose transport stands with no peer in it: during the
+/// opening, and past it while a dial never up is tried again. The filter holds it back once the dial
+/// is given up. The CONTROL is a publisher's filter, which holds its puts back throughout, as nobody
+/// asked for them. Turned red by a filter with no peer to judge by that ends a querier's get with
+/// nothing said (`Session::write_filter_holds_back`).
+#[cfg(all(feature = "query", feature = "push", feature = "listen"))]
+#[test]
+fn a_filter_holds_no_queriers_get_back_while_a_node_is_ahead() {
+    use wz_capi_port::FilterPlane;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = ports_standing(&sim, unanswered(&sim, 1_000), true, false);
+        let filter = |plane| {
+            let key = WireKey::literal();
+            engine
+                .declare_write_filter(plane, "demo/g/a", &key, None, Locality::Remote, None)
+                .expect("a row is free")
+                .id
+        };
+        let puts = filter(FilterPlane::Subscribers);
+        let gets = filter(FilterPlane::Queryables {
+            complete_required: false,
+        });
+        let held = |when: &str| {
+            assert!(
+                engine.write_filter_holds_back(puts),
+                "CONTROL: seed {seed:#x}: {when}"
+            );
+            engine.write_filter_holds_back(gets)
+        };
+        assert!(!held("not begun"), "seed {seed:#x}: not begun");
+        SessionDrive::step_once(&*engine, 0).expect("the first step");
+        assert!(!held("dialling"), "seed {seed:#x}: dialling");
+        sim.steps_with_time(&engine, 10, "the first dials to be over", || {
+            !engine.opens_by_steps()
+        });
+        assert!(!held("tried again"), "seed {seed:#x}: tried again");
+        sim.steps_with_time(&engine, 10, "the dial to be given up", || {
+            asked(&engine, false) != (Ok(0), told_not_linked())
+        });
+        assert!(held("given up"), "seed {seed:#x}: given up");
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// Past the opening, a get of a session with no link, which listens and so goes on without its dial,
 /// is told that its links are still to be opened for as long as it tries a dial that never came up
 /// again: the node dialled may start any moment, and nobody was asked. It is let go alone once the dial is given up, and where the link was up and

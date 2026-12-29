@@ -326,6 +326,8 @@ pub(super) unsafe fn give_back<M: PayloadMemory>(slot: &Block<M>) {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
+
     use super::super::test_arena::{arena_free_bytes, blocks_of_an_arena, TestMemory};
     use super::*;
 
