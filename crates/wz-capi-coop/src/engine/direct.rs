@@ -23413,6 +23413,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 turn()
             };
         }
+        #[cfg(not(wz_behind_waiters))]
+        let _ = wait;
         Ok(held)
     }
 
