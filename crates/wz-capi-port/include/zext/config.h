@@ -132,9 +132,10 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * no session of this library gives, and z_open refuses a config whose document
  * states one with ZEXT_ERR_UNSUPPORTED, the path of each name that asks in the
  * log and no value of any, before anything is dialled or bound: access_control
- * with enabled true, a low_pass_filter that holds a filter, transport/auth with
- * any value in it that is not null, transport/link/tls with any value but null and false, so_sndbuf, so_rcvbuf
- * and verify_name_on_connect aside (a tls/ link takes its material from the
+ * with enabled true, a low_pass_filter that holds a filter, transport/auth
+ * with any value in it that is not null, transport/link/tls with any value but
+ * null and false, so_sndbuf, so_rcvbuf and verify_name_on_connect aside (a
+ * tls/ link takes its material from the
  * Z_CONFIG_TLS_* keys and its endpoint), and a transport/link/protocols that
  * does not list the link of an endpoint the config names, as an empty list,
  * or one of names no link has, lists none. A later document
