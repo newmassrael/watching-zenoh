@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A session put names its key on a link as the link's key-wire form says. A listener that holds no
+//! A session put is heard on its key whatever the link's key-wire form. A listener that holds no
 //! dictionary of key ids subscribes under `lab/**`, and a dialler that holds one states a form for
 //! the endpoint between them, in the simulated world (`crate::sim_world`).
 //!
@@ -113,14 +113,15 @@ fn heard_under(form: &str) -> ([usize; KEYS.len()], usize) {
     came
 }
 
-/// Under `shared` the dialler names the two keys the dictionary covers by its ids, which the
-/// listener holds no dictionary to read and drops, and the uncovered key by its text. Under
-/// `literal`, the CONTROL, every key goes as its text and the listener hears each once. Turned red
-/// by a put that sends its key as the text whatever the link's form, or by its id whatever it is.
+/// Under `shared` the dialler names the two keys the dictionary covers by its ids, each declared to
+/// the listener, which holds no dictionary, before the first put that names a key by it, and the
+/// uncovered key by its text; under `literal` every key by its text. The listener hears each once.
+/// Turned red by an id sent to such a listener undeclared, which it drops.
 #[test]
-fn a_put_names_its_key_as_the_links_form_says() {
-    assert_eq!(heard_under("shared"), ([0, 0, 1], 0));
-    assert_eq!(heard_under("literal"), ([1, 1, 1], 0), "CONTROL");
+fn a_put_is_heard_on_its_key_whatever_the_links_form() {
+    for form in ["shared", "literal"] {
+        assert_eq!(heard_under(form), ([1, 1, 1], 0), "{form}");
+    }
 }
 
 /// A session told to name its links' keys by shared ids holds the dictionary they are named from, or
