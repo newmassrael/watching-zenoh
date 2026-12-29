@@ -2873,6 +2873,10 @@ mod tests {
         away: bool,
         /// How many times the step asked the holder for its own sends.
         reaches: usize,
+        /// When the holder's own sends beside the steps left the group's due next.
+        beside: Option<OwnDues>,
+        /// What the steps told the holder of their dues, and of the tick each began.
+        told: Vec<(OwnDues, Option<u64>)>,
     }
 
     #[cfg(feature = "transport-keepalive")]
@@ -2914,6 +2918,12 @@ mod tests {
                 });
             }
             true
+        }
+        fn dues_beside(&mut self, dues: OwnDues) -> OwnDues {
+            self.beside.take().unwrap_or(dues)
+        }
+        fn dues_stand(&mut self, dues: OwnDues, interval_ms: Option<u64>) {
+            self.told.push((dues, interval_ms));
         }
     }
 
@@ -3224,6 +3234,50 @@ mod tests {
             !step.owes_sends(2 * tick - 1) && step.owes_sends(2 * tick),
             "the next tick begins where the one before was due"
         );
+    }
+
+    /// What the holder sent of the group between two steps is not sent again: the step whose tick
+    /// would have ended reaches nothing where the holder says it ended meanwhile, and the next is
+    /// due where the holder left it. The holder is told of the dues each due step leaves, and how
+    /// long a tick it began lasts. The CONTROL is the step at the due the holder left, whose tick
+    /// ends with a KeepAlive. Turned red by a step that judges its own dues alone, or that tells
+    /// its holder none (`GroupStep::own_sends`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_send_its_holder_made_beside_the_steps_is_not_made_again() {
+        let mine = MulticastParams {
+            lease_ms: 3_000,
+            join_interval_ms: 60_000,
+            ..params([0xAA, 0xBB, 0xCC, 0xDD])
+        };
+        let conf = mine.keep_alive().expect("a pico group keeps alive");
+        let tick = conf.interval_ms(mine.lease_ms);
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let mut host = Alive::default();
+        let mut at = |host: &mut Alive, wire: &mut Wire, now_ms| {
+            alive_at(&mine, &mut dispatcher, wire, &mut step, host, now_ms);
+        };
+        let dues = |alive_ms| OwnDues {
+            join_ms: mine.join_interval_ms,
+            alive_ms,
+        };
+
+        at(&mut host, &mut wire, 0);
+        assert_eq!(host.told, [(dues(tick), Some(tick))], "the first tick");
+
+        host.beside = Some(dues(2 * tick));
+        at(&mut host, &mut wire, tick);
+        assert_eq!(host.reaches, 1, "the first JOIN's reach alone");
+        assert_eq!(host.told[1..], [(dues(2 * tick), None)]);
+
+        // The JOIN's speech was in the tick the holder ended.
+        host.line.clear();
+        at(&mut host, &mut wire, 2 * tick);
+        assert_eq!(keep_alives(&wire), 1, "CONTROL: the tick the step ended");
+        assert_eq!(host.told[2..], [(dues(3 * tick), Some(tick))]);
     }
 
     /// A group whose steps come late, each by less than a tick, beacons and ends its ticks where one

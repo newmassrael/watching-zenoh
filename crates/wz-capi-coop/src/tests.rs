@@ -8353,6 +8353,18 @@ mod lease_turn;
 // The timers of a transport row as the wire shows them, for every preset's rule.
 #[cfg(feature = "push")]
 mod row_timers;
+// A group's JOINs and KeepAlives while the callbacks of a read hold its step.
+#[cfg(all(
+    wz_group_beside,
+    wz_keeps_between,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "query-replies-with-final",
+    feature = "multicast-beside-unicast"
+))]
+mod group_beside;
 // The keep-alives of every link sent by the session's own lease task.
 #[cfg(all(
     feature = "push",
