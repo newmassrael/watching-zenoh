@@ -3010,6 +3010,8 @@ macro_rules! answer_no_room {
     ) => {{
         #[cfg(feature = "transport-stats")]
         Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
+        #[cfg(feature = "call-cause")]
+        crate::write_failure::no_room();
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let of_group = $of_group;
         // Lost on the link it was for, whatever its sender is told: it may have left on another. A
@@ -12382,13 +12384,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The link did not take the calling thread's write, whose send failed on it: noted for the
     /// cause the link ended for, the one its stack gave the send where nothing told the link's end
-    /// yet or the link stands, and `Other` where neither says why. A send the link refuses once an
+    /// yet or the link stands, and `otherwise` where neither says why. A send the link refuses once an
     /// earlier one ended it is told what that one met.
     #[cfg(feature = "call-cause")]
     #[cold]
     #[inline(never)]
-    pub fn note_send_failed(&self) {
-        use crate::link::{LinkCause, LinkCauseKind};
+    pub fn note_send_failed(&self, otherwise: crate::link::LinkCauseKind) {
+        use crate::link::LinkCause;
         // Read first whichever is told, so a later write does not meet this one's.
         let mut refused = crate::write_failure::refusal();
         if !self.sends_open() {
@@ -12401,7 +12403,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.note_unsent(if end.is_stated() {
             end
         } else {
-            refused.unwrap_or(LinkCause::new(LinkCauseKind::Other, 0))
+            refused.unwrap_or(LinkCause::new(otherwise, 0))
         });
     }
 

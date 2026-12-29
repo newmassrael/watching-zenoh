@@ -376,6 +376,24 @@ pub(super) fn cause_of_unsent(failed: FanoutError) -> wz_session_core::link::Lin
     LinkCause::new(kind, 0)
 }
 
+/// The link of `actions` stands and did not take the calling thread's message, whose send on it came
+/// to `failed`: noted for what its stack refused the send for where that is why it found no room,
+/// which a send that ends in its call answers of any datagram lost alone.
+#[cfg(all(feature = "push", feature = "call-cause"))]
+#[cold]
+#[inline(never)]
+pub(super) fn note_leg<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    failed: FanoutError,
+) {
+    let cause = cause_of_unsent(failed);
+    if cause.kind == wz_session_core::link::LinkCauseKind::SendRoom {
+        actions.note_send_failed(cause.kind);
+    } else {
+        actions.note_unsent(cause);
+    }
+}
+
 #[cfg(all(any(wz_send_waits, wz_send_legs), not(wz_one_link)))]
 impl SendWait {
     /// The wait of a message that may be dropped when `droppable`.

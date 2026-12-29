@@ -120,6 +120,18 @@ pub fn refusal() -> Option<LinkCause> {
     LinkCause::from_bits(take_from(&REFUSED))
 }
 
+/// A send of the calling thread found no room on its link: what [`refusal`] tells it by, with the
+/// number its stack said so by where it was asked. What a stack refused another send for is no
+/// longer told.
+#[cold]
+#[inline(never)]
+pub fn no_room() {
+    let told = LinkCause::from_bits(bits_of(REFUSED.read()));
+    if !told.is_some_and(|told| told.kind == LinkCauseKind::SendRoom) {
+        send_refused(LinkCause::new(LinkCauseKind::SendRoom, 0));
+    }
+}
+
 /// The link `slot` names did not take the calling thread's write, for `cause`: counted, and kept as
 /// the write's where it is the first.
 #[cold]
@@ -210,7 +222,8 @@ mod tests {
     /// once; a write answered as sent leaves none; and what a callback's calls do meets nothing of
     /// the write it runs in. In a build of one thread the notes are the image's, so the four are one
     /// test. Turned red by a later link kept over the first, by a note told twice, by one a write
-    /// answered as sent leaves, and by a callback that reads or loses the write's.
+    /// answered as sent leaves, by a callback that reads or loses the write's, and by a send that found
+    /// no room told for what a stack refused another for.
     #[test]
     fn a_write_tells_the_first_link_that_failed_and_how_many() {
         forget();
@@ -247,6 +260,15 @@ mod tests {
         send_refused(LinkCause::new(LinkCauseKind::Other, -1));
         assert_eq!(refusal(), Some(LinkCause::new(LinkCauseKind::Other, -1)));
         assert_eq!(refusal(), None, "told once");
+
+        let full = LinkCause::new(LinkCauseKind::SendRoom, 11);
+        for (said, told) in [(None, ROOM), (Some(RESET), ROOM), (Some(full), full)] {
+            if let Some(said) = said {
+                send_refused(said);
+            }
+            no_room();
+            assert_eq!(refusal(), Some(told), "{said:?} before");
+        }
     }
 
     /// Every note reads back as it was written: a number of either sign, each kind, a slot at each

@@ -7437,12 +7437,12 @@ fn leg_failure_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     let failed = leg_failure(error, actions.fails_unsent())?;
     if failed != FanoutError::LinkLost {
         #[cfg(feature = "call-cause")]
-        actions.note_unsent(crate::engine::room_wait::cause_of_unsent(failed));
+        crate::engine::room_wait::note_leg(actions, failed);
         return Some(failed);
     }
     if actions.sends_open() {
         #[cfg(feature = "call-cause")]
-        actions.note_send_failed();
+        actions.note_send_failed(wz_session_core::link::LinkCauseKind::Other);
         return Some(FanoutError::HeldConduit);
     }
     #[cfg(wz_links_wait)]
@@ -7453,7 +7453,7 @@ fn leg_failure_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
         return None;
     }
     #[cfg(feature = "call-cause")]
-    actions.note_send_failed();
+    actions.note_send_failed(wz_session_core::link::LinkCauseKind::Other);
     Some(failed)
 }
 
