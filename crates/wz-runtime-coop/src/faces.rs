@@ -574,6 +574,15 @@ pub trait FaceWire: FaceSession {
     /// then) is told by its first turn, so no turn writes a link's end without its Close before
     /// it. A link not established was told nothing, and its close has nothing to write.
     fn close_turn(&self, now_us: u64) -> CloseTurn;
+
+    /// One turn that reads the link's peer out, by the thread that reads the session's links
+    /// (`SessionDatagramLink::read_out_turn`): what [`LinkSupervisor::read_out_turn`] gives each. The
+    /// provided form reads nothing.
+    #[cfg(any(test, feature = "listen", feature = "group"))]
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        let _ = now_us;
+        CloseTurn::Held
+    }
 }
 
 /// What a read's wait reads of a link ([`FaceWire::look`]): the first of these that holds, in
@@ -749,6 +758,15 @@ impl<S: FaceSession> LentLink<'_, S> {
             self.session.end();
             CloseTurn::Ended
         }
+    }
+
+    /// [`FaceWire::read_out_turn`].
+    #[cfg(any(test, feature = "listen", feature = "group"))]
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        if !self.session.established() {
+            return CloseTurn::Ended;
+        }
+        self.facts.fact_read_out_turn(now_us)
     }
 
     /// [`FaceWire::step_due_ms`].
@@ -3211,6 +3229,15 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
     /// as it lets go. A place that holds no link has nothing to drain.
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         match on_written_link(self.row(), |link| link.close_turn(now_us)) {
+            Lend::Lent(turn) => turn,
+            Lend::Held => CloseTurn::Held,
+            Lend::Empty => CloseTurn::Ended,
+        }
+    }
+
+    #[cfg(any(test, feature = "listen", feature = "group"))]
+    fn read_out_turn(&self, now_us: u64) -> CloseTurn {
+        match on_written_link(self.row(), |link| link.read_out_turn(now_us)) {
             Lend::Lent(turn) => turn,
             Lend::Held => CloseTurn::Held,
             Lend::Empty => CloseTurn::Ended,
@@ -6339,6 +6366,18 @@ impl<
         let left_us = step_us.map_or(left_us, |us| left_us.min(us));
         DrainTurn::Owes { left_us }
     }
+
+    /// One turn that reads the peer of each link of `faces` out, at `now` on the clock of the drain
+    /// beside it ([`Self::close_turn`]), waiting for nothing: made by the thread that reads each of
+    /// the links, inside a call that a read of one of them made, whose own row that read holds. The
+    /// link whose unit that call was handed answers [`CloseTurn::Held`], its reader's to read on.
+    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[inline(never)]
+    pub fn read_out_turn<P: FacePlaces<K, N>>(&self, faces: &P, now: u64) {
+        for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
+            let _ = wire.read_out_turn(now);
+        }
+    }
 }
 
 /// Which links a session's close leaves owing their stack a write rather than wait for its room
@@ -9441,6 +9480,10 @@ mod tests {
         }
 
         fn fact_close_turn(&self, _now_us: u64) -> CloseTurn {
+            CloseTurn::Ended
+        }
+
+        fn fact_read_out_turn(&self, _now_us: u64) -> CloseTurn {
             CloseTurn::Ended
         }
 
