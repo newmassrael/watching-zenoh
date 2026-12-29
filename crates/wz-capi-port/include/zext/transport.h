@@ -634,7 +634,7 @@ zext_transport_receive_commit(zext_receive_place_t *place, size_t len);
  * address). zext_group_binding_from_locator reads them with the session's own reader of a
  * group endpoint, the one it joins a group on the system's sockets by, so the
  * program's stack binds the link as the sockets would. Nothing is stored and
- * nothing allocated. */
+ * nothing allocated. An address is 24 bytes and stays so. */
 typedef struct zext_link_address_t {
   zext_link_address_family_t family; /* ZEXT_LINK_ADDRESS_* */
   uint8_t reserved;                  /* zero */
@@ -666,7 +666,7 @@ typedef struct zext_group_binding_t {
  * over and named in the log, and what the others say is written, with no send
  * address.
  * Nothing is written on a refusal.
- * Requires: app-transport. Experimental. */
+ * Requires: app-transport. Stable. */
 #if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_group_binding_from_locator(zext_group_binding_t *out, const char *locator);

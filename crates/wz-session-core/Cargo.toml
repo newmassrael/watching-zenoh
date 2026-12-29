@@ -1053,6 +1053,13 @@ link-settings = ["alloc", "codec-open-body"]
 # for its first link, and the keep-alives a group sends in a lease. Without it a statement has none
 # of them and each is the session's.
 link-times = ["link-settings"]
+# Whether a write is held back from one link by what its peer declared, apart from the session's
+# `write-filter-scope`, in the same statement. Without it a statement has no such member and each
+# link follows the session's.
+link-write-filter = ["link-settings"]
+# How many links taken on one listened endpoint a session holds at once, in the same statement.
+# Without it a statement has no such member and the session's whole count is the only one.
+link-capacity = ["link-settings"]
 # The two buffers of a link's socket (`so_sndbuf`, `so_rcvbuf`) as keys of an endpoint's
 # `#config` the reading of a link takes (`locator_grammar`'s table of keys): an engine that sizes
 # its stream and `udp/` sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it

@@ -1265,6 +1265,18 @@ struct Seen {
         feature = "queryable"
     ))]
     subscriber_wire: Vec<(bool, wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// How each entity declared in answer to an Interest of the stand-in's named its key on the
+    /// wire: the Interest, the entity's id, the key's id and the rest after it, in the order they
+    /// arrived (the key tests' module reads it).
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    answer_keys: Vec<(u64, u64, wz_session_core::wire_id::ExprId, Option<String>)>,
     /// The queries the session asked.
     #[cfg(feature = "query")]
     queries: usize,
@@ -2022,6 +2034,31 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 seen.token_changes.push((false, gone.id));
                             }
                             _ => {}
+                        }
+                        #[cfg(all(
+                            feature = "shared-key-ids",
+                            feature = "listen",
+                            feature = "query",
+                            feature = "queryable",
+                            feature = "interest-answer",
+                            feature = "liveliness"
+                        ))]
+                        if let Some(asked) = declare.interest_id.as_option().copied() {
+                            use wz_codecs::declare::DeclareViewVariant as V;
+                            let named = match &declare.body {
+                                V::CodecZenohDeclSubscriber(one) => Some((one.id, &one.keyexpr)),
+                                V::CodecZenohDeclQueryable(one) => Some((one.id, &one.keyexpr)),
+                                V::CodecZenohDeclToken(one) => Some((one.id, &one.keyexpr)),
+                                _ => None,
+                            };
+                            if let Some((entity, keyexpr)) = named {
+                                let (id, rest, _) =
+                                    wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                        &keyexpr.body,
+                                    );
+                                seen.answer_keys
+                                    .push((asked, entity, id, rest.map(str::to_owned)));
+                            }
                         }
                         #[cfg(feature = "keyexpr-declare-on-use")]
                         if let Some(told) = declare_on_use::named_by(&declare.body) {

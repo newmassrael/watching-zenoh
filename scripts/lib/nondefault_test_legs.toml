@@ -2081,6 +2081,7 @@
 "wz-capi-coop:tests::app_dial:::1a6307ad -default" = ""
 "wz-capi-coop:tests::app_dial:::1a6307ad app-transport" = ""
 "wz-capi-coop:tests::app_dial:::1a6307ad declare" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad link-facts" = ""
 "wz-capi-coop:tests::app_dial:::1a6307ad push" = ""
 "wz-capi-coop:tests::app_dial:::1a6307ad std" = ""
 "wz-capi-coop:tests::app_dial:::1a6307ad threads" = ""
@@ -2088,6 +2089,7 @@
 "wz-capi-coop:tests::app_dial:::d073b47a -default" = ""
 "wz-capi-coop:tests::app_dial:::d073b47a app-transport" = ""
 "wz-capi-coop:tests::app_dial:::d073b47a declare" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a link-facts" = ""
 "wz-capi-coop:tests::app_dial:::d073b47a push" = ""
 "wz-capi-coop:tests::app_dial:::d073b47a std" = ""
 
@@ -5106,12 +5108,14 @@
 # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the
 # module's `cfg` names; the rest of the crate's tests are the leg above's. `liveliness` and
 # `liveliness-get` join so that the Interests of a liveliness subscriber and of a liveliness
-# get are held to the link's key-wire form too (one test each, compiled only with them).
+# get are held to the link's key-wire form too (one test each, compiled only with them), and
+# `interest-answer` so that the answers to a peer's Interest are.
 # Both of wz's own values of `retraction-naming` are allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`),
 # which the build decides, so the module judges each value's retraction of a subscriber; `package`
 # needs a package that answers, which no leg links.
 "wz-capi-coop:tests::shared_key_ids:::da050f60" = "wz-capi-coop|hook|tests::shared_key_ids::|"
 "wz-capi-coop:tests::shared_key_ids:::da050f60 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
+"wz-capi-coop:tests::shared_key_ids:::da050f60 interest-answer" = ""
 "wz-capi-coop:tests::shared_key_ids:::da050f60 listen" = ""
 "wz-capi-coop:tests::shared_key_ids:::da050f60 liveliness" = ""
 "wz-capi-coop:tests::shared_key_ids:::da050f60 liveliness-get" = ""

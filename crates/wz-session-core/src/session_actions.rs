@@ -4450,6 +4450,12 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Token, Some(keyexpr)) {
             return Ok(());
         }
+        #[cfg(all(feature = "shared-key-ids", feature = "declare-token"))]
+        if let Some(sent) =
+            self.answer_by_shared_id(DeclaredKind::Token, token_id, keyexpr, false, interest_id)
+        {
+            return sent;
+        }
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::TokenReply {
             token_id,
             keyexpr,
@@ -4509,6 +4515,16 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Subscriber, Some(keyexpr)) {
             return Ok(());
         }
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(sent) = self.answer_by_shared_id(
+            DeclaredKind::Subscriber,
+            subscriber_id,
+            keyexpr,
+            false,
+            interest_id,
+        ) {
+            return sent;
+        }
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::SubscriberReply {
             interest_id,
             subscriber_id,
@@ -4547,6 +4563,16 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         #[cfg(feature = "reply-egress-gate")]
         if self.answer_refused(crate::judged::DeclareArm::Queryable, Some(keyexpr)) {
             return Ok(());
+        }
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(sent) = self.answer_by_shared_id(
+            DeclaredKind::Queryable,
+            queryable_id,
+            keyexpr,
+            complete,
+            interest_id,
+        ) {
+            return sent;
         }
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::QueryableReply {
             interest_id,
@@ -11683,6 +11709,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
     }
 
+    /// This link leaves its node's books once it was told its end ([`Self::tell_link_end`]) and is
+    /// read on: they refuse a dial role's link beside one established to its node, and this one
+    /// carries nothing more to it. By a step of the link's own loop, which alone reaches the lease
+    /// while the link lives. A link whose writer a write found gone stays in them until it goes.
+    #[cfg(all(
+        feature = "link-admission",
+        feature = "session-unicast-accept",
+        target_has_atomic = "ptr"
+    ))]
+    pub(crate) fn leave_books_told(&self) {
+        if self.link_end_owed() && self.end_cause().kind == crate::link::LinkCauseKind::ClosedHere {
+            self.release_link_admission();
+        }
+    }
+
     /// The node this link's admission was last asked about, whatever the answer: the remote of a
     /// link that was refused for it, which [`Self::peer_zid`] may not name yet (an initiator
     /// refused at the InitAck has not taken the Init that carried the zid). `None` before the
@@ -18298,6 +18339,47 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     .note_request(rid, key.id, key.suffix, key.senders, from_router)
             });
         }
+    }
+
+    /// Answer Interest `interest_id` with the entity `id` of `kind` on `keyexpr`, named by an id
+    /// of the dictionary as this link names it in a declaration (`Self::key_wire_on_link`): what
+    /// its send came to, and `None` with nothing sent where the link names it otherwise, whose
+    /// answer carries the key whole. An answer under any other name than the dictionary's would
+    /// ask its reader for a declaration it may not hold. A session whose namespace prefixes its
+    /// keys answers whole, as an id of the dictionary names the key without the prefix.
+    #[cfg(all(
+        feature = "shared-key-ids",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        ),
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    #[inline(never)]
+    fn answer_by_shared_id(
+        &self,
+        kind: DeclaredKind,
+        id: u64,
+        keyexpr: &str,
+        complete: bool,
+        interest_id: u64,
+    ) -> Option<crate::response_sink::ReplySent> {
+        if self.rewrites_originated_keys() {
+            return None;
+        }
+        let crate::shared_key_ids::KeyWire::Shared {
+            id: mapping_id,
+            suffix,
+        } = self.key_wire_on_link(keyexpr)
+        else {
+            return None;
+        };
+        let what = kind.declared(id, mapping_id, suffix, complete);
+        let written = what
+            .written_as(self.declare_form())
+            .in_interest(Some(interest_id));
+        Some(self.dispatch_written(written, None))
     }
 
     /// `response` with its key as the link's key ids say a reply names it: the request's id and

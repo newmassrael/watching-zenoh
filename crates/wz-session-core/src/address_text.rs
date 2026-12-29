@@ -104,15 +104,20 @@ pub fn socket_addr_v6_at(inside: &[u8], port: u16) -> Option<SocketAddrV6> {
 // Out of line: each reader of an endpoint's host judges it so.
 #[inline(never)]
 pub fn may_be_a_host(host: &[u8]) -> bool {
-    if host.contains(&b':') {
+    let (mut colon, mut bracket, mut dot, mut lettered) = (false, false, false, false);
+    for byte in host {
+        match byte {
+            b':' => colon = true,
+            b'[' | b']' => bracket = true,
+            b'.' => dot = true,
+            b'0'..=b'9' => {}
+            _ => lettered = true,
+        }
+    }
+    if colon {
         return is_scoped_ipv6(host);
     }
-    if host.iter().any(|byte| matches!(byte, b'[' | b']')) {
-        return false;
-    }
-    let dotted_number =
-        host.contains(&b'.') && host.iter().all(|byte| matches!(byte, b'0'..=b'9' | b'.'));
-    !dotted_number || is_aton_address(host)
+    !bracket && (lettered || !dot || is_aton_address(host))
 }
 
 /// Whether `text` is an IPv6 address and a scope of any text after a `%`: a host reads its scope as
