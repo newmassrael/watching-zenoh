@@ -2915,6 +2915,15 @@
 "wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a liveliness" = ""
 "wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a multicast-beside-unicast" = ""
 
+# A member lost and heard again while a link's peer says its key (`tests::group::alive::`), told by
+# the links each subscriber hears (`link-sets`).
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46" = "wz-capi-coop|hook|tests::group::alive::a_member_heard_again_beside_a_link|"
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 app-transport" = ""
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 group" = ""
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 link-sets" = ""
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 liveliness" = ""
+"wz-capi-coop:tests::group::alive::a_member_heard_again_beside_a_link:a3719d46 multicast-beside-unicast" = ""
+
 # A member's token the session has no row for (`tests::group::alive::`), which an advanced
 # subscriber (`advanced`) asks its publisher's cache for by a get over the group.
 "wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for|"
@@ -3051,6 +3060,38 @@
 "wz-capi-coop:tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close:6ad5a2e4 group" = ""
 "wz-capi-coop:tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close:6ad5a2e4 resource-snapshot" = ""
 "wz-capi-coop:tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close:6ad5a2e4 transport-stats" = ""
+
+# A group kept alive while the callbacks of a read hold its step (`tests::group_beside::`), by the
+# read between two callbacks and by the lease task beside it (`lease-beside-read`), searched
+# (`model`): 53 s.
+"wz-capi-coop:tests::group_beside:::8c1bae2e" = "wz-capi-coop|lane|tests::group_beside::|"
+"wz-capi-coop:tests::group_beside:::8c1bae2e declare" = ""
+"wz-capi-coop:tests::group_beside:::8c1bae2e group" = ""
+"wz-capi-coop:tests::group_beside:::8c1bae2e lease-beside-read" = ""
+"wz-capi-coop:tests::group_beside:::8c1bae2e listen" = ""
+"wz-capi-coop:tests::group_beside:::8c1bae2e model" = ""
+"wz-capi-coop:tests::group_beside:::8c1bae2e multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_beside:::8c1bae2e push" = ""
+"wz-capi-coop:tests::group_beside:::8c1bae2e query" = ""
+"wz-capi-coop:tests::group_beside:::8c1bae2e queryable" = ""
+
+# The same module in a build of one thread, which only a build without the defaults is: the read
+# between two callbacks alone keeps the group.
+"wz-capi-coop:tests::group_beside:::d7defc0c" = "wz-capi-coop|hook|tests::group_beside::|"
+"wz-capi-coop:tests::group_beside:::d7defc0c -default" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c app-transport" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c declare" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c face-send-places" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c group" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c keep-alive-after-send" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c listen" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c multicast-send-hold" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c push" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c query" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c query-replies-with-final" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c queryable" = ""
+"wz-capi-coop:tests::group_beside:::d7defc0c std" = ""
 
 # The same module without the group send socket's hold (`multicast-send-hold`, a default of
 # the crate), as the zenoh-pico preset builds the engine: a put on a full socket waits inside
@@ -4120,6 +4161,17 @@
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 "wz-capi-coop:tests::path_lease:::714e0762 model" = ""
 "wz-capi-coop:tests::path_lease:::714e0762 time-base" = ""
+
+# A droppable put beside a send of another thread, on a form whose sends wait for room with no
+# place held (`reader-never-waits`), under each schedule the model checker searches (`model`).
+# Scope `lane`: the searches took 183 s.
+"wz-capi-coop:tests::place_turn:::ff708fc7" = "wz-capi-coop|lane|tests::place_turn::|"
+"wz-capi-coop:tests::place_turn:::ff708fc7 listen" = ""
+"wz-capi-coop:tests::place_turn:::ff708fc7 local-queryable" = ""
+"wz-capi-coop:tests::place_turn:::ff708fc7 model" = ""
+"wz-capi-coop:tests::place_turn:::ff708fc7 query" = ""
+"wz-capi-coop:tests::place_turn:::ff708fc7 queryable" = ""
+"wz-capi-coop:tests::place_turn:::ff708fc7 reader-never-waits" = ""
 
 # Puts at rest and in a batch window over links that lend their one ring record (`PUSHES_AT_REST`):
 # `tx-lend-only` where each face has its own send place, as the C library builds it, its puts
