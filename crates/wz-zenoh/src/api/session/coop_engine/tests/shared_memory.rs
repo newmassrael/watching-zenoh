@@ -159,6 +159,44 @@ fn telling(
     (subscriber, heard)
 }
 
+/// What a callback finds of a payload it is handed: `Writable` shared memory that it may write as it
+/// holds it alone, `ReadOnly` of a buffer another holds a reference of, `HeldBeside` where the slice
+/// itself is held by another, so not even its kind is told by `as_shm_mut`, and `Bytes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    Writable,
+    ReadOnly,
+    HeldBeside,
+    Bytes,
+}
+
+fn found(payload: &mut ZBytes) -> Found {
+    if payload.as_shm().is_none() {
+        return Found::Bytes;
+    }
+    payload.as_shm_mut().map_or(Found::HeldBeside, |shm| {
+        <&mut zenoh_shm::api::buffer::zshmmut::zshmmut>::try_from(shm)
+            .map_or(Found::ReadOnly, |_| Found::Writable)
+    })
+}
+
+/// A subscriber of `session` on `key` that tells what it finds of each payload while its callback runs.
+fn finding(
+    session: &crate::Session,
+    key: &str,
+) -> (crate::pubsub::Subscriber<()>, mpsc::Receiver<Found>) {
+    let (teller, heard) = mpsc::channel();
+    let teller = Mutex::new(teller);
+    let subscriber = session
+        .declare_subscriber(key.to_owned())
+        .callback(move |mut sample| {
+            let _ = teller.lock().unwrap().send(found(sample.payload_mut()));
+        })
+        .wait()
+        .expect("declares");
+    (subscriber, heard)
+}
+
 /// A plain payload of `size` bytes.
 fn plain(size: usize) -> Vec<u8> {
     (0..size).map(|i| (i % 251) as u8).collect()
@@ -264,6 +302,77 @@ fn a_put_in_shared_memory_reaches_each_subscriber_as_shared_memory() {
         assert_eq!(heard, as_put, "the put {who} sent, at its peer");
         assert_eq!(own, as_put, "the put {who} sent, at itself");
     }
+}
+
+/// A buffer of shared memory put to a session whose one subscriber it reaches is that subscriber's
+/// alone while its callback runs, so the callback may write it, as upstream moves the message into the
+/// last callback (`zenoh/src/api/session.rs` @ `if let Some((cb, key_expr)) = last {`): at a peer, and
+/// at a session that puts to itself alone.
+#[test]
+fn a_put_in_shared_memory_is_its_one_subscribers_to_write_in_the_callback() {
+    const BODY: &[u8] = b"a put to be written over";
+    let linked = Linked::over(true, "");
+    for (who, from, to, key) in [
+        (
+            "the dialler's peer",
+            &linked.dialler,
+            &linked.listener,
+            "lab/shm/own/in",
+        ),
+        (
+            "the listener's peer",
+            &linked.listener,
+            &linked.dialler,
+            "lab/shm/own/out",
+        ),
+        (
+            "the dialler itself",
+            &linked.dialler,
+            &linked.dialler,
+            "lab/shm/own/self",
+        ),
+    ] {
+        let (_subscriber, heard) = finding(to, key);
+        linked.world.turns_to_rest();
+        from.put(key, linked.in_shm(BODY)).wait().expect("puts");
+        linked.world.turns_to_rest();
+        assert_eq!(told(&heard), [Found::Writable], "{who}");
+    }
+}
+
+/// A reply in a buffer of shared memory is the getter's alone while its callback runs, as upstream
+/// moves it out of the message (`zenoh/src/api/sample.rs` @ `payload: mem::take(&mut put.payload).into(),`).
+#[test]
+fn a_reply_in_shared_memory_is_the_getters_to_write_in_the_callback() {
+    const BODY: &[u8] = b"a reply to be written over";
+    let linked = Linked::over(true, "");
+    let answer = Mutex::new(Some(linked.in_shm(BODY)));
+    let _queryable = linked
+        .listener
+        .declare_queryable("lab/shm/own/get")
+        .callback(move |query| {
+            let answer = answer.lock().unwrap().take().expect("asked once");
+            query
+                .reply("lab/shm/own/get", answer)
+                .wait()
+                .expect("replies");
+        })
+        .wait()
+        .expect("declares");
+    linked.world.turns_to_rest();
+    let (teller, heard) = mpsc::channel();
+    let teller = Mutex::new(teller);
+    linked
+        .dialler
+        .get("lab/shm/own/get")
+        .callback(move |mut reply| {
+            let sample = reply.result_mut().expect("a sample, not an error");
+            let _ = teller.lock().unwrap().send(found(sample.payload_mut()));
+        })
+        .wait()
+        .expect("asks");
+    linked.world.turns_to_rest();
+    assert_eq!(told(&heard), [Found::Writable]);
 }
 
 /// A large plain put, a large plain value and a large plain reply, from the threshold the document
