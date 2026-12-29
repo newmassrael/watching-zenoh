@@ -984,7 +984,7 @@ mod tests {
             assert_eq!(keep(&mut waits, of, (1, 7)), Ok(()));
         }
         let mut take = |quiet| {
-            let over = |room, _, _| {
+            let over = |room: bool, _: u64, _: RequestId| {
                 assert!(quiet || !room, "asked of a room it runs nothing for");
                 true
             };
