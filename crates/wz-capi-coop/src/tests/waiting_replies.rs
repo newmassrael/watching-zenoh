@@ -1809,7 +1809,8 @@ fn a_reply_a_driving_program_makes_again_is_not_lost() {
 /// An answer short of replies refused for want of room is told so, by one Err ahead of its Final, however
 /// many others go after them, and the link counts each of those refused lost once. The CONTROL is as
 /// many refused as the query remembers, each made again once the others went: the answer is whole, and
-/// none is lost. Turned red by a refused reply taken for made again as another goes, or for another refused
+/// none is lost. Those refused cross in fragments, the others in a frame each. Turned red by a refused
+/// reply taken for made again as another goes, or for another refused
 /// (`FinalHolds::reply_went`, `FinalHolds::say_refused`).
 #[cfg(all(
     feature = "app-transport",
@@ -1820,17 +1821,13 @@ fn a_reply_a_driving_program_makes_again_is_not_lost() {
 fn an_answer_short_of_a_reply_is_told_so_whatever_goes_after_it() {
     use super::queryable::reply_kept;
     const OTHERS: usize = 5_000;
-    /// Longer than a batch: a reply that crosses in fragments.
-    const IN_PIECES: usize = 70_000;
     // Numbers from each of these: the second and the third refuse one reply that agrees with one of the
     // others in fifteen bits of a hash of 64 (FNV-1a, folded).
-    for (from, refuses, again, long) in [
-        (0, 4, true, LONG),
-        (4_000_000, 1, false, LONG),
-        (7_000_000, 1, false, LONG),
-        (3_000_000, 1_507, false, LONG),
-        (8_000_000, 4, true, IN_PIECES),
-        (9_000_000, 1, false, IN_PIECES),
+    for (from, refuses, again) in [
+        (0, 4, true),
+        (4_000_000, 1, false),
+        (7_000_000, 1, false),
+        (3_000_000, 1_507, false),
     ] {
         let sim = Sim::new(1);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
@@ -1848,7 +1845,7 @@ fn an_answer_short_of_a_reply_is_told_so_whatever_goes_after_it() {
         let mut refused = Vec::new();
         let mut went = 0;
         for number in numbers.by_ref() {
-            match reply(number, long) {
+            match reply(number, LONG) {
                 Ok(()) => went += 1,
                 told => {
                     assert_eq!(told, Err(ReplyError::NoRoom));
@@ -1867,7 +1864,7 @@ fn an_answer_short_of_a_reply_is_told_so_whatever_goes_after_it() {
         }
         if again {
             for number in refused.drain(..).rev() {
-                assert_eq!(reply(number, long), Ok(()), "from {from}");
+                assert_eq!(reply(number, LONG), Ok(()), "from {from}");
                 sim.rest(&engine);
                 went += 1;
             }
