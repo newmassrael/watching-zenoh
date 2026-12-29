@@ -5771,7 +5771,7 @@ impl RoomTable {
     /// whatever the build's bound of faces, where a walk of the bound's places was compiled to the
     /// bound.
     #[cfg(any(
-        all(wz_send_waits, not(wz_one_link), any(wz_held_waits, wz_behind_waiters)),
+        all(wz_send_waits, not(wz_one_link), wz_behind_waiters),
         all(
             feature = "push",
             wz_one_lock,
@@ -5886,9 +5886,7 @@ pub(crate) const fn link_rooms_bytes<L: CoopLinks>() -> usize {
 /// What the face at a place of the table of rooms names.
 #[derive(Clone, Copy)]
 pub(crate) struct RoomPlace {
-    /// What a wait for the face's room waits on, which the held-conduit wait asks, and, where no
-    /// other thread sends, the handle a blocking send's look waits on for the face
-    /// (`Session::look_for_room`).
+    /// What a wait for the face's room waits on, which the held-conduit wait asks.
     #[cfg(wz_held_waits)]
     on: WaitOn,
     /// The table's mark when the face took the place.
@@ -6635,20 +6633,6 @@ impl<W: LinkWaits> LinkRooms<W> {
             self.ring_held(rooms);
         }
         behind
-    }
-
-    /// What the first face of `set` that holds its place names to wait on, which a blocking send
-    /// with nothing to wait on of its links looks at (`Session::look_for_room`), which a session of
-    /// one link has none of: its send waits on that link.
-    #[cfg(all(
-        wz_send_waits,
-        all(not(wz_one_link), wz_held_waits, not(wz_behind_waiters))
-    ))]
-    pub(crate) fn wait_of_first(&self, set: &DroppedOn) -> Option<WaitOn> {
-        lock(&self.rooms)
-            .held_rows()
-            .find(|(at, _)| set.contains(*at))
-            .map(|(_, place)| place.on)
     }
 
     /// Whether a send standing in the faces' lines as `line` says, `None` for one in no line (a

@@ -4689,7 +4689,8 @@ fn lost_on_links(engine: &super::sim::IpEngine) -> u64 {
 
 /// Each message that may not be dropped, its wait for room spent on a link whose reader owes an
 /// answer still, is refused as one the link had no room for and counted lost there, one after
-/// another. The CONTROLS are the answer, owed throughout, and the wait, each message's own. Turned red
+/// another. The CONTROLS are the answer, owed throughout, and the wait, each message's own, or the
+/// first's alone where a peer that takes nothing is waited for once (`Session::progress_left_us`). Turned red
 /// by a last pass that passes over the link for what it owes (`Session::passes_over`), which leaves
 /// the message unsent and answers it sent.
 #[cfg(all(wz_owes_answers, feature = "push"))]
@@ -4704,7 +4705,8 @@ fn each_message_spent_behind_an_answer_owed_is_refused_and_counted() {
                 let answer = message.send(&engine);
                 let took_us = sim.clock().now_us() - from_us;
                 let at = format!("{message:?} {made}, seed {seed:#x}, {took_us} us");
-                assert!(took_us > 100_000, "CONTROL: {at}");
+                let waits = made == 1 || !cfg!(wz_peer_progress);
+                assert_eq!(took_us > 100_000, waits, "CONTROL: {at}");
                 assert_eq!(answer, Err(wz_capi_port::FanoutError::Expired), "{at}");
                 #[cfg(feature = "link-facts")]
                 assert_eq!(lost_on_links(&engine), made, "{at}");
@@ -4890,7 +4892,8 @@ fn a_declaration_made_behind_an_answer_owed_is_told_once_there_is_room() {
 
 /// What a session owes a peer that reads nothing holds back nothing else for its wait: a peer beside
 /// it is asked and answered, and hears of the session within its lease however long the wait, and a
-/// put that may not be dropped waits its own bound, within that lease, in its call. A later query of
+/// put that may not be dropped waits its own bound in its call: within that lease, or, where it
+/// waits for as long as its peer reads (`Session::progress_left_us`), its wait whole. A later query of
 /// the peer that is owed is kept, and handed once the wait is spent. The CONTROL is the wait, longer
 /// than the session's lease and under way at each step. Turned red by a wait spent holding the
 /// session, by a debt's wait taken for a put's (`SessionLinkActions::blocking_wait_us`), or by a query
@@ -4974,6 +4977,12 @@ fn an_answer_that_waits_for_a_full_stack_holds_back_nothing_else() {
             "the peer beside heard nothing for {silent_us} us (seed {seed:#x})"
         );
         assert_eq!(heard_of(&beside, 50), (HELD_FOR_A_FULL_STACK, 0, 1));
+        assert_eq!(engine.answers_expired(), 0, "CONTROL: the debt waits still");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            2,
+            "CONTROL: the later query is kept"
+        );
         let before_us = sim.clock().now_us();
         let _ = engine.publish_on_wire_all(
             "demo/put",
@@ -4984,22 +4993,23 @@ fn an_answer_that_waits_for_a_full_stack_holds_back_nothing_else() {
                 .with_congestion_control(CongestionControl::Block),
         );
         let put_us = sim.clock().now_us() - before_us;
+        let put_most_us = if cfg!(wz_peer_progress) {
+            wait_us + 10_000
+        } else {
+            LEASE_US
+        };
         assert!(
-            put_us < LEASE_US,
+            put_us < put_most_us,
             "a put waited {put_us} us (seed {seed:#x})"
-        );
-        assert_eq!(engine.answers_expired(), 0, "CONTROL: the debt waits still");
-        assert_eq!(
-            *asked.lock().unwrap(),
-            2,
-            "CONTROL: the later query is kept"
         );
         sim.steps_with_time(&engine, STEP_MS, "the later query to be handed", || {
             *asked.lock().unwrap() == 3
         });
         let kept_us = sim.clock().now_us() - from_us;
+        // The put holds this thread, which hands the query, for as long as it waits.
+        let from_most_us = wait_us.max(before_us - from_us + put_us);
         assert!(
-            (wait_us..wait_us + LEASE_US).contains(&kept_us),
+            (wait_us..from_most_us + LEASE_US).contains(&kept_us),
             "the later query was kept {kept_us} us (seed {seed:#x})"
         );
         assert_eq!(engine.faces_up(), 2, "each link stands");

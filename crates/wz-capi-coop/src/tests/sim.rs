@@ -403,6 +403,9 @@ struct StreamEnd {
     /// Whether its peer ended its sending half alone ([`Sim::end_sends_to`]): a read finds the
     /// stream's end, and a write goes on to the peer, which reads still.
     peer_shut: bool,
+    /// The bytes of its writes that reached its peer's stack, which acknowledges each as it comes.
+    #[cfg(any(wz_owes_answers, wz_peer_progress))]
+    acked: u32,
 }
 
 impl StreamEnd {
@@ -416,6 +419,8 @@ impl StreamEnd {
             end_read: false,
             shut: false,
             peer_shut: false,
+            #[cfg(any(wz_owes_answers, wz_peer_progress))]
+            acked: 0,
         }
     }
 
@@ -551,6 +556,9 @@ struct NetState {
     #[cfg(feature = "session-close-ingress")]
     proven: BTreeMap<IpAddr, [u8; 16]>,
     withheld: BTreeSet<SocketAddr>,
+    /// Whether no stack counts anything of its peer ([`Sim::count_nothing_of_peers`]).
+    #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
+    counts_nothing: bool,
     /// The peer whose stack is full and read at a pace of its own (`Sim::fill_stack_of`).
     #[cfg(wz_owes_answers)]
     full_stack: Option<FullStack>,
@@ -768,9 +776,8 @@ struct FullStack {
     #[cfg(all(
         feature = "push",
         feature = "listen",
-        wz_plans,
         wz_owes_answers,
-        wz_runtime_link_owes
+        wz_peer_progress
     ))]
     untold: Option<u32>,
 }
@@ -796,9 +803,8 @@ impl FullStack {
         #[cfg(all(
             feature = "push",
             feature = "listen",
-            wz_plans,
             wz_owes_answers,
-            wz_runtime_link_owes
+            wz_peer_progress
         ))]
         if self.full && self.untold.is_some() {
             return 0;
@@ -823,9 +829,8 @@ impl FullStack {
         #[cfg(all(
             feature = "push",
             feature = "listen",
-            wz_plans,
             wz_owes_answers,
-            wz_runtime_link_owes
+            wz_peer_progress
         ))]
         let read = match self.untold.as_mut() {
             None => read as u32,
@@ -1372,6 +1377,10 @@ impl NetState {
             self.torn_writes.push((take, went));
         }
         let bytes = &bytes[..went];
+        #[cfg(any(wz_owes_answers, wz_peer_progress))]
+        if let Some(end) = self.streams.get_mut(&id) {
+            end.acked = end.acked.wrapping_add(went as u32);
+        }
         if let Some(end) = self.streams.get(&id) {
             if self.recorded_from == Some(end.local.ip()) {
                 self.recorded.push((id, bytes.to_vec()));
@@ -3763,14 +3772,24 @@ impl StreamSocket for SimStream {
     }
 
     // What came is what waits unread: a read that stands still leaves it to grow alone.
-    #[cfg(wz_owes_answers)]
+    #[cfg(any(wz_owes_answers, wz_peer_progress))]
     fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
         let state = self.net.state();
-        let stack = state.full_stack.as_ref();
-        let read = stack.filter(|stack| stack.at == self.peer);
+        #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
+        if state.counts_nothing {
+            return None;
+        }
+        #[cfg(wz_owes_answers)]
+        let read = state
+            .full_stack
+            .as_ref()
+            .filter(|stack| stack.at == self.peer)
+            .map(|stack| stack.read);
+        #[cfg(not(wz_owes_answers))]
+        let read = None;
         let end = state.streams.get(&self.id);
         Some(wz_runtime_coop::session_drive::PeerCounts {
-            acked: read.map_or(0, |stack| stack.read),
+            acked: read.unwrap_or_else(|| end.map_or(0, |end| end.acked)),
             came: end.map_or(0, |end| end.inbox.len() as u32),
         })
     }
@@ -5940,9 +5959,8 @@ impl Sim {
             #[cfg(all(
                 feature = "push",
                 feature = "listen",
-                wz_plans,
                 wz_owes_answers,
-                wz_runtime_link_owes
+                wz_peer_progress
             ))]
             untold: None,
         });
@@ -5954,9 +5972,8 @@ impl Sim {
     #[cfg(all(
         feature = "push",
         feature = "listen",
-        wz_plans,
         wz_owes_answers,
-        wz_runtime_link_owes
+        wz_peer_progress
     ))]
     pub(super) fn fill_stack_in_lumps_of(&self, peer: SocketAddr, us_a_byte: Option<u64>) {
         self.fill_stack_of(peer, us_a_byte);
@@ -6499,6 +6516,13 @@ impl Sim {
     #[cfg(all(feature = "push", feature = "listen", feature = "connectivity"))]
     pub(super) fn torn_writes(&self) -> Vec<(usize, usize)> {
         self.net.state().torn_writes.clone()
+    }
+
+    /// From now on no stack of the world tells what its peer acknowledged, as one that has no such
+    /// count does.
+    #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
+    pub(super) fn count_nothing_of_peers(&self) {
+        self.net.state().counts_nothing = true;
     }
 
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
