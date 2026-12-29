@@ -120,6 +120,16 @@ pub fn may_be_a_host(host: &[u8]) -> bool {
     !bracket && (lettered || !dot || is_aton_address(host))
 }
 
+/// Whether an interface of a Unix host may be named `name`: one to 15 bytes, the kernel's `IFNAMSIZ`
+/// less its NUL, that are neither `.` nor `..` and hold no `/` and no white space, as Linux judges
+/// the name of a device it makes. An alias's label (`eth0:1`) is one, which a host lists as a name.
+/// A name no interface may have is one no later try finds; one that names none now may come up.
+pub fn may_be_an_interface(name: &[u8]) -> bool {
+    const LONGEST: usize = 15;
+    let apart = |byte: &u8| matches!(byte, b'/' | b' ' | b'\t'..=b'\r');
+    (1..=LONGEST).contains(&name.len()) && !matches!(name, b"." | b"..") && !name.iter().any(apart)
+}
+
 /// Whether `text` is an IPv6 address and a scope of any text after a `%`: a host reads its scope as
 /// it opens the link, when the interface it names may have come up.
 fn is_scoped_ipv6(text: &[u8]) -> bool {
@@ -917,6 +927,28 @@ mod tests {
             "fe80::1%",
         ] {
             assert!(!may_be_a_host(host.as_bytes()), "{host}");
+        }
+    }
+
+    /// An interface may have a name of 15 bytes and an alias's label, and none has a longer one, an
+    /// empty one, a path's own two, or one that holds a `/` or white space. Turned red by a bound of
+    /// the name with its NUL, or by any of those let through.
+    #[test]
+    fn a_name_an_interface_may_have_is_told_from_one_none_has() {
+        for name in ["lo", "eth0:1", "a", "...", "enp0s31f6", "123456789012345"] {
+            assert!(may_be_an_interface(name.as_bytes()), "{name:?}");
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            "1234567890123456",
+            "a/b",
+            "a b",
+            "a\t",
+            "\u{b}",
+        ] {
+            assert!(!may_be_an_interface(name.as_bytes()), "{name:?}");
         }
     }
 
