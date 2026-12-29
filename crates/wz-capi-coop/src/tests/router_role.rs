@@ -1593,14 +1593,14 @@ fn a_face_with_no_room_holds_back_no_leg_to_another_face() {
 }
 
 /// How many puts longer than a batch B sends while the hub's face to C has no room, and the bytes
-/// of each.
+/// of each, which a client of the world rejoins.
 const LONG_PUTS: usize = 3;
-const LONG_PUT_BYTES: usize = 150_000;
+const LONG_PUT_BYTES: usize = 20_000;
 
 /// Puts longer than a batch that B sends while the hub's face to C has no room reach C once it has
 /// some, whole and in the order B sent them: the read that routes each begins its chain on C's link,
-/// which keeps it where a fragment finds no room, and what follows is held behind it. The CONTROL is
-/// that C heard none before it had room. Turned red by a chain begun with no name its link keeps it
+/// which keeps it where a fragment finds no room, and what follows is held behind it. The CONTROLs are
+/// that D, whose face has room, hears each of them, and that C heard none before it had room. Turned red by a chain begun with no name its link keeps it
 /// under (`CoopFace::try_send_network_message_qos`), which its link's first want of room loses.
 #[test]
 fn a_chain_to_a_face_with_no_room_goes_on_once_it_has_some() {
@@ -1614,9 +1614,11 @@ fn a_chain_to_a_face_with_no_room_goes_on_once_it_has_some() {
         let (hub, hub_at) = hub(&sim);
         let b = client(&sim, 3, 0xb2, &hub_at);
         let c = client(&sim, 4, 0xc3, &hub_at);
-        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
-        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let d = client(&sim, 5, 0xd4, &hub_at);
+        sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+        assert_eq!(hub.route_faces(), 3, "the router holds the three faces");
         let at_c = hearing(&c, KEY);
+        let at_d = hearing(&d, KEY);
         sim.turns_to_rest();
         let hub_addr: SocketAddr = hub_at
             .trim_start_matches("tcp/")
@@ -1629,7 +1631,9 @@ fn a_chain_to_a_face_with_no_room_goes_on_once_it_has_some() {
         for n in 0..LONG_PUTS {
             put_blocking(&b, KEY, &long(n));
         }
-        sim.turns_to_rest();
+        sim.turns_until("CONTROL: D to hear every long put", || {
+            at_d.lock().unwrap().len() == LONG_PUTS
+        });
         assert!(heard(&at_c).is_empty(), "CONTROL: C's link had no room");
         sim.give_room(to_c);
         sim.turns_until("C to hear every long put once its face has room", || {
