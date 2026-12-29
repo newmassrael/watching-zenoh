@@ -35,7 +35,7 @@ use wz_ext_pubsub::advanced_publisher::{
 use wz_node_time::node_clock::NodeHlcRef;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
-use wz_session_core::sample::TimestampHint;
+use wz_session_core::sample::{EncodingHint, TimestampHint};
 use wz_session_core::session_zid::SessionZid;
 
 use crate::session::EngineHold;
@@ -188,6 +188,8 @@ pub(crate) struct SessionPublisher {
     /// Where the publisher sends, which its matching counts.
     #[cfg(feature = "os-host")]
     destination: wz_session_core::locality::Locality,
+    /// The encoding the declaration stated, which a put that states none carries.
+    encoding: Option<EncodingHint>,
     plane: CPlane,
 }
 
@@ -214,8 +216,26 @@ impl SessionPublisher {
             block,
             #[cfg(feature = "os-host")]
             destination: stated.allowed_destination,
+            encoding: None,
             plane,
         })
+    }
+
+    /// This, its declaration having stated `encoding`.
+    pub(crate) fn carrying(mut self, encoding: Option<EncodingHint>) -> Self {
+        self.encoding = encoding;
+        self
+    }
+
+    /// What one put is made with: what it `stated`, and the publisher's encoding where it stated
+    /// none.
+    fn put_options<'a>(&'a self, stated: AdvancedPutOptions<'a>) -> AdvancedPutOptions<'a> {
+        match &self.encoding {
+            Some(encoding) if stated.encoding.is_none() => {
+                stated.with_encoding_ref(encoding.view())
+            }
+            _ => stated,
+        }
     }
 
     /// The publisher's entity id.
@@ -256,6 +276,7 @@ impl SessionPublisher {
         payload: &[u8],
         options: AdvancedPutOptions<'_>,
     ) -> Result<usize, PublishError> {
+        let options = self.put_options(options);
         self.block
             .put_with(self.plane.clock(), payload, options, |payload, options| {
                 self.plane
@@ -270,6 +291,7 @@ impl SessionPublisher {
         chunk: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
         options: AdvancedPutOptions<'_>,
     ) -> Result<usize, PublishError> {
+        let options = self.put_options(options);
         self.block
             .put_shm_with(self.plane.clock(), chunk, options, |publish| {
                 self.plane

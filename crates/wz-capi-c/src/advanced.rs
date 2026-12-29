@@ -550,8 +550,6 @@ struct AdvPubState {
     /// The identity of the session the publisher is declared on, which its samples and its token
     /// name.
     zid: [u8; 16],
-    /// The encoding the declaration stated, which a put that states none carries.
-    encoding: Option<EncodingHint>,
     /// The key this publisher was declared under, lent where the publisher's block keeps it, so
     /// [`ze_advanced_publisher_keyexpr`] can answer.
     keyexpr: crate::abi::z_loaned_keyexpr_t,
@@ -561,17 +559,6 @@ impl AdvPubState {
     /// The publisher's entity id.
     fn eid(&self) -> u32 {
         self.publisher.eid()
-    }
-
-    /// What one put is made with: what it `stated`, and the publisher's encoding where it stated
-    /// none.
-    fn put_options<'a>(&'a self, stated: AdvancedPutOptions<'a>) -> AdvancedPutOptions<'a> {
-        match &self.encoding {
-            Some(encoding) if stated.encoding.is_none() => {
-                stated.with_encoding_ref(encoding.view())
-            }
-            _ => stated,
-        }
     }
 }
 
@@ -656,13 +643,19 @@ unsafe fn taken_publisher_options(
     // SAFETY: the caller's contract.
     let plain = unsafe { crate::publisher::resolve_publisher_options(plain) }?;
     // SAFETY: the caller's contract.
-    let stated = unsafe { advanced_publisher_options(options, QosLevels::of_options(&plain)) }?;
+    let mut stated = unsafe { advanced_publisher_options(options) }?;
+    let levels = QosLevels::of_options(&plain);
+    stated.allowed_destination = levels.destination;
+    stated.reliability = levels.reliability;
+    stated.priority = levels.priority;
+    stated.congestion_control = levels.congestion_control;
+    stated.express = levels.is_express;
     Ok((stated, plain.encoding.map(PublishEncoding::into_hint)))
 }
 
-/// The wz options one C `ze_advanced_publisher_options_t` maps to, of a publisher whose samples
-/// go out by `levels`, or `Z_EINVAL` for a value of an enum field of its cache the enum does not
-/// name.
+/// The wz options one C `ze_advanced_publisher_options_t` maps to beside its plain ones
+/// ([`taken_publisher_options`]), or `Z_EINVAL` for a value of an enum field of its cache the enum
+/// does not name.
 ///
 /// `sample_miss_detection.is_enabled` selects the SEQUENCING mode, which is the
 /// one mapping worth stating: sequence numbers are what let a subscriber notice
@@ -673,14 +666,8 @@ unsafe fn taken_publisher_options(
 /// `options` must be null or a valid options struct.
 unsafe fn advanced_publisher_options(
     options: *const ze_advanced_publisher_options_t,
-    levels: QosLevels,
 ) -> Result<AdvancedPublisherOptions, ZResult> {
     let mut out = AdvancedPublisherOptions::default();
-    out.allowed_destination = levels.destination;
-    out.reliability = levels.reliability;
-    out.priority = levels.priority;
-    out.congestion_control = levels.congestion_control;
-    out.express = levels.is_express;
     // Upstream's own default has cache + miss detection + detection all OFF, so
     // a NULL options pointer must not inherit wz's richer `Default`.
     out.cache = None;
@@ -943,7 +930,7 @@ unsafe fn declare_advanced_publisher(
     let zid = wz_capi_port::SessionApi::session_zid(held.engine_ref());
     let plane = crate::advanced_plane::CPlane::new(held.engine());
     let advanced = match crate::advanced_plane::SessionPublisher::declare(plane, ke, opts, zid) {
-        Ok(advanced) => advanced,
+        Ok(advanced) => advanced.carrying(encoding),
         Err(error) => return declaration_refused(&error),
     };
     // The block keeps its key in a buffer of its own, which stays where it is while the block
@@ -952,7 +939,6 @@ unsafe fn declare_advanced_publisher(
     let state = Box::new(AdvPubState {
         publisher: advanced,
         zid: held.zid(),
-        encoding,
         keyexpr,
     });
     // SAFETY: `publisher` was checked non-null above.
@@ -995,7 +981,6 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
         let (Some(state), Some(buf)) = (unsafe { adv_pub_state(this_) }, buf) else {
             return Z_ENULL;
         };
-        let stated = state.put_options(stated);
         let sent = match buf {
             Outbound::Bytes(bytes) => state.publisher.put_with(&bytes, stated),
             #[cfg(all(
