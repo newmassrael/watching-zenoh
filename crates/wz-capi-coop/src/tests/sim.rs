@@ -135,7 +135,7 @@ use super::redial_heap::uncounted;
 use super::ROUTER_TX_SLOTS;
 use super::{
     client_config, CatchAll, Command, Seen, StandInNode, StandInSession, ROUTER_LEASE_MS,
-    ROUTER_ZID,
+    ROUTER_ZID, STAND_IN_IDS,
 };
 use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
@@ -6309,6 +6309,19 @@ impl Sim {
         )
     }
 
+    /// [`Self::stand_in`] whose INIT states the size of a request id by `code`, as a peer of a small
+    /// device keeps its own to eight bits or sixteen.
+    #[cfg(feature = "query")]
+    pub(super) fn stand_in_with_ids(&self, code: u8) -> StandIn {
+        self.stand_in_of(
+            STAND_IN_AT,
+            StandInNode {
+                req_id_res: code,
+                ..stand_in_node(ROUTER_ZID, WhatAmI::Router, CatchAll::None)
+            },
+        )
+    }
+
     /// The stand-in `node`, accepting at `at`.
     fn stand_in_of(&self, at: SocketAddr, node: StandInNode) -> StandIn {
         let zid = node.zid;
@@ -8489,6 +8502,7 @@ impl Dialler {
                 role: SessionRole::Initiator,
                 catch_all,
                 lease_ms: self.lease_ms,
+                req_id_res: STAND_IN_IDS,
                 #[cfg(feature = "shared-key-ids")]
                 dictionary: stand_in_dictionary(),
             },
@@ -8531,6 +8545,7 @@ impl Dialler {
                 role: SessionRole::Initiator,
                 catch_all: CatchAll::None,
                 lease_ms: self.lease_ms,
+                req_id_res: STAND_IN_IDS,
                 #[cfg(feature = "shared-key-ids")]
                 dictionary: stand_in_dictionary(),
             },
@@ -9182,6 +9197,7 @@ fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode 
         role: SessionRole::Acceptor,
         catch_all,
         lease_ms: ROUTER_LEASE_MS,
+        req_id_res: STAND_IN_IDS,
         #[cfg(feature = "shared-key-ids")]
         dictionary: stand_in_dictionary(),
     }
