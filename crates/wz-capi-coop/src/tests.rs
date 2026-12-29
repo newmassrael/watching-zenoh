@@ -9165,6 +9165,15 @@ mod ends_in_the_call;
     feature = "queryable"
 ))]
 mod unasked;
+// The one wait of a message that may be dropped for a peer that takes nothing or little.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "link-facts",
+    wz_drop_marks,
+    wz_owes_answers
+))]
+mod drop_waits;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;

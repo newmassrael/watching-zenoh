@@ -1235,9 +1235,9 @@ impl<R: SessionRuntime> LinkTx<R> {
     }
 
     /// Count `messages` more lost in this link's life ([`Self::messages_lost_this_life`]): what
-    /// a data send tells, which a build that sends no data has none of.
-    #[cfg(all(feature = "link-loss-count", wz_data_send))]
-    pub(crate) fn count_lost_messages(&self, messages: u64) {
+    /// a data send tells, and the session of one it dropped before the link was asked.
+    #[cfg(feature = "link-loss-count")]
+    pub fn count_lost_messages(&self, messages: u64) {
         crate::runtime_cell::WordCell::fetch_add(
             &self.lost_messages,
             messages,
