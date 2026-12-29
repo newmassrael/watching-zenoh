@@ -3084,7 +3084,9 @@ mod tests {
                     shared.wait_for_room(answer, query, None);
                     shared.with_turn(|room| shared.go_on(room));
                 }
-                served.world.turns_to_rest();
+                served.world.turns_until("the two of the cache to end", || {
+                    served.ended.load(Ordering::Relaxed) == 2
+                });
                 for get in &gets[..2] {
                     assert_eq!(get.told()[..2], [1, 0], "the frame, and no error");
                 }
