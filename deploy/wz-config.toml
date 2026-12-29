@@ -8019,9 +8019,9 @@ the session's document states no
 transport/link/tx/queue/congestion_control/drop/wait_before_drop, which stands
 over this whichever layer states it; a link that states its own wait is waited
 for as long as that. 0 waits for nothing, another thread's send that is writing
-to the same peer among them, so a message is dropped behind it though the peer
-has room: a program whose threads send beside one another and that does not
-want this states a short wait. As built it is
+to the same peer among them, so a message may be dropped behind it though the
+peer has room: a program whose threads send beside one another and that does
+not want this states a short wait. As built it is
 zenoh's 1 millisecond, and 100 milliseconds in a build of the zenoh-pico
 interface alone.
 '''
@@ -9121,6 +9121,9 @@ scope = "session"
 binding_heap = "open"
 binding_fixed = "none"
 read = "snapshot"
+# The watch is the tokio runtime's alone, which names the feature: a build without it has no reader
+# of the window, so a statement of it is refused by name there.
+read_by_feature = "declaration-sync-watch"
 wire = "none"
 help = '''
 How long, in milliseconds, a session waits for the next of its peer's initial
@@ -9131,7 +9134,7 @@ declaration from the peer ends the link as lost, and a reconnecting session
 opens again and redoes the sync, as for a gap on the reliable channel. Each
 declaration the peer sends starts the stretch again. 0 keeps no such watch, as
 upstream keeps none. Only the tokio engine reads it, since only it notes the
-end of the peer's declarations.
+end of the peer's declarations: a build of another engine refuses it by name.
 '''
 
 [limit.pico]
@@ -12549,7 +12552,9 @@ On, what the session sends both ways carries one number on both copies, and of a
 node the session hears both ways it hands on the copy that comes first and
 passes over the other, known by its number. Nothing is passed over on a guess: a
 copy whose other never came, whatever kept it, is handed on, and so is one more
-than 64 numbers behind the other way, which is then handed on twice. The number
+than 64 numbers behind the other way, which is then handed on twice. A value that
+came while a callback of the other way's still ran, on another thread, may be
+heard once more: the value heard last is the one put last. The number
 is left out where it would cost a message another fragment. Both sessions have it
 on, and a session of links alone or of groups alone sends and hears as with it
 off. A get that reaches a node both ways is still answered by it twice, and its
@@ -13525,8 +13530,10 @@ longer than the longest message the session rejoins, and "Not linked yet" where
 the get was made while the session's links were still to be opened, as an open
 that returned before them leaves them (`link-activation`): until its first dials
 were answered or refused, and after that where no link or group was there to ask
-and an endpoint that never answered is still dialled. One is told: the
-deadline's where it ended the get, else the first of the other four that came.
+and an endpoint that never answered is still dialled, and in each case only of a
+get nobody answered, the session's own queryables and tokens among them. One is
+told: the deadline's where it ended the get, else the first of "Link lost", "Link
+full" and "Reply lost" that came, else "Not linked yet".
 A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 alone and a program that counts what came cannot tell a cut answer from a
 whole one. A get the program ended itself, by its cancellation token, its

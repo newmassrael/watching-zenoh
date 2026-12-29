@@ -56,13 +56,13 @@ extern "C" {
  * pair of nodes, one that dials and one that listens (RFC 9257, section 6), and
  * is made of at least 128 bits of randomness, never of a password.
  *
- * z_open answers _Z_ERR_CONFIG_INVALID_VALUE and opens nothing for psk or
+ * z_open answers ZEXT_ERR_CONFIG_INVALID_VALUE and opens nothing for psk or
  * psk_identity without the other; for either beside a certificate, a private
  * key or enable_mtls of the same locator; for a dtls/ endpoint with no key; for
  * a value outside the ones above; and for min_tls_version without a key, of a
  * dtls/ link, or of 1.2 in a library without link-tls-psk-legacy-suite. A
  * transport of dtls in a library without link-dtls is
- * _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN.
+ * ZEXT_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN.
  *
  * A peer of another key, or of another identity, is refused at once by a tls/
  * link. A dtls/ port tells such a peer nothing, so its dial waits as for a
@@ -795,6 +795,11 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * that dials or listens joins its rows beside those links, and does not
  * forward between its groups.
  *
+ * With the policy group-link-once on (config.h), a value a node says both on a
+ * link and to a group is handed on once. A value that came while a callback of
+ * the node's other way still ran may be heard once more, and the value heard
+ * last is the one put last.
+ *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's
  * loopback, every member MAX_GROUP_MEMBERS admits, and the session's multicast
@@ -1225,9 +1230,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_call_get_cause(zext_call_cause_t *out);
  * What came of one endpoint of the session: a row it dials, listens on or
  * joins, named by the slot its links are numbered by (zext_link_set_t):
  * ZEXT_LINK_SLOT_DIAL(r), ZEXT_LINK_SLOT_LISTENER(n) or
- * ZEXT_LINK_SLOT_GROUP(k), by the row's place in the config. A host name of
- * several addresses is one endpoint: its try came to no link where none of
- * them did, for the cause of the address tried last. Sized by the program. */
+ * ZEXT_LINK_SLOT_GROUP(k), by the row's place in the config; of the addresses
+ * inserted one by one with zp_config_insert and Z_CONFIG_CONNECT_KEY the one
+ * inserted last is in row 0. A host name of several addresses is one endpoint:
+ * its try came to no link where none of them did, for the cause of the address
+ * tried last. Sized by the program. */
 typedef struct zext_endpoint_facts_t {
   size_t struct_size; /* set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
