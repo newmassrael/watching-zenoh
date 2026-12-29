@@ -15064,9 +15064,11 @@ mod tests {
                 // SAFETY: the copy is read while the link's parts, which hold its sink, live.
                 let link = unsafe { held.pump().reference() };
                 assert_eq!(leased_us(&link, &actions), 4_000_000, "CONTROL");
-                pipe(&link)
-                    .counts
-                    .set(Some(PeerCounts { acked: 1, came: 1 }));
+                pipe(&link).counts.set(Some(PeerCounts {
+                    acked: 1,
+                    came: 1,
+                    held: 0,
+                }));
                 pipe(&link).acknowledged.set(true);
                 actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
                 if said {
