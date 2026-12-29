@@ -2211,10 +2211,11 @@ impl Meeting {
     pub const SOME: Self = Self(1);
 
     /// It met the filter that `nth` others stand before, and no other: [`Self::SOME`] past the room
-    /// a row keeps it in.
+    /// a row keeps it in, whose last value is left out, so no entity's row, marked unheard, reads as
+    /// a token taken back ([`RowSaid::TAKEN_BACK`]).
     pub fn alone(nth: usize) -> Self {
         match u16::try_from(nth) {
-            Ok(nth) if nth < (u16::MAX >> 1) - 1 => Self(nth.saturating_add(2)),
+            Ok(nth) if nth < (u16::MAX >> 1) - 2 => Self(nth.saturating_add(2)),
             _ => Self::SOME,
         }
     }
@@ -2942,7 +2943,10 @@ mod tests {
     fn a_mark_unheard_changes_nothing_a_row_states() {
         let mut last = FilterMoves::default();
         last.0 = FilterMoves::UNCOUNTED.0 - 1;
-        let met = Met::read(last, Meeting::alone(usize::from(u16::MAX >> 1) - 2));
+        let (nth, past) = (usize::from(u16::MAX >> 1) - 3, Meeting::SOME);
+        assert_eq!(Meeting::alone(nth).nth(), Some(nth), "CONTROL: the last");
+        assert_eq!(Meeting::alone(nth + 1), past, "no row keeps a later one");
+        let met = Met::read(last, Meeting::alone(nth));
         for said in [
             RowSaid::token(0),
             RowSaid::token(LAST_GIVEN),
