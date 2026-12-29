@@ -497,10 +497,28 @@ struct NetState {
     queues: BTreeMap<SocketAddr, VecDeque<Datagram>>,
     ends: BTreeMap<usize, SocketAddr>,
     /// The most datagrams each end holds, one past them lost (`Sim::hold_at_most`).
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "udp-listen"
+    ))]
     rooms: BTreeMap<SocketAddr, usize>,
     /// The ends each multicast group's datagrams reach (`SimUdpSocket::receive_group`).
     members: BTreeMap<SocketAddr, BTreeSet<SocketAddr>>,
+    /// The times a socket began to receive each group (`Sim::joins_of_group`).
+    #[cfg(all(
+        feature = "group",
+        feature = "app-transport",
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads"
+    ))]
+    joins_of_groups: BTreeMap<SocketAddr, usize>,
     /// The sockets that send to a group (`SimUdpSocket::send_to_group_of`), by handle.
     #[cfg(feature = "group")]
     senders: BTreeMap<usize, GroupSends>,
@@ -1232,7 +1250,13 @@ impl NetState {
     /// queued there. A datagram for an end nobody bound is lost, as one for an end that is full is.
     fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
         if let Some(queue) = self.queues.get_mut(&to) {
-            #[cfg(all(feature = "push", feature = "udp-listen"))]
+            #[cfg(all(
+                feature = "connectivity",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                feature = "udp-listen"
+            ))]
             if self.rooms.get(&to).is_some_and(|room| queue.len() >= *room) {
                 return;
             }
@@ -3406,6 +3430,18 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
         uncounted(|| {
             let mut state = self.net.state();
             state.members.entry(group).or_default().insert(self.local);
+            #[cfg(all(
+                feature = "app-transport",
+                feature = "push",
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "std",
+                feature = "threads"
+            ))]
+            {
+                *state.joins_of_groups.entry(group).or_default() += 1;
+            }
         });
     }
 
@@ -6430,7 +6466,13 @@ impl Sim {
 
     /// The end bound at `at` holds at most `datagrams` unread, and what comes past them is lost, as
     /// a host's socket whose receive buffer is full loses it, its sender told nothing.
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "udp-listen"
+    ))]
     pub(super) fn hold_at_most(&self, at: SocketAddr, datagrams: usize) {
         self.net.state().rooms.insert(at, datagrams);
     }
@@ -6474,6 +6516,22 @@ impl Sim {
     pub(super) fn sent_to_group(&self, group: SocketAddr) -> usize {
         let state = self.net.state();
         state.sent_to_groups.get(&group).copied().unwrap_or(0)
+    }
+
+    /// The times a member began to receive `group`, its first join and each join again.
+    #[cfg(all(
+        feature = "group",
+        feature = "app-transport",
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads"
+    ))]
+    pub(super) fn joins_of_group(&self, group: SocketAddr) -> usize {
+        let state = self.net.state();
+        state.joins_of_groups.get(&group).copied().unwrap_or(0)
     }
 
     /// The sockets that receive what is sent to `group`.
@@ -6716,6 +6774,7 @@ impl Sim {
             wz_place_waits,
             not(wz_dial_alone),
             wz_runtime_link_owes,
+            any(wz_send_lock, wz_put_marks),
             feature = "push"
         ),
         all(feature = "push", feature = "listen")
@@ -6744,6 +6803,7 @@ impl Sim {
             wz_place_waits,
             not(wz_dial_alone),
             wz_runtime_link_owes,
+            any(wz_send_lock, wz_put_marks),
             feature = "push"
         ),
         all(feature = "push", feature = "listen")
