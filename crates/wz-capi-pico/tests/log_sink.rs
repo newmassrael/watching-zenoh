@@ -330,6 +330,66 @@ fn a_message_past_the_bound_reaches_the_sink_cut_and_marked() {
     unset();
 }
 
+/// A library of one thread says in the log the first element a full fifo drops, once for each fifo,
+/// naming the places it was made with; a fifo with a place for each says nothing, nor does a full
+/// ring. Turned red by a drop that says nothing, or one said for every element
+/// (`drop_newest` in `src/handlers.rs`).
+#[cfg(not(feature = "multi-thread"))]
+#[test]
+fn a_full_fifo_of_one_thread_says_once_that_it_drops() {
+    use wz_capi_pico::handlers::{
+        _z_fifo_mt_clear, _z_fifo_mt_init, _z_fifo_mt_push, _z_fifo_mt_t, _z_ring_mt_clear,
+        _z_ring_mt_init, _z_ring_mt_push, _z_ring_mt_t,
+    };
+    unsafe extern "C" fn free(slot: *mut *mut c_void) {
+        // SAFETY: an element of `elem`'s, released once.
+        unsafe {
+            drop(Box::from_raw((*slot).cast::<usize>()));
+            *slot = std::ptr::null_mut();
+        }
+    }
+    fn elem() -> *const c_void {
+        Box::into_raw(Box::new(1usize)).cast_const().cast()
+    }
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    // SAFETY: collections of this frame, cleared once, and elements each handed to one push.
+    unsafe {
+        for (places, pushed) in [(3, 6), (5, 5), (4, 5)] {
+            let mut fifo = std::mem::MaybeUninit::<_z_fifo_mt_t>::uninit();
+            assert_eq!(_z_fifo_mt_init(fifo.as_mut_ptr(), places), Z_OK);
+            for _ in 0..pushed {
+                assert_eq!(
+                    _z_fifo_mt_push(elem(), fifo.as_mut_ptr().cast(), Some(free)),
+                    Z_OK
+                );
+            }
+            _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(free));
+        }
+        let mut ring = std::mem::MaybeUninit::<_z_ring_mt_t>::uninit();
+        assert_eq!(_z_ring_mt_init(ring.as_mut_ptr(), 2), Z_OK);
+        for _ in 0..4 {
+            assert_eq!(
+                _z_ring_mt_push(elem(), ring.as_mut_ptr().cast(), Some(free)),
+                Z_OK
+            );
+        }
+        _z_ring_mt_clear(ring.as_mut_ptr(), Some(free));
+    }
+    wz_session_core::diag::flush();
+    let said = |places: usize| {
+        let message = format!(
+            "a fifo of {places} is full and its library has no thread to wait for a receive: it \
+             drops what comes until the program receives, and says so once"
+        );
+        (ZEXT_LOG_LEVEL_WARN, message)
+    };
+    assert_eq!(kept.messages("session"), [said(3), said(4)]);
+    unset();
+}
+
 /// The library's context holds the log: a release of the pools is refused while a sink is set on
 /// it, records still reach the sink after the refusal, and once the sink is unset the release
 /// gives the context up, the next sink reserving one again and reaching it. A release with no sink

@@ -6259,6 +6259,15 @@
 "wz-capi-pico:--test=log_sink:b4fa01d2" = "wz-capi-pico|hook|--test=log_sink|"
 "wz-capi-pico:--test=log_sink:b4fa01d2 log-sink" = ""
 "wz-capi-pico:--test=log_sink:b4fa01d2 tls-mbedtls" = ""
+
+# The same file in the library of one thread, whose full fifo says once that it drops.
+"wz-capi-pico:--test=log_sink:e8c120fd" = "wz-capi-pico|lane|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:e8c120fd -default" = ""
+"wz-capi-pico:--test=log_sink:e8c120fd link-tcp" = ""
+"wz-capi-pico:--test=log_sink:e8c120fd link-udp" = ""
+"wz-capi-pico:--test=log_sink:e8c120fd log-sink" = ""
+"wz-capi-pico:--test=log_sink:e8c120fd os-host" = ""
+"wz-capi-pico:--test=log_sink:e8c120fd single-thread" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f" = "wz-capi-pico|hook|--test=memory_provider_doors|"
 "wz-capi-pico:--test=memory_provider_doors:7d06827f memory-provider" = ""
 "wz-capi-pico:--test=memory_provider_doors:7d06827f object-pool" = ""
@@ -7772,6 +7781,26 @@
 "wz-capi-pico:gossip:::6a346b52 config-document" = ""
 "wz-capi-pico:gossip:::6a346b52 gossip" = ""
 "wz-capi-pico:gossip:::6a346b52 tls-mbedtls" = ""
+
+# The queries a program of one thread keeps in a fifo of zenoh-pico's: one the full fifo drops ends
+# its asker's get at once. The build of `cancel_inside_world::` above.
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9" = "wz-capi-pico|lane|handlers::one_thread_query_tests::|"
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 -default" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 app-transport" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 config-drive" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 connectivity" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 link-tcp" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 link-udp" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 liveliness" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 liveliness-get" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 os-host" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 peer" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 query" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 queryable" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 session-step" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 single-thread" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 time-base" = ""
+"wz-capi-pico:handlers::one_thread_query_tests:::027b33c9 unstable-api" = ""
 
 # What a channel of that arm does with an element there is no memory for, in the row's own build: a
 # fifo gives it up at once, and a program that pulls is told of the replies it lost.
