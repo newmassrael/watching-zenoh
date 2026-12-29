@@ -17550,6 +17550,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::group_leg`), and a try that meets a sender's hold leaves the frame owed, the
         // group due again within its tick (`group::GroupPump::due_us`).
         let owes = pump.owes_sends(now_us);
+        // Ahead of the place and the lock, so no sender waits for what the system is asked.
+        if owes {
+            pump.look_at_interface(now_us);
+        }
         #[cfg(test)]
         if owes {
             self.takes.group_step_waits.fetch_add(1, Ordering::Relaxed);
