@@ -11,7 +11,7 @@ use crate::engine::answered::PutBegins;
 #[cfg(wz_promises)]
 use wz_session_core::atomic_tx::{LegRoom, Rooms};
 use wz_session_core::byte_run::RunRef;
-#[cfg(wz_prepared_group_puts)]
+#[cfg(any(wz_face_places, wz_prepared_group_puts))]
 use wz_session_core::publish_options::KeptBody;
 use wz_session_core::publish_options::{KeptOwn, WriteBody, WriteOwn};
 #[cfg(wz_prepared_puts)]
