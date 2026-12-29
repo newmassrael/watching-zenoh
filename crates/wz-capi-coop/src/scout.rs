@@ -28,6 +28,7 @@ use wz_runtime_posix::group::{CallFailure, MulticastSocket};
 use wz_runtime_posix::interfaces::{IfaceResolveError, MulticastInterface};
 use wz_runtime_posix::multicast::{MulticastError, PlanError};
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
+use wz_session_core::group_locator::IFACE_AUTO;
 use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::policy_binding::PolicyValue;
@@ -210,7 +211,7 @@ fn members_walked<S: MulticastSocket + ReadableAmong>(
     };
     let asks_anyhow = match sockets.interface {
         Some(text) => {
-            each_named_interface(text, group.is_ipv6(), &mut ask_by);
+            each_named_interface(text, sockets.of_locator, group.is_ipv6(), &mut ask_by);
             false
         }
         None => {
@@ -305,7 +306,7 @@ pub const STOP_LOOK_MS: u32 = 100;
 #[cfg(any(feature = "scout-answer", all(test, feature = "scout-survey", unix)))]
 pub(crate) fn named(text: &str, v6: bool) -> Vec<MulticastInterface> {
     let mut named = Vec::new();
-    each_named_interface(text, v6, &mut |interface| named.extend(interface));
+    each_named_interface(text, false, v6, &mut |interface| named.extend(interface));
     named
 }
 
@@ -317,13 +318,24 @@ pub(crate) fn named(text: &str, v6: bool) -> Vec<MulticastInterface> {
 /// host names none, with a warning, as zenoh's names none, and `each` is handed why. Read one item
 /// at a time, with nothing collected: `str::trim`'s Unicode tables would be linked for a key that is
 /// ASCII text.
+///
+/// Where the text is a locator's (`of_locator`), the word `auto` is the interface a group of the
+/// locator is joined on ([`groups_interface`]), and with none it is a name no interface has.
 fn each_named_interface(
     text: &str,
+    of_locator: bool,
     v6: bool,
     each: &mut dyn FnMut(Result<MulticastInterface, PlanError>),
 ) {
     for name in wz_session_core::locator_grammar::split_byte(text, b',') {
         let name = name.trim_ascii();
+        let mut copied = [0u8; LONGEST_INTERFACE_NAME];
+        let chosen = if of_locator && name == IFACE_AUTO {
+            groups_interface(v6, &mut copied)
+        } else {
+            None
+        };
+        let name = chosen.unwrap_or(name);
         let named = wz_runtime_posix::multicast::named_interface(name, v6);
         if named.is_err() {
             wz_session_core::diag_warn!("scout: no interface {name} to ask by");
@@ -331,6 +343,27 @@ fn each_named_interface(
         each(named);
     }
 }
+
+/// The name of the interface a group of the family `v6` names is joined on where its locator says
+/// `#iface=auto`, by the one rule that chooses it (`interfaces::name_group_interface`): `None`
+/// where the host has none, or one is called `auto`. Copied out of the walk that chose it, which
+/// holds the host's list on the stack, so that the walk that reads the interface is not run inside it.
+#[inline(never)]
+fn groups_interface(v6: bool, copied: &mut [u8; LONGEST_INTERFACE_NAME]) -> Option<&str> {
+    let mut len = 0;
+    wz_runtime_posix::interfaces::name_group_interface(IFACE_AUTO, v6, &mut |name| {
+        if let Some(into) = copied.get_mut(..name.len()) {
+            into.copy_from_slice(name.as_bytes());
+            len = name.len();
+        }
+    });
+    let name = copied.get(..len).filter(|name| !name.is_empty())?;
+    core::str::from_utf8(name).ok()
+}
+
+/// The bytes the longest name an interface is chosen by takes: a Windows adapter's, a GUID in its
+/// braces, past the 15 of a POSIX host's.
+const LONGEST_INTERFACE_NAME: usize = 38;
 
 /// Whether `socket` took the hop limit and the loopback `sockets` states.
 fn takes_options<S: MulticastSocket>(socket: &S, sockets: &AskSockets<'_>) -> bool {
@@ -568,6 +601,7 @@ pub fn sockets_of<'a>(
 ) -> AskSockets<'a> {
     AskSockets {
         interface: scouting.interface.as_deref(),
+        of_locator: false,
         ttl: scouting.ttl,
         loopback: policy.multicast_loopback(),
     }

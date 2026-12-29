@@ -146,6 +146,7 @@ fn scout_telling(budget_ms: u64, mut on_node: impl FnMut(u8)) -> Result<(), Link
     );
     let sockets = AskSockets {
         interface: None,
+        of_locator: false,
         ttl: None,
         loopback: MulticastLoopback::OsDefault,
     };

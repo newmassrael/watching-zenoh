@@ -511,6 +511,7 @@ fn no_member_is_no_window() {
 fn auto() -> AskSockets<'static> {
     AskSockets {
         interface: None,
+        of_locator: false,
         ttl: None,
         loopback: MulticastLoopback::OsDefault,
     }
@@ -916,6 +917,7 @@ fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
     };
     let none = AskSockets {
         interface: Some("wz-no-such-interface"),
+        of_locator: false,
         ..auto()
     };
     assert!(
@@ -931,6 +933,7 @@ fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
     ] {
         let named = AskSockets {
             interface: Some(interface),
+            of_locator: false,
             ..auto()
         };
         let refused = <LookMembers<host::UdpSocket> as crate::scout_port::LookupSockets>::open(
@@ -948,6 +951,31 @@ fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
     );
 }
 
+/// The word `auto` of a locator's `#iface=` is the interface a group of the locator is joined on,
+/// whichever the host has, or none where it has none; of the config's list it is a name, as zenoh
+/// reads it beside other names. Turned red by a word read as a name in both, or as the group's
+/// interface in both.
+#[test]
+fn auto_is_the_groups_interface_in_a_locator_and_a_name_in_a_list() {
+    use wz_runtime_posix::interfaces::name_group_interface;
+    use wz_runtime_posix::multicast::named_interface;
+    for v6 in [false, true] {
+        let asked_by = |of_locator| {
+            let mut asked = Vec::new();
+            each_named_interface(IFACE_AUTO, of_locator, v6, &mut |interface| {
+                asked.push(interface);
+            });
+            asked
+        };
+        let as_a_name = named_interface(IFACE_AUTO, v6);
+        let mut groups = None;
+        name_group_interface(IFACE_AUTO, v6, &mut |name| groups = Some(name.to_owned()));
+        let groups = groups.map_or(as_a_name, |name| named_interface(&name, v6));
+        assert_eq!(asked_by(true), [groups], "of a locator, IPv6 {v6}");
+        assert_eq!(asked_by(false), [as_a_name], "of a list, IPv6 {v6}");
+    }
+}
+
 /// A survey of an IPv6 group named by the IPv6 address of an interface asks by that interface and
 /// lends the Hello its responder answers with; an IPv4 address it is named by asks nobody, beside
 /// the IPv6 one or alone. Needs the host's IPv6 loopback, which stands in for the group. Turned red
@@ -961,6 +989,7 @@ fn a_survey_asks_an_ipv6_group_by_the_interface_named_by_its_address() {
     );
     let sockets = |interface| AskSockets {
         interface: Some(interface),
+        of_locator: false,
         ttl: None,
         loopback: MulticastLoopback::OsDefault,
     };
@@ -1028,6 +1057,7 @@ fn an_ask_sockets_loopback_is_the_policys() {
 fn an_ask_socket_takes_the_hop_limit_and_loopback_it_is_set() {
     let options = |ttl| AskSockets {
         interface: None,
+        of_locator: false,
         ttl,
         loopback: MulticastLoopback::OsDefault,
     };
@@ -1095,6 +1125,7 @@ fn an_ask_socket_is_looped_back_as_its_sessions_policy_says() {
         let socket = member_socket();
         let sockets = AskSockets {
             interface: None,
+            of_locator: false,
             ttl: None,
             loopback: policy.multicast_loopback(),
         };
