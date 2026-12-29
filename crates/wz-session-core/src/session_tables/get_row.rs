@@ -24,7 +24,8 @@ use crate::row_callback::{Latched, LatchedRow, RowCall, RowLatch};
 /// `void _z_unregister_pending_queries_from_querier(_z_session_t *zn, uint32_t querier_id) {`):
 /// a filter's id is not handed to a later filter while its gets can stand, as the address of a
 /// place given back can be. A querier is one of either: the place that stands for it
-/// ([`Self::of_querier`]) or its filter.
+/// ([`Self::of_querier`]) or its filter. A subscriber's column that asks for what its publishers
+/// keep is named by its place too ([`Self::of_column`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetsOwner(Owner);
 
@@ -32,6 +33,7 @@ pub struct GetsOwner(Owner);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owner {
     Place(usize),
+    Column(usize),
     Querier(usize),
     Filter(u32),
 }
@@ -48,6 +50,18 @@ impl GetsOwner {
     /// `QUERIER_MAX_PENDING_QUERIES` limit counts.
     pub fn of_querier<T: ?Sized>(place: *const T) -> Self {
         Self(Owner::Querier(place.cast::<u8>() as usize))
+    }
+
+    /// The owner that is the column of a subscriber's machine at `place`, named as
+    /// [`Self::of_place`] names a place: its gets are the ones it asks again
+    /// ([`Self::asks_again`]).
+    pub fn of_column<T: ?Sized>(place: *const T) -> Self {
+        Self(Owner::Column(place.cast::<u8>() as usize))
+    }
+
+    /// Whether the owner asks once more for what a link that had no room for its get was not asked.
+    pub const fn asks_again(self) -> bool {
+        matches!(self.0, Owner::Column(_))
     }
 
     /// Whether the owner is a querier. A write filter gets are asked for is a querier's.

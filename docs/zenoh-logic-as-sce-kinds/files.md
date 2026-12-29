@@ -356,6 +356,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/two_ways.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/unasked.rs` | S7 | |
 | `crates/wz-capi-coop/src/form.rs` | S7 | |
 | `crates/wz-capi-coop/src/held_memory.rs` | S7 | |
 | `crates/wz-capi-coop/src/held_sockets.rs` | S7 | |

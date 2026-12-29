@@ -292,6 +292,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
+    println!("cargo:rustc-check-cfg=cfg(wz_asks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_peer_progress)");
@@ -771,6 +772,11 @@ fn main() {
     // What the session's reader keeps of the answers its links had no room for (`src/engine/owed.rs`,
     // `src/engine/parked.rs`): none where each send, the reader's among them, waits in place.
     let owes_answers = queryables && !in_place;
+    // A subscriber's column is told once a link that had no room for its get has some, by the marks
+    // the reader's look at what it owes a link walks (`src/engine/unasked.rs`).
+    if owes_answers && queries && set("CARGO_FEATURE_ADVANCED") {
+        println!("cargo:rustc-cfg=wz_asks_again");
+    }
     if owes_answers {
         println!("cargo:rustc-cfg=wz_owes_answers");
         // Each link keeps those replies in a store of its own where the open may reserve the stores'

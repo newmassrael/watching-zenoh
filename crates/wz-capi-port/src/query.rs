@@ -408,6 +408,11 @@ pub enum GetOutcome {
     /// No leg of it is left, and one went without its Final: its link ended or never took the
     /// request, or a reply of it was lost. What it was handed may not be all there is.
     Cut = 5,
+    /// As [`Self::Cut`], a node not having been asked: its link did not take the request. To an owner
+    /// that asks again ([`crate::GetsOwner::asks_again`]) a node whose link had no room for it is
+    /// told so once there is some, and is one the engine came to reach since
+    /// ([`crate::SessionApi::node_after`]).
+    Unasked = 6,
 }
 
 impl GetOutcome {
@@ -420,6 +425,7 @@ impl GetOutcome {
             3 => Self::Closed,
             4 => Self::Refused,
             5 => Self::Cut,
+            6 => Self::Unasked,
             _ => return None,
         })
     }
