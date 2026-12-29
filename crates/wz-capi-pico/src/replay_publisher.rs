@@ -2589,7 +2589,7 @@ mod tests {
                 let segmented = reply == ReplayReplyShape::Segmented;
                 let world = World::new();
                 let peer = world.listening();
-                world.configure_next_open(|config| {
+                world.configure_next_open(move |config| {
                     let shape = if segmented {
                         c"segmented"
                     } else {
