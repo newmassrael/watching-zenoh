@@ -8,7 +8,9 @@
 //! face's place and settled by the send of the leg, in the hold or after it: a get's as its message
 //! is told the face (`GetSend::told`), a write's by its leg (`ReportedLegs::settle_on`). A leg never handed
 //! its link, behind another holder of its place, past its wait or with no room in the plan, so
-//! reads as a send that did not leave. A group is noted once its leg was written or not, by its
+//! reads as a send that did not leave. One left to wait for its link's room reads by what ends the
+//! wait (`ReportedLegs::left_waiting`): cut off where the link or the session goes, dropped where the
+//! wait is given up. A group is noted once its leg was written or not, by its
 //! slot alone, or by each member where the report asks it. A send its link's end cut off is noted
 //! or settled as such (`LinkOutcome::Aborted`), and a write's group that held no member is told so
 //! (`LinkReason::NoPeer`).
@@ -191,6 +193,39 @@ impl<'r> ReportedLegs<'r> {
         }
     }
 
+    /// The legs of the faces `on` found no room on their links. A wait with nothing held may end
+    /// with no pass that finds the link, or the session, still there, so a leg left waiting reads
+    /// as one its link's end cut off until a pass settles it; one `given_up`, whose sender waits no
+    /// more, is dropped.
+    #[cfg(any(
+        wz_issue_waits,
+        all(
+            wz_write_reports,
+            feature = "push",
+            any(
+                wz_send_waits,
+                all(
+                    feature = "publish-reached-targets",
+                    feature = "admission-retry",
+                    feature = "listen"
+                )
+            )
+        )
+    ))]
+    #[inline(never)]
+    pub(super) fn left_waiting(&self, on: &crate::arena::DroppedOn, given_up: bool) {
+        let outcome = if given_up {
+            LinkOutcome::Dropped
+        } else {
+            LinkOutcome::Aborted
+        };
+        let mut from = 0;
+        while let Some(at) = on.next_from(from) {
+            from = at.saturating_add(1);
+            self.settle(at, outcome);
+        }
+    }
+
     /// The entry the face at place `at` was noted under, where it was noted within the room.
     fn entry_of(&self, at: usize) -> Option<usize> {
         self.entries
@@ -225,7 +260,7 @@ pub(super) trait MemberIds {
 
 /// What one send of a write's leg on a face or a group came to: `took` where the link or the
 /// group took it; otherwise what the send answered the write, a link that was down passed over as
-/// no failure (`leg_failure`), a refusal of its size the link's refusal of a message too large, a
+/// no failure (`leg_failure`), one lost under the send cut off by its end, a refusal of its size the link's refusal of a message too large, a
 /// chain no retry begins (`FanoutError::RetriedChain`, of a list alone, whose retry is reported)
 /// one it cannot carry out as stated, and every other failure a send that did not leave for want
 /// of room or time.
@@ -235,10 +270,27 @@ pub(super) fn of_leg(took: bool, failed: Option<wz_capi_port::FanoutError>) -> L
     match (took, failed) {
         (true, _) => LinkOutcome::Sent,
         (false, None) => LinkOutcome::NoRoute,
+        (false, Some(FanoutError::LinkLost)) => LinkOutcome::Aborted,
         (false, Some(FanoutError::ExceedsCapacity)) => LinkOutcome::Refused(LinkRefusal::TooLarge),
         #[cfg(feature = "publish-reached-targets")]
         (false, Some(FanoutError::RetriedChain)) => LinkOutcome::Refused(LinkRefusal::Unsupported),
         (false, Some(_)) => LinkOutcome::Dropped,
+    }
+}
+
+/// What a send came to whose link's sends are closed once it returns, `took` being whether the link
+/// answered that it took it: cut off by the link's end, but for the send whose own wait for room was
+/// spent on a link that is closed for it (`tx-expiry-keeps-session` off), which the link answers as
+/// taken. The face's place is held over the send, which found the link open if it was taken, so no
+/// other send ordered that close.
+pub(super) fn of_closed<C: wz_runtime_coop::ClockSource + 'static, D: ?Sized + super::DynSink>(
+    actions: &super::LinkActions<C, D>,
+    took: bool,
+) -> LinkOutcome {
+    if took && actions.congestion_close_ordered() {
+        LinkOutcome::Dropped
+    } else {
+        LinkOutcome::Aborted
     }
 }
 
@@ -646,6 +698,11 @@ mod tests {
             "a link that took it"
         );
         assert_eq!(of_leg(false, None), LinkOutcome::NoRoute);
+        assert_eq!(
+            of_leg(false, Some(FanoutError::LinkLost)),
+            LinkOutcome::Aborted,
+            "a link lost under it"
+        );
         assert_eq!(
             of_leg(false, Some(FanoutError::HeldConduit)),
             LinkOutcome::Dropped

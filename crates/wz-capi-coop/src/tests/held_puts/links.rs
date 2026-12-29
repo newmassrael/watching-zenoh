@@ -140,6 +140,8 @@ struct Beside {
     node: Cell<*const AfterLink>,
     /// The puts still to come of a program that gives itself two for each that went.
     comes: Cell<u32>,
+    /// What a run puts last, left to the nodes.
+    leaves: RefCell<Option<Vec<u8>>>,
 }
 
 impl Beside {
@@ -154,6 +156,7 @@ impl Beside {
             gives_up: Cell::new(false),
             node: Cell::new(core::ptr::null()),
             comes: Cell::new(0),
+            leaves: RefCell::default(),
         }
     }
 
@@ -195,6 +198,11 @@ impl Beside {
         }
         if this.lets_go.get() {
             assert!(node.let_go_here(<IpEngine as SessionApi>::run_thread()));
+        }
+        let leaves = this.leaves.take();
+        if let (Some(leaves), Some(engine)) = (leaves, this.session.upgrade()) {
+            let told = this.publisher.left(1).put(&engine, &leaves);
+            assert!(told.is_ok(), "{told:?}");
         }
     }
 
@@ -680,6 +688,43 @@ fn a_link_that_reads_nothing_holds_up_its_own_puts_alone() {
                 sim.rest(engine);
                 all.push(b"direct".to_vec());
                 assert!(two.heard() == [all.clone(), all]);
+            }
+        }
+    });
+}
+
+/// A put left to the nodes that is made in a node's run goes to the links no node stands for, as one
+/// made outside it does, and to the run's own once the run let go of its node. The CONTROL is what the
+/// run puts for its link, which goes nowhere else. Turned red by a put left to the nodes taken for one of
+/// the run's own, which the other links never have.
+#[cfg(feature = "listen")]
+#[test]
+fn a_put_left_to_the_nodes_in_a_run_goes_to_the_other_links() {
+    each_seed(|seed| {
+        for door in DOORS {
+            for lets_go in [false, true] {
+                let two = Two::new(seed, door, CongestionControl::Block);
+                let (sim, engine) = (&two.sim, &two.engine);
+                let program = Beside::on(engine, two.publisher);
+                let node = program.node();
+                let _closes = Closes(engine);
+                // SAFETY: both stand until the session is closed.
+                assert_eq!(
+                    unsafe { program.stands(engine, two.rows[0], &node) },
+                    Ok(())
+                );
+                program.waits.borrow_mut().push_back(b"own".to_vec());
+                program.leaves.replace(Some(b"left".to_vec()));
+                program.lets_go.set(lets_go);
+                engine.release_query(two.rows[0]);
+                sim.rest(engine);
+                assert_eq!(program.told.borrow().len(), 1, "CONTROL: it ran");
+                let mut own = vec![b"own".to_vec()];
+                own.extend(lets_go.then(|| b"left".to_vec()));
+                assert!(
+                    two.heard() == [own, vec![b"left".to_vec()]],
+                    "{door:?} {lets_go}"
+                );
             }
         }
     });

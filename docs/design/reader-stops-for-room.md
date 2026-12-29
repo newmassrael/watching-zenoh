@@ -90,7 +90,10 @@ walk reads on, and the face is waited on for its input or its room.
   after its wait, is marked so in its row (`FinalHolds::refuse_reply`), and its Final leaves behind
   an Err that says the answer was cut, so its requester does not take what came for the whole. The
   row cannot tell a reply its program made again from another, so the Err leaves then too; a node
-  that waits for the room to make the refused reply again (`Awaited::Room`) takes the mark back.
+  that waits for the room to make the refused reply again (`Awaited::Room`) takes the mark back. A
+  reply refused for its size (`ReplyError::PayloadTooLarge`) marks the row too, and no wait for room
+  takes that mark back; a get of the session's own and a query a router handed it are answered an Err
+  in the place of each such reply (`ReplyParts::cut_in_place`), as no Final of a link ends them.
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
   D1). Refusals are counted. The Final waits in one place of the face it came by, named by the
@@ -257,7 +260,8 @@ and either:
 
 - the Requests kept take more than one batch of the build (`caps::PICO_UNICAST_BATCH_BYTES`); or
 - the Final of a Request refused for want of a row waits in its face's send place; or
-- the Request it came to is longer than the store below keeps, its last fragment left unread.
+- the Request it came to has no room in the store below (`KeptRequests::room_for`): other links'
+  Requests take it, or it is longer than the store.
 
 The record it would read next stays where the link holds it, in its stream or in the datagram its
 receive keeps (`UnicastRx::resumes_datagram`). The face is told so (`ReadFacts::reads_stopped`)
@@ -269,15 +273,20 @@ and its wait for room are judged.
 The store is one per session, fixed when it opens: the batch, and room past it for one Request of
 the most bytes the session reads (a head, the longest key, `caps::MAX_KEYEXPR_BYTES`, and the
 longer of a batch and a message rejoined from its fragments, `caps::PICO_FRAG_MAX_BYTES`). The read
-is asked whether it takes another after every record it hands, so the one Request it hands past
-the batch always fits: no Request is refused for want of room among those kept. The Pushes a read
+is asked whether it takes another after every record it hands, so the one Request one read is let on
+to past the batch always fits. Several threads may read several links at once
+(`concurrent-reads`), each let on by the same bytes, so the room of a Request is taken for it
+before it is read, in the one hold of the store's lock that says there is some
+(`EventSink::leaves_request`, asked with the most bytes the Request takes): it is kept in that
+room, or the room is given back. One with no room beside what another read took stays where its
+link holds it: no Request is refused for want of room among those kept. The Pushes a read
 hands as a run (`docs/design/one-message-paths.md`, R2) count as one such record: a Push takes
 none of that room and leaves no Final, so the read is asked before the first of them and before the
 record after the last, and a run is never longer than the frame it lies in. The store is
 shared by every face; a Request longer than that, which a build whose chains grow to the session's
 `transport/link/rx/max_message_size` may rejoin (`growing-chains`), is kept nowhere: while its link
 owes answers, or Requests read before it are kept, its last fragment stays in the stream
-(`EventSink::leaves_long_request`) and the fragments before it in their chain, and it is handed whole
+and the fragments before it in their chain, and it is handed whole
 in its turn. Only a Request is left for the link's room, known by the first byte of its chain, so the read of the
 peer's answers goes on past one of any length. zenoh waits in the same place, its receive task in
 the send of the answer before the Request (section 2), and its requester is answered late and not
@@ -339,8 +348,8 @@ record for seconds. A store of one Request would cover it; what covers it here h
   Request again at once. An answer owed between that look and the dispatch it lets through is
   one owed during the dispatch, which every session has: an answer is not owed under the
   session's lock.
-- A Request rejoined from fragments is looked at before its last fragment is taken. The kind of
-  the message is not known until then, so the question is asked of every message's last fragment.
+- A Request rejoined from fragments is looked at before its last fragment is taken, known by the
+  first byte of its chain, and of no other message.
   It is asked before the fragment's sequence number is admitted, so a fragment left has moved
   nothing: the fragments before it stay in the reassembly place, which is let go of only when the
   message is dispatched, and the last one stays in its datagram. Both originals rejoin one network
@@ -528,7 +537,10 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    `CongestionControl::Block`, a get's request, a reply, a Final, a declaration, a retraction, an
    Interest's answer) waits there for its link's room, whoever makes it: the program's thread, the
    read task, or a callback on it. Nothing is kept for a later step to send: no reply, no Final, no
-   Request, no record of what a peer was told, no retraction.
+   Request, no record of what a peer was told, no retraction. The KeepAlive a tick owes is no such
+   message: the read asks the link for its room with no wait, and one it has no room for stays owed for
+   the link's next turn (`SessionLinkActions::send_owed_keep_alive`), since what fills the stream is
+   what its peer hears next, and the read has the session's other links to read.
 2. The wait has a bound: `wait_before_close`, never past the lease (`wait_within_lease_us`), the bound a
    put has in every build, since the call may hold up the read that hears the peer and the KeepAlive the
    peer waits for. What a build with `reader-never-waits` keeps for a later step holds up neither, and
@@ -646,15 +658,22 @@ The end of a call says whether something waits for it. A link's step that is tol
 of the link and only then hands what waited (`Session::hand_waited`), one reply in each call, its room
 given back after each and given to one link left behind, in rotation over the links. An owner of the
 pool is marked blocked for that time, so its links are read by another, and the seat gives the calls to
-an owner as it gives the ends of gets. A step that made such a call reads no other
+an owner as it gives the ends of gets. The other owner may stand in a call of its own, which no mark
+tells: ten milliseconds after it began, the owner leaves the rest owed to the pool (`OwnerPool::owe`),
+and an owner makes the calls owed for a session once between two turns of its links. A step that made such a call reads no other
 record, of any kind, before it lets go of the link: a slow subscriber's Push behind the answer would hold
 up what waited. Nor does a step go on past a call that returns ten milliseconds or more after it began.
 So where a thread reads several links, each waits for one call of every link that answers, one round of
-them, and not for those of a batch, however the answers lie in their frames.
+them, and not for those of a batch, however the answers lie in their frames. The pass behind a look at
+the session's own entries, which a read whose links always hold input makes once in `UNLOOKED_UNITS`,
+reads every link as well: the look asked for none of them.
 
 A link left behind keeps its receive buffer. So a host's session has a buffer for each link
-(`RX_POOL_BUFFERS`); an image for no operating system has two by default, and there a link that finds
-none free is read late, not lost.
+(`RX_POOL_BUFFERS`); an image for no operating system has two by default. Wherever the links that answer
+hold every buffer, another link is read only as one of them is read through: late by the calls of the
+answers left, not lost. Where the memory of a session is committed in parts, its open commits two of
+them and each other one as a link first holds it. A link whose buffer finds no memory then waits as one
+that finds none free does, and asks again.
 
 ### Its ends, and its lease
 
@@ -676,6 +695,9 @@ one link, the rule of the room holds.
 - A peer whose answers are taken so slowly that its link has no room for the length of a send's wait is
   refused by its own session. One batch of many short replies may take longer to hand than that.
 - A datagram link holds nobody back: what its socket has no room for is lost.
+- An answer longer than the longest message the session rejoins is let go of, whoever sent it: no room
+  would hold it. Its first bytes name the get, which is told `Reply lost`, and a router sends the error
+  back to whoever asked.
 - A reply that no link's read can stop before is still let go of where the hold is full, and its get told
   `Reply lost`: one of the session's own queryables or tokens, of a group's member, or passed on by the
   engine's router.

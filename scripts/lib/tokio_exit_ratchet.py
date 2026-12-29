@@ -126,18 +126,17 @@ there, where review reads it.
 `--merge` is a git merge driver (`%O %A %B`), declared for the table in `.gitattributes` as
 `merge=wz-ratchet-table`. git config keeps a driver's command, so each clone registers it once
 with `python3 scripts/lib/merge_drivers.py --install`, which registers each merge bx.toml
-declares: its command, then
-`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`.
+declares: its command, then the second half `merge_drivers.py` states.
 
 %L is the size of the conflict markers git asks the merge for: two more than the outer merge's
 where git first merges a history's two merge bases into one, so that inner merge's conflicts stay
 inside the outer conflict's ancestor part. A text merge this driver leaves is written at that size.
 
 git runs the program of our side's tree, and a branch made before --merge or --marker-size existed
-has one whose argument parser refuses it with status 2 and writes nothing: the second half then gives that
-merge git's text merge, as before, where the plain command would leave a conflict with no
-markers in a file that text merges cleanly. --merge itself ends 0 or 1, never 2. A clone that
-has not registered the driver falls back to git's text merge, as before. The landing queue's
+has one whose argument parser refuses it with status 2 and writes nothing: the second half then
+leaves git's text merge there with the path unmerged. --merge itself ends 0 or 1, never 2. A clone that
+has not registered the driver falls back to git's text merge, which `merge_drivers.py --check
+--clone` refuses. The landing queue's
 integrator installs the driver from `[land.merge.ratchet-table]` of bx.toml.
 
 ## Modes

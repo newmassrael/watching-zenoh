@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use wz_capi_port::{ScoutAsk, SessionDrive};
 use wz_host_test_support::stall::until;
 use wz_runtime_posix::host;
-use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
+use wz_session_core::ext_admit::ScoutingExtRule;
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::WhatAmI;
 
@@ -76,7 +76,6 @@ fn found_by_scouts(
             on_group: false,
             rx_verdicts: false,
             chains: ScoutingExtRule::Refuse,
-            chain_rules: ChainRules::PICO,
             wildcard: false,
             multicast_interfaces: false,
         },
@@ -169,7 +168,6 @@ fn a_peer_that_answers_and_autoconnects_passes_over_its_own_scouts() {
         on_group: false,
         rx_verdicts: false,
         chains: ScoutingExtRule::Refuse,
-        chain_rules: ChainRules::PICO,
         wildcard: false,
         multicast_interfaces: false,
     };
