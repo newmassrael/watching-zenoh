@@ -6892,8 +6892,10 @@ mod alive {
                 [] as [u64; 0],
                 "CONTROL: nothing is asked before the return"
             );
+            // The number of the member's next frame, which its JOINs state.
+            let next = std::cell::Cell::new(0);
             // The frames 0 to 2 answer the ask for tokens right ahead of `id`, the last ends it.
-            let answer = |id: u64, frames: &[u64]| {
+            let answer = |id: u64, frames: &[u8]| {
                 let token = |of, key| {
                     fx::declare_envelope_decl_token_with_interest(
                         fx::decl_token(of, 0, Some(key)),
@@ -6908,9 +6910,12 @@ mod alive {
                         2 => end(id - 1),
                         _ => end(id),
                     };
-                    let datagram = encode_frame_with_declare(*frame, fx::stamped(declare), true);
+                    let number = u64::from(next.get() + frame);
+                    let datagram = encode_frame_with_declare(number, fx::stamped(declare), true);
                     hand_in(&network, 1, MEMBER, &datagram);
                 }
+                let last = frames.last().expect("an answer of a frame at least");
+                next.set(next.get() + last + 1);
             };
             hand_in(&network, 1, MEMBER, &beacon(MEMBER));
             turns.until("CONTROL: the ask at the return", || asked().len() == 1);
@@ -6920,29 +6925,26 @@ mod alive {
             let beats = |joins: usize| {
                 for _ in 0..joins {
                     turns.for_ms(BEAT_MS);
-                    hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next.get()));
                 }
             };
             beats(2);
             turns.until("the ask for the answer with a hole", || asked().len() == 2);
+            let ends = |id: u64| {
+                let end = fx::stamped(fx::declare_envelope_decl_final_with_interest(id));
+                let datagram = encode_frame_with_declare(u64::from(next.get()), end, true);
+                hand_in(&network, 1, MEMBER, &datagram);
+                next.set(next.get() + 1);
+            };
             // The end of the first ask's answer ends none of the second's.
-            let of_the_first =
-                fx::stamped(fx::declare_envelope_decl_final_with_interest(asked()[0]));
-            let datagram = encode_frame_with_declare(0, of_the_first, true);
-            hand_in(&network, 1, MEMBER, &datagram);
+            ends(asked()[0]);
             beats(4);
             turns.until("the ask past another's end", || asked().len() == 3);
             // Its tokens are asked for once until it ends its answer to an ask, which this one is.
             let of_tokens = || token_asks_of(&network, 1);
             assert_eq!(of_tokens(), [asked()[0] - 1, asked()[1] - 1]);
             answer(asked()[2], &[0]);
-            let end = fx::stamped(fx::declare_envelope_decl_final_with_interest(asked()[2]));
-            hand_in(
-                &network,
-                1,
-                MEMBER,
-                &encode_frame_with_declare(1, end, true),
-            );
+            ends(asked()[2]);
             while asked().len() == 3 {
                 beats(1);
             }
