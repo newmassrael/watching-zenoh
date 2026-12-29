@@ -7237,7 +7237,11 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         feature = "link-admission",
         wz_holds_chains,
         all(feature = "gossip", not(wz_told_at_once)),
-        all(feature = "link-settings", wz_send_waits, not(wz_one_link))
+        all(
+            any(feature = "link-settings", feature = "link-facts"),
+            wz_send_waits,
+            not(wz_one_link)
+        )
     ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>>;
 
@@ -7614,7 +7618,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         feature = "link-admission",
         wz_holds_chains,
         all(feature = "gossip", not(wz_told_at_once)),
-        all(feature = "link-settings", wz_send_waits, not(wz_one_link))
+        all(
+            any(feature = "link-settings", feature = "link-facts"),
+            wz_send_waits,
+            not(wz_one_link)
+        )
     ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>> {
         // SAFETY: the caller's contract: the room holds the actions its placing wrote.
@@ -19108,7 +19116,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// What `read` reads of the actions of the link of the face at place `at`, which a send waits
     /// on: `None` for a group's row, whose link is no peer's, and for a face whose link went.
-    #[cfg(all(feature = "link-settings", wz_send_waits, not(wz_one_link)))]
+    #[cfg(all(
+        any(feature = "link-settings", feature = "link-facts"),
+        wz_send_waits,
+        not(wz_one_link)
+    ))]
     pub(super) fn of_waited_link<U>(
         &self,
         core: &EngineState<L, C, Abi>,
@@ -20091,6 +20103,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let held = self.answers_owed.first_at(at);
         let held = held.map(|of| answer_sender(of.rid()));
         actions.keeps_chain_of(&|kept| names_an_answer(kept) && Some(kept) != held)
+    }
+
+    /// Whether the link of the face at place `at` keeps a chain for the sends `sender` names
+    /// (`SessionLinkActions::keeps_chain_for`), asked by a sender that holds nothing of the session.
+    #[cfg(all(wz_replies_wait, wz_behind_waiters, not(wz_plans)))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn keeps_chain_at(&self, at: usize, sender: u64) -> bool {
+        self.direct.get(at).is_some_and(|face| {
+            let turn = self.place_turn();
+            let mut send = face.site.hold_send_under(turn.key());
+            let tx = send.as_mut().and_then(|send| send.tx());
+            matches!(tx, Some(RowSend { part: RowTx::Link(session) }) if session
+                .actions
+                .keeps_chain_for(sender))
+        })
     }
 
     /// Whether a link of the session keeps a chain of a reply its program is to come back with.
@@ -24009,6 +24037,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             actions.set_drops_for_room(drops);
         }
         let refused = cfg!(not(wz_in_place)) && actions.take_room_refused();
+        // The refused put has no later pass to count it on its link.
+        #[cfg(all(feature = "link-facts", not(wz_in_place)))]
+        if refused && !self.keeps_refused() {
+            actions.count_refused_lost(1);
+        }
         actions.set_room_ask(before);
         (answered, refused)
     }

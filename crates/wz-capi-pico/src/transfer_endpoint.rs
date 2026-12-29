@@ -1327,11 +1327,7 @@ mod tests {
             r#""id":"id","last":"last"}}}}},"pieces":{"order":"arrival"}}}"#,
             "\0"
         );
-        let lease_ms = 1_000;
-        let options = zext_transfer_endpoint_options_t {
-            lease_ms,
-            ..options(2)
-        };
+        let options = options(2);
         let mut storage = vec![0; PLACE_BYTES];
         // SAFETY: the endpoint is the test's own over storage that outlives it, dropped below, and
         // the rest are live locals.
@@ -1347,13 +1343,20 @@ mod tests {
                 assert_eq!(code, Z_OK);
             };
             let mut event = zext_transfer_endpoint_event_t::default();
-            let late_ms = u64::from(lease_ms) + 1;
+            let late_ms = u64::from(options.lease_ms) + 1;
             hand(0, b"drive, ", 0);
             assert_eq!(zext_transfer_endpoint_poll(this, late_ms), Z_OK);
             let told = zext_transfer_endpoint_next_event(this, &mut event);
             assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_FAILED));
             assert_eq!(event.failure, ZEXT_TRANSFER_FAILURE_LEASE);
             hand(1, b"ready", late_ms);
+            // Told once more, as what was passed over may have been another message.
+            let told = zext_transfer_endpoint_next_event(this, &mut event);
+            assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_FAILED));
+            assert_eq!(
+                (event.failure, event.bytes),
+                (ZEXT_TRANSFER_FAILURE_LEASE, 0)
+            );
             let told = zext_transfer_endpoint_next_event(this, &mut event);
             assert_ne!(told, Z_OK, "{:?}", event.kind);
             hand(1, b"stop", late_ms);

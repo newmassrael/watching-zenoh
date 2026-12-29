@@ -3254,10 +3254,13 @@ fn what_waits_for_room_runs_once_the_replies_held_left() {
 /// past those held for a link that takes nothing is refused at once, as in a callback. The CONTROL
 /// is the same reply made by the thread that ends the answer, outside the run, which waits. Turned
 /// red by a run that is no delivery of its session's (`Session::run_answered`), where one link that
-/// takes nothing holds up what the run does for the others. In a form that writes no plan no reply
-/// waits
-/// ([`a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_plan_is_written`]).
-#[cfg(all(wz_owes_answers, wz_plans, feature = "replay-cache"))]
+/// takes nothing holds up what the run does for the others. On one link of one thread no reply waits
+/// ([`a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_on_one_link_of_one_thread`]).
+#[cfg(all(
+    wz_owes_answers,
+    any(wz_plans, wz_replies_wait),
+    feature = "replay-cache"
+))]
 #[test]
 fn what_an_answers_end_runs_waits_for_no_room() {
     use wz_capi_port::AfterAnswer;
@@ -4245,19 +4248,19 @@ fn a_kept_query_answered_once_its_link_has_room_sends_every_reply() {
     });
 }
 
-/// In a form that writes no plan, a query its callback keeps, answered from outside the read while
+/// In a form of one thread and one link, a query its callback keeps, answered from outside the read while
 /// the session's link to the router takes no bytes, has its replies kept as the reader's are: each
 /// kept reply answered `Ok`, the one past them refused to the program and counted, and the link
 /// stays up; once the link takes bytes again every reply answered `Ok` reaches the router, the
 /// Final after them. CONTROL: each reply before the refused one is answered `Ok`. Turned red by a
 /// writer of that form that sends its reply as one that may wait (`Session::send_reply`), whose
-/// refusal for want of room nobody reads: the reply is answered `Ok` and never sent. A form that
-/// writes plans waits for room with nothing held instead, which a test that steps the session
-/// from the thread that waits cannot give it.
-#[cfg(not(wz_plans))]
+/// refusal for want of room nobody reads: the reply is answered `Ok` and never sent. Every other form
+/// waits for room with nothing held instead
+/// ([`a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held`]).
+#[cfg(not(any(wz_plans, wz_replies_wait)))]
 #[cfg(wz_owes_answers)]
 #[test]
-fn a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_plan_is_written() {
+fn a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_on_one_link_of_one_thread() {
     /// More replies than a link's batch and the replies held take together.
     const REPLIES_AT_MOST: usize = 1000;
     each_seed(|seed| {
@@ -4400,7 +4403,7 @@ fn an_answer_takes_no_slot_of_the_plans() {
     });
 }
 
-/// Where the build writes plans, a query its callback keeps, answered from outside the read while
+/// Where a reply may wait, a query its callback keeps, answered from outside the read while
 /// the session's link to the router takes no bytes, waits for the link's room with nothing of the
 /// session held: every reply is answered `Ok`, none refused to the program, the one that found no
 /// room is written once the link reads again, and every reply reaches the router, the Final after
@@ -4408,7 +4411,12 @@ fn an_answer_takes_no_slot_of_the_plans() {
 /// that wait. Turned red by an answer that gives up a reply its link had no room for where its
 /// writer waits for room (`Session::answer_on`), by one that holds the session across its wait, or by
 /// one its link took counted lost all the same (`SendWait::says_no_leg`).
-#[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    any(wz_plans, wz_replies_wait),
+    wz_owes_answers
+))]
 #[test]
 fn a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held() {
     /// More replies than a link's batch and the replies held take together.
