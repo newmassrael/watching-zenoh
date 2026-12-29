@@ -5311,6 +5311,151 @@ fn a_narrow_sessions_queries_are_asked_under_ids_of_the_agreed_size() {
     );
 }
 
+/// Bytes of a key arena with room beside its keys for what a session keeps of its narrow ids.
+#[cfg(feature = "storage-profile")]
+const ROOMY_KEY_BYTES: usize = 128 * 1024;
+
+/// A query of narrow tables, asked of the link at `at`.
+#[cfg(feature = "storage-profile")]
+fn narrow_query(tables: &mut LatchedTables, at: usize) -> Result<GetBegun, RegisterError> {
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: 1,
+            },
+            latched(1),
+        )
+        .map_err(|refused| refused.why)?;
+    assert!(tables.owe_leg(get.handle, at, crate::get_legs::LegOwes::Final));
+    Ok(get)
+}
+
+/// `get` ends at its deadline with its links' Finals still owed, and its row goes.
+#[cfg(feature = "storage-profile")]
+fn unanswered(tables: &mut LatchedTables, get: GetBegun) -> u32 {
+    assert!(tables.time_out_get(get.handle));
+    assert!(tables.cancel_get(get.handle, |_| {}).is_some());
+    get.asked
+}
+
+/// The Final of the query asked under `asked` comes from the link at `at`.
+#[cfg(feature = "storage-profile")]
+fn final_comes(tables: &mut LatchedTables, asked: u32, at: usize) -> Option<LegEnded> {
+    tables.answer_leg(get_of_request(asked).expect("an id that names a row"), at)
+}
+
+/// Queries asked of the link at `at` one after another, each answered before the next: the id each
+/// of `many` was asked under.
+#[cfg(feature = "storage-profile")]
+fn answered_ids(tables: &mut LatchedTables, at: usize, many: usize) -> Vec<u32> {
+    let mut ids = Vec::new();
+    for _ in 0..many {
+        let get = narrow_query(tables, at).expect("an id is free");
+        assert_eq!(final_comes(tables, get.asked, at), Some(LegEnded::Over));
+        assert!(tables.cancel_get(get.handle, |_| {}).is_some());
+        ids.push(get.asked);
+    }
+    ids
+}
+
+/// An id of eight bits whose query ended before its link's Final came is given to no query until
+/// that Final comes, or the link ends; the ids of the others go round meanwhile. A Final of another
+/// link gives none back, nor does the loss of one. Turned red by an id given while the Final of an
+/// earlier query of it may still come (`SessionTables::narrow_request`).
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_narrow_id_whose_final_never_came_is_asked_under_no_later_query() {
+    use crate::wire_id::RequestIdBits;
+    let mut tables = placed::<Latched>(&rows(), ROOMY_KEY_BYTES).0;
+    tables.keep_requests_to(RequestIdBits::Eight);
+    let round = usize::from(u8::MAX);
+    let first = narrow_query(&mut tables, 3).expect("the first");
+    let first = unanswered(&mut tables, first);
+    let without = |ids: &[u32], id: u32| !ids.contains(&id);
+    assert!(without(&answered_ids(&mut tables, 3, 2 * round), first));
+    assert_eq!(final_comes(&mut tables, first, 4), None);
+    tables.lose_face_legs(4);
+    assert!(without(&answered_ids(&mut tables, 3, round), first));
+    assert_eq!(final_comes(&mut tables, first, 3), None, "no get stands");
+    assert!(
+        answered_ids(&mut tables, 3, round).contains(&first),
+        "its Final came"
+    );
+
+    let second = narrow_query(&mut tables, 3).expect("another");
+    let second = unanswered(&mut tables, second);
+    assert!(without(&answered_ids(&mut tables, 3, round), second));
+    tables.lose_face_legs(3);
+    assert!(
+        answered_ids(&mut tables, 3, round).contains(&second),
+        "its link ended"
+    );
+}
+
+/// A Final that comes between a query's end and its row's going gives the id back as one that comes
+/// after both. Turned red by a Final the ended row lets pass (`SessionTables::settle_leg`), whose
+/// leg is then owed for ever.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_final_that_comes_as_its_query_ends_leaves_the_narrow_id_free() {
+    use crate::wire_id::RequestIdBits;
+    let mut tables = placed::<Latched>(&rows(), ROOMY_KEY_BYTES).0;
+    tables.keep_requests_to(RequestIdBits::Eight);
+    let get = narrow_query(&mut tables, 3).expect("the first");
+    assert!(tables.time_out_get(get.handle));
+    assert_eq!(
+        final_comes(&mut tables, get.asked, 3),
+        None,
+        "it ended before"
+    );
+    assert!(tables.cancel_get(get.handle, |_| {}).is_some());
+    let ids = answered_ids(&mut tables, 3, usize::from(u8::MAX));
+    assert!(ids.contains(&get.asked), "nothing more is to come under it");
+}
+
+/// Once the Final of every id's query is still to come, a query is refused as one a full table has no
+/// row for, and one Final gives its id to the next. Turned red by a query asked under an id whose
+/// answer may still come.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_query_is_refused_while_an_answer_may_come_under_every_narrow_id() {
+    use crate::wire_id::RequestIdBits;
+    let mut tables = placed::<Latched>(&rows(), ROOMY_KEY_BYTES).0;
+    tables.keep_requests_to(RequestIdBits::Eight);
+    for asked in 1..=u32::from(u8::MAX) {
+        let get = narrow_query(&mut tables, 0).expect("an id is free");
+        assert_eq!(get.asked, asked, "CONTROL: each id once");
+        unanswered(&mut tables, get);
+    }
+    assert_eq!(narrow_query(&mut tables, 0), Err(RegisterError::TableFull));
+    assert_eq!(final_comes(&mut tables, 7, 0), None);
+    assert_eq!(narrow_query(&mut tables, 0).map(|get| get.asked), Ok(7));
+}
+
+/// The same of ids of sixteen bits, over a whole round of them. The ids are kept free of by the
+/// block of them their high byte names. Turned red as the test of eight bits is.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_sixteen_bit_id_whose_final_never_came_is_asked_under_no_later_query() {
+    use crate::wire_id::RequestIdBits;
+    const ROUND: usize = 0xFF00;
+    let mut tables = placed::<Latched>(&rows(), ROOMY_KEY_BYTES).0;
+    tables.keep_requests_to(RequestIdBits::Sixteen);
+    let _ = answered_ids(&mut tables, 0, 0x3FF);
+    let first = narrow_query(&mut tables, 3).expect("the first");
+    let first = unanswered(&mut tables, first);
+    assert!(first > u32::from(u8::MAX), "CONTROL: past eight bits");
+    assert!(!answered_ids(&mut tables, 3, ROUND).contains(&first));
+    assert_eq!(final_comes(&mut tables, first, 3), None);
+    assert!(
+        answered_ids(&mut tables, 3, ROUND).contains(&first),
+        "its Final came"
+    );
+}
+
 /// The narrowest link sizes the ids, and a wider one that comes up after it changes nothing.
 /// Turned red by the size of the last link up.
 #[test]
@@ -5531,7 +5676,8 @@ fn a_full_get_table_refuses_and_hands_the_callback_back() {
 
 /// A session begins as many gets as it is asked for, one after another, however long it stands: with
 /// room for one get at a time, each of far more gets than a row's handle tells apart is begun and
-/// found by the request its legs carry. Turned red by a table whose rows are spent for good
+/// found by the request its legs carry, which no other get is asked under until every row served as
+/// many as a handle tells apart. Turned red by a table whose rows are spent for good
 /// (`slot_map`'s `Core::revive`), which refuses every get past its rows' 65536th each as
 /// full, with none pending.
 #[test]
@@ -5543,6 +5689,9 @@ fn a_session_goes_on_beginning_gets_past_every_generation_of_its_rows() {
         },
         64,
     );
+    // The gets the build's rows serve before an id is asked under again.
+    let round = (PENDING_GET_ROWS as u64) << 16;
+    let mut ids = std::collections::HashSet::new();
     for n in 0..(1 << 17) + 1_u32 {
         let get = tables
             .begin_get(
@@ -5557,6 +5706,11 @@ fn a_session_goes_on_beginning_gets_past_every_generation_of_its_rows() {
             .unwrap_or_else(|refused| panic!("get {n} is refused: {:?}", refused.why));
         let found = tables.pending_get(get.request()).map(|(row, _)| row);
         assert_eq!(found, Some(get.handle), "get {n}");
+        assert_eq!(
+            ids.insert(get.asked),
+            u64::from(n) < round,
+            "get {n}: each id once a round"
+        );
         assert!(matches!(
             tables.cancel_get(get.handle, |_| {}),
             Some(Removal::Taken(_))
