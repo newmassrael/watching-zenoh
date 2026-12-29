@@ -2069,6 +2069,10 @@ pub struct SiteFacts {
     /// ([`FaceSite::stands_behind_chain`]): written under the face's place, read by the read.
     #[cfg(any(feature = "listen", feature = "std"))]
     behind_chain: crate::atomic::AtomicBool,
+    /// Whether the stack under the link placed may name a time to be stepped at, which moves with no
+    /// tell ([`Self::keeps_timer`]): written with the wait's words, by their teller.
+    #[cfg(wz_link_steps)]
+    timed: crate::atomic::AtomicBool,
     /// Whether a teller is in (`Self::one_teller`): a debug build's check of the read's rule.
     #[cfg(debug_assertions)]
     telling: crate::atomic::AtomicBool,
@@ -2116,6 +2120,8 @@ impl SiteFacts {
             no_progress_us: AtomicU32::new(0),
             wait_seq: AtomicU32::new(0),
             wait_words: [AtomicU32::new(0), AtomicU32::new(0)],
+            #[cfg(wz_link_steps)]
+            timed: crate::atomic::AtomicBool::new(false),
             #[cfg(debug_assertions)]
             telling: crate::atomic::AtomicBool::new(false),
         }
@@ -2293,8 +2299,7 @@ impl SiteFacts {
         let told = self.wait_seq.load(Ordering::Acquire);
         let word = self.read.load(Ordering::Acquire);
         let plain = self.rests_at(word);
-        // A stack's own timer moves with no tell.
-        let plain = plain && !cfg!(wz_link_steps) && told & 1 == 0;
+        let plain = plain && told & 1 == 0 && !self.keeps_timer();
         RowLook {
             established: word & READ_ESTABLISHED != 0,
             holds: !plain && self.read().holds_input && self.placed_wait() != PlacedWait::None,
@@ -2309,7 +2314,32 @@ impl SiteFacts {
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
     pub fn stands_at_rest(&self) -> bool {
-        self.tells_standing() && self.rests_at(READ_ESTABLISHED) && !cfg!(wz_link_steps)
+        self.tells_standing() && self.rests_at(READ_ESTABLISHED) && !self.keeps_timer()
+    }
+
+    /// Whether the stack under the link placed may name a time to be stepped at
+    /// (`SessionDatagramLink::step_due_ms`), so its entry is asked for at each wait and the row never
+    /// rests: a link placed is taken for one until its placer says it keeps none
+    /// ([`Self::tell_untimed`]), and a row with no link keeps none.
+    #[inline(always)]
+    pub fn keeps_timer(&self) -> bool {
+        #[cfg(wz_link_steps)]
+        {
+            self.timed.load(Ordering::Relaxed)
+        }
+        #[cfg(not(wz_link_steps))]
+        {
+            false
+        }
+    }
+
+    /// Tell that the stack under the link placed keeps no timer
+    /// (`SessionDatagramLink::keeps_timer`), by the holder of the face's read once it told the
+    /// link's wait ([`Self::tell_wait`]).
+    pub fn tell_untimed(&self) {
+        let _one = self.one_teller();
+        #[cfg(wz_link_steps)]
+        self.timed.store(false, Ordering::Relaxed);
     }
 
     /// Whether the link is waited on for its input alone, the read's word being `word`: nothing
@@ -2358,8 +2388,7 @@ impl SiteFacts {
             }
             Some(_) => false,
         };
-        // A stack's own timer moves with no tell.
-        let plain = plain && !cfg!(wz_link_steps);
+        let plain = plain && !self.keeps_timer();
         RowRead {
             at,
             told: plain.then_some(told),
@@ -2394,6 +2423,8 @@ impl SiteFacts {
         let [low, high] = &self.wait_words;
         low.store(word as u32, Ordering::Relaxed);
         high.store((word >> 32) as u32, Ordering::Relaxed);
+        #[cfg(wz_link_steps)]
+        self.timed.store(word != 0, Ordering::Relaxed);
         self.wait_seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 
@@ -3500,9 +3531,10 @@ fn row_entry<R: SiteRow>(
         PlacedWait::On(on) => Some(on),
     };
     let look = look_of(facts, site_tells::<R>());
-    // The stack's timer is read only of a link the wait would name.
+    // The stack's timer is read only of a link the wait would name, whose stack may keep one.
     #[cfg(wz_link_steps)]
     let left_ms = on
+        .filter(|_| facts.keeps_timer())
         .filter(|_| !matches!(look, WireLook::HoldsInput | WireLook::WaitsForBuffer))
         .and_then(|_| step_due_ms());
     Some(FaceEntry::of(
@@ -9727,6 +9759,11 @@ mod tests {
         fn fact_step_due_ms(&self) -> Option<u64> {
             None
         }
+
+        #[cfg(wz_link_steps)]
+        fn fact_keeps_timer(&self) -> bool {
+            false
+        }
     }
 
     struct ApartFace {
@@ -12824,14 +12861,20 @@ mod tests {
     /// is held input only while the row names a wait. The walk that reads the entry tells its count
     /// where the look does. Turned red by a look or a walk that tells a count for a link its facts
     /// say more of, or a tell that leaves the count as it was.
-    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+    #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
     fn a_rows_look_tells_its_entry_while_its_input_alone_is_waited_on() {
         let facts = SiteFacts::new();
         let walked = |facts: &SiteFacts| {
             let entry = || {
                 let on = Some(WaitOn::Socket(3));
-                Some(FaceEntry::of(0, look_of(facts, true), on))
+                Some(FaceEntry::of(
+                    0,
+                    look_of(facts, true),
+                    on,
+                    #[cfg(wz_link_steps)]
+                    None,
+                ))
             };
             facts.read_counted(0, entry).told
         };
@@ -12839,6 +12882,7 @@ mod tests {
         assert!(!none.holds && !none.established);
         let none = none.told.expect("a row with no link names nothing");
         facts.tell_wait(Some(WaitOn::Socket(3)));
+        facts.tell_untimed();
         facts.tell(ReadFacts {
             established: true,
             ..ReadFacts::default()
@@ -12897,7 +12941,7 @@ mod tests {
     /// wait is kept by (`FacesNamed`) sums the rows' counts, and a count set back would let the
     /// sum come to what it was with another link in the row. Turned red by a place cleared, a wait
     /// ended or a link placed that writes the count anew.
-    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+    #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
     fn a_rows_count_only_rises_over_the_links_it_is_given() {
         let facts = SiteFacts::new();
@@ -12905,6 +12949,7 @@ mod tests {
         let mut last = count(&facts);
         for handle in [3, 4, 3] {
             facts.tell_wait(Some(WaitOn::Socket(handle)));
+            facts.tell_untimed();
             let placed = count(&facts);
             assert!(placed > last, "the link of {handle} moves the count on");
             facts.end_wait();
@@ -12945,14 +12990,10 @@ mod tests {
                 assert_eq!(facts.read(), told);
                 let look = facts.look_row();
                 assert_eq!(look.established, told.established, "{told:?}");
-                let owes = set(1) || set(2) || set(3) || set(4) || set(6) || cfg!(wz_link_steps);
+                let owes = set(1) || set(2) || set(3) || set(4) || set(6);
                 assert_eq!(look.told.is_none(), owes, "{told:?}");
                 let stands = facts.stands_at_rest();
-                assert_eq!(
-                    stands,
-                    told == ReadFacts::STANDING && !cfg!(wz_link_steps),
-                    "{told:?}"
-                );
+                assert_eq!(stands, told == ReadFacts::STANDING, "{told:?}");
                 assert!(
                     !stands || look.told.is_some(),
                     "{told:?}: as a look reads it"
@@ -12960,7 +13001,7 @@ mod tests {
                 stood += usize::from(stands);
             }
         }
-        assert_eq!(stood, usize::from(!cfg!(wz_link_steps)));
+        assert_eq!(stood, 1);
         facts.tell(ReadFacts::STANDING);
         #[cfg(wz_link_owes)]
         {
@@ -12976,11 +13017,46 @@ mod tests {
             assert!(!facts.stands_at_rest(), "input was sorted for it");
             facts.take_sorted();
         }
-        assert_eq!(
-            facts.stands_at_rest(),
-            !cfg!(wz_link_steps),
-            "and it rests again"
-        );
+        assert!(facts.stands_at_rest(), "and it rests again");
+    }
+
+    /// A link placed whose stack may keep a timer has its entry read and that timer asked for at
+    /// every wait, and never rests; one that keeps none rests as in a build with no such stack, and is
+    /// asked nothing. Each link the row is given is judged by what was told of it alone, over an end
+    /// and a placing anew in either order, and a row with no link keeps none. Turned red by a timer
+    /// told past its link's end (`SiteFacts::write_wait`), by a link untold taken for one that keeps
+    /// none, or by a stack asked though it keeps none (`row_entry`).
+    #[cfg(all(wz_link_steps, any(feature = "listen", feature = "group")))]
+    #[test]
+    fn a_row_asks_the_timer_of_the_link_that_keeps_one_and_of_no_other() {
+        let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
+        let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
+        let facts = site.facts();
+        let asked = core::cell::Cell::new(0);
+        let reads = |timed: bool| {
+            let before = asked.get();
+            let read = read_row_by(&row, 0, || {
+                asked.set(asked.get() + 1);
+                Some(7)
+            });
+            assert_eq!(facts.keeps_timer(), timed);
+            assert_eq!(asked.get() - before, usize::from(timed), "asked");
+            assert_eq!(facts.look_row().told.is_none(), timed, "a look");
+            assert_eq!(read.told.is_none(), timed, "a walk");
+            assert_eq!(facts.stands_at_rest(), !timed, "a turn");
+            read.entry.and_then(|entry| entry.stack_left_us())
+        };
+        facts.tell(ReadFacts::STANDING);
+        assert_eq!(reads(false), None, "a row with no link");
+        for timed in [true, false, false, true, true, false] {
+            facts.tell_wait(Some(crate::session_drive::WaitOn::Socket(3)));
+            if !timed {
+                facts.tell_untimed();
+            }
+            assert_eq!(reads(timed), timed.then_some(7_000));
+            facts.end_wait();
+            assert_eq!(reads(false), None, "its link went");
+        }
     }
 
     /// A link's node told twice fails a debug build: it is told once for each link the place is
@@ -17989,19 +18065,19 @@ mod tests {
     #[cfg(all(feature = "model", any(unix, windows)))]
     mod searches {
         use super::*;
-        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+        #[cfg(any(feature = "listen", feature = "group"))]
         use crate::atomic::AtomicUsize;
         use wz_host_sync::model::{check, check_with, scope, Search};
         use wz_host_sync::Parker;
 
         /// What a reader keeps of its wait from one gather to the next.
-        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+        #[cfg(any(feature = "listen", feature = "group"))]
         struct Gathered {
             rows: WaitRows,
             kept: FacesNamed,
         }
 
-        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+        #[cfg(any(feature = "listen", feature = "group"))]
         impl Gathered {
             /// The wait over the first `reach` of `facts`, gathered as a read's is: one look at
             /// each row, counted at the place `at` answers for it, then the entries where the looks
@@ -18019,7 +18095,13 @@ mod tests {
                                 PlacedWait::OwnLoop => None,
                                 PlacedWait::On(on) => Some(on),
                             };
-                            Some(FaceEntry::of(row, look_of(facts, false), on))
+                            Some(FaceEntry::of(
+                                row,
+                                look_of(facts, false),
+                                on,
+                                #[cfg(wz_link_steps)]
+                                None,
+                            ))
                         })
                     })
                 });
@@ -18031,12 +18113,13 @@ mod tests {
         /// the walk before that row and places another link in the first, then rings the reader's
         /// wake: whatever the gather met, the one after the ring waits on the link placed, and the
         /// session's own entry stays. `at` is the place a row's look is counted at.
-        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+        #[cfg(any(feature = "listen", feature = "group"))]
         fn the_wait_after_a_ring_names_the_links_that_stand(at: fn(usize) -> usize) {
             check(move || {
                 let facts = [SiteFacts::new(), SiteFacts::new()];
                 for (facts, handle) in facts.iter().zip([3, 4]) {
                     facts.tell_wait(Some(WaitOn::Socket(handle)));
+                    facts.tell_untimed();
                 }
                 let reach = AtomicUsize::new(facts.len());
                 let rung = Parker::new();
@@ -18052,6 +18135,7 @@ mod tests {
                         facts[1].end_wait();
                         reach.store(1, Ordering::Release);
                         facts[0].tell_wait(Some(WaitOn::Socket(5)));
+                        facts[0].tell_untimed();
                         rung.unpark();
                     });
                     reader.gather(&facts, &reach, at);
@@ -18067,7 +18151,7 @@ mod tests {
         /// every order of the two threads: the rows told more, or the walk reached less far, so the
         /// gather after the ring reads the entries anew. Turned red by a gather that notes what the
         /// rows told after it read their entries (`gather_faces`).
-        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+        #[cfg(any(feature = "listen", feature = "group"))]
         #[test]
         fn a_link_placed_beside_a_gather_is_waited_on_after_its_ring() {
             the_wait_after_a_ring_names_the_links_that_stand(|row| row);
@@ -18076,7 +18160,7 @@ mod tests {
         /// CONTROL of the test above: with the counts summed and how far the walk reached left out,
         /// the row that went takes from the sum what the other's tell adds, and the search finds the
         /// order in which the reader waits on the links that went.
-        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_link_steps)))]
+        #[cfg(any(feature = "listen", feature = "group"))]
         #[test]
         #[should_panic(expected = "the links that stand")]
         fn a_sum_of_the_counts_alone_loses_a_link_placed_as_another_went() {
