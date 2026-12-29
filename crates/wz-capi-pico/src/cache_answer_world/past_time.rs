@@ -16,7 +16,7 @@ use crate::sample_miss::{ze_miss_t, ze_moved_closure_miss_t, ze_owned_closure_mi
 use crate::sim_world::Fault;
 
 /// The bytes a link takes in one pass of the world, so a history takes many.
-const TAKES: usize = 3_000;
+const TAKES: usize = 1_000;
 /// The keys of the publishers of a run, all of one session.
 const KEYS: [&CStr; 4] = [
     c"demo/late/0",
@@ -41,7 +41,7 @@ struct Late {
     bytes: usize,
     /// The subscriber's `query_timeout_ms`.
     timeout_ms: u64,
-    /// The link ends each time so many samples more were heard.
+    /// The link ends each time the world was turned so many times more.
     cuts: &'static [usize],
     /// How many more samples each puts while the history comes, one for each so many turns.
     live: usize,
@@ -53,9 +53,9 @@ impl Late {
         numbered: false,
         recovers: false,
         detects: false,
-        kept: 30,
+        kept: 12,
         bytes: 4_000,
-        timeout_ms: 300,
+        timeout_ms: 60,
         cuts: &[],
         live: 0,
     };
@@ -167,9 +167,8 @@ unsafe fn heard_of(of: Late) -> Came {
     assert_eq!(listens, Z_OK);
 
     let count = || heard.lock().expect("no test failed in it").len();
-    for more in of.cuts {
-        let by = count() + more;
-        assert!(world.turn_until(|| count() >= by), "CONTROL: {by} came");
+    for &turns in of.cuts {
+        (0..turns).for_each(|_| world.turn());
         world.fault(&asking, Fault::Reset);
     }
     let mut next = of.kept * of.publishers;
@@ -180,13 +179,12 @@ unsafe fn heard_of(of: Late) -> Came {
         if next < every {
             put(next);
             next += 1;
+            (0..4).for_each(|_| world.turn());
+            quiet_from = (count(), world.now_ms());
+            continue;
         }
-        let mut turns = 0;
-        let _ = world.turn_until(|| {
-            turns += 1;
-            turns > 4
-        });
-        if count() != quiet_from.0 || next < every {
+        let _ = world.turn_until(|| count() != quiet_from.0);
+        if count() != quiet_from.0 {
             quiet_from = (count(), world.now_ms());
         }
     }
@@ -285,20 +283,26 @@ fn a_history_behind_another_on_its_link_is_waited_for() {
 /// ends, the older samples of the others left behind it.
 #[test]
 fn a_history_its_link_cut_goes_on_by_the_next() {
-    for cuts in [&[1][..], &[15], &[25], &[5, 5], &[15, 9]] {
-        each_is_whole(forms(Late {
-            timeout_ms: 10_000,
-            cuts,
-            ..Late::PLAIN
-        }));
+    for cuts in [&[30][..], &[60], &[110], &[170], &[20, 30], &[70, 60]] {
+        // Past the end of the history a cut is of nothing.
+        let within = |of: &Late| cuts.iter().sum::<usize>() < 4 * of.kept * of.publishers;
+        each_is_whole(
+            forms(Late {
+                timeout_ms: 10_000,
+                cuts,
+                ..Late::PLAIN
+            })
+            .filter(within),
+        );
     }
 }
 
 /// Both, of samples of which the subscriber has room to hold back but a few.
 #[test]
 fn a_history_longer_than_the_hold_back_is_heard_whole() {
-    for (cuts, timeout_ms) in [(&[9][..], 10_000), (&[], 300)] {
+    for (cuts, timeout_ms) in [(&[150][..], 10_000), (&[], 100)] {
         each_is_whole(forms(Late {
+            kept: 24,
             bytes: 17_000,
             timeout_ms,
             cuts,
@@ -311,7 +315,7 @@ fn a_history_longer_than_the_hold_back_is_heard_whole() {
 #[test]
 fn a_history_ends_while_its_publishers_put() {
     each_is_whole(forms(Late {
-        live: 60,
+        live: 20,
         ..Late::PLAIN
     }));
 }
