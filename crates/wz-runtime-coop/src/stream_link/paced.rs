@@ -72,6 +72,11 @@ pub(super) struct Paced {
     /// Whether the socket had no room for the first kept frame when it was last offered it.
     #[cfg(feature = "multicast-send-hold")]
     refused: Cell<bool>,
+    /// Whether a frame the socket had no room for is offered again once it has (`app-link`), which
+    /// the read of the link waits for, and not at the tick. No session paces such a link
+    /// (`SessionLinks::GROUPS_HOLD`), so nothing it keeps has a time of its own.
+    #[cfg(feature = "app-link")]
+    by_room: Cell<bool>,
 }
 
 impl Paced {
@@ -87,6 +92,8 @@ impl Paced {
             holds: Cell::new(false),
             #[cfg(feature = "multicast-send-hold")]
             refused: Cell::new(false),
+            #[cfg(feature = "app-link")]
+            by_room: Cell::new(false),
         }
     }
 
@@ -99,6 +106,12 @@ impl Paced {
     ))]
     pub(super) fn hold_refused(&self, holds: bool) {
         self.holds.set(holds);
+    }
+
+    /// Offer what the socket had no room for again once it has, where `by_room`.
+    #[cfg(all(feature = "app-link", feature = "alloc", not(feature = "session-slot")))]
+    pub(super) fn offer_by_room(&self, by_room: bool) {
+        self.by_room.set(by_room);
     }
 
     /// Whether the link keeps a frame its socket had no room for.
@@ -199,13 +212,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// When the first frame kept is due (`BoxedLinkDriver::paced_due_us`): one the socket had no
-    /// room for is offered again at the tick a link is served by.
+    /// room for is offered again at the tick a link is served by, or at no time
+    /// (`NO_DUE`) where the link says it owes its stack a write until the socket has room
+    /// ([`Self::keeps_refused`]).
     pub(crate) fn paced_due_us(&self) -> Option<u64> {
         let peer = self.datagram()?;
         let first = peer.paced.front()?;
         let told_us = peer.paced.told_us.get();
         #[cfg(feature = "multicast-send-hold")]
         if peer.paced.refused() {
+            #[cfg(feature = "app-link")]
+            if peer.paced.by_room.get() {
+                return Some(wz_session_core::due_word::NO_DUE);
+            }
             const TICK_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
             return Some(told_us.saturating_add(TICK_US));
         }
@@ -260,6 +279,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 self.let_go_kept(peer, first);
             }
         }
+        // Nothing is kept for the socket's room any more.
+        self.keeps_refused(peer, None);
+    }
+
+    /// Whether `outcome`, of the first frame's offer to the socket, leaves the frame kept
+    /// ([`Paced::keeps_refused`]), told the send half where the link's reader is to wait for the
+    /// socket's room (`TxHold::note_for_room`).
+    fn keeps_refused(&self, peer: &DatagramPeer, outcome: Option<LinkSendOutcome>) -> bool {
+        #[cfg(feature = "app-link")]
+        let before = peer.paced.refused();
+        let kept = peer.paced.keeps_refused(outcome);
+        #[cfg(feature = "app-link")]
+        if kept != before && peer.paced.by_room.get() {
+            self.tx.hold().note_for_room(kept);
+        }
+        kept
     }
 
     /// Offer the first kept frame `frame` to the socket, and let go of it unless the link holds it
@@ -274,7 +309,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             .read(frame.slot, start, len, |bytes| {
                 self.send_datagram(peer, bytes)
             });
-        if peer.paced.keeps_refused(written) {
+        if self.keeps_refused(peer, written) {
             return false;
         }
         self.let_go_kept(peer, frame);
@@ -338,7 +373,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 .hold()
                 .region()
                 .read(slot, start, len, |bytes| self.send_datagram(peer, bytes));
-            if !peer.paced.keeps_refused(written) {
+            if !self.keeps_refused(peer, written) {
                 peer.paced.pacer.set(pacer);
                 self.tx.hold().ring_moves().abort(slot);
                 return Some(written.unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize)));

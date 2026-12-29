@@ -368,8 +368,14 @@ impl Drop for Unanswered<'_> {
 pub enum Sent {
     /// The program took this many bytes.
     Took(usize),
-    /// It took none now: it would block, the link is not up yet, or another call is out on it.
+    /// It took none now: it would block, or the link is not up yet.
     NotNow,
+    /// It was not offered them: another thread's call is out on the link, whose end wakes the
+    /// waker given. The link may have room.
+    Behind,
+    /// It was not offered them: the calling thread is inside another call on the link, whose end it
+    /// may not wait for.
+    Within,
     /// The calling thread may not call the program of a transport bound to another thread.
     NotHere,
     /// The link is closing or closed.
@@ -802,25 +808,32 @@ impl AppTransport {
     /// On a thread that may not call the program nothing of the link is
     /// marked and the program is not called ([`Sent::NotHere`]).
     pub fn send_once(&self, link: LinkHandle, bytes: &[u8]) -> Sent {
+        self.send_by(link, bytes, None)
+    }
+
+    /// [`Self::send_once`] with the `waker` woken as the link takes a send again, kept where it does
+    /// not now: another thread's call out on it returned ([`Sent::Behind`]), or room came.
+    pub fn send_by(&self, link: LinkHandle, bytes: &[u8], waker: Option<&Waker>) -> Sent {
         let word = if NAMES_CALLER { self.caller() } else { 0 };
         loop {
             let gate = self.with(|table| {
                 if !self.may_send_as(word) {
                     return None;
                 }
-                let gate = table.begin_send_by(link, word, None);
+                let gate = table.begin_send_by(link, word, waker);
                 if matches!(gate, SendGate::Go(_)) {
                     self.called();
                 }
-                Some(gate)
+                let within = gate == SendGate::Busy && table.is_calling(link, word);
+                Some((gate, within))
             });
             let ticket = match gate {
                 None => return Sent::NotHere,
-                Some(SendGate::Go(ticket)) => ticket,
-                Some(SendGate::Closed) => return Sent::Closed,
-                Some(SendGate::Blocked | SendGate::Opening | SendGate::Busy) => {
-                    return Sent::NotNow
-                }
+                Some((SendGate::Go(ticket), _)) => ticket,
+                Some((SendGate::Closed, _)) => return Sent::Closed,
+                Some((SendGate::Busy, true)) => return Sent::Within,
+                Some((SendGate::Busy, false)) => return Sent::Behind,
+                Some((SendGate::Blocked | SendGate::Opening, _)) => return Sent::NotNow,
             };
             let out = self.unanswered(link, None);
             let answer = self.port.send(link, bytes);
@@ -1020,19 +1033,19 @@ pub const TRANSPORT_STORAGE_BYTES: usize = 200;
 
 /// Where a transport lies ([`StorageHold::place`]): storage of the program's, which the transport
 /// and the count of its holds lie in until the last hold goes; the program's drop then says it is
-/// the program's again.
+/// the program's again. An ABI whose programs are compiled with another size states its `WORDS`.
 #[cfg(target_has_atomic = "ptr")]
 #[repr(C)]
-pub struct TransportStorage {
-    words: UnsafeCell<[u64; TRANSPORT_STORAGE_BYTES / 8]>,
+pub struct TransportStorage<const WORDS: usize = { TRANSPORT_STORAGE_BYTES / 8 }> {
+    words: UnsafeCell<[u64; WORDS]>,
 }
 
 #[cfg(target_has_atomic = "ptr")]
-impl TransportStorage {
+impl<const WORDS: usize> TransportStorage<WORDS> {
     /// Storage all zero.
     pub const fn new() -> Self {
         Self {
-            words: UnsafeCell::new([0; TRANSPORT_STORAGE_BYTES / 8]),
+            words: UnsafeCell::new([0; WORDS]),
         }
     }
 }
@@ -1040,10 +1053,10 @@ impl TransportStorage {
 // SAFETY: the storage is written only through the transport placed in it, which is `Sync`, and at
 // its place, before any hold of it exists.
 #[cfg(target_has_atomic = "ptr")]
-unsafe impl Sync for TransportStorage {}
+unsafe impl<const WORDS: usize> Sync for TransportStorage<WORDS> {}
 
 #[cfg(target_has_atomic = "ptr")]
-impl Default for TransportStorage {
+impl<const WORDS: usize> Default for TransportStorage<WORDS> {
     fn default() -> Self {
         Self::new()
     }
@@ -2625,6 +2638,48 @@ mod tests {
         transport.release(link);
         assert_eq!(transport.send_once(link, b"def"), Sent::Closed);
         transport.release_drive(word);
+    }
+
+    /// A send while a call of the program's is out on the link is told apart from one the program has
+    /// no room for: behind another thread's call it may wait for, whose end wakes the waker it gave,
+    /// or within the thread's own, which it may not. The program is asked by neither, nor by a
+    /// transport given no reader, whose callers cannot be told apart. CONTROL: once the call ended
+    /// the same send is taken. Turned red by a refusal that names no call (`Sent::NotNow`), by a
+    /// thread told to wait for itself, or by a call's end that wakes no one.
+    #[test]
+    fn a_send_behind_a_call_out_is_told_whose_call_it_is() {
+        let (probe, transport) = probed(true);
+        let link = open(&transport);
+        let (count, waker) = counted();
+        let SendGate::Go(out) =
+            transport.with(|table| table.begin_send_by(link, transport.caller(), None))
+        else {
+            panic!("an open link takes a send");
+        };
+        assert_eq!(transport.send_once(link, b"own"), Sent::Within);
+        let beside = elsewhere(|| transport.send_by(link, b"beside", Some(&waker)));
+        assert_eq!(
+            beside,
+            if NAMES_CALLER {
+                Sent::Behind
+            } else {
+                Sent::Within
+            }
+        );
+        assert!(probe.marked.lock().is_empty(), "the program is not asked");
+        let (_, due) = transport.with(|table| table.send_answered(out, 1, ProgramSend::Wrote(1)));
+        transport.perform(link, due);
+        assert_eq!(wakes(&count), 1, "the call's end wakes who waits behind it");
+        probe.answers.lock().push(ProgramSend::Wrote(6));
+        let after = elsewhere(|| transport.send_once(link, b"beside"));
+        assert_eq!(after, Sent::Took(6), "CONTROL: no call is out");
+
+        let (probe, unnamed) = probed(false);
+        let link = open(&unnamed);
+        let gate = unnamed.with(|table| table.begin_send(link, None));
+        assert!(matches!(gate, SendGate::Go(_)));
+        assert_eq!(unnamed.send_once(link, b"x"), Sent::Within);
+        assert!(probe.marked.lock().is_empty(), "the program is not asked");
     }
 
     /// The locator the program's open reads is the locator's bytes and a NUL, held in place: one

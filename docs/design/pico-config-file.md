@@ -61,6 +61,9 @@ key, the form of its value and how the value is written.
 | `scouting/multicast/enabled` | `Z_CONFIG_MULTICAST_SCOUTING_KEY` 0x45 | boolean | `true` / `false` |
 | `scouting/multicast/address` | `Z_CONFIG_MULTICAST_LOCATOR_KEY` 0x46 | `"<ip>:<port>"` | `udp/<ip>:<port>` |
 | `timestamping/enabled` | `Z_CONFIG_ADD_TIMESTAMP_KEY` 0x4A | boolean (*) | `true` / `false` |
+| `transport/link/tx/queue/congestion_control/drop/wait_before_drop` | none: the session's | whole number of microseconds, a negative one no end | how long a message that may be dropped waits, for all of its peers together; 0 waits for nothing, another thread's put that is writing among them (***); the session's limit `WAIT_BEFORE_DROP_US` where the document states none (its `zext/limits`, else its profile, else the build) |
+| `transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments` | none: the session's | as `wait_before_drop` | how much longer the fragments of such a message may have it wait |
+| `transport/link/tx/queue/congestion_control/block/wait_before_close` | none: the session's | as `wait_before_drop` | how long a peer may take nothing before a message that may not be dropped is given up on its link, but a reply made outside its query's callback, whose wait `zext/links.h` states; 0 gives it up at once where the link has no room; the session's limit `WAIT_BEFORE_CLOSE_US` where the document states none, as above |
 | `zext` | none: the `zext` layer | as `zext_config_apply_document` reads it today | the layer |
 
 (*) zenoh's mode-dependent form is read too: the value itself, or an object of `router`, `peer`
@@ -73,6 +76,18 @@ last first. The document's locators are held so that the open reads them in the 
 names them, the order zenoh dials a list in. The list is not copied while the document is read: the
 reader keeps where it starts and reads it again when it writes the keys, so its length is bounded
 by the config's rows (`CONFIG_ENTRIES`) and nothing else.
+
+(***) A peer waited for in vain loses that message alone, counted in its link's
+`messages_lost_this_life`; the messages after it are dropped there at once while the link has no
+room, until the peer took one message more, and from then on one is waited for again: a peer slower
+than its sender holds it for one wait at most for each message it takes. While another thread's put
+waits for a peer's room, a droppable one is dropped there at once and counted, whatever wait is
+stated: only a build with `tx-held-wait`, under that policy, has it wait out of its own
+`wait_before_drop`. At a `wait_before_drop` of 0 a message is dropped behind another thread's put
+that is writing to the same peer though the peer has room, as zenoh-pico's is in a client and on a
+group (`src/transport/common/tx.c`, its try of the transmit lock); a zenoh-pico peer's put takes the
+lock of its peers first and waits there with no bound. A program that does not want the drop states a
+short wait, as 10000.
 
 Refused, not stepped over, because a session would open on something other than what the document
 states: a value of a form zenoh's config does not take, `null` for an object member (`connect`,
@@ -91,7 +106,10 @@ written to a key by either door: an insert after the file replaces the file's va
 after an insert replaces it for the keys the file states and no other. A second document writes the
 keys it states; a key only the first stated keeps its value. The `zext` layer keeps its order-free
 layering (`zext_config_set_policy` and `zext_config_set_profile` over the document, whatever the order; a
-second document replaces the first's layer).
+second document replaces the first's layer whole, whether or not it has a `zext` member). What a member beside
+`zext` states that no key holds, the waits of `congestion_control` and the keys of `scouting/gossip`, stands as
+a key's value does, until a document states it again; the entries of `zext/listen-entries` go with the listen
+list they name.
 Reason: pico's config is one flat map of numbered keys whose values `zp_config_get` lends back,
 with no record of which door wrote a value; a layer under the inserts would need the open and
 `zp_config_get` to read two places. The order is zenoh-c's own: `zc_config_from_file` makes the
@@ -103,9 +121,10 @@ with a record of where each came from, which is why they stay order-free.
 `#[serde(deny_unknown_fields)]` (zenoh-config 1.10.2, `src/lib.rs`, the `validated_struct::validator!`
 of `Config`), so `zc_config_from_file` answers an error for a member name zenoh does not have. The
 reader refuses a name zenoh's config does not have at each level it walks: the top level, `connect`,
-`listen`, `scouting`, `scouting/multicast` and `timestamping`; and every name it refuses today
-inside `zext`, and the retired `wz`. A member zenoh has and pico has no key for (`routing`,
-`transport`, `plugins`, `adminspace`, `connect/retry`, ...) is stepped over,
+`listen`, `scouting`, `scouting/multicast`, `timestamping` and
+`transport/link/tx/queue/congestion_control` with its `drop` and `block`; and every name it refuses today
+inside `zext`, and the retired `wz`. A member zenoh has and no session of this ABI a use for (`routing`,
+the rest of `transport`, `plugins`, `adminspace`, `connect/retry`, ...) is stepped over,
 still checked as JSON5 and for depth: it tunes a zenoh runtime a pico session has no counterpart of,
 and the file a zenoh-c program opens with must open here too. Below a stepped-over member the names
 are not checked against zenoh's schema (this reader holds the names it walks, not zenoh's whole

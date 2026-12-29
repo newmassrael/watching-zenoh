@@ -270,7 +270,8 @@ fn put_all_or_none<L: CoopLinks + 'static>(
 /// leaves in a chain of two frames, the first a whole batch, which the full ring has no room for
 /// and the ring with room holds.
 /// Once the full link's stream takes what it holds, the next all-or-none put reaches both faces,
-/// which is the CONTROL that both links still carry the form. Turned red by a link that promises
+/// which is the CONTROL that both links still carry the form. The put is lost once, on the full link
+/// (`Session::given_up_for`). Turned red by a link that promises
 /// room its ring does not hold (`BoxedLinkDriver::try_reserve_rooms_for` left at the trivial
 /// promise of a driver with no queue), under which the face with room hears the put, the full
 /// face does not, and the caller is told of the full face's failed send.
@@ -326,11 +327,18 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
             "CONTROL: a put waited its bound for the full link's ring, told as taken in part where \
              the other face's link took it"
         );
+        #[cfg(feature = "link-facts")]
+        let lost =
+            || wz_capi_port::SessionApi::session_link_counts(&*listener).messages_lost_this_life;
+        #[cfg(feature = "link-facts")]
+        let before = lost();
         let answer = put_all_or_none(
             &listener,
             "lab/all/x",
             &[b'x'; SHORT_BATCH + SHORT_BATCH / 2],
         );
+        #[cfg(feature = "link-facts")]
+        assert_eq!(lost() - before, 1, "lost on the full link alone");
         sim.give_room(full);
         sim.turns_until(
             "both clients to hear the put after the full link took its fill",
@@ -443,7 +451,11 @@ fn an_all_or_none_put_on_a_key_a_full_link_was_not_told_reaches_no_face() {
         let put_on = || {
             peers.each_ref().map(|peer| {
                 peer.seen(|s| {
-                    assert_eq!(s.undeclared_pushes, [], "a put the peer cannot resolve");
+                    assert_eq!(
+                        s.undeclared_pushes,
+                        [] as [wz_session_core::wire_id::ExprId; 0],
+                        "a put the peer cannot resolve"
+                    );
                     let of_key = |(named, rest): &&(_, Option<String>)| {
                         *named == id || rest.as_deref() == Some(TOLD_KEY)
                     };
@@ -508,7 +520,11 @@ fn a_publishers_puts_are_kept_once_the_full_link_was_told_its_key() {
             first(&peers[0]).is_some_and(|(_, rest)| rest.as_deref() == Some(TOLD_KEY))
         });
         assert!(!listener.prepared_stands(filter), "a key sent whole");
-        assert_eq!(keys_told(&peers)[1], [], "CONTROL: the full link");
+        assert_eq!(
+            keys_told(&peers)[1],
+            [] as [u64; 0],
+            "CONTROL: the full link"
+        );
         sim.give_room(full);
         sim.turns_until("the second peer to be told the key", || {
             keys_told(&peers)[1].len() == 1

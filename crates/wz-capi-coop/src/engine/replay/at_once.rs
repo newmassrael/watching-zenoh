@@ -25,22 +25,18 @@
 //! them again: a change is kept nowhere but in the tables.
 
 use wz_capi_port::EngineCallbacks;
-#[cfg(not(wz_in_place))]
-use wz_runtime_coop::faces::FaceWire;
-#[cfg(any(not(wz_in_place), feature = "declaration-refusal-excludes"))]
+#[cfg(feature = "declaration-refusal-excludes")]
 use wz_runtime_coop::faces::LinkWire;
 use wz_runtime_coop::faces::{FacePlaces, PeerLink};
-#[cfg(not(wz_in_place))]
-use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::ClockSource;
 #[cfg(not(wz_in_place))]
 use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::session_tables::told::{Telling, ToldOn};
 use wz_session_core::session_tables::DeclaredRow;
 
-use super::super::{tables, CoopLinks, CoopTables, EngineState};
 #[cfg(not(wz_in_place))]
-use super::super::{LinkSessionOf, Timing};
+use super::super::LinkSessionOf;
+use super::super::{tables, CoopLinks, CoopTables, EngineState};
 #[cfg(not(wz_in_place))]
 use super::RoomAsk;
 use super::{Delta, Legs, PushId, TurnEnd, Wrote};
@@ -58,6 +54,19 @@ enum Sent {
     SendsEnded,
 }
 
+/// The stream of the face at `at` ended under a change: the face is told no other, and its
+/// receive ends the link.
+#[cold]
+fn sends_ended<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    at: usize,
+) -> Sent {
+    if let Some(place) = core.faces.face(at) {
+        place.replay.sends_ended();
+    }
+    Sent::SendsEnded
+}
+
 /// How a walk of the rows that stand ended ([`walk_rows`]).
 enum Walked {
     /// Every row of it was told.
@@ -70,20 +79,8 @@ enum Walked {
     SendsEnded,
 }
 
-/// What a wait for room on the link of the face at `at` waits on, when its stack gives one.
-#[cfg(not(wz_in_place))]
-fn room_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
-    core: &EngineState<L, C, Abi>,
-    at: usize,
-) -> Option<WaitOn> {
-    core.faces.face(at)?.link.wire()?.room_wait()
-}
-
-/// End the link of the face at `at`, `wire`, for a change it has no room for where its sender may
-/// not wait for it, the session's reader in its seat (`seated`): whether it was ended. One thread calls the
-/// session, so a reader in the seat is the sender, or the read whose callback it is, and would wait
-/// for the read that makes the room. A turn of the link's replay, made on the reader too, waits instead: one
-/// that ended its link would end each next one, each owing every row.
+/// End the link of the face at `at`, `wire`, for a change it has no room for whose sender may not
+/// wait for it ([`send`]).
 // Cold and out of line: a reader's change with no room is rare, and the send that meets it is the
 // one that every change is sent by.
 #[cfg(not(wz_in_place))]
@@ -93,20 +90,10 @@ fn resynced<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     core: &EngineState<L, C, Abi>,
     at: usize,
     wire: &LinkSessionOf<C, L>,
-    seated: bool,
-) -> bool {
-    if !seated
-        || !core
-            .faces
-            .face(at)
-            .is_some_and(|place| place.replay.finished())
-    {
-        return false;
-    }
+) {
     wire.actions
         .note_end_cause(LinkCause::new(LinkCauseKind::Resync, 0));
     core.engine.transport.links.abort_link(&core.faces, at);
-    true
 }
 
 /// Send `change`, or the end of its transfer where there is none, to the link of the face at `at`
@@ -160,14 +147,20 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
             );
             Sent::Refused
         }
-        Some(Wrote::Refused) if ended => Sent::SendsEnded,
+        Some(Wrote::Refused) if ended => sends_ended(core, at),
         Some(Wrote::Refused | Wrote::Apart) => Sent::Refused,
     }
 }
 
 /// Send `change`, or the end of its transfer where there is none, to the face's link through
-/// `legs`, waiting for the link's room as a message that may not be dropped does, with the hold
-/// kept: no one else is held up by it.
+/// `legs`, waiting for the link's room in the link, as a put that may not be dropped does
+/// (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), with the hold kept: no one else is held up by it, and
+/// the link reads itself ahead meanwhile, so the wait ends as its peer leaves. A link that made no
+/// room within the wait is told no change and stands, unless the session's expiry policy closes it.
+/// A sender in the reader's seat may not wait: one thread calls the session, so it is the reader, or
+/// the read whose callback it is, and would wait for the read that makes the room; the link ends for
+/// it instead ([`resynced`]). A turn of the link's replay, made on the reader too, waits: one that
+/// ended its link would end each next one, each owing every row.
 // Out of line: a row's declaration and a retraction are sent by this one body.
 #[cfg(not(wz_in_place))]
 #[inline(never)]
@@ -181,36 +174,31 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     let Some(wire) = legs.tx.alone_wire() else {
         return Sent::Took;
     };
+    let may_wait = !legs.seated
+        || !core
+            .faces
+            .face(at)
+            .is_some_and(|place| place.replay.finished());
+    let ask = if may_wait {
+        RoomAsk::Waits
+    } else {
+        RoomAsk::Tries
+    };
     let mut ended = false;
-    let mut due_us = None;
-    loop {
-        // It asks for room once and waits for it here.
-        let ask = Some(RoomAsk::Tries);
-        match super::send_change(change, push_id, ask, &mut ended, &wire.actions) {
-            Wrote::Took => return Sent::Took,
-            // The tables of a build that tells at once hold no key back, so no send answers `Held`.
-            Wrote::Untold | Wrote::Held => return Sent::Untold,
-            Wrote::Refused if ended => return Sent::SendsEnded,
-            Wrote::Refused | Wrote::Apart => return Sent::Refused,
-            Wrote::NoRoom => {}
+    let wrote = super::send_change(change, push_id, Some(ask), &mut ended, &wire.actions);
+    #[cfg(feature = "push")]
+    super::super::forget_ended_wait(&wire.actions);
+    match wrote {
+        Wrote::Took => Sent::Took,
+        // The tables of a build that tells at once hold no key back, so no send answers `Held`.
+        Wrote::Untold | Wrote::Held => Sent::Untold,
+        Wrote::Refused if ended => sends_ended(core, at),
+        // A session whose expiry closes it is ended by that close, for its own cause.
+        Wrote::NoRoom if !may_wait && !wire.actions.congestion_close_ordered() => {
+            resynced(core, at, wire);
+            Sent::Took
         }
-        if resynced(core, at, wire, legs.seated) {
-            return Sent::Took;
-        }
-        let now_us = core.now_us();
-        let due_us =
-            *due_us.get_or_insert_with(|| now_us.saturating_add(wire.actions.blocking_wait_us()));
-        let left_us = due_us.saturating_sub(now_us);
-        // A link that made no room within the wait is told no change, and what the change given up
-        // on costs is settled by the session's expiry policy, as in the form whose sends end in
-        // their call (`room_waited`): the link stands, or the session closes.
-        if left_us == 0 {
-            let _ = wire.actions.settle_blocking_expiry();
-            return Sent::Refused;
-        }
-        // The send made after the wait writes what the link owes before it asks for room.
-        super::super::wait_owed(core.engine.rooms.waits(), room_of(core, at), left_us);
-        wire.actions.offer_kept();
+        Wrote::NoRoom | Wrote::Refused | Wrote::Apart => Sent::Refused,
     }
 }
 
@@ -305,7 +293,7 @@ pub(super) fn tell<
             #[cfg(feature = "declaration-refusal-excludes")]
             if matches!(sent, Sent::Refused)
                 // A client's one link refusing fails the declaration whole, which takes it back.
-                && (change.is_retraction() || !super::fails_whole(true, core.engine.config.whatami))
+                && (change.is_retraction() || !core.engine.fails_whole(true))
             {
                 if let Some(place) = core.faces.face(at) {
                     if let Some(wire) = place.link.wire() {
@@ -420,7 +408,10 @@ pub(super) fn transfer<
         }
         Walked::Spent => replay.goes_on(told, now_ms, pacing),
         // Its receive ends the link.
-        Walked::SendsEnded => replay.discard(),
+        Walked::SendsEnded => {
+            replay.discard();
+            replay.sends_ended();
+        }
         Walked::Refused => {
             let end = replay.refused(told, now_ms, pacing);
             #[cfg(feature = "declaration-refusal-excludes")]

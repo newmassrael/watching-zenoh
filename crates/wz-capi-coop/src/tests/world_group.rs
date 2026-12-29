@@ -95,20 +95,39 @@ impl SplitGroup for Sender {
     type Receive = Receiver;
 }
 
-/// The half that receives, its socket let go of at its close.
+/// The half that receives, its socket let go of at its close. It keeps the datagram it lent last
+/// where it is told to, as a host's half does: in `buf`, whose bytes and source `lent` says.
 pub(super) struct Receiver {
     socket: Option<SimUdpSocket>,
     buf: Vec<u8>,
+    lent: Option<(usize, SocketAddr)>,
+    kept: bool,
 }
 
 impl GroupReceive for Receiver {
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        let Self { socket, buf } = self;
-        let Some(Ok(Some(got))) = socket.as_mut().map(|socket| socket.try_recv(buf)) else {
+        if !core::mem::take(&mut self.kept) {
+            let buf = &mut self.buf;
+            let got = (self.socket.as_mut()).and_then(|socket| socket.try_recv(buf).ok().flatten());
+            self.lent = got.map(|got| (got.len, got.from));
+        }
+        let Some((len, from)) = self.lent else {
             return false;
         };
-        f(&buf[..got.len], got.from);
+        f(&self.buf[..len], from);
         true
+    }
+
+    fn keeps_input(&self) -> bool {
+        true
+    }
+
+    fn keep(&mut self) {
+        self.kept = self.lent.is_some();
+    }
+
+    fn holds_input(&self) -> bool {
+        self.kept
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -117,6 +136,7 @@ impl GroupReceive for Receiver {
 
     fn close(&mut self) {
         self.socket = None;
+        self.kept = false;
     }
 }
 
@@ -157,6 +177,8 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
             receive: Receiver {
                 socket: Some(receiver),
                 buf: vec![0; usize::from(u16::MAX)],
+                lent: None,
+                kept: false,
             },
         })
     }
@@ -235,4 +257,73 @@ pub(super) fn open_member_under(
         .drawing();
     sim.open_over(links, host, config, policy, crate::OpenKeyIds::none())
         .expect("the member joins the world's group")
+}
+
+/// Under `listen-in-background` an open that requires no listen locator goes on past a group whose
+/// port another socket holds, at once, as it goes on past a unicast port held so, and the group is
+/// joined behind it once the port is free. CONTROL: the group is not joined as the open returns, nor
+/// while the port stays held. Turned red by an open that waits for a group whose join is to be tried
+/// again (`Groups::groups_open`), which ends only with the group's retry, a minute of the world's
+/// clock here, or by a group let go of as the open goes on.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "listen-in-background",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
+#[test]
+fn an_open_goes_on_past_a_group_whose_port_another_holds() {
+    use wz_capi_port::SessionDrive;
+    use wz_runtime_coop::ClockSource as _;
+    use wz_session_core::link_life::OpenRetry;
+    use wz_session_core::policy::ListenInBackground;
+
+    use super::sim::{each_seed, SESSION_HOST};
+    use crate::OpenPersistence;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.spend_idle_waits();
+        sim.waits_block();
+        let holder = SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, GROUP_AT.port()))
+            .unwrap_or_else(|_| panic!("the port is free"));
+        let began = sim.clock().now_us();
+        let member = open_member_under(
+            &sim,
+            SESSION_HOST,
+            0xa7,
+            |config| {
+                config.persistence = OpenPersistence {
+                    listen: OpenRetry::For { ms: 60_000 },
+                    listen_required: false,
+                    ..config.persistence
+                };
+            },
+            |policy| {
+                policy
+                    .select_listen_in_background(ListenInBackground::On)
+                    .expect("a build carrying listen-in-background admits it");
+            },
+        );
+        assert_eq!(
+            sim.clock().now_us(),
+            began,
+            "the open waited for no group (seed {seed:#x})"
+        );
+        assert!(!member.has_transport(), "CONTROL: the port is held");
+        let again = || {
+            // No wait of the pace is longer, so a try is due after each.
+            sim.advance_ms(1_000);
+            for _ in 0..4 {
+                assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+            }
+            member.has_transport()
+        };
+        assert!(!again(), "CONTROL: still held, and the session goes on");
+        drop(holder);
+        assert!(again(), "joined once the port is free (seed {seed:#x})");
+        SessionDrive::close(&*member);
+    });
 }

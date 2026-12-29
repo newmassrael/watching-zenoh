@@ -47,7 +47,7 @@ use core::net::SocketAddr;
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
-use wz_session_core::link::LostCause;
+use wz_session_core::link::{LinkCauseKind, LostCause};
 #[cfg(feature = "quic")]
 use wz_session_core::qos::Priority;
 use wz_session_core::session_init_params::{TcpConnection, TcpLinkMtu};
@@ -61,7 +61,7 @@ use crate::session_drive::PostedRead;
 use crate::session_drive::WaitOn;
 #[cfg(feature = "placed-reads")]
 use crate::stream_link::HeldInput;
-#[cfg(not(feature = "keeps-rest"))]
+#[cfg(wz_waits_in_call)]
 use crate::stream_link::WriteWake;
 use crate::stream_link::{NoStream, StreamEnds, StreamSocket};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -434,30 +434,28 @@ pub struct SocketFault {
 }
 
 impl SocketFault {
-    /// A call of the other flow's, which no socket of this one answers: the link ends.
+    /// A call of the other flow's, which no socket of this one answers: the link ends, this side's
+    /// record of what it is broken.
     pub const WRONG_FLOW: Self = Self {
-        lost: Some(LostCause::OsError(0)),
+        lost: Some(LostCause::found(
+            LinkCauseKind::BrokenState,
+            LostCause::OsError(0),
+        )),
         lost_datagram: None,
     };
 
     /// A record of the link's ring that no write can leave (`TxRing::take_record_part`): the
-    /// link ends as one whose stream failed a write, for the host's unnamed failure.
+    /// link ends as one whose stream failed a write, for a broken record of this side's own.
     pub const RING_BROKEN: Self = Self {
-        lost: Some(LostCause::OsError(0)),
+        lost: Some(LostCause::found(
+            LinkCauseKind::BrokenState,
+            LostCause::OsError(0),
+        )),
         lost_datagram: None,
     };
 
-    /// A stream that took nothing of a frame for its link's whole wait (`stream_link::in_call`):
-    /// the link ends for it.
-    #[cfg(not(feature = "keeps-rest"))]
-    pub const TAKES_NOTHING: Self = Self {
-        lost: Some(LostCause::Timeout),
-        lost_datagram: None,
-    };
-
-    /// The peer of a stream left it while a send waited for its room (`stream_link::in_call`): the
+    /// The peer of a stream left it while a send waited for its room (`stream_link::ahead`): the
     /// link ends for it.
-    #[cfg(not(feature = "keeps-rest"))]
     pub const PEER_LEFT: Self = Self {
         lost: Some(LostCause::PeerClosed),
         lost_datagram: None,
@@ -538,7 +536,7 @@ pub struct SocketOps {
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
     expiry_left_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
-    #[cfg(not(feature = "keeps-rest"))]
+    #[cfg(wz_waits_in_call)]
     wait_to_write: unsafe fn(&SocketPlace, u64, bool) -> (WriteWake, u64),
     set_send_low_water: unsafe fn(&SocketPlace, usize),
     try_read: ReadStream,
@@ -593,9 +591,8 @@ pub struct SocketOps {
     /// datagram link is made over.
     #[cfg(any(feature = "dtls", feature = "raweth"))]
     link: crate::udp_link::DatagramLink,
-    local: unsafe fn(&SocketPlace) -> Option<SocketAddr>,
-    #[cfg(feature = "link-interfaces")]
-    local_toward: unsafe fn(&SocketPlace, SocketAddr) -> Option<SocketAddr>,
+    /// The address toward a peer, or the one bound to for none.
+    local: unsafe fn(&SocketPlace, Option<SocketAddr>) -> Option<SocketAddr>,
     send_to: unsafe fn(&SocketPlace, SocketAddr, &[u8]) -> Result<(), SocketFault>,
     times_out: unsafe fn(&SocketPlace) -> bool,
     #[cfg(feature = "fragment-pacing")]
@@ -743,7 +740,7 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             expiry_left_ms: stream_expiry_left_ms::<S>,
             wait_writable: stream_wait_writable::<S>,
-            #[cfg(not(feature = "keeps-rest"))]
+            #[cfg(wz_waits_in_call)]
             wait_to_write: stream_wait_to_write::<S>,
             set_send_low_water: stream_set_send_low_water::<S>,
             try_read: stream_try_read::<S>,
@@ -791,8 +788,6 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(any(feature = "dtls", feature = "raweth"))]
             link: crate::udp_link::DatagramLink::UDP,
             local: no_local,
-            #[cfg(feature = "link-interfaces")]
-            local_toward: no_local_toward,
             send_to: no_send_to,
             times_out: no_answer,
             #[cfg(feature = "fragment-pacing")]
@@ -888,7 +883,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
                 wz_room_promises
             )))]
             wait_writable: no_room,
-            #[cfg(not(feature = "keeps-rest"))]
+            #[cfg(wz_waits_in_call)]
             wait_to_write: no_wait_to_write,
             set_send_low_water: no_low_water,
             try_read: no_read,
@@ -942,8 +937,6 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(any(feature = "dtls", feature = "raweth"))]
             link: S::LINK,
             local: datagram_local::<S>,
-            #[cfg(feature = "link-interfaces")]
-            local_toward: datagram_local_toward::<S>,
             send_to: datagram_send_to::<S>,
             times_out: datagram_times_out::<S>,
             #[cfg(feature = "fragment-pacing")]
@@ -1031,7 +1024,7 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         expiry_left_ms: no_expiry,
         wait_writable: line_wait_writable::<S>,
-        #[cfg(not(feature = "keeps-rest"))]
+        #[cfg(wz_waits_in_call)]
         wait_to_write: line_wait_to_write::<S>,
         // A line's frame grows with the bytes it stuffs: its link states no mark for it.
         set_send_low_water: no_low_water,
@@ -1078,8 +1071,6 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(any(feature = "dtls", feature = "raweth"))]
         link: crate::udp_link::DatagramLink::UDP,
         local: no_local,
-        #[cfg(feature = "link-interfaces")]
-        local_toward: no_local_toward,
         send_to: no_send_to,
         times_out: no_answer,
         #[cfg(feature = "fragment-pacing")]
@@ -1518,7 +1509,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
 
     /// Wait up to `timeout_us` for room on the stream, its peer's leaving or, where `input`, its
     /// input (`StreamSocket::wait_to_write`).
-    #[cfg(not(feature = "keeps-rest"))]
+    #[cfg(wz_waits_in_call)]
     pub fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.wait_to_write)(self.place(), timeout_us, input) })
@@ -1729,15 +1720,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// The address a datagram socket is bound to; `None` for a stream, whose ends say it.
     pub fn local(&self) -> Option<SocketAddr> {
         // SAFETY: as in `Self::wait_readable`.
-        self.with_table(|table| unsafe { (table.local)(self.place()) })
+        self.with_table(|table| unsafe { (table.local)(self.place(), None) })
     }
 
     /// The address a datagram socket is named by toward `peer` (`DatagramSocket::local_toward`);
     /// `None` for a stream.
-    #[cfg(feature = "link-interfaces")]
     pub(crate) fn local_toward(&self, peer: SocketAddr) -> Option<SocketAddr> {
         // SAFETY: as in `Self::wait_readable`.
-        self.with_table(|table| unsafe { (table.local_toward)(self.place(), peer) })
+        self.with_table(|table| unsafe { (table.local)(self.place(), Some(peer)) })
     }
 
     /// Whether a datagram link over the socket to `peer` names both its ends in the rows of the
@@ -1746,15 +1736,15 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn datagram_ends_fit(&self, peer: Option<SocketAddr>) -> bool {
         // A datagram socket's table always names its address; the unspecified one stands for none.
-        let local = || {
-            self.local()
+        let local = |peer| {
+            self.local_toward(peer)
                 .unwrap_or(SocketAddr::new(core::net::Ipv4Addr::UNSPECIFIED.into(), 0))
         };
         // A kind of a longer scheme than `udp` writes longer ends than `udp`'s bounds admit.
         #[cfg(any(feature = "dtls", feature = "raweth"))]
         if self.datagram_link().kind != wz_session_core::link::LinkKind::Udp {
             return peer.is_none_or(|peer| {
-                crate::udp_link::kind_ends_fit(self.datagram_link().kind, local(), peer)
+                crate::udp_link::kind_ends_fit(self.datagram_link().kind, local(peer), peer)
             });
         }
         datagram_fits(self.with_table(|table| table.ipv6), local, peer)
@@ -1935,6 +1925,21 @@ fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     }
 }
 
+/// Why a stack refused the datagram `loss` lost alone, with the number `code` it gave: no room to
+/// send where that is why, whatever number the stack says it by.
+#[cfg(feature = "call-cause")]
+fn refused_for(loss: DatagramLoss, code: Option<i32>) -> wz_session_core::link::LinkCause {
+    use wz_session_core::link::LinkCause;
+    let told = code.map_or(
+        LinkCause::new(LinkCauseKind::Other, 0),
+        LinkCause::of_os_error,
+    );
+    match loss {
+        DatagramLoss::NoRoom => LinkCause::new(LinkCauseKind::SendRoom, told.native),
+        DatagramLoss::Oversize | DatagramLoss::Refused => told,
+    }
+}
+
 /// A datagram socket's failure to send as the link acts on it, which is one of the two: the
 /// datagram alone was lost and the link stands, or the socket sends no more and the link ends,
 /// for the cause the socket names or a failure it gave no number of. No link stands that writes
@@ -1943,6 +1948,12 @@ fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
 #[inline(never)]
 fn datagram_send_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     let lost_datagram = S::lost_datagram(&error);
+    // A datagram lost alone leaves the link standing, so nothing but the write that lost it is ever
+    // told the stack's number.
+    #[cfg(feature = "call-cause")]
+    if let Some(loss) = lost_datagram {
+        wz_session_core::write_failure::send_refused(refused_for(loss, S::error_code(&error)));
+    }
     SocketFault {
         lost: match lost_datagram {
             Some(_) => None,
@@ -2110,7 +2121,7 @@ unsafe fn stream_wait_writable<S: StreamSocket>(
     unsafe { socket::<S>(place) }.wait_writable(timeout_us)
 }
 
-#[cfg(not(feature = "keeps-rest"))]
+#[cfg(wz_waits_in_call)]
 unsafe fn stream_wait_to_write<S: StreamSocket>(
     place: &SocketPlace,
     timeout_us: u64,
@@ -2349,7 +2360,7 @@ unsafe fn line_wait_writable<S: SerialDevice>(place: &SocketPlace, timeout_us: u
 }
 
 /// A line has no end to tell of: its wait is for room alone.
-#[cfg(all(feature = "serial", not(feature = "keeps-rest")))]
+#[cfg(all(feature = "serial", wz_waits_in_call))]
 unsafe fn line_wait_to_write<S: SerialDevice>(
     place: &SocketPlace,
     timeout_us: u64,
@@ -2401,18 +2412,16 @@ unsafe fn datagram_input_wait<S: DatagramSocket>(place: &SocketPlace) -> Option<
     unsafe { socket::<S>(place) }.input_wait()
 }
 
-unsafe fn datagram_local<S: DatagramSocket>(place: &SocketPlace) -> Option<SocketAddr> {
-    // SAFETY: the caller's contract.
-    Some(unsafe { socket::<S>(place) }.local())
-}
-
-#[cfg(feature = "link-interfaces")]
-unsafe fn datagram_local_toward<S: DatagramSocket>(
+unsafe fn datagram_local<S: DatagramSocket>(
     place: &SocketPlace,
-    peer: SocketAddr,
+    peer: Option<SocketAddr>,
 ) -> Option<SocketAddr> {
     // SAFETY: the caller's contract.
-    Some(unsafe { socket::<S>(place) }.local_toward(peer))
+    let socket = unsafe { socket::<S>(place) };
+    Some(match peer {
+        Some(peer) => socket.local_toward(peer),
+        None => socket.local(),
+    })
 }
 
 #[cfg(feature = "link-interfaces")]
@@ -2623,7 +2632,7 @@ unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {
     (true, 0)
 }
 
-#[cfg(not(feature = "keeps-rest"))]
+#[cfg(wz_waits_in_call)]
 unsafe fn no_wait_to_write(_: &SocketPlace, _: u64, _: bool) -> (WriteWake, u64) {
     (WriteWake::Room, 0)
 }
@@ -2699,12 +2708,7 @@ unsafe fn no_wait(_: &SocketPlace) -> Option<WaitOn> {
     None
 }
 
-unsafe fn no_local(_: &SocketPlace) -> Option<SocketAddr> {
-    None
-}
-
-#[cfg(feature = "link-interfaces")]
-unsafe fn no_local_toward(_: &SocketPlace, _: SocketAddr) -> Option<SocketAddr> {
+unsafe fn no_local(_: &SocketPlace, _: Option<SocketAddr>) -> Option<SocketAddr> {
     None
 }
 

@@ -67,6 +67,11 @@ pub const ALLOWED: &[Site] = &[
         "a build-time assertion on the storage the constant sizes: the plan room's slots, each one bit of the room's u64 word of free slots",
     ),
     Site::new(
+        "crates/wz-capi-coop/src/tls/mbedtls.rs",
+        "HOST_ROOM",
+        "the size of the one TLS arena of a process, a storage every session of it shares and which is reserved once, whatever each session's own limits lower",
+    ),
+    Site::new(
         "crates/wz-session-core/src/reply_stage.rs",
         "payload_most",
         "the payload a reply is admitted with on a policy that enforces its capacity: what that policy holds a reply in (a held reply's row, a batch it is encoded into) is sized for the build's MAX_REPLY_PAYLOAD_BYTES, so it keeps the build's value beside the stated one where the profile grows and a statement could raise the bound past it",
@@ -105,6 +110,16 @@ pub const ALLOWED: &[Site] = &[
         "crates/wz-session-core/src/link_settings.rs",
         "state_path",
         "the refusal of a delivery path whose dispatch lane states more events than a lane holds, a lane being storage the constant sizes (each runtime's lane of the build's events); a statement may ask fewer, never more",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/session_init_params.rs",
+        "WAIT_BEFORE_DROP_US",
+        "the wait of a queue configuration no session is there to state (TxQueueConf::upstream), the default of a zenoh node's file; a session's queue has the wait of its own limits through TxQueueConf::of_snapshot",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/session_init_params.rs",
+        "WAIT_BEFORE_CLOSE_US",
+        "the wait of a link's writer until a session hands the link its own (TxPipeline::DEFAULT), and of a queue configuration no session is there to state; a session's queue has the wait of its own limits through TxQueueConf::of_snapshot",
     ),
     Site::new(
         "crates/wz-capi-pico/src/process_pool.rs",

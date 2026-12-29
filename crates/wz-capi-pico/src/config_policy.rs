@@ -211,6 +211,12 @@ impl PolicyStatements {
         false
     }
 
+    /// No wait: a config handed no document states none.
+    #[inline(always)]
+    pub(crate) fn document_waits(&self) -> crate::session::StatedWaits {
+        Default::default()
+    }
+
     /// No address of the node's own: a config handed no document states none, and only
     /// `config-document`, which brings the doors, hands one.
     #[inline(always)]
@@ -447,6 +453,20 @@ impl PolicyStatements {
         self.document.said.owned_address
     }
 
+    /// The waits of a congested queue the document `zext_config_apply_document` was handed states,
+    /// which its door read, or none when the config was handed no document.
+    #[cfg(feature = "config-document")]
+    pub(crate) fn document_waits(&self) -> crate::session::StatedWaits {
+        self.document.said.waits
+    }
+
+    /// See the twin with the document door: a build without it hands no document, so it states
+    /// no wait.
+    #[cfg(not(feature = "config-document"))]
+    pub(crate) fn document_waits(&self) -> crate::session::StatedWaits {
+        Default::default()
+    }
+
     /// What the `zext/e2e` of the document `zext_config_apply_document` was handed states, which
     /// its door read and judged, or none when the config was handed no document or one without it.
     #[cfg(feature = "config-e2e")]
@@ -523,6 +543,7 @@ impl PolicyStatements {
                 profile: _,
                 transport,
                 owned_address: _,
+                waits: _,
                 #[cfg(feature = "gossip")]
                     gossip: _,
             } = said;
@@ -640,9 +661,35 @@ struct DocumentSaid {
     /// document that states it is refused.
     transport: Option<DocumentTransport>,
     owned_address: Option<[u8; 4]>,
+    /// The waits `transport/link/tx/queue/congestion_control` states.
+    waits: crate::session::StatedWaits,
     /// What `scouting/gossip` states, which the open resolves for the session's role.
     #[cfg(feature = "gossip")]
     gossip: crate::gossip::DocumentGossip,
+}
+
+#[cfg(feature = "config-document")]
+impl DocumentSaid {
+    /// What stands once this, a document's, is taken over `held`, that of the document before it:
+    /// what the `zext` member states is this document's alone, and each value a member beside it
+    /// states stands until a document states it again, as a key of the config does.
+    fn over(self, held: Self) -> Self {
+        // Every value is named, so one added is judged here.
+        let Self {
+            profile: _,
+            transport: _,
+            owned_address: _,
+            waits,
+            #[cfg(feature = "gossip")]
+            gossip,
+        } = held;
+        Self {
+            waits: self.waits.else_held(waits),
+            #[cfg(feature = "gossip")]
+            gossip: self.gossip.else_held(gossip),
+            ..self
+        }
+    }
 }
 
 /// The tables a document states, which its rows own.
@@ -1166,6 +1213,7 @@ impl DocumentRows {
         let stated = self.said.profile.is_some()
             || !self.limits.is_empty()
             || self.said.owned_address.is_some()
+            || self.said.waits != crate::session::StatedWaits::default()
             || self.said.transport.is_some();
         #[cfg(feature = "key-wire-forms")]
         let stated = stated
@@ -1331,7 +1379,8 @@ impl DocumentRows {
 /// The zenoh document `text` read into `rows`, which state nothing, or
 /// `Z_ERR_CONFIG_INVALID_VALUE`: the document is walked once by the table of
 /// `crate::config_members`, keeping no tree, at most `CONFIG_DOCUMENT_DEPTH` deep, the
-/// outermost object being 1, after one leading byte order mark, which an editor may write. Its
+/// outermost object being 1. A leading byte order mark, which an editor may write, is left out of
+/// the text the rows keep, so a document is known with it and without. Its
 /// `zext` member is read into the rows; with `keys`, a config's, every other member is read
 /// into them, and without, a runtime's, stepped over and still checked.
 #[cfg(feature = "config-document")]
@@ -1471,6 +1520,15 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
             (ValueForm::Limits, OneValue::Word(UNBOUNDED)) => {
                 self.take_limit(id, LimitValue::Unbounded)?;
             }
+            (ValueForm::WaitBeforeDrop, OneValue::Whole(us)) => {
+                self.rows.said.waits.before_drop_us = Some(us);
+            }
+            (ValueForm::MaxWaitBeforeDropFragments, OneValue::Whole(us)) => {
+                self.rows.said.waits.drop_fragments_us = Some(us);
+            }
+            (ValueForm::WaitBeforeClose, OneValue::Whole(us)) => {
+                self.rows.said.waits.before_close_us = Some(us);
+            }
             _ => return Err(Refused),
         }
         Ok(())
@@ -1596,7 +1654,8 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// lent, which sets the program lends replace. In a build with the `gossip` capability its
 /// `scouting/gossip` is read too, the keys a peer gossips under (`crate::gossip`), and a shape of
 /// them zenoh does not read is refused. A second call replaces what the first's `zext` member
-/// stated. Its other members are read by the table of
+/// stated, all of it, one that states no `zext` member among them, and leaves what the first's other
+/// members stated and it does not. Its other members are read by the table of
 /// `crate::config_members` (`docs/design/pico-config-file.md`): `mode`, the endpoints, the
 /// timeouts, the scouting and the timestamping are written to the numbered keys of pico's config
 /// that spell them, when the door is called, as `zp_config_insert` writes them, so the config
@@ -1657,8 +1716,9 @@ fn apply_document(state: &mut ConfigState, text: &[u8]) -> Result<(), ZResult> {
     taken
 }
 
-/// The document `text` in place of the one `state` holds, which is set aside while the text's is
-/// read and put back by a refusal. A frame of its own: the first document sets nothing aside.
+/// The document `text` over the one `state` holds ([`DocumentSaid::over`]), which is set aside while
+/// the text's is read and put back by a refusal. A frame of its own: the first document sets nothing
+/// aside.
 #[cfg(feature = "config-document")]
 #[cold]
 #[inline(never)]
@@ -1670,6 +1730,10 @@ fn replace_document(state: &mut ConfigState, text: &[u8]) -> Result<(), ZResult>
     if taken.is_err() {
         state.policies.document = document;
         state.policies.stated = stated;
+    } else {
+        // Past the reading, which keeps what the text alone states (`kept`).
+        let said = &mut state.policies.document.said;
+        *said = said.over(document.said);
     }
     taken
 }
@@ -3336,6 +3400,211 @@ mod tests {
         );
     }
 
+    /// The document's waits of a congested queue are kept for the open and state no policy; a
+    /// refused document leaves those the config held, and so does one that states none, each wait
+    /// apart. Turned red by a door that drops what the walk handed it, or what a document before
+    /// stated.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn the_document_door_keeps_the_waits_of_a_congested_queue() {
+        use crate::session::StatedWaits;
+        let text = |congestion: &str| {
+            format!(
+                "{{ transport: {{ link: {{ tx: {{ queue: {{ \
+                 congestion_control: {{ {congestion} }} }} }} }} }} }}"
+            )
+        };
+        let mut config = Config::new();
+        let waits = |config: &Config| config.state().policies.document_waits();
+        assert_eq!(waits(&config), StatedWaits::default());
+        let stated = StatedWaits {
+            before_drop_us: Some(500_000),
+            drop_fragments_us: Some(7),
+            before_close_us: Some(0),
+        };
+        let all = "drop: { wait_before_drop: 500000, max_wait_before_drop_fragments: 7 }, \
+                   block: { wait_before_close: 0 }";
+        assert_eq!(config.document(&text(all)), Z_OK);
+        assert_eq!(waits(&config), stated);
+        assert_eq!(config.resolved(), stating_nothing(), "no policy");
+        assert_eq!(
+            config.document(&text("drop: { wait_before_drop: 'long' }")),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(waits(&config), stated, "a refused document moves nothing");
+        assert_eq!(
+            config.document(&text("block: { wait_before_close: 9 }")),
+            Z_OK
+        );
+        assert_eq!(
+            waits(&config),
+            StatedWaits {
+                before_close_us: Some(9),
+                ..stated
+            }
+        );
+        for silent in ["{ mode: \"client\" }", "{ zext: { version: 1 } }"] {
+            assert_eq!(config.document(silent), Z_OK);
+            assert_eq!(
+                waits(&config),
+                StatedWaits {
+                    before_close_us: Some(9),
+                    ..stated
+                },
+                "{silent}"
+            );
+        }
+    }
+
+    /// A document that states `value` for the member at `path`, whose names a `/` parts.
+    #[cfg(feature = "config-document")]
+    fn stating(path: &str, value: &str) -> String {
+        path.rsplit('/').fold(String::from(value), |inner, name| {
+            format!("{{ \"{name}\": {inner} }}")
+        })
+    }
+
+    /// Two values of the member at `path` of a document, each stating something of a config; none
+    /// of one the build refuses whatever it states.
+    #[cfg(feature = "config-document")]
+    fn two_values(path: &str) -> Option<[String; 2]> {
+        let two = |one: &str, other: &str| Some([String::from(one), String::from(other)]);
+        match path {
+            "mode" => two("\"peer\"", "\"client\""),
+            "connect/endpoints" | "listen/endpoints" => {
+                two("[\"tcp/192.0.2.1:7447\"]", "[\"tcp/192.0.2.2:7447\"]")
+            }
+            "connect/timeout_ms" | "listen/timeout_ms" | "scouting/timeout" => two("100", "200"),
+            "connect/exit_on_failure"
+            | "listen/exit_on_failure"
+            | "scouting/multicast/enabled"
+            | "scouting/gossip/enabled"
+            | "scouting/gossip/multihop"
+            | "timestamping/enabled" => two("true", "false"),
+            "scouting/multicast/address" => two("\"224.0.0.225:7446\"", "\"224.0.0.226:7446\""),
+            "scouting/gossip/target" => two("[\"router\"]", "{ peer: [\"peer\"] }"),
+            "scouting/gossip/autoconnect" => two("[\"router\"]", "{ peer: [\"peer\"] }"),
+            "scouting/gossip/autoconnect_strategy" => {
+                two("\"always\"", "{ peer: \"greater-zid\" }")
+            }
+            "transport/link/tx/queue/congestion_control/drop/wait_before_drop"
+            | "transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments"
+            | "transport/link/tx/queue/congestion_control/block/wait_before_close" => two("0", "7"),
+            "zext/version" => two("1", "1"),
+            "zext/transport" => two("\"system\"", "\"system\""),
+            "zext/profile" => standard_allowed().and(two("\"standard\"", "\"standard\"")),
+            "zext/policies" => {
+                let (entry, value) = one_allowed();
+                let stated = format!("{{ \"{}\": \"{value}\" }}", entry.id());
+                two(&stated, &stated)
+            }
+            "zext/limits" => two("{ MAX_SUBSCRIPTIONS: 1 }", "{ MAX_SUBSCRIPTIONS: 1 }"),
+            "zext/owned-address" => two("\"192.0.2.7\"", "\"192.0.2.8\""),
+            "zext/key-ids" => {
+                let links =
+                    "{ links: [ { locator: \"tcp/192.0.2.7:7447\", form: \"declared\" } ] }";
+                two(links, links)
+            }
+            "zext/link-sets" => two("[ { links: [1] } ]", "[ { links: [0] } ]"),
+            "zext/groups" => two(
+                "[ { endpoint: \"udp/239.10.0.3:7452#iface=lo\" } ]",
+                "[ { endpoint: \"udp/239.10.0.4:7452#iface=lo\" } ]",
+            ),
+            #[cfg(feature = "config-e2e")]
+            "zext/e2e" => {
+                let catalog = crate::config_e2e::SYNTHETIC_CATALOG;
+                let [dst, src] =
+                    ["dst", "src"].map(|node| format!("{{ node: '{node}', catalog: {catalog} }}"));
+                Some([dst, src])
+            }
+            other => panic!("the document's {other} has no value here: state two"),
+        }
+    }
+
+    /// Every member of a document that states something of a config, by its path, against a second
+    /// document. What one of `zext` states goes with that member, whatever the second states; what
+    /// any other states stands until a document states that member again. The members are the
+    /// table's, so one it gains fails here until its values are written. Turned red by a member
+    /// beside `zext` whose value goes with the document, or one of `zext` that outlives it.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_second_document_leaves_every_member_it_does_not_state_but_the_whole_of_zext() {
+        /// What a config holds: its keys' values, and what its document states beside them.
+        fn held(config: &Config) -> (Vec<(u8, String)>, String) {
+            let state = config.state();
+            let mut keys = Vec::new();
+            for key in 0..=u8::MAX {
+                let values = state.values(key);
+                keys.extend(values.iter().map(|value| (key, String::from(value))));
+            }
+            let said = &state.policies.document.said;
+            let beside = format!("{:?}", said.waits);
+            #[cfg(feature = "gossip")]
+            let beside = format!("{beside} {:?}", said.gossip);
+            let zext = said.profile.is_some()
+                || said.transport.is_some()
+                || said.owned_address.is_some()
+                || !state.policies.document.limits.is_empty()
+                || state.policies.stated.document_states();
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "entity-link-table",
+                feature = "session-groups",
+                feature = "config-e2e"
+            ))]
+            let zext = zext || state.policies.document.tables.is_some();
+            (keys, format!("{beside} zext: {zext}"))
+        }
+        let mut stated = 0;
+        for path in crate::config_members::stating_members() {
+            // Its members are read by the reader of rows, so they are named here.
+            let paths = if path == "scouting/gossip" {
+                [
+                    "enabled",
+                    "multihop",
+                    "target",
+                    "autoconnect",
+                    "autoconnect_strategy",
+                ]
+                .map(|key| format!("{path}/{key}"))
+                .to_vec()
+            } else {
+                vec![path]
+            };
+            for path in paths {
+                // Stated of the listen list and kept with it, which a test of its own reads.
+                if path == "zext/listen-entries" {
+                    continue;
+                }
+                let Some([one, other]) = two_values(&path) else {
+                    continue;
+                };
+                stated += 1;
+                let of_zext = path.starts_with("zext/");
+                let nothing = held(&Config::new());
+                for second in ["{ zext: { version: 1 } }", "{ metadata: {} }", "{}"] {
+                    let mut config = Config::new();
+                    assert_eq!(config.document(&stating(&path, &one)), Z_OK, "{path}");
+                    let first = held(&config);
+                    if path != "zext/version" {
+                        assert_ne!(first, nothing, "CONTROL: {path} states something");
+                    }
+                    assert_eq!(config.document(second), Z_OK, "{path}, then {second}");
+                    let kept = if of_zext { &nothing } else { &first };
+                    assert_eq!(&held(&config), kept, "{path}, then {second}");
+                }
+                if !of_zext {
+                    let mut config = Config::new();
+                    assert_eq!(config.document(&stating(&path, &one)), Z_OK, "{path}");
+                    let first = held(&config);
+                    assert_eq!(config.document(&stating(&path, &other)), Z_OK, "{path}");
+                    assert_ne!(held(&config), first, "{path} is stated again");
+                }
+            }
+        }
+        assert!(stated > 0, "no member was read");
+    }
+
     /// The door reads `zext/owned-address` as the tree reader does: the address of a node is kept
     /// for the open and states no policy, and text that is no IPv4 address of a node, a value that
     /// is not a string and the member stated twice are refused with the config left as it was. A
@@ -3865,6 +4134,7 @@ mod tests {
             "",
             "unheard/192.0.2.1:7447",
             "tcp/192.0.2.1:70000",
+            "tcp/192.0.2.3:7447#=lo",
         ]
         .map(|locator| alloc::format!(r#"["{locator}"]"#));
         let lists = endpoints.iter().flat_map(|list| {
@@ -4771,8 +5041,9 @@ mod tests {
             }
         }
 
-        /// A second document replaces what the first stated. Turned red by a reader that keeps the
-        /// keys of the document before.
+        /// A second document replaces the keys of the first it states, each role's apart, and leaves
+        /// the others. Turned red by a reader that lets go of the keys of the document before, or
+        /// that keeps one stated again.
         #[test]
         fn a_second_document_replaces_the_gossip_keys_of_the_first() {
             let mut config = Config::new();
@@ -4780,8 +5051,23 @@ mod tests {
                 config.document(r#"{ scouting: { gossip: { enabled: false } } }"#),
                 Z_OK
             );
+            let target =
+                r#"{ scouting: { gossip: { target: { router: ["peer"], peer: ["peer"] } } } }"#;
+            assert_eq!(config.document(target), Z_OK);
             assert_eq!(config.document(r#"{ zext: {} }"#), Z_OK);
-            assert_eq!(gossip_of(&config), DocumentGossip::default());
+            let mut held = DocumentGossip {
+                enabled: Some(false),
+                ..DocumentGossip::default()
+            };
+            *held.target.row_mut(WhatAmI::Router) = Some(NONE.peer());
+            *held.target.row_mut(WhatAmI::Peer) = Some(NONE.peer());
+            assert_eq!(gossip_of(&config), held);
+            let again =
+                r#"{ scouting: { gossip: { enabled: true, target: { peer: ["router"] } } } }"#;
+            assert_eq!(config.document(again), Z_OK);
+            held.enabled = Some(true);
+            *held.target.row_mut(WhatAmI::Peer) = Some(NONE.router());
+            assert_eq!(gossip_of(&config), held);
         }
 
         /// A document's `scouting` states its gossip and pico's scouting keys at once, each read by
@@ -5050,7 +5336,6 @@ mod tests {
             r#"{ connect: { timeout_ms: 1, timeout_ms: 2 } }"#,
             r#"{ routing: {}, routing: {} }"#,
             r#"{ mode: "client", listen: { endpoints: ["tcp/127.0.0.1:1"] }, zext: { profile: "no-such-profile" } }"#,
-            "\u{feff}\u{feff}{ mode: \"client\" }",
         ] {
             assert_eq!(
                 config.document(refused),
@@ -5332,16 +5617,29 @@ mod tests {
         );
         assert_eq!(config.document("{}"), Z_OK);
         assert_eq!(config.keys(), every_member_written());
-        assert!(config.state().policies.holds_no_document());
+        let statements = &config.state().policies;
+        assert!(statements.document.limits.is_empty() && !statements.stated.document_states());
+        let mut alone = Config::new();
+        assert_eq!(alone.document(EVERY_MEMBER), Z_OK);
+        assert_eq!(
+            statements.document_waits(),
+            alone.state().policies.document_waits(),
+            "what no key holds stands as the keys do"
+        );
     }
 
-    /// One leading byte order mark, which an editor on Windows writes, is stepped over.
+    /// A byte order mark, which an editor on Windows writes first, is white space of JSON5's.
     #[cfg(feature = "config-document")]
     #[test]
     fn a_leading_byte_order_mark_is_taken() {
-        let mut config = Config::new();
-        assert_eq!(config.document("\u{feff}{ mode: \"peer\" }"), Z_OK);
-        assert_eq!(config.key(0x40).as_deref(), Some("peer"));
+        for marked in [
+            "\u{feff}{ mode: \"peer\" }",
+            "\u{feff}\u{feff}{ mode: \"peer\" }",
+        ] {
+            let mut config = Config::new();
+            assert_eq!(config.document(marked), Z_OK);
+            assert_eq!(config.key(0x40).as_deref(), Some("peer"));
+        }
     }
 
     /// zenoh's own reference document is read whole, every name it states being one of zenoh's,
@@ -5559,15 +5857,19 @@ mod tests {
 mod build_default_tests {
     use super::PolicyStatements;
     use wz_session_core::policy::{
-        ConcurrentReads, HandshakeCookie, Original, RedeclaredKeyAnnounce, SessionPolicy,
-        TxExpiryKeepsSession, ORIGINAL_DEFAULTS, ORIGINAL_PROFILES, POLICIES,
+        ConcurrentReads, HandshakeCookie, HeldPublishDrop, KeepAlivePace, LeaseBesideRead,
+        Original, RedeclaredKeyAnnounce, SessionPolicy, TxExpiryKeepsSession, TxHeldWait,
+        ORIGINAL_DEFAULTS, ORIGINAL_PROFILES, POLICIES,
     };
     use wz_session_core::policy_binding::PolicyValue;
     use wz_session_core::policy_document::{resolve_under, Overrides, Profile};
 
     /// A caller that names the profile of zenoh-pico opens at the policies a config that states
     /// nothing opens at, whatever snapshot it starts from: this ABI's build holds the profile, and
-    /// the profile states zenoh-pico's own value of every policy a document may state.
+    /// the profile states zenoh-pico's own value of every policy a document may state. The four
+    /// policies whose default is not zenoh-pico's, `held-publish-drop`, `keep-alive-pace`,
+    /// `lease-beside-read` and `tx-held-wait`, are at zenoh-pico's under the profile and at the
+    /// default where nothing is stated.
     #[test]
     fn naming_zenoh_picos_profile_opens_as_a_config_that_states_nothing() {
         let held = ORIGINAL_PROFILES
@@ -5576,6 +5878,19 @@ mod build_default_tests {
             .expect("a profile of each original");
         assert_eq!(held.departure, None);
         let opened = SessionPolicy::of_original(Original::ZenohPico);
+        assert_eq!(opened.held_publish_drop(), HeldPublishDrop::DEFAULT);
+        assert_eq!(opened.keep_alive_pace(), KeepAlivePace::DEFAULT);
+        let mut own = opened;
+        own.select_held_publish_drop(HeldPublishDrop::EveryFace)
+            .expect("a build that holds zenoh-pico's profile holds its drop");
+        own.select_keep_alive_pace(KeepAlivePace::Tick)
+            .expect("a build that holds zenoh-pico's profile holds its pace");
+        assert_eq!(opened.lease_beside_read(), LeaseBesideRead::DEFAULT.is_on());
+        own.select_lease_beside_read(LeaseBesideRead::Off)
+            .expect("a build that holds zenoh-pico's profile holds its one executor");
+        assert_eq!(opened.tx_held_wait(), TxHeldWait::DEFAULT.is_on());
+        own.select_tx_held_wait(TxHeldWait::Off)
+            .expect("a build that holds zenoh-pico's profile holds its drop at once");
         for base in [SessionPolicy::defaults(), opened] {
             let overrides = Overrides {
                 profile: Some(Profile::find("zenoh-pico").expect("held by this ABI's build")),
@@ -5585,8 +5900,37 @@ mod build_default_tests {
                 Ok(resolved) => resolved,
                 Err(refusals) => panic!("{refusals:?}"),
             };
-            assert_eq!(resolved.policy, opened);
+            assert_eq!(resolved.policy, own);
         }
+    }
+
+    /// A config that states nothing opens at each default the owner ruled apart from zenoh-pico's, in the
+    /// builds of the package's profiles as in one that states no policy: a put is dropped for the held
+    /// faces alone, a link's keep-alive follows its last send, and the session has a lease task of its
+    /// own, each where the build carries the policy's code. Turned red by a profile of the package that
+    /// keeps the zenoh-pico defconfig's `WZ_POLICIES_ZENOH_PICO`, whose build states zenoh-pico's own
+    /// value of each.
+    #[test]
+    fn a_config_that_states_nothing_opens_at_the_defaults_the_owner_ruled() {
+        let statements = PolicyStatements::none();
+        let opened = statements.policy();
+        let opened = opened.get();
+        assert_eq!(opened.held_publish_drop(), HeldPublishDrop::HeldFaces);
+        let pace = if cfg!(feature = "keep-alive-after-send") {
+            KeepAlivePace::AfterLastSend
+        } else {
+            KeepAlivePace::Tick
+        };
+        assert_eq!(opened.keep_alive_pace(), pace);
+        assert_eq!(
+            opened.lease_beside_read(),
+            cfg!(feature = "lease-beside-read")
+        );
+        // Off by name in the package, which keeps zenoh-pico's own value of this one.
+        assert_eq!(
+            opened.tx_held_wait(),
+            cfg!(feature = "tx-held-wait") && !TxHeldWait::STATED
+        );
     }
 
     /// A config that states nothing opens under the policies and the limits a session of this ABI

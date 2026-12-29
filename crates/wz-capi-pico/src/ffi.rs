@@ -22,7 +22,17 @@ use wz_platform::os::Mutex;
 
 // The guard and the thread-crossing pointer are compiled by every library of the ABI for itself.
 mod boundary;
-pub(crate) use boundary::{catch, guard_val, guarded, SendPtr};
+#[cfg(not(feature = "call-cause"))]
+pub(crate) use boundary::guarded;
+pub(crate) use boundary::{catch, guard_val, SendPtr};
+
+/// Run an export body that returns a status code, its failure told to the calling thread's record
+/// of why a call failed.
+#[cfg(feature = "call-cause")]
+#[inline(always)]
+pub(crate) fn guarded(body: impl FnOnce() -> crate::result::ZResult) -> crate::result::ZResult {
+    crate::call_cause::answered(boundary::guarded(body))
+}
 
 /// A pico closure `{ context, call, drop }` adopted from the C side, generic
 /// over the plane's `call` signature.
@@ -366,6 +376,8 @@ impl InCallback {
     // copy behind a vtable's `call_once`.
     #[inline(always)]
     pub(crate) fn run(mut call: impl FnMut()) {
+        #[cfg(feature = "call-cause")]
+        let mut call = || crate::call_cause::in_callback(&mut call);
         #[cfg(feature = "supervision")]
         Self::run_thin(wz_session_core::thin_call::Step::new(&mut call));
         #[cfg(not(feature = "supervision"))]
@@ -540,17 +552,17 @@ mod tests {
         assert!(!InCallback::here());
     }
 
-    /// More threads inside callbacks at once than the build's `CALLBACK_THREADS` states are each
-    /// marked on their own, and the door that counts refused callbacks answers none. Turned red by
-    /// a mark of fixed room, which refuses or misses the thread past it.
+    /// Ten threads inside callbacks at once are each marked on their own, and the door that counts
+    /// refused callbacks answers none. Turned red by a mark that threads share, or by one of room
+    /// for fewer, which refuses or misses the thread past it.
     #[cfg(feature = "multi-thread")]
     #[test]
-    fn more_threads_than_callback_threads_are_each_marked_and_none_refused() {
-        let threads = wz_session_core::caps::CALLBACK_THREADS + 2;
-        let inside = std::sync::Barrier::new(threads);
+    fn threads_inside_callbacks_at_once_are_each_marked_and_none_refused() {
+        const THREADS: usize = 10;
+        let inside = std::sync::Barrier::new(THREADS);
         let marked = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
-            for _ in 0..threads {
+            for _ in 0..THREADS {
                 let (inside, marked) = (&inside, &marked);
                 scope.spawn(move || {
                     InCallback::run(&mut || {
@@ -566,7 +578,7 @@ mod tests {
         });
         assert_eq!(
             marked.load(std::sync::atomic::Ordering::Relaxed),
-            threads,
+            THREADS,
             "every thread ran its callback marked"
         );
         #[cfg(feature = "callbacks-refused")]

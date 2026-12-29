@@ -23,6 +23,7 @@ use crate::bounded::{Storage, ZeroEmpty};
 use crate::dropped::DroppedLog;
 use crate::limits::SessionLimits;
 use crate::peer_tables::PeerTables;
+use crate::reask::Reask;
 
 /// The session half of one face's row, its peer's tables of the storage policy `P`, its read of
 /// its peer's Responses `R` (`()` in a session that
@@ -40,9 +41,17 @@ pub struct FaceRow<P: Storage = crate::bounded::Profile, R = ()> {
     /// (`SessionLinkActions::brings_each_once`), so what the peer did not declare is not known to
     /// be absent, whatever end of its declarations arrived. Said of each link as it comes up.
     pub loses_unseen: bool,
+    /// What a write filter answers of the face's link, as its endpoint or its node states it in
+    /// place of the session's `write-filter-scope`: `None` for the session's. Said of each link as
+    /// it comes up.
+    #[cfg(feature = "link-write-filter")]
+    pub write_filter: Option<crate::link_settings::LinkWriteFilter>,
     /// What the session dropped of what the face's peer sent since its link came up, as its log is
     /// told of it: nothing in a build that writes no log.
     pub dropped: DroppedLog,
+    /// Where the face stands in asking its peer again for what a link that loses frames may have lost
+    /// of its declarations: nothing in a build that reacts to no loss.
+    pub reask: [Reask; crate::sn::GAPS_ARE_REACTED_TO as usize],
 }
 
 impl<P: Storage, R: Default> FaceRow<P, R> {
@@ -61,7 +70,10 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
                 replies: _,
                 retracting: _,
                 loses_unseen: _,
+                #[cfg(feature = "link-write-filter")]
+                    write_filter: _,
                 dropped: _,
+                reask: _,
             } = row;
         };
         // SAFETY: the caller's contract; each column is written once through a pointer to it.
@@ -69,7 +81,10 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
             addr_of_mut!((*at).replies).write(R::default());
             addr_of_mut!((*at).retracting).write(false);
             addr_of_mut!((*at).loses_unseen).write(false);
+            #[cfg(feature = "link-write-filter")]
+            addr_of_mut!((*at).write_filter).write(None);
             addr_of_mut!((*at).dropped).write(DroppedLog::default());
+            addr_of_mut!((*at).reask).write(Default::default());
         }
     }
 
@@ -105,7 +120,12 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
         self.peer.forget_peer();
         self.retracting = false;
         self.loses_unseen = false;
+        #[cfg(feature = "link-write-filter")]
+        {
+            self.write_filter = None;
+        }
         self.dropped = DroppedLog::default();
+        self.reask = Default::default();
     }
 }
 

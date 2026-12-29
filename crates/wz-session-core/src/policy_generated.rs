@@ -6,9 +6,8 @@
 
 //! The policies of a build as the code reads them: each is a field of [`SessionPolicy`], the
 //! snapshot a creator hands each machine. Its build defaults ([`SessionPolicy::defaults`]) are
-//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default,
-//! zenoh-pico's own value, where it states none, and a test names another value with the
-//! field's `select_*`.
+//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default
+//! where it states none, and a test names another value with the field's `select_*`.
 //!
 //! A reader that names a policy by its id, as the open-stage document does, dispatches on the
 //! policy's row of [`POLICIES`]; [`PROFILES`] holds the named sets of policy values a document
@@ -228,12 +227,16 @@ impl Default for UdpInterfaceBind {
 }
 
 /// `send-without-link`: What a write tells its program where its link failed it: a put, a
-/// delete, a publisher's put or a get whose link was gone or failed the write, and the
-/// flush or the stop of a batch window whose link failed what it held, where no other link
-/// or group took it. `refuse`, as zenoh-pico's client does, answers that the transport did
-/// not send it, and hands the session's own subscribers nothing of the put. `accept`, as
-/// zenoh does, answers it sent, and a get so answered reached nobody. A peer answers a put,
-/// a delete and a step of a window as a client does where a link it waited on failed and no
+/// delete or a publisher's put whose link was gone or failed the write, a get whose link
+/// failed it, and the flush or the stop of a batch window whose link failed what it held,
+/// where no other link or group took it. `refuse`, as zenoh-pico's client does, answers
+/// that the transport did not send it, and hands the session's own subscribers nothing of
+/// the put. `accept`, as zenoh does, answers it sent, and a get so answered reached nobody.
+/// A get made with no link to ask is answered as sent under either value, its end told by
+/// the drop of its callback. A declaration a client makes once its link was lost is refused
+/// under `refuse`, as zenoh-pico's client refuses it, and kept for the next link under
+/// `accept`; one made before the first link is kept under either. A peer answers a put, a
+/// delete and a step of a window as a client does where a link it waited on failed and no
 /// other took the message; one made as its last link had ended, or with none, answers it
 /// sent under either value. A peer's get is answered as sent whatever one link's write came
 /// to, as zenoh-pico's peer answers it.
@@ -285,9 +288,19 @@ impl Default for SendWithoutLink {
 /// first transport none. A router and a client send none ever, so the declarations of
 /// either are over from the start of its link, whichever side dialled. On a link that may
 /// lose what it carries, a datagram or a serial one, every jump is accepted: a new link
-/// would lose as this one does. What was lost may be a declaration, so from then on, while
-/// that link stands, the peer is read as one that may have declared any key: it is sent
-/// every put, delete and query, and a matching listener is told that something may match.
+/// would lose as this one does. What was lost may be a declaration, so from then on the
+/// peer is read as one that may have declared any key: it is sent every put, delete and
+/// query, and a matching listener is told that something may match. A node that meets it as
+/// a peer asks it to say again what it declares, one KeepAlive interval after the loss, and
+/// once it answered whole, what it did not say again is taken as undeclared and it is read
+/// by what it declares, as before. An ask it does not answer is made again after twice the
+/// wait, up to the lease, and not after four at that pace; a router or a client is not
+/// asked. There the peer is read as above while the link stands. An answer that names a key
+/// by a number the peer never said the key of over the link does not count as whole, as
+/// zenoh says a key it numbered once: the link is closed for a new one, over which the peer
+/// says its keys again, and the node that dialled it dials it again for a lease, whatever
+/// `reconnect` says. Closed so again and again it waits first, from one KeepAlive interval
+/// up to the lease, and after the sixth in a row the link stands, the peer read as above.
 /// `always` treats every forward jump on the reliable channel as a lost link. The frame
 /// that showed the jump is dropped, and the supervisor of a reconnecting session opens the
 /// session again and redoes the declaration sync. One number left out before a fragment
@@ -1597,7 +1610,7 @@ impl HeldPublishDrop {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_HELD_PUBLISH_DROP");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::EveryFace)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::HeldFaces)
     }
 }
 
@@ -1611,28 +1624,29 @@ impl Default for HeldPublishDrop {
 /// `write-filter-scope`: Which links a put, a delete or a get is sent on, of those its
 /// entity may use. `session` is zenoh-pico's: one answer for the whole session, so once a
 /// peer of any link or group declared a match the write goes to every link and every group,
-/// and a multicast group whose members declare nothing to the session sends every write to
-/// every link. A peer that has not said it told all it holds of what the filter asks may
-/// have a match on its way, so until its answer ended the write is sent, and it is held
-/// back for want of a match from then on; a matching status counts what was declared alone.
-/// `link` adds an answer per link: a unicast link is sent the write only when its peer
-/// declared a matching subscriber (for a querier, a matching queryable) or has not ended
-/// its answer, and a group whose members are told the session's declarations only when a
-/// member of that group did; a group whose members declare nothing is always sent the
-/// write, and it alone. The filter's answer for the whole session, which a matching status
-/// reports, is the same under every value. `off` asks no peer what it declared and holds no
-/// write back: every write goes to every link its entity may use, for a deployment whose
-/// peers declare nothing. A session that routes for other nodes sends its own writes so
-/// too, and what another node sends it goes on where a declaration asks for it. `peer-told`
-/// is zenoh's: the filter holds writes back as under `session`, and every put and delete, a
-/// publisher's or not, passes over a unicast link whose peer said it wants none of it. Two
-/// peers tell each other all they hold and then that this was all, so once that end came a
-/// subscriber not declared is not there; a peer that never sends the end, a router, a
-/// client and every group are sent the write. A get is sent as under `session`. It is a
-/// value here and not a policy of its own, because one rule says where a write goes: what a
-/// publisher's filter read of its peers and what a link's peer told are the same
-/// declarations. The tokio engine routes a put so under every value, and reads `peer-told`
-/// as `session`.
+/// and a session that joined a multicast group sends every write to every link: what no
+/// member declared may have been lost with nobody told. A peer that has not said it told
+/// all it holds of what the filter asks may have a match on its way, so until its answer
+/// ended the write is sent, and it is held back for want of a match from then on; a
+/// matching status counts what was declared alone. A peer on a link that may lose a
+/// declaration with neither end told, as a `udp` one, never counts as having told all it
+/// holds, so no write is held back from it. `link` adds an answer per link: a unicast link
+/// is sent the write only when its peer declared a matching subscriber (for a querier, a
+/// matching queryable) or has not ended its answer, and a multicast group is always sent
+/// the write, and it alone. The filter's answer for the whole session, which a matching
+/// status reports, is the same under every value. `off` asks no peer what it declared and
+/// holds no write back: every write goes to every link its entity may use, for a deployment
+/// whose peers declare nothing. A session that routes for other nodes sends its own writes
+/// so too, and what another node sends it goes on where a declaration asks for it.
+/// `peer-told` is zenoh's: the filter holds writes back as under `session`, and every put
+/// and delete, a publisher's or not, passes over a unicast link whose peer said it wants
+/// none of it. Two peers tell each other all they hold and then that this was all, so once
+/// that end came a subscriber not declared is not there; a peer that never sends the end, a
+/// router, a client and every group are sent the write. A get is sent as under `session`.
+/// It is a value here and not a policy of its own, because one rule says where a write
+/// goes: what a publisher's filter read of its peers and what a link's peer told are the
+/// same declarations. The tokio engine routes a put so under every value, and reads
+/// `peer-told` as `session`.
 /// Upstream: zenoh-pico decides a publisher's or a querier's write filter once for the
 /// whole session, open when a peer behind any of its transports declared a match, and then
 /// sends the put or the query to every peer the session holds
@@ -2877,9 +2891,15 @@ impl Default for EstablishmentFailure {
 /// link, and its close has none to end. What the program declared meanwhile goes out in
 /// each link's first replay. A write made meanwhile is answered as on a session with no
 /// link where the session dials, and as on one whose listener waits for a peer where it
-/// only listens. `dials-at-first-run` has the open bind the listeners and join the groups,
-/// and fail where one it requires does not come up, and leaves the dials to the first step,
-/// as `at-first-run` leaves all three: a peer reaches the session and a write is taken from
+/// only listens. A get made before each of the session's first dials was answered or
+/// refused and its groups were joined is told so by an error reply at its end
+/// (`get-tells-cut-short`), whatever link it was asked on, and after that one that had no
+/// link or group to ask while an endpoint that never answered is still dialled, under
+/// `dials-at-first-run` too. Under `at-open` that last is told of a session its program
+/// drives, whose open begins its dial and returns, and nothing of one whose open waited for
+/// its links. `dials-at-first-run` has the open bind the listeners and join the groups, and
+/// fail where one it requires does not come up, and leaves the dials to the first step, as
+/// `at-first-run` leaves all three: a peer reaches the session and a write is taken from
 /// the open on, and no endpoint is waited for.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
@@ -3159,12 +3179,13 @@ impl Default for PeerEndsAsksOnPeers {
 /// `keep-alive-pace`: When a link sends a KeepAlive to keep its peer's lease of it. tick:
 /// at the end of each keep-alive interval the link sent nothing in, as zenoh-pico does, so
 /// a link that sent just after an interval began is silent for up to two intervals; that
-/// stays within the peer's lease where the lease holds more than two. after-last-send: one
-/// interval after the link last sent anything, as zenoh does, so the link is never silent
-/// for longer than an interval, whatever the lease's division. A blocking send waits for a
-/// full link within what the lease leaves past that silence, and at least one interval:
-/// where the pace alone uses the lease up, a wait of nothing would keep no lease and only
-/// fail the send. A build without the keep-alive-after-send capability has only tick.
+/// stays within the peer's lease where the lease holds more than two, and an open refuses a
+/// count of keepalives that divides it by two or less. after-last-send: one interval after
+/// the link last sent anything, as zenoh does, so the link is never silent for longer than
+/// an interval, whatever the lease's division. A blocking send waits for a full link within
+/// what the lease leaves past that silence, and at least one interval: where the pace alone
+/// uses the lease up, a wait of nothing would keep no lease and only fail the send. A build
+/// without the keep-alive-after-send capability has only tick.
 /// Upstream: zenoh's link writer restarts its keep-alive at each batch it writes and sends
 /// a KeepAlive when it runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @
 /// `keep_alive_tracker.reset();`), so the line is never silent for longer than an interval.
@@ -3193,7 +3214,12 @@ impl KeepAlivePace {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_KEEP_ALIVE_PACE");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Tick)
+        let unstated = if cfg!(feature = "carries-keep-alive-after-send") {
+            Self::AfterLastSend
+        } else {
+            Self::Tick
+        };
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, unstated)
     }
 }
 
@@ -3275,8 +3301,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
         Original::Zenoh,
         "south-on-interest",
     ),
-    ("held-publish-drop", Original::ZenohC, "held-faces"),
-    ("held-publish-drop", Original::Zenoh, "held-faces"),
     ("write-filter-scope", Original::ZenohC, "peer-told"),
     ("write-filter-scope", Original::Zenoh, "peer-told"),
     ("querier-matching-includes", Original::ZenohC, "on"),
@@ -3353,8 +3377,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("peer-asks-peers-entities", Original::Zenoh, "never"),
     ("peer-ends-asks-on-peers", Original::ZenohC, "never"),
     ("peer-ends-asks-on-peers", Original::Zenoh, "never"),
-    ("keep-alive-pace", Original::ZenohC, "after-last-send"),
-    ("keep-alive-pace", Original::Zenoh, "after-last-send"),
+    ("lease-beside-read", Original::ZenohC, "off"),
+    ("lease-beside-read", Original::Zenoh, "off"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -3650,7 +3674,10 @@ pub struct SessionPolicy {
     /// `tx-fragment-credit`. Upstream: zenoh-pico's chain of fragments draws on no budget.
     tx_fragment_credit: TxFragmentCreditBound,
     /// `tx-held-wait`. Upstream: zenoh-pico's dropping send tries its transmit lock and
-    /// drops the message when another send holds it.
+    /// drops the message when another send holds it, in a client and on a group. A peer's
+    /// put takes the lock of its peers first and waits for that with no bound
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_transport_peer_mutex_lock(ztc);`), so there it waits for the put ahead.
     tx_held_wait: TxHeldWaitBound,
     /// `dial-address-reader`. Upstream: zenoh-pico hands every endpoint's host to
     /// getaddrinfo, an address as well as a name, so an address is read by the C library's
@@ -3769,6 +3796,11 @@ pub struct SessionPolicy {
     /// (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `bail!("Forbidden multicast endpoint in connect list!")`).
     connect_joins_group: ConnectJoinsGroupBound,
+    /// `group-link-once`. Upstream: Hands its program each message each transport brings, a
+    /// node reached by a link and by a group both copies: a sequence number is a
+    /// transport's and none is a session's (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `fn trigger_callback(`).
+    group_link_once: GroupLinkOnceBound,
     /// `govern-multicast`. Upstream: Installs no access control, downsampling, low-pass or
     /// QoS overwrite on a multicast group, in either direction
     /// (`zenoh/src/net/routing/interceptor/access_control.rs` @
@@ -3796,11 +3828,10 @@ pub struct SessionPolicy {
     /// `z_result_t _z_init_decode_ext(`), so it reads no peer's region name or bound and
     /// announces no bound.
     handshake_regions: HandshakeRegionsBound,
-    /// `ext-body-rules`. Upstream: zenoh-pico reads an extension entry of the reserved
-    /// encoding as one with no body (`vendor/zenoh-pico/src/protocol/codec/ext.c` @
-    /// `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),
-    /// has no reader of a timestamp stack, and leaves unread the bytes a body's fields do
-    /// not read.
+    /// `ext-body-rules`. Upstream: zenoh-pico has no reader of a timestamp stack
+    /// (`vendor/zenoh-pico/src/protocol/codec/network.c` @
+    /// `z_result_t _z_push_decode_ext_cb(_z_msg_ext_t *extension, void *ctx) {`), and
+    /// leaves unread the bytes a body's fields do not read.
     ext_body_rules: ExtBodyRulesBound,
     /// `tls-material-at-link`. Upstream: zenoh reads a TLS link's files as it makes the
     /// link: a listener's as it is added, failing the open where the listener must be added
@@ -4075,6 +4106,7 @@ impl SessionPolicy {
             multicast_send_hold: Bound::build_default(),
             group_tx_coalesce: Bound::build_default(),
             connect_joins_group: Bound::build_default(),
+            group_link_once: Bound::build_default(),
             govern_multicast: Bound::build_default(),
             link_admission: Bound::build_default(),
             link_takeover: Bound::build_default(),
@@ -4141,7 +4173,6 @@ impl SessionPolicy {
             crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
             key_declaration_demand: Bound::inside(KeyDeclarationDemand::of_original(original)),
-            held_publish_drop: Bound::inside(HeldPublishDrop::of_original(original)),
             write_filter_scope: Bound::inside(WriteFilterScope::of_original(original)),
             querier_matching_includes: Bound::inside(QuerierMatchingIncludes::of_original(
                 original,
@@ -4187,7 +4218,7 @@ impl SessionPolicy {
             group_join_rule: Bound::inside(GroupJoinRule::of_original(original)),
             peer_asks_peers_entities: Bound::inside(PeerAsksPeersEntities::of_original(original)),
             peer_ends_asks_on_peers: Bound::inside(PeerEndsAsksOnPeers::of_original(original)),
-            keep_alive_pace: Bound::inside(KeepAlivePace::of_original(original)),
+            lease_beside_read: Bound::inside(LeaseBesideRead::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -4237,11 +4268,6 @@ impl SessionPolicy {
             self,
             Self::select_key_declaration_demand,
             KeyDeclarationDemand::STATED,
-        )?;
-        pick.select(
-            self,
-            Self::select_held_publish_drop,
-            HeldPublishDrop::STATED,
         )?;
         pick.select(
             self,
@@ -4378,7 +4404,11 @@ impl SessionPolicy {
             Self::select_peer_ends_asks_on_peers,
             PeerEndsAsksOnPeers::STATED,
         )?;
-        pick.select(self, Self::select_keep_alive_pace, KeepAlivePace::STATED)?;
+        pick.select(
+            self,
+            Self::select_lease_beside_read,
+            LeaseBesideRead::STATED,
+        )?;
         Ok(())
     }
 
@@ -5487,6 +5517,20 @@ impl SessionPolicy {
         value: ConnectJoinsGroup,
     ) -> Result<(), OutsideDomain<ConnectJoinsGroup>> {
         self.connect_joins_group = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `group-link-once` as this snapshot holds it: `true` for `on`.
+    pub const fn group_link_once(&self) -> bool {
+        self.group_link_once.get().is_on()
+    }
+
+    /// Selects `group-link-once`, when the build's domain holds `value`.
+    pub fn select_group_link_once(
+        &mut self,
+        value: GroupLinkOnce,
+    ) -> Result<(), OutsideDomain<GroupLinkOnce>> {
+        self.group_link_once = Bound::select(value)?;
         Ok(())
     }
 
@@ -9978,20 +10022,10 @@ impl PolicyValue for HeldPublishDrop {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
-    )
-    .keeping(
-        option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
-        Self::HeldFaces as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
-        Self::HeldFaces as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::EveryFace,
+        None => Self::HeldFaces,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -10006,35 +10040,8 @@ impl PolicyValue for HeldPublishDrop {
 
 impl HeldPublishDrop {
     /// Whether the build's environment states `held-publish-drop` (`WZ_POLICY_HELD_PUBLISH_DROP`), which
-    /// then holds over every original's own value.
+    /// then holds over the declared default.
     pub const STATED: bool = option_env!("WZ_POLICY_HELD_PUBLISH_DROP").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::HeldFaces,
-            Original::Zenoh => Self::HeldFaces,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
-            Original::Zenoh => option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
-            _ => None,
-        };
-        stated.is_some()
-    }
 }
 
 const _: () = assert!(
@@ -12109,7 +12116,7 @@ impl TxHeldWait {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_TX_HELD_WAIT");
-        policy_bool(stated, false)
+        policy_bool(stated, cfg!(feature = "carries-tx-held-wait"))
     }
 }
 
@@ -12151,7 +12158,7 @@ impl PolicyValue for TxHeldWait {
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -12176,6 +12183,12 @@ impl TxHeldWait {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl TxHeldWait {
+    /// Whether the build's environment states `tx-held-wait` (`WZ_POLICY_TX_HELD_WAIT`), which
+    /// then holds over the declared default.
+    pub const STATED: bool = option_env!("WZ_POLICY_TX_HELD_WAIT").is_some();
 }
 
 const _: () = assert!(
@@ -14758,6 +14771,131 @@ impl PolicyField for ConnectJoinsGroup {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.connect_joins_group.get()
+    }
+}
+
+/// `group-link-once` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupLinkOnce {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl GroupLinkOnce {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_GROUP_LINK_ONCE");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for GroupLinkOnce {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<GroupLinkOnce> for bool {
+    fn from(value: GroupLinkOnce) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for GroupLinkOnce {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `group-link-once` is held: in no byte when its domain is one value.
+type GroupLinkOnceBound = Bound<GroupLinkOnce, { GroupLinkOnce::HELD }>;
+
+impl PolicyValue for GroupLinkOnce {
+    const POLICY: &'static str = "group-link-once";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "group-link-once\x03off\x02on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-group-link-once"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl GroupLinkOnce {
+    /// The domain the build states of `group-link-once`, read as though it carried
+    /// `carries-group-link-once`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    GroupLinkOnce::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<GroupLinkOnce>(GroupLinkOnce::DEFAULT as usize),
+    "the default of group-link-once is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-group-link-once")]
+impl PolicyField for GroupLinkOnce {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::GroupLinkOnce);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_group_link_once(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.group_link_once.get()
     }
 }
 
@@ -18497,24 +18635,10 @@ impl PolicyValue for KeepAlivePace {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-keep-alive-after-send"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-        Self::AfterLastSend as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh-c")
-            && cfg!(feature = "carries-keep-alive-after-send"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-        Self::AfterLastSend as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh")
-            && cfg!(feature = "carries-keep-alive-after-send"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Tick,
+        None => Self::AfterLastSend,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -18543,35 +18667,8 @@ impl KeepAlivePace {
 
 impl KeepAlivePace {
     /// Whether the build's environment states `keep-alive-pace` (`WZ_POLICY_KEEP_ALIVE_PACE`), which
-    /// then holds over every original's own value.
+    /// then holds over the declared default.
     pub const STATED: bool = option_env!("WZ_POLICY_KEEP_ALIVE_PACE").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::AfterLastSend,
-            Original::Zenoh => Self::AfterLastSend,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-            Original::Zenoh => option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-            _ => None,
-        };
-        stated.is_some()
-    }
 }
 
 const _: () = assert!(
@@ -18630,7 +18727,7 @@ impl LeaseBesideRead {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_LEASE_BESIDE_READ");
-        policy_bool(stated, false)
+        policy_bool(stated, cfg!(feature = "carries-lease-beside-read"))
     }
 }
 
@@ -18669,10 +18766,24 @@ impl PolicyValue for LeaseBesideRead {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-lease-beside-read"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-lease-beside-read"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-lease-beside-read"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -18697,6 +18808,39 @@ impl LeaseBesideRead {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl LeaseBesideRead {
+    /// Whether the build's environment states `lease-beside-read` (`WZ_POLICY_LEASE_BESIDE_READ`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LEASE_BESIDE_READ").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Off,
+            Original::Zenoh => Self::Off,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+            Original::Zenoh => option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+            _ => None,
+        };
+        stated.is_some()
+    }
 }
 
 const _: () = assert!(
@@ -18724,7 +18868,7 @@ impl PolicyField for LeaseBesideRead {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 51] = [
+const CARRIED: [bool; 52] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -18760,6 +18904,7 @@ const CARRIED: [bool; 51] = [
     cfg!(feature = "carries-multicast-send-hold"),
     cfg!(feature = "carries-group-tx-coalesce"),
     cfg!(feature = "carries-connect-joins-group"),
+    cfg!(feature = "carries-group-link-once"),
     cfg!(feature = "carries-access-acl-multicast"),
     cfg!(feature = "carries-link-admission"),
     cfg!(feature = "carries-link-takeover"),
@@ -18911,6 +19056,8 @@ pub enum SnapshotField {
     GroupTxCoalesce,
     #[cfg(feature = "carries-connect-joins-group")]
     ConnectJoinsGroup,
+    #[cfg(feature = "carries-group-link-once")]
+    GroupLinkOnce,
     #[cfg(feature = "carries-access-acl-multicast")]
     GovernMulticast,
     #[cfg(feature = "carries-link-admission")]
@@ -19103,6 +19250,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(GroupTxCoalesce, group_tx_coalesce),
     #[cfg(feature = "carries-connect-joins-group")]
     field_held!(ConnectJoinsGroup, connect_joins_group),
+    #[cfg(feature = "carries-group-link-once")]
+    field_held!(GroupLinkOnce, group_link_once),
     #[cfg(feature = "carries-access-acl-multicast")]
     field_held!(GovernMulticast, govern_multicast),
     #[cfg(feature = "carries-link-admission")]
@@ -19278,6 +19427,8 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-group-tx-coalesce")]
     0b11,
     #[cfg(feature = "carries-connect-joins-group")]
+    0b11,
+    #[cfg(feature = "carries-group-link-once")]
     0b11,
     #[cfg(feature = "carries-access-acl-multicast")]
     0b11,
@@ -19456,6 +19607,8 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     GroupTxCoalesce::NAMES,
     #[cfg(feature = "carries-connect-joins-group")]
     ConnectJoinsGroup::NAMES,
+    #[cfg(feature = "carries-group-link-once")]
+    GroupLinkOnce::NAMES,
     #[cfg(feature = "carries-access-acl-multicast")]
     GovernMulticast::NAMES,
     #[cfg(feature = "carries-link-admission")]
@@ -19645,6 +19798,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<GroupTxCoalesce>(),
     #[cfg(feature = "carries-connect-joins-group")]
     PolicyEntry::of::<ConnectJoinsGroup>(),
+    #[cfg(feature = "carries-group-link-once")]
+    PolicyEntry::of::<GroupLinkOnce>(),
     #[cfg(feature = "carries-access-acl-multicast")]
     PolicyEntry::of::<GovernMulticast>(),
     #[cfg(feature = "carries-link-admission")]
@@ -19706,7 +19861,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// its value type keeps them (`NAMES`). What a profile the build declares may state for a
 /// build that has the policy (`crate::profile_table::check_when_built`); read as the build
 /// compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 114] = [
+pub const STATABLE_POLICY_NAMES: [&str; 115] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -19787,6 +19942,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 114] = [
     MulticastSendHold::NAMES,
     GroupTxCoalesce::NAMES,
     ConnectJoinsGroup::NAMES,
+    GroupLinkOnce::NAMES,
     GovernMulticast::NAMES,
     LinkAdmission::NAMES,
     LinkTakeover::NAMES,
@@ -19823,10 +19979,11 @@ pub const STATABLE_POLICY_NAMES: [&str; 114] = [
     LeaseBesideRead::NAMES,
 ];
 
-/// The profile `standard`: Every policy at its default, zenoh-pico's own value, stated
-/// explicitly, so a document that names it behaves as the core's default build whatever the
-/// build states as its defaults. Where zenoh-pico has no such behaviour, the value is the
-/// one wz had before the policy existed.
+/// The profile `standard`: Every policy at its default, stated explicitly, so a document
+/// that names it behaves as the core's default build whatever the build states as its
+/// defaults. A default is zenoh-pico's own value, what the policy says of itself if it
+/// states another, or, of a behaviour zenoh-pico lacks, the one wz had before the policy
+/// existed.
 const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
     id: "standard",
     statements: PolicySet::declared(&[
@@ -19883,7 +20040,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("declaration-sync-timeout", "give-up-interest"),
         #[cfg(feature = "carries-keyexpr-declare-on-interest")]
         Statement::new("key-declaration-demand", "every-link"),
-        Statement::new("held-publish-drop", "every-face"),
+        Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
         Statement::new("aggregate-filter-match", "equals"),
@@ -19911,7 +20068,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-tx-fragment-credit")]
         Statement::new("tx-fragment-credit", "off"),
         #[cfg(feature = "carries-tx-held-wait")]
-        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-held-wait", "on"),
         #[cfg(feature = "carries-dial-address-reader")]
         Statement::new("dial-address-reader", "off"),
         #[cfg(feature = "carries-handshake-sieve")]
@@ -19945,6 +20102,8 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("group-tx-coalesce", "off"),
         #[cfg(feature = "carries-connect-joins-group")]
         Statement::new("connect-joins-group", "off"),
+        #[cfg(feature = "carries-group-link-once")]
+        Statement::new("group-link-once", "off"),
         #[cfg(feature = "carries-access-acl-multicast")]
         Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
@@ -19992,9 +20151,9 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
         #[cfg(feature = "carries-keep-alive-after-send")]
-        Statement::new("keep-alive-pace", "tick"),
+        Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
-        Statement::new("lease-beside-read", "off"),
+        Statement::new("lease-beside-read", "on"),
     ]),
 };
 
@@ -20060,7 +20219,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("declaration-sync-timeout", "give-up-interest"),
         #[cfg(feature = "carries-keyexpr-declare-on-interest")]
         Statement::new("key-declaration-demand", "every-link"),
-        Statement::new("held-publish-drop", "every-face"),
+        Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
         Statement::new("aggregate-filter-match", "equals"),
@@ -20122,6 +20281,8 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("group-tx-coalesce", "off"),
         #[cfg(feature = "carries-connect-joins-group")]
         Statement::new("connect-joins-group", "on"),
+        #[cfg(feature = "carries-group-link-once")]
+        Statement::new("group-link-once", "off"),
         #[cfg(feature = "carries-access-acl-multicast")]
         Statement::new("govern-multicast", "on"),
         #[cfg(feature = "carries-link-admission")]
@@ -20169,9 +20330,9 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
         #[cfg(feature = "carries-keep-alive-after-send")]
-        Statement::new("keep-alive-pace", "tick"),
+        Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
-        Statement::new("lease-beside-read", "off"),
+        Statement::new("lease-beside-read", "on"),
     ]),
 };
 
@@ -20183,7 +20344,7 @@ pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_E
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 118] = [
+const OWN_ZENOH_PICO: [OwnValue; 119] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20581,6 +20742,11 @@ const OWN_ZENOH_PICO: [OwnValue; 118] = [
         <ConnectJoinsGroup as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "group-link-once",
+        "off",
+        <GroupLinkOnce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "govern-multicast",
         "off",
         <GovernMulticast as PolicyValue>::DEFAULT as usize,
@@ -20857,6 +21023,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("multicast-send-hold", "off"),
         Statement::new("group-tx-coalesce", "off"),
         Statement::new("connect-joins-group", "off"),
+        Statement::new("group-link-once", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "off"),
         Statement::new("link-takeover", "keep-held"),
@@ -20896,7 +21063,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 118] = [
+const OWN_ZENOH_C: [OwnValue; 119] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21200,7 +21367,7 @@ const OWN_ZENOH_C: [OwnValue; 118] = [
     ),
     OwnValue::new(
         "tx-held-wait",
-        "off",
+        "on",
         <TxHeldWait as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21292,6 +21459,11 @@ const OWN_ZENOH_C: [OwnValue; 118] = [
         "connect-joins-group",
         "off",
         <ConnectJoinsGroup as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-link-once",
+        "off",
+        <GroupLinkOnce as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "govern-multicast",
@@ -21551,7 +21723,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
-        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-held-wait", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
@@ -21570,6 +21742,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("multicast-send-hold", "off"),
         Statement::new("group-tx-coalesce", "off"),
         Statement::new("connect-joins-group", "off"),
+        Statement::new("group-link-once", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "on"),
         Statement::new("link-takeover", "keep-held"),
@@ -21609,7 +21782,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 118] = [
+const OWN_ZENOH: [OwnValue; 119] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21913,7 +22086,7 @@ const OWN_ZENOH: [OwnValue; 118] = [
     ),
     OwnValue::new(
         "tx-held-wait",
-        "off",
+        "on",
         <TxHeldWait as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -22005,6 +22178,11 @@ const OWN_ZENOH: [OwnValue; 118] = [
         "connect-joins-group",
         "off",
         <ConnectJoinsGroup as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-link-once",
+        "off",
+        <GroupLinkOnce as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "govern-multicast",
@@ -22264,7 +22442,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
-        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-held-wait", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
@@ -22283,6 +22461,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("multicast-send-hold", "off"),
         Statement::new("group-tx-coalesce", "on"),
         Statement::new("connect-joins-group", "off"),
+        Statement::new("group-link-once", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "on"),
         Statement::new("link-takeover", "keep-held"),

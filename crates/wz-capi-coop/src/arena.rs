@@ -410,7 +410,8 @@ use listed_word_planned::{kept, stated, ListedWord};
 #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ListedRows<const ROWS: usize> {
-    names: [ArenaPart; ROWS],
+    /// `None` for a row not laid out.
+    names: [Option<ArenaPart>; ROWS],
     counts: [ListedWord; ROWS],
     entry_bytes: [ListedWord; ROWS],
 }
@@ -419,7 +420,7 @@ pub(crate) struct ListedRows<const ROWS: usize> {
 impl<const ROWS: usize> ListedRows<ROWS> {
     /// A list of rows not laid out, each of no item.
     const UNLAID: Self = Self {
-        names: [ArenaPart::EndpointTexts; ROWS],
+        names: [None; ROWS],
         counts: [0; ROWS],
         entry_bytes: [0; ROWS],
     };
@@ -436,7 +437,7 @@ impl<const ROWS: usize> ListedRows<ROWS> {
         };
         match (kept(row.count), kept(row.entry_bytes)) {
             (Some(items), Some(bytes)) => {
-                *name = row.name;
+                *name = Some(row.name);
                 *count = items;
                 *entry_bytes = bytes;
                 true
@@ -445,24 +446,26 @@ impl<const ROWS: usize> ListedRows<ROWS> {
         }
     }
 
-    /// The first `laid` rows in the order they lie in the arena: each row of the head, in the
-    /// order the plan laid them out, then each row of the body.
-    pub(crate) fn in_place(&self, laid: usize) -> impl Iterator<Item = ArenaRow> + '_ {
-        let head = self.iter().take(laid).filter(|row| !row.name.in_body());
-        let body = self.iter().take(laid).filter(|row| row.name.in_body());
+    /// The rows laid out in the order they lie in the arena: each row of the head, in the order the
+    /// plan laid them out, then each row of the body.
+    pub(crate) fn in_place(&self) -> impl Iterator<Item = ArenaRow> + '_ {
+        let head = self.iter().filter(|row| !row.name.in_body());
+        let body = self.iter().filter(|row| row.name.in_body());
         head.chain(body)
     }
 
-    /// Every row of the list in order, those past the rows laid out among them.
+    /// The rows laid out, in order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = ArenaRow> + '_ {
         self.names
             .iter()
             .zip(&self.counts)
             .zip(&self.entry_bytes)
-            .map(|((name, count), entry_bytes)| ArenaRow {
-                name: *name,
-                count: stated(*count),
-                entry_bytes: stated(*entry_bytes),
+            .map_while(|((name, count), entry_bytes)| {
+                Some(ArenaRow {
+                    name: (*name)?,
+                    count: stated(*count),
+                    entry_bytes: stated(*entry_bytes),
+                })
             })
     }
 }
@@ -517,8 +520,11 @@ pub enum ArenaPart {
     PeerInterestPool,
     PeerRowDirectory,
     KeptRequests,
-    /// What a plan leaves past the links' buffers of a session of one face, to say where in a page
-    /// they start (`ArenaPlan::place_link_buffers`).
+    /// The store of the replies each place a link may take has for it while the link takes none.
+    #[cfg(wz_replies_by_link)]
+    UnsentReplies,
+    /// What a plan leaves past the links' buffers, to say where in a page they start
+    /// (`ArenaPlan::place_link_buffers`).
     #[cfg(wz_links_lent)]
     LinkBufferRoom,
     GossipNodes,
@@ -554,6 +560,10 @@ pub enum ArenaPart {
     /// The queue of the first of those links (`ArenaPlan::lay_program_queues`).
     #[cfg(wz_queues_parted)]
     FirstLinkQueue,
+    /// What a plan leaves past that queue, to say where in a page it starts
+    /// (`ArenaPlan::place_first_queue`).
+    #[cfg(wz_queues_parted)]
+    FirstQueueRoom,
     /// The queues of the links past the first, which an open of a memory that gives each its own
     /// does not reserve ([`LaidPlan::reserved_over`]).
     #[cfg(wz_queues_parted)]
@@ -624,6 +634,8 @@ impl ArenaPart {
             Self::LinkBufferRoom => ArenaRun::Kept,
             #[cfg(wz_rows_apart)]
             Self::EngineRows => ArenaRun::Kept,
+            #[cfg(wz_replies_by_link)]
+            Self::UnsentReplies => ArenaRun::Kept,
             #[cfg(feature = "lookup-walk")]
             Self::Lookup => ArenaRun::Kept,
             #[cfg(feature = "app-transport")]
@@ -636,6 +648,8 @@ impl ArenaPart {
             }
             #[cfg(wz_queues_parted)]
             Self::FirstLinkQueue => ArenaRun::Front,
+            #[cfg(wz_queues_parted)]
+            Self::FirstQueueRoom => ArenaRun::Kept,
             #[cfg(wz_queues_parted)]
             Self::FurtherLinkQueues => ArenaRun::Kept,
         }
@@ -698,6 +712,8 @@ impl ArenaPart {
             Self::PeerInterestPool => (c"peer interest pool", INTEREST_LIMITS.session.c_name()),
             Self::PeerRowDirectory => (c"peer row directory", c""),
             Self::KeptRequests => (c"kept requests", c""),
+            #[cfg(wz_replies_by_link)]
+            Self::UnsentReplies => (c"unsent replies", c"MAX_FACES + 1, MAX_REPLY_PAYLOAD_BYTES"),
             #[cfg(wz_links_lent)]
             Self::LinkBufferRoom => (c"places beside link buffers", c""),
             Self::GossipNodes => (c"gossip nodes", c"MAX_GOSSIP_NODES + 1"),
@@ -727,6 +743,8 @@ impl ArenaPart {
             ),
             #[cfg(wz_queues_parted)]
             Self::FirstLinkQueue => (c"first program link queue", c"APP_LINK_QUEUE_BYTES"),
+            #[cfg(wz_queues_parted)]
+            Self::FirstQueueRoom => (c"places beside first link queue", c""),
             #[cfg(wz_queues_parted)]
             Self::FurtherLinkQueues => (
                 c"program link queues",
@@ -862,6 +880,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ADMISSION_ROWS
     + CLAIM_ROWS
     + ENGINE_TABLE_ROWS
+    + REPLY_STORE_ROWS
     + ENTROPY_ROWS
     + PROGRAM_QUEUE_ROWS
     + LINKS_WAKE_ROWS;
@@ -942,6 +961,9 @@ const LOOKUP_ROWS: usize = cfg!(feature = "lookup-walk") as usize;
 /// (`SessionRows::kept_bytes`): none where each send waits in place and owes none
 /// (`wz_owes_answers`).
 const KEPT_REQUEST_ROWS: usize = cfg!(wz_owes_answers) as usize;
+/// The stores of the replies the links have no room for, one for each place a link may take: none where
+/// the links share the engine's one (`wz_replies_by_link`).
+const REPLY_STORE_ROWS: usize = cfg!(wz_replies_by_link) as usize;
 /// The rows of a session's gossip where it is held in rows (`wz_gossip_rows`): its nodes, its
 /// faces and the span it owes in.
 const GOSSIP_ROWS: usize = 3 * cfg!(wz_gossip_rows) as usize;
@@ -961,9 +983,10 @@ const ENGINE_TABLE_ROWS: usize = cfg!(wz_rows_apart) as usize;
 const ENTROPY_ROWS: usize = 1;
 /// The rows of the links over a program's transport and their queues
 /// (`ArenaPlan::lay_program_rows`), one span or, where a memory may give a link its queue, the rows,
-/// the first queue and the others': a build without such a transport lays none out.
-const PROGRAM_QUEUE_ROWS: usize =
-    cfg!(feature = "app-transport") as usize + 2 * cfg!(wz_queues_parted) as usize;
+/// the first queue and the others', and in the build whose block is the system's pages the room
+/// beside the first ([`ArenaPart::FirstQueueRoom`]): a build without such a transport lays none out.
+const PROGRAM_QUEUE_ROWS: usize = cfg!(feature = "app-transport") as usize
+    + (2 + cfg!(feature = "host-pages") as usize) * cfg!(wz_queues_parted) as usize;
 /// The one wake the session's links park on (`ArenaPlan::lay_links_wake`): a build without a
 /// program's transport, whose links make no wake of their own, lays none out.
 const LINKS_WAKE_ROWS: usize = cfg!(feature = "app-transport") as usize;
@@ -975,9 +998,9 @@ const LINKS_WAKE_ROWS: usize = cfg!(feature = "app-transport") as usize;
 /// than the longest beside it leaves its places past its own bound unused.
 pub(crate) const ROWS_BESIDE: bool = cfg!(feature = "host-pages");
 
-/// The page the links' buffers of a session of one face are placed in: the host's where its block is
-/// the system's pages, and one span, which is no choice, in every other build.
-#[cfg(wz_links_lent)]
+/// The page the links' buffers and the first link's queue of a session are placed in: the host's
+/// where its block is the system's pages, and one span, which is no choice, in every other build.
+#[cfg(any(wz_links_lent, wz_queues_parted))]
 const LINK_PAGE: usize = {
     #[cfg(feature = "host-pages")]
     let page = wz_host_sync::pages::ALIGN;
@@ -993,7 +1016,7 @@ const fn places_basis(per: PlacesPer) -> &'static CStr {
     match per {
         PlacesPer::Session => c"",
         PlacesPer::RowOf(kind) => kind_limit(kind).c_name(),
-        PlacesPer::SessionCache => c"ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS",
+        PlacesPer::SessionCache => c"ADVANCED_CACHE_BYTES",
     }
 }
 
@@ -2104,6 +2127,20 @@ impl TransportRows {
         self.link_bytes.get().saturating_mul(LINK_RX_BATCHES)
     }
 
+    /// The bytes from the first receive buffer's head on that lie in one page where a session of many
+    /// faces places it ([`ArenaPlan::place_link_buffers`]): the whole buffer where a page holds it,
+    /// and the widest handshake message ([`LINK_HANDSHAKE_BYTES`]) of a longer one.
+    #[cfg(all(wz_links_lent, wz_face_spans))]
+    const fn first_receive_front(&self) -> usize {
+        match Arena::span(CELL_HEAD.saturating_add(self.rx_bytes())) {
+            Some(cell) if cell <= LINK_PAGE => cell,
+            _ => match Arena::span(CELL_HEAD.saturating_add(LINK_HANDSHAKE_BYTES)) {
+                Some(front) => front,
+                None => usize::MAX,
+            },
+        }
+    }
+
     /// The length of each link's transmit ring: [`LINK_TX_SLOTS`] slots.
     #[cfg(wz_links_lent)]
     const fn ring_bytes(&self) -> usize {
@@ -2223,6 +2260,16 @@ impl TransportRows {
         self.group_rx.0.get()
     }
 
+    /// The groups the plan counts, whose faces lie right past the dial role's place
+    /// ([`places_of`]): none in a build that joins none.
+    #[cfg(wz_replies_by_link)]
+    pub(crate) const fn groups_counted(&self) -> usize {
+        #[cfg(feature = "group")]
+        return self.group_rows();
+        #[cfg(not(feature = "group"))]
+        0
+    }
+
     /// The rows the plan counts for the texts of the endpoints the session dials, and of those it
     /// listens on: what the open admits the texts against before it takes anything.
     pub(crate) const fn endpoint_rows(&self) -> (usize, usize) {
@@ -2278,17 +2325,18 @@ pub struct SessionRows {
     face_sets: Count,
     /// Whether the first of them is the dial role's face's ([`FacePeers::dial`]).
     dial_set: bool,
+    /// Whether the session's reader keeps the Requests read while links owe answers
+    /// ([`Self::kept_bytes`]): not in a session of datagram links alone.
+    #[cfg(wz_owes_answers)]
+    keeps_requests: bool,
     /// The rows of the pools those tables share ([`FacePeers::pools`]).
     peer_pools: PeerPoolRows<Count>,
-    /// The bytes of the Requests the session's reader keeps while links owe answers, none for a
-    /// session of datagram links alone, which keeps none.
-    #[cfg(wz_owes_answers)]
-    kept_bytes: Count,
     /// The rows of the session's gossip (`wz_gossip_rows`), none for a session that does not
     /// gossip.
     #[cfg(wz_gossip_rows)]
     gossip: GossipRowCounts<Count>,
-    /// Where the plan laid the kept Requests' place out.
+    /// Where the plan laid the kept Requests' place out, and past it the stores of the unsent replies
+    /// ([`Self::reply_stores_at`]).
     #[cfg(wz_owes_answers)]
     kept_at: At,
     /// Where it laid the gossip's rows out: its nodes', its faces', then the span it owes in.
@@ -2311,6 +2359,8 @@ impl SessionRows {
     const NONE: Self = Self {
         face_sets: Count(1),
         dial_set: false,
+        #[cfg(wz_owes_answers)]
+        keeps_requests: false,
         peer_pools: PeerPoolRows {
             aliases: Count::NONE,
             shared_aliases: Count::NONE,
@@ -2319,8 +2369,6 @@ impl SessionRows {
             interests: Count::NONE,
             shared_interests: Count::NONE,
         },
-        #[cfg(wz_owes_answers)]
-        kept_bytes: Count::NONE,
         #[cfg(wz_gossip_rows)]
         gossip: GossipRowCounts {
             nodes: Count::NONE,
@@ -2343,6 +2391,13 @@ impl SessionRows {
     #[cfg(wz_owes_answers)]
     pub(crate) const fn kept_at(&self) -> At {
         self.kept_at
+    }
+
+    /// Where the plan laid the stores of the unsent replies out, [`LaidPlan::reply_stores`] of them:
+    /// right past the kept Requests' place.
+    #[cfg(wz_replies_by_link)]
+    pub(crate) const fn reply_stores_at(&self) -> At {
+        self.kept_at.past(self.kept_bytes())
     }
 
     /// Where the plan laid the gossip's rows out.
@@ -2375,8 +2430,12 @@ impl SessionRows {
     /// (`KEPT_REQUEST_BYTES`), none for a session of datagram links alone, whose read stops at the
     /// first answer it owes instead (docs/design/reader-stops-for-room.md, section 5).
     #[cfg(wz_owes_answers)]
-    pub fn kept_bytes(&self) -> usize {
-        self.kept_bytes.get()
+    pub const fn kept_bytes(&self) -> usize {
+        if self.keeps_requests {
+            crate::engine::KEPT_REQUEST_BYTES
+        } else {
+            0
+        }
     }
 
     /// The rows of the session's gossip, lent in the order the plan lays them out: none for a
@@ -2387,6 +2446,92 @@ impl SessionRows {
             nodes: self.gossip.nodes.get(),
             faces: self.gossip.faces.get(),
             owed_bytes: self.gossip.owed_bytes.get(),
+        }
+    }
+}
+
+/// What of the ABI's places an open leaves waiting ([`LaidPlan::waits`]), each named from where the plan
+/// lays the first place the open does not write ([`PlaceRows::kept_places_at`]): all of it read of the
+/// ABI's rows and the session's counts, as the open lends the tables themselves
+/// ([`wz_capi_port::AbiPlaces::laid`]), so no region keeps any of it.
+#[cfg(wz_rows_late)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlacesWait {
+    /// The places of the ABI's advanced publishers: none for a table of no place.
+    pub(crate) publishers: Option<crate::image::WaitingSlots>,
+    /// Those of its advanced subscribers, past the publishers'.
+    pub(crate) subscribers: Option<crate::image::WaitingSlots>,
+    /// The memory of the session's advanced caches past what the first of them writes: none for a
+    /// session that keeps none, or where those pages hold it whole.
+    pub(crate) cache: Option<crate::image::CacheSpan>,
+}
+
+#[cfg(wz_rows_late)]
+impl PlacesWait {
+    /// Those of the ABI's `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), counted by `kinds`, each past
+    /// the one before it as [`ArenaPlan::lay_kept_places`] lays them out.
+    pub(crate) const fn of(rows: &[PlaceRow], kinds: &KindRows) -> Self {
+        let mut waits = Self {
+            publishers: None,
+            subscribers: None,
+            cache: None,
+        };
+        let mut at = At::BODY;
+        let mut rest = rows;
+        while let Some((row, after)) = rest.split_first() {
+            rest = after;
+            let count = row.count(kinds);
+            if count == 0 || row.per.with_the_open() {
+                continue;
+            }
+            let bytes = row.bytes(kinds);
+            if row.per.in_a_table() {
+                // Every place of a table waits for the entity it is lent to.
+                let slots = Some(crate::image::WaitingSlots {
+                    at: at.past(LentByteCells::links_bytes(count)).offset(),
+                    stride: bytes,
+                    room: count,
+                    kept: 0,
+                });
+                match row.per {
+                    PlacesPer::RowOf(EntityKind::AdvancedPublisher) => waits.publishers = slots,
+                    PlacesPer::RowOf(EntityKind::AdvancedSubscriber) => waits.subscribers = slots,
+                    // Committed at the open.
+                    _ => {}
+                }
+                at = at.past_cells(bytes, count);
+            } else {
+                if matches!(row.per, PlacesPer::SessionCache) {
+                    let first = wz_session_core::cache_arena::first_bytes_borrowing();
+                    let kept = row.layout.size().saturating_add(first);
+                    // A page past those is one that can wait.
+                    if kept.saturating_add(wz_heap::late_commit::PAGE) < bytes {
+                        waits.cache = Some(crate::image::CacheSpan {
+                            at: at.offset(),
+                            bytes,
+                            kept,
+                        });
+                    }
+                }
+                at = at.past(bytes);
+            }
+        }
+        waits
+    }
+
+    /// These, named from `by` bytes before where they were.
+    fn past(self, by: usize) -> Self {
+        let slots = |slots: crate::image::WaitingSlots| crate::image::WaitingSlots {
+            at: slots.at.saturating_add(by),
+            ..slots
+        };
+        Self {
+            publishers: self.publishers.map(slots),
+            subscribers: self.subscribers.map(slots),
+            cache: self.cache.map(|cache| crate::image::CacheSpan {
+                at: cache.at.saturating_add(by),
+                ..cache
+            }),
         }
     }
 }
@@ -2408,10 +2553,6 @@ pub struct PlaceRows {
     /// Where it laid out the ABI's places the open does not write, past every row it does
     /// ([`PlacesPer::with_the_open`]).
     kept_places_at: At,
-    /// Where it laid out the memory of the session's advanced caches, its bytes, and those at its
-    /// start the first cache writes: none for a session that keeps none ([`ArenaPlan::waits`]).
-    #[cfg(wz_rows_late)]
-    cache: (At, Count, Count),
     /// Where it laid the link admission's place out.
     #[cfg(feature = "link-admission")]
     admission_at: At,
@@ -2545,8 +2686,6 @@ impl PlaceRows {
         waits: Count::NONE,
         waits_at: At::START,
         kept_places_at: At::BODY,
-        #[cfg(wz_rows_late)]
-        cache: (At::BODY, Count::NONE, Count::NONE),
         #[cfg(feature = "link-admission")]
         admission_at: At::START,
         #[cfg(feature = "link-admission")]
@@ -2667,17 +2806,13 @@ const LAST_SUM: usize = (PAST & !ROUND_UP) as usize;
 /// that lays it out keeps as the offset its table is made at ([`At`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaidPlan<const ROWS: usize = ARENA_ROWS> {
-    /// The rows laid out, in order, the first `len` of them: a row is written when it is laid
-    /// out, and the rows past `len` are [`ListedRows::UNLAID`]'s in every plan, so two plans of the same rows
-    /// are equal. Kept where a plan is read row by row, a build that lays its plans out at the
+    /// The rows laid out, in order: a row is written when it is laid out, and the rows past those are
+    /// [`ListedRows::UNLAID`]'s in every plan, so two plans of the same rows are equal. Kept where a plan is read row by row, a build that lays its plans out at the
     /// open, one that reports its sessions' arenas (`memory-rows`) and the tests: an open by a
     /// region reads `reserved` and the rows of each layer alone, so a region carries no table of
     /// rows.
     #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
     rows: ListedRows<ROWS>,
-    /// How many rows were laid out, where the plan lists them.
-    #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
-    len: u32,
     /// The bytes the rows laid out in the arena's head take together, each row's span added as it
     /// is laid out ([`ArenaPart::in_body`]); [`PAST`] past the 32 bits an offset of the arena is
     /// counted in ([`At`]), which no sum of spans on [`ARENA_ALIGN`] is.
@@ -2698,6 +2833,9 @@ pub struct LaidPlan<const ROWS: usize = ARENA_ROWS> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
     laid: LaidPlan<ROWS>,
+    /// How many rows were laid out, where the plan lists them ([`Self::keep_row`]).
+    #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+    listed: u32,
     /// The first refusal met while the plan was laid out, kept as it came (the limit it names, or
     /// the address space), and the one its maker is told once the plan is settled
     /// ([`Self::settled`]): every row and every limit is put and read in one pass with no exit of
@@ -2726,8 +2864,6 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
     const NONE: Self = Self {
         #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
         rows: ListedRows::UNLAID,
-        #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
-        len: 0,
         head: 0,
         body: 0,
         transport: TransportRows::NONE,
@@ -2788,10 +2924,11 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
 
     /// What an open of this plan leaves waiting of the block it takes, where the memory commits its
     /// pages in parts: the rows after the arena, which their owner walks, where `rows` says some
-    /// wait, the slots the peers share past those kept for each, and the memory of the session's
-    /// advanced caches past what the first of them writes. `None` where nothing does.
+    /// wait, the slots the peers share past those kept for each, the links' stores of unsent
+    /// replies, and what `places` says of the ABI's.
+    /// `None` where nothing does.
     #[cfg(wz_rows_late)]
-    pub(crate) fn waits(&self, rows: bool) -> Option<crate::image::TailWaits> {
+    pub(crate) fn waits(&self, rows: bool, places: PlacesWait) -> Option<crate::image::TailWaits> {
         #[cfg(wz_face_spans)]
         let (apart, pools) = {
             let rows = pools_of(&self.session.peer_pools);
@@ -2813,32 +2950,99 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         };
         #[cfg(not(wz_face_spans))]
         let (apart, pools) = (None, None);
-        let (at, bytes, kept) = self.places.cache;
-        let (bytes, kept) = (bytes.get(), kept.get());
-        // A page past those is one that can wait.
-        let cache = (kept.saturating_add(wz_heap::late_commit::PAGE) < bytes).then(|| {
-            debug_assert!(
-                at.is_body(),
-                "the caches' memory lies past the rows the open writes"
-            );
-            crate::image::CacheSpan {
+        #[cfg(wz_links_lent)]
+        let receive = self.receive_waits();
+        #[cfg(not(wz_links_lent))]
+        let receive = None;
+        #[cfg(wz_replies_by_link)]
+        let replies = self.replies_wait();
+        #[cfg(not(wz_replies_by_link))]
+        let replies = None::<crate::image::WaitingSlots>;
+        let kept_at = self.places.kept_places_at;
+        debug_assert!(
+            places == PlacesWait::default() || kept_at.is_body(),
+            "what waits of the ABI's places lies past the rows the open writes"
+        );
+        let places = places.past((self.head as usize).saturating_add(kept_at.offset()));
+        debug_assert!(
+            places
+                .publishers
+                .zip(places.subscribers)
+                .is_none_or(|(first, next)| first.at < next.at),
+            "the publishers' table before the subscribers' (`AbiPlaces::ROWS`)"
+        );
+        let placed = places != PlacesWait::default();
+        let waits =
+            apart.is_some() || pools.is_some() || receive.is_some() || replies.is_some() || placed;
+        (rows || waits).then_some(crate::image::TailWaits {
+            apart,
+            pools,
+            receive,
+            #[cfg(wz_replies_by_link)]
+            replies,
+            places,
+        })
+    }
+
+    /// The links' stores of unsent replies, each of which holds one only once its link has no room: all of
+    /// them, where they take a page between them that nothing beside them lies on.
+    #[cfg(all(wz_rows_late, wz_replies_by_link))]
+    fn replies_wait(&self) -> Option<crate::image::WaitingSlots> {
+        /// The least bytes a whole page lies in, wherever they start.
+        const LEAST: usize = 2 * wz_heap::late_commit::PAGE;
+        let stride = crate::engine::REPLY_STORE_BYTES;
+        let room = self.reply_stores();
+        let at = self.session.reply_stores_at();
+        (stride.saturating_mul(room) >= LEAST).then(|| {
+            debug_assert!(at.is_body(), "no store lies among the rows the open writes");
+            crate::image::WaitingSlots {
                 at: (self.head as usize).saturating_add(at.offset()),
-                bytes,
-                kept,
+                stride,
+                room,
+                kept: 0,
             }
-        });
-        (rows || apart.is_some() || pools.is_some() || cache.is_some()).then_some(
-            crate::image::TailWaits {
-                apart,
-                pools,
-                cache,
-            },
-        )
+        })
+    }
+
+    /// The receive buffers the links share past the first two, in a plan that lays them past the rows the
+    /// open writes: the next one is committed as a link first claims it.
+    #[cfg(all(wz_rows_late, wz_links_lent))]
+    fn receive_waits(&self) -> Option<crate::image::WaitingSlots> {
+        /// The buffers an open commits: one read into and one a link keeps a part of a batch in.
+        const RX_KEPT: usize = 2;
+        let rows = self.transport.link_rows();
+        let late = ROWS_BESIDE
+            && LINKS_SHARE_POOLS
+            && self.session.face_sets.get() > 1
+            && rows.rx_buffers > RX_KEPT;
+        let stride = CountedByteCells::<core::cell::Cell<bool>>::stride_for(rows.rx_len)?;
+        late.then(|| {
+            debug_assert!(
+                rows.rx_at.is_body(),
+                "no receive buffer lies among the rows the open writes"
+            );
+            crate::image::WaitingSlots {
+                at: (self.head as usize).saturating_add(rows.rx_at.offset()),
+                stride,
+                room: rows.rx_buffers,
+                kept: RX_KEPT,
+            }
+        })
     }
 
     /// The sets of face tables the arena lends ([`FacePeers::tables`] of [`Self::peers`]).
     pub fn face_sets(&self) -> usize {
         self.session.face_sets.get()
+    }
+
+    /// The stores of unsent replies the arena lends, one for each set of face tables but its groups'
+    /// (`engine::owed::LinkStores`): a group drops the reply its socket refuses, and holds none.
+    #[cfg(wz_replies_by_link)]
+    pub(crate) const fn reply_stores(&self) -> usize {
+        self.session
+            .face_sets
+            .get()
+            .saturating_sub(self.transport.groups_counted())
     }
 
     /// The length of each buffer a link stages a fragmented message's chain in, and how many
@@ -2936,7 +3140,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
     /// out, the tables' records among them, then the body's (`ListedRows::in_place`).
     #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
     pub fn rows(&self) -> impl Iterator<Item = ArenaRow> + '_ {
-        self.rows.in_place(self.len as usize)
+        self.rows.in_place()
     }
 
     /// The bytes the arena reserves: the head's and the body's, each the sum of its rows' spans,
@@ -2985,6 +3189,8 @@ impl ArenaPlan {
     pub const fn vacant() -> Self {
         Self {
             laid: LaidPlan::NONE,
+            #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+            listed: 0,
             refused: None,
         }
     }
@@ -3020,6 +3226,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     pub(crate) const fn blank() -> Self {
         Self {
             laid: LaidPlan::NONE,
+            #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+            listed: 0,
             refused: None,
         }
     }
@@ -3042,7 +3250,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     pub(crate) fn take_on<const LAID: usize>(&mut self, laid: &ArenaPlan<LAID>) {
         let LaidPlan {
             rows,
-            len,
             head,
             body,
             transport,
@@ -3051,7 +3258,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         } = &laid.laid;
         let rows = {
             let mut listed = ListedRows::UNLAID;
-            for (at, row) in rows.iter().take(*len as usize).enumerate() {
+            for (at, row) in rows.iter().enumerate() {
                 assert!(listed.list(at, &row), "a listed row is listed again");
             }
             listed
@@ -3059,13 +3266,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         let taken = Self {
             laid: LaidPlan {
                 rows,
-                len: if ROWS == 0 { 0 } else { *len },
                 head: *head,
                 body: *body,
                 transport: *transport,
                 session: *session,
                 places: *places,
             },
+            #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+            listed: if ROWS == 0 { 0 } else { laid.listed },
             refused: laid.refused,
         };
         // Made apart and stored whole, as `clone_from` stores a plan, so that no byte of the plan
@@ -3199,10 +3407,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // Those of a session whose peers' slots meet them lie past its peers' pools, below.
             if !(ROWS_BESIDE && faces > 1) {
                 self.lay_link_buffers(links, link_bytes);
-                if ROWS_BESIDE {
-                    let room = LINK_PAGE.saturating_sub(ARENA_ALIGN);
-                    self.put(ArenaPart::LinkBufferRoom, 1, room);
-                }
             }
         }
         // A receive buffer for each group the session may join, lent after the links' tables
@@ -3376,12 +3580,25 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // makes room only by reading what this session reads on for.
         #[cfg(wz_owes_answers)]
         if shape.streams {
-            self.laid.session.kept_bytes = self.held(crate::engine::KEPT_REQUEST_BYTES);
+            self.laid.session.keeps_requests = true;
             self.laid.session.kept_at = self.put(
                 ArenaPart::KeptRequests,
                 1,
                 crate::engine::KEPT_REQUEST_BYTES,
             );
+        }
+        // The replies a link has no room for, a store for each place a link may take: only their
+        // addresses, until a link takes nothing.
+        #[cfg(wz_replies_by_link)]
+        {
+            let stores_at = self.put(
+                ArenaPart::UnsentReplies,
+                self.laid.reply_stores(),
+                crate::engine::REPLY_STORE_BYTES,
+            );
+            if !self.laid.session.keeps_requests {
+                self.laid.session.kept_at = stores_at;
+            }
         }
         // The rows of the gossip of a session that may gossip, where it is held in rows: its
         // nodes, a row for each face that is a link's (the dial role's and each one beside it),
@@ -3497,7 +3714,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             count,
             entry_bytes,
         };
-        let at = self.laid.len as usize;
+        let at = self.listed as usize;
         if at >= ARENA_ROWS {
             return false;
         }
@@ -3510,7 +3727,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             return false;
         }
         // Below `ARENA_ROWS`, checked above.
-        self.laid.len = self.laid.len.saturating_add(1);
+        self.listed = self.listed.saturating_add(1);
         true
     }
 
@@ -3696,17 +3913,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 if row.per.in_a_table() {
                     self.put_table(part, count, bytes);
                 } else {
-                    #[cfg(not(wz_rows_late))]
                     self.put(part, count, bytes);
-                    #[cfg(wz_rows_late)]
-                    {
-                        let at = self.put(part, count, bytes);
-                        if matches!(row.per, PlacesPer::SessionCache) {
-                            let first = wz_session_core::cache_arena::first_bytes(bytes);
-                            let kept = self.held(row.layout.size().saturating_add(first));
-                            self.laid.places.cache = (at, self.held(bytes), kept);
-                        }
-                    }
                 }
             }
         }
@@ -3824,21 +4031,78 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// first link's, the session's own from its open whichever memory its block is of, so that
     /// link never finds a memory with none to give, and then the others'. An open of a memory that
     /// gives each of those its own ([`ArenaMemory::link_queues`]) takes the arena's end off
-    /// ([`Self::reserved_over`]), and every row before it stands.
+    /// ([`Self::reserved_over`]), and every row before it stands. The last `beside` bytes of the row
+    /// before them are placed on a page with the first ([`Self::place_first_queue`]).
     #[cfg(wz_queues_parted)]
-    pub(crate) const fn lay_program_queues(&mut self) {
+    pub(crate) const fn lay_program_queues(&mut self, beside: usize) {
         if let Some(QueueRows {
             rows: 1.., queue, ..
         }) = self.laid.places.program_links.links()
         {
             self.laid.places.program_links.first_at =
                 self.put(ArenaPart::FirstLinkQueue, 1, LentQueues::row_bytes(queue));
+            if ROWS_BESIDE {
+                let room = Self::queue_front(queue, beside).saturating_sub(ARENA_ALIGN);
+                self.put(ArenaPart::FirstQueueRoom, 1, room);
+            }
         }
         let (links, bytes) = self.laid.places.program_links.further();
         if links > 0 {
             self.laid.places.program_links.further_at =
                 self.put(ArenaPart::FurtherLinkQueues, links, bytes);
         }
+    }
+
+    /// The bytes that lie in one page where a session places its first link's row of a `queue`
+    /// ([`Self::place_first_queue`]), of the `beside` bytes before it and the row: the two whole, or a
+    /// page of a longer row's.
+    #[cfg(wz_queues_parted)]
+    const fn queue_front(queue: Quota, beside: usize) -> usize {
+        match Arena::span(LentQueues::row_bytes(queue).saturating_add(beside)) {
+            Some(front) if front < LINK_PAGE => front,
+            _ => LINK_PAGE,
+        }
+    }
+
+    /// Place the first link's queue of a session whose arena starts `arena_at` bytes into its block,
+    /// once every row of the head is laid out, in the room the plan left past it
+    /// ([`ArenaPart::FirstQueueRoom`]): where it follows the rows before it, if its front and the last
+    /// `beside` bytes of the engine's rows ([`Self::queue_front`]) lie on one page there, and moved
+    /// with those rows to where the two start a page otherwise. So the row the open writes, the
+    /// messages that pass the queue and the first put kept prepared write one page, whatever the
+    /// rows before them take.
+    #[cfg(wz_queues_parted)]
+    pub(crate) const fn place_first_queue(&mut self, arena_at: usize, beside: usize) {
+        if !ROWS_BESIDE || self.refused.is_some() {
+            return;
+        }
+        let Some(QueueRows {
+            rows: 1.., queue, ..
+        }) = self.laid.places.program_links.links()
+        else {
+            return;
+        };
+        let first = self.laid.places.program_links.first_at;
+        let into =
+            self.page_offset(arena_at, first).wrapping_sub(beside) & LINK_PAGE.saturating_sub(1);
+        if into.saturating_add(Self::queue_front(queue, beside)) > LINK_PAGE {
+            let left = LINK_PAGE.saturating_sub(into);
+            self.laid.places.program_links.first_at = first.past(left);
+            #[cfg(wz_rows_apart)]
+            {
+                self.laid.places.engine_rows_at = self.laid.places.engine_rows_at.past(left);
+            }
+        }
+    }
+
+    /// How far into its page the row of the body at `at` starts, of an arena that starts `arena_at`
+    /// bytes into its block, every row of the head laid out.
+    #[cfg(any(wz_links_lent, wz_queues_parted))]
+    const fn page_offset(&self, arena_at: usize, at: At) -> usize {
+        arena_at
+            .saturating_add(self.laid.head as usize)
+            .saturating_add(at.offset())
+            & LINK_PAGE.saturating_sub(1)
     }
 
     /// Lay out the span of `bytes` the session's runtime is placed in
@@ -3899,7 +4163,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// Lay out the receive buffers of `links` links of `link_bytes` each and the rings they send
-    /// from. Laid out once, by [`Self::lay_out`].
+    /// from, and past them the room they are placed in. Laid out once, by [`Self::lay_out`].
     #[cfg(wz_links_lent)]
     const fn lay_link_buffers(&mut self, links: usize, link_bytes: usize) {
         // Each receive buffer lies behind the head that counts its holders, the two one cell
@@ -3922,30 +4186,54 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             links,
             self.laid.transport.ring_bytes(),
         );
+        if ROWS_BESIDE {
+            let room = LINK_PAGE.saturating_sub(ARENA_ALIGN);
+            self.put(ArenaPart::LinkBufferRoom, 1, room);
+        }
     }
 
-    /// Place the links' buffers of a session of one face, whose arena starts `arena_at` bytes into
-    /// its block, once every row of the head is laid out: where they follow the rows the open
-    /// writes, if the front of the first receive buffer and that of the first transmit slot lie on
-    /// one page there, and at the next page's start otherwise, in the room the plan left past them
+    /// Place the links' buffers of a session whose arena starts `arena_at` bytes into its block,
+    /// once every row of the head is laid out, in the room the plan left past them
     /// ([`ArenaPart::LinkBufferRoom`]). A front is the widest handshake message a link sends or
-    /// reads ([`LINK_HANDSHAKE_BYTES`]), so a session whose messages are no longer writes one page of
-    /// the two. Buffers too long for two fronts to share a page stay where they are.
+    /// reads ([`LINK_HANDSHAKE_BYTES`]).
+    ///
+    /// Those of a session of one face stay where they follow the rows the open writes, if the front
+    /// of the first receive buffer and that of the first transmit slot lie on one page there, and
+    /// start at the next page otherwise, so a session whose messages are no longer writes one page
+    /// of the two. Those of many faces move with the peers' pools, whose slots lie down from them
+    /// ([`ROWS_BESIDE`]), to where the first receive buffer ends with a page: what the open keeps in
+    /// that buffer (`crate::open_ahead`) and what its first link reads into it write that page alone,
+    /// and the peers' first declarations the rest of it, whatever the rows before them take. Of a
+    /// buffer longer than a page its front ends there. Fronts too long for a page stay where they
+    /// are.
     #[cfg(wz_links_lent)]
     pub(crate) const fn place_link_buffers(&mut self, arena_at: usize) {
-        if !ROWS_BESIDE || self.laid.session.face_sets.get() > 1 || self.refused.is_some() {
+        if !ROWS_BESIDE || self.refused.is_some() {
             return;
         }
         let (rx, tx) = (self.laid.transport.rx_at, self.laid.transport.tx_at);
+        let into = self.page_offset(arena_at, rx);
+        #[cfg(wz_face_spans)]
+        if self.laid.session.face_sets.get() > 1 {
+            let front = self.laid.transport.first_receive_front();
+            if front > LINK_PAGE {
+                return;
+            }
+            let left =
+                LINK_PAGE.saturating_sub(front).wrapping_sub(into) & LINK_PAGE.saturating_sub(1);
+            self.laid.transport.rx_at = rx.past(left);
+            self.laid.transport.tx_at = tx.past(left);
+            if SHARES_ROWS {
+                let (pools, bytes) = self.laid.session.pools_at;
+                self.laid.session.pools_at = (pools.past(left), bytes);
+            }
+            return;
+        }
         let fronts = tx
             .offset()
             .saturating_sub(rx.offset())
             .saturating_add(LentByteCells::links_bytes(self.laid.transport.links.get()))
             .saturating_add(LINK_HANDSHAKE_BYTES);
-        let into = arena_at
-            .saturating_add(self.laid.head as usize)
-            .saturating_add(rx.offset())
-            & LINK_PAGE.saturating_sub(1);
         if fronts <= LINK_PAGE && into.saturating_add(fronts) > LINK_PAGE {
             let left = LINK_PAGE.saturating_sub(into);
             self.laid.transport.rx_at = rx.past(left);
@@ -4666,16 +4954,14 @@ impl EntityRows {
 
     /// What counts the ABI's places ([`PlaceRow::count`]): the rows of each kind of the session's
     /// entities, and, in a build with the advanced plane, the bytes of the arena its advanced
-    /// publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES` in whole granules) and its
-    /// advanced subscribers hold samples back in, a share for each it holds at once
-    /// (`HOLD_BACK_BYTES`), reserved whole at its declaration so no cache and no other subscriber
-    /// takes it.
+    /// publishers' caches always have to keep their samples in (`ADVANCED_CACHE_BYTES` in whole
+    /// granules). What an advanced subscriber holds back lies in its own place, whose bytes the caches
+    /// borrow while no subscriber is there.
     const fn kind_rows(&self) -> KindRows {
         let rows = KindRows::new(self.kinds);
         #[cfg(feature = "advanced")]
-        let rows = rows.holding_cache(wz_session_core::cache_arena::session_bytes(
+        let rows = rows.holding_cache(wz_session_core::cache_arena::table_bytes(
             caps::ADVANCED_CACHE_BYTES,
-            self.of_kind(EntityKind::AdvancedSubscriber),
         ));
         rows
     }
@@ -7068,7 +7354,7 @@ mod tests {
         );
         assert_eq!(
             plan.rows().last().map(|row| row.basis()),
-            Some("ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS")
+            Some("ADVANCED_CACHE_BYTES")
         );
         assert_eq!(lent_from_plan(&plan, &rows, &kinds), [1]);
     }
@@ -7168,7 +7454,16 @@ mod tests {
         plan.lay_program_rows(links);
         #[cfg(wz_queues_parted)]
         {
-            plan.lay_program_queues();
+            plan.lay_program_queues(0);
+        }
+    }
+
+    /// The bytes `lay_program_links` leaves past the first link's `queue` to place it in a page.
+    #[cfg(wz_queues_parted)]
+    fn first_queue_room(queue: Quota) -> usize {
+        match ROWS_BESIDE {
+            true => <ArenaPlan>::queue_front(queue, 0) - ARENA_ALIGN,
+            false => 0,
         }
     }
 
@@ -7220,6 +7515,8 @@ mod tests {
                     LentQueues::parted_bytes(QueueRows::of(3, 1, queue)).expect("a span")
                 ),
                 (ArenaPart::FirstLinkQueue, 1, LentQueues::row_bytes(queue)),
+                #[cfg(feature = "host-pages")]
+                (ArenaPart::FirstQueueRoom, 1, first_queue_room(queue)),
                 (
                     ArenaPart::FurtherLinkQueues,
                     2,
@@ -7246,10 +7543,57 @@ mod tests {
                 .rows()
                 .filter(|row| row.name != ArenaPart::ProgramLinkRows)
                 .count(),
-            cfg!(wz_queues_parted) as usize,
+            cfg!(wz_queues_parted) as usize * (1 + ROWS_BESIDE as usize),
             "a session of one link lays no further queue"
         );
         assert!(lent_program_links(&alone, AnyMemory::of(&AllocatorMemory)).is_some());
+    }
+
+    /// The row of the first link's queue and the last bytes of the engine's rows before it lie on one
+    /// page wherever in its page the arena starts, and start a page where the two are longer than
+    /// one: where the plan put them if they do there, and moved as one into the room the plan left
+    /// past the queue otherwise, before the others' queues. Turned red by a start of the arena left
+    /// out, a room too short, or a queue moved without the rows before it.
+    #[cfg(all(feature = "host-pages", wz_queues_parted))]
+    #[test]
+    fn the_first_links_queue_lies_on_one_page_with_the_rows_end_before_it() {
+        const BESIDE: usize = 4 * ARENA_ALIGN;
+        for queue in [2050, 3 * LINK_PAGE].map(Quota::at_most) {
+            let mut laid = empty_plan();
+            laid.lay_program_rows(QueueRows::of(3, 1, queue));
+            #[cfg(wz_rows_apart)]
+            laid.lay_engine_rows(6400);
+            laid.lay_program_queues(BESIDE);
+            let row = LentQueues::row_bytes(queue);
+            let first = laid.places.program_links.first_at;
+            let further = laid.places.program_links.further_at;
+            let (mut stayed, mut moved) = (0, 0);
+            for arena_at in (0..LINK_PAGE).step_by(ARENA_ALIGN) {
+                let mut plan = laid.clone();
+                plan.place_first_queue(arena_at, BESIDE);
+                let at = plan.places.program_links.first_at;
+                match at == first {
+                    true => stayed += 1,
+                    false => moved += 1,
+                }
+                let start = arena_at + plan.head_bytes() + at.offset() - BESIDE;
+                assert!(
+                    start % LINK_PAGE + BESIDE + row <= LINK_PAGE
+                        || start.is_multiple_of(LINK_PAGE),
+                    "on one page, or from a page's start"
+                );
+                assert!(at.offset() >= first.offset(), "in the room past it");
+                assert!(at.offset() + row <= further.offset(), "before the others'");
+                assert_eq!(plan.places.program_links.further_at, further);
+                #[cfg(wz_rows_apart)]
+                assert_eq!(
+                    plan.places.engine_rows_at.offset() - laid.places.engine_rows_at.offset(),
+                    at.offset() - first.offset(),
+                    "the engine's rows move with it"
+                );
+            }
+            assert!(stayed > 0 && moved > 0, "CONTROL: both are read");
+        }
     }
 
     /// The plan of a session that listens at the build's limits, the links of whose stack keep
@@ -7272,7 +7616,8 @@ mod tests {
     }
 
     /// A session that listens at the build's limits over the program's transport reserves at its
-    /// open, of a host's pages, the rows of its links' table and the first link's queue, and none for
+    /// open, of a host's pages, the rows of its links' table and the first link's queue with the room
+    /// it is placed in, and none for
     /// a further link it has not opened or accepted: what the open reserves does not grow by a queue
     /// for each face and handshake the limits admit. Turned red by a host's pages that lend no
     /// link its queue (`HostPages::link_queues`), or an open that reserves the queues the plan lays
@@ -7297,7 +7642,7 @@ mod tests {
             kept.reserved_over(apart)
                 .zip(none.reserved_over(apart))
                 .map(|(kept, none)| kept - none),
-            Some(table + first),
+            Some(table + first + first_queue_room(rows.queue)),
             "{links:?}"
         );
     }
@@ -7325,7 +7670,7 @@ mod tests {
     }
 
     /// Where the memory gives each further link its queue, the arena reserved holds the rows and the
-    /// first link's queue, and the table is lent of it. Turned red by a lend that reads a further
+    /// first link's queue with the room it is placed in, and the table is lent of it. Turned red by a lend that reads a further
     /// queue's place in an arena reserved without them.
     #[cfg(wz_queues_parted)]
     #[test]
@@ -7340,7 +7685,7 @@ mod tests {
             LentQueues::parted_bytes(QueueRows::of(3, 1, queue))
                 .and_then(Arena::span)
                 .zip(Arena::span(LentQueues::row_bytes(queue)))
-                .map(|(rows, first)| rows + first)
+                .map(|(rows, first)| rows + first + first_queue_room(queue))
         );
     }
 
@@ -7699,9 +8044,9 @@ mod tests {
     /// The links' buffers of a session of one face lie where the plan put them if the fronts of the
     /// first receive buffer and the first transmit slot share a page there, and at the next page's
     /// start otherwise, wherever in its page the arena starts: the two keep their distance and stay
-    /// in the room the plan left. Those of many faces, and those too long for a page to hold both
-    /// fronts, stay. Turned red by a start of the arena left out, a room too short, a front counted
-    /// short, or buffers moved apart.
+    /// in the room the plan left. Those too long for a page to hold both fronts stay. Turned red by
+    /// a start of the arena left out, a room too short, a front counted short, or buffers moved
+    /// apart.
     #[cfg(all(feature = "host-pages", wz_links_lent))]
     #[test]
     fn the_links_buffers_start_on_one_page_wherever_the_arena_does() {
@@ -7741,15 +8086,57 @@ mod tests {
         }
         assert!(stayed > 0 && moved > 0, "CONTROL: both are read");
 
-        let mut many = plan_of(3);
-        let before = (many.transport.rx_at, many.transport.tx_at);
         let mut long = laid.clone();
         long.transport.tx_at = rx.past(2 * LINK_PAGE);
         for arena_at in (0..LINK_PAGE).step_by(ARENA_ALIGN) {
-            many.place_link_buffers(arena_at);
-            assert_eq!((many.transport.rx_at, many.transport.tx_at), before);
             long.place_link_buffers(arena_at);
             assert_eq!(long.transport.rx_at, rx);
+        }
+    }
+
+    /// The links' buffers of a session of many faces lie where the first receive buffer ends with a
+    /// page, wherever in its page the arena starts, so all that is written of it is one page and the
+    /// slots of the peers' pools, which lie down from it, have the rest of that page; of a buffer
+    /// longer than a page the front of a handshake ends there. The pools and both buffers move as
+    /// one and stay in the room the plan left. Turned red by a start of the arena left out, a room
+    /// too short, a front counted short, or pools left where they were laid.
+    #[cfg(all(feature = "host-pages", wz_links_lent, wz_face_spans))]
+    #[test]
+    fn many_faces_buffers_end_their_first_front_with_a_page() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let shape = PlanShape {
+            max_faces: 3,
+            ..PlanShape::dial_only(1, 2048, &policy)
+        };
+        let laid =
+            ArenaPlan::planned(shape, &SessionLimits::defaults()).expect("the build's limits");
+        assert!(
+            laid.session.face_sets.get() > 1,
+            "CONTROL: more than one face"
+        );
+        let (rx, tx) = (laid.transport.rx_at, laid.transport.tx_at);
+        let (pools, bytes) = laid.session.pools_at();
+        let cell = CELL_HEAD + laid.transport.rx_bytes();
+        let front = if cell <= LINK_PAGE {
+            cell
+        } else {
+            CELL_HEAD + LINK_HANDSHAKE_BYTES
+        };
+        assert!(front <= LINK_PAGE, "CONTROL: a page holds the front");
+        for arena_at in (0..LINK_PAGE).step_by(ARENA_ALIGN) {
+            let mut plan = laid.clone();
+            plan.place_link_buffers(arena_at);
+            let left = plan.transport.rx_at.offset() - rx.offset();
+            assert!(left < LINK_PAGE, "within the room past them");
+            assert_eq!(plan.transport.tx_at.offset() - tx.offset(), left);
+            if SHARES_ROWS {
+                assert_eq!(plan.session.pools_at(), (pools.past(left), bytes));
+            }
+            let end = arena_at + plan.head_bytes() + plan.transport.rx_at.offset() + front;
+            assert!(
+                end.next_multiple_of(LINK_PAGE) - end < ARENA_ALIGN,
+                "the front ends with its page"
+            );
         }
     }
 

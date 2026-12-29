@@ -913,10 +913,10 @@ mod tests {
     /// A peer that never reads keeps the connection's send buffer full, and a link that writes
     /// each frame whole in the call that sends it (`wz_runtime_coop::stream_link::in_call`) waits
     /// for the stream's room no longer than its session's `wait_before_close`, as zenoh-pico's
-    /// send does: the send it waited in answers the frame let go, the writer gone where the stream
-    /// took part of it, no room where it took none, and the link stands in the latter. CONTROL:
-    /// every frame before it was sent. Turned red by a send that waits for room with no bound, or
-    /// by one that answers before its wait was spent.
+    /// send does, once, and the link stands: a frame the stream took part of stays sent, and what
+    /// finds no room behind it, or a frame the stream took none of, is let go. CONTROL: frames were
+    /// sent before the stream filled. Turned red by a send that waits for room with no bound, by
+    /// one that answers before its wait was spent, or by a link that ends for the wait's end.
     #[cfg(all(
         not(feature = "static-link-storage"),
         not(feature = "session-slot"),
@@ -966,19 +966,21 @@ mod tests {
         });
         let batch = [5u8; 1_000];
         let mut sent = 0usize;
-        let mut answered = None;
+        let mut waited_ms = 0;
+        let mut dropped = None;
         for _ in 0..100_000 {
             let started = link.now_ms();
-            match client.send_blocking(&batch, Reliability::Reliable) {
+            let outcome = client.send_blocking(&batch, Reliability::Reliable);
+            waited_ms = waited_ms.max(link.now_ms().wrapping_sub(started));
+            match outcome {
                 LinkSendOutcome::Sent => sent += 1,
-                other => {
-                    answered = Some((other, link.now_ms().wrapping_sub(started)));
+                LinkSendOutcome::Dropped(cause) => {
+                    dropped = Some(cause);
                     break;
                 }
             }
         }
         assert!(sent > 0, "CONTROL: the stream took frames before it filled");
-        let (outcome, waited_ms) = answered.expect("a send the full stream let go");
         let wait_ms = WRITE_WAIT_US / 1_000;
         assert!(
             u64::from(waited_ms) >= wait_ms,
@@ -988,17 +990,14 @@ mod tests {
             u64::from(waited_ms) < 20 * wait_ms,
             "the send waited {waited_ms} ms, past its wait of {wait_ms}"
         );
-        match outcome {
-            LinkSendOutcome::Dropped(LinkDropCause::NoRoom) => {
-                assert_eq!(
-                    client.lost(),
-                    None,
-                    "a frame untaken leaves the link standing"
-                );
-            }
-            LinkSendOutcome::Dropped(LinkDropCause::WriterGone) => {}
-            other => panic!("the frame of a full stream is let go, not {other:?}"),
-        }
+        assert!(
+            matches!(
+                dropped,
+                Some(LinkDropCause::NoRoom | LinkDropCause::NoTxSlot)
+            ),
+            "the frame of a full stream finds no room, not {dropped:?}"
+        );
+        assert_eq!(client.lost(), None, "the link stands");
     }
 
     /// Both ends of a connection are the same stream: a dial and an accept yield streams that the

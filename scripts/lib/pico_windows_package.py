@@ -406,7 +406,9 @@ on a finding.
   `zenoh-pico/config.h` replaced by the one of THIS library's arm, rendered from the build's own
   feature list and limits (the rendering `wz_config.py --pico-config-h` does, called here on the
   exact list the DLL is built with, so no default feature can be assumed on top of it). A program
-  compiled against the vendored default `config.h` would allocate the structs of another arm.
+  compiled against the vendored default `config.h` would allocate the structs of another arm. The
+  calls and the types zenoh-pico declares for the other threading arm alone are left out
+  (`one_arm_groups`): no program of the package compiles them.
   `zext.h` and the `zext/` headers it includes are beside them: the doors that are wz's own.
 * The build environment is the profile's alone. A `WZ_LIMIT_*` or `WZ_POLICY_*` the caller's
   environment states would change the library and not the statement the package carries, so it is
@@ -513,6 +515,7 @@ import contextlib
 import ctypes
 import dataclasses
 import functools
+import gc
 import hashlib
 import io
 import itertools
@@ -825,6 +828,8 @@ THREAD_WORDS = {True: capi_headers.MULTI_THREADED, False: capi_headers.SINGLE_TH
 # every capability and the session's document or policies turn each behaviour on;
 # docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
 # policy has another name, `handshake-cookie`, at `drawn` in the package, which holds each accept;
+# `keep-alive-after-send` (`keep-alive-pace`) and `lease-beside-read` are on in every session the package
+# opens, as the owner ruled their defaults (wz_config.py RELEASE_RULED_POLICIES);
 # `concurrent-reads`, `lease-beside-read` and `thread-names` are of the multi-threaded arm alone, which each capability
 # implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
 # same samples in the same order with each and without it, nor has `face-send-places`, which changes
@@ -861,7 +866,7 @@ RELEASE_BEHAVIOURS = (
     "dial-address-reader", "ext-body-rules", "face-send-places",
     "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
-    "lease-beside-read",
+    "keep-alive-after-send", "lease-beside-read",
     "listen-in-background", "multicast-loopback", "multicast-send-hold",
     "prepared-group-puts",
     "push-runs", "query-replies-with-final",
@@ -2466,9 +2471,11 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
         "zenoh-pico's",
         f"(version {pico['version']}, commit {pico['commit']}), under Apache-2.0 OR EPL-2.0:",
         f"`{pico['dir']}/LICENSE` and `{pico['dir']}/NOTICE.md`. `include/zenoh-pico/config.h` is",
-        "rendered from zenoh-pico's `config.h.in` for this library's build, and two are changed:",
+        "rendered from zenoh-pico's `config.h.in` for this library's build, and four are changed:",
         f"`include/{GENERIC_MACROS_HEADER.as_posix()}`, whose generic macros take in C every type its C++",
-        f"overloads take, and `include/{UNIX_TYPES_HEADER.as_posix()}`, which includes `<time.h>`.",
+        f"overloads take, `include/{UNIX_TYPES_HEADER.as_posix()}`, which includes `<time.h>`, and",
+        " and ".join(f"`include/{name.as_posix()}`" for name in ARM_GROUP_HEADERS) + ", which leave out the",
+        f"declarations `config.h` turns off by `{THREAD_MACRO}`.",
         "",
     ]
     return "\n".join(out)
@@ -2902,6 +2909,49 @@ def complete_clock_type(text: str) -> str:
     return text.replace(UNIX_CLOCK_INCLUDE, UNIX_CLOCK_INCLUDE + "#include <time.h>\n").replace(guard, CLOCK_NOTICE + guard)
 
 
+# zenoh-pico's headers of the calls and the types one threading arm alone has, each in a group of its
+# own under the switch, and the condition of such a group: the switch at a value, alone or beside the
+# macro of zenoh-pico's documentation build, which no build of a program defines.
+ARM_GROUP_HEADERS = (pathlib.PurePath("zenoh-pico", "api", "primitives.h"), pathlib.PurePath("zenoh-pico", "api", "types.h"))
+ARM_GROUP_RE = re.compile(rf"[ \t]*#[ \t]*if[ \t]+{THREAD_MACRO}[ \t]*==[ \t]*([01])"
+                          r"(?:[ \t]*\|\|[ \t]*defined\(SPHINX_DOCS\))?\s*")
+ARM_GROUP_GUARD_RE = re.compile(r"^#ifndef \w+\n", re.MULTILINE)
+ARM_GROUP_NOTICE = ("// Changed in this copy: the declarations zenoh-pico/config.h turns off by\n"
+                    f"// {THREAD_MACRO} are left out.\n\n")
+
+
+def one_arm_groups(text: str, multi: bool, shown: str) -> str:
+    """The text of zenoh-pico's header `shown` as a package of the threading arm `multi` holds it: without
+    each group of lines, its `#if` to its `#endif`, under the switch at the other arm's value alone
+    (`ARM_GROUP_RE`), which no program of the package compiles. A group of this arm keeps its
+    condition, and a condition that asks another switch too is left as it is. The text unchanged where
+    it holds no group of the other arm; such a group with an `#else`, whose lines this arm needs, and
+    one that does not end are refused."""
+    kept: list[str] = []
+    dropped, depth = False, 0
+    for line in text.splitlines(keepends=True):
+        asked = re.match(r"[ \t]*#[ \t]*(if|elif|else|endif)", line)
+        word = asked.group(1) if asked else ""
+        group = None if depth else ARM_GROUP_RE.fullmatch(line)
+        if depth:
+            if depth == 1 and word in ("elif", "else"):
+                raise Refusal(f"zenoh-pico's {shown} has an #{word} in a group of the other threading arm, whose lines "
+                              "a package of this one needs")
+            depth += {"if": 1, "endif": -1}.get(word, 0)
+        elif group is not None and (group.group(1) == "1") != multi:
+            dropped, depth = True, 1
+        else:
+            kept.append(line)
+    if depth:
+        raise Refusal(f"zenoh-pico's {shown} has a group of the other threading arm that does not end")
+    if not dropped:
+        return text
+    out, guards = ARM_GROUP_GUARD_RE.subn(lambda guard: ARM_GROUP_NOTICE + guard.group(), "".join(kept), count=1)
+    if not guards:
+        raise Refusal(f"zenoh-pico's {shown} has no guard to say above that this copy is changed")
+    return out
+
+
 def generic_uses_program(text: str) -> str:
     """A program that hands each macro each type it takes in C++ (`generic_uses`), which a C compiler
     accepts only of a header whose C macros take them too."""
@@ -2919,15 +2969,16 @@ def generic_uses_program(text: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def stage_pico_headers(tree: pathlib.Path, include: pathlib.Path) -> None:
+def stage_pico_headers(tree: pathlib.Path, include: pathlib.Path, multi: bool) -> None:
     """zenoh-pico's headers as its CMake `install` lays them out (`vendor/zenoh-pico/CMakeLists.txt`
     @ `install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/zenoh-pico`), written under
     `include` from the source `tree`: `zenoh-pico.h` rendered from its template
     (`pico_version_header`) and every file under `include/zenoh-pico` but `config.h`, which the
     install leaves out and the package writes for its own build; a header with a byte outside ASCII
     is given the byte order mark (`cl_read_alike`), its bytes kept, the generic macros take in C
-    what they take in C++ (`complete_generic_arms`) and the clock of a Unix system is a whole type in
-    ISO C (`complete_clock_type`). Made from the source and not by
+    what they take in C++ (`complete_generic_arms`), the clock of a Unix system is a whole type in
+    ISO C (`complete_clock_type`), and the calls and types the threading arm `multi` has not are left
+    out (`one_arm_groups`). Made from the source and not by
     building zenoh-pico: the headers are text the build only copies, and the build of the bindings
     beside it needs a C parser (libclang) a host that packages the DLL has no other use for."""
     source = tree / "include"
@@ -2945,6 +2996,10 @@ def stage_pico_headers(tree: pathlib.Path, include: pathlib.Path) -> None:
     for name, completed in ((GENERIC_MACROS_HEADER, complete_generic_arms), (UNIX_TYPES_HEADER, complete_clock_type)):
         if (include / name).is_file():
             (include / name).write_bytes(completed((include / name).read_text(encoding="utf-8")).encode("utf-8"))
+    for name in ARM_GROUP_HEADERS:
+        if (include / name).is_file():
+            text = (include / name).read_bytes().decode("utf-8")
+            (include / name).write_bytes(one_arm_groups(text, multi, name.as_posix()).encode("utf-8"))
 
 
 def pick(files: list[str], suffix: str) -> pathlib.Path | None:
@@ -4759,6 +4814,24 @@ def arm_header(decl: dict, features: list[str], env: dict[str, str], platform: s
     return header
 
 
+def width_statement(decl: dict, plan: dict, arch: str) -> dict:
+    """The conformance statement of the build `plan` resolves for the width `arch`: the plan's own,
+    which is a 64-bit library's, with each limit the build takes another default of on a target of
+    32-bit addresses (`[limit.narrow]`) as that library has it, so the statement a package carries
+    is the one its library answers (`wz_config.env_statement`)."""
+    try:
+        platform = wz_config.platform_of_triple(decl, ARCHES[arch][0])
+        width = wz_config.platform_width_env(decl, platform)
+        if not wz_config.narrow_addresses(width):
+            return plan["statement"]
+        # A preset's statement is of its own build, without what `--with` adds to it.
+        own = [feature for feature in plan["features"] if feature not in plan["with"]]
+        return wz_config.env_statement(decl, "pico", own, {**plan["env"], **width},
+                                       plan["statement"]["derived_from"])
+    except ValueError as err:
+        raise Refusal(f"the statement of the {arch} library: {err}") from err
+
+
 def package_header(decl: dict, features: list[str], env: dict[str, str], arch: str) -> str:
     """The `zenoh-pico/config.h` a package of `arch` carries: the arm's header (`arm_header`)
     rendered for the declared platform of that width, so a switch zenoh-pico's Windows port has not
@@ -5289,7 +5362,7 @@ def stage_headers(stage: pathlib.Path, naming: Naming, licensing: Licensing, mul
     own (`EXT_HEADER`, `SPI_HEADER`, the headers of `EXT_DIR`), numbered by one reading of the
     registers, `numbers` where the caller has made it."""
     numbers = numbers or capi_headers.Numbers(ROOT)
-    stage_pico_headers(PICO_TREE, stage / "include")
+    stage_pico_headers(PICO_TREE, stage / "include", multi)
     copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing, multi, numbers)
     copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing, multi, numbers)
     for src in sorted(EXT_DIR.glob("*.h")):
@@ -6707,6 +6780,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     features = library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     multi = THREAD_SWITCH in features
     header = package_header(decl, features, plan["env"], arch)
+    plan = {**plan, "statement": width_statement(decl, plan, arch)}
     env = product_env({**os.environ, **plan["env"], **DEBUG_INFO_ENV, **toolset_env(vs_instances()),
                        **licensing_env(licensing)}, naming.product_version)
 
@@ -7828,7 +7902,7 @@ def build_libraries(reading_dir: pathlib.Path, only: list[str] | None = None) ->
     kept = reading_dir / SIZE_LIBRARIES
     shutil.rmtree(kept, ignore_errors=True)
     red: set[str] = set()
-    like_limits = statement_limits(like_plan["statement"], f"{LIKE_PROFILE}'s build statement")
+    like_limits = statement_limits(width_statement(decl, like_plan, arch), f"{LIKE_PROFILE}'s build statement")
     facts = {library: reference_facts(arch, like + list(library), table, decl, like_limits)
              for library in libraries}
     differs = {library: reference_mismatch(plan, facts[library]) for library in libraries}
@@ -9138,8 +9212,8 @@ def source_selftest(expect) -> None:
         expect(f"a word that does not state the whole source is refused ({part!r})",
                SOURCE_ENV in says(lambda part=part: stated_source(part)))
     # Red when a place that needs a tree's commit asks git itself, so a run with no .git stops there.
-    tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
-    asking = sorted(f.name for f in tree.body if isinstance(f, ast.FunctionDef) and f.name != "selftest"
+    asking = sorted(f.name for _, tree in parsed_parts(pathlib.Path(__file__).read_text(encoding="utf-8"))
+                    for f in tree.body if isinstance(f, ast.FunctionDef) and f.name != "selftest"
                     and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                             and n.func.id in ("git", "git_command") for n in ast.walk(f)))
     expect(f"git is asked by the readers of a tree's source alone, not by {asking}", asking == sorted(GIT_READERS))
@@ -9612,11 +9686,30 @@ def selftest_notes(directory: pathlib.Path) -> pathlib.Path:
     return directory
 
 
+def parsed_parts(source: str) -> Iterator[tuple[int, ast.Module]]:
+    """The Python text `source` as trees of a function or a class at a time, with what stands between it and
+    the next, each after the line it starts at: the one tree of this script takes 80 MB, and a reader of
+    it needs none past the next. A part ends before a line that opens a function or a class at the
+    margin, where what was read so far is whole: a string that holds such a line is not, nor a decorator."""
+    lines = source.split("\n")
+    first = 0
+    for at, line in enumerate(lines):
+        if at > first and line.startswith(("def ", "class ", "@")):
+            try:
+                tree = ast.parse("\n".join(lines[first:at]))
+            except SyntaxError:
+                continue
+            yield first + 1, tree
+            del tree
+            first = at
+    yield first + 1, ast.parse("\n".join(lines[first:]))
+
+
 def undecoded_pipes(source: str) -> list[int]:
     """The lines of the Python text `source` that read a pipe as text and state no encoding: such a
     pipe is decoded with the host's code page, which on a Windows runner is not the UTF-8 the tools
     write."""
-    return [node.lineno for node in ast.walk(ast.parse(source))
+    return [first + node.lineno - 1 for first, tree in parsed_parts(source) for node in ast.walk(tree)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
             and node.func.attr in ("run", "check_output", "Popen")
             and any(k.arg in ("text", "universal_newlines") for k in node.keywords)
@@ -9625,6 +9718,11 @@ def undecoded_pipes(source: str) -> list[int]:
 
 def selftest() -> int:
     failures: list[str] = []
+    # An arm below resolves the build of its own fragments once, so the builds a tool keeps for the next
+    # ask of the same are ones no arm asks for again. One let go refers to itself, so the collector alone
+    # frees it, which it does once a quarter of what it watches is new: not of the modules' own as well.
+    wz_config.RESOLVED_KEPT = 1
+    gc.freeze()
 
     def expect(label: str, condition: bool) -> None:
         if not condition:
@@ -9633,7 +9731,12 @@ def selftest() -> int:
     expect("a pipe read as text with no encoding is found by its line, and one with an encoding, or of bytes, is not",
            undecoded_pipes("import subprocess as s\ns.run(['a'], text=True)\ns.run(['a'])\n"
                            "s.run(['a'], text=True, encoding='utf-8')\n") == [2])
-    # First, while the selftest holds nothing else: the tree of this file is the most it holds at once.
+    # Red where a line at the margin of a string, or a decorator, is taken for the start of a part.
+    in_parts = ("import subprocess as s\nA = '''\ndef a(\n'''\n@s.x\ndef b():\n    s.run(['a'], text=True)\n\n\n"
+                "async def c():\n    pass\nclass D:\n    s.run(['a'], text=True)\ns.run(['a'], text=True)\n")
+    expect("a source is read part by part at its own lines, whatever a string of it holds",
+           [first for first, _ in parsed_parts(in_parts)] == [1, 5, 12]
+           and sorted(undecoded_pipes(in_parts)) == [7, 13, 14])
     undecoded = undecoded_pipes(pathlib.Path(__file__).read_text(encoding="utf-8"))
     expect(f"every pipe this script reads as text states its encoding (lines {undecoded})", not undecoded)
     expect("a limit and a policy in the environment are named, nothing else is",
@@ -10365,7 +10468,7 @@ def selftest() -> int:
         (tree / "include" / "zenoh-pico" / "notes.md").write_bytes(author)
         (tree / "include" / "zenoh-pico" / "config.h.in").write_bytes(b"in")
         (tree / "include" / "zenoh-pico" / "config.h").write_bytes(b"a configured copy")
-        stage_pico_headers(tree, include)
+        stage_pico_headers(tree, include, True)
         expect("the staged headers are the install's: the rendered zenoh-pico.h, every file under "
                "zenoh-pico byte for byte, and no config.h",
                sorted(p.relative_to(include).as_posix() for p in include.rglob("*") if p.is_file())
@@ -10389,7 +10492,7 @@ def selftest() -> int:
             "#if Z_FEATURE_MORE == 1\ninline void z_take(z_owned_c_t* this_, z_moved_c_t* x) { z_c_take(this_, x); }\n#endif\n"
         path = tree / "include" / GENERIC_MACROS_HEADER
         path.write_text(macros, encoding="utf-8")
-        stage_pico_headers(tree, include)
+        stage_pico_headers(tree, include, True)
         staged = (include / GENERIC_MACROS_HEADER).read_text(encoding="utf-8")
         expect("a type a macro takes in C++ and not in C has an arm of the overload's function in the staged header, "
                "and an arm that gives that function to another type leaves it",
@@ -10410,7 +10513,7 @@ def selftest() -> int:
         path = tree / "include" / UNIX_TYPES_HEADER
         path.parent.mkdir(parents=True)
         path.write_text(clock, encoding="utf-8")
-        stage_pico_headers(tree, include)
+        stage_pico_headers(tree, include, True)
         staged = (include / UNIX_TYPES_HEADER).read_text(encoding="utf-8")
         expect("the staged Unix header includes the one that defines its clock before it names it, says it is "
                "changed, and is changed once",
@@ -10421,12 +10524,90 @@ def selftest() -> int:
             expect("a Unix header that takes its clock from elsewhere is refused", False)
         except Refusal as err:
             expect("a Unix header that takes its clock from elsewhere is refused", "<sys/time.h>" in str(err))
+        # Red where a group of the other arm is staged, or a line the arm compiles is not.
+        other = {True: "#if Z_FEATURE_MULTI_THREAD == 0\r\ns\r\n#endif\r\n",
+                 False: "#if Z_FEATURE_MULTI_THREAD == 1 || defined(SPHINX_DOCS)\nm\n#if Z_FEATURE_X == 1\nx\n#else\ny\n"
+                        "#endif\n#endif\n"}
+        groups = ("// h\n#ifndef GUARD_H\n#define GUARD_H\n" + other[False] + other[True]
+                  + "#if Z_FEATURE_X == 0 && (Z_FEATURE_MULTI_THREAD == 0)\nb\n#endif\n#endif\n")
+        for multi, gone in other.items():
+            (tree / "include" / ARM_GROUP_HEADERS[1]).write_bytes(groups.encode("utf-8"))
+            stage_pico_headers(tree, include, multi)
+            staged = (include / ARM_GROUP_HEADERS[1]).read_bytes().decode("utf-8")
+            expect(f"a staged header of the {THREAD_WORDS[multi]} arm leaves out the group of the other whole, keeps every "
+                   "other line as it is and says it is changed, once",
+                   staged == groups.replace(gone, "").replace("#ifndef", ARM_GROUP_NOTICE + "#ifndef")
+                   and one_arm_groups(staged, multi, "types.h") == staged)
+        for text, words in ((groups.replace("s\r\n", "s\n#else\nm\n"), "#else in a group"),
+                            (groups.replace("s\r\n", "s\n#elif 1\nm\n"), "#elif in a group"),
+                            ("#ifndef G\n#if Z_FEATURE_MULTI_THREAD == 0\ns\n", "does not end"),
+                            (other[True], "no guard")):
+            try:
+                one_arm_groups(text, True, "types.h")
+                expect(f"a header whose groups cannot be left out is refused ({words})", False)
+            except Refusal as err:
+                expect(f"a header whose groups cannot be left out is refused ({words}: {err})", words in str(err))
         (tree / "version.txt").unlink()
         try:
-            stage_pico_headers(tree, pathlib.Path(tmp) / "again")
+            stage_pico_headers(tree, pathlib.Path(tmp) / "again", True)
             expect("a tree with no version.txt is refused", False)
         except Refusal:
             pass
+    # zenoh-pico's own headers, staged for each arm. Red where a program of the arm reads another
+    # declaration or macro of them than of the whole ones, or a declaration of the other arm is staged.
+    if (PICO_TREE / "version.txt").is_file():
+        with tempfile.TemporaryDirectory() as tmp:
+            top = pathlib.Path(tmp)
+            (top / "probe.c").write_text("#include <zenoh-pico.h>\n", encoding="utf-8")
+            read: dict[bool, set[str]] = {}
+            for multi, word in THREAD_WORDS.items():
+                include, whole, outside = top / f"arm-{multi}", top / f"whole-{multi}", top / f"outside-{multi}"
+                stage_pico_headers(PICO_TREE, include, multi)
+                config = (PICO_TREE / "include" / "zenoh-pico" / "config.h.in").read_text(encoding="utf-8")
+                config = re.sub(r"^#cmakedefine ZP_.*\n", "", config, flags=re.MULTILINE).replace("#cmakedefine", "#define")
+                config = PICO_NAME_RE.sub(lambda name: str(int(multi or name.group(1) != THREAD_MACRO)), config)
+                (include / "zenoh-pico" / "config.h").write_text(config, encoding="utf-8")
+                shutil.copytree(include, whole)
+                for name in ARM_GROUP_HEADERS:
+                    shutil.copyfile(PICO_TREE / "include" / name, whole / name)
+                changed = [name.name for name in ARM_GROUP_HEADERS
+                           if ARM_GROUP_NOTICE in (include / name).read_text(encoding="utf-8")]
+                expect(f"both headers of the {word} arm leave a group out and say so ({changed})",
+                       changed == [name.name for name in ARM_GROUP_HEADERS])
+                said = [path.relative_to(include).as_posix() for path in sorted(include.rglob("*.h"))
+                        for line in path.read_text(encoding="utf-8-sig").splitlines()
+                        if re.search(rf"single[- ]?thread|{THREAD_MACRO} is disabled", line, re.IGNORECASE)]
+                noted = [name.name for name in ARM_GROUP_HEADERS
+                         if f"Note: only if {THREAD_MACRO} is enabled" in (include / name).read_text(encoding="utf-8")]
+                if multi:
+                    expect(f"the headers of the {word} arm speak of a single thread in one line, a note of an inner "
+                           f"function's ({said})", said == ["zenoh-pico/net/session.h"])
+                else:
+                    expect(f"the headers of the {word} arm hold no declaration noted as the other's ({noted})", noted == [])
+                if shutil.which("cc") is None:
+                    continue
+                for name in outside_headers(whole):
+                    (outside / name).parent.mkdir(parents=True, exist_ok=True)
+                    (outside / name).write_text("", encoding="utf-8")
+                texts = []
+                for headers in (whole, include):
+                    command = host_cpp_command(headers, outside, top / "probe.c", "x64")
+                    done = subprocess.run([*command[:2], "-P", "-dD", *command[2:]], capture_output=True, encoding="utf-8",
+                                          errors="replace")
+                    # The words alone, in one digest: the whole text split is tens of megabytes of them.
+                    words = hashlib.sha256()
+                    for found_word in re.finditer(r"\S+", done.stdout):
+                        words.update(found_word.group().encode("utf-8") + b" ")
+                    texts.append((done.returncode, words.hexdigest()))
+                    read[multi] = {name for name in ("z_open", "zp_start_read_task", "zp_spin_once")
+                                   if re.search(rf"\b{name}\(", done.stdout)}
+                expect(f"a program of the {word} arm reads of the staged headers the declarations and the macros it reads "
+                       f"of the whole ones ({texts}, {done.stderr[:300]!r})",
+                       texts[0] == texts[1] and texts[0][0] == 0 and "z_open" in read[multi])
+            if read:
+                expect("and those of its own arm: zp_start_read_task of the one, zp_spin_once of the other",
+                       [("zp_start_read_task" in read[multi], "zp_spin_once" in read[multi]) for multi in (True, False)]
+                       == [(True, False), (False, True)])
     with tempfile.TemporaryDirectory() as tmp:
         stage = pathlib.Path(tmp)
         (stage / "include" / "zext").mkdir(parents=True)
@@ -11773,6 +11954,27 @@ def selftest() -> int:
                and preset_plan["said"] == "the library's default build for the preset `zenoh-pico`"
                and preset_plan["statement"]["derived_from"] == {"kind": "presets",
                                                                 "inputs": ["zenoh-pico_defconfig"]})
+        # A package of the 32-bit width states the limits its library takes there, and its header says
+        # the same; what `--with` adds stays out of the statement in either width.
+        narrow = wz_config.narrow_defaults(decl["limits"])
+        wide_limits, narrow_limits = (statement_limits(width_statement(decl, preset_plan, arch), arch)
+                                      for arch in ("x64", "x86"))
+        expect("the x86 package's statement is the plan's with each limit's default for 32-bit addresses, "
+               "and the x64 one's the plan's own",
+               width_statement(decl, preset_plan, "x64") is preset_plan["statement"]
+               and narrow and narrow_limits == {**wide_limits, **narrow} != wide_limits)
+        expect("the header of either width states the limits of its statement",
+               all(f"#define {wz_config.ZEXT_LIMIT_PREFIX}{lid} {limits[lid]}\n"
+                   in package_header(decl, preset_plan["features"], preset_plan["env"], arch)
+                   for arch, limits in (("x64", wide_limits), ("x86", narrow_limits)) for lid in narrow))
+        with_udp = resolve_preset(decl, wz_config.PICO_BENCH_ORIGINAL, ("udp-listen",))
+        expect("a preset with a feature added states its own build in the x86 width too",
+               width_statement(decl, with_udp, "x86")["digest"]
+               == width_statement(decl, preset_plan, "x86")["digest"])
+        told = {**preset_plan, "env": {**preset_plan["env"], **{wz_config.TARGET_WIDTH_STATED_BY: "33"}}}
+        expect("the width of a package is its target's, whatever the environment says",
+               width_statement(decl, told, "x86")["digest"]
+               == width_statement(decl, preset_plan, "x86")["digest"])
     expect("no option measures every width, and --arch one",
            measure_selection([]) == list(ARCHES) and measure_selection(["--arch", "x86"]) == ["x86"])
     for options in (["--arch"], ["--arch", "arm64"], ["--form", "single"], ["--arch", "x64", "--arch", "x86"]):

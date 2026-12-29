@@ -220,20 +220,39 @@ impl<'a> LocatorTls<'a> {
         }
     }
 
-    /// Whether the locator states either key of a pre-shared key, so that its link is made of one
-    /// or its open is refused.
+    /// Whether the locator states a key that only a link of a pre-shared key has, either of
+    /// [`TLS_PSK`] or the least version of TLS it takes, so that its link is made of one or its
+    /// open is refused.
     #[cfg(feature = "link-tls-psk")]
     fn states_psk(&self) -> bool {
         TLS_PSK
             .iter()
+            .chain(&[LinkKey::MinTlsVersion])
             .any(|key| self.read.words.get(*key).is_some())
     }
 
-    /// The pre-shared key the locator states, `None` when it states neither of [`TLS_PSK`].
+    /// Whether the link takes TLS 1.2 with a peer that speaks no TLS 1.3, by the least version the
+    /// locator states (`wz_session_core::locator_grammar::MIN_TLS_VERSION_KEY`): `1.3`, as with
+    /// none stated, or `1.2`. Any other value, `1.2` in a build with no exchange of a key on it,
+    /// and either of a `dtls/` link, whose version is not TLS's, is one pico's config refuses.
+    #[cfg(feature = "link-tls-psk")]
+    fn takes_tls12(&self) -> Result<bool, crate::result::ZResult> {
+        match self.read.words.get(LinkKey::MinTlsVersion) {
+            None => Ok(false),
+            Some("1.3") if !self.is_dtls() => Ok(false),
+            #[cfg(feature = "link-tls-psk-legacy-suite")]
+            Some("1.2") if !self.is_dtls() => Ok(true),
+            Some(_) => Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
+        }
+    }
+
+    /// The pre-shared key the locator states, `None` when it states no key of one
+    /// ([`Self::states_psk`]).
     ///
     /// The two are read from the locator alone, never from the session's keys, and they make the
     /// whole of the link's material: no certificate is presented or verified. So a locator that
-    /// states one without the other, a key that is not hex of [`TlsPsk::KEY_MIN`] to
+    /// states one without the other, a least version of TLS and neither or one no link takes
+    /// ([`Self::takes_tls12`]), a key that is not hex of [`TlsPsk::KEY_MIN`] to
     /// [`TlsPsk::KEY_MAX`] bytes (an even count of digits), an identity of no bytes or more than
     /// [`TlsPsk::IDENTITY_MAX`], or either beside mutual TLS or any certificate or private key the
     /// locator states itself, is a value pico's config refuses
@@ -273,6 +292,7 @@ impl<'a> LocatorTls<'a> {
         Ok(Some(TlsPsk {
             key: key.into(),
             identity: identity.as_bytes().to_vec(),
+            takes_tls12: self.takes_tls12()?,
         }))
     }
 
@@ -511,12 +531,115 @@ fn roots_pem(keys: &Keys<'_>) -> Result<Option<Vec<u8>>, crate::result::ZResult>
     })
 }
 
-/// One link's material, read from its twelve keys.
+/// The ends a link made of a material may stand at: what of its keys is read for it. A dial reads no
+/// key of a listener's and a listener none of a client's, as each of pico's two opens loads its own
+/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `static z_result_t _z_tls_load_listen_cert(`).
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+#[derive(Clone, Copy)]
+struct Ends {
+    /// A link that dials is made of it.
+    dial: bool,
+    /// A link that listens is made of it.
+    listen: bool,
+}
+
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+impl Ends {
+    /// The end of a link of an endpoint in `role`.
+    #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+    fn of(role: TlsRole) -> Self {
+        let dial = role == TlsRole::Dial;
+        Self {
+            dial,
+            listen: !dial,
+        }
+    }
+
+    /// Whether any link is made of the material.
+    fn any(self) -> bool {
+        self.dial || self.listen
+    }
+}
+
+/// The keys a chain or a private key is stated by: its path's, and its base64 form's.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+type Stated = (u8, u8);
+
+/// The chain and the private key of a listener, and those a client presents under mutual TLS.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+const LISTENER: [Stated; 2] = [
+    (
+        Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY,
+        Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+    ),
+    (
+        Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
+        Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+    ),
+];
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+const CLIENT: [Stated; 2] = [
+    (
+        Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY,
+        Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY,
+    ),
+    (
+        Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY,
+        Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
+    ),
+];
+
+/// The chain and the private key `pair` states, where a link's end is made of them (`used`): none
+/// is read otherwise.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+fn pair_pem(
+    keys: &Keys<'_>,
+    used: bool,
+    pair: &[Stated; 2],
+) -> Result<(Option<Vec<u8>>, Option<SecretBytes>), crate::result::ZResult> {
+    if !used {
+        return Ok((None, None));
+    }
+    let [chain, key] = *pair;
+    Ok((
+        pem_of(source(keys, chain.0, chain.1))?,
+        pem_of(source(keys, key.0, key.1))?.map(SecretBytes::from),
+    ))
+}
+
+/// The material of the links that stand at `ends`, read from their twelve keys.
 ///
-/// The client's chain and key are read only under mutual TLS, as pico loads them only then
+/// A listener's chain and key are read for a listener alone, and the client's for a dial under
+/// mutual TLS, as pico loads them only then
 /// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
 /// `z_result_t ret_client = _z_tls_load_client_cert(sock->_tls_ctx, config);`), so a link without
-/// it presents no client certificate whatever the keys name. The dial checks the server's name
+/// it presents no client certificate whatever the keys name. The roots are read for both ends, as
+/// both of pico's opens load them. The dial checks the server's name
 /// unless the key says not to: pico's default is to check
 /// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `bool verify_name = true;`), and
 /// the key turns it off only when its value reads as no ([`opt_is_true`]).
@@ -527,25 +650,11 @@ fn roots_pem(keys: &Keys<'_>) -> Result<Option<Vec<u8>>, crate::result::ZResult>
 ))]
 fn resolve(
     keys: &Keys<'_>,
+    ends: Ends,
 ) -> Result<wz_platform::tls_material::CapiTlsConfig, crate::result::ZResult> {
     let mutual = keys.mutual();
-    let (connect_cert_pem, connect_key_pem): (_, Option<SecretBytes>) = if mutual {
-        (
-            pem_of(source(
-                keys,
-                Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY,
-                Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY,
-            ))?,
-            pem_of(source(
-                keys,
-                Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY,
-                Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
-            ))?
-            .map(SecretBytes::from),
-        )
-    } else {
-        (None, None)
-    };
+    let (connect_cert_pem, connect_key_pem) = pair_pem(keys, mutual && ends.dial, &CLIENT)?;
+    let (listen_cert_pem, listen_key_pem) = pair_pem(keys, ends.listen, &LISTENER)?;
     Ok(wz_platform::tls_material::CapiTlsConfig {
         root_ca_pem: roots_pem(keys)?,
         verify_name_on_connect: keys
@@ -553,17 +662,8 @@ fn resolve(
             .is_none_or(opt_is_true),
         connect_cert_pem,
         connect_key_pem,
-        listen_cert_pem: pem_of(source(
-            keys,
-            Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY,
-            Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
-        ))?,
-        listen_key_pem: pem_of(source(
-            keys,
-            Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
-            Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
-        ))?
-        .map(SecretBytes::from),
+        listen_cert_pem,
+        listen_key_pem,
         require_client_auth: mutual,
         // The session's policy, not the keys' material: the open states it over this
         // (`SessionTls::refuse_empty_roots`).
@@ -607,42 +707,48 @@ fn tls_endpoints<'r, 'a>(
     endpoints(open, read).filter(|(_, _, endpoint)| reads_tls_keys(endpoint))
 }
 
-/// Whether a link of the session `cfg` opens may be made of the session's own material: one of an
-/// endpoint that states none of its own, a `quic/` one, whose locator's keys are not read, or one
-/// the session is told of and no endpoint names, which a gossiping peer dials. Where every endpoint
-/// that reads material states its own, that material is not read, and a file of it that is not
-/// there refuses nothing: pico reads the keys of a link as it makes it
+/// The ends at which a link of an endpoint `cfg` states is made of the session's own material, that
+/// of an endpoint that states none of its own and of a `quic/` one, whose locator's keys are not
+/// read; and whether a node no endpoint names may be dialled with it, which a session of no
+/// endpoint finds by scouting and a gossiping peer is told of. Where there is none, that material
+/// is not read, and a file of it that is not there refuses nothing: pico reads the keys of a link
+/// as it makes it
 /// (`vendor/zenoh-pico/src/link/unicast/tls.c` @ `static _z_config_t _z_tls_merge_config(`). An
 /// endpoint that leaves a key out reads the session's of it with its own ([`endpoint_material`]),
-/// which refuses as it does here. A config of no endpoint that reads material reads the session's.
+/// which refuses as it does here.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-fn reads_session<'a>(
+fn session_ends<'a>(
     cfg: &crate::config::ConfigState,
     open: &crate::session::OpenConfig<'a>,
     read: &crate::session::ReadEndpoints<'a>,
-) -> bool {
+) -> (Ends, bool) {
+    let mut ends = Ends {
+        dial: false,
+        listen: false,
+    };
+    let finds = crate::session::names_no_link(cfg, open);
     #[cfg(feature = "gossip")]
-    if !matches!(
-        crate::gossip::policy_at_open(&cfg.policies.document_gossip(), open.dial_whatami),
-        Ok(None)
-    ) {
-        return true;
-    }
-    #[cfg(not(feature = "gossip"))]
-    let _ = cfg;
-    #[cfg(feature = "transport-link-quic")]
-    if endpoints(open, read).any(|(_, _, endpoint)| endpoint.starts_with("quic")) {
-        return true;
-    }
+    let finds = finds
+        || !matches!(
+            crate::gossip::policy_at_open(&cfg.policies.document_gossip(), open.dial_whatami),
+            Ok(None)
+        );
     let mut place = MaybeUninit::uninit();
-    let mut some = false;
-    for (_, _, endpoint) in tls_endpoints(open, read) {
-        if !LocatorTls::read_in(endpoint, &read_endpoint(endpoint), &mut place).has_own() {
-            return true;
+    for (role, _, endpoint) in endpoints(open, read) {
+        #[cfg(feature = "transport-link-quic")]
+        let quic = endpoint.starts_with("quic");
+        #[cfg(not(feature = "transport-link-quic"))]
+        let quic = false;
+        if quic
+            || reads_tls_keys(endpoint)
+                && !LocatorTls::read_in(endpoint, &read_endpoint(endpoint), &mut place).has_own()
+        {
+            let own = Ends::of(role);
+            ends.dial |= own.dial;
+            ends.listen |= own.listen;
         }
-        some = true;
     }
-    !some
+    (ends, finds)
 }
 
 /// A build with no `tls/` link has no endpoint of material of its own: its `quic/` links are made
@@ -651,12 +757,60 @@ fn reads_session<'a>(
     feature = "transport-link-quic",
     not(any(feature = "transport-link-tls", feature = "tls-mbedtls"))
 ))]
-fn reads_session(
+fn session_ends(
     _cfg: &crate::config::ConfigState,
     _open: &crate::session::OpenConfig<'_>,
     _read: &crate::session::ReadEndpoints<'_>,
-) -> bool {
-    true
+) -> (Ends, bool) {
+    let ends = Ends {
+        dial: true,
+        listen: true,
+    };
+    (ends, false)
+}
+
+/// Read the session's material in `keys` into `tls` for the `stated` ends, and for the dial of a
+/// node it `finds`: one that cannot be read refuses the session where a stated end is made of it,
+/// and the found node's dial alone where only that is, as pico reads the keys of that dial as it
+/// makes it. The session is told of it here, in the library's log, before any node is found.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+fn read_session_material(
+    keys: &Keys<'_>,
+    (stated, finds): (Ends, bool),
+    tls: &mut wz_platform::tls_material::SessionTls,
+) -> Result<(), crate::result::ZResult> {
+    use wz_platform::tls_material::SessionDial;
+    let only_found = finds && !stated.dial;
+    let ends = Ends {
+        dial: stated.dial || finds,
+        ..stated
+    };
+    if ends.any() {
+        match resolve(keys, ends) {
+            Ok(session) => {
+                tls.session = session;
+                if only_found {
+                    tls.dial = SessionDial::Found;
+                }
+            }
+            Err(refused) if only_found => {
+                if stated.listen {
+                    tls.session = resolve(keys, stated)?;
+                }
+                tls.dial = SessionDial::Unread;
+                wz_session_core::diag_warn!(
+                    "a TLS key's material cannot be read ({refused}): the session dials no node \
+                     it finds over tls/"
+                );
+            }
+            Err(refused) => return Err(refused),
+        }
+    }
+    Ok(())
 }
 
 /// Hand `each` every `tls/` endpoint of `open` whose locator states keys of its own, and every
@@ -712,15 +866,16 @@ pub(crate) fn unstated(refuse_empty_roots: bool) -> wz_platform::tls_material::S
             refuse_empty_roots,
             ..Default::default()
         },
-        endpoints: Vec::new(),
+        ..Default::default()
     }
 }
 
-/// The material of the session `cfg` opens, where a link may be made of it (`reads_session`), and
+/// The material of the session `cfg` opens, where a link may be made of it (`session_ends`), and
 /// of each `tls/` endpoint `open` states whose locator states keys of its own, that endpoint's
 /// merged over the session's as pico merges them. A value read of either that this cannot read
-/// refuses the open: a caller that asked for TLS and silently got something else is worse off than
-/// one whose open failed.
+/// refuses the open, but one only a node the session finds is dialled with
+/// ([`read_session_material`]): a caller that asked for TLS and silently got something else is
+/// worse off than one whose open failed.
 ///
 /// It is written over `tls`, which holds that of a session that states none ([`unstated`]): one that
 /// states no key and no endpoint of a link that reads one leaves it so, and its open's stack never
@@ -763,9 +918,7 @@ fn read_session_tls<'a>(
     tls: &mut wz_platform::tls_material::SessionTls,
 ) -> Result<(), crate::result::ZResult> {
     // Unread, it stays that of a session that states none: no certificate, and the name checked.
-    if reads_session(cfg, open, read) {
-        tls.session = resolve(&Keys::of_session(cfg))?;
-    }
+    read_session_material(&Keys::of_session(cfg), session_ends(cfg, open, read), tls)?;
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
     {
         let mut endpoints = Vec::new();
@@ -774,7 +927,7 @@ fn read_session_tls<'a>(
                 endpoint: String::from(own.link_locator(&mut LocatorText::new())?),
                 row,
                 role,
-                tls: endpoint_material(cfg, own)?,
+                tls: endpoint_material(cfg, own, role)?,
                 // pico reads its files at the open and has no handshake key of its own.
                 dials: true,
                 handshake_timeout_ms: None,
@@ -793,6 +946,7 @@ fn read_session_tls<'a>(
 fn endpoint_material(
     cfg: &crate::config::ConfigState,
     own: &LocatorTls<'_>,
+    role: TlsRole,
 ) -> Result<wz_platform::tls_material::CapiTlsConfig, crate::result::ZResult> {
     #[cfg(feature = "link-tls-psk")]
     if let Some(psk) = own.psk()? {
@@ -806,13 +960,14 @@ fn endpoint_material(
     if own.is_dtls() {
         return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
-    resolve(&Keys::of_endpoint(cfg, own))
+    resolve(&Keys::of_endpoint(cfg, own), Ends::of(role))
 }
 
 /// The files [`resolve_session_tls`] reads, each once, in the order it reads them: of the
-/// session's keys, where it reads them (`reads_session`), and then of each endpoint's merged ones,
-/// the roots' path, the listen chain's and key's when no base64 form wins over them, and the
-/// client's two the same way under mutual TLS. Read by `zext_config_get_device_requires` only.
+/// session's keys, where it reads them (`session_ends`), and then of each endpoint's merged ones,
+/// the roots' path, a listener's chain's and key's when no base64 form wins over them, and a
+/// client's two the same way for a dial under mutual TLS. Read by
+/// `zext_config_get_device_requires` only.
 #[cfg(all(
     feature = "device-requires",
     any(
@@ -827,18 +982,20 @@ pub(crate) fn tls_files_named<'a>(
     read: &crate::session::ReadEndpoints<'a>,
 ) -> Vec<String> {
     let mut files = Vec::new();
-    if reads_session(cfg, open, read) {
-        files_of(&Keys::of_session(cfg), &mut files);
+    let (mut ends, finds) = session_ends(cfg, open, read);
+    ends.dial |= finds;
+    if ends.any() {
+        files_of(&Keys::of_session(cfg), ends, &mut files);
     }
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-    match each_own_endpoint(open, read, |_, _, own| {
+    match each_own_endpoint(open, read, |role, _, own| {
         // A link of a pre-shared key reads no file, of its own or of the session's, and a
         // `dtls/` link is of one or refused.
         #[cfg(feature = "link-tls-psk")]
         if own.states_psk() || own.is_dtls() {
             return Ok(());
         }
-        files_of(&Keys::of_endpoint(cfg, own), &mut files);
+        files_of(&Keys::of_endpoint(cfg, own), Ends::of(role), &mut files);
         Ok::<(), core::convert::Infallible>(())
     }) {
         Ok(()) => {}
@@ -856,7 +1013,7 @@ pub(crate) fn tls_files_named<'a>(
         feature = "tls-mbedtls"
     )
 ))]
-fn files_of(keys: &Keys<'_>, files: &mut Vec<String>) {
+fn files_of(keys: &Keys<'_>, ends: Ends, files: &mut Vec<String>) {
     let mut name = |source: Option<Source<'_>>| {
         if let Some(Source::File(path)) = source {
             if !files.iter().any(|named| named == path) {
@@ -868,27 +1025,13 @@ fn files_of(keys: &Keys<'_>, files: &mut Vec<String>) {
         keys.get(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY)
             .map(Source::File),
     );
-    name(source(
-        keys,
-        Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY,
-        Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
-    ));
-    name(source(
-        keys,
-        Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
-        Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
-    ));
-    if keys.mutual() {
-        name(source(
-            keys,
-            Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY,
-            Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY,
-        ));
-        name(source(
-            keys,
-            Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY,
-            Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
-        ));
+    for (used, pair) in [
+        (ends.listen, &LISTENER),
+        (keys.mutual() && ends.dial, &CLIENT),
+    ] {
+        for &(path, base64) in pair.iter().filter(|_| used) {
+            name(source(keys, path, base64));
+        }
     }
 }
 
@@ -987,7 +1130,11 @@ mod tests {
     #[test]
     fn a_session_that_states_nothing_is_made_of_what_no_key_gives() {
         let none = config(&[(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447")]);
-        let read = resolve(&Keys::of_session(&none)).expect("no key is refused");
+        let ends = Ends {
+            dial: true,
+            listen: true,
+        };
+        let read = resolve(&Keys::of_session(&none), ends).expect("no key is refused");
         let tls = session_tls(&none).expect("nothing of TLS is refused");
         assert_eq!(format!("{:?}", tls.session), format!("{read:?}"));
         assert!(tls.session.verify_name_on_connect);
@@ -1162,6 +1309,7 @@ mod tests {
             (Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, OWN_B64),
             (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, NO_FILE),
             (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, OWN_B64),
+            (Z_CONFIG_LISTEN_KEY, "tls/127.0.0.1:7447"),
         ]))
         .expect("the base64 forms are read and the paths are not");
         assert_eq!(
@@ -1173,7 +1321,11 @@ mod tests {
             Some(b"OWN".as_slice())
         );
         assert_eq!(
-            session_tls(&config(&[(Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, NO_FILE)])).err(),
+            session_tls(&config(&[
+                (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, NO_FILE),
+                (Z_CONFIG_LISTEN_KEY, "tls/127.0.0.1:7447"),
+            ]))
+            .err(),
             Some(Z_EINVAL),
             "a path alone is read, and one that names no file refuses"
         );
@@ -1186,10 +1338,10 @@ mod tests {
     #[test]
     fn a_base64_value_is_read_as_the_channels_library_reads_it() {
         let read = |value: &str| {
-            session_tls(&config(&[(
-                Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
-                value,
-            )]))
+            session_tls(&config(&[
+                (Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, value),
+                (Z_CONFIG_LISTEN_KEY, "tls/127.0.0.1:7447"),
+            ]))
             .map(|tls| tls.session.listen_cert_pem)
         };
         assert_eq!(read(SESSION_B64), Ok(Some(b"SESSION".to_vec())), "CONTROL");
@@ -1427,7 +1579,8 @@ mod tests {
     }
 
     /// The files the open reads are the session's and each locator's, each once, and not a path
-    /// whose base64 form wins. Turned red by a list that leaves out a locator's file.
+    /// whose base64 form wins, nor a chain's of a listener where nothing listens on it. Turned red
+    /// by a list that leaves out a locator's file, or one that names a file of the other end.
     #[cfg(feature = "device-requires")]
     #[test]
     fn the_files_named_are_the_sessions_and_each_locators() {
@@ -1441,7 +1594,18 @@ mod tests {
             (Z_CONFIG_CONNECT_KEY, "tls/127.0.0.1:7448"),
             (Z_CONFIG_CONNECT_KEY, endpoint),
         ]);
-        assert_eq!(files_named(&cfg), ["/a/ca.pem", "/a/c.pem", "/b/ca.pem"]);
+        assert_eq!(files_named(&cfg), ["/a/ca.pem", "/b/ca.pem"]);
+        let cfg = config(&[
+            (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, "/a/ca.pem"),
+            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, "/a/c.pem"),
+            (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, "/a/k.pem"),
+            (Z_CONFIG_CONNECT_KEY, endpoint),
+            (Z_CONFIG_LISTEN_KEY, "tls/127.0.0.1:7449"),
+        ]);
+        assert_eq!(
+            files_named(&cfg),
+            ["/a/ca.pem", "/a/c.pem", "/a/k.pem", "/b/ca.pem"]
+        );
     }
 
     /// Where every `tls/` endpoint states keys of its own, the files named are those its own
@@ -1451,15 +1615,21 @@ mod tests {
     #[cfg(feature = "device-requires")]
     #[test]
     fn a_session_file_every_endpoint_states_over_is_not_named() {
-        let cfg = config(&[
-            (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, "/a/ca.pem"),
-            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, "/a/c.pem"),
-            (
-                Z_CONFIG_CONNECT_KEY,
-                "tls/127.0.0.1:7447#root_ca_certificate=/b/ca.pem",
-            ),
-        ]);
-        assert_eq!(files_named(&cfg), ["/b/ca.pem", "/a/c.pem"]);
+        for (key, files) in [
+            (Z_CONFIG_CONNECT_KEY, &["/b/ca.pem"][..]),
+            (Z_CONFIG_LISTEN_KEY, &["/b/ca.pem", "/a/c.pem"][..]),
+        ] {
+            // A listener is a peer, which reads the session's roots where the build gossips.
+            if cfg!(feature = "gossip") && key == Z_CONFIG_LISTEN_KEY {
+                continue;
+            }
+            let cfg = config(&[
+                (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, "/a/ca.pem"),
+                (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, "/a/c.pem"),
+                (key, "tls/127.0.0.1:7447#root_ca_certificate=/b/ca.pem"),
+            ]);
+            assert_eq!(files_named(&cfg), files, "{key:#x}");
+        }
     }
 
     #[cfg(feature = "device-requires")]
@@ -1507,7 +1677,8 @@ mod tests {
             let tls = session_tls(&config(&keys)).expect("no endpoint reads the session's");
             let own = material_of(&tls, role, &endpoint).expect("the endpoint's own");
             assert_eq!(own.tls.root_ca_pem.as_deref(), Some(b"OWN".as_slice()));
-            assert_eq!(own.tls.listen_cert_pem.as_deref(), Some(b"OWN".as_slice()));
+            let listened = (role == TlsRole::Listen).then_some(b"OWN".as_slice());
+            assert_eq!(own.tls.listen_cert_pem.as_deref(), listened);
             assert!(
                 !own.tls.verify_name_on_connect,
                 "the session's key fills the rest"
@@ -1520,12 +1691,12 @@ mod tests {
 
     /// One endpoint that leans on the session's unreadable material refuses the open, whatever
     /// the others state: one that states no key, and one that states all but the key that is
-    /// unreadable. Turned red by [`reads_session`] asking whether some endpoint states its own, or
+    /// unreadable. Turned red by [`session_ends`] asking whether some endpoint states its own, or
     /// by an endpoint's material made without the session's key it leaves out.
     #[test]
     fn an_endpoint_that_leans_on_an_unreadable_session_file_refuses_the_open() {
         let whole = format!("tls/127.0.0.1:7447#{OWN_KEYS}");
-        let leaning = "tls/127.0.0.1:7448#root_ca_certificate_base64=T1dO;\
+        let leaning = "tls/127.0.0.1:7448#listen_certificate_base64=T1dO;\
                        listen_private_key_base64=T1dO";
         for other in ["tls/127.0.0.1:7448", leaning] {
             for (first, last) in [(whole.as_str(), other), (other, whole.as_str())] {
@@ -1539,10 +1710,115 @@ mod tests {
                 );
             }
         }
+        for unread in [
+            "tls/127.0.0.1:7448",
+            "tls/127.0.0.1:7448#root_ca_certificate_base64=T1dO;listen_private_key_base64=T1dO",
+            "tls/127.0.0.1:7448#root_ca_certificate_base64=T1dO;listen_certificate_base64=T1dO",
+        ] {
+            let mut keys = UNREADABLE.to_vec();
+            keys.push((Z_CONFIG_LISTEN_KEY, unread));
+            assert_eq!(
+                session_tls(&config(&keys)).err(),
+                Some(Z_EINVAL),
+                "{unread}"
+            );
+        }
+    }
+
+    /// What an end of a link reads of the session's keys is what that end is made of, as each of
+    /// pico's two opens loads its own (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+    /// `ret = _z_tls_load_listen_cert(sock->_tls_ctx, config);` of the listen,
+    /// `z_result_t ret_client = _z_tls_load_client_cert(sock->_tls_ctx, config);` of the dial): a
+    /// dial opens past a listener's chain and key that cannot be read, a listener under mutual TLS
+    /// past a client's, whether the endpoint states a key of its own or none. The CONTROLs are the
+    /// same files at the other end, which refuse. Turned red by [`resolve`] reading a pair whichever
+    /// end the link is.
+    #[test]
+    fn an_end_reads_no_file_of_the_other_end() {
+        let listeners = [
+            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, NO_FILE),
+            (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, NO_FILE),
+        ];
+        let clients = [
+            (Z_CONFIG_TLS_ENABLE_MTLS_KEY, "true"),
+            (Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY, NO_FILE),
+            (Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY, NO_FILE),
+        ];
+        let (dial, listen) = (Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY);
+        for endpoint in [
+            "tls/127.0.0.1:7447",
+            "tls/127.0.0.1:7447#root_ca_certificate_base64=T1dO",
+        ] {
+            let opened = |unread: &[(u8, &str)], end| {
+                let mut keys = vec![(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64)];
+                keys.extend(unread);
+                keys.push((end, endpoint));
+                session_tls(&config(&keys))
+            };
+            for (unread, end, other) in
+                [(&listeners[..], dial, listen), (&clients[..], listen, dial)]
+            {
+                // A listener is a peer, which may dial what it is told of where the build gossips.
+                if !(cfg!(feature = "gossip") && end == listen) {
+                    let tls = opened(unread, end).expect("a file of the other end");
+                    let own = tls.endpoints.first().map_or(&tls.session, |own| &own.tls);
+                    assert!(own.root_ca_pem.is_some(), "the end's own is read");
+                    assert_eq!(own.require_client_auth, end == listen);
+                    assert_eq!(
+                        (&own.listen_cert_pem, &own.connect_cert_pem),
+                        (&None, &None)
+                    );
+                }
+                assert_eq!(opened(unread, other).err(), Some(Z_EINVAL), "CONTROL");
+            }
+        }
+    }
+
+    /// A session whose every endpoint is of a link that reads no TLS key opens past what cannot be
+    /// read of the keys it states, which make no link of it. Turned red by [`session_ends`]
+    /// reading the session's keys where no endpoint does.
+    #[test]
+    fn a_session_of_no_tls_endpoint_reads_no_tls_file() {
+        for end in [Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY] {
+            // A listener is a peer, which may dial what it is told of where the build gossips.
+            if cfg!(feature = "gossip") && end == Z_CONFIG_LISTEN_KEY {
+                continue;
+            }
+            let mut keys = UNREADABLE.to_vec();
+            keys.push((end, "tcp/127.0.0.1:7447"));
+            let tls = session_tls(&config(&keys)).expect("no link reads them");
+            assert!(!tls.states_material(), "{end:#x}");
+        }
+    }
+
+    /// A session of no endpoint dials the node its scouting finds, which may be of any link, so
+    /// what cannot be read of its keys opens it all the same, as pico's open reads none of them
+    /// before it dials: nothing of the material is made of the half that was read. Turned red by
+    /// a found node's dial taken for one the config states.
+    #[test]
+    fn a_session_that_scouts_opens_past_an_unreadable_file() {
+        use wz_platform::tls_material::SessionDial;
+
+        let half = [
+            (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64),
+            (Z_CONFIG_TLS_ENABLE_MTLS_KEY, "true"),
+            (Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY, NO_FILE),
+        ];
+        for keys in [&UNREADABLE, &half] {
+            let tls = session_tls(&config(keys)).expect("no endpoint leans on the file");
+            assert!(!tls.states_material());
+            assert_eq!(tls.dial, SessionDial::Unread);
+        }
+        let read = session_tls(&config(&half[..1])).expect("readable keys");
+        assert_eq!(
+            read.session.root_ca_pem.as_deref(),
+            Some(b"SESSION".as_slice())
+        );
+        assert_eq!(read.dial, SessionDial::Found, "CONTROL");
     }
 
     /// A `quic/` link is made of the session's material whatever its locator states, so one
-    /// beside an endpoint of its own keys reads the session's. Turned red by [`reads_session`]
+    /// beside an endpoint of its own keys reads the session's. Turned red by [`session_ends`]
     /// asking the `tls/` endpoints alone.
     #[cfg(feature = "transport-link-quic")]
     #[test]
@@ -1562,18 +1838,41 @@ mod tests {
 
         /// A peer that gossips dials nodes no endpoint of its config names, over the session's
         /// material, so it reads that whatever its endpoints state; a client, which does not
-        /// gossip, does not. Turned red by [`reads_session`] asking the config's endpoints alone.
+        /// gossip, does not. Turned red by [`session_ends`] asking the config's endpoints alone.
         #[test]
         fn a_session_that_gossips_reads_its_own_material() {
             let whole = format!("tls/127.0.0.1:7447#{OWN_KEYS}");
-            let opened = |mode| {
-                let mut keys = UNREADABLE.to_vec();
-                keys.push((Z_CONFIG_MODE_KEY, mode));
-                keys.push((Z_CONFIG_CONNECT_KEY, whole.as_str()));
-                session_tls(&config(&keys)).map(|_| ())
+            let read = |mode| {
+                let tls = session_tls(&config(&[
+                    (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64),
+                    (Z_CONFIG_MODE_KEY, mode),
+                    (Z_CONFIG_CONNECT_KEY, whole.as_str()),
+                ]));
+                tls.expect("readable keys").session.root_ca_pem
             };
-            assert_eq!(opened("peer"), Err(Z_EINVAL));
-            assert_eq!(opened("client"), Ok(()));
+            assert_eq!(read("peer").as_deref(), Some(b"SESSION".as_slice()));
+            assert_eq!(read("client"), None);
+        }
+
+        /// A peer told of a node opens past what of its keys cannot be read, as a session that
+        /// scouts does, and one whose listener is made of them is refused still. Turned red by a
+        /// told node's dial taken for one the config states, or by a listener's file passed over
+        /// with it.
+        #[test]
+        fn a_session_that_gossips_opens_past_an_unreadable_file_its_listener_does_not_read() {
+            let whole = format!("tls/127.0.0.1:7447#{OWN_KEYS}");
+            let opened = |key, endpoint| {
+                let mut keys = UNREADABLE.to_vec();
+                keys.push((Z_CONFIG_MODE_KEY, "peer"));
+                keys.push((key, endpoint));
+                session_tls(&config(&keys)).map(|tls| tls.session.root_ca_pem)
+            };
+            assert_eq!(opened(Z_CONFIG_CONNECT_KEY, whole.as_str()), Ok(None));
+            assert_eq!(opened(Z_CONFIG_LISTEN_KEY, whole.as_str()), Ok(None));
+            assert_eq!(
+                opened(Z_CONFIG_LISTEN_KEY, "tls/127.0.0.1:7447"),
+                Err(Z_EINVAL)
+            );
         }
     }
 
@@ -1706,6 +2005,78 @@ mod tests {
             }
         }
 
+        /// The least version of TLS an endpoint states is its link's alone: `1.3` and none take TLS
+        /// 1.3 alone, and `1.2` takes TLS 1.2 too where the build has its exchange of a key and is
+        /// refused where it has none. Turned red by a statement of one endpoint read for another,
+        /// or by [`LocatorTls::takes_tls12`] passing `1.2` over in a build without it.
+        #[test]
+        fn the_least_version_of_tls_is_each_endpoints_own() {
+            let of = |version: &str| dial(&format!("psk={KEY_16};psk_identity=n{version}"), &[]);
+            let takes = |tls: &SessionTls, at: usize| {
+                let own = tls.endpoints[at].tls.psk.get();
+                own.expect("a pre-shared key").takes_tls12
+            };
+            for version in ["", ";min_tls_version=1.3"] {
+                let tls = of(version).unwrap_or_else(|code| panic!("{version}: {code}"));
+                assert!(!takes(&tls, 0), "{version}");
+            }
+            if cfg!(not(feature = "link-tls-psk-legacy-suite")) {
+                assert_eq!(
+                    of(";min_tls_version=1.2").map(|_| ()),
+                    Err(Z_ERR_CONFIG_INVALID_VALUE)
+                );
+                return;
+            }
+            let wider =
+                format!("tls/127.0.0.1:7447#psk={KEY_16};psk_identity=n;min_tls_version=1.2");
+            let default = format!("tls/127.0.0.1:7448#psk={KEY_16};psk_identity=n");
+            let listen =
+                format!("tls/0.0.0.0:7449#min_tls_version=1.2;psk_identity=n;psk={KEY_16}");
+            let tls = session_tls(&config(&[
+                (Z_CONFIG_CONNECT_KEY, wider.as_str()),
+                (Z_CONFIG_CONNECT_KEY, default.as_str()),
+                (Z_CONFIG_LISTEN_KEY, listen.as_str()),
+            ]))
+            .expect("each endpoint's key");
+            let mut found: Vec<(&str, bool)> = (0..tls.endpoints.len())
+                .map(|at| (tls.endpoints[at].endpoint.as_str(), takes(&tls, at)))
+                .collect();
+            found.sort_unstable();
+            assert_eq!(
+                found,
+                [
+                    ("tls/0.0.0.0:7449", true),
+                    ("tls/127.0.0.1:7447", true),
+                    ("tls/127.0.0.1:7448", false),
+                ]
+            );
+        }
+
+        /// A least version that is neither `1.2` nor `1.3`, and one stated of a link of no
+        /// pre-shared key, whose certificates' TLS is 1.3 alone, refuse the open. Turned red by a
+        /// value [`LocatorTls::takes_tls12`] reads as another, or by [`LocatorTls::states_psk`]
+        /// leaving the key out, which opens the link with it unread.
+        #[test]
+        fn a_least_version_no_link_takes_refuses_the_open() {
+            let mut refused: Vec<String> = ["", "1", "1.1", "1.4", "1.20", "tls1.2", " 1.3"]
+                .iter()
+                .map(|version| format!("psk={KEY_16};psk_identity=n;min_tls_version={version}"))
+                .collect();
+            for version in ["1.2", "1.3"] {
+                refused.push(format!("min_tls_version={version}"));
+                refused.push(format!(
+                    "min_tls_version={version};root_ca_certificate_base64=T1dO"
+                ));
+            }
+            for own in &refused {
+                assert_eq!(
+                    dial(own, &[]).map(|_| ()),
+                    Err(Z_ERR_CONFIG_INVALID_VALUE),
+                    "{own}"
+                );
+            }
+        }
+
         /// Hex of either case reads two digits a byte, the first the high one; an odd count or a
         /// character no hex digit is is none. Turned red by a reading that takes the low digit
         /// first, or one that drops a trailing digit.
@@ -1769,7 +2140,7 @@ mod tests {
         }
 
         /// A `dtls/` endpoint that states no key, a certificate in place of one, half of one, or
-        /// one beside mutual TLS or any of the ten certificate and key keys refuses the open with
+        /// one beside mutual TLS, a least version of TLS or any of the ten certificate and key keys refuses the open with
         /// pico's invalid-value code. Turned red by [`endpoint_material`] letting a `dtls/`
         /// endpoint of no key through, or by `each_own_endpoint` passing over one that states none.
         #[test]
@@ -1781,6 +2152,8 @@ mod tests {
                 format!("psk={KEY_16}"),
                 String::from("psk_identity=n"),
                 format!("psk={KEY_16};psk_identity=n;enable_mtls=1"),
+                format!("psk={KEY_16};psk_identity=n;min_tls_version=1.2"),
+                format!("psk={KEY_16};psk_identity=n;min_tls_version=1.3"),
             ];
             for name in KEY_IDS
                 .iter()
@@ -1790,7 +2163,7 @@ mod tests {
             {
                 refused.push(format!("psk={KEY_16};psk_identity=n;{name}=T1dO"));
             }
-            assert_eq!(refused.len(), 6 + 10, "each of the ten is stated");
+            assert_eq!(refused.len(), 8 + 10, "each of the ten is stated");
             for own in &refused {
                 assert_eq!(
                     dial(own, &[]).map(|_| ()),
@@ -1844,8 +2217,8 @@ mod tests {
             assert!(tls.endpoints.iter().all(|own| own.tls.psk.get().is_some()));
         }
 
-        /// A `tls/` endpoint whose transport is `dtls` and that states no key, half of one, or a
-        /// certificate in place of one refuses the open as a `dtls/` one does. Turned red by
+        /// A `tls/` endpoint whose transport is `dtls` and that states no key, half of one, a
+        /// certificate in place of one, or a least version of TLS refuses the open as a `dtls/` one does. Turned red by
         /// [`LocatorTls::is_dtls`] reading the scheme alone.
         #[test]
         fn a_tls_endpoint_of_the_dtls_transport_and_no_key_refuses_the_open() {
@@ -1854,6 +2227,7 @@ mod tests {
                 format!("psk={KEY_16};transport=dtls"),
                 String::from("psk_identity=n;transport=dtls"),
                 String::from("transport=dtls;root_ca_certificate_base64=T1dO"),
+                format!("psk={KEY_16};psk_identity=n;transport=dtls;min_tls_version=1.3"),
             ] {
                 let endpoint = format!("tls/127.0.0.1:7447#{own}");
                 assert_eq!(

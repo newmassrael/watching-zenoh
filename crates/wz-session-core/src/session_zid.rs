@@ -30,7 +30,10 @@ pub const ZID_MAX: usize = 16;
 ///
 /// It reads as the bytes up to that one (`Deref<Target = [u8]>`), so a caller
 /// that passes a zid on as `&[u8]` needs no conversion.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// Zids are ordered as their sixteen bytes are, the first of them first: an order of the zids
+/// alone, which no table that holds them moves.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionZid {
     bytes: [u8; ZID_MAX],
 }

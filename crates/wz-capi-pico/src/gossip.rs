@@ -48,6 +48,16 @@ impl<T: Copy> ByMode<T> {
         }
     }
 
+    /// The rows stated here, and those of `held` for each that is not.
+    #[cfg(feature = "config-document")]
+    fn else_held(self, held: Self) -> Self {
+        Self {
+            router: self.router.or(held.router),
+            peer: self.peer.or(held.peer),
+            client: self.client.or(held.client),
+        }
+    }
+
     /// The row of `mode`.
     #[cfg(any(test, feature = "config-document"))]
     pub(crate) fn row_mut(&mut self, mode: WhatAmI) -> &mut Option<T> {
@@ -85,6 +95,21 @@ pub(crate) struct DocumentGossip {
 }
 
 impl DocumentGossip {
+    /// The keys stated here, and those of `held` for each that is not, a key of a role apart from
+    /// the others': a document over the one the config was handed before it.
+    #[cfg(feature = "config-document")]
+    pub(crate) fn else_held(self, held: Self) -> Self {
+        Self {
+            enabled: self.enabled.or(held.enabled),
+            multihop: self.multihop.or(held.multihop),
+            target: self.target.else_held(held.target),
+            autoconnect: self.autoconnect.else_held(held.autoconnect),
+            autoconnect_strategy: self
+                .autoconnect_strategy
+                .else_held(held.autoconnect_strategy),
+        }
+    }
+
     /// The keys the document states for a session of role `mode`.
     pub(crate) fn keys_for(&self, mode: WhatAmI) -> StatedGossipKeys {
         StatedGossipKeys {

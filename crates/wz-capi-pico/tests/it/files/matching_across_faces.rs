@@ -119,14 +119,17 @@ unsafe fn config_stating(limits: Option<&CStr>) -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     if let Some(limits) = limits {
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut cfg),
-                ZEXT_CONFIG_LIMITS_KEY,
-                limits.as_ptr()
-            ),
-            Z_OK
-        );
+        // A build that does not read the key gives every session the build's bound.
+        if cfg!(feature = "config-limits") {
+            assert_eq!(
+                zp_config_insert(
+                    z_config_loan_mut(&mut cfg),
+                    ZEXT_CONFIG_LIMITS_KEY,
+                    limits.as_ptr()
+                ),
+                Z_OK
+            );
+        }
     }
     cfg
 }

@@ -95,6 +95,9 @@ state, allocator and runtime.
    for a program to set (`z_get_options_t`) or read (`zext_session_facts_t`,
    `zext_declaration_event_t`, `z_id_t`). A door's own handles (`zext_owned_e2e_sender_t`, ...) are a
    word the core never reads.
+   One behaviour differs for it: a query that finds every place of a replay cache's answers taken
+   waits for one in the one library, held by a field of the kept queries, and is told at once that
+   there is none in the two (`Kept::lined_up` in `replay_publisher.rs`).
 2. **What a library allocates, that library frees.** A door boxes its own state and frees it in its
    own `*_drop`. A refusal string a door writes is made by the core's `z_string_copy_from_substr`
    and dropped by the program with the core's `z_string_drop`. A payload a door puts is made by the

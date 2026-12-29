@@ -217,16 +217,27 @@ struct Statement {
     peer: bool,
 }
 
-unsafe extern "C-unwind" fn state(context: *mut c_void, config: *mut z_loaned_config_t) {
-    let statement = &*context.cast_const().cast::<Statement>();
+/// State in `config` the `limits` of its session, a C string.
+#[cfg(feature = "config-limits")]
+unsafe fn state_limits(config: *mut z_loaned_config_t, limits: &str) {
     assert_eq!(
         zp_config_insert(
             config,
             crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
-            statement.limits.as_ptr().cast(),
+            limits.as_ptr().cast(),
         ),
         Z_OK
     );
+}
+
+/// See the form of this function with `config-limits`: a build no config states a limit in opens
+/// every session at its own, which hold as many subscribers as these tests declare.
+#[cfg(not(feature = "config-limits"))]
+unsafe fn state_limits(_config: *mut z_loaned_config_t, _limits: &str) {}
+
+unsafe extern "C-unwind" fn state(context: *mut c_void, config: *mut z_loaned_config_t) {
+    let statement = &*context.cast_const().cast::<Statement>();
+    state_limits(config, &statement.limits);
     assert_eq!(
         zext_config_set_policy(
             config,
@@ -877,7 +888,7 @@ fn a_message_put_to_the_key_reaches_both_receivers() {
 /// A piece put to the key that one of two links had no room for is put again to the node that
 /// missed it: both receivers have the message, whether its pieces say their place or not, and
 /// whether a program of the session may name a node or not. Turned red by a put some links took read
-/// as one all of them did, or, with the policy off, by `put_alone` asking it.
+/// as one all of them did, or, with the policy off, by the policy asked of that put.
 #[test]
 fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
     for kind in [&STREAMED, &ARRIVED] {
@@ -894,7 +905,7 @@ fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
 /// A node whose link has no room for a piece for the stall time is given up: it is handed nothing,
 /// though it reads again after, the other has the message, and the sender is told, whether a program
 /// of the session may name a node or not. Turned red by the pieces that follow put to it, or, with
-/// the policy off, by `put_alone` asking it.
+/// the policy off, by the policy asked of that put.
 #[test]
 fn a_node_that_reads_nothing_is_handed_nothing_and_is_told_of() {
     for kind in [&STREAMED, &ARRIVED] {
@@ -987,7 +998,8 @@ fn a_bound_receiver_no_link_is_up_for_ends_gone_at_once() {
         world.turns_until(c"the link lost", || {
             put_plain(z_session_loan(sender.session), READY) != Z_OK
         });
-        sender.send_to(&message(50), z_id_t { id: [0; 16] });
+        let whole = message(50);
+        sender.send_to(&whole, z_id_t { id: [0; 16] });
         sender.drive();
         assert_eq!(receiver_ends(&sender), [ZEXT_TRANSFER_END_GONE]);
         sender.end(&world);
@@ -1042,7 +1054,8 @@ fn a_bound_receiver_of_a_peer_whose_only_link_ended_ends_gone_at_once() {
             world.turns_until(c"the link lost", || {
                 has_no_link(z_session_loan(sender.session))
             });
-            sender.send_to(&message(50), z_id_t { id: [0; 16] });
+            let whole = message(50);
+            sender.send_to(&whole, z_id_t { id: [0; 16] });
             sender.drive();
             assert_eq!(
                 receiver_ends(&sender),
@@ -1081,7 +1094,8 @@ fn what_a_bound_endpoint_sends_no_subscriber_of_its_own_session_hears() {
                 assert_eq!(world.close(receiver.session), Z_OK);
                 world.turns_until(c"the link lost", || has_no_link(own));
             }
-            sender.send_to(&message(50), z_id_t { id: [0; 16] });
+            let whole = message(50);
+            sender.send_to(&whole, z_id_t { id: [0; 16] });
             sender.drive();
             let end = match linked {
                 true => ZEXT_TRANSFER_END_SENT,
@@ -1095,6 +1109,82 @@ fn what_a_bound_endpoint_sends_no_subscriber_of_its_own_session_hears() {
             sender.end(&world);
             receiver.end(&world);
         }
+    }
+}
+
+/// An endpoint bound to the session a sample was put from takes none of it, whether another
+/// endpoint of the session put it or the program did, and takes the same bytes of another node.
+/// Turned red by a binding that receives its session's own samples, or none at all.
+#[test]
+fn a_bound_endpoint_takes_a_node_s_sample_and_none_of_its_own_session_s() {
+    // The piece that is a whole message of one byte.
+    const WHOLE: [u8; 10] = [9, 0, 0, 0, 1, 0, 0, 0, 0, 7];
+    let world = Sim::new();
+    let count = AtomicUsize::new(0);
+    // SAFETY: every endpoint, subscriber and session is let go of before the world ends.
+    unsafe {
+        let from = open_as(&world, true, c"on", 4, true);
+        let to = open_as(&world, false, c"on", 4, true);
+        let own = z_session_loan(from);
+        let mut subscriber = counts(own, STREAM, &count);
+        let receiver = End::of(&STREAMED, &world, from, 1);
+        let mut beside = End::of(&STREAMED, &world, from, 3);
+        let other = End::of(&STREAMED, &world, to, 2);
+        ready(&world, &other, &receiver);
+
+        beside.send_to(&message(50), z_id_t { id: [0; 16] });
+        beside.drive();
+        assert_eq!(receiver_ends(&beside), [ZEXT_TRANSFER_END_SENT]);
+        assert_eq!(put_bytes(own, STREAM, &WHOLE), Z_OK);
+        #[cfg(feature = "local-subscriber")]
+        assert_eq!(count.load(Ordering::SeqCst), 1, "CONTROL: its own put");
+        assert!(receiver.events().is_empty(), "nothing of its own session");
+
+        assert_eq!(put_bytes(z_session_loan(to), STREAM, &WHOLE), Z_OK);
+        let mut received = Vec::new();
+        world.turns_until(c"the other node's message", || {
+            received.extend(receiver.events());
+            !received.is_empty()
+        });
+        let [(event, bytes)] = &received[..] else {
+            panic!("one event, not {}", received.len());
+        };
+        assert_eq!(event.kind, ZEXT_TRANSFER_EVENT_RECEIVED);
+        assert_eq!(bytes[..], [7], "the other node's, whole");
+
+        z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+        zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut beside.this));
+        receiver.end(&world);
+        other.end(&world);
+    }
+}
+
+/// The drive that puts an offer on a link says when the endpoint is next to be driven: once
+/// the time its answer is awaited is past, so a program that sleeps for as long wakes to an offer
+/// nobody answered. CONTROL: nothing waited before the message was sent.
+#[test]
+fn a_bound_offer_on_a_link_is_awaited_for_its_answer_time() {
+    let world = Sim::new();
+    // SAFETY: every endpoint and session is let go of before the world ends.
+    unsafe {
+        let sender = End::bound(&world, open(&world, true, c"on", 4), 1);
+        let receiver = End::bound(&world, open(&world, false, c"on", 4), 2);
+        ready(&world, &sender, &receiver);
+        let next_ms = || {
+            let mut next_ms = 0u64;
+            assert_eq!(
+                zext_transfer_endpoint_drive(sender.loan(), &mut next_ms),
+                Z_OK
+            );
+            next_ms
+        };
+        assert_eq!(next_ms(), u64::MAX, "CONTROL: nothing waits");
+        let whole = message(50);
+        sender.send(&whole, &receiver);
+        let answer_ms = zext_transfer_endpoint_options_t::default().answer_ms;
+        assert_eq!(next_ms(), u64::from(answer_ms));
+        sender.end(&world);
+        receiver.end(&world);
     }
 }
 

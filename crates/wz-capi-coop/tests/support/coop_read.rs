@@ -192,6 +192,10 @@ impl SessionDatagramLink for Fed {
     }
 }
 
+/// The lease each end states, in milliseconds: the longest input that moves the clock at every unit
+/// may still pass it, and most do not.
+const LEASE_MS: u32 = 10_000;
+
 /// The far end the client dials.
 const FAR_END: &str = "udp/127.0.0.1:7447";
 
@@ -206,7 +210,7 @@ fn config() -> CoopConfig {
         zid: Some(SessionZid::from_array([0xb1; 4])),
         owned_address: None,
         batch_size: BATCH,
-        lease_ms: 10_000,
+        lease_ms: LEASE_MS.into(),
         keep_alive: KeepAliveConf::PICO,
         sn_resolution: SnResolution::default(),
         link_rx: LinkRxConf::default(),
@@ -260,7 +264,7 @@ fn config() -> CoopConfig {
 /// it, each unit the session sends told to `sent`.
 pub fn open(queue: &Queue, sent: Sent) -> EngineHold<Engine> {
     reset_clock();
-    queue.borrow_mut().extend(handshake_replies());
+    queue.borrow_mut().extend(handshake_replies(LEASE_MS));
     let opened = Engine::assemble(
         Links(queue.clone(), sent),
         Clock,

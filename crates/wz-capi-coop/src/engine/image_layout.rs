@@ -182,7 +182,10 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("plans", offset_of!(Engine, plans)));
     #[cfg(wz_leaders)]
     engine.push(("returned", offset_of!(Engine, returned)));
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    #[cfg(any(
+        feature = "udp-listen",
+        all(wz_leaders, any(feature = "listen", feature = "group"))
+    ))]
     engine.push(("waits_moved", offset_of!(Engine, waits_moved)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("quiet", offset_of!(Engine, quiet)));
@@ -381,6 +384,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(feature = "open-plan")]
     half.push(("aggregation", offset_of!(Half, aggregation)));
     half.push(("released", offset_of!(Half, released)));
+    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    half.push(("walk_led", offset_of!(Half, walk_led)));
     half.push(("links_so_far", offset_of!(Half, links_so_far)));
     #[cfg(feature = "link-history-gate")]
     half.push(("history_gates", offset_of!(Half, history_gates)));
@@ -530,9 +535,9 @@ fn the_engines_own_tables_keep_their_heads_alone() {
 #[test]
 fn the_tables_of_the_write_filters_end_the_engine() {
     let tables = [
-        (offset_of!(Engine, verdicts), size_of::<FilterVerdicts>()),
+        (offset_of!(Engine, verdicts), size_of::<Verdicts>()),
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        (offset_of!(Engine, ways), size_of::<FilterWays>()),
+        (offset_of!(Engine, ways), size_of::<Ways>()),
         #[cfg(wz_prepared_puts)]
         (offset_of!(Engine, prepared), size_of::<PreparedPuts>()),
     ];

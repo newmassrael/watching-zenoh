@@ -27,6 +27,8 @@
 //! * A value that sizes memory or the wire (a batch, a group's member capacity) is at most the
 //!   layer outside it ([`OuterLayer`]), whose buffers and tables the open sized; a value of time
 //!   (a lease, a keep-alive count, a beacon interval) is any but zero, as the session's own is.
+//! * A keep-alive count leaves the link silent for less than its lease under the session's pace,
+//!   judged at the open ([`crate::lease::pace_keeps_lease`]), as the session's own is.
 //! * A member of a group's kind is stated for a group, and one of a link's kind for a link: a group
 //!   has no keep-alive, no handshake and no crossing link, and a link no beacon and no members.
 //! * A node's statement is a link's and names no carrier: the stack a link rides is chosen before
@@ -45,7 +47,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use crate::credential_identity::{zid_from_wire, CREDENTIAL_ZID_BYTES};
-use crate::policy::{CrossingLinks, SnResolution, SubscriberOverload};
+use crate::policy::{CrossingLinks, KeepAlivePace, SnResolution, SubscriberOverload};
 use crate::policy_binding::PolicyValue;
 use crate::transport_refusal::EndpointAt;
 
@@ -72,6 +74,19 @@ impl LinkCarrier {
             Self::Program => true,
         }
     }
+}
+
+/// What a write filter answers of one link, whatever the session's `write-filter-scope` says
+/// ([`LinkSettings::write_filter`]).
+#[cfg(feature = "link-write-filter")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LinkWriteFilter {
+    /// A write is held back from the link by what its own peer declared, once that peer told all
+    /// it holds.
+    On = 1,
+    /// No write is held back from the link, whatever its peer declared.
+    Off = 2,
 }
 
 /// What one link is opened with apart from the session's. Every member's default is the session's
@@ -217,6 +232,9 @@ pub enum LinkMember {
     /// [`LinkSettings::retry_factor_bits`].
     #[cfg(feature = "link-times")]
     RetryFactor,
+    /// [`LinkSettings::write_filter`].
+    #[cfg(feature = "link-write-filter")]
+    WriteFilter,
 }
 
 /// How many members a statement has.
@@ -263,6 +281,8 @@ impl LinkMember {
         Self::NoProgress,
         #[cfg(feature = "link-times")]
         Self::RetryFactor,
+        #[cfg(feature = "link-write-filter")]
+        Self::WriteFilter,
     ];
 
     /// The members of a link's kind, which no group states.
@@ -351,6 +371,8 @@ pub struct OuterLayer {
     pub group: bool,
     /// The member cap of the group, which bounds the statement's; `None` for none of its own.
     pub max_members: Option<usize>,
+    /// How the session paces its keepalives, which the statement's count of them is judged under.
+    pub pace: KeepAlivePace,
 }
 
 /// Why a statement of a link was refused.
@@ -392,6 +414,16 @@ pub enum LinkSettingsRefused {
         stated: u64,
         /// The outer layer's.
         outer: u64,
+    },
+    /// A write filter's rule stated for a link of a session that routes for other nodes, whose
+    /// router sends its writes by its own tables and reads no link's.
+    #[cfg(feature = "link-write-filter")]
+    RoutedWriteFilter,
+    /// A count of keepalives in a lease that leaves the link or the group silent for all of it
+    /// under the session's pace ([`crate::lease::pace_keeps_lease`]).
+    LeaseSpentSilent {
+        /// The count stated.
+        per_lease: u32,
     },
 }
 
@@ -554,6 +586,28 @@ impl LinkSettings {
         self
     }
 
+    /// What a write filter answers of the link: whether a put, a delete or a get of an entity with
+    /// one is held back from it while its peer declared no match. `None` for the session's
+    /// `write-filter-scope`. An entity's matching status is the same under each. A group is held
+    /// back from under none, as no member speaks for the others.
+    #[cfg(feature = "link-write-filter")]
+    pub fn write_filter(&self) -> Option<LinkWriteFilter> {
+        self.get(LinkMember::WriteFilter).map(|code| {
+            if code == LinkWriteFilter::On as u64 {
+                LinkWriteFilter::On
+            } else {
+                LinkWriteFilter::Off
+            }
+        })
+    }
+
+    /// This statement with [`Self::write_filter`] as `stated`.
+    #[cfg(feature = "link-write-filter")]
+    pub fn with_write_filter(mut self, stated: Option<LinkWriteFilter>) -> Self {
+        self.put(LinkMember::WriteFilter, stated.map(|rule| rule as u64));
+        self
+    }
+
     /// Whether the link writes each message as a frame of its own, at once, opening none of the
     /// windows the session batches in; `false` for the session's batching. A link's alone, read
     /// as its endpoint names it, before the link names its node.
@@ -712,8 +766,9 @@ impl LinkSettings {
     }
 
     /// Whether the statement may open the link or the group `outer` describes: each member of
-    /// its endpoint's kind, its origin on the ring of the width the link offers, and its batch and
-    /// member cap within the outer layer's.
+    /// its endpoint's kind, its origin on the ring of the width the link offers, its batch and
+    /// member cap within the outer layer's, and its keepalives enough for its lease under the
+    /// session's pace.
     pub fn admit_under(&self, outer: OuterLayer) -> Result<(), LinkSettingsRefused> {
         self.states_none_of(if outer.group {
             LinkMember::OF_A_LINK
@@ -740,7 +795,16 @@ impl LinkSettings {
                 });
             }
         }
-        Ok(())
+        // One of the two at most: the other kind's was refused above.
+        let per_lease = self.keep_alive();
+        #[cfg(feature = "link-times")]
+        let per_lease = per_lease.or(self.group_keep_alive());
+        match per_lease {
+            Some(per_lease) if !crate::lease::pace_keeps_lease(per_lease, outer.pace) => {
+                Err(LinkSettingsRefused::LeaseSpentSilent { per_lease })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The batch the link offers under an outer layer that offers `outer`.
@@ -1449,6 +1513,16 @@ impl RowStatements {
         }
     }
 
+    /// The rule each endpoint and each node states for the write filters on its links
+    /// ([`LinkSettings::write_filter`]): none in a session whose links all follow its
+    /// `write-filter-scope`.
+    #[cfg(feature = "link-write-filter")]
+    pub fn write_filters(&self) -> impl Iterator<Item = LinkWriteFilter> + '_ {
+        let links = self.links.iter().map(|(_, settings)| settings);
+        let nodes = self.nodes.iter().map(|(_, settings)| settings);
+        links.chain(nodes).filter_map(LinkSettings::write_filter)
+    }
+
     /// The statements made for nodes, copied for a link taken on a listener ([`NodeAnswers`]):
     /// empty when none is made, and [`LinkSettingsRefused::NoRoom`] when the heap has no room for
     /// the copy.
@@ -1518,6 +1592,7 @@ mod tests {
             batch_size: BATCH,
             group: false,
             max_members: None,
+            pace: KeepAlivePace::Tick,
         }
     }
 
@@ -2026,6 +2101,44 @@ mod tests {
         assert_eq!(both.admit_under(group), Ok(()));
     }
 
+    /// A link's count of keepalives, and a group's, that a tick would leave silent for the whole
+    /// lease is refused at the open under that pace alone: two are, three are not. Turned red by a
+    /// count not judged, by a group's left out, and by the pace not read. A build that holds one
+    /// pace is judged under that one.
+    #[test]
+    fn a_count_of_keepalives_a_tick_spends_the_lease_with_is_refused() {
+        type Counted = fn(u32) -> LinkSettings;
+        let of_a_link: Counted = |count| LinkSettings::default().with_keep_alive(Some(count));
+        #[cfg(feature = "link-times")]
+        let of_a_group: Counted =
+            |count| LinkSettings::default().with_group_keep_alive(Some(count));
+        for (group, counted) in [
+            (false, of_a_link),
+            #[cfg(feature = "link-times")]
+            (true, of_a_group),
+        ] {
+            for pace in [KeepAlivePace::Tick, KeepAlivePace::AfterLastSend] {
+                let outer = OuterLayer {
+                    group,
+                    pace,
+                    ..link_under(SnResolution::Bits32)
+                };
+                for per_lease in 1..=4 {
+                    let want = if crate::lease::pace_keeps_lease(per_lease, pace) {
+                        Ok(())
+                    } else {
+                        Err(LinkSettingsRefused::LeaseSpentSilent { per_lease })
+                    };
+                    assert_eq!(
+                        counted(per_lease).admit_under(outer),
+                        want,
+                        "{per_lease} under {pace:?}, a group's: {group}"
+                    );
+                }
+            }
+        }
+    }
+
     /// An unstated batch or lease is the outer layer's, a stated one the link's. Turned red by a
     /// stated value that does not replace the outer, or an unstated one that is not it.
     #[test]
@@ -2340,6 +2453,53 @@ mod tests {
             config_carrier.within(outer),
             outer.with_lease_ms(Some(1_500))
         );
+    }
+
+    /// A rule for the write filters is read back as stated, stated for a link, a group, a node and
+    /// a path's endpoints alike, and the session reads each rule its endpoints and its nodes state:
+    /// none where none does. An endpoint's own rule stands over its path's. Turned red by a rule
+    /// read as the other, a kind refused, or a walk that leaves out the nodes
+    /// (`RowStatements::write_filters`).
+    #[cfg(feature = "link-write-filter")]
+    #[test]
+    fn a_rule_for_the_write_filters_is_read_of_each_endpoint_and_node() {
+        let ruling = |rule| LinkSettings::default().with_write_filter(Some(rule));
+        let (on, off) = (
+            ruling(super::LinkWriteFilter::On),
+            ruling(super::LinkWriteFilter::Off),
+        );
+        assert_eq!(on.write_filter(), Some(super::LinkWriteFilter::On));
+        assert_eq!(off.write_filter(), Some(super::LinkWriteFilter::Off));
+        assert_eq!(LinkSettings::default().write_filter(), None);
+        assert_eq!(on.with_write_filter(None), LinkSettings::default());
+        for outer in [link_under(SnResolution::Bits32), group_under(None)] {
+            assert_eq!(on.admit_under(outer), Ok(()), "a group's: {}", outer.group);
+        }
+
+        let stated = |statements: &LinkStatements| {
+            bound(statements)
+                .write_filters()
+                .collect::<alloc::vec::Vec<_>>()
+        };
+        let mut statements = LinkStatements::new();
+        assert_eq!(statements.state(DIAL, lease_of(900)), Ok(()));
+        assert!(
+            stated(&statements).is_empty(),
+            "a statement of another member"
+        );
+        assert_eq!(statements.state_node(&[7], on), Ok(()));
+        assert_eq!(stated(&statements), [super::LinkWriteFilter::On]);
+        assert_eq!(
+            statements.state_path(PATH, &[DIAL, LISTEN], off, PathTasks::default()),
+            Ok(())
+        );
+        assert_eq!(statements.state(LISTEN, on), Ok(()));
+        let held = bound(&statements);
+        assert_eq!(
+            [AT_DIAL, AT_LISTEN].map(|at| held.of(Some(at)).write_filter()),
+            [super::LinkWriteFilter::Off, super::LinkWriteFilter::On].map(Some)
+        );
+        assert_eq!(held.write_filters().count(), 3);
     }
 
     const PATH: &str = "fast";

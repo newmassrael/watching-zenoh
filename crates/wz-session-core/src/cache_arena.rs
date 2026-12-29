@@ -5,6 +5,7 @@
 //! hold theirs back in, sized once: an arena over one span ([`CacheTable`]), in which a kept sample
 //! is one block, a cache's queue one, and a subscriber's share one, an arena of its own.
 
+use core::num::NonZeroU32;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
@@ -13,18 +14,19 @@ use wz_heap::late_commit::LateRows;
 use wz_heap::tlsf::{Tlsf, GRANULE, LEAST_BLOCK};
 
 use crate::diag::Doublings;
+use crate::held_place::SpareAt;
 
 /// The allocator an arena of kept samples cuts its blocks with. The far keys', the payloads' and the
 /// TLS library's arenas are of the same form, so an image carries one body of it.
 pub type Blocks = Tlsf<2, 1>;
 
-/// How far the memory of a session's caches is committed, as the open left it: all of it, or what
-/// the first cache writes, the rest committed as its samples reach it where the session's block is
-/// committed in parts (`build.rs`, `wz_rows_late`).
+/// How far the memory of an arena of kept samples is committed: all of it, or what its first block
+/// writes, the rest committed as its samples reach it where the session's block is committed in parts
+/// (`build.rs`, `wz_rows_late`).
 #[derive(Clone, Copy, Debug)]
 pub struct CacheLate {
     #[cfg(wz_rows_late)]
-    rows: LateRows,
+    pub(crate) rows: LateRows,
 }
 
 impl CacheLate {
@@ -41,13 +43,19 @@ impl CacheLate {
     }
 }
 
-/// An arena of kept samples: a session's, a subscriber's share of it, or one over bytes a program
-/// lent a cache or a subscriber of its own.
+/// An arena of kept samples: a session's caches', a subscriber's own, or one over bytes a program
+/// lent a cache or a subscriber.
 #[derive(Debug)]
 pub struct CacheTable {
-    blocks: Blocks,
+    pub(crate) blocks: Blocks,
+    /// The places of its session's subscribers its samples may lie in too (`crate::held_place`).
+    pub(crate) spare: Option<SpareAt>,
+    /// The block its holder starts from ([`Self::holders`]).
+    holders: Option<NonZeroU32>,
     /// The samples its caches lost for want of room.
     lost: Doublings,
+    /// The samples no cache had room to keep at all.
+    unkept: Doublings,
     /// How far the column the arena ends is committed.
     #[cfg(wz_rows_late)]
     late: LateRows,
@@ -67,24 +75,27 @@ impl CacheTable {
     /// As [`table_over`]'s.
     pub unsafe fn over(span: NonNull<u8>, bytes: usize) -> Option<Self> {
         // SAFETY: the caller's, the span committed whole.
-        unsafe { Self::over_late(span, bytes, 0, CacheLate::WHOLE) }
+        unsafe { Self::over_late(span, bytes, 0, CacheLate::WHOLE, 0) }
     }
 
     /// [`Self::over`] of a span that ends a column committed as far as `late` says and starts
-    /// `before` bytes into it: a block past that is committed as it is taken.
+    /// `before` bytes into it: a block past that is committed as it is taken. An arena that is to borrow
+    /// places ([`Self::borrow_from`]) says how many `lent` bytes they have, for its control to have the
+    /// classes of a block of them all; a span too short for those has its own.
     ///
     /// # Safety
     /// As [`table_over`]'s, but that the bytes past what `late` says are committed are valid once
-    /// they are; `late` is the column's, its block standing while the arena does, and no other
-    /// column of its account grows beside a take of the arena.
+    /// they are; `late` is the column's, its block standing while the arena does, and nothing else
+    /// grows the column.
     pub unsafe fn over_late(
         span: NonNull<u8>,
         bytes: usize,
         before: usize,
         late: CacheLate,
+        lent: usize,
     ) -> Option<Self> {
         // SAFETY: the caller's; nothing of the span is written.
-        let blocks = unsafe { table_over(span, bytes) }?;
+        let blocks = unsafe { table_reaching(span, bytes, lent) }?;
         #[cfg(not(wz_rows_late))]
         let _ = (before, late);
         #[cfg(wz_rows_late)]
@@ -97,7 +108,10 @@ impl CacheTable {
         };
         let table = Self {
             blocks,
+            spare: None,
+            holders: None,
             lost: Doublings::new(),
+            unkept: Doublings::new(),
             #[cfg(wz_rows_late)]
             late: late.rows,
             #[cfg(wz_rows_late)]
@@ -110,6 +124,14 @@ impl CacheTable {
             table
         };
         Some(table)
+    }
+
+    /// How far the arena's column is committed now.
+    pub const fn late(&self) -> CacheLate {
+        CacheLate {
+            #[cfg(wz_rows_late)]
+            rows: self.late,
+        }
     }
 
     /// The bytes the control of an arena over `bytes` bytes takes.
@@ -134,8 +156,40 @@ impl CacheTable {
     }
 
     /// A block of at least `bytes` bytes and the bytes it has, the pages it lies in committed first
-    /// where they wait; `None` where the arena has none so long free or the system no page to give.
+    /// where they wait; `None` where the arena has none so long free or the system no page to give. An
+    /// arena that has none borrows the places of its session's subscribers nobody holds until it does.
     pub fn take(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        if self.spans_places(bytes) && self.is_borrowing() {
+            let taken = self.blocks.take_from_end(bytes);
+            if taken.is_some() {
+                return taken;
+            }
+        }
+        let taken = self.take_unborrowed(bytes);
+        if taken.is_some() || self.spare.is_none() {
+            return taken;
+        }
+        self.take_borrowing(bytes)
+    }
+
+    /// [`Self::take`] of an arena that has no block of `bytes` as it is.
+    #[inline(never)]
+    fn take_borrowing(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        while self.borrow(bytes) {
+            let taken = if self.spans_places(bytes) {
+                self.blocks.take_from_end(bytes)
+            } else {
+                self.blocks.take(bytes)
+            };
+            if taken.is_some() {
+                return taken;
+            }
+        }
+        None
+    }
+
+    /// [`Self::take`] of what the arena has already.
+    pub(crate) fn take_unborrowed(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
         #[cfg(wz_rows_late)]
         if self.late.waiting() != 0 {
             return self.take_reaching(bytes);
@@ -166,35 +220,69 @@ impl CacheTable {
         None
     }
 
-    /// The bytes of the arena's blocks, those not committed yet among them.
+    /// The bytes of the arena's own blocks, those not committed yet among them.
     #[cfg(wz_rows_late)]
     fn whole_bytes(&self) -> usize {
         let start = self.column_start().as_ptr() as usize;
-        let past = (self.blocks.area().as_ptr() as usize).wrapping_sub(start);
-        self.column.1.saturating_sub(past)
+        let own = (self.blocks.area().as_ptr() as usize).wrapping_add(self.below_own());
+        self.column.1.saturating_sub(own.wrapping_sub(start))
     }
 
     /// The bytes of the arena no block has reached, those not committed yet among them.
     #[cfg(wz_rows_late)]
     fn tail_bytes(&self) -> usize {
         self.whole_bytes()
+            .saturating_add(self.below_own())
             .saturating_sub(self.blocks.reached_bytes())
     }
 
-    /// How many bytes of the arena's blocks are free, those not committed yet among them.
+    /// How many bytes of the arena's blocks are free, those not committed yet among them and, of the
+    /// places it may borrow, those it has.
     pub fn free_bytes(&self) -> usize {
         let free = self.blocks.free_bytes();
         #[cfg(wz_rows_late)]
         let free = free
             .saturating_add(self.whole_bytes())
+            .saturating_add(self.below_own())
             .saturating_sub(self.blocks.area_bytes());
         free
+    }
+
+    /// The bytes of the blocks held, those between the places it borrowed not among them.
+    pub fn held_bytes(&self) -> usize {
+        self.blocks
+            .area_bytes()
+            .saturating_sub(self.below_own())
+            .saturating_add(self.borrowed_bytes())
+            .saturating_sub(self.blocks.free_bytes())
+    }
+
+    /// The most blocks that can lie between those of `bytes` held bytes and the free ones.
+    pub fn most_apart(&self, bytes: usize) -> usize {
+        (self.held_bytes().saturating_sub(bytes) / LEAST_BLOCK).saturating_add(self.gaps())
+    }
+
+    /// The block the arena's holder finds its others from, by the holder's own name for it, and none
+    /// until it says one.
+    pub fn holders(&self) -> Option<NonZeroU32> {
+        self.holders
+    }
+
+    /// Say it is `first`.
+    pub fn set_holders(&mut self, first: Option<NonZeroU32>) {
+        self.holders = first;
     }
 
     /// Count a sample a cache of the arena's lost for want of room, and answer how many were where
     /// the log is to be told ([`Doublings::count`]).
     pub fn count_lost(&mut self) -> Option<u32> {
         self.lost.count()
+    }
+
+    /// [`Self::count_lost`] of a sample its cache had no room for, which was never kept: apart, so
+    /// the many a full cache lets go of in turn hide none.
+    pub fn count_unkept(&mut self) -> Option<u32> {
+        self.unkept.count()
     }
 }
 
@@ -220,9 +308,24 @@ impl DerefMut for CacheTable {
 /// The span is valid for reads and writes, reached by nothing else while the arena lives, and
 /// outlives it and every block taken from it.
 pub unsafe fn table_over(span: NonNull<u8>, bytes: usize) -> Option<Blocks> {
+    // SAFETY: the caller's.
+    unsafe { table_reaching(span, bytes, 0) }
+}
+
+/// [`table_over`] of an arena that is to borrow `lent` bytes more: its control has the classes of a block
+/// of them all, but where that is more than an eighth of the span.
+///
+/// # Safety
+/// As [`table_over`]'s.
+unsafe fn table_reaching(span: NonNull<u8>, bytes: usize, lent: usize) -> Option<Blocks> {
     let skip = span.as_ptr().align_offset(GRANULE);
     let bytes = bytes.checked_sub(skip)?;
-    let control = Blocks::control_bytes(bytes);
+    let reaching = Blocks::control_bytes(bytes.saturating_add(lent));
+    let control = if reaching <= bytes / 8 {
+        reaching
+    } else {
+        Blocks::control_bytes(bytes)
+    };
     let area = bytes.checked_sub(control)?;
     // SAFETY: the caller's: the control and the blocks after it lie in the span, apart.
     unsafe {
@@ -245,18 +348,10 @@ pub const fn table_bytes(bytes: usize) -> usize {
     whole
 }
 
-/// The bytes of the block an advanced subscriber holds samples back in, taken whole of its
-/// session's arena at its declaration: `ADVANCED_SUBSCRIBER_PENDING_BYTES` in whole granules, none
-/// where they hold no arena past the block's head.
-pub const HOLD_BACK_BYTES: usize = {
-    let whole = crate::caps::ADVANCED_SUBSCRIBER_PENDING_BYTES
-        - crate::caps::ADVANCED_SUBSCRIBER_PENDING_BYTES % GRANULE;
-    if whole < GRANULE || table_bytes(whole - GRANULE) == 0 {
-        0
-    } else {
-        whole
-    }
-};
+/// The bytes an advanced subscriber holds samples back in, an arena of its own in its place
+/// (`crate::held_place`): `ADVANCED_SUBSCRIBER_PENDING_BYTES` in whole granules, none where they
+/// hold no block beside the arena's control.
+pub const HOLD_BACK_BYTES: usize = table_bytes(crate::caps::ADVANCED_SUBSCRIBER_PENDING_BYTES);
 
 /// The bytes at the start of an arena over `bytes` bytes its first block reaches: what an open that
 /// commits its block in parts commits of it.
@@ -264,39 +359,23 @@ pub const fn first_bytes(bytes: usize) -> usize {
     CacheTable::control_bytes(bytes).saturating_add(LEAST_BLOCK)
 }
 
-/// The bytes of a session's arena whose caches keep samples in `cache` bytes and whose
-/// `subscribers` each hold them back in a block of their own ([`HOLD_BACK_BYTES`]), all at once:
-/// the arena's control is taken of the caches' bytes, and added where they hold less.
-pub const fn session_bytes(cache: usize, subscribers: usize) -> usize {
-    let shares = subscribers.saturating_mul(HOLD_BACK_BYTES);
-    let cache = table_bytes(cache);
-    let control = CacheTable::control_bytes(shares.saturating_add(cache));
-    if shares == 0 || cache >= control {
-        return cache.saturating_add(shares);
-    }
-    control.saturating_add(shares)
+/// [`first_bytes`] of an arena that is to borrow places, however many bytes they have.
+pub const fn first_bytes_borrowing() -> usize {
+    first_bytes(usize::MAX)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A span is laid in whole granules and holds the control and a least block, or nothing; and a
-    /// session's bytes are its caches' and a block for each subscriber, the control taken of the
-    /// caches' where they hold it. Turned red by a partial granule counted, an arena of no block
-    /// given bytes, or shares laid with no bytes for the control.
+    /// A span is laid in whole granules and holds the control and a least block, or nothing. Turned
+    /// red by a partial granule counted, or an arena of no block given bytes.
     #[test]
-    fn a_sessions_bytes_are_its_caches_and_a_block_for_each_subscriber() {
+    fn a_span_is_whole_granules_that_hold_a_block_or_nothing() {
         assert_eq!(table_bytes(1639), 1632);
         let least = CacheTable::control_bytes(GRANULE) + LEAST_BLOCK;
         assert_eq!((table_bytes(least), table_bytes(least - 1)), (least, 0));
-        assert_eq!(session_bytes(1632, 0), 1632);
-        assert_eq!(session_bytes(1632, 8), 1632 + 8 * HOLD_BACK_BYTES);
-        assert_eq!(session_bytes(0, 0), 0);
-        if HOLD_BACK_BYTES != 0 {
-            let alone = session_bytes(0, 2);
-            assert!(alone >= 2 * HOLD_BACK_BYTES + CacheTable::control_bytes(alone));
-        }
+        assert_eq!(table_bytes(0), 0);
     }
 
     /// An arena over a span lays its control on the span's first granule and its blocks right
@@ -361,7 +440,7 @@ mod tests {
                     .column(0, 1, PAGES * PAGE, before + first_bytes(bytes))
                     .expect("the door answers");
                 assert!(walk.finish(PAGES * PAGE));
-                CacheTable::over_late(block.0.add(before), bytes, before, CacheLate::of(rows))
+                CacheTable::over_late(block.0.add(before), bytes, before, CacheLate::of(rows), 0)
                     .expect("an arena")
             };
             let mut held = alloc::vec::Vec::new();
@@ -419,7 +498,7 @@ mod tests {
                     .column(0, 1, PAGES * PAGE, BEFORE + first_bytes(bytes))
                     .expect("the door answers");
                 assert!(walk.finish(PAGES * PAGE));
-                CacheTable::over_late(block.0.add(BEFORE), bytes, BEFORE, CacheLate::of(late))
+                CacheTable::over_late(block.0.add(BEFORE), bytes, BEFORE, CacheLate::of(late), 0)
                     .expect("an arena")
             }
         };

@@ -29,6 +29,7 @@ mod decl_watch_doors;
 mod dial_beside_a_link_up;
 mod e2e_doors;
 mod encoding_absent_reads_as_default;
+mod endpoint_door;
 mod enum_options_refused;
 mod ext_handles_across_threads;
 mod fragmentation_roundtrip;

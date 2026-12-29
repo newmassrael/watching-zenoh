@@ -39,7 +39,7 @@ use super::{client_config, config_zid, open_with, Engine};
 #[cfg(wz_owners)]
 use crate::{CallbackWait, CallbackWaitRefused};
 use crate::{CoopConfig, EngineHold};
-#[cfg(all(wz_leaders, feature = "read-team"))]
+#[cfg(all(wz_leaders, feature = "read-team", wz_owners))]
 use wz_host_test_support::stall::lasted_at_least;
 use wz_host_test_support::stall::until;
 #[cfg(wz_leaders)]
@@ -3079,112 +3079,103 @@ fn what_waited_for_a_call_is_handed_before_a_value_behind_it() {
     drop(peers);
 }
 
-/// Where one thread reads every link and makes the calls as well (`concurrent-reads` off), a third
-/// node's value put inside a call of a get two peers flood reaches the program within the calls each
-/// link's step may make before it stops: one for each of the two peers', and the one it was put in.
-/// Turned red by a step that hands every answer of a batch however long their calls take, or by a
-/// link read on ahead of the others once its answer was left (`left::CALLS_US`).
-#[cfg(all(wz_leaders, feature = "read-team"))]
+/// What waited for a get's calls is handed in turns with the reads of the links, where the other owner
+/// of the pool stands in a call of its own: a third node's value, put as the first of many replies that
+/// waited is handed, is heard before half of them are. The other owner stands till then, so one thread
+/// makes the calls and reads the links, and what is held to is their order: how many calls come first is
+/// a few turns of its links, by which owner held the third node's. Turned red by an owner that hands
+/// all that waits before it reads its links (`Session::hand_what_waited`), or that makes each call it
+/// owes again before it reads them (`OwnerPool::owner_turn`).
+#[cfg(all(wz_leaders, feature = "read-team", wz_owners))]
 #[test]
-fn a_third_nodes_value_comes_within_a_call_of_each_peers_where_one_thread_reads() {
-    let three = listening(|config| {
-        config.max_faces = 3;
-        config.lease_ms = 60_000;
-    });
-    third_heard_within_a_round(three);
-}
-
-/// As above of a session several threads read, whose room for the replies that wait is full from the
-/// first calls on: each link that answers is read on for a reply or two between two calls. Turned red
-/// by a thread that reads those links alone while they are left and woken in turn.
-#[cfg(all(wz_leaders, feature = "read-team"))]
-#[test]
-fn a_third_nodes_value_comes_within_a_call_of_each_peers_while_the_room_for_replies_is_full() {
-    let three = listening_to_own(|config| {
-        config.max_faces = 3;
+fn what_waited_is_handed_in_turns_with_the_links_reads() {
+    const STANDS: &str = "demo/stands";
+    const THIRD: &str = "demo/third";
+    const WAITING: usize = 64;
+    // Past what a walk's calls may take (`left::CALLS_US`), and a turn seen twice is stuck by.
+    const LASTS: Duration = Duration::from_millis(12);
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = 4;
         config.lease_ms = 60_000;
         config.limits = super::entity_tables::lowered(|l| {
-            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(64))
+            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(WAITING))
         });
     });
-    #[cfg(wz_owners)]
-    two_owners(&three.0);
-    third_heard_within_a_round(three);
-}
-
-/// Two peers of `listener` at `endpoint` flood a get whose calls each take longer than a step's may,
-/// and a value of a third node's put inside one is heard within a round of them.
-#[cfg(all(wz_leaders, feature = "read-team"))]
-fn third_heard_within_a_round((listener, endpoint): (Stepped, String)) {
-    const THIRD: &str = "demo/third";
-    // The calls a value is put in, and how many later it must be heard at the latest.
-    const PUTS: [usize; 4] = [3, 40, 120, 300];
-    const WITHIN: usize = 3;
-    let third = Arc::new(Stepped::new(open_with(
-        client_config()
-            .with(|config| CoopConfig {
-                zid: config_zid(0xc3),
-                ..config
-            })
-            .dial(vec![endpoint.to_owned()]),
-    )));
-    let values = Arc::new(AtomicUsize::new(0));
-    let into = values.clone();
-    listener
-        .declare_entity_on_wire(
-            THIRD,
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                    into.fetch_add(1, Ordering::SeqCst);
-                }),
-            ),
-        )
-        .expect("the listener declares the subscriber");
-    let count = 1_200;
+    two_owners(&listener);
+    let (stood, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    for key in [STANDS, THIRD] {
+        let (standing, came) = (stood.clone(), heard.clone());
+        listener
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        if key == THIRD {
+                            came.store(1, Ordering::SeqCst);
+                        } else {
+                            standing.store(1, Ordering::SeqCst);
+                            until("the third node's value", || {
+                                came.load(Ordering::SeqCst) == 1
+                            });
+                        }
+                    }),
+                ),
+            )
+            .expect("the listener declares the subscriber");
+    }
+    let count = 100;
     let peers = flooding(&listener, &endpoint, (count, 100));
-    let late = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (puts, came, told) = (third.clone(), values.clone(), late.clone());
+    let others = [client(&endpoint, 0xc3), client(&endpoint, 0xc4)].map(Arc::new);
+    until("every link up", || listener.faces_up() == 4);
+    let calls_till_heard = Arc::new(AtomicUsize::new(0));
+    let (puts, standing, came, told) = (
+        others.clone(),
+        stood.clone(),
+        heard.clone(),
+        calls_till_heard.clone(),
+    );
     let handed = ask_flooding(
         &listener,
         100,
         wz_session_core::query_mode::ConsolidationMode::None,
         600_000,
         None,
-        move |_, call| {
-            let Some(at) = PUTS
-                .iter()
-                .position(|put| (*put..=put + WITHIN).contains(&call))
-            else {
-                return;
+        move |engine, call| {
+            let put = |by: &Stepped, key| {
+                by.publish_on_wire_all(key, &WireKey::literal(), b"v", &remote())
+                    .expect("the node's link carries its put");
             };
-            if call == PUTS[at] {
-                puts.publish_on_wire_all(THIRD, &WireKey::literal(), b"t", &remote())
-                    .expect("the third node's link carries its put");
-            } else if call == PUTS[at] + WITHIN && came.load(Ordering::SeqCst) != at + 1 {
-                told.lock().unwrap().push(call);
+            if call == 0 {
+                until_one_is_left(engine);
+                put(&puts[0], STANDS);
+                until("the other owner to stand", || {
+                    standing.load(Ordering::SeqCst) == 1
+                });
+                put(&puts[1], THIRD);
+            } else if came.load(Ordering::SeqCst) == 0 {
+                told.store(call, Ordering::SeqCst);
+                lasted_at_least("a call longer than a walk's may be", LASTS, || {
+                    wz_host_sync::sleep_ms(LASTS.as_millis() as u64)
+                });
             }
-            lasted_at_least(
-                "a call longer than those of one step may be, so each step makes one",
-                Duration::from_millis(20),
-                || wz_host_sync::sleep_ms(20),
-            );
         },
     );
     until("the get to end", || handed.lock().unwrap().ended);
     let handed = handed.lock().unwrap();
     assert_eq!(handed.errors, Vec::<Vec<u8>>::new(), "nothing lost");
+    assert!(!handed.overlapped, "one call at a time");
     for numbers in &handed.numbers {
         assert!(
             numbers.iter().copied().eq(0..count),
             "each once and in order: {numbers:?}"
         );
     }
-    assert_eq!(*late.lock().unwrap(), Vec::<usize>::new(), "none is late");
-    assert_eq!(values.load(Ordering::SeqCst), PUTS.len());
-    drop((peers, third));
+    let calls = calls_till_heard.load(Ordering::SeqCst);
+    assert!(calls < WAITING / 2, "heard after {calls} calls");
+    drop((peers, others));
 }
 
 /// What a listener's floods from two peers cost it: from the first put to the last heard, the
@@ -5525,14 +5516,15 @@ fn path_task_reads_its_links_and_no_owner_of_the_pool_does() {
             plain.owners_holding() > 0
         },
     );
-    assert_eq!(plain.path_task_count(), 0, "CONTROL: no path, no task");
+    assert!(
+        path_task_names(&plain).is_empty(),
+        "CONTROL: no path, no task"
+    );
     drop(plain_peer);
     drop(plain);
 
     let (listener, endpoint) = listening_on_a_path(RECEIVE, |config| config.lease_ms = 60_000);
-    assert_eq!(listener.path_task_count(), 1);
-    assert_eq!(listener.path_task_name(0), Some(c"own"));
-    assert_eq!(listener.path_task_name(1), None);
+    assert_eq!(path_task_names(&listener), [c"own"]);
     let (heard, threads) = hearing_on_threads(&listener, QUIET);
     let peer = client_to_own(&endpoint, 0xc1);
     until_known(&peer);
@@ -5665,15 +5657,18 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
             lease_apart,
             ..RECEIVE
         };
+        #[cfg_attr(not(feature = "lease-beside-read"), allow(unused_mut))]
+        let mut policy = reading_concurrently();
+        // The session's own lease task would keep the link of the CONTROL's path too.
+        #[cfg(feature = "lease-beside-read")]
+        policy
+            .select_lease_beside_read(wz_session_core::policy::LeaseBesideRead::Off)
+            .expect("the build's domain holds it");
         let (listener, endpoint) =
-            listening_on_a_path_under(reading_concurrently(), tasks, |config| {
-                config.lease_ms = 900
-            });
-        assert_eq!(listener.path_task_count(), 1 + usize::from(lease_apart));
-        assert_eq!(
-            listener.path_task_name(1),
-            lease_apart.then_some(c"own/lease")
-        );
+            listening_on_a_path_under(policy, tasks, |config| config.lease_ms = 900);
+        let mut names = vec![c"own"];
+        names.extend(lease_apart.then_some(c"own/lease"));
+        assert_eq!(path_task_names(&listener), names);
         // Entered, and released: the callback waits for the release, up to STALL.
         let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
         let held = gate.clone();
@@ -5779,11 +5774,9 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
             ..RECEIVE
         };
         let (listener, endpoint) = listening_on_a_path(tasks, |config| config.lease_ms = 60_000);
-        assert_eq!(listener.path_task_count(), 1 + usize::from(dispatch));
-        assert_eq!(
-            listener.path_task_name(1),
-            dispatch.then_some(c"own/dispatch")
-        );
+        let mut names = vec![c"own"];
+        names.extend(dispatch.then_some(c"own/dispatch"));
+        assert_eq!(path_task_names(&listener), names);
         // Entered, and released: the first callback waits for the release, up to STALL.
         let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
         let heard: Arc<Mutex<Vec<(usize, u32)>>> = Arc::default();
@@ -5892,7 +5885,8 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
             (0..puts).collect::<Vec<_>>(),
             "heard once each, in order"
         );
-        let thread = listener.path_task_thread(usize::from(dispatch));
+        let hands = if dispatch { c"own/dispatch" } else { c"own" };
+        let thread = listener.path_task_thread(path_door(&listener, hands));
         assert_ne!(thread, 0, "the task that hands the samples runs");
         assert!(
             heard.iter().all(|(on, _)| *on == thread),
@@ -5931,7 +5925,7 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
         ..RECEIVE
     };
     let (listener, endpoint) = listening_on_a_path(tasks, |config| config.lease_ms = 60_000);
-    assert_eq!(listener.path_task_name(1), Some(c"own/dispatch"));
+    assert_eq!(path_task_names(&listener), [c"own", c"own/dispatch"]);
     assert_eq!(listener.dispatch_lost(), 0);
     // Entered, and released: the first callback waits for the release, up to STALL.
     let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
@@ -6048,6 +6042,16 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
     drop(listener);
 }
 
+/// The names of the tasks of `session`'s paths, in the order its doors have them: all it counts but
+/// its own lease task, which is no path's.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+fn path_task_names(session: &Engine) -> Vec<&core::ffi::CStr> {
+    (0..session.path_task_count())
+        .filter_map(|door| session.path_task_name(door))
+        .filter(|name| *name != c"lease")
+        .collect()
+}
+
 /// The door of `session`'s task named `name` ([`Engine::path_task_name`]).
 #[cfg(all(feature = "link-tasks", wz_owners))]
 fn path_door(session: &Engine, name: &core::ffi::CStr) -> usize {
@@ -6121,8 +6125,8 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
     .expect("the session opens");
     let (dialler, _) = stepped_listener(engine);
     assert_eq!(
-        dialler.path_task_count(),
-        3,
+        path_task_names(&dialler),
+        [c"pair", c"one", c"pair/lease"],
         "two receive tasks and one lease task"
     );
     let pair = path_door(&dialler, c"pair");

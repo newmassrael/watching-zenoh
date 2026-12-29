@@ -32,6 +32,7 @@ use core::ffi::c_int;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_runtime_coop::session_drive::LinkProto;
+use wz_session_core::link::LinkCause;
 use wz_session_core::transport_refusal::LinkOpenError;
 // Compiled where the runtime declares the heap profile's seams (`with_heap_link_seams!`), as every
 // implementation of them below is.
@@ -71,8 +72,9 @@ fn stream_socket(at: &SocketAddr) -> Result<c_int, PosixNetError> {
 /// Size `fd`'s two buffers as `buffers` states, the send buffer first, before the socket binds or
 /// connects, as upstream's tcp link sizes its socket
 /// (`io/zenoh-link-commons/src/tcp.rs` @ `socket.set_send_buffer_size(size)?;`). A size past a C
-/// `int` is asked as the widest one, which the kernel caps at its own maximum as it caps any.
-fn size_buffers(fd: c_int, buffers: StreamBuffers) -> Result<(), PosixNetError> {
+/// `int` is asked as the widest one, which the kernel caps at its own maximum as it caps any. A
+/// datagram socket is sized by it too (`crate::net::PosixUdpSocket`).
+pub(crate) fn size_buffers(fd: c_int, buffers: StreamBuffers) -> Result<(), PosixNetError> {
     for (name, size) in [
         (libc::SO_SNDBUF, buffers.send),
         (libc::SO_RCVBUF, buffers.receive),
@@ -80,9 +82,41 @@ fn size_buffers(fd: c_int, buffers: StreamBuffers) -> Result<(), PosixNetError> 
         if let Some(size) = size {
             let bytes = c_int::try_from(size).unwrap_or(c_int::MAX);
             set_option(fd, libc::SOL_SOCKET, name, &bytes).map_err(PosixNetError::Buffer)?;
+            #[cfg(feature = "stream-socket-buffers")]
+            tell_capped(fd, name, bytes);
         }
     }
     Ok(())
+}
+
+/// Tell the process's diagnostics where the kernel holds fewer than the `asked` bytes in the buffer
+/// `name` of `fd`: it caps a size at its own maximum (`net.core.rmem_max`, `net.core.wmem_max`) and
+/// answers success, and what is lost past the smaller buffer is lost with nothing said.
+#[cfg(feature = "stream-socket-buffers")]
+fn tell_capped(fd: c_int, name: c_int, asked: c_int) {
+    let held = crate::net::buffer_held(fd, name).and_then(|reported| capped(asked, reported));
+    if let Some(held) = held {
+        let key = if name == libc::SO_RCVBUF {
+            wz_session_core::locator_grammar::SO_RCVBUF_KEY
+        } else {
+            wz_session_core::locator_grammar::SO_SNDBUF_KEY
+        };
+        wz_session_core::diag_warn!(
+            "`{key}` asks for {asked} bytes and the system gave the socket {held}, its own maximum"
+        );
+    }
+}
+
+/// The bytes a buffer holds where they are fewer than the `asked` ones, of what the kernel
+/// `reported` of it: a Linux one reports twice the size it took, for the records it charges.
+#[cfg(any(test, feature = "stream-socket-buffers"))]
+fn capped(asked: c_int, reported: c_int) -> Option<c_int> {
+    let held = if cfg!(any(target_os = "linux", target_os = "android")) {
+        reported / 2
+    } else {
+        reported
+    };
+    (held < asked).then_some(held)
 }
 
 /// Give `fd`, a socket of `at`'s family, the options its endpoint and its kind state before it binds
@@ -168,6 +202,18 @@ fn open_refused(error: PosixNetError) -> LinkOpenError {
         PosixNetError::MulticastOption(_) => LinkOpenError::Unsupported,
         _ => LinkOpenError::Refused,
     }
+}
+
+/// [`open_refused`] of a dial, told with the number the kernel refused it by.
+fn dial_refused(error: PosixNetError) -> LinkOpenError {
+    open_refused(error).told_by(|| cause_of(error))
+}
+
+/// Why a call that failed so came to no link, as a program is told it.
+fn cause_of(error: PosixNetError) -> LinkCause {
+    error
+        .errno()
+        .map_or(LinkCause::UNSTATED, LinkCause::of_os_error)
 }
 
 wz_runtime_coop::with_heap_link_seams! {
@@ -376,11 +422,11 @@ impl StreamDial for PosixTcpDial {
     type Stream = PosixTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
-        PosixTcpSocket::connect_with(to, self.layer(), self.keepalive).map_err(open_refused)
+        PosixTcpSocket::connect_with(to, self.layer(), self.keepalive).map_err(dial_refused)
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
-        PosixTcpSocket::connect_started_with(to, self.layer(), self.keepalive).map_err(open_refused)
+        PosixTcpSocket::connect_started_with(to, self.layer(), self.keepalive).map_err(dial_refused)
     }
 
     // The socket is sized as the endpoint states, over the kind's layer, and placed as it states.
@@ -392,7 +438,7 @@ impl StreamDial for PosixTcpDial {
         let buffers = self.buffers_for(peer.endpoint())?;
         let place = SocketPlace::dialled(peer.endpoint(), to, crate::net::resolve)?;
         PosixTcpSocket::connect_started_placed(to, buffers, self.keepalive, place)
-            .map_err(open_refused)
+            .map_err(dial_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -405,7 +451,12 @@ impl StreamDial for PosixTcpDial {
         // The port's socket is sized and placed as the endpoint states, and the kernel gives each
         // connection it accepts the listening socket's buffers, its device and its mark.
         #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
-        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<PosixTcpListener, LinkOpenError> {
+        fn listen_for(
+            &self,
+            at: SocketAddr,
+            endpoint: &str,
+            _row: Option<usize>,
+        ) -> Result<PosixTcpListener, LinkOpenError> {
             let buffers = self.buffers_for(endpoint)?;
             let place = SocketPlace::listened(endpoint, crate::net::resolve)?;
             PosixTcpListener::bind_placed(at, buffers, self.keepalive, place).map_err(listen_refused)
@@ -635,6 +686,10 @@ impl StreamSocket for PosixTcpSocket {
     type Error = PosixNetError;
     type Carried = wz_runtime_coop::erased_socket::Present;
 
+    fn open_refused(why: PosixNetError) -> LinkOpenError {
+        LinkOpenError::Refused.told_by(|| cause_of(why))
+    }
+
     fn lost_cause_of(error: &PosixNetError) -> wz_session_core::link::LostCause {
         wz_session_core::link::LostCause::OsError(error.errno().unwrap_or(0))
     }
@@ -845,9 +900,20 @@ impl StreamSocket for PosixTcpSocket {
                 &mut len,
             )
         };
-        (rc == 0 && len >= size).then_some(wz_runtime_coop::session_drive::PeerCounts {
+        if rc != 0 || len < size {
+            return None;
+        }
+        let mut held: c_int = 0;
+        // SAFETY: `held` is a live, writable `c_int`, which the request writes.
+        let rc = unsafe { libc::ioctl(self.fd, libc::TIOCOUTQ, &mut held as *mut c_int) };
+        Some(wz_runtime_coop::session_drive::PeerCounts {
             acked: info[15] as u32,
             came: info[16] as u32,
+            held: if rc == 0 {
+                u32::try_from(held).unwrap_or(0)
+            } else {
+                0
+            },
         })
     }
 
@@ -886,6 +952,24 @@ mod tests {
     #[test]
     fn a_posix_stream_names_no_completion() {
         const { assert!(!<PosixTcpSocket as StreamSocket>::COMPLETES_INTO_BUFFER) };
+    }
+
+    /// A buffer the kernel capped is told by the bytes it holds, and one it gave whole, or raised to
+    /// its least, is not. Turned red by a reading that takes a Linux kernel's doubled size for the
+    /// size itself, which calls a halved buffer a whole one.
+    #[test]
+    fn a_capped_buffer_is_told_by_what_it_holds() {
+        let reported = |held: c_int| {
+            if cfg!(any(target_os = "linux", target_os = "android")) {
+                2 * held
+            } else {
+                held
+            }
+        };
+        assert_eq!(capped(1 << 20, reported(212_992)), Some(212_992));
+        assert_eq!(capped(300_000, reported(212_992)), Some(212_992));
+        assert_eq!(capped(212_992, reported(212_992)), None);
+        assert_eq!(capped(1, reported(1_152)), None);
     }
 
     // A port listened on alone has a code to tell, which a build without the heap profile's seams
@@ -927,6 +1011,31 @@ mod tests {
         assert_eq!(
             open_refused(PosixNetError::Connect(libc::ECONNREFUSED)),
             LinkOpenError::Refused
+        );
+    }
+
+    /// A dial the kernel refuses is told by the kernel's own number, a network with no way to the
+    /// address apart from a node that takes no connection there, as it began and as a later ask of it
+    /// found. A build whose session core keeps no cause (`call-cause`) tells each as refused. Turned
+    /// red by a dial that answers the refusal's word alone.
+    #[test]
+    fn a_refused_dial_is_told_by_the_kernels_number() {
+        use wz_session_core::link::LinkCauseKind;
+        for (errno, kind) in [
+            (libc::ECONNREFUSED, LinkCauseKind::Refused),
+            (libc::ENETUNREACH, LinkCauseKind::Unreachable),
+            (libc::EHOSTUNREACH, LinkCauseKind::Unreachable),
+            (libc::ETIMEDOUT, LinkCauseKind::Timeout),
+        ] {
+            let error = PosixNetError::Connect(errno);
+            let told = LinkOpenError::Refused.told_by(|| LinkCause::new(kind, errno));
+            assert_eq!(dial_refused(error), told);
+            assert_eq!(PosixTcpSocket::open_refused(error), told);
+        }
+        assert_eq!(
+            dial_refused(PosixNetError::Socket(libc::EMFILE)),
+            LinkOpenError::Exhausted
+                .told_by(|| LinkCause::new(LinkCauseKind::NoSocket, libc::EMFILE))
         );
     }
 

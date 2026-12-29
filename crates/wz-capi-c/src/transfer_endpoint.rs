@@ -123,7 +123,10 @@ mod port {
         crate::ffi::guard_val(None, || Some(body()))
     }
 
-    /// Declare `subscriber` on `key`, handing it `closure`.
+    /// Whether the subscribers of a binding are handed the samples of other nodes alone.
+    pub(super) const HEARS_OTHERS_ALONE: bool = true;
+
+    /// Declare `subscriber` on `key`, handing it `closure` ([`HEARS_OTHERS_ALONE`]).
     ///
     /// # Safety
     /// `session` is a loaned session; `key` a view of a live key.
@@ -133,12 +136,15 @@ mod port {
         key: &z_view_keyexpr_t,
         closure: &mut z_owned_closure_sample_t,
     ) -> ZResult {
+        let mut stated = crate::sub::z_subscriber_options_t {
+            allowed_origin: crate::publisher::ZC_LOCALITY_REMOTE,
+        };
         z_declare_subscriber(
             session,
             subscriber,
             z_view_keyexpr_loan(key),
             core::ptr::from_mut(closure).cast::<z_moved_closure_sample_t>(),
-            core::ptr::null_mut(),
+            &mut stated,
         )
     }
 
@@ -191,8 +197,8 @@ mod port {
         Ok(ClosedWatch { engine, watcher })
     }
 
-    /// The node at the far end of the link `sample` came over; `None` for a sample of the
-    /// session's own, which came over no link.
+    /// The node at the far end of the link `sample` came over; `None` for one that came over a
+    /// group, and for a sample of the session's own, which came over no link.
     ///
     /// # Safety
     /// `sample` is a loaned sample of this ABI's.
@@ -207,9 +213,6 @@ mod port {
     pub(super) unsafe fn payload<'a>(sample: *const z_loaned_sample_t) -> Option<&'a [u8]> {
         crate::bytes::bytes_slice(crate::sample::z_sample_payload(sample))
     }
-
-    /// Whether a put to a node the endpoint chose itself asks no policy ([`put`]).
-    pub(super) const ALONE_ASKS_NO_POLICY: bool = true;
 
     /// The links the last put was made for, as the engine reports each. Made once, when the binding
     /// is.
@@ -357,8 +360,7 @@ mod port {
                         held.session_policy(),
                     )
                     .is_ok();
-                if !admitted
-                    || !wz_capi_port::reaches_node(held.engine_ref(), zid.as_slice(), false)
+                if !admitted || !SessionApi::reaches_node(held.engine_ref(), zid.as_slice(), false)
                 {
                     return Outcome::Unreachable;
                 }

@@ -11,15 +11,31 @@
 //! get left on: that thread may stand inside a walk of another column, and two that waited for each
 //! other's turn there would never end.
 //!
-//! A machine whose get has no node to ask is told the same way once the session reaches one
-//! (`Session::awaits_node`), however long that takes.
+//! A machine whose get has no node to ask, or whose node went before it answered, is told the same
+//! way once the session reaches one more (`Session::awaits_node`, `Session::awaits_node_after`),
+//! however long that takes.
+
+//!
+//! A machine whose get may fall silent is walked the same way by the instant it names
+//! (`Session::tells_by`), kept apart from the deadline above: that one's coming gives up what waits
+//! for a row.
 
 /// When the session's columns are next told of room for a get.
 pub(super) struct GetRoom {
     /// The instant they are told by, or one of the two words that are none.
     due_us: u64,
+    /// The first instant a column asked to be told by whatever comes ([`Self::tells_by`]).
+    #[cfg(feature = "group")]
+    tells_by_us: u64,
+    /// The nodes the session came to reach so far ([`Self::nodes_came`]).
+    nodes: u32,
     /// Whether a column waits for a node to ask.
     awaits_node: bool,
+    /// Whether what an open that waits for its links waits for has not come yet, whether or not
+    /// this session's open waited for it ([`Self::opened`]). Once it came it never stands again:
+    /// a dial made anew is not of the opening.
+    #[cfg(feature = "listen")]
+    opening: bool,
 }
 
 impl GetRoom {
@@ -31,8 +47,34 @@ impl GetRoom {
     pub(super) const fn new() -> Self {
         Self {
             due_us: Self::NONE,
+            #[cfg(feature = "group")]
+            tells_by_us: Self::NONE,
+            nodes: 0,
             awaits_node: false,
+            #[cfg(feature = "listen")]
+            opening: true,
         }
+    }
+
+    /// Whether the session's opening stands.
+    #[cfg(feature = "listen")]
+    pub(super) fn opens(&self) -> bool {
+        self.opening
+    }
+
+    /// The session's opening is over: each of its first dials came to a link or to none.
+    #[cfg(feature = "listen")]
+    pub(super) fn opened(&mut self) {
+        self.opening = false;
+    }
+
+    /// A column that was answered every node that came asks for the next, of the opening alone or,
+    /// `later`, of any: whether one may come still, told as it comes.
+    #[cfg(feature = "listen")]
+    pub(super) fn awaits_next(&mut self, later: bool) -> bool {
+        let waits = later || self.opening;
+        self.awaits_node |= waits;
+        waits
     }
 
     /// A column has no node to ask: it is told once there is one.
@@ -40,8 +82,22 @@ impl GetRoom {
         self.awaits_node = true;
     }
 
-    /// The session reaches a node: whether a column waits for that.
+    /// How many nodes the session came to reach, a word that wraps: only its moving is read.
+    pub(super) fn nodes_came(&self) -> u32 {
+        self.nodes
+    }
+
+    /// A column asks whether a node came since [`Self::nodes_came`] answered `since`: whether it
+    /// waits for the next, told as it comes.
+    pub(super) fn awaits_node_after(&mut self, since: u32) -> bool {
+        let waits = self.nodes == since;
+        self.awaits_node |= waits;
+        waits
+    }
+
+    /// The session reaches one node more: whether a column waits for that.
     pub(super) fn node_came(&mut self) -> bool {
+        self.nodes = self.nodes.wrapping_add(1);
         let waits = core::mem::take(&mut self.awaits_node);
         if waits {
             self.due_us = Self::CAME;
@@ -64,6 +120,25 @@ impl GetRoom {
         };
     }
 
+    /// A column is to be told by `due_us` as of a get that left, whether or not one does: the first
+    /// instant asked for stands.
+    #[cfg(feature = "group")]
+    pub(super) fn tells_by(&mut self, due_us: u64) {
+        self.tells_by_us = self.tells_by_us.min(due_us);
+    }
+
+    /// The instant [`Self::tells_by`] keeps, or none's word.
+    fn told_by(&self) -> u64 {
+        #[cfg(feature = "group")]
+        {
+            self.tells_by_us
+        }
+        #[cfg(not(feature = "group"))]
+        {
+            Self::NONE
+        }
+    }
+
     /// A get left the table: whether a column waits for that.
     pub(super) fn left(&mut self) -> bool {
         let waits = self.due_us != Self::NONE;
@@ -76,14 +151,20 @@ impl GetRoom {
     /// The instant the columns are told by, in microseconds of the session's clock; `None` when
     /// none waits.
     pub(super) fn due_us(&self) -> Option<u64> {
-        (self.due_us != Self::NONE).then_some(self.due_us)
+        let due_us = self.due_us.min(self.told_by());
+        (due_us != Self::NONE).then_some(due_us)
     }
 
     /// What the columns are to be told at `now_us`, none waiting after: `false` when a get left
     /// the table, `true` when none did and the wait is over; `None` when there is nothing to tell.
     pub(super) fn take(&mut self, now_us: u64) -> Option<bool> {
+        let told = self.told_by() != Self::NONE && self.told_by() <= now_us;
+        #[cfg(feature = "group")]
+        if told {
+            self.tells_by_us = Self::NONE;
+        }
         if self.due_us == Self::NONE || self.due_us > now_us {
-            return None;
+            return told.then_some(false);
         }
         Some(core::mem::replace(&mut self.due_us, Self::NONE) != Self::CAME)
     }
@@ -152,5 +233,60 @@ mod tests {
         assert_eq!(room.take(0), Some(false));
         assert!(!room.node_came(), "told once");
         assert_eq!(room.due_us(), None);
+    }
+
+    /// A column that is to be told by an instant is told at the first asked for, once, as of a get
+    /// that left, and one refused for want of a row goes on waiting for its own deadline. Turned red
+    /// by an instant that puts off that deadline, or that ends it.
+    #[cfg(feature = "group")]
+    #[test]
+    fn an_instant_to_be_told_by_ends_no_wait_for_a_row() {
+        let mut room = GetRoom::new();
+        room.tells_by(7_000);
+        room.tells_by(3_000);
+        room.tells_by(5_000);
+        room.refused(Some(9_000));
+        assert_eq!(room.due_us(), Some(3_000));
+        assert_eq!(room.take(2_999), None);
+        assert_eq!(room.take(3_000), Some(false));
+        assert_eq!(room.due_us(), Some(9_000));
+        assert_eq!(room.take(8_999), None, "told once");
+        assert_eq!(room.take(9_000), Some(true));
+        assert_eq!(room.due_us(), None);
+    }
+
+    /// A column whose node went waits for the next to come and for none that came before it asked,
+    /// two columns that count from different nodes each by its own. Turned red by a count that a
+    /// node's coming does not move, or by a wait noted for a column that is answered no.
+    #[test]
+    fn a_node_that_came_since_is_waited_for_no_more() {
+        let mut room = GetRoom::new();
+        let first = room.nodes_came();
+        assert!(!room.node_came(), "CONTROL: nobody waits");
+        assert!(!room.awaits_node_after(first), "it came already");
+        assert!(!room.node_came(), "a column answered no waits for nothing");
+        let since = room.nodes_came();
+        assert!(room.awaits_node_after(since));
+        assert_eq!(room.due_us(), None);
+        assert!(room.node_came());
+        assert_eq!(room.due_us(), Some(0));
+        assert!(!room.awaits_node_after(since));
+    }
+
+    /// A column waits for the next node of the opening while that stands, and for a later one
+    /// whether it does or not. Turned red by a wait that outlives the opening, or by one for a later
+    /// node that ends with it.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_node_is_waited_for_while_the_opening_stands_and_a_later_one_always() {
+        let mut room = GetRoom::new();
+        assert!(!room.node_came(), "CONTROL: nobody waits");
+        assert!(room.awaits_next(false));
+        assert!(room.node_came());
+        room.opened();
+        assert!(!room.awaits_next(false));
+        assert!(!room.node_came(), "a column answered no waits for nothing");
+        assert!(room.awaits_next(true));
+        assert!(room.node_came());
     }
 }

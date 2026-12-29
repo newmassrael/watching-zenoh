@@ -62,9 +62,9 @@ pub unsafe trait RawMutex: Sized {
     unsafe fn unlock(&self);
 }
 
-/// The bits a note left to a lock's holder may set ([`NotedRawMutex`]): three, the rest of a note's
+/// The bits a note left to a lock's holder may set ([`NotedRawMutex`]): four, the rest of a note's
 /// byte not kept.
-pub const NOTE_BITS: u8 = 0b111;
+pub const NOTE_BITS: u8 = 0b1111;
 
 /// A raw lock whose word also keeps what a thread that found it held leaves its holder to do: the
 /// bits of a note, which the holder takes out in the exchange that would have freed the lock, so a
@@ -321,7 +321,7 @@ unsafe impl RawMutex for Flag {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConstRawMutex, Flag, NotedRawMutex, RawMutex};
+    use super::{ConstRawMutex, Flag, NotedRawMutex, RawMutex, NOTE_BITS};
     use crate::in_place::Mutex;
 
     /// A note left to a held flag is kept in its byte and handed to the holder's let go, which then
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(flag.noted(), 0, "and keeps no note");
         assert!(!flag.leave(0b010), "a held one keeps the note");
         assert!(
-            flag.leave_held(0b100 | 0b1000),
+            flag.leave_held(0b100 | 1 << NOTE_BITS.count_ones()),
             "past the note's bits nothing is kept"
         );
         assert_eq!(flag.noted(), 0b110, "both notes kept");

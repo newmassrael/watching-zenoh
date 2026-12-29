@@ -258,9 +258,14 @@ library's entries, name another file than the one it is named as. The symbols
 keep the name the link wrote (`<name>.pdb`). The split form, whose
 additional library imports the core by its link name, keeps `<name>.dll`.
 
+Before unloading a library, drop every value and close every session. The
+memory an undropped value holds stays until the process ends.
+
 On ELF the norm is: SONAME `lib<name>.so.<major>`, the file itself
 `lib<name>.so.<major>.<revision>`, and the development link `lib<name>.so`
-pointing at it. The in-tree build keeps the SONAME `lib<name>.so`
+pointing at it. `dlclose` does not unload the library (it is linked
+`-z nodelete`): to replace the file, restart the process. The in-tree build
+keeps the SONAME `lib<name>.so`
 (`wz_cdylib_build::emit_soname`): no package links a Linux `.so`, and the
 link that first does sets the SONAME, as the package's link sets the DLL's
 name.
@@ -745,6 +750,9 @@ of its doors.
 only grows, R0) or Experimental (exported but not held so; marked `@since`
 and `Experimental`), and states
 `Requires: <capabilities>`. The prose "part of the unstable surface" goes.
+`zext.h` states both classes to the program, and a door that says neither is
+Stable. A storage the program sizes by a constant and the door is told no size
+of is Stable only with room past what the library writes.
 
 **Precedent.** Vulkan's beta extensions (`VK_ENABLE_BETA_EXTENSIONS`).
 

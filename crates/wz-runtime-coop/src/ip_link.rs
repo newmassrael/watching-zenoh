@@ -598,6 +598,10 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.lost()
     }
 
+    fn part_came(&self) -> bool {
+        self.0.part_came()
+    }
+
     fn holds_input(&self) -> bool {
         self.0.holds_input()
     }
@@ -635,6 +639,15 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     #[cfg(feature = "keeps-rest")]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn read_ahead(&self) -> Option<bool> {
+        self.0.read_ahead()
+    }
+
+    fn loses_untold(&self) -> bool {
+        self.0.loses_untold()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

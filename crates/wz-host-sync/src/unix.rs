@@ -341,8 +341,46 @@ pub(crate) unsafe fn spawn(arg: *mut c_void) -> Option<(Thread, usize)> {
     Some((thread, thread as usize))
 }
 
-/// [`spawn`] on a stack of `stack_bytes`, the host's default for 0: `None` also where the C
-/// library refuses the size.
+/// The bytes glibc takes of a new thread's stack for the thread-locals of the program and of the
+/// libraries it loaded, in whole pages: it lays them in the stack the thread is given, and refuses
+/// one they fill. The other C libraries and Windows lay them beside it. Every loaded segment of
+/// thread-locals counts, also that of a library loaded late, which glibc may keep elsewhere, so this
+/// is at least what is taken of them.
+#[cfg(all(feature = "thread-stacks", target_os = "linux", target_env = "gnu"))]
+fn thread_locals_bytes() -> usize {
+    /// Add the thread-locals of the loaded object `info` to the count at `sum`.
+    unsafe extern "C" fn add(
+        info: *mut libc::dl_phdr_info,
+        _size: libc::size_t,
+        sum: *mut c_void,
+    ) -> libc::c_int {
+        let sum = sum.cast::<usize>();
+        for at in 0..usize::from((*info).dlpi_phnum) {
+            let segment = &*(*info).dlpi_phdr.add(at);
+            if segment.p_type == libc::PT_TLS {
+                *sum += (segment.p_memsz + segment.p_align) as usize;
+            }
+        }
+        0
+    }
+    let mut sum = 0usize;
+    // SAFETY: the loader hands `add` each loaded object, whose headers stand while it is called,
+    // and the count, a live local only it writes.
+    unsafe { libc::dl_iterate_phdr(Some(add), core::ptr::from_mut(&mut sum).cast()) };
+    sum.next_multiple_of(4 << 10)
+}
+
+/// Nothing: the C library lays a thread's thread-locals beside the stack it is given.
+#[cfg(all(
+    feature = "thread-stacks",
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+const fn thread_locals_bytes() -> usize {
+    0
+}
+
+/// [`spawn`] on a stack of `stack_bytes` beside what the C library takes of it for thread-locals,
+/// the host's default for 0: `None` also where the C library refuses the size.
 ///
 /// # Safety
 /// As [`spawn`].
@@ -356,10 +394,51 @@ pub(crate) unsafe fn spawn_sized(arg: *mut c_void, stack_bytes: usize) -> Option
         return None;
     }
     let mut thread: libc::pthread_t = core::mem::zeroed();
+    let stack_bytes = stack_bytes.saturating_add(thread_locals_bytes());
     let made = libc::pthread_attr_setstacksize(&mut attr, stack_bytes) == 0
         && libc::pthread_create(&mut thread, &attr, entry, arg) == 0;
     libc::pthread_attr_destroy(&mut attr);
     made.then_some((thread, thread as usize))
+}
+
+/// A thread-local place of the process, zero in every thread: its number, or `None` where the host
+/// gives none.
+#[cfg(not(feature = "one-thread"))]
+pub(crate) fn make_thread_place() -> Option<usize> {
+    let mut key: libc::pthread_key_t = 0;
+    // SAFETY: `key` is valid for the write; no destructor is named.
+    let made = unsafe { libc::pthread_key_create(&mut key, None) } == 0;
+    made.then_some(key as usize)
+}
+
+/// Give a thread-local place back.
+///
+/// # Safety
+/// `place` is a number [`make_thread_place`] answered, given back once and named by no thread after.
+#[cfg(not(feature = "one-thread"))]
+pub(crate) unsafe fn free_thread_place(place: usize) {
+    // SAFETY: the caller's.
+    unsafe { libc::pthread_key_delete(place as libc::pthread_key_t) };
+}
+
+/// The calling thread's word in `place`.
+///
+/// # Safety
+/// `place` is a number [`make_thread_place`] answered, not given back.
+#[cfg(not(feature = "one-thread"))]
+pub(crate) unsafe fn thread_word(place: usize) -> usize {
+    // SAFETY: the caller's.
+    unsafe { libc::pthread_getspecific(place as libc::pthread_key_t) as usize }
+}
+
+/// Write the calling thread's word in `place`: `false` where the host has no memory for it.
+///
+/// # Safety
+/// As [`thread_word`].
+#[cfg(not(feature = "one-thread"))]
+pub(crate) unsafe fn set_thread_word(place: usize, word: usize) -> bool {
+    // SAFETY: the caller's. The host keeps the word as it is and reaches nothing through it.
+    unsafe { libc::pthread_setspecific(place as libc::pthread_key_t, word as *const c_void) == 0 }
 }
 
 pub(crate) fn current_thread() -> usize {
