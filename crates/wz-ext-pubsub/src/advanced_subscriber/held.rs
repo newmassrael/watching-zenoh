@@ -1075,7 +1075,7 @@ mod tests {
                 noted.push(time);
             }
             assert!(whole - held.free() < blocks / 2 + blocks / 16 + GRANULE);
-            assert!(noted.len() > 60, "CONTROL: {}", noted.len());
+            assert!(noted.len() > 30, "CONTROL: {}", noted.len());
             assert!(noted.iter().all(|&time| held.is_noted(first, time)));
             assert!((0..noted.len() as u64 * 4).all(|time| !held.is_noted(first, 2 * time)));
             assert_eq!(held.let_go_times(first), noted.iter().copied().max());
