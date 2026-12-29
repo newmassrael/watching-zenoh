@@ -1333,6 +1333,7 @@ unsafe fn cause_of(event: *const zext_loaned_link_event_with_cause_t) -> zext_li
                 | ZEXT_LINK_CAUSE_OVERREAD
                 | ZEXT_LINK_CAUSE_MID_FRAME
                 | ZEXT_LINK_CAUSE_BROKEN_STATE
+                | ZEXT_LINK_CAUSE_PROTOCOL
                 | ZEXT_LINK_CAUSE_OTHER
         ),
         "a link event's cause of kind {}",
@@ -1461,7 +1462,7 @@ fn fail(far: &mut FarEnd, a: &mut Reader) {
         reserved: [0; 3],
         native: a.u32() as i32,
     };
-    let known = matches!(cause.kind, 0..=5 | 255);
+    let known = matches!(cause.kind, 0..=7 | 11 | 12 | 17 | 255);
     let rc = far.fail(&cause);
     if shape & 1 != 0 || !known {
         assert_eq!(rc, Z_EINVAL, "transport_failed of a cause it cannot read");

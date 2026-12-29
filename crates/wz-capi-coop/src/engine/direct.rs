@@ -2121,9 +2121,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return;
         };
         let at = self.records.face.at();
-        // Named as the session names what it asks of a group, so a Final for another member's
-        // Interest of the same id ends none of this session's.
-        let names = wz_session_core::wire_id::RequestNames::on_group(self.engine.zid.as_slice());
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
         group.notes.lend_row(
@@ -2131,7 +2128,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
-                    held.0.ask_returned(at, names, tx);
+                    held.0.ask_returned(at, tx);
                 }
             }),
         );
@@ -11369,7 +11366,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let retries = matches!(&why, TransportRefusal::Group(refused)
             if refused.why.retries() && refused.why.listened_again());
-        if Doublings::TELLS && !retries {
+        if wz_session_core::diag::Doublings::TELLS && !retries {
             if let (TransportRefusal::Group(refused), Some(plan)) =
                 (&why, groups_of(&state.faces).plan(row))
             {
@@ -16919,14 +16916,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let mut turn = self.place_turn();
         let (key, mut session) = turn.split();
-        let names = wz_session_core::wire_id::RequestNames::on_group(self.zid.as_slice());
         lend_group(
             face,
             super::group::PlaceTake::Hold,
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
-                    held.0.ask_group(face.at(), names, tx);
+                    held.0.ask_group(face.at(), tx);
                 }
             }),
         );
@@ -21894,7 +21890,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return true;
                 }
                 Turn::Unmark => {
-                    row.peer.remote_mut().mark_unheard(false);
+                    row.peer.remote_mut().mark_unheard(&mut |_, _| false);
                     false
                 }
                 Turn::Ask => {
@@ -21903,7 +21899,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         break;
                     };
                     if ask(id, false) == Wrote::Took {
-                        row.peer.remote_mut().mark_unheard(true);
+                        row.peer.remote_mut().mark_unheard(&mut |_, _| true);
                         reask.asked(id, now_us, &pace);
                         false
                     } else {
@@ -21990,8 +21986,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 declare,
                 #[cfg(feature = "liveliness")]
                 token,
-                #[cfg(all(feature = "group", feature = "liveliness-get"))]
-                &self.zid,
             )
         });
         self.arm_reask(core, records.face.at());
