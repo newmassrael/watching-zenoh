@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session's close returns when the program's callback drops ask something of the session. In a build with threads a drop function that the close ran and that undeclared another entity of the same session waited for the close it stood in, and z_close never returned. Each such drop now runs as a delivery of its thread, as a callback does, so what it asks waits for nothing. A second close made beside a first returns once the first has ended and the drops it ran are over; it returned before them.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs: the close marks its end as a stage of its own (Standing::ENDED), and a close beside it waits for that stage
+- crates/wz-capi-coop/src/engine.rs: the drops the close runs, and the drop at the last call of a row, run in a delivery (drop_by, let_go_over)
+- crates/wz-capi-coop/src/engine.rs: an undeclaration's own drop is not counted among those an undeclaration after the close waits for
+- crates/wz-capi-coop/src/engine/deliveries.rs: a let-go deferred behind a delivery runs in a delivery
+- crates/wz-capi-coop/src/engine/decl_watch.rs: a watch the close ended hands its sink to its caller to drop
+- crates/wz-capi-coop/src/tests/closure_drops.rs: six tests under the search of schedules
+'''
+verification = '''
+- red on main's engine (99fd04a2423): the two closes, the close beside one made in a callback, the undeclaration in a drop of the close: 0 passed, 3 failed
+- red on the engine of 47b1e568df8, with push-runs: the deferred let-go, the drop of an undeclaration, the drop at the end of a run of Pushes: 3 failed, each a deadlock
+- wz-capi-coop with push-runs and model at 235848f23c3: those six and one neighbour, 7 passed, 0 failed
+- wz-capi-coop neighbours (closure_drops, ticker, get, push_runs, column, deliver) at 235848f23c3: 179 passed, 0 failed, 1 ignored
+- wz-capi-coop held-close and declaration watch tests at 4ea0b0c61f0, before the last commit: 42 passed, 0 failed
+- wz-capi-pico model_sessions, two tests by name in the multi-thread form at 235848f23c3: 2 passed, 0 failed
+- cargo check of wz-capi-pico in the shipped multi-thread and single-thread forms at 235848f23c3: rc 0 and rc 0
+- cargo clippy of wz-capi-coop, all targets, warnings denied, default and with the features of the tests: rc 0 and rc 0
+- land_preflight rc 0 at 235848f23c3, onto 4ddaea43148
+- not run: images, stack, mutations beyond the red, the C calls on real sockets (measured apart)
+'''
+carry = '''
+- Read in the source and not tested: a close does not wait for a callback drop that another thread's undeclaration is running at that moment, where zenoh-pico's close waits for it by its sync group. It was so before this change.
+'''
