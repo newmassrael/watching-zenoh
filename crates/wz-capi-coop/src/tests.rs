@@ -398,12 +398,16 @@ fn lent_of(
 /// The lease a router stand-in's session advertises unless its node states another.
 const ROUTER_LEASE_MS: u64 = 10_000;
 
+/// The size of a request id a stand-in's INIT states unless its node states another, as its code
+/// there: 32 bits.
+const STAND_IN_IDS: u8 = 2;
+
 pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
     SessionInitParams {
         whatami,
         zid: [zid; 4].into(),
         seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-        req_id_res: 2,
+        req_id_res: STAND_IN_IDS,
         batch_size: 1024,
         lease_ms: ROUTER_LEASE_MS,
         keep_alive: KeepAliveConf::PICO,
@@ -1641,6 +1645,7 @@ fn run_router(
             role: SessionRole::Acceptor,
             catch_all,
             lease_ms,
+            req_id_res: STAND_IN_IDS,
             #[cfg(feature = "shared-key-ids")]
             dictionary: None,
         },
@@ -1697,13 +1702,15 @@ fn first_datagram(
 
 /// Who a router stand-in is: its node (four bytes of `zid`), what it announces itself as, which
 /// end of its link its session holds, whether it holds the router's catch-all subscriber, the
-/// lease its session advertises, and the dictionary of key ids its handshake announces, if any.
+/// lease its session advertises, the size of a request id its INIT states, and the dictionary of key
+/// ids its handshake announces, if any.
 struct StandInNode {
     zid: u8,
     whatami: WhatAmI,
     role: SessionRole,
     catch_all: CatchAll,
     lease_ms: u64,
+    req_id_res: u8,
     #[cfg(feature = "shared-key-ids")]
     dictionary: Option<wz_session_core::shared_key_ids::KeyIds>,
 }
@@ -1907,6 +1914,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             opened,
             SessionInitParams {
                 lease_ms: node.lease_ms,
+                req_id_res: node.req_id_res,
                 ..params(node.whatami, node.zid)
             },
             CoopTime::new(&runtime),
