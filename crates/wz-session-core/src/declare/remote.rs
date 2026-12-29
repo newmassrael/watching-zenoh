@@ -1064,7 +1064,11 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// Hold the entity a group's member said on `keyexpr` by `id` as the one it said on that key by
     /// another id, if a row of it unheard is one: the member numbers what it declares anew, and that
     /// row is let go of. Whether one was.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
     #[cold]
     pub(super) fn heard_as(
         &mut self,
@@ -3482,12 +3486,12 @@ mod tests {
         let (kind, spent) = (DeclKind::Token, sender_entity_id(1, 4));
         for (id, key) in [(spent, "spent"), (sender_entity_id(1, 5), "control")] {
             let said = RowSaid::token(7);
-            assert!(peer.bind(&keys, kind, id, key, said).is_some(), "{key}");
+            assert!(peer.bind(keys, kind, id, key, said).is_some(), "{key}");
         }
-        peer.spend(&keys, spent);
-        assert!(peer.hand_over(&keys, 1, 2));
+        peer.spend(keys, spent);
+        assert!(peer.hand_over(keys, 1, 2));
         let mut held: Vec<_> = peer
-            .rows(&keys, kind)
+            .rows(keys, kind)
             .into_entries()
             .map(|(id, row)| {
                 let key: &str = row.keyexpr.as_ref();
