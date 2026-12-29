@@ -680,10 +680,19 @@ struct NetState {
     /// in the order it was sent.
     disorder: Option<u64>,
     /// How many datagrams are carried before the one that is lost ([`Sim::lose_datagram`]).
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     loses: Option<usize>,
+    /// Whether every datagram arrives twice ([`Sim::double_datagrams`]).
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity"
+    ))]
+    doubles: bool,
     /// The end the network's datagrams are late to, and those held for it (`Sim::hold_datagrams_at`).
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     late: Option<(SocketAddr, Vec<Datagram>)>,
     /// The dials planned to answer once the test tells them ([`DialPlan::MadeWhenTold`]) by
     /// their handles, each `true` once told ([`answer_told_dials`]): what a wait on a dial's
@@ -1269,7 +1278,7 @@ impl NetState {
     /// Queue `bytes` from `from` at the end bound at `to`, ahead of at most `ahead` datagrams
     /// queued there. A datagram for an end nobody bound is lost, as one for an end that is full is.
     fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         if let Some((_, held)) = self.late.as_mut().filter(|(at, _)| *at == to) {
             held.push(Datagram {
                 from,
@@ -1738,7 +1747,7 @@ impl Net {
         if lost {
             return;
         }
-        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
         {
             let loses = state.loses;
             state.loses = loses.and_then(|before| before.checked_sub(1));
@@ -1755,6 +1764,16 @@ impl Net {
             return;
         }
         state.arrive(from, to, bytes, ahead);
+        #[cfg(all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        ))]
+        if state.doubles {
+            state.arrive(from, to, bytes, 0);
+        }
     }
 
     /// The datagram first in line at `at`, written into the front of `buf` (cut to it, as a
@@ -6040,13 +6059,13 @@ impl Sim {
     /// From now on hold in flight the datagrams sent to the end bound at `at`, as a network whose path
     /// there is slower than the others: what [`Self::hold_input_at`] does to a stream. They arrive
     /// in the order they were sent once carried ([`Self::carry_datagrams`]).
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     pub(super) fn hold_datagrams_at(&self, at: SocketAddr) {
         self.net.state().late = Some((at, Vec::new()));
     }
 
     /// Carry the datagrams held in flight, and those sent after as they are sent.
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     pub(super) fn carry_datagrams(&self) {
         let mut net = self.net.state();
         if let Some((at, held)) = net.late.take() {
@@ -6059,9 +6078,22 @@ impl Sim {
 
     /// Lose the datagram sent after `before` others from now on, as a network loses one: taken whole
     /// by its sender's socket, and neither end told.
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     pub(super) fn lose_datagram(&self, before: usize) {
         self.net.state().loses = Some(before);
+    }
+
+    /// From now on every datagram arrives twice, the second right after the first, as a network that
+    /// carries it on two paths delivers it.
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity"
+    ))]
+    pub(super) fn double_datagrams(&self) {
+        self.net.state().doubles = true;
     }
 
     /// Quiet every wake of the world's stack, as the waits that find them do: what a test that
@@ -6454,7 +6486,7 @@ impl Sim {
             feature = "threads",
             feature = "push"
         ),
-        feature = "group-link-once"
+        wz_two_ways
     ))]
     pub(super) fn hold_input_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
@@ -6478,7 +6510,7 @@ impl Sim {
             feature = "threads",
             feature = "push"
         ),
-        feature = "group-link-once"
+        wz_two_ways
     ))]
     pub(super) fn carry_input_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
@@ -7385,7 +7417,18 @@ impl Sim {
     }
 
     /// Move the clock on by `us`: for a bound finer than a millisecond.
-    #[cfg(any(feature = "paced-window", feature = "query", feature = "ticker"))]
+    #[cfg(any(
+        feature = "paced-window",
+        feature = "query",
+        feature = "ticker",
+        all(
+            feature = "listen",
+            feature = "push",
+            feature = "link-facts",
+            wz_drop_marks,
+            wz_owes_answers
+        )
+    ))]
     pub(super) fn advance_us(&self, us: u64) {
         self.clock.advance_us(us);
         WORLD.with(World::moved);

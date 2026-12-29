@@ -288,9 +288,19 @@ impl Default for SendWithoutLink {
 /// first transport none. A router and a client send none ever, so the declarations of
 /// either are over from the start of its link, whichever side dialled. On a link that may
 /// lose what it carries, a datagram or a serial one, every jump is accepted: a new link
-/// would lose as this one does. What was lost may be a declaration, so from then on, while
-/// that link stands, the peer is read as one that may have declared any key: it is sent
-/// every put, delete and query, and a matching listener is told that something may match.
+/// would lose as this one does. What was lost may be a declaration, so from then on the
+/// peer is read as one that may have declared any key: it is sent every put, delete and
+/// query, and a matching listener is told that something may match. A node that meets it as
+/// a peer asks it to say again what it declares, one KeepAlive interval after the loss, and
+/// once it answered whole, what it did not say again is taken as undeclared and it is read
+/// by what it declares, as before. An ask it does not answer is made again after twice the
+/// wait, up to the lease, and not after four at that pace; a router or a client is not
+/// asked. There the peer is read as above while the link stands. An answer that names a key
+/// by a number the peer never said the key of over the link does not count as whole, as
+/// zenoh says a key it numbered once: the link is closed for a new one, over which the peer
+/// says its keys again, and the node that dialled it dials it again for a lease, whatever
+/// `reconnect` says. Closed so again and again it waits first, from one KeepAlive interval
+/// up to the lease, and after the sixth in a row the link stands, the peer read as above.
 /// `always` treats every forward jump on the reliable channel as a lost link. The frame
 /// that showed the jump is dropped, and the supervisor of a reconnecting session opens the
 /// session again and redoes the declaration sync. One number left out before a fragment
@@ -3371,6 +3381,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("peer-asks-peers-entities", Original::Zenoh, "never"),
     ("peer-ends-asks-on-peers", Original::ZenohC, "never"),
     ("peer-ends-asks-on-peers", Original::Zenoh, "never"),
+    ("lease-beside-read", Original::ZenohC, "off"),
+    ("lease-beside-read", Original::Zenoh, "off"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -4210,6 +4222,7 @@ impl SessionPolicy {
             group_join_rule: Bound::inside(GroupJoinRule::of_original(original)),
             peer_asks_peers_entities: Bound::inside(PeerAsksPeersEntities::of_original(original)),
             peer_ends_asks_on_peers: Bound::inside(PeerEndsAsksOnPeers::of_original(original)),
+            lease_beside_read: Bound::inside(LeaseBesideRead::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -4394,6 +4407,11 @@ impl SessionPolicy {
             self,
             Self::select_peer_ends_asks_on_peers,
             PeerEndsAsksOnPeers::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_lease_beside_read,
+            LeaseBesideRead::STATED,
         )?;
         Ok(())
     }
@@ -18713,7 +18731,7 @@ impl LeaseBesideRead {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_LEASE_BESIDE_READ");
-        policy_bool(stated, false)
+        policy_bool(stated, cfg!(feature = "carries-lease-beside-read"))
     }
 }
 
@@ -18752,10 +18770,24 @@ impl PolicyValue for LeaseBesideRead {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-lease-beside-read"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-lease-beside-read"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-lease-beside-read"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -18780,6 +18812,39 @@ impl LeaseBesideRead {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl LeaseBesideRead {
+    /// Whether the build's environment states `lease-beside-read` (`WZ_POLICY_LEASE_BESIDE_READ`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LEASE_BESIDE_READ").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Off,
+            Original::Zenoh => Self::Off,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+            Original::Zenoh => option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+            _ => None,
+        };
+        stated.is_some()
+    }
 }
 
 const _: () = assert!(
@@ -19920,9 +19985,9 @@ pub const STATABLE_POLICY_NAMES: [&str; 115] = [
 
 /// The profile `standard`: Every policy at its default, stated explicitly, so a document
 /// that names it behaves as the core's default build whatever the build states as its
-/// defaults. A default is zenoh-pico's own value, or what the policy says of itself where
-/// it has another; where zenoh-pico has no such behaviour, it is the one wz had before the
-/// policy existed.
+/// defaults. A default is zenoh-pico's own value, what the policy says of itself if it
+/// states another, or, of a behaviour zenoh-pico lacks, the one wz had before the policy
+/// existed.
 const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
     id: "standard",
     statements: PolicySet::declared(&[
@@ -20092,7 +20157,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-keep-alive-after-send")]
         Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
-        Statement::new("lease-beside-read", "off"),
+        Statement::new("lease-beside-read", "on"),
     ]),
 };
 
@@ -20271,7 +20336,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-keep-alive-after-send")]
         Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
-        Statement::new("lease-beside-read", "off"),
+        Statement::new("lease-beside-read", "on"),
     ]),
 };
 

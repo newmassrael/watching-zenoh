@@ -142,6 +142,8 @@ pub struct PskRef {
     pub key_len: usize,
     pub identity: *const u8,
     pub identity_len: usize,
+    #[cfg(feature = "psk-legacy-suite")]
+    pub tls12: c_int,
 }
 
 /// `struct wz_tls_dtls_server`.

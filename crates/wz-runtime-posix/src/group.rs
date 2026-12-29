@@ -136,6 +136,12 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     #[cfg(feature = "host-multicast")]
     const GIVES_DESTINATION: bool = false;
 
+    /// Whether this host hands a socket the datagrams of an IPv6 group it joined whichever interface
+    /// brought them, so that a link tells the ones of its own membership by the arrival of each
+    /// ([`Self::receive_destination`]). The provided form is a host that hands it no other.
+    #[cfg(feature = "host-multicast")]
+    const OWN_GROUPS_BY_ARRIVAL: bool = false;
+
     /// Ask the host to tell, with every datagram this socket reads from now on, the address it was
     /// sent to and the interface it arrived on, and, where the host can, to hand the socket only
     /// the datagrams of the groups it joined. Asked before the socket joins any group, so none of
@@ -145,10 +151,30 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
         Ok(())
     }
 
+    /// Ask the host to hand this socket the datagrams of its own memberships alone, each a group on
+    /// the interface it was joined on, where the host would hand it a group another socket joined on
+    /// another interface. Asked before the socket joins any group. The provided form asks nothing:
+    /// the host hands a socket no other.
+    fn receive_own_groups(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// [`DatagramSocket::try_recv`], with what the host told of the datagram's arrival. The
     /// provided form tells nothing.
     #[cfg(feature = "host-multicast")]
     fn try_recv_to(&mut self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
+        Ok(self
+            .try_recv(buf)?
+            .map(|got| Arrival::untold(got.len, got.from, got.cut)))
+    }
+
+    /// A scouting socket's receive: [`Self::try_recv_to`] where a socket bound to the wildcard is
+    /// asked its datagrams' destinations ([`Self::GIVES_DESTINATION`]), else the plain receive.
+    #[cfg(feature = "host-multicast")]
+    fn try_recv_scouted(&mut self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
+        if Self::GIVES_DESTINATION {
+            return self.try_recv_to(buf);
+        }
         Ok(self
             .try_recv(buf)?
             .map(|got| Arrival::untold(got.len, got.from, got.cut)))
@@ -172,15 +198,18 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// into the `i`th of the slots of `width` bytes `buf` is cut into, told to `each` with `i` as
     /// [`Self::try_recv_to`] tells one, in the order taken. How many were taken, 0 when none is
     /// queued. `wait`: the first waits as [`Self::recv_waiting_to`] does, the rest are taken only
-    /// where queued already. The provided form takes one, into the first slot.
+    /// where queued already. `told`: each is told with its arrival, else with none. The provided
+    /// form takes one, into the first slot.
     #[cfg(feature = "group-rx-burst")]
     fn recv_burst(
         &mut self,
         buf: &mut [u8],
         width: usize,
         wait: bool,
+        told: bool,
         mut each: impl FnMut(usize, Arrival),
     ) -> Result<usize, Self::Error> {
+        let _ = told;
         let Some(slot) = buf.get_mut(..width) else {
             return Ok(0);
         };
@@ -411,6 +440,11 @@ impl MulticastSocket for PosixUdpSocket {
         PosixUdpSocket::set_multicast_interface(self, interface)
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn receive_own_groups(&self) -> Result<(), PosixNetError> {
+        PosixUdpSocket::receive_own_groups(self)
+    }
+
     fn set_multicast_hops(&self, hops: u8) -> Result<(), PosixNetError> {
         PosixUdpSocket::set_multicast_hops(self, hops)
     }
@@ -439,26 +473,44 @@ impl MulticastSocket for PosixUdpSocket {
     ))]
     const GIVES_DESTINATION: bool = true;
 
+    // `inet6_mc_check` compares the group's address with the socket's memberships and not the
+    // interface the datagram came by, whatever `IPV6_MULTICAST_ALL` says, where the IPv4
+    // `ip_mc_sf_allow` compares both.
     #[cfg(all(
-        feature = "group-destinations",
-        any(target_os = "linux", target_os = "android", target_os = "macos")
+        feature = "host-multicast",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    const OWN_GROUPS_BY_ARRIVAL: bool = true;
+
+    #[cfg(any(
+        all(
+            feature = "host-multicast",
+            any(target_os = "linux", target_os = "android")
+        ),
+        all(feature = "group-destinations", target_os = "macos")
     ))]
     fn receive_destination(&self) -> Result<(), PosixNetError> {
         PosixUdpSocket::receive_destination(self)
     }
 
-    #[cfg(all(
-        feature = "group-destinations",
-        any(target_os = "linux", target_os = "android", target_os = "macos")
+    #[cfg(any(
+        all(
+            feature = "host-multicast",
+            any(target_os = "linux", target_os = "android")
+        ),
+        all(feature = "group-destinations", target_os = "macos")
     ))]
     fn try_recv_to(&mut self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
         self.receive_to(buf, false)
     }
 
     // A receive that passes no flag waits for the socket's receive timeout, as `recv_waiting`'s.
-    #[cfg(all(
-        feature = "group-destinations",
-        any(target_os = "linux", target_os = "android", target_os = "macos")
+    #[cfg(any(
+        all(
+            feature = "host-multicast",
+            any(target_os = "linux", target_os = "android")
+        ),
+        all(feature = "group-destinations", target_os = "macos")
     ))]
     fn recv_waiting_to(&mut self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
         self.receive_to(buf, true)
@@ -479,9 +531,10 @@ impl MulticastSocket for PosixUdpSocket {
         buf: &mut [u8],
         width: usize,
         wait: bool,
+        told: bool,
         each: impl FnMut(usize, Arrival),
     ) -> Result<usize, PosixNetError> {
-        self.receive_burst(buf, width, wait, each)
+        self.receive_burst(buf, width, wait, told, each)
     }
 
     // A receive that asks not to wait passes `MSG_DONTWAIT`, which holds whatever the socket's
@@ -545,7 +598,7 @@ impl crate::scouting::ReadableAmong for PosixUdpSocket {
     }
 
     fn try_recv_told(&mut self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
-        MulticastSocket::try_recv_to(self, buf)
+        MulticastSocket::try_recv_scouted(self, buf)
     }
 }
 

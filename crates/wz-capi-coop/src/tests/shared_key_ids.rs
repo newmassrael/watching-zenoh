@@ -1788,7 +1788,7 @@ fn an_interests_answer_names_its_keys_as_the_links_form_says() {
                 );
                 assert_eq!(
                     named(AGGREGATE),
-                    [alpha.clone()],
+                    core::slice::from_ref(&alpha),
                     "the {kind:?} aggregate, the endpoint stated {stated:?} (seed {seed:#x})"
                 );
             }

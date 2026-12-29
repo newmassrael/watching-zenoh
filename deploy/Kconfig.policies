@@ -11,10 +11,10 @@ comment "Each policy is behaviour beyond upstream; its default is zenoh-pico's o
 config WZ_POLICIES_ZENOH_PICO
 	bool "Every policy at zenoh-pico's own value"
 	help
-	  The default of held-publish-drop and tx-held-wait and keep-alive-pace is not
-	  zenoh-pico's own value. With this on it is, as that of every other policy is
-	  either way. The zenoh-pico defconfig turns it on, so a build based on it
-	  behaves as zenoh-pico until it states another value.
+	  The default of held-publish-drop and tx-held-wait and keep-alive-pace and
+	  lease-beside-read is not zenoh-pico's own value. With this on it is, as that
+	  of every other policy is either way. The zenoh-pico defconfig turns it on, so
+	  a build based on it behaves as zenoh-pico until it states another value.
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -461,9 +461,20 @@ choice WZ_POLICY_RELIABLE_GAP_RECONNECT
 	  over from the start of its link, whichever side dialled. On a link that may
 	  lose what it carries, a datagram or a serial one, every jump is accepted: a
 	  new link would lose as this one does. What was lost may be a declaration, so
-	  from then on, while that link stands, the peer is read as one that may have
+	  from then on the peer is read as one that may have
 	  declared any key: it is sent every put, delete and query, and a matching
-	  listener is told that something may match. `always` treats every forward jump
+	  listener is told that something may match. A node that meets it as a peer asks
+	  it to say again what it declares, one KeepAlive interval after the loss, and
+	  once it answered whole, what it did not say again is taken as undeclared and it
+	  is read by what it declares, as before. An ask it does not answer is made again
+	  after twice the wait, up to the lease, and not after four at that pace; a router
+	  or a client is not asked. There the peer is read as above while the link
+	  stands. An answer that names a key by a number the peer never said the key of
+	  over the link does not count as whole, as zenoh says a key it numbered once: the link is
+	  closed for a new one, over which the peer says its keys again, and the node that
+	  dialled it dials it again for a lease, whatever `reconnect` says. Closed so again
+	  and again it waits first, from one KeepAlive interval up to the lease, and after
+	  the sixth in a row the link stands, the peer read as above. `always` treats every forward jump
 	  on the reliable channel as a lost link. The frame that showed the jump is
 	  dropped, and the supervisor of a reconnecting session opens the session again
 	  and redoes the declaration sync. One number left out
@@ -2253,13 +2264,14 @@ config WZ_POLICY_MULTICAST_DECLARATIONS
 	help
 	  Whether a session declares on a multicast group as zenoh-pico's multicast
 	  declarations switch does. Off, as zenoh-pico's default build, a group's members
-	  are asked nothing and told no keyexpr declaration, and a publisher's or
-	  querier's write filter holds no write back for want of a member's declaration.
-	  On, the session asks a group's members for their declarations with an
-	  Interest, declares its keyexprs on the group, and a matching status counts
-	  what the members declared. A write filter holds no write back from a group
-	  either way, where zenoh-pico's switch does: a member's declaration may be lost
-	  with nobody told, so none is no proof that no member wants the write. A build without the
+	  are told no keyexpr declaration, and a publisher's or querier's write filter
+	  asks them nothing. On, the session declares its keyexprs on the group, asks its
+	  members for theirs, and a matching status counts what the members declared. A
+	  write filter holds no write back from a group either way, where zenoh-pico's
+	  switch does: a member's declaration may be lost with nobody told, so none is no
+	  proof that no member wants the write. Under either, a session that joins a group
+	  asks its members once for the subscribers, queryables and tokens they declared
+	  before it, and asks again where it lost something a member said. A build without the
 	  multicast-declarations capability has only off.
 	  Upstream: zenoh-pico's default build sends a multicast group no Interest and
 	  no keyexpr declaration, and its write filter holds no write back for a group
@@ -5100,6 +5112,7 @@ config WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND
 
 config WZ_POLICY_LEASE_BESIDE_READ
 	bool "lease-beside-read"
+	default y if !WZ_POLICIES_ZENOH_PICO
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_LEASE_BESIDE_READ
 	help
@@ -5116,7 +5129,8 @@ config WZ_POLICY_LEASE_BESIDE_READ
 	  of the library's or the program's making, one the application drives
 	  (zext_config_set_drive) and one of a single-threaded build among them, has no
 	  such thread whatever this says. A build without the lease-beside-read capability
-	  has only off.
+	  has only off. On is the default, so a session that states nothing keeps its
+	  links through a callback of any length; off gives back the thread.
 	  Upstream: zenoh-pico's read, lease and keep-alive are futures of one executor,
 	  whose one thread runs the callbacks too (`vendor/zenoh-pico/src/api/api.c` @
 	  `z_result_t zp_start_lease_task(z_loaned_session_t *zs, const zp_task_lease_options_t *options) {`,

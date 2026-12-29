@@ -70,6 +70,7 @@
 "axis_reachable wz-host-sync alloc" = ""
 "axis_reachable wz-host-sync count-takes" = ""
 "axis_reachable wz-host-sync model" = ""
+"axis_reachable wz-host-sync one-thread" = ""
 "axis_reachable wz-host-sync std-thread" = ""
 "axis_reachable wz-host-sync thread-attributes" = ""
 "axis_reachable wz-host-sync thread-deadlines" = ""
@@ -635,8 +636,10 @@
 "off_axis wz-capi-pico app-transport-lend" = ""
 
 # `call-cause` gates, beside `app-transport` and `link-event-cause`, `pub mod link_cause`, and
-# inside it the kinds of a call's cause (`ZEXT_CAUSE_*`), declared in `zext.h`; off by
-# default, as upstream has no such kinds.
+# inside it the kinds of a call's cause (`ZEXT_CAUSE_*`), `pub mod call_cause` and
+# `pub mod session_endpoint`, whose public items are wz's own doors `zext_call_get_cause` and
+# `zext_session_get_endpoint` and the structs they write, declared in `zext.h`; off by default, as
+# upstream has no such doors.
 "off_axis wz-capi-pico call-cause" = ""
 
 # `callbacks-refused` gates wz's own door `zext_callbacks_get_refused`, declared in `zext.h`; off by
@@ -1064,6 +1067,7 @@
 "off_axis wz-host-sync alloc" = "`alloc` adds `spawn_fn`, a thread whose record lies in a block of the heap the last of the thread and its handle gives back, which `wz-platform`'s host forms and the pico ABI's `os-host` turn on for the engine's threads and a reception supervisor's polling task; no path a C program names reaches it"
 "off_axis wz-host-sync count-takes" = "`count-takes` adds `takes::tell`, a call each release of a hold of the host's lock makes, which a test that counts the holds an operation costs names (the pico ABI's dev-dependency turns it on); a test build turns it on and no library a program links carries it"
 "off_axis wz-host-sync model" = "`model` adds the model checker the tests of this crate and of the crates over it run threads under (`model`: `check`, `check_with`, `Search`, `switch_point`, `now_ns`), which a test build turns on and no library a program links carries"
+"off_axis wz-host-sync one-thread" = "`one-thread` gives the host's locks, waits and a thread's own words the form of an image of one thread, the same names in either build; it adds `ThreadWords` alone, on a target whose other form has no place for a thread's words"
 "off_axis wz-host-sync std-thread" = "`std-thread` adds a thread of `std`'s (`std_thread`: `spawn`, `StdThread`), as many as the host gives, which an engine with `std` starts beside the host's own (`spawn_on`, `spawn_fn`) and a model checker's run schedules as its own, and the names a role gives the threads of `std` and the workers of a runtime a library starts for itself (`ThreadRole::builder`, `next_name`), all of them inside this workspace"
 "off_axis wz-host-sync thread-attributes" = "`thread-attributes` gates `attributes` (`ThreadAttributes`, `ThreadPriority`, `SchedulingPolicy`, `ThreadName`, `AttributeRefused`) and `spawn_attributed`, a thread started with the stack, CPUs, priority and name a program states of it, which `wz-platform`'s feature of the same name turns on for the engine's threads and the module's own tests run"
 "off_axis wz-host-sync thread-deadlines" = "`thread-deadlines` gates `spawn_attributed_by` and `Thread::join_by`, a thread's start and join given a deadline, which `wz-platform`'s feature of the same name turns on for the cooperative engine's `task-deadlines` and the module's own tests run"
@@ -1145,6 +1149,7 @@
 "off_axis wz-packet-socket" = "one feature, gating a Linux-only capture path"
 "off_axis wz-packet-socket tap" = ""
 "off_axis wz-platform" = "the platform the session core, the engine port, the engines and the C ABIs stand on: a workspace-internal rlib with no path a C program names. `os-sys` makes, for a host library built without `std`, the lock, condition variable and threads `std` makes, of the host's own calls (`os`: the `wz-host-sync` re-export, `StaticMutex`, `StaticCondvar`); every site is `any(std, os-sys)`, so it gates no name a default build lacks, and the pico ABI's default `os-host` turns it on through the port's `os-sys`"
+"off_axis wz-platform one-thread" = "`one-thread` gives `os` the forms of an image of one thread, the same names in either build; it adds the re-export of `wz-host-sync`'s `ThreadWords` alone, on a target whose other form has no place for a thread's words"
 "off_axis wz-platform os-sys" = ""
 "off_axis wz-platform thread-attributes" = "`thread-attributes` gates `os::spawn_attributed` and the re-export of `wz-host-sync`'s thread attributes, which the cooperative engine's `task-attributes` turns on for the threads of a session's tasks; an image's form refuses any attribute stated"
 "off_axis wz-platform thread-deadlines" = "`thread-deadlines` gates `os::Deadline`, `os::spawn_attributed_by` and `JoinHandle::join_by`, a deadline of a thread's start and join, which the cooperative engine's `task-deadlines` turns on for the read task's start and stop; an image's form keeps no deadline"
@@ -1597,7 +1602,7 @@
 "off_axis wz-tls-mbedtls dtls" = "`dtls` gates `datagram::DtlsSocket` and `datagram::DtlsError`, DTLS as the cooperative runtime's datagram socket over another one, `channel::Cookies`, `channel::Datagrams`, `channel::DTLS_DATAGRAM_MAX`, `channel::DTLS_PEER_MAX` and the datagram sessions `channel::Session::dial_dtls_psk` and `channel::Session::accept_dtls_psk`, DTLS 1.2 of a pre-shared key, which the cooperative engine's `link-dtls` turns on and this crate's `tests::dtls` run"
 "off_axis wz-tls-mbedtls es256" = ""
 "off_axis wz-tls-mbedtls host-lock" = "`host-lock` gates, with `alloc`, `stream::Shared`, a value of the library's counted by the policies and sessions that use it, so a key ends with the last of them, which the cooperative engine's `tls/` and `quic/` links hold their identity and their pre-shared key by; this crate's `tests/stream_policy.rs` runs the identity's and the engine's `tests/tls_material_wiped.rs` both; a program of one thread lends its own for its life"
-"off_axis wz-tls-mbedtls psk" = "`psk` gates `channel::Psk`, `channel::Session::open_psk`, `stream::MbedPolicy::psk` and `stream::TlsDial::psk`, the sessions of a pre-shared key over TLS 1.2, which the cooperative engine's `link-tls-psk` turns on and this crate's `tests::psk` run"
+"off_axis wz-tls-mbedtls psk" = "`psk` gates `channel::Psk`, `channel::Session::open_psk`, `stream::MbedPolicy::psk` and `stream::TlsDial::psk`, the sessions of a pre-shared key over TLS 1.3, and `channel::PskVersions`, whose TLS 1.2 beside it `psk-legacy-suite` adds, which the cooperative engine's `link-tls-psk` and `link-tls-psk-legacy-suite` turn on and this crate's `tests::psk` run"
 "off_axis wz-tls-mbedtls quic" = ""
 "off_axis wz-tls-mbedtls vendored" = "`vendored` gates `sha256::sha256_two`, SHA-256 by the library's built-in compression, whose C side (`csrc/wz_tls_sha256.c`) only this crate's build of the pinned library compiles; the cooperative engine's `tls-mbedtls`, which turns `vendored` on, draws its sessions' cookie keys with it, and this crate's `tests::sha256_of_two_parts_is_sha256_of_both_joined` runs it"
 "off_axis wz-tls-record" = "`publish = false`, and the only workspace edge that turns `fixtures` on is a `dev-dependency`; no feature definition anywhere in this workspace enables it either, so the only sites that can name its gated paths are test targets. The CRATE is not test-only -- `wz-analyze` takes it as a normal dependency -- which is why this is held to `TEST_ONLY_FEATURE` below and not to `TEST_ONLY_REACH`"

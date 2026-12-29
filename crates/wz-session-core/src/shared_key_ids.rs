@@ -1070,13 +1070,24 @@ impl LinkKeyForms {
         if links.is_empty() {
             return Ok(Self::session_only(session));
         }
+        Ok(Self::bound(session, links, rows))
+    }
+
+    /// The forms [`Self::new`] judged, each bound to its rows. Out of line: an open that states no
+    /// link apart, as most state none, stands on none of this frame.
+    #[inline(never)]
+    fn bound<'e>(
+        session: KeyWireForm,
+        links: &[(String, KeyWireForm)],
+        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
+    ) -> Self {
         let links = rows
             .filter_map(|(at, text)| {
                 let (_, form) = links.iter().find(|(stated, _)| stated == text)?;
                 Some((at, *form))
             })
             .collect();
-        Ok(Self { session, links })
+        Self { session, links }
     }
 
     /// Whether [`Self::new`] takes the same, with nothing made of it.

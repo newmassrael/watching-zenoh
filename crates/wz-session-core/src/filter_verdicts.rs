@@ -298,7 +298,8 @@ impl<F: FarPlaces> RowWords<F> {
     }
 
     /// The word of each row of `rows` at its place, which `place` reads of it, a later one than the
-    /// row before it, `write` making the word of the row, and `0` at each place that holds none:
+    /// row before it, `write` making the word of the row, and `0` at each place that holds none, a
+    /// row `write` makes `0` of among them, whose word is stored nowhere it was not before:
     /// each word stored with release, so a reader that reads a word with acquire reads what was
     /// written before it. The places are those of the rows that stand and those written before,
     /// and the places written now are named. A row past the table is written nowhere.
@@ -317,16 +318,17 @@ impl<F: FarPlaces> RowWords<F> {
             let Some(word) = self.word(at) else {
                 continue;
             };
+            let value = write(row);
+            if value == 0 {
+                continue;
+            }
             debug_assert!(on <= of, "the rows come in the order of their places");
             while on < of {
                 past |= self.keep(on, now);
                 (on, now) = (on.wrapping_add(1), 0);
             }
-            let value = write(row);
             word.store(value, Ordering::Release);
-            if value != 0 {
-                now |= bit;
-            }
+            now |= bit;
         }
         // The far places are walked where a row stands past the near ones, or a walk before named
         // one there.
@@ -441,18 +443,37 @@ impl<F: FarPlaces> FilterVerdicts<F> {
         unsafe { RowWords::lie_over(addr_of_mut!((*at.as_ptr()).0), far) };
     }
 
-    /// Write the word of every row of `rows`, the filters' rows in slot order
-    /// (`SessionTables::kept_write_filter_rows`), `read` reading what the rest of the session
-    /// says of the row, handed the verdict the row's word was last written with (`None` where
-    /// none was), and no word where a row was let go of. Under the session's lock, before
+    /// Whether a walk ([`Self::publish`]) writes the word of `filter`: always where a verdict was
+    /// `asked` for, and else where the filter is one of the first ([`NEAR_ROWS`]) or has its word.
+    /// The words of the others lie on pages of their own, which the walk of a hold's let-go takes for
+    /// no filter whose verdict nobody read yet: the first that asks for it has it judged.
+    #[inline]
+    pub fn writes(&self, filter: WriteFilterHandle, asked: bool) -> bool {
+        asked
+            || !HAS_FAR
+            || filter.place() < NEAR_ROWS
+            || (names_past(&self.0.past) && self.0.of(filter, PUBLISHED).is_some())
+    }
+
+    /// Write the word of every row of `rows` this writes (`asked`, [`Self::writes`]), the filters'
+    /// rows in slot order (`SessionTables::kept_write_filter_rows`), `read` reading what the rest of
+    /// the session says of the row, handed the verdict the row's word was last written with (`None`
+    /// where none was), and no word where a row was let go of. `each` is handed every row, whether
+    /// or not its word is written. Under the session's lock, before
     /// it is let go of, so a reader that finds the session held by a later holder reads at least
     /// what this wrote.
     pub fn publish<'r, Key: KeyBacking + 'r>(
         &self,
         rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
+        asked: bool,
+        mut each: impl FnMut(&WriteFilterRow<Key>),
         mut read: impl FnMut(&WriteFilterRow<Key>, Option<RowVerdict>) -> RowVerdict,
     ) {
         self.0.publish(rows, |filter, row| {
+            each(row);
+            if !self.writes(filter, asked) {
+                return 0;
+            }
             let before = self.0.of(filter, PUBLISHED).map(verdict_of);
             let verdict = read(row, before);
             let mut word = generation_of(filter) | PUBLISHED | way_bits(row);
@@ -649,13 +670,18 @@ mod ways {
             unsafe { RowWords::lie_over(addr_of_mut!((*at.as_ptr()).0), far) };
         }
 
-        /// Write the plain way of every row of `rows`, and none where a row keeps none or was let
-        /// go of, as [`FilterVerdicts::publish`] writes.
+        /// Write the plain way of every row of `rows` whose filter `writes` answers for
+        /// ([`FilterVerdicts::writes`]), and none where a row keeps none or was let go of, as
+        /// [`FilterVerdicts::publish`] writes.
         pub fn publish<'r, Key: KeyBacking + 'r>(
             &self,
             rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
+            writes: impl Fn(WriteFilterHandle) -> bool,
         ) {
             self.0.publish(rows, |filter, row| {
+                if !writes(filter) {
+                    return 0;
+                }
                 row.plain_params()
                     .and_then(|params| way_word(&params))
                     .map_or(0, |word| generation_of(filter) | word)

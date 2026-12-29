@@ -272,6 +272,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_face_writes)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_up_wires)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_reach)");
+    println!("cargo:rustc-check-cfg=cfg(wz_two_ways)");
     println!("cargo:rustc-check-cfg=cfg(wz_reaches)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_face_sets)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_sets)");
@@ -292,7 +293,6 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
-    println!("cargo:rustc-check-cfg=cfg(wz_answers_go_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_peer_progress)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_end_apart)");
@@ -780,13 +780,6 @@ fn main() {
             println!("cargo:rustc-cfg=wz_replies_by_link");
         }
     }
-    // An answer longer than its link's room goes on from the fragment that found none as its maker comes
-    // back with it (`Session::answer_sender`): where a program can wait for that room, and the sends
-    // beside it come back to a link that keeps such a chain. The one link of a session of one thread
-    // is waited for under its place, where no maker could.
-    if owes_answers && !one_link && set("CARGO_FEATURE_REPLAY_CACHE") {
-        println!("cargo:rustc-cfg=wz_answers_go_on");
-    }
     // A send that may not be dropped and waits with nothing held waits for as long as each link's peer
     // takes what it was sent (`Session::progress_left_us`): where the session answers queries, and
     // where a stack may leave its links owing and their send places are held apart from what the
@@ -802,8 +795,8 @@ fn main() {
     if peer_progress || set("CARGO_FEATURE_LINK_SETTINGS") {
         println!("cargo:rustc-cfg=wz_links_end_apart");
     }
-    // A link that a message that may be dropped waited for in vain keeps what its peer had still to
-    // take then, until which no such message waits for it again (`PeerProgress::falls_behind`): read
+    // A link that a message that may be dropped waited for in vain keeps where its peer took one
+    // message more, until which none waits for it again (`PeerProgress::falls_behind`): read
     // under a send place held apart from what the session's lock and a lock of every send hold.
     if peer_progress && pushes && links_owe && (plans || !threads) {
         println!("cargo:rustc-cfg=wz_drop_marks");
@@ -944,10 +937,15 @@ fn main() {
     // legs go out past its take reads its faces from the kept set (`Session::faces_reached`). A put
     // that goes both on a link and to a group is given its number under that take
     // (`Session::number_both_ways`).
+    let two_ways = pushes && set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_GROUP_LINK_ONCE");
+    if two_ways {
+        // A build that joins no group, or puts nothing, says nothing two ways.
+        println!("cargo:rustc-cfg=wz_two_ways");
+    }
     let asks_in_take = queries && !request_after_take;
     let puts_on_wires = pushes
         && (set("CARGO_FEATURE_PUBLISH_TARGETS")
-            || set("CARGO_FEATURE_GROUP_LINK_ONCE")
+            || two_ways
             || !(face_places || send_lock)
             || (!face_places
                 && set("CARGO_FEATURE_LISTEN")

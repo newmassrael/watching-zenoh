@@ -766,6 +766,24 @@ pub(crate) use wz_capi_port::lent;
     feature = "call-cause"
 ))]
 pub mod link_cause;
+// Why the last call that failed on a thread failed: a record each thread has of its own, which a
+// kernel gives an image no place for.
+// A wz door (`zext.h`) of the unstable surface reads it.
+#[cfg(feature = "call-cause")]
+pub mod call_cause;
+// What came of one endpoint of a session, tried and not up among them: a wz door (`zext.h`) of the
+// unstable surface, of the same table of causes.
+#[cfg(feature = "call-cause")]
+pub mod session_endpoint;
+#[cfg(all(
+    feature = "call-cause",
+    feature = "multi-thread",
+    not(any(unix, windows))
+))]
+compile_error!(
+    "`call-cause` keeps a record for each thread, which this target gives a library no place for: \
+     build it without `multi-thread`, or leave `call-cause` out"
+);
 // Which end opened each link of a session and whether its declarations are synced: wz doors
 // (`zext.h`) of the unstable surface, read beside pico's link through the session.
 #[cfg(feature = "link-facts")]
@@ -1035,7 +1053,6 @@ mod sim_world;
     feature = "connectivity",
     feature = "time-base",
     feature = "config-policy",
-    feature = "config-limits",
     any(
         all(
             feature = "multi-thread",
@@ -1048,7 +1065,8 @@ mod sim_world;
             feature = "segment-sender",
             feature = "transfer-sender",
             feature = "replay-cache",
-            feature = "link-facts"
+            feature = "link-facts",
+            feature = "config-limits"
         )
     )
 ))]
@@ -1073,7 +1091,6 @@ mod world_time;
     feature = "connectivity",
     feature = "time-base",
     feature = "config-policy",
-    feature = "config-limits",
     feature = "advanced",
     feature = "query",
     feature = "replay-cache"

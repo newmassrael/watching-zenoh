@@ -1198,7 +1198,8 @@ prepared-group-puts = []
 # A put or a delete the session sends both on a link and to a group told once by a node that hears it
 # both ways (`src/engine/two_ways.rs`), for a session whose policy of the same name is on: one number
 # goes on both copies, and of a node the session hears both ways the copy that comes first is handed
-# on. Off, no message carries a number and each copy is handed on, as zenoh-pico hands them.
+# on. Off, no message carries a number and each copy is handed on, as zenoh-pico hands them. A build
+# that joins no group or puts nothing has nothing of it (`build.rs`, `wz_two_ways`).
 group-link-once = [
     "multicast-beside-unicast",
     "wz-session-core/group-link-once",
@@ -1349,8 +1350,9 @@ link-tls-psk = [
     "wz-session-core/carries-tls-psk-at-link",
 ]
 # The `tls/` link of a pre-shared key on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256,
-# in place of TLS 1.3's exchange (`wz-tls-mbedtls`'s `psk-legacy-suite`), for a peer that speaks
-# no other: the same material and the same endpoints, and neither end meets an end of the default.
+# beside TLS 1.3's exchange (`wz-tls-mbedtls`'s `psk-legacy-suite`), for a peer that speaks no
+# other: taken by a link whose material says so (`TlsPsk::takes_tls12`). Off, such material is
+# refused.
 link-tls-psk-legacy-suite = ["link-tls-psk", "wz-tls-mbedtls/psk-legacy-suite"]
 # A `dtls/` link: datagrams sealed by DTLS 1.2 (RFC 6347) with the pre-shared key its endpoint
 # states (`tls::dtls::HostDtls`), dialled and listened on beside the host's links
@@ -1520,6 +1522,10 @@ link-facts = [
     "wz-session-mcu?/link-loss-count",
     "wz-runtime-coop/link-loss-count",
 ]
+# Why each endpoint of a session came to no link, with the number its stack gave, and how often it was
+# tried (`Session::endpoint_facts`): a row of sixteen bytes for each endpoint, in the session's
+# state. Off by default: a build without it keeps and reads none of it.
+call-cause = ["wz-capi-port/call-cause", "wz-session-core/call-cause"]
 # What a session counted since its open, read with no callback (`Session::session_counts`): the
 # transport counters of every link it held and every join of a group, those up and those let go of
 # (`wz-runtime-coop`'s `lifetime-counts`, a join's retired where its end is read), the messages and
@@ -2148,6 +2154,9 @@ link-socket-place = "upstream: zenoh's links are placed by three keys of their e
 listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."
 session-close-ingress = "use: A supervisor of a plant closes or resets the sessions a node holds with one peer, and reads what it holds, from its own session and by the node's grant, with no program on the node written for it."
 replay-cache = "use: A subscriber that arrives late is given what a publisher last sent, and what the publisher sends while it answers comes behind that answer."
+group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
+link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made

@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! Why the last call that failed on a thread failed (feature `call-cause`): one record for each
+//! thread, which every export that answers a negative code writes and one that succeeds leaves as it
+//! was.
+//!
+//! An export's answer is seen at its boundary ([`answered`]), where the code alone is known. What a
+//! code does not say, the table that turned the refusal into that code says beside it
+//! ([`because`]): it is kept on the thread until the boundary that answers the code takes it.
+//!
+//! The program's callback starts with no record, and what its thread had is put back once it
+//! returns ([`in_callback`]), so a program reads the same whether a thread of the library or a step
+//! of its own runs the callback.
+
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use wz_platform::os::ThreadWords;
+use wz_session_core::link::LinkCauseKind;
+
+use crate::link_cause::zext_cause_kind_t;
+use crate::result::{
+    ZResult, ZEXT_ERR_CLOSE_PENDING, ZEXT_ERR_SESSION_CLOSING, ZEXT_ERR_SESSION_NOT_STARTED,
+    Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+};
+use crate::sized::{Out, SizedOut};
+
+/// The parts of a record: its number, the links lost, the system's number, and the code, the kind
+/// and the slot in one.
+const PARTS: usize = 4;
+
+/// The words of a thread that hold [`PARTS`] parts of 32 bits.
+const WORDS: usize = (PARTS * size_of::<u32>()).div_ceil(size_of::<usize>());
+
+/// Each thread's last failure.
+static LAST: ThreadWords<WORDS> = ThreadWords::new();
+
+/// What the code a thread is about to answer does not say, the number of its record unused.
+static NOTED: ThreadWords<WORDS> = ThreadWords::new();
+
+/// Whether a call failed on any thread of the process: until one has, no thread's record is read
+/// around a callback.
+static ANY: AtomicBool = AtomicBool::new(false);
+
+/// What a refusal says beside its code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Why {
+    pub(crate) kind: LinkCauseKind,
+    /// The system's own number, 0 for none.
+    pub(crate) native: i32,
+    /// The links and groups that did not take a write.
+    pub(crate) links_lost: u32,
+    /// The first of them, `None` where none is told.
+    pub(crate) slot: Option<u8>,
+}
+
+impl Why {
+    /// `kind` with the system's number `native`.
+    #[cfg(windows)]
+    pub(crate) const fn with_native(kind: LinkCauseKind, native: i32) -> Self {
+        let mut why = Self::of(kind);
+        why.native = native;
+        why
+    }
+
+    /// A kind with no number and no link.
+    pub(crate) const fn of(kind: LinkCauseKind) -> Self {
+        Self {
+            kind,
+            native: 0,
+            links_lost: 0,
+            slot: None,
+        }
+    }
+}
+
+/// A thread's record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Failure {
+    /// How many calls failed on the thread, wrapping.
+    pub(crate) serial: u32,
+    /// The code the last of them answered, 0 where none failed.
+    pub(crate) result: ZResult,
+    pub(crate) why: Why,
+}
+
+impl Failure {
+    /// The words a thread keeps it in: all zero for the record of no failure, which is what a
+    /// thread that never wrote its words reads.
+    fn to_words(self) -> [usize; WORDS] {
+        let [code] = self.result.to_ne_bytes();
+        // The slot is kept inverted, so no slot, which has no number of its own, is zero.
+        let slot = !self.why.slot.unwrap_or(u8::MAX);
+        let parts = [
+            self.serial,
+            self.why.links_lost,
+            u32::from_ne_bytes(self.why.native.to_ne_bytes()),
+            u32::from_ne_bytes([code, self.why.kind.code(), slot, 0]),
+        ];
+        let mut words = [0; WORDS];
+        for (word, parts) in words.iter_mut().zip(parts.chunks(PARTS.div_ceil(WORDS))) {
+            let mut bytes = [0; size_of::<usize>()];
+            for (into, part) in bytes.chunks_exact_mut(size_of::<u32>()).zip(parts) {
+                into.copy_from_slice(&part.to_ne_bytes());
+            }
+            *word = usize::from_ne_bytes(bytes);
+        }
+        words
+    }
+
+    /// The record its words hold.
+    fn of_words(words: [usize; WORDS]) -> Self {
+        let mut parts = [0u32; PARTS];
+        for (parts, word) in parts.chunks_mut(PARTS.div_ceil(WORDS)).zip(words) {
+            let bytes = word.to_ne_bytes();
+            for (part, from) in parts.iter_mut().zip(bytes.chunks_exact(size_of::<u32>())) {
+                let mut whole = [0; size_of::<u32>()];
+                whole.copy_from_slice(from);
+                *part = u32::from_ne_bytes(whole);
+            }
+        }
+        let [serial, links_lost, native, packed] = parts;
+        let [code, kind, slot, _] = packed.to_ne_bytes();
+        let slot = !slot;
+        Self {
+            serial,
+            result: ZResult::from_ne_bytes([code]),
+            why: Why {
+                kind: LinkCauseKind::from_code(kind).unwrap_or(LinkCauseKind::Other),
+                native: i32::from_ne_bytes(native.to_ne_bytes()),
+                links_lost,
+                slot: (slot != u8::MAX).then_some(slot),
+            },
+        }
+    }
+}
+
+/// Why the last call that failed on a thread failed (`zext_call_get_cause`). Sized by the program:
+/// a later build appends its fields at the end, and the door writes no further than `struct_size`.
+/// 24 bytes on every target.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct zext_call_cause_t {
+    /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
+    /// wrote.
+    pub struct_size: usize,
+    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_size: [u8; 8 - size_of::<usize>()],
+    /// How many calls failed on the thread, wrapping.
+    pub serial: u32,
+    /// The system's own number for it, 0 for none.
+    pub native: i32,
+    /// The links and groups that did not take the write.
+    pub links_lost: u32,
+    /// The code the call answered, 0 where none failed.
+    pub result: ZResult,
+    /// `ZEXT_LINK_CAUSE_*` or `ZEXT_CAUSE_*`.
+    pub kind: zext_cause_kind_t,
+    /// The first link that failed, `ZEXT_LINK_SLOT_NONE` for none.
+    pub slot: u8,
+    /// Zero.
+    pub reserved: u8,
+}
+
+// The layout `zext.h` declares, the same on every target.
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(zext_call_cause_t, serial) == 8);
+    assert!(offset_of!(zext_call_cause_t, native) == 12);
+    assert!(offset_of!(zext_call_cause_t, links_lost) == 16);
+    assert!(offset_of!(zext_call_cause_t, result) == 20);
+    assert!(offset_of!(zext_call_cause_t, kind) == 21);
+    assert!(offset_of!(zext_call_cause_t, slot) == 22);
+    assert!(size_of::<zext_call_cause_t>() == 24);
+};
+
+// SAFETY: `#[repr(C)]`, `struct_size` first. The base is the whole struct: no program was sized
+// before any of its fields.
+unsafe impl SizedOut for zext_call_cause_t {
+    const BASE: usize = size_of::<Self>();
+}
+
+impl zext_call_cause_t {
+    /// `failure` in a struct of this build's size.
+    fn of(failure: Failure) -> Self {
+        Self {
+            struct_size: size_of::<Self>(),
+            reserved_size: [0; 8 - size_of::<usize>()],
+            serial: failure.serial,
+            native: failure.why.native,
+            links_lost: failure.why.links_lost,
+            result: failure.result,
+            kind: failure.why.kind.code(),
+            // `ZEXT_LINK_SLOT_NONE`.
+            slot: failure.why.slot.unwrap_or(u8::MAX),
+            reserved: 0,
+        }
+    }
+}
+
+/// Write why the last call that failed on the calling thread failed into `out`.
+///
+/// `Z_OK`, `out` written no further than its `struct_size`, also where no call failed, which reads
+/// `result` 0; `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a `struct_size` short of the struct.
+/// None of its answers is written to the record.
+///
+/// # Safety
+/// `out` is null or a struct of `struct_size` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_call_get_cause(out: *mut zext_call_cause_t) -> ZResult {
+    // Not `crate::ffi::guarded`, which would write a refusal of this call over what it reads.
+    match Out::of(out) {
+        Ok(out) => {
+            out.put(&zext_call_cause_t::of(last()));
+            Z_OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// What an export answers, its failure written to the thread's record. A success costs the reading
+/// of the code's sign.
+#[inline(always)]
+pub(crate) fn answered(code: ZResult) -> ZResult {
+    if code < 0 {
+        failed(code);
+    }
+    code
+}
+
+/// `code`, answered for the reason `why`, which the code does not say: the thread's record tells it
+/// if the export that is running answers that code.
+#[cold]
+#[inline(never)]
+pub(crate) fn because(code: ZResult, why: Why) -> ZResult {
+    // A thread the system gives no place keeps no record either: its failures read as none.
+    let _ = NOTED.write(
+        Failure {
+            serial: 0,
+            result: code,
+            why,
+        }
+        .to_words(),
+    );
+    code
+}
+
+/// An export answers `code`: the thread's next failure, for the reason noted with the code, or the
+/// one the code has by itself.
+#[cold]
+#[inline(never)]
+fn failed(code: ZResult) {
+    let noted = Failure::of_words(NOTED.read());
+    if noted.result != 0 {
+        let _ = NOTED.write([0; WORDS]);
+    }
+    let why = if noted.result == code {
+        noted.why
+    } else {
+        Why::of(kind_of(code))
+    };
+    let _ = LAST.write(
+        Failure {
+            serial: last().serial.wrapping_add(1),
+            result: code,
+            why,
+        }
+        .to_words(),
+    );
+    ANY.store(true, Ordering::Relaxed);
+}
+
+/// The kind a code has by itself: the one cause most of the calls that answer it share, and
+/// `Unstated` for a code that says all there is.
+fn kind_of(code: ZResult) -> LinkCauseKind {
+    match code {
+        Z_ERR_SYSTEM_OUT_OF_MEMORY => LinkCauseKind::NoMemory,
+        Z_ERR_ENTITY_UNKNOWN => LinkCauseKind::StaleHandle,
+        Z_ERR_SESSION_CLOSED
+        | ZEXT_ERR_SESSION_NOT_STARTED
+        | ZEXT_ERR_SESSION_CLOSING
+        | ZEXT_ERR_CLOSE_PENDING => LinkCauseKind::WrongState,
+        Z_ERR_TRANSPORT_TX_FAILED => LinkCauseKind::Other,
+        _ => LinkCauseKind::Unstated,
+    }
+}
+
+/// The calling thread's last failure.
+pub(crate) fn last() -> Failure {
+    Failure::of_words(LAST.read())
+}
+
+/// Run a callback of the program's with no failure on its thread's record, and put back what the
+/// thread had. While no call of the process has failed nothing is read of the thread.
+#[inline(always)]
+pub(crate) fn in_callback(call: impl FnOnce()) {
+    let before = if ANY.load(Ordering::Relaxed) {
+        set_aside()
+    } else {
+        [0; WORDS]
+    };
+    call();
+    if ANY.load(Ordering::Relaxed) {
+        put_back(before);
+    }
+}
+
+/// The calling thread's record, which reads as none after.
+#[cold]
+#[inline(never)]
+fn set_aside() -> [usize; WORDS] {
+    let before = LAST.read();
+    put_back([0; WORDS]);
+    before
+}
+
+/// The calling thread's record as `before`, written only where it is another: a thread on which
+/// nothing failed takes no place of its own for it.
+#[cold]
+#[inline(never)]
+fn put_back(before: [usize; WORDS]) {
+    if LAST.read() != before {
+        let _ = LAST.write(before);
+    }
+}
+
+/// Give the host the places of the records back.
+///
+/// # Safety
+/// The library's image is being unloaded: no export and no callback runs, and none runs after.
+#[cfg(windows)]
+pub(crate) unsafe fn let_go_at_unload() {
+    // SAFETY: the caller's.
+    unsafe {
+        LAST.let_go();
+        NOTED.let_go();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ffi::{guarded, InCallback};
+    use crate::result::{Z_EINVAL, Z_ERR_NULL};
+    use crate::sized::a_short_struct_is_refused_untouched;
+
+    // Each test's record starts as none, and is put back after, by what a callback's does
+    // (`in_callback`), so it needs no thread of its own.
+
+    /// What the door writes for the calling thread.
+    fn told() -> zext_call_cause_t {
+        let mut out = zext_call_cause_t::of(Failure::of_words([usize::MAX; WORDS]));
+        // SAFETY: `out` is this function's and of the size it states.
+        assert_eq!(unsafe { zext_call_get_cause(&mut out) }, Z_OK);
+        out
+    }
+
+    /// The door tells every part of the thread's last failure, none as a result 0 with no link, and
+    /// neither a NULL nor a struct a byte short, which it refuses untouched, is a failure of the
+    /// thread's. Turned red by a part told from another, or by a refusal of the door's that writes
+    /// the record it reads.
+    #[test]
+    fn the_door_tells_the_threads_last_failure_and_records_none_of_its_own() {
+        in_callback(|| {
+            let none = told();
+            assert_eq!((none.serial, none.result), (0, 0));
+            assert_eq!((none.kind, none.native), (0, 0));
+            assert_eq!((none.links_lost, none.slot), (0, u8::MAX));
+            let why = Why {
+                kind: LinkCauseKind::SendRoom,
+                native: -11,
+                links_lost: 2,
+                slot: Some(0),
+            };
+            guarded(|| because(Z_ERR_TRANSPORT_TX_FAILED, why));
+            let failed = told();
+            assert_eq!(
+                (failed.serial, failed.result),
+                (1, Z_ERR_TRANSPORT_TX_FAILED)
+            );
+            assert_eq!((failed.kind, failed.native), (65, -11));
+            assert_eq!((failed.links_lost, failed.slot), (2, 0));
+            assert_eq!((failed.struct_size, failed.reserved), (24, 0));
+            a_short_struct_is_refused_untouched(
+                // SAFETY: the helper's struct.
+                |out| unsafe { zext_call_get_cause(out) },
+                Z_EINVAL,
+            );
+            // SAFETY: a null is refused.
+            assert_eq!(
+                unsafe { zext_call_get_cause(core::ptr::null_mut()) },
+                Z_ERR_NULL
+            );
+            assert_eq!(told(), failed);
+        });
+    }
+
+    /// A record keeps every part of a failure in a thread's words, the parts at their ends among
+    /// them, and words no thread wrote read as no failure. Turned red by two parts in one place, a
+    /// slot 0 read as none, or none read as a slot.
+    #[test]
+    fn a_failure_reads_back_as_it_was_written() {
+        let none = Failure {
+            serial: 0,
+            result: 0,
+            why: Why::of(LinkCauseKind::Unstated),
+        };
+        assert_eq!(Failure::of_words([0; WORDS]), none);
+        assert_eq!(none.to_words(), [0; WORDS]);
+        for (serial, native, links_lost, slot) in [
+            (1, 0, 0, None),
+            (u32::MAX, i32::MIN, 1, Some(0)),
+            (7, -1, u32::MAX, Some(254)),
+            (0, i32::MAX, 2, Some(9)),
+        ] {
+            let failure = Failure {
+                serial,
+                result: ZResult::MIN,
+                why: Why {
+                    kind: LinkCauseKind::Other,
+                    native,
+                    links_lost,
+                    slot,
+                },
+            };
+            assert_eq!(Failure::of_words(failure.to_words()), failure);
+        }
+    }
+
+    /// An export that fails writes its code and counts it, one that succeeds or answers a positive
+    /// number leaves the record as it was. Turned red by a success that clears the record, or a
+    /// failure not counted. That a thread's record is its own is the system tests'
+    /// (`tests/system/files/call_cause.rs`).
+    #[test]
+    fn a_failure_is_counted_and_a_success_leaves_it() {
+        in_callback(|| {
+            assert_eq!(last().result, 0, "nothing failed yet");
+            assert_eq!(guarded(|| Z_EINVAL), Z_EINVAL);
+            let first = last();
+            assert_eq!((first.serial, first.result), (1, Z_EINVAL));
+            assert_eq!(first.why, Why::of(LinkCauseKind::Unstated));
+            assert_eq!(guarded(|| Z_OK), Z_OK);
+            assert_eq!(guarded(|| 1), 1);
+            assert_eq!(last(), first);
+            guarded(|| Z_EINVAL);
+            assert_eq!(
+                last().serial,
+                2,
+                "a second failure of the same code is another"
+            );
+        });
+    }
+
+    /// What a table says beside a code is told of the export that answers that code, once: another
+    /// code's failure does not take it, and neither does the next of the same code. Turned red by a
+    /// reason kept past the export it was given in.
+    #[test]
+    fn a_reason_is_told_with_its_own_code_and_once() {
+        in_callback(|| {
+            let why = Why {
+                kind: LinkCauseKind::SendRoom,
+                native: 11,
+                links_lost: 2,
+                slot: Some(0),
+            };
+            let refuse = || guarded(|| because(Z_ERR_TRANSPORT_TX_FAILED, why));
+            assert_eq!(refuse(), Z_ERR_TRANSPORT_TX_FAILED);
+            assert_eq!(last().why, why);
+            guarded(|| Z_ERR_TRANSPORT_TX_FAILED);
+            assert_eq!(last().why, Why::of(LinkCauseKind::Other));
+            guarded(|| {
+                because(Z_ERR_TRANSPORT_TX_FAILED, why);
+                Z_EINVAL
+            });
+            assert_eq!(last().why, Why::of(LinkCauseKind::Unstated));
+            guarded(|| Z_ERR_TRANSPORT_TX_FAILED);
+            assert_eq!(
+                last().why,
+                Why::of(LinkCauseKind::Other),
+                "not the older reason"
+            );
+        });
+    }
+
+    /// A callback starts with no failure, reads its own, and leaves the thread what it had before,
+    /// nested ones too, and one on a thread that failed nothing leaves none. Turned red by a
+    /// callback that reads the caller's failure, or whose failure outlives it.
+    #[test]
+    fn a_callback_reads_its_own_failures_and_leaves_the_threads() {
+        in_callback(|| {
+            InCallback::run(|| {
+                guarded(|| Z_EINVAL);
+                assert_eq!(last().serial, 1);
+            });
+            assert_eq!(last().serial, 0, "a callback's failure is not the thread's");
+            guarded(|| Z_ERR_SESSION_CLOSED);
+            let outside = last();
+            InCallback::run(|| {
+                assert_eq!(last().result, 0, "a callback starts with none");
+                guarded(|| Z_EINVAL);
+                let inside = last();
+                InCallback::run(|| {
+                    assert_eq!(last().result, 0);
+                    guarded(|| Z_ERR_ENTITY_UNKNOWN);
+                    assert_eq!(last().why.kind, LinkCauseKind::StaleHandle);
+                });
+                assert_eq!(last(), inside);
+            });
+            assert_eq!(last(), outside);
+        });
+    }
+}

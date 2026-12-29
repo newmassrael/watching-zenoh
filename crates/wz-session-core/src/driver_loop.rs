@@ -428,7 +428,8 @@ pub enum IterationEvent<'a, 'f> {
     /// declaration of the peer's may have been among them ([`crate::sn::GapEnd`]): fired before the
     /// frame that showed the jump is read, at every such jump. Whoever keeps what the peer declared
     /// reads it from here on as missing one, which reaches every entity
-    /// (`crate::slot_observer::SlotObserverOf::miss_declarations_among`), until the link is gone.
+    /// (`crate::slot_observer::SlotObserverOf::miss_declarations_among`), until the peer said again
+    /// what it declares (`crate::reask`) or the link is gone.
     /// Ungated, as the others. `Copy`.
     DeclarationsMissed,
     /// R311y784 — a multicast group peer left, by its own Close or by lease
@@ -473,10 +474,11 @@ pub enum IterationEvent<'a, 'f> {
     /// consumer's match — stays feature-independent; only the producer (the
     /// shared RX dispatch SSOT) is `session-multicast`-gated. `Copy`.
     MulticastPeerArrived(crate::face_table::PeerFacts),
-    /// A group's member that had been let go of while it stood, and was met again, was heard by a
-    /// JOIN at which what it declared is to be asked for
+    /// A group's member was heard by a JOIN at which what it declared is to be asked for, being owed
     /// (`crate::multicast_dispatch::MulticastDispatcher::asks_returned`): after its arrival is
-    /// told, and at JOINs after it until its answer was heard. Ungated, as the others. `Copy`.
+    /// told, and at JOINs after it until its answer was heard; or one at which the last ask is to be
+    /// ended (`crate::multicast_dispatch::MulticastDispatcher::ends_ask`), no member owing it an
+    /// answer. Ungated, as the others. `Copy`.
     MulticastPeerReturned,
     /// A node's JOIN was turned away for want of a row in the group's member table
     /// (`crate::multicast_dispatch::JoinRefuse::PeerTableFull`): nothing the node sends is heard

@@ -923,13 +923,13 @@ static int result(struct wz_tls_session *s, int rc)
 	}
 }
 
-#if defined(WZ_TLS_TLS12_PSK)
-/* The one suite a session of a pre-shared key on TLS 1.2 offers and takes. */
+#if defined(WZ_TLS_DTLS)
+/* The one suite a session of a pre-shared key on TLS 1.2 alone offers and takes. */
 static const int psk_suites[] = { MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256, 0 };
 
 /* A session of a pre-shared key on TLS 1.2 alone, RFC 4279's exchange of the key and its one
- * suite (`config/wz_tls_mbedtls_config.h`): a datagram session's, and a stream session's of the
- * legacy suite. A server that has the key configured requires the identity a client names to be
+ * suite (`config/wz_tls_mbedtls_config.h`): a datagram session's. A server that has the key
+ * configured requires the identity a client names to be
  * its own (`vendor/mbedtls/library/ssl_tls12_server.c` @
  * `static int ssl_parse_client_psk_identity(`). */
 static void conf_tls12_psk(struct wz_tls_session *s)
@@ -941,15 +941,15 @@ static void conf_tls12_psk(struct wz_tls_session *s)
 #endif
 
 #if defined(WZ_TLS_DTLS)
-/* A cookie (RFC 6347 section 4.2.1) is the second it was made at on the session's clock, four
- * bytes, and an HMAC-SHA-256 of that stamp and the client's transport address cut to 28 bytes: the
+/* A cookie (RFC 6347 section 4.2.1) is the millisecond it was made at on the session's clock, four
+ * bytes a port reads to order the hellos of one address (`hello_stamp`, `src/datagram.rs`), and an HMAC-SHA-256 of that stamp and the client's transport address cut to 28 bytes: the
  * form of the library's own cookies (`vendor/mbedtls/library/ssl_cookie.c` @ `COOKIE_LEN`), whose
  * stamp is a count of cookies made in a build without `MBEDTLS_HAVE_TIME` and is a time here. */
 #define COOKIE_MAC_LEN 28
 #define COOKIE_LEN (4 + COOKIE_MAC_LEN)
-/* How long a cookie is taken back, in seconds of the session's clock: the library's default
+/* How long a cookie is taken back, in milliseconds of the session's clock: the library's default
  * (`MBEDTLS_SSL_COOKIE_TIMEOUT`), which it reads as seconds where it has the time. */
-#define COOKIE_LIFE_S 60u
+#define COOKIE_LIFE_MS 60000u
 #define COOKIE_ALG PSA_ALG_TRUNCATED_MAC(PSA_ALG_HMAC(PSA_ALG_SHA_256), COOKIE_MAC_LEN)
 
 struct wz_tls_cookies {
@@ -1043,10 +1043,10 @@ static uint32_t stamp_get(const unsigned char *at)
 	       (uint32_t)at[3];
 }
 
-/* The seconds of the session's clock, read through the context of the call under way. */
-static uint32_t cookie_now_s(const struct wz_tls_session *s)
+/* The milliseconds of the session's clock, read through the context of the call under way. */
+static uint32_t cookie_now_ms(const struct wz_tls_session *s)
 {
-	return (uint32_t)(s->now_ms(s->io.ctx) / 1000u);
+	return (uint32_t)s->now_ms(s->io.ctx);
 }
 
 /* `mbedtls_ssl_cookie_write_t` over the session `ctx`: a cookie stamped with the session's clock. */
@@ -1066,7 +1066,7 @@ static int cookie_write(void *ctx, unsigned char **p, unsigned char *end,
 	if (end < *p || (size_t)(end - *p) < COOKIE_LEN) {
 		return MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL;
 	}
-	stamp_put(*p, cookie_now_s(s));
+	stamp_put(*p, cookie_now_ms(s));
 	len = cookie_input(in, *p, cli_id, cli_id_len);
 	st = psa_mac_compute(s->cookie_key, COOKIE_ALG, in, len, *p + 4, COOKIE_MAC_LEN, &mac_len);
 	if (st != PSA_SUCCESS || mac_len != COOKIE_MAC_LEN) {
@@ -1077,7 +1077,7 @@ static int cookie_write(void *ctx, unsigned char **p, unsigned char *end,
 }
 
 /* `mbedtls_ssl_cookie_check_t` over the session `ctx`: 0 for a cookie this key made for
- * `cli_id` no more than `COOKIE_LIFE_S` seconds ago on the session's clock, -1 for any other. A
+ * `cli_id` no more than `COOKIE_LIFE_MS` milliseconds ago on the session's clock, -1 for any other. A
  * stamp ahead of the clock reads as one made long ago. */
 static int cookie_check(void *ctx, const unsigned char *cookie, size_t clen,
 			const unsigned char *cli_id, size_t cli_id_len)
@@ -1098,7 +1098,7 @@ static int cookie_check(void *ctx, const unsigned char *cookie, size_t clen,
 	    PSA_SUCCESS) {
 		return -1;
 	}
-	if ((uint32_t)(cookie_now_s(s) - stamp_get(cookie)) > COOKIE_LIFE_S) {
+	if ((uint32_t)(cookie_now_ms(s) - stamp_get(cookie)) > COOKIE_LIFE_MS) {
 		return -1;
 	}
 	return 0;
@@ -1260,24 +1260,34 @@ static void conf_datagram_psk(struct wz_tls_session *s, const struct wz_tls_open
 #endif
 
 #if defined(WZ_TLS_PSK)
-/* A stream session of a pre-shared key. By default TLS 1.3 with the ephemeral exchange beside the
+/* A stream session of a pre-shared key: TLS 1.3 with the ephemeral exchange beside the
  * key (`psk_dhe_ke`) as its one mode, so a client offers no other and a server takes no other: a
  * hello of the key alone finds no mode and is refused before its binder is read, and no session
  * of a key falls back to a certificate's. A server that has the key configured requires the
  * identity a client names to be its own (`vendor/mbedtls/library/ssl_tls13_server.c` @
- * `static int ssl_tls13_offered_psks_check_identity_match(`). A build of the legacy suite
- * (WZ_TLS_PSK_LEGACY) runs it on TLS 1.2 and that suite alone instead, so neither end of it meets
- * an end of the default. */
-static void conf_stream_psk(struct wz_tls_session *s)
+ * `static int ssl_tls13_offered_psks_check_identity_match(`).
+ *
+ * A key that asks for TLS 1.2 too (`tls12`) offers and takes it beside TLS 1.3, on the library's
+ * one suite of it. Two ends that speak TLS 1.3 never meet on TLS 1.2: a server takes the highest
+ * version a hello offers, and tells of itself in the random of a TLS 1.2 answer, for which a
+ * client that offered TLS 1.3 ends the handshake (RFC 8446 section 4.1.3,
+ * `vendor/mbedtls/library/ssl_tls13_client.c` @
+ * `static int ssl_tls13_is_downgrade_negotiation(`). */
+static void conf_stream_psk(struct wz_tls_session *s, const struct wz_tls_psk *psk)
 {
+	mbedtls_ssl_protocol_version least = MBEDTLS_SSL_VERSION_TLS1_3;
+
 #if defined(WZ_TLS_PSK_LEGACY)
-	conf_tls12_psk(s);
+	if (psk->tls12) {
+		least = MBEDTLS_SSL_VERSION_TLS1_2;
+	}
 #else
-	mbedtls_ssl_conf_min_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_3);
+	(void)psk;
+#endif
+	mbedtls_ssl_conf_min_tls_version(&s->conf, least);
 	mbedtls_ssl_conf_max_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_3);
 	mbedtls_ssl_conf_tls13_key_exchange_modes(&s->conf,
 						  MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL);
-#endif
 }
 
 /* The configuration of a session that proves a pre-shared key: the key is the proof, so no
@@ -1289,11 +1299,11 @@ static int conf_psk(struct wz_tls_session *s, const struct wz_tls_opening *how, 
 	if (how->transport == WZ_TLS_DATAGRAMS) {
 		conf_datagram_psk(s, how, endpoint);
 	} else {
-		conf_stream_psk(s);
+		conf_stream_psk(s, how->psk);
 	}
 #else
 	(void)endpoint;
-	conf_stream_psk(s);
+	conf_stream_psk(s, how->psk);
 #endif
 	return mbedtls_ssl_conf_psk(&s->conf, how->psk->key, how->psk->key_len,
 				    how->psk->identity, how->psk->identity_len);
