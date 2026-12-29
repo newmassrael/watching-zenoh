@@ -634,8 +634,9 @@ where
                             whatami,
                         }));
                     }
+                    let table = dispatcher.get(on_event.hold());
                     if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
-                        && dispatcher.get(on_event.hold()).asks_returned(src)
+                        && (table.asks_returned(src) || table.ends_ask())
                     {
                         on_event.event(IterationEvent::MulticastPeerReturned);
                     }

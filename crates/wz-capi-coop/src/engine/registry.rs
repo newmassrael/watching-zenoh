@@ -672,9 +672,13 @@ pub(super) struct TokenRoom {
     /// pending liveliness get (`TokenNews::key_room`).
     pub(super) news: wz_session_core::declare::liveliness_subscriber::TokenNews,
     /// Whether the token answers an Interest with what a group's member that returned holds
-    /// (`DirectSink::answers_a_return`): news to every row, as its loss told it gone.
+    /// (`DirectSink::answers_a_return`): its loss told it gone.
     #[cfg(feature = "group")]
     pub(super) returned: bool,
+    /// Whether it answers one with what a group's member said that this node lost, or that its loss
+    /// told gone (`DirectSink::answers_a_return`): news to every row.
+    #[cfg(feature = "group")]
+    pub(super) owed: bool,
 }
 
 #[cfg(feature = "liveliness")]
@@ -685,6 +689,8 @@ impl Default for TokenRoom {
             news: wz_session_core::declare::liveliness_subscriber::TokenNews::default(),
             #[cfg(feature = "group")]
             returned: false,
+            #[cfg(feature = "group")]
+            owed: false,
         }
     }
 }
@@ -2231,7 +2237,7 @@ fn lend_token<Abi: EngineCallbacks>(
     // What the link may have lost is news as it is said again, whatever asked for it.
     let historical = historical && !set.reask.iter().any(|reask| reask.names(named));
     #[cfg(feature = "group")]
-    let historical = historical && !room.returned;
+    let historical = historical && !room.owed;
     #[cfg(feature = "advanced")]
     let mut composed = composed;
     let came = tokens.take_token_view(
