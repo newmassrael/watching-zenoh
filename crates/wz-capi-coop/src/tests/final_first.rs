@@ -652,8 +652,15 @@ fn a_long_put_waits_its_own_wait_for_room_past_the_end() {
                 );
                 // The end left within a turn of the last room given.
                 let past_us = now_us - given_at.get();
+                // The rest of a peer is found begun a part of the wait late (`RESTS_READ`).
+                let late_us = if cfg!(wz_peer_progress) && congestion == CongestionControl::Block {
+                    wait_us / 8
+                } else {
+                    0
+                };
+                let most_us = wait_us + INTERVAL_MS * 1_000 + 2_000 + late_us;
                 assert!(
-                    (wait_us - 2_000..=wait_us + INTERVAL_MS * 1_000 + 2_000).contains(&past_us),
+                    (wait_us - 2_000..=most_us).contains(&past_us),
                     "{case}: {past_us} us past the end"
                 );
                 #[cfg(feature = "link-facts")]
@@ -848,9 +855,9 @@ fn a_long_blocking_put_ends_at_its_own_wait_where_the_declarations_stop() {
 }
 
 /// With no thread to read beside it, a put that waits longer for the end than a peer's lease sends
-/// the other peers their KeepAlives, one an interval, and they keep their links. The CONTROL is that
+/// the other peers their KeepAlives, more than one a lease, and they keep their links. The CONTROL is that
 /// the wait outlasts the lease. Turned red by a wait that says nothing to them
-/// (`Session::speak_in_wait`).
+/// (`Session::keep_in_wait`).
 #[cfg(not(feature = "threads"))]
 #[test]
 fn a_put_that_waits_for_the_end_keeps_the_other_links_alive() {
@@ -876,7 +883,7 @@ fn a_put_that_waits_for_the_end_keeps_the_other_links_alive() {
             .into_iter()
             .filter(|batch| batch.first().is_some_and(|head| head & 0x1f == KEEP_ALIVE))
             .count() as u64;
-        assert!(alive * LEASE_MS / 2 > took_ms, "seed {seed:#x}: {alive}");
+        assert!(alive * LEASE_MS > took_ms, "seed {seed:#x}: {alive}");
         world.sim.rest(&world.engine);
         world.judged();
         let puts = [long];

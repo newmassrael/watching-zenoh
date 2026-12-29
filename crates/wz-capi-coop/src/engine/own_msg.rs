@@ -90,19 +90,6 @@ where
     }
 }
 
-#[cfg(wz_peer_progress)]
-impl<L, C, Abi> OwnMsg<'_, L, C, Abi>
-where
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
-{
-    /// Whether it is a reply of the program's own thread that its link took.
-    pub(super) fn is_reply_sent(&self) -> bool {
-        matches!(self, Self::Reply(reply) if !reply.reads && reply.went.get() == Some(Ok(())))
-    }
-}
-
 impl<L, C, Abi> SendTo<C, SinkOf<L>> for OwnMsg<'_, L, C, Abi>
 where
     L: CoopLinks + 'static,

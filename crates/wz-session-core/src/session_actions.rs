@@ -7616,6 +7616,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// A count that moves with each frame and fragment of a message the link takes, and wraps: what
+    /// says of a link whose stack counts nothing of its peer that the peer still reads.
+    #[inline(never)]
+    pub fn frames_numbered(&self) -> u32 {
+        self.tx.conduits.numbered() as u32
+    }
+
     /// How many fragments left of the chain a send place of this session keeps for `sender`
     /// ([`Self::keeps_chain_for`]), `None` where none is kept for it: what a droppable message's
     /// wait for room is extended by, as upstream extends it for each fragment that went out

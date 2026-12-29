@@ -288,6 +288,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_go_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_peer_progress)");
+    println!("cargo:rustc-check-cfg=cfg(wz_links_end_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaves_answers)");
@@ -725,11 +726,17 @@ fn main() {
     if owes_answers && !one_link && set("CARGO_FEATURE_REPLAY_CACHE") {
         println!("cargo:rustc-cfg=wz_answers_go_on");
     }
-    // A send that waits with nothing held waits for as long as its link's peer takes what it was
-    // sent (`Session::progress_left_us`): a reply of the program's own thread, where such a write is
-    // made after the take that decided it, on links a stack may leave owing.
-    if owes_answers && plans && stated(LINK_OWES) == Some(true) {
+    // A send that may not be dropped and waits with nothing held waits for as long as each link's peer
+    // takes what it was sent (`Session::progress_left_us`): on links a stack may leave owing, whose
+    // send places are held apart from what the session's lock and a lock of every send hold.
+    let peer_progress =
+        send_waits && (plans || (!threads && !one_link)) && stated(LINK_OWES) == Some(true);
+    if peer_progress {
         println!("cargo:rustc-cfg=wz_peer_progress");
+    }
+    // The wait on one link of a send may end before the wait on another.
+    if peer_progress || set("CARGO_FEATURE_LINK_SETTINGS") {
+        println!("cargo:rustc-cfg=wz_links_end_apart");
     }
     // The replies of an answer wait in an open frame whose link, where each send ends in its call,
     // keeps none it has no room for: a query whose held reply was lost so is ended with no Final.

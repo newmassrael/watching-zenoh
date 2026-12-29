@@ -5945,7 +5945,9 @@ impl<
     }
 
     /// What each face's link that owes its stack the rest of a frame names to wait on, the dial
-    /// role's first. A link whose stack gives no wait is not among them.
+    /// role's first. A link whose stack gives no wait is not among them, nor is one whose stack failed
+    /// its write: it writes nothing more, and a wait for its room ends at once, again and again,
+    /// until the read that ends the link.
     #[cfg(wz_link_owes)]
     fn owing<'f, P: FacePlaces<K, N>>(&self, faces: &'f P) -> impl Iterator<Item = WaitOn> + 'f
     where
@@ -5955,7 +5957,7 @@ impl<
         faces
             .placed()
             .filter_map(|(_, place)| place.link.wire())
-            .filter(|wire| wire.owes_write())
+            .filter(|wire| wire.owes_write() && wire.write_owed_now().is_ok())
             .filter_map(|wire| wire.input_wait())
     }
 
