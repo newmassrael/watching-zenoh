@@ -3,7 +3,7 @@
 
 //! A session that dials the stand-in under `reliable-gap-reconnect`'s `until-declarations-synced`:
 //! where the stand-in says it is a peer, a jump of the reliable channel ends the link while the
-//! stand-in has not ended its initial declarations, and is taken as it comes once it has; where it
+//! stand-in declares and has not ended it, and is taken as it comes once it has; where it
 //! says it is a router, the link is settled from its start and no jump ends it. The cooperative
 //! engine tells its session the peer's final of the initial interest as it hands the Declare
 //! (`SessionLinkActions::note_peer_final_in`), which the gate of the next frame reads. The stand-in
@@ -110,13 +110,14 @@ fn a_jump_after_a_peers_initial_declarations_keeps_the_link() {
     );
 }
 
-/// While a peer has not ended its initial declarations, a jump of its reliable channel ends the
-/// link, and the frame that showed it is dropped with it: the value's other half, and the CONTROL
-/// that the stand-in's skip is a jump the gate sees.
+/// While a peer that began its initial declarations has not ended them, a jump of its reliable
+/// channel ends the link, a datagram link here, and the frame that showed it is dropped with it:
+/// the value's other half, and the CONTROL that the stand-in's skip is a jump the gate sees.
 #[test]
 fn a_jump_before_a_peers_initial_declarations_ends_the_link() {
     let router = stand_in(WhatAmI::Peer);
     let (engine, heard) = subscribed(&router);
+    router.send(Command::DeclareSubscriber(1, "demo/other"));
     router.send(Command::SkipReliable);
     router.send(Command::Push(KEY, b"x"));
     until(&engine, "the link to end at the jump", || {
