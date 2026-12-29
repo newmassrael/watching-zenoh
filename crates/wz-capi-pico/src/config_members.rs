@@ -1431,9 +1431,9 @@ fn judge_group_address(group: Value<'_>) -> Result<(), Refused> {
 /// judgement of it: a group's endpoint by the reading its join is made of, and every other by the
 /// one judgement of an open's endpoints (`crate::endpoint::checked`), which refuses the open for a
 /// text it refuses. What only the session tells (its role, `listen-port-zero`, whether its transport
-/// carries datagrams) stays the open's to refuse. One whose metadata or config zenoh does not
-/// read ([`states_its_pairs`]) is refused as zenoh refuses the document of it, where the open reads
-/// a `?` or a `#` with nothing after it as none written.
+/// carries datagrams) stays the open's to refuse. A `?` or a `#` with nothing after it is
+/// taken, as the open reads it as none written; one that writes a value the open would read as none
+/// or as another's ([`loses_no_value`]) is refused.
 fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
     let mut decoded = alloc::string::String::new();
     let text = match locator.plain() {
@@ -1443,7 +1443,7 @@ fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
             &decoded
         }
     };
-    if !states_its_pairs(text) {
+    if !loses_no_value(text) {
         return Err(Refused);
     }
     if crate::session::is_group_endpoint(text) {
@@ -1462,26 +1462,24 @@ fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
     taken.then_some(()).ok_or(Refused)
 }
 
-/// Whether the metadata of `endpoint`, past its `?`, and its config, past its `#`, are ones zenoh
-/// takes: each states a pair at least, every one under a name, and the metadata is before the config.
-fn states_its_pairs(endpoint: &str) -> bool {
-    let named = |pairs: &str| {
-        let mut pairs = pairs
-            .as_bytes()
+/// Whether each value the metadata and the config of `endpoint` write is under a name and in its own
+/// span. A pair of no name is one no link reads, which pico's reading ends at
+/// (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`). A `?` after the `#` opens
+/// no metadata: here it would be of the value before it, and pico reads the whole into the address
+/// (`vendor/zenoh-pico/src/link/endpoint.c` @
+/// `const char *p_end = (char *)memchr(p_start, (int)LOCATOR_METADATA_SEPARATOR, curr_len);`),
+/// whose port it then refuses. zenoh takes neither.
+fn loses_no_value(endpoint: &str) -> bool {
+    let nameless = |span: &str| {
+        span.as_bytes()
             .split(|byte| *byte == b';')
-            .filter(|pair| !pair.is_empty())
-            .peekable();
-        pairs.peek().is_some() && pairs.all(|pair| pair.first() != Some(&b'='))
+            .any(|pair| pair.first() == Some(&b'='))
     };
-    let (before, config) = match endpoint.split_once('#') {
-        Some((before, config)) => (before, Some(config)),
-        None => (endpoint, None),
-    };
-    match (before.split_once('?'), config) {
-        (Some((_, metadata)), config) => named(metadata) && config.is_none_or(named),
-        (None, Some(config)) => named(config) && !config.contains('?'),
-        (None, None) => true,
-    }
+    let (before, config) = endpoint.split_once('#').unwrap_or((endpoint, ""));
+    let metadata = before.split_once('?').map(|(_, metadata)| metadata);
+    !nameless(metadata.unwrap_or_default())
+        && !nameless(config)
+        && (metadata.is_some() || !config.contains('?'))
 }
 
 /// An array of locators, each a string the open reads ([`judge_locator`]): its text and how many
@@ -1907,11 +1905,12 @@ mod tests {
         );
     }
 
-    /// A config's document is taken where zenoh takes it, whatever form of JSON5 it is written in,
-    /// and refused where zenoh refuses it. Turned red by a form of JSON5 refused, by an endpoint
-    /// taken whose `?` or `#` states no pair, or by `null` for the endpoints of every mode.
+    /// A config's document is taken in every form of JSON5, and refused where zenoh refuses it, but
+    /// for an endpoint pico opens that loses no value by it, which is taken. Turned red by a form of
+    /// JSON5 refused, by a `?` or a `#` with nothing after it refused, by an endpoint taken that
+    /// writes a value nothing reads, or by `null` for the endpoints of every mode.
     #[test]
-    fn a_document_is_taken_and_refused_where_zenoh_does() {
+    fn a_document_is_taken_unless_it_states_what_nothing_reads() {
         for (text, taken) in [
             (r"{mode:'\x70eer'}", true),
             (r"{mode:'\peer'}", true),
@@ -1929,23 +1928,31 @@ mod tests {
             ("{\u{e9}:1}", false),
             ("{connect:{endpoints:['tcp/127.0.0.1:1']}}", true),
             ("{connect:{endpoints:['tcp/127.0.0.1:1#iface=lo']}}", true),
-            ("{connect:{endpoints:['tcp/127.0.0.1:1#']}}", false),
+            // Nothing after the separator: pico reads no pair and opens, and no value is written.
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?rel=1#']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?#iface=lo']}}", true),
+            ("{listen:{endpoints:['tcp/127.0.0.1:1#']}}", true),
+            // A pair with no `=`, an empty one among them: pico refuses the open.
             ("{connect:{endpoints:['tcp/127.0.0.1:1#;']}}", false),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?;']}}", false),
+            // A value under no name: pico opens and drops it.
             ("{connect:{endpoints:['tcp/127.0.0.1:1#=lo']}}", false),
+            (
+                "{connect:{endpoints:['tcp/127.0.0.1:1#iface=lo;=1']}}",
+                false,
+            ),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?=1']}}", false),
             (
                 "{connect:{endpoints:['tcp/127.0.0.1:1?rel=1#iface=lo']}}",
                 true,
             ),
-            ("{connect:{endpoints:['tcp/127.0.0.1:1?']}}", false),
-            ("{connect:{endpoints:['tcp/127.0.0.1:1?=1']}}", false),
-            ("{connect:{endpoints:['tcp/127.0.0.1:1?rel=1#']}}", false),
-            ("{connect:{endpoints:['tcp/127.0.0.1:1?#iface=lo']}}", false),
+            // Metadata after the config: pico finds no port in the address and refuses the open.
             (
                 "{connect:{endpoints:['tcp/127.0.0.1:1#iface=lo?rel=1']}}",
                 false,
             ),
-            ("{listen:{endpoints:['tcp/127.0.0.1:1#']}}", false),
-            ("{listen:{endpoints:['udp/224.0.0.225:7447#']}}", false),
             ("{connect:{endpoints:[]}}", true),
             ("{connect:{endpoints:null}}", false),
             ("{listen:{endpoints:null}}", false),

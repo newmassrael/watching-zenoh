@@ -3866,7 +3866,7 @@ mod tests {
             "",
             "unheard/192.0.2.1:7447",
             "tcp/192.0.2.1:70000",
-            "tcp/192.0.2.3:7447#",
+            "tcp/192.0.2.3:7447#=lo",
         ]
         .map(|locator| alloc::format!(r#"["{locator}"]"#));
         let lists = endpoints.iter().flat_map(|list| {
@@ -3898,6 +3898,8 @@ mod tests {
         }
         for taken in [
             r#"{ listen: { endpoints: ["tcp/192.0.2.3:0"] } }"#,
+            // A config of no pair is read as none, as zenoh-pico's open reads it.
+            r#"{ connect: { endpoints: ["tcp/192.0.2.3:7447#"] } }"#,
             r#"{ connect: { endpoints: ["tcp/192.0.2.3:7447#iface=lo", "tcp/\u0031.0.2.4:7447"] } }"#,
             r#"{ connect: { endpoints: ["udp/239.10.0.1:7450#iface=lo"] } }"#,
         ] {
