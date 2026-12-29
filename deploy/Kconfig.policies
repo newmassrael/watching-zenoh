@@ -3449,8 +3449,9 @@ config WZ_POLICY_GROUP_LINK_ONCE
 	  than 64 numbers behind the other way, which is then handed on twice. The number
 	  is left out where it would cost a message another fragment. Both sessions have it
 	  on, and a session of links alone or of groups alone sends and hears as with it
-	  off. A get that reaches a node both ways is still answered by it twice. A build
-	  without the group-link-once capability has only off.
+	  off. A get that reaches a node both ways is still answered by it twice, and its
+	  program hears both answers unless the get keeps the latest reply of each key. A
+	  build without the group-link-once capability has only off.
 	  Upstream: Hands its program each message each transport brings, a node reached
 	  by a link and by a group both copies: a sequence number is a transport's and
 	  none is a session's (`io/zenoh-transport/src/multicast/rx.rs` @

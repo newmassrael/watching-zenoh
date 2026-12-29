@@ -520,3 +520,51 @@ fn only_a_session_of_links_and_groups_under_the_policy_keeps_numbers() {
     assert_eq!(nodes.says.way_number_places(), None, "the policy off");
     nodes.close();
 }
+
+/// A get is no value: a node it reaches both ways answers it once for each, under the policy too, and
+/// the program hears both answers unless the get keeps the latest reply of a key, as one that names
+/// no consolidation does. Turned red by a query that carries a number and is passed over, or by a
+/// monotonic get that drops the second of two replies of one key.
+#[test]
+fn a_get_answered_both_ways_is_heard_twice_unless_it_keeps_the_latest() {
+    use super::get::{ask, remote_get};
+    use super::queryable::{declare, reply_own};
+    use wz_session_core::query_mode::ConsolidationMode;
+    let modes = [
+        (Some(ConsolidationMode::None), 2),
+        (Some(ConsolidationMode::Monotonic), 2),
+        (Some(ConsolidationMode::Latest), 1),
+        (None, 1),
+    ];
+    each_seed(|seed| {
+        for once in [GroupLinkOnce::On, GroupLinkOnce::Off] {
+            let sim = Sim::new(seed);
+            let nodes = Nodes::open(&sim, once);
+            let asked = Arc::new(Mutex::new(0));
+            let count = Arc::clone(&asked);
+            declare(&nodes.hears, KEY, move |engine, query, row| {
+                *count.lock().unwrap() += 1;
+                reply_own(engine, query, row, b"answer").expect("the query is answered");
+            });
+            sim.turns_to_rest();
+            for (mode, heard) in modes {
+                let opts = match mode {
+                    Some(mode) => remote_get().with_consolidation(mode),
+                    None => remote_get(),
+                };
+                let (sent, get) = ask(&*nodes.says, KEY, &opts, None);
+                sent.expect("the get goes");
+                sim.turns_to_rest();
+                let get = get.lock().unwrap();
+                assert!(get.ended, "{once:?}, {mode:?}: the get is over");
+                assert_eq!(
+                    get.replies.len(),
+                    heard,
+                    "{once:?}, {mode:?}: answers heard"
+                );
+                assert_eq!(core::mem::take(&mut *asked.lock().unwrap()), 2, "both ways");
+            }
+            nodes.close();
+        }
+    });
+}
