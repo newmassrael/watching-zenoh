@@ -40,6 +40,9 @@ struct Gate {
     fill_at: usize,
     answered: AtomicUsize,
     full: AtomicBool,
+    /// How many KeepAlives it refused.
+    #[cfg(any(feature = "listen", feature = "threads"))]
+    kept_silent: AtomicUsize,
     link: Mutex<Option<LinkHandle>>,
 }
 
@@ -75,6 +78,10 @@ impl AppPort for Refusing {
             self.gate.full.store(true, SeqCst);
         }
         if self.gate.full.load(SeqCst) {
+            #[cfg(any(feature = "listen", feature = "threads"))]
+            if bytes == [wz_session_core::wire_const::T_MID_KEEP_ALIVE] {
+                self.gate.kept_silent.fetch_add(1, SeqCst);
+            }
             return ProgramSend::WouldBlock;
         }
         self.stack.send(link, bytes)
@@ -85,9 +92,8 @@ impl AppPort for Refusing {
     }
 }
 
-/// A session of member 1, telling the group its entities, over a stack behind `gate`,
-/// whose group keeps what its full socket refuses; and its transport.
-fn open_refusing(network: &Arc<Network>, gate: &Arc<Gate>) -> (EngineHold<Engine>, TransportHold) {
+/// The transport of member 1's stack behind `gate`.
+fn refusing(network: &Arc<Network>, gate: &Arc<Gate>) -> TransportHold {
     let own = Arc::new(Mutex::new(None));
     let transport = AppTransport::over_port(
         AppLinkTable::new(),
@@ -102,6 +108,13 @@ fn open_refusing(network: &Arc<Network>, gate: &Arc<Gate>) -> (EngineHold<Engine
         None,
     );
     *own.lock().unwrap() = Some(TransportHold::loose(&transport));
+    transport
+}
+
+/// A session of member 1, telling the group its entities, over a stack behind `gate`,
+/// whose group keeps what its full socket refuses; and its transport.
+fn open_refusing(network: &Arc<Network>, gate: &Arc<Gate>) -> (EngineHold<Engine>, TransportHold) {
+    let transport = refusing(network, gate);
     let config: crate::tests::Stated = member_config(1, GROUP);
     let mut policy = crate::engine::resolve_policy(&config);
     policy
@@ -130,6 +143,52 @@ fn read_on(session: &Engine) {
     for _ in 0..4 {
         SessionDrive::read(session, false).expect("the session reads");
     }
+}
+
+/// A KeepAlive the socket refuses, in a session that keeps no refused datagram for its group, is
+/// owed the session's next step, whose JOIN is as good a sign of life: it leaves by the first step
+/// after the socket takes datagrams again, not an interval later. The CONTROLS are that the socket
+/// refused one KeepAlive and that no JOIN left meanwhile. Turned red by a refused KeepAlive left to
+/// the next tick (`GroupTx::own_sends`), or by a tick that does not tell one was refused
+/// (`drive::end_group_tick`). Run under each seed of `SEEDS`, on the simulated world's clock.
+#[cfg(any(feature = "listen", feature = "threads"))]
+#[test]
+fn a_keep_alive_the_socket_refuses_leaves_as_a_join_by_the_next_step() {
+    use crate::tests::group_stack::Turns;
+    use wz_session_core::multicast_params::GroupJoinRule;
+    use wz_session_core::policy::SessionPolicy;
+
+    crate::tests::sim::each_seed(|seed| {
+        let mut policy = SessionPolicy::defaults();
+        // Only a pico group keeps itself alive between its JOINs with nothing stated.
+        if policy.select_group_join_rule(GroupJoinRule::Pico).is_err() {
+            return;
+        }
+        policy
+            .select_multicast_send_hold(MulticastSendHold::Off)
+            .expect("a group may keep nothing its socket refused");
+        let network = Arc::new(Network::default());
+        let gate = Arc::new(Gate::default());
+        let transport = refusing(&network, &gate);
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = 3_000;
+        config.groups[0].profile.join_interval_ms = 600_000;
+        let turns = Turns::new(seed);
+        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
+        let member = turns
+            .open_links_under(links, config, policy)
+            .expect("the member joins");
+        assert_eq!(network.beacons_of(1), 1, "CONTROL: the open sent its JOIN");
+        gate.full.store(true, SeqCst);
+        turns.until("the socket to refuse a KeepAlive", || {
+            gate.kept_silent.load(SeqCst) > 0
+        });
+        assert_eq!(network.beacons_of(1), 1, "CONTROL: no JOIN left meanwhile");
+        writable(&gate, &transport);
+        turns.turn();
+        assert_eq!(network.beacons_of(1), 2, "the JOIN owed for the KeepAlive");
+        SessionDrive::close(&*member);
+    });
 }
 
 /// A member's Interest whose second declaration the socket refuses is owed, with no Final
@@ -254,7 +313,7 @@ fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
 /// later walk, and nothing counted as dropped. CONTROL: the first declaration left before
 /// the socket filled. Turned red by an answer kept past the call that began it
 /// (`GroupNotes::answer_member`, `KEEPS_ANSWERS`), by a walk that goes on with it
-/// (`GroupNotes::owes_answer`), or by a Final sent past the refusal.
+/// (`GroupNotes::owes_members`), or by a Final sent past the refusal.
 #[cfg(not(feature = "group-answer-resume"))]
 #[test]
 fn an_answer_the_socket_refuses_part_of_stops_there_with_no_final() {

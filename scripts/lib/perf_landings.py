@@ -1558,7 +1558,8 @@ def landing_said(root: Path, landing: str, paths: tuple[str, ...]) -> str:
         except ValueError:
             continue
         if isinstance(said, str) and said.strip():
-            return f'{landing[:12]}{item} "{re.split(r"[.:](?:\s|$)", said.strip(), maxsplit=1)[0]}"'
+            first = re.split(r"[.:](?:\s|$)", said.strip(), maxsplit=1)[0]
+            return f'{landing[:12]}{item} "{first}"'
     return f'{landing[:12]}{item} "{subject_of(root, landing, paths)}"'
 
 

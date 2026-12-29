@@ -26,6 +26,10 @@ use wz_runtime_coop::ClockSource;
 #[cfg(feature = "link-takeover")]
 use wz_session_core::link_admission::{HeldLink, TakesOver};
 use wz_session_core::locality::Locality;
+#[cfg(feature = "push")]
+use wz_session_core::policy::KeepAlivePace;
+#[cfg(feature = "push")]
+use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "push")]
 use wz_session_core::qos::CongestionControl;
@@ -218,12 +222,12 @@ pub(super) fn raw_dial(endpoint: &str, last: u8) -> SimStream {
 
 /// The InitSyn of a client whose zid is four bytes `zid`, behind the stream's two bytes of length:
 /// the header, the protocol's version, the length of its zid and its role in one byte, and its zid.
-fn init_syn(zid: u8) -> [u8; 9] {
+pub(super) fn init_syn(zid: u8) -> [u8; 9] {
     [7, 0, 0x01, 0x09, 0x32, zid, zid, zid, zid]
 }
 
 /// How many bytes wait on `stream` now, taken off it.
-fn waiting(stream: &SimStream) -> usize {
+pub(super) fn waiting(stream: &SimStream) -> usize {
     let mut buf = [0u8; 256];
     let mut read = 0;
     while let Ok(Some(n @ 1..)) = stream.read_now(&mut buf) {
@@ -524,7 +528,7 @@ fn a_place_owing_a_departure_refuses_a_face_until_it_is_told() {
 }
 
 /// The session's policies, with `link-refusal` at `value`.
-fn refusing(
+pub(super) fn refusing(
     config: &CoopConfig,
     value: wz_session_core::policy::LinkRefusal,
 ) -> wz_session_core::policy::SessionPolicy {
@@ -1079,7 +1083,8 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
 /// A key is alive while one link says a token on it: the end of a link tells a liveliness subscriber
 /// nothing of a key another link says, whichever of the two came up first, whether one node or two
 /// are at their far ends, and however each named the key; the key is told gone once, as the last
-/// link that said it ends, in one turn with the others or after them. Where the other link says
+/// link that said it ends, in one turn with the others or after them. A token one node says over
+/// both links is told alive once, and two nodes' tokens each. Where the other link says
 /// nothing, or says another key, the end of the one link that said it tells it gone. The CONTROLs
 /// are the faces the listener holds and what was heard before the first end. Turned red by a
 /// retraction that asks no other face (`still_said`), one that asks whether the far end is
@@ -1121,7 +1126,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3]],
-            told: &[(Put, KEY), (Put, KEY)],
+            told: &[(Put, KEY)],
         },
         Run {
             what: "the new link ends and the old one stays",
@@ -1129,7 +1134,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[4]],
-            told: &[(Put, KEY), (Put, KEY)],
+            told: &[(Put, KEY)],
         },
         Run {
             what: "the old link ends before the new one comes up",
@@ -1145,7 +1150,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3], &[4]],
-            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+            told: &[(Put, KEY), (Delete, KEY)],
         },
         Run {
             what: "both links end in one turn",
@@ -1153,7 +1158,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3, 4]],
-            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+            told: &[(Put, KEY), (Delete, KEY)],
         },
         Run {
             what: "the node opened again says no token",
@@ -2706,6 +2711,81 @@ fn a_datagram_the_ended_socket_refused_ends_its_link_and_its_peer_dials_again() 
                 "errno {errno}: both puts are the ended link's loss, and none the next one's"
             );
         }
+    });
+}
+
+/// A read that waits on a `udp/` link while a put meets the end of its socket is woken by that put
+/// and ends the link with no time passed: nothing comes in by a socket that has ended, so no wait
+/// on it would say so. The dialling peer is read as its read task reads it
+/// (`Sim::read_task_at_each_rest`), the put made inside its first wait at rest. The CONTROL is that
+/// the put met the end. Turned red by a datagram link that keeps its socket's end and tells its
+/// sender nothing of it (`StreamFlow::owes_its_end`), whose reader sleeps to its next KeepAlive. Run
+/// under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "push",
+    feature = "udp-listen",
+    feature = "std",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "reader-never-waits"
+))]
+#[test]
+fn a_put_that_meets_the_end_of_its_datagram_socket_wakes_the_read_that_waits_on_it() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// ENODEV, as Linux numbers it: the interface the socket is held to is gone.
+    const ENDED: i32 = 19;
+    /// What the refused datagram is longer than, which no KeepAlive is.
+    const PAST: usize = 100;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+            config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+        });
+        let mut config = client_config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xc1),
+            ..config
+        });
+        config.redial_ms = core::num::NonZeroU64::new(100);
+        let peer = sim.open_ip_on(host(3), config.dial(vec![endpoint]));
+        sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
+        sim.turns_to_rest();
+        let lost = |peer: &IpEngine| wz_capi_port::SessionApi::session_link_counts(peer).links_lost;
+        assert_eq!(lost(&peer), 0, "CONTROL: the link stands");
+
+        sim.refuse_next_datagram_of(host(3), PAST, ENDED);
+        let found = Rc::new(Cell::new(None));
+        let (putting, clock, out) = (peer.clone(), sim.clock(), found.clone());
+        let mut put_us = 0;
+        sim.read_task_at_each_rest(&peer, move |rest| {
+            if rest == 0 {
+                put_us = clock.now_us();
+                // Answered as the session's policy answers a put to a link gone.
+                let _ = putting.publish_on_wire_all(
+                    "demo/up/x",
+                    &WireKey::literal(),
+                    &[0x5a; 2 * PAST],
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                return true;
+            }
+            // The next rest: of the same wait where the put did not end it.
+            out.set(Some((lost(&putting), clock.now_us() - put_us)));
+            false
+        });
+        assert!(
+            !sim.owes_a_refusal(host(3)),
+            "CONTROL: the put met the end of its socket"
+        );
+        assert_eq!(
+            found.get(),
+            Some((1, 0)),
+            "links lost by the read's next rest, and how long after the put it came (seed {seed:#x})"
+        );
     });
 }
 
@@ -4723,6 +4803,96 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
     }
 }
 
+/// In the one-lock form, a put the session keeps for one face, dropped on the other as a send holds
+/// it, is sent there by the close that follows with no read between, ahead of the link's Close: its
+/// caller was answered as sent. One made once the close began is kept for none, and its caller told.
+/// The CONTROL is what the clients heard before the close. Turned red by a close that lets go of what
+/// was handed to the session with it (`Session::close`), and by one kept past the close
+/// (`Session::hand_off`). Run under each seed of `SEEDS`, every session handed to the world.
+#[cfg(all(feature = "push", all(feature = "std", wz_one_lock)))]
+#[test]
+fn a_put_kept_for_the_other_face_leaves_ahead_of_the_close() {
+    use wz_session_core::policy::HeldPublishDrop;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 2,
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+                    .expect("the build's domain holds the value");
+                policy
+            },
+        );
+        let listener = sim.hand(listener);
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        let heard = [
+            counting(&first, "demo/kept/**"),
+            counting(&second, "demo/kept/**"),
+        ];
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        let heard_each = || {
+            let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+            each.sort_unstable();
+            each
+        };
+        let session: &IpEngine = &listener;
+        let mut answered = None;
+        std::thread::scope(|scope| {
+            session.holding_as_a_send_on(0, || {
+                let put = scope.spawn(move || {
+                    session.publish_on_wire_all(
+                        "demo/kept/x",
+                        &WireKey::literal(),
+                        b"v",
+                        &PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(CongestionControl::Drop),
+                    )
+                });
+                answered = Some(put.join().expect("the put returns"));
+            });
+        });
+        assert_eq!(answered, Some(Ok(0)), "kept for the other face");
+        assert_eq!(
+            (listener.handed_owed(), heard_each()),
+            (true, vec![0, 0]),
+            "CONTROL: sent to none yet"
+        );
+        // What a put does that found the session held before the close marked it, and hands off after.
+        const KEPT: usize = 1;
+        const REFUSED: usize = 2;
+        let late = Arc::new(AtomicUsize::new(0));
+        let answer = Arc::clone(&late);
+        session.takes.close_marked.set(Box::new(move |session| {
+            let session = session
+                .downcast_ref::<IpEngine>()
+                .expect("the session that closes");
+            let kept = session.hands_off_past_the_first("demo/kept/late", b"v");
+            answer.store(if kept { KEPT } else { REFUSED }, Ordering::SeqCst);
+        }));
+        wz_capi_port::SessionDrive::close(session);
+        assert_eq!(
+            late.load(Ordering::SeqCst),
+            REFUSED,
+            "one handed off past the close's mark is kept for no face"
+        );
+        assert!(!listener.handed_owed(), "nothing is left with the session");
+        sim.turns_to_rest();
+        assert_eq!(
+            heard_each(),
+            vec![0, 1],
+            "the other client heard the put kept, and nothing of the late one"
+        );
+    });
+}
+
 /// The take that decides a publisher's first bare put with no plan plans its way only when
 /// every link up names the key as the session does, and asks each link by a try of its face's
 /// place, as it holds the session's lock and no face's place (`Session::keep_plan`). A face
@@ -5123,11 +5293,13 @@ fn a_session_announces_the_zid_its_config_states_as_it_is() {
 /// keys in is refused where it lies and counted, and the session reads the count off its faces
 /// (`Session::in_place_fallbacks`). The CONTROL is a key named the same way that fits the row:
 /// it is composed there, heard, and counted nowhere. The key past the row is still heard, handed
-/// through its owned projection and not where it lies, but where the build's receive hands on only
-/// what it can lend (`RX_LENT_ONLY`): there it is heard by nobody. Turned red by a face whose counts
-/// the session does not read (`registry::in_place_fallbacks` folding no face), by a projected Push
-/// not handed or counted as lent (`Session::hand_projected_push_held`), or by a receive that only
-/// lends and hands it on. Run under each seed of `SEEDS`, every session handed to the world.
+/// through its owned projection and not where it lies, or, where the build's receive hands on only
+/// what it can lend (`RX_LENT_ONLY`), lent again with the longer row it composes such a key in; a
+/// build that has neither hands it to nobody. Turned red by a face whose counts the session does not
+/// read (`registry::in_place_fallbacks` folding no face), by a projected Push not handed or counted
+/// as lent (`Session::hand_projected_push_held`), or by a second lend that is not made or counts the
+/// key again (`Session::hand_long_push_held`). Run under each seed of `SEEDS`, every session handed
+/// to the world.
 #[test]
 #[cfg(feature = "push")]
 fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
@@ -5189,12 +5361,12 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
         );
         assert_eq!(listener.in_place_fallbacks().keyexpr_past_bound, 1);
         // The Push the lent form does not represent is handed through its owned projection, the
-        // one sample of the three not handed where it lies, or to nobody in a build that links none.
+        // one sample of the three not handed where it lies, or lent again in a build that links none.
         let projects = !wz_session_core::driver_loop::RX_LENT_ONLY;
         assert_eq!(
             heard.lock().unwrap().contains(&long_key),
-            projects,
-            "the key past the row is heard through its owned projection, where the build has one"
+            projects || wz_session_core::wireexpr_resolve::COMPOSES_LONG_KEYS,
+            "the key past the row is heard where the build projects it or has a longer row"
         );
         assert_eq!(
             listener.samples_handed() - listener.samples_lent(),
@@ -5521,12 +5693,14 @@ fn batch_heads(stream: &[u8]) -> Vec<u8> {
 /// standing still, the world at rest and the lease a minute, so a keep-alive tick is twenty
 /// seconds: the simulation, the two sessions, and what the stream of `recorded` carried away from
 /// it. With `declares` the listener declared a subscriber before the client came, which its
-/// bring-up replays to it.
+/// bring-up replays to it. The client paces its keep-alives by `pace`, the listener by the
+/// build's default.
 #[cfg(feature = "push")]
 fn link_up_and_still(
     seed: u64,
     recorded: IpAddr,
     declares: bool,
+    pace: KeepAlivePace,
 ) -> (Sim, HandedSession, HandedSession) {
     let sim = Sim::new(seed);
     sim.record_writes_from(recorded);
@@ -5544,16 +5718,18 @@ fn link_up_and_still(
             )
             .expect("the listener declares the subscriber");
     }
-    let client = sim.open_handed(
-        host(3),
-        client_config()
-            .with(|config| CoopConfig {
-                zid: config_zid(0xc1),
-                lease_ms: 60_000,
-                ..config
-            })
-            .dial(vec![endpoint]),
-    );
+    let config = client_config()
+        .with(|config| CoopConfig {
+            zid: config_zid(0xc1),
+            lease_ms: 60_000,
+            ..config
+        })
+        .dial(vec![endpoint]);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_keep_alive_pace(pace)
+        .expect("a pace this build holds");
+    let client = sim.open_handed_under(host(3), config, policy);
     sim.turns_until("the client's face", || {
         listener.faces_up() == 1 && client.faces_up() == 1
     });
@@ -5576,8 +5752,8 @@ fn heads_after_open(seed: u64, sim: &Sim) -> Vec<u8> {
     heads[opened + 1..].to_vec()
 }
 
-/// The side that dialled sends one KeepAlive as the link comes up, for its opening keep-alive
-/// tick, which ends at the establishment, and the side that accepted sends none, its first tick
+/// Under the pace `tick` the side that dialled sends one KeepAlive as the link comes up, for its
+/// opening keep-alive tick, which ends at the establishment, and the side that accepted sends none, its first tick
 /// begun by its answer to the Open: with the clock standing still, the client's stream carries a
 /// KeepAlive right after its Open, the listener's carries the Frame of the declaration its
 /// bring-up replays, and neither sends another within the tick. CONTROL: each side sent its Open,
@@ -5592,7 +5768,8 @@ fn the_dialling_side_alone_sends_a_keep_alive_as_its_link_comes_up() {
     let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
     let count = |heads: &[u8]| heads.iter().filter(|&&id| id == T_MID_KEEP_ALIVE).count();
     each_seed(|seed| {
-        let (sim, listener, client) = link_up_and_still(seed, SESSION_HOST, true);
+        let (sim, listener, client) =
+            link_up_and_still(seed, SESSION_HOST, true, KeepAlivePace::Tick);
         let accepted = heads_after_open(seed, &sim);
         assert_eq!(
             accepted.first(),
@@ -5617,7 +5794,7 @@ fn the_dialling_side_alone_sends_a_keep_alive_as_its_link_comes_up() {
         });
     });
     each_seed(|seed| {
-        let (sim, _listener, _client) = link_up_and_still(seed, host(3), true);
+        let (sim, _listener, _client) = link_up_and_still(seed, host(3), true, KeepAlivePace::Tick);
         let dialled = heads_after_open(seed, &sim);
         assert_eq!(
             dialled.first(),
@@ -5625,6 +5802,38 @@ fn the_dialling_side_alone_sends_a_keep_alive_as_its_link_comes_up() {
             "seed {seed:#x}: the client's opening KeepAlive follows its Open: {dialled:?}"
         );
         assert_eq!(count(&dialled), 1, "seed {seed:#x}: {dialled:?}");
+    });
+}
+
+/// Paced after its last send, the side that dialled sends no KeepAlive as the link comes up, for
+/// its Open is its last send, and its first one interval after that Open: none in the nineteen
+/// seconds after, and one once the twenty of the interval are over. The CONTROL is the opening
+/// KeepAlive the same link sends under `tick`
+/// ([`the_dialling_side_alone_sends_a_keep_alive_as_its_link_comes_up`]). Turned red by an Open
+/// that stamps no send (`TxRoute::clock`), or a first due read from the establishment's tick. Run
+/// under each seed of `SEEDS`, both sessions handed to the world.
+#[test]
+#[cfg(all(feature = "push", feature = "keep-alive-after-send"))]
+fn a_dialled_link_paced_after_its_last_send_sends_its_first_keep_alive_an_interval_after_its_open()
+{
+    use wz_codecs::wire_const::T_MID_KEEP_ALIVE;
+    each_seed(|seed| {
+        let (sim, _listener, _client) =
+            link_up_and_still(seed, host(3), false, KeepAlivePace::AfterLastSend);
+        sim.advance_ms(19_000);
+        sim.turns_to_rest();
+        assert_eq!(
+            heads_after_open(seed, &sim),
+            Vec::<u8>::new(),
+            "seed {seed:#x}: nothing within the interval"
+        );
+        sim.advance_ms(1_100);
+        sim.turns_to_rest();
+        assert_eq!(
+            heads_after_open(seed, &sim),
+            [T_MID_KEEP_ALIVE],
+            "seed {seed:#x}: one as the interval ends"
+        );
     });
 }
 
@@ -5639,7 +5848,8 @@ fn the_dialling_side_alone_sends_a_keep_alive_as_its_link_comes_up() {
 fn an_accepted_link_left_idle_sends_its_first_keep_alive_a_tick_after_its_open() {
     use wz_codecs::wire_const::T_MID_KEEP_ALIVE;
     each_seed(|seed| {
-        let (sim, listener, _client) = link_up_and_still(seed, SESSION_HOST, false);
+        let (sim, listener, _client) =
+            link_up_and_still(seed, SESSION_HOST, false, KeepAlivePace::DEFAULT);
         assert_eq!(
             heads_after_open(seed, &sim),
             Vec::<u8>::new(),

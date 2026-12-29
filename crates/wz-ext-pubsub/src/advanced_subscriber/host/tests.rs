@@ -9,7 +9,7 @@
 
 use std::convert::Infallible;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Barrier, Condvar, Mutex, Weak};
 use std::time::Duration;
@@ -18,10 +18,9 @@ use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::column::{Column, Entry};
 use wz_capi_port::{
     BatchStep, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
-    ListenerAsk, LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionApi, SubId,
-    SubscriberSink, Tick, TickerId, WireKey,
+    GetOutcome, ListenerAsk, LivelinessSink, MatchId, MatchingSink, NextNode, Refusal,
+    ReplyCallback, SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
-use wz_session_core::cache_arena::{table_bytes, CacheTable, HOLD_BACK_BYTES};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link::RxBytes;
@@ -30,15 +29,13 @@ use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
 use wz_session_core::row_callback::EntityCallback;
-use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo};
+use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo, TimestampHint};
 use wz_session_core::serde_codec::z_serialize;
 use wz_session_core::session_tables::{KeyLoan, KEY_LOAN_WORDS};
 use wz_session_core::session_zid::SessionZid;
-use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 use super::super::state::hold_back_bytes;
 use crate::advanced_cache::records::tests::bytes_of_records;
-use crate::advanced_cache::{CacheMemory, CacheMemoryAt};
 use crate::advanced_contract::AdvancedContract;
 
 #[cfg(any(
@@ -114,7 +111,6 @@ struct GetRecord {
     #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     destination: Locality,
     /// The node the get was addressed to and where it was asked.
-    #[cfg(feature = "link-history-gate")]
     addressed: (Option<SessionZid>, Locality),
     legs: Vec<Arc<Mutex<Option<Arc<GetCallback>>>>>,
     owner: Option<wz_capi_port::GetsOwner>,
@@ -123,10 +119,12 @@ struct GetRecord {
     over: Arc<Mutex<mpsc::Receiver<Infallible>>>,
 }
 
-/// The one callback of a get: let go of in its fields' order, the callback, then the end of a line
-/// nothing is sent on, whose hanging up tells a waiting cancellation that the callback is gone.
+/// The one callback of a get: let go of in its fields' order, the callback, whose drop is the get's
+/// end, then the column that owns the get, then the end of a line nothing is sent on, whose hanging
+/// up tells a waiting cancellation that the callback is gone.
 struct GetCallback {
     callback: ReplyCallback,
+    _column: Option<Arc<ScriptColumn>>,
     _line: mpsc::Sender<Infallible>,
 }
 
@@ -136,13 +134,6 @@ impl Deref for GetCallback {
     fn deref(&self) -> &ReplyCallback {
         &self.callback
     }
-}
-
-/// A get's callback as the script holds it for a column that owns the get: let go of in its fields'
-/// order, the callback, whose drop is the get's end, then the column.
-struct HeldGet {
-    callback: ReplyCallback,
-    _column: Arc<ScriptColumn>,
 }
 
 /// An engine that records and hands over.
@@ -165,9 +156,23 @@ pub(crate) struct Script {
     get_rows: Mutex<Option<usize>>,
     /// Whether the engine tells its columns of room for a get it refused them.
     tells_room: AtomicBool,
+    /// Whether no link takes a get, as one that ended does not.
+    unsent: AtomicBool,
     /// Whether the session reaches no node, whose gets have no leg, and tells its columns once it
     /// does.
     lone: AtomicBool,
+    /// The nodes the session came to reach past the first, which it reaches while not `lone`.
+    came: AtomicU32,
+    /// The instant a column that waits for a node asked last to be told by.
+    told_by: AtomicU64,
+    /// Whether the session's opening stands, and the nodes its links came to, each with the count it
+    /// came as and its name where the script tells one.
+    opens: AtomicBool,
+    opening: Mutex<Vec<(u32, Option<SessionZid>)>>,
+    /// The nodes that came once it was over, so.
+    after_opening: Mutex<Vec<(u32, Option<SessionZid>)>>,
+    /// The nodes that lie behind another, which a get addressed to one alone does not reach.
+    behind: Mutex<Vec<SessionZid>>,
     /// Whether a peer of the session is still telling what it declares.
     telling: AtomicBool,
     /// Whether each cancellation of an owner's gets was asked to wait, in order.
@@ -349,6 +354,34 @@ impl Script {
         let slot = Arc::clone(&self.gets.lock().unwrap()[get].legs[leg]);
         let callback = slot.lock().unwrap().take();
         drop(callback);
+    }
+
+    /// End leg `leg` of get `get`, its last, as its link's end does.
+    fn cut_leg(&self, get: usize, leg: usize) {
+        self.calling(get, leg).note_end(GetOutcome::Cut);
+        self.end_leg(get, leg);
+    }
+
+    /// End leg `leg` of get `get`, its last, as the get's time running out does.
+    fn time_out_leg(&self, get: usize, leg: usize) {
+        self.calling(get, leg).note_end(GetOutcome::TimedOut);
+        self.end_leg(get, leg);
+    }
+
+    /// The node of the one byte `zid` comes by a new link once the session's opening is over.
+    fn node_comes(&self, zid: u8) {
+        let count = self.came.fetch_add(1, Ordering::SeqCst) + 2;
+        let node = SessionZid::new(&[zid]).unwrap();
+        self.after_opening.lock().unwrap().push((count, Some(node)));
+    }
+
+    /// The key of each get asked past the first `from`, and the node it is addressed to.
+    fn asked_of(&self, from: usize) -> Vec<(String, Option<SessionZid>)> {
+        let gets = self.gets.lock().unwrap();
+        gets.iter()
+            .skip(from)
+            .map(|get| (get.keyexpr.clone(), get.addressed.0))
+            .collect()
     }
 
     /// A share of the callback of leg `leg` of get `get`, as a call of it that runs holds one.
@@ -728,32 +761,26 @@ impl wz_capi_port::SessionApi for Script {
         {
             return Err(Refusal::TableFull);
         }
+        if self.unsent.load(Ordering::SeqCst) {
+            return Err(Refusal::Unavailable);
+        }
         let keyexpr = order.keyexpr;
         let owner = query.owner;
         // A get a column owns holds the column until its callback is let go of, after its end, as
         // an engine holds it.
-        let callback = match self.column_at(callback.owned_context().map(|at| at as usize)) {
-            Some(column) => {
-                let held = HeldGet {
-                    callback,
-                    _column: column,
-                };
-                ReplyCallback::shared(move |reply| {
-                    let held = &held;
-                    held.callback.call(reply);
-                })
-            }
-            None => callback,
-        };
+        let column = self.column_at(callback.owned_context().map(|at| at as usize));
         // The get's callback goes with its last share: a get of no leg is over as this returns.
         let (line, over) = mpsc::channel();
         let callback = Arc::new(GetCallback {
             callback,
+            _column: column,
             _line: line,
         });
         let kept = Arc::downgrade(&callback);
         let mut legs = Vec::new();
-        let reached = if self.lone.load(Ordering::SeqCst) {
+        let behind =
+            (query.target_peer).is_some_and(|peer| self.behind.lock().unwrap().contains(&peer));
+        let reached = if behind || self.lone.load(Ordering::SeqCst) {
             0
         } else {
             *self.legs.lock().unwrap()
@@ -778,7 +805,6 @@ impl wz_capi_port::SessionApi for Script {
                 .expect("parameters are text"),
             #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
             destination: query.allowed_destination,
-            #[cfg(feature = "link-history-gate")]
             addressed: (query.target_peer, query.allowed_destination),
             legs,
             owner,
@@ -794,6 +820,32 @@ impl wz_capi_port::SessionApi for Script {
 
     fn awaits_node(&self) -> bool {
         self.lone.load(Ordering::SeqCst)
+    }
+
+    fn nodes_came(&self) -> u32 {
+        self.came.load(Ordering::SeqCst) + u32::from(!self.lone.load(Ordering::SeqCst))
+    }
+
+    fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
+        let waits = self.nodes_came() == since;
+        if let Some(by_ms) = by_ms.filter(|_| waits) {
+            self.told_by.store(by_ms, Ordering::SeqCst);
+        }
+        waits
+    }
+
+    fn node_after(&self, since: u32, later: bool) -> NextNode {
+        let opening = self.opening.lock().unwrap();
+        let after = self.after_opening.lock().unwrap();
+        match opening
+            .iter()
+            .chain(after.iter().filter(|_| later))
+            .find(|(count, _)| *count > since)
+        {
+            Some(&(count, node)) => NextNode::Came { count, node },
+            None if later || self.opens.load(Ordering::SeqCst) => NextNode::Awaited,
+            None => NextNode::Over,
+        }
     }
 
     fn links_moved(&self) -> u64 {
@@ -1019,7 +1071,14 @@ fn recording(script: &Arc<Script>, options: AdvancedSubscriberOptions) -> Record
 }
 
 fn publisher_hex() -> String {
-    zid_to_zenoh_hex(&[0x02])
+    hex_of(0x02)
+}
+
+/// The zid of the one byte `zid` as the contract this image links writes it in an `@adv` key.
+fn hex_of(zid: u8) -> String {
+    let mut text = wz_session_core::text_out::FixedText::<32>::new();
+    AdvancedContract::default().write_zid(&[zid], &mut text);
+    String::from(text.finish().unwrap())
 }
 
 /// Whether this build sweeps the sources that went away (`advanced-retention`), and so starts the
@@ -2607,7 +2666,7 @@ fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
     let wide = String::from_utf8(wz_session_core::zid_hex::wide_hex(&[0x02]).to_vec())
         .expect("hex digits");
     let refused = [
-        format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        "demo/data/@adv/pub/2/7/_".to_owned(),
         format!("demo/data/@adv/pub/{wide}/0/_"),
         "demo/data/@adv/pub/00000000000000000000000000000000/7/_".to_owned(),
     ];
@@ -2700,7 +2759,7 @@ fn the_detection_token_is_last_and_the_entities_retract_in_order() {
     let id = subscriber.id();
     let token = crate::advanced_ke::subscriber_adv_ke(
         "demo/data",
-        &zid_to_zenoh_hex(id.zid()),
+        &wz_session_core::zid_hex::zid_to_zenoh_hex(id.zid()),
         id.eid(),
         None,
     );
@@ -2878,7 +2937,7 @@ fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
     drop(unsafe { place.assume_init_read() });
     let token = crate::advanced_ke::subscriber_adv_ke(
         "demo/data",
-        &zid_to_zenoh_hex(id.zid()),
+        &wz_session_core::zid_hex::zid_to_zenoh_hex(id.zid()),
         id.eid(),
         None,
     );
@@ -3158,7 +3217,11 @@ fn shared_holding_back_in(
 #[test]
 fn a_gets_end_runs_the_finish_its_tag_names() {
     let source = super::super::state::SourceTag::of_word(3);
-    for finish in [super::Finish::History, super::Finish::Source(source)] {
+    for finish in [
+        super::Finish::History,
+        super::Finish::Source(source),
+        super::Finish::Again(source),
+    ] {
         assert_eq!(super::Finish::of_tag(finish.tag()), finish);
     }
     assert_ne!(
@@ -3494,6 +3557,8 @@ fn a_history_answered_for_many_publishers_is_handed_on_whole() {
 /// subscriber's own rows, and after it, each fill their publisher's hole, and the history's samples
 /// of the others follow at its end. Turned red as the test above is, or by a recovery's end that
 /// reaches another row than its publisher's once there are more.
+// A token of no readable id asks every publisher's history under zenoh's contract alone.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn recoveries_answered_while_a_history_brings_more_publishers_fill_their_holes() {
     for publishers in [17, 40, 300] {
@@ -3750,6 +3815,8 @@ fn a_late_publishers_refused_history_is_asked_once_there_is_room() {
 /// A history no row came for in time is given up as one nobody answered: what was held for it is
 /// handed on, and no get goes out for it later. Turned red by a wait with no end, which holds a
 /// live sample for good.
+// A token of no readable id asks every publisher's history under zenoh's contract alone.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_history_no_room_came_for_in_time_is_given_up() {
     let script = Script::new(1);
@@ -3826,6 +3893,573 @@ fn a_history_with_no_node_to_ask_is_asked_once_there_is_one() {
     assert_eq!(*delivered.lock().unwrap(), [13, 14]);
     tell_room(&script, false);
     assert_eq!(script.get_count(), 2, "nothing is owed any more");
+}
+
+/// A history get cut short of a node that went before it answered hands on what the node said and is
+/// owed to the next node that comes, however late: its first live sample is held for it, so what
+/// the first answer lacked comes before it and none of it is told missed. Asked once, and no more
+/// once it is answered. Turned red by a cut get taken for an answered one (`await_next_node`).
+#[test]
+fn a_history_cut_short_is_asked_of_the_next_node_that_comes() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_room(&script);
+    script.reply(0, 0, &reply(3, 13));
+    script.cut_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [13], "what the node said");
+    tell_room(&script, false);
+    tell_room(&script, true);
+    assert_eq!(script.get_count(), 1, "CONTROL: no node came since");
+    script.came.fetch_add(1, Ordering::SeqCst);
+    script.callback(0)(&sample(5, 15).record());
+    assert_eq!(keys_asked(&script)[1], "demo/data/@adv/**");
+    assert_eq!(*delivered.lock().unwrap(), [13], "held for the history");
+    for sn in 3..=5 {
+        script.reply(1, 0, &reply(sn, 10 + sn as u8));
+    }
+    for get in 1..script.get_count() {
+        script.end_leg(get, 0);
+    }
+    assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
+    assert!(misses.lock().unwrap().is_empty());
+    let asked = script.get_count();
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), asked, "nothing is owed any more");
+}
+
+/// A node that came while the get was out may be the one that went, back again: the cut get's
+/// history is asked at once, and once more of the next node, as the one that went may be that one.
+/// What is live is held until the first of the two ends. Turned red by a wait that counts the nodes
+/// from the get's end, or by one that ends with the get asked at once.
+#[test]
+fn a_node_back_before_the_cut_gets_end_is_asked_at_once() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = told_of_room(&script);
+    script.came.fetch_add(1, Ordering::SeqCst);
+    script.callback(0)(&sample(5, 15).record());
+    script.cut_leg(0, 0);
+    let of_every = || {
+        let keys = keys_asked(&script);
+        keys.iter()
+            .filter(|key| *key == "demo/data/@adv/**")
+            .count()
+    };
+    assert_eq!(of_every(), 2, "asked at once");
+    assert!(delivered.lock().unwrap().is_empty(), "held for it");
+    for get in script.gets_out().collect::<Vec<_>>() {
+        script.end_leg(get, 0);
+    }
+    assert_eq!(*delivered.lock().unwrap(), [15]);
+    tell_room(&script, false);
+    assert_eq!(of_every(), 2, "CONTROL: no node came since");
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(of_every(), 3, "the next one is asked");
+    for get in script.gets_out().collect::<Vec<_>>() {
+        script.end_leg(get, 0);
+    }
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(of_every(), 3, "nothing is owed any more");
+}
+
+/// A subscriber that recovers what it missed, of an engine that tells of a node that comes, its
+/// source's sample 0 handed on and 2 held for the hole before it: the hole's get is the first asked.
+fn holding(script: &Arc<Script>) -> Recorded {
+    script.tells_room.store(true, Ordering::SeqCst);
+    let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
+    let recorded = recording(script, options);
+    script.callback(0)(&sample(0, 10).record());
+    script.callback(0)(&sample(2, 12).record());
+    assert_eq!(*recorded.1.lock().unwrap(), [10], "CONTROL: held");
+    recorded
+}
+
+/// How long a get of a subscriber with no timeout of its own is out, in milliseconds.
+fn get_timeout() -> u64 {
+    u64::from(super::recovery_query_timeout_ms(
+        AdvancedSubscriberOptions::new().query_timeout,
+    ))
+}
+
+/// A recovery get cut short of a node that went before it answered is asked again of the next that
+/// comes, and by no other word of the engine: what the hole held is handed on in order and none of it
+/// is told missed. Turned red by a cut get taken for one that says the hole is gone
+/// (`State::owe_to_node`), or by one asked again while no node came.
+#[test]
+fn a_recovery_cut_short_is_asked_of_the_next_node_that_comes() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = holding(&script);
+    script.cut_leg(0, 0);
+    tell_room(&script, false);
+    script.callback(0)(&sample(3, 13).record());
+    assert_eq!(script.get_count(), 1, "CONTROL: no node came since");
+    assert_eq!(*delivered.lock().unwrap(), [10], "held for the next");
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    let asked = |at: usize| {
+        let gets = script.gets.lock().unwrap();
+        (gets[at].keyexpr.clone(), gets[at].parameters.clone())
+    };
+    assert_eq!(asked(1), asked(0));
+    script.reply(1, 0, &reply(1, 11));
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13]);
+    assert!(misses.lock().unwrap().is_empty());
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 2, "nothing is owed any more");
+}
+
+/// A node that came while the recovery was out may be the one that went, back again, so the cut get is
+/// asked again at once, in the time that was left of it. Turned red by a wait that counts the nodes
+/// from the get's end.
+#[test]
+fn a_recovery_cut_once_a_node_came_is_asked_again_at_once() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = holding(&script);
+    script.came.fetch_add(1, Ordering::SeqCst);
+    script.cut_leg(0, 0);
+    assert_eq!(script.get_count(), 2);
+    script.end_leg(1, 0);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [10, 12],
+        "the answer is that it is gone"
+    );
+    assert_eq!(*misses.lock().unwrap(), [1]);
+}
+
+/// No node that comes in the time the cut get had gives every hole it was asked for up at once, told by
+/// the engine at that instant, and nothing is asked of one that comes later. Turned red by a wait
+/// with no end, by one begun anew for each hole, or by an instant the engine is not asked to tell.
+#[test]
+fn a_recovery_no_node_came_for_in_time_is_told_as_missed() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = holding(&script);
+    script.callback(0)(&sample(5, 15).record());
+    script.now.fetch_add(4, Ordering::SeqCst);
+    script.cut_leg(0, 0);
+    let by = script.told_by.load(Ordering::SeqCst);
+    assert_eq!(by + 4, script.now.load(Ordering::SeqCst) + get_timeout());
+    script.now.store(by - 1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [10],
+        "CONTROL: it is not over yet"
+    );
+    script.now.store(by, Ordering::SeqCst);
+    tell_room(&script, true);
+    assert_eq!(*delivered.lock().unwrap(), [10, 12, 15]);
+    assert_eq!(*misses.lock().unwrap(), [1, 2]);
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 1, "nothing is owed any more");
+}
+
+/// A hole found once the session's last node went is asked of the next one that comes, as no one was
+/// asked for it: of another's source, and not of this session's own, whose cache said what there is.
+/// Turned red by a get that reached nobody taken for one that was answered.
+#[test]
+fn a_hole_found_with_no_node_to_ask_is_asked_of_the_next() {
+    let script = Script::new(1);
+    script.lone.store(true, Ordering::SeqCst);
+    let (_subscriber, delivered, misses) = holding(&script);
+    assert!(script.gets_over(), "CONTROL: it asked nobody");
+    script.lone.store(false, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 2);
+    script.reply(1, 0, &reply(1, 11));
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+    assert!(misses.lock().unwrap().is_empty());
+
+    script.lone.store(true, Ordering::SeqCst);
+    for sn in [0, 2] {
+        let mut own = sample(sn, 20 + sn as u8);
+        own.source_info = Some(SourceInfo::new(&ZID, 7, sn));
+        script.callback(0)(&own.record());
+    }
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 20, 22]);
+    assert_eq!(*misses.lock().unwrap(), [1]);
+}
+
+/// A get sent as its last node's link ends goes to nobody, or is refused by that link, though the
+/// session has not read that it ended: a hole's and every publisher's history are asked again of the node
+/// that comes. Turned red by a get no link took taken for one that was answered (`Asked::Nobody`).
+#[test]
+fn a_get_no_link_took_is_asked_of_the_next_node_that_comes() {
+    for refused in [false, true] {
+        let ending = || {
+            let script = Script::new(0);
+            script.unsent.store(refused, Ordering::SeqCst);
+            script
+        };
+        let comes = |script: &Script| {
+            assert!(script.gets_over(), "CONTROL: it asked nobody");
+            *script.legs.lock().unwrap() = 1;
+            script.unsent.store(false, Ordering::SeqCst);
+            script.came.fetch_add(1, Ordering::SeqCst);
+            tell_room(script, false);
+            script.get_count() - 1
+        };
+        let script = ending();
+        let (_subscriber, delivered, misses) = holding(&script);
+        let get = comes(&script);
+        script.reply(get, 0, &reply(1, 11));
+        script.end_leg(get, 0);
+        assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+        assert!(misses.lock().unwrap().is_empty());
+
+        let script = ending();
+        let (_subscriber, delivered, _misses) = told_of_room(&script);
+        let get = comes(&script);
+        assert_eq!(keys_asked(&script)[get], "demo/data/@adv/**");
+        script.reply(get, 0, &reply(3, 13));
+        script.end_leg(get, 0);
+        assert_eq!(*delivered.lock().unwrap(), [13]);
+    }
+}
+
+/// The history of a late publisher whose node went before it answered is asked again of the next, under
+/// the subscriber's bounds, the publisher's first live sample held for it. Turned red by a cut history
+/// that lets that sample go on, past which the history is a duplicate, or by one asked with no bound.
+#[test]
+fn a_late_publishers_history_cut_short_is_asked_of_the_next_node() {
+    let script = Script::new(1);
+    script.tells_room.store(true, Ordering::SeqCst);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().detect_late_publishers().max_samples(3));
+    let (_subscriber, delivered, misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+    script.token_callback(0)(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &token,
+        token_id: 1,
+    });
+    script.callback(0)(&sample(5, 15).record());
+    assert_eq!(script.get_count(), 2, "CONTROL: its own history");
+    script.cut_leg(1, 0);
+    assert!(delivered.lock().unwrap().is_empty(), "held for the next");
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    let asked = |at: usize| {
+        let gets = script.gets.lock().unwrap();
+        (gets[at].keyexpr.clone(), gets[at].parameters.clone())
+    };
+    assert_eq!(asked(2), asked(1));
+    script.reply(2, 0, &reply(4, 14));
+    script.end_leg(2, 0);
+    assert_eq!(*delivered.lock().unwrap(), [14, 15]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A subscriber of the history alone on `script`, whose engine tells of room for a get: its live
+/// samples ask nothing.
+fn recovering_nothing(script: &Arc<Script>) -> Recorded {
+    script.tells_room.store(true, Ordering::SeqCst);
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    recording(script, options)
+}
+
+/// A history get no node answered in its time is asked of the first node that comes after, however
+/// late and of it alone, and what is live is held for the answer; the next node that comes is asked
+/// no more. Turned red by a get out of time taken for one that was answered (`ask_again`), by one
+/// asked of every node again, or by a wait for a later node that does not end with one
+/// (`State::later_asked`).
+#[test]
+fn a_history_out_of_time_is_asked_of_the_next_node_alone_and_once() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = recovering_nothing(&script);
+    script.time_out_leg(0, 0);
+    tell_room(&script, false);
+    tell_room(&script, true);
+    assert_eq!(script.get_count(), 1, "CONTROL: no node came since");
+    script.node_comes(0x04);
+    script.callback(0)(&sample(5, 15).record());
+    let node = SessionZid::new(&[0x04]).unwrap();
+    assert_eq!(
+        script.asked_of(1),
+        [("demo/data/@adv/**".to_owned(), Some(node))]
+    );
+    assert!(delivered.lock().unwrap().is_empty(), "held for the history");
+    for sn in 3..=5 {
+        script.reply(1, 0, &reply(sn, 10 + sn as u8));
+    }
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
+    assert!(misses.lock().unwrap().is_empty());
+    script.node_comes(0x05);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 2, "asked once");
+}
+
+/// A node that came by a new link while the get was out is asked at once as it runs out of its time,
+/// and its live sample held meanwhile stays held for the answer. Turned red by nodes counted from
+/// the get's end, or by a sample of a node just asked let go of (`State::node_asked`).
+#[test]
+fn a_node_that_came_before_the_history_ran_out_of_time_is_asked_at_its_end() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = recovering_nothing(&script);
+    script.node_comes(0x02);
+    script.callback(0)(&sample(5, 15).record());
+    assert_eq!(script.get_count(), 1, "CONTROL: the startup get is out");
+    script.time_out_leg(0, 0);
+    let node = SessionZid::new(&[0x02]).unwrap();
+    assert_eq!(
+        script.asked_of(1),
+        [("demo/data/@adv/**".to_owned(), Some(node))]
+    );
+    assert!(delivered.lock().unwrap().is_empty(), "held for the history");
+    script.reply(1, 0, &reply(4, 14));
+    script.time_out_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [14, 15], "after two gets");
+    assert_eq!(script.get_count(), 2, "asked once");
+}
+
+/// A node that began to answer a history get as its time ran out is asked once more, of it alone
+/// where a link reaches it and of every link where none does, and what its sources hold back waits
+/// for the answer. The sample of a node that said nothing goes on at the first get's end, and that
+/// node is asked no more, nor the first a third time. Turned red by a cut answer taken for a whole
+/// one (`State::node_to_ask_again`), by a silent node's sample held on
+/// (`State::waited_whole_get`), or by a second get asked again.
+#[test]
+fn a_node_that_began_to_answer_is_asked_once_more_and_a_silent_one_is_not() {
+    for (linked, answered) in [(true, true), (true, false), (false, true)] {
+        let script = Script::new(1);
+        let node = SessionZid::new(&[0x02]).unwrap();
+        if !linked {
+            script.behind.lock().unwrap().push(node);
+        }
+        let (_subscriber, delivered, misses) = recovering_nothing(&script);
+        script.callback(0)(&sample(5, 15).record());
+        script.callback(0)(&other_source(8, 38).record());
+        script.reply(0, 0, &reply(3, 13));
+        assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
+        script.time_out_leg(0, 0);
+        let key = format!("demo/data/@adv/*/{}/**", publisher_hex());
+        let whom: &[_] = if linked {
+            &[Some(node)]
+        } else {
+            &[Some(node), None]
+        };
+        let asked: Vec<_> = whom.iter().map(|to| (key.clone(), *to)).collect();
+        assert_eq!(script.asked_of(1), asked);
+        let get = whom.len();
+        assert_eq!(*delivered.lock().unwrap(), [38], "of the silent node");
+        for sn in 3..=4 {
+            script.reply(get, 0, &reply(sn, 10 + sn as u8));
+        }
+        if answered {
+            script.end_leg(get, 0);
+        } else {
+            script.time_out_leg(get, 0);
+        }
+        assert_eq!(*delivered.lock().unwrap(), [38, 13, 14, 15]);
+        assert!(misses.lock().unwrap().is_empty());
+        assert_eq!(script.get_count(), get + 1, "asked once");
+    }
+}
+
+/// What waited a get and the second one of its node goes on at that one's end, though a get of a
+/// node that came meanwhile is out still. Turned red by a sample held for a third get
+/// (`State::ended_beside_others`).
+#[test]
+fn a_sample_waits_no_third_get() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = recovering_nothing(&script);
+    script.callback(0)(&sample(5, 15).record());
+    script.reply(0, 0, &reply(3, 13));
+    script.time_out_leg(0, 0);
+    script.node_comes(0x04);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 3, "CONTROL: a node that came");
+    script.reply(1, 0, &reply(4, 14));
+    assert!(delivered.lock().unwrap().is_empty(), "held for the second");
+    script.time_out_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
+    assert!(!script.get_over(2), "CONTROL: the third is out");
+}
+
+/// A late publisher's history that began to come as its get ran out of its time is asked for once
+/// more, and one of which nothing came is not. Turned red by the source's get taken for a hole's
+/// (`State::out_of_time`), or by one asked again without end (`State::source_to_ask_again`).
+#[test]
+fn a_late_publishers_history_out_of_time_is_asked_once_more_if_it_began() {
+    for began in [true, false] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = told_of_room(&script);
+        script.end_leg(0, 0);
+        let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+        script.token_callback(0)(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: &token,
+            token_id: 1,
+        });
+        script.callback(0)(&sample(5, 15).record());
+        if began {
+            script.reply(1, 0, &reply(3, 13));
+        }
+        script.time_out_leg(1, 0);
+        if !began {
+            assert_eq!(*delivered.lock().unwrap(), [15]);
+            assert_eq!(script.get_count(), 2, "of a node that said nothing");
+            continue;
+        }
+        let keys = keys_asked(&script);
+        assert_eq!((keys.len(), &keys[2]), (3, &keys[1]));
+        assert!(delivered.lock().unwrap().is_empty(), "held for the second");
+        for sn in 3..=4 {
+            script.reply(2, 0, &reply(sn, 10 + sn as u8));
+        }
+        script.time_out_leg(2, 0);
+        assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
+        assert_eq!(script.get_count(), 3, "asked once");
+    }
+}
+
+/// The first live sample of a source held for the history asks the source's cache for all it has.
+/// That get, out of its time, is asked once more where its answer began, and the sample goes on
+/// where it did not; one that waited the history's whole time before waits for that get alone.
+/// Turned red by a get of a source nothing was handed on of taken for a hole's
+/// (`State::out_of_time`), or by a sample let go of while its own get is out or held for a third
+/// (`State::waited_whole_get`).
+#[test]
+fn a_source_asked_for_all_it_has_is_asked_once_more_if_it_began() {
+    for (history_answered, began) in [(true, true), (true, false), (false, true)] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = told_of_room(&script);
+        script.callback(0)(&sample(5, 15).record());
+        if history_answered {
+            script.end_leg(0, 0);
+        } else {
+            script.time_out_leg(0, 0);
+        }
+        let keys = keys_asked(&script);
+        assert_eq!(keys.len(), 2, "CONTROL: the source's own get: {keys:?}");
+        assert!(delivered.lock().unwrap().is_empty(), "held for it");
+        for sn in 3..5 {
+            if began {
+                script.reply(1, 0, &reply(sn, 10 + sn as u8));
+            }
+        }
+        script.time_out_leg(1, 0);
+        let again = history_answered && began;
+        assert_eq!(script.get_count(), 2 + usize::from(again));
+        if again {
+            assert!(delivered.lock().unwrap().is_empty(), "held for the second");
+            assert_eq!(keys_asked(&script)[2], keys[1]);
+            script.time_out_leg(2, 0);
+            assert_eq!(script.get_count(), 3, "asked once");
+        }
+        let whole: &[u8] = if began { &[13, 14, 15] } else { &[15] };
+        assert_eq!(*delivered.lock().unwrap(), whole);
+    }
+}
+
+/// A second get the engine has no row for leaves the history owed, for which what is held back
+/// waits. Turned red by a refused get whose source is let go of (`ask_again`).
+#[test]
+fn a_second_get_no_row_is_left_for_leaves_the_history_owed() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = recovering_nothing(&script);
+    script.callback(0)(&sample(5, 15).record());
+    script.reply(0, 0, &reply(3, 13));
+    with_gets_refused(&script, || script.time_out_leg(0, 0));
+    assert_eq!(script.get_count(), 1, "CONTROL: refused");
+    assert!(delivered.lock().unwrap().is_empty(), "held for it");
+    tell_room(&script, false);
+    assert_eq!(keys_asked(&script)[1], "demo/data/@adv/**");
+    script.reply(1, 0, &reply(4, 14));
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
+}
+
+/// A subscriber of the history that detects no late publisher, declared while its session's
+/// opening stands on `script`, its startup get answered.
+fn declared_in_opening(script: &Arc<Script>, options: AdvancedSubscriberOptions) -> Recorded {
+    script.tells_room.store(true, Ordering::SeqCst);
+    script.opens.store(true, Ordering::SeqCst);
+    let recorded = recording(script, options.with_history(HistoryConfig::new()));
+    assert_eq!(keys_asked(script), ["demo/data/@adv/**"], "the startup get");
+    script.end_leg(0, 0);
+    recorded
+}
+
+/// Each node a link of the session's opening comes to is asked its history once, of it alone, and
+/// what is live is held for the answer, whichever of the two the engine tells the column of first;
+/// a node that comes once the opening is over is not asked. Turned red by an opening not asked of
+/// at the walk's start or at the startup get (`ask_opening`), or by a get of it asked of every node.
+#[test]
+fn a_node_of_the_opening_is_asked_its_history_as_it_comes() {
+    let script = Script::new(1);
+    let node = |byte: u8| SessionZid::new(&[byte]).unwrap();
+    let options = AdvancedSubscriberOptions::new();
+    let (_subscriber, delivered, _misses) = declared_in_opening(&script, options);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 1, "CONTROL: no node came");
+    let comes = |count: u32| {
+        let came = (count, Some(node(count as u8)));
+        script.opening.lock().unwrap().push(came);
+        script.came.fetch_add(1, Ordering::SeqCst);
+    };
+    let addressed = |get: usize| {
+        let gets = script.gets.lock().unwrap();
+        (gets[get].keyexpr.clone(), gets[get].addressed)
+    };
+    let asked = |byte: u8| {
+        (
+            "demo/data/@adv/**".to_owned(),
+            (Some(node(byte)), Locality::Remote),
+        )
+    };
+    comes(2);
+    tell_room(&script, false);
+    assert_eq!((script.get_count(), addressed(1)), (2, asked(2)));
+    script.callback(0)(&sample(5, 15).record());
+    assert!(delivered.lock().unwrap().is_empty(), "held for the history");
+    script.reply(1, 0, &reply(4, 14));
+    for get in script.gets_out().collect::<Vec<_>>() {
+        script.end_leg(get, 0);
+    }
+    assert_eq!(*delivered.lock().unwrap(), [14, 15]);
+    let before = script.get_count();
+    comes(3);
+    script.callback(0)(&sample(6, 16).record());
+    assert_eq!(addressed(before), asked(3), "asked ahead of the sample");
+    script.opens.store(false, Ordering::SeqCst);
+    for get in script.gets_out().collect::<Vec<_>>() {
+        script.end_leg(get, 0);
+    }
+    let before = script.get_count();
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), before, "one that comes late");
+}
+
+/// An engine that names no node is asked for every node's history again, and a subscriber that asks
+/// its own session alone asks nothing. Turned red by a node of no name passed over, or by a get
+/// asked past the subscriber's locality (`asks_nodes`).
+#[test]
+fn a_node_of_the_opening_without_a_name_has_every_node_asked() {
+    for (locality, gets) in [(Locality::Any, 2), (Locality::SessionLocal, 1)] {
+        let script = Script::new(1);
+        let options = AdvancedSubscriberOptions::new().with_get_locality(locality);
+        let _recorded = declared_in_opening(&script, options);
+        script.opening.lock().unwrap().push((2, None));
+        tell_room(&script, false);
+        tell_room(&script, false);
+        assert_eq!(script.get_count(), gets, "{locality:?}");
+        assert!(script
+            .gets
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|get| get.addressed == (None, locality)));
+    }
 }
 
 /// A live sample that comes before the engine told of its node asks the history itself and is held
@@ -4007,10 +4641,10 @@ fn the_histories_of_missed_tokens_are_asked_for_by_one_get() {
     };
     missed("demo/other");
     assert_eq!(script.get_count(), 1, "CONTROL: the startup get alone");
-    missed("demo/data/@adv/pub/2/7/_");
+    missed(&format!("demo/data/@adv/pub/{}/7/_", publisher_hex()));
     assert_eq!(script.get_count(), 2);
     for at in 3..9 {
-        missed(&format!("demo/data/@adv/pub/{at}/7/_"));
+        missed(&format!("demo/data/@adv/pub/{}/7/_", hex_of(at)));
     }
     assert_eq!(script.get_count(), 2, "one is out");
     script.end_leg(1, 0);
@@ -4155,7 +4789,7 @@ fn a_gets_key_is_written_in_place_and_takes_no_memory() {
         crate::advanced_contract::AdvancedContract::Zenoh,
         "demo/data",
         &[0x02],
-        7,
+        Some(7),
     );
     let during = allocations() - before;
 
@@ -4507,171 +5141,74 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
-/// A session's memory over the test's words.
-struct SessionMemory {
-    memory: Box<CacheMemory>,
-    _words: Vec<u128>,
-}
-
-impl SessionMemory {
-    /// A memory that holds `shares` subscribers' shares and no more, every byte free.
-    fn of(shares: usize) -> Self {
-        let blocks = shares * HOLD_BACK_BYTES;
-        let bytes = crate::advanced_cache::records::tests::bytes_of_blocks(blocks);
-        assert_eq!(table_bytes(bytes), bytes, "whole granules");
-        let mut words = vec![0u128; bytes.div_ceil(16)];
-        let span = core::ptr::NonNull::slice_from_raw_parts(
-            core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
-            bytes,
-        );
-        // SAFETY: the words are the memory's alone, and stand while it does.
-        let memory = unsafe { CacheMemory::lent(span) }.expect("aligned words");
-        Self {
-            memory: Box::new(memory),
-            _words: words,
-        }
-    }
-
-    /// The memory by its address, for what a test drops before it.
-    fn at(&self) -> CacheMemoryAt {
-        // SAFETY: the memory stays in its box, which the caller keeps.
-        unsafe { CacheMemoryAt::new(core::ptr::NonNull::from(&*self.memory)) }
-    }
-}
-
-/// The share of its session's memory a hold-back reserves; none once the memory is spent.
-fn reserved_in(session: &SessionMemory) -> Option<CacheTable> {
-    let reserved = super::HoldBack::share_of(Some(session.at())).reserved()?;
-    match reserved.from {
-        super::super::state::HoldFrom::Memory(_, share) => share,
-        other => panic!("a share of the session's memory, not {other:?}"),
-    }
-}
-
-/// A subscriber's hold-back is a share of its session's memory reserved whole, none once the
-/// memory has no block free that long, and the bytes a share gave back are the ones the next share
-/// takes. Turned red by a reservation that takes part of a share, or a release that loses bytes.
+/// Two subscribers declared one after the other in one place of their host's hold samples back in the
+/// bytes the place ends in, the one behind over what the one before left there, and the object before
+/// those bytes is the host's alone. Turned red by a hold-back laid over the object, one that reads
+/// what the subscriber before it held, or a let-go that leaves how far the bytes are committed
+/// unsaid.
 #[test]
-fn a_session_hold_back_is_reserved_whole_refused_once_spent_and_taken_again() {
-    const { assert!(HOLD_BACK_BYTES > 0, "the build holds samples back") };
-    let session = SessionMemory::of(2);
-    let memory = &session.memory;
-    let first = reserved_in(&session).expect("a share free");
-    let second = reserved_in(&session).expect("a share free");
-    assert_eq!(memory.free(), 0);
-    assert_eq!(first.free_bytes(), first.area_bytes(), "every block free");
-    assert_eq!(first.area_bytes(), second.area_bytes());
-    assert!(reserved_in(&session).is_none(), "the memory is spent");
-    let given = first.base();
-    // SAFETY: each share holds no record, and is reached no more.
-    unsafe { memory.release(first) };
-    assert_eq!(memory.free(), HOLD_BACK_BYTES);
-    let again = reserved_in(&session).expect("a share free");
-    assert_eq!(again.base(), given, "the bytes given back, again");
-    // SAFETY: as above.
-    unsafe {
-        memory.release(second);
-        memory.release(again);
-    }
-    assert_eq!(memory.free(), 2 * HOLD_BACK_BYTES);
-}
-
-/// A subscriber declared over a share of its session's memory takes it as the declaration is
-/// admitted and gives it back as it goes; one declared with the memory spent is refused by name,
-/// its core given back. Turned red by a share taken before the admission and lost with a refusal, a
-/// let-go that keeps the share, or a spent memory that answers another refusal.
-#[test]
-fn a_declaration_takes_its_session_share_and_its_subscriber_gives_it_back() {
-    let session = SessionMemory::of(1);
-    let script = Script::new(1);
-    let given = AtomicU64::new(0);
-    let mut cores: [SubscriberCore<Arc<wz_capi_port::PortEngine>>; 2] =
-        core::array::from_fn(|_| SubscriberCore::vacant());
-    let [first_core, second_core] = &mut cores;
-    let declare = |place: &mut core::mem::MaybeUninit<_>, core: &mut SubscriberCore<_>| {
-        // SAFETY: `core` is free and outlives the subscriber and every holder of its part;
-        // `given` outlives the give-back.
-        let lent = unsafe {
-            LentCore::new(
-                core::ptr::NonNull::from(core),
-                count_given_back,
-                given_back_into(&given),
-            )
-        };
-        EngineSubscriber::declare_in(
-            place,
-            &engine(&script),
-            "demo/data",
-            &AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
-            &Literal,
-            Callbacks {
-                on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-                scope: None,
-            },
-            lent.holding_back_in(super::HoldBack::share_of(Some(session.at()))),
-        )
-        .map(|_| ())
+fn a_places_subscribers_hold_samples_back_in_the_bytes_it_ends_in() {
+    use wz_session_core::held_place::HoldBackPlace;
+    let place = HoldBackPlace::past(core::alloc::Layout::new::<[u64; 9]>());
+    let mut words = vec![0xA5A5_A5A5_A5A5_A5A5_u64; place.layout().size().div_ceil(8) + 2];
+    let start = words.as_ptr() as usize;
+    let skew = start.next_multiple_of(place.layout().align()) - start;
+    // SAFETY: the skew stays in the words.
+    let base = unsafe {
+        core::ptr::NonNull::from(&mut words[..])
+            .cast::<u8>()
+            .add(skew)
     };
-    let mut first = core::mem::MaybeUninit::uninit();
-    declare(&mut first, first_core).expect("declared");
-    assert_eq!(session.memory.free(), 0);
-    let mut second = core::mem::MaybeUninit::uninit();
-    assert_eq!(
-        declare(&mut second, second_core),
-        Err(super::HostError::HoldBackSpent)
-    );
-    assert_eq!(
-        given.load(Ordering::SeqCst),
-        1,
-        "the refused core went back"
-    );
-    // SAFETY: the declaration wrote the subscriber in `first`, which is read out of it once.
-    drop(unsafe { first.assume_init_read() });
-    drop(script);
-    assert_eq!(given.load(Ordering::SeqCst), 2);
-    assert_eq!(session.memory.free(), HOLD_BACK_BYTES);
+    // SAFETY: the word is the place's, written as its table's first lending writes it, of bytes that
+    // are committed whole.
+    unsafe {
+        let (_, late) = place.span(base);
+        late.keep(|| Some(wz_session_core::cache_arena::CacheLate::WHOLE));
+    }
+    for _ in 0..2 {
+        let script = Script::new(1);
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        // SAFETY: the words outlive the subscriber, which alone reaches them past the object.
+        let hold_back = unsafe {
+            let (span, late) = place.span(base);
+            super::HoldBack::in_place(span, late)
+        };
+        let shared = shared_holding_back_in(&script, &delivered, "demo/data", hold_back);
+        // SAFETY: no walk runs meanwhile.
+        let share = || unsafe { &*shared.share.get() }.as_ref().expect("a share");
+        assert_eq!(
+            share().free_bytes(),
+            share().area_bytes(),
+            "every byte free"
+        );
+        for (sn, byte) in [(0, 10), (2, 12), (3, 13)] {
+            super::walk(shared.walker(), Entry::Sample(&sample(sn, byte).record()));
+        }
+        assert!(delivered.lock().unwrap().is_empty(), "held for the get");
+        assert!(share().free_bytes() < share().area_bytes());
+        // SAFETY: no walk of the column runs from here on, as in the part's let-go.
+        unsafe { super::keep_hold(shared) };
+    }
+    assert!(words[..9].iter().all(|word| *word == 0xA5A5_A5A5_A5A5_A5A5));
 }
 
-/// A subscriber over a share of its session's memory holds its samples there and, as it goes,
-/// lets go of every record it holds and hands its share back whole, which the memory takes back
-/// every byte of. Turned red by a take-back that leaves a held record's block out of the share
-/// (`State::let_go_every_held`).
+/// A place whose hold-back is too short for a block holds nothing back, and its subscriber is
+/// declared all the same. Turned red by a declaration refused for it.
 #[test]
-fn a_subscriber_gives_its_session_share_back_whole_with_what_it_held() {
-    let session = SessionMemory::of(1);
+fn a_place_with_no_block_to_hold_back_in_declares_its_subscriber() {
+    use wz_session_core::held_place::LateAt;
+    let mut words = [0_u128; 1];
+    let span = core::ptr::NonNull::slice_from_raw_parts(
+        core::ptr::NonNull::from(&mut words).cast::<u8>(),
+        0,
+    );
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
-    let shared = shared_holding_back_in(
-        &script,
-        &delivered,
-        "demo/data",
-        super::HoldBack::share_of(Some(session.at()))
-            .reserved()
-            .expect("a share free"),
-    );
-    for (sn, byte) in [(0, 10), (2, 12), (3, 13)] {
-        super::walk(shared.walker(), Entry::Sample(&sample(sn, byte).record()));
-    }
-    assert!(
-        delivered.lock().unwrap().is_empty(),
-        "held while the startup get is out"
-    );
+    // SAFETY: no byte is lent.
+    let hold_back = unsafe { super::HoldBack::in_place(span, LateAt::NONE) };
+    let shared = shared_holding_back_in(&script, &delivered, "demo/data", hold_back);
     // SAFETY: no walk runs meanwhile.
-    let share = unsafe { &*shared.share.get() }.as_ref().expect("a share");
-    assert!(
-        share.free_bytes() < share.area_bytes(),
-        "the held samples take bytes of the share"
-    );
-    // SAFETY: no walk of the column runs from here on, as in the part's let-go.
-    let share = unsafe { super::take_share_back(shared) }.expect("a share");
-    assert_eq!(
-        share.free_bytes(),
-        share.area_bytes(),
-        "every record let go of"
-    );
-    // SAFETY: the share holds no record, and is reached no more.
-    unsafe { session.memory.release(share) };
-    assert_eq!(session.memory.free(), HOLD_BACK_BYTES);
+    assert!(unsafe { &*shared.share.get() }.is_none());
 }
 
 /// The first byte of the payload `sample` carries, read where it lies, with no copy of the sample.
@@ -4737,11 +5274,12 @@ fn declared_in_lent(
     subscriber
 }
 
-/// [`sample`] with `v` sixteen times over: two of them take the least span a host may lend, which
-/// is one record's at its longest head.
+/// [`sample`] with `v` over half the least span a host may lend, which is one record's at its
+/// longest head: two of them take that span whatever a head comes to.
 fn ring_sample(sn: u32, v: u8) -> Sample {
+    let least = hold_back_bytes(1, 0).expect("the least span");
     let mut sample = sample(sn, v);
-    sample.payload = RxBytes::from(vec![v; 16]);
+    sample.payload = RxBytes::from(vec![v; least.div_ceil(2)]);
     sample
 }
 
@@ -5785,6 +6323,60 @@ fn a_source_row_zeroed_runs_no_job_and_hands_back_the_one_it_ran() {
     assert_eq!(row.take(), None, "a taken row runs none");
 }
 
+/// Sample `sn` of the publisher `(0x02, 7)`, put at the second `secs` of its clock.
+fn put_at(sn: u32, secs: u64, v: u8) -> Sample {
+    let mut sample = sample(sn, v);
+    sample.timestamp = TimestampHint::new(secs << 32, &[0x02u8]);
+    sample
+}
+
+/// The reply that carries [`put_at`]'s sample.
+fn reply_at(sn: u32, secs: u64, v: u8) -> InboundReply {
+    let mut answered = reply(sn, v);
+    if let InboundReplyBody::Put { timestamp, .. } = &mut answered.body {
+        *timestamp = TimestampHint::new(secs << 32, &[0x02u8]);
+    }
+    answered
+}
+
+/// A publisher that started again under its session's fixed id is heard on an engine: its
+/// history as its token comes anew, with no live sample, and its live samples once the one held
+/// back of its life before went on, its hole told. Turned red by a reply or a live sample whose
+/// walk admits it once, to a source that still holds samples back (`step_of`).
+#[test]
+fn a_restarted_publisher_is_heard_on_an_engine() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (_subscriber, delivered, misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let mut live = script.callback(0);
+    live(&put_at(0, 100, 1).record());
+    live(&put_at(1, 101, 2).record());
+    let mut token = script.token_callback(0);
+    token(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        token_id: 2,
+    });
+    assert_eq!(script.get_count(), 2, "the token asks the history");
+    script.reply(1, 0, &reply_at(0, 200, 3));
+    script.reply(1, 0, &reply_at(1, 201, 4));
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4]);
+
+    live(&put_at(3, 203, 5).record());
+    assert_eq!(script.get_count(), 3, "the hole is asked for");
+    live(&put_at(0, 300, 6).record());
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5]);
+    assert_eq!(*misses.lock().unwrap(), [1]);
+    script.end_leg(2, 0);
+    live(&put_at(1, 301, 7).record());
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(*misses.lock().unwrap(), [1]);
+}
+
 /// The gate of each link a subscriber's live samples come over: a link that comes up asks the
 /// history of its node alone, and its live samples are DROPPED until that get ends, where upstream
 /// holds a new source's samples while a history get is out and hands them on after it.
@@ -5905,6 +6497,73 @@ mod link_gates {
         over(&mut live, &sample(6, 16), node(0x0B));
         assert_eq!(*delivered.lock().unwrap(), [99, 14, 16]);
         assert_eq!(*misses.lock().unwrap(), [1], "the sample dropped is a hole");
+    }
+
+    /// A live sample held until the one before it is in names the node of its link as it is
+    /// handed on, whether that node sent it first or passed it on; the one a cache answered with
+    /// names none. Turned red by a record that keeps no peer (`Record::lay`), or reads one as its
+    /// source (`Record::view`).
+    #[test]
+    fn a_sample_held_for_its_turn_names_the_node_of_its_link() {
+        let script = Script::new(1);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&seen);
+        let _subscriber = EngineSubscriber::declare_with_miss_listener(
+            &engine(&script),
+            "demo/data",
+            AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+            move |s: Delivery<'_>| {
+                let peer = s.with_view(|view| view.link_peer);
+                into.lock().unwrap().push((first_byte(&s), peer));
+            },
+            |_| (),
+        )
+        .expect("the subscriber declares on the scripted engine");
+        let (source, passing) = (node(0x02), SessionZid::from([0x0B; 16]));
+
+        let mut live = script.callback(0);
+        over(&mut live, &sample(0, 10), source);
+        over(&mut live, &sample(2, 12), source);
+        over(&mut live, &sample(3, 13), passing);
+        assert_eq!(*seen.lock().unwrap(), [(10, Some(source))], "2 and 3 wait");
+        script.reply(0, 0, &reply(1, 11));
+        script.end_leg(0, 0);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (10, Some(source)),
+                (11, None),
+                (12, Some(source)),
+                (13, Some(passing))
+            ]
+        );
+    }
+
+    /// A node that went and came again has its history asked by its link's gate, and where its
+    /// publisher started again the answer is handed on, with no token and no live sample; where it is
+    /// the same publisher, the CONTROL, nothing is handed on twice. Turned red by a gate that closes
+    /// and does not say that its node's sources came anew (`State::node_came_anew`).
+    #[test]
+    fn a_restarted_publishers_history_passes_its_links_gate() {
+        for (secs, expected) in [(200, &[1, 2, 3, 4][..]), (100, &[1, 2])] {
+            let script = Script::new(1);
+            let (_subscriber, delivered, misses) = gating(&script);
+            script.face(FaceEventKind::Up, node(0x02), false);
+            script.end_leg(1, 0);
+            let mut live = script.callback(0);
+            for (sn, v) in [(0, 1), (1, 2)] {
+                over(&mut live, &put_at(sn, 100 + u64::from(sn), v), node(0x02));
+            }
+            script.face(FaceEventKind::Down, node(0x02), false);
+            script.face(FaceEventKind::Up, node(0x02), false);
+            assert_eq!(script.get_count(), 3);
+            for (sn, v) in [(0, 3), (1, 4)] {
+                script.reply(2, 0, &reply_at(sn, secs + u64::from(sn), v));
+            }
+            script.end_leg(2, 0);
+            assert_eq!(*delivered.lock().unwrap(), expected);
+            assert!(misses.lock().unwrap().is_empty());
+        }
     }
 
     /// Turned red by a sample of an unknown link that passes (`Admission::Unknown` answered

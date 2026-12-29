@@ -6,9 +6,8 @@
 
 //! The policies of a build as the code reads them: each is a field of [`SessionPolicy`], the
 //! snapshot a creator hands each machine. Its build defaults ([`SessionPolicy::defaults`]) are
-//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default,
-//! zenoh-pico's own value, where it states none, and a test names another value with the
-//! field's `select_*`.
+//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default
+//! where it states none, and a test names another value with the field's `select_*`.
 //!
 //! A reader that names a policy by its id, as the open-stage document does, dispatches on the
 //! policy's row of [`POLICIES`]; [`PROFILES`] holds the named sets of policy values a document
@@ -277,26 +276,31 @@ impl Default for SendWithoutLink {
 /// unicast link, one it dialled to a peer or one a listener accepted, arrives with a
 /// sequence number that jumped forward, which means frames were lost on the way. `off`
 /// accepts the jump, which is upstream's behaviour. `until-declarations-synced` treats the
-/// jump as a lost link only while the peer has not yet sent the end of its initial
-/// declarations, so a session whose declaration sync was cut short is reopened and the sync
-/// is redone, and a jump after that is accepted. `always` treats every forward jump on the
-/// reliable channel as a lost link. The frame that showed the jump is dropped, and the
-/// supervisor of a reconnecting session opens the session again and redoes the declaration
-/// sync. One number left out before a fragment that carries nothing is no loss under any
-/// value: a sender that dropped the rest of a message for want of room tells its peer so. A
-/// frame that does not advance the number is dropped as before, and the best-effort
-/// channels are not affected. Only the tokio engine reconnects, so another engine ends the
-/// link and leaves it to the application. The tokio and cooperative engines report the end
-/// of the peer's declarations; for any other engine `until-declarations-synced` is
-/// `always`. The end is awaited on a link this node accepted and on one it dialled to a
-/// peer; a link it dialled to a router or a client is settled from its start, and no jump
-/// on it ends it. `until-declarations-synced-when-begun` is `until-declarations-synced` on
-/// a link this node dialled; on a link it accepted, a peer that lets
+/// jump as a lost link only while the peer's initial declarations are not over, so a
+/// session whose declaration sync was cut short is reopened and the sync is redone, and a
+/// jump after that is accepted. They are over once the peer sent their end, or went
+/// DECLARATION_SYNC_FINAL_TIMEOUT_MS with no declaration, counted from the establishment
+/// and again from each of them: a peer need not send that end, as zenoh-pico sends its
+/// first transport none. A router and a client send none ever, so the declarations of
+/// either are over from the start of its link, whichever side dialled. On a link that may
+/// lose what it carries, a datagram or a serial one, every jump is accepted: a new link
+/// would lose as this one does. What was lost may be a declaration, so from then on, while
+/// that link stands, the peer is read as one that may have declared any key: it is sent
+/// every put, delete and query, and a matching listener is told that something may match.
+/// `always` treats every forward jump on the reliable channel as a lost link. The frame
+/// that showed the jump is dropped, and the supervisor of a reconnecting session opens the
+/// session again and redoes the declaration sync. One number left out before a fragment
+/// that carries nothing is no loss under any value: a sender that dropped the rest of a
+/// message for want of room tells its peer so. A frame that does not advance the number is
+/// dropped as before, and the best-effort channels are not affected. A jump that ends no
+/// link is told in the log, at the first one and at each doubling of the numbers jumped
+/// over. `until-declarations-synced-when-begun` is `until-declarations-synced` on a link
+/// this node dialled; on a link it accepted, a peer that lets
 /// DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its initial
-/// interest is taken to have none to send, which settles the sync, while a peer that began
-/// them is held to their end as under `until-declarations-synced`. With that limit at 0
-/// nothing settles an accepted link early. A multicast group has no link to reopen: under
-/// every value a member whose reliable channel jumps is kept, the gap is skipped to the new
+/// interest is taken to have none to send, which ends its sync then, while a peer that
+/// began them is waited for as under `until-declarations-synced`. With that limit at 0
+/// there is no such shorter wait. A multicast group has no link to reopen: under every
+/// value a member whose reliable channel jumps is kept, the gap is skipped to the new
 /// number and the member's later samples are delivered.
 /// Upstream: Accepts a forward jump of the reliable channel's sequence number without a
 /// word: the frames in between are lost, the session stays open and nothing is repaired, so
@@ -1464,10 +1468,9 @@ impl Default for KeyWireForm {
 /// one with no progress: it is counted from the link's establishment, and each declaration
 /// of the peer's, its end among them, restarts it, so a peer that goes on declaring keeps
 /// its link however long its sync takes. The sync is awaited where the
-/// reliable-gap-reconnect policy awaits it: on a link this node accepted and on one it
-/// dialled to a peer; a link it dialled to a router or a client is settled from its start
-/// and never lost this way. A build without the declaration-sync-lose-link capability has
-/// only `give-up-interest`.
+/// reliable-gap-reconnect policy awaits it: on a link to a peer, whichever side dialled; a
+/// link to a router or a client is settled from its start and never lost this way. A build
+/// without the declaration-sync-lose-link capability has only `give-up-interest`.
 /// Upstream: zenoh gives up on an Interest its peer has not answered once
 /// routing/interests/timeout passes, ends it as answered and goes on with the link
 /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
@@ -2873,10 +2876,12 @@ impl Default for EstablishmentFailure {
 /// link, and its close has none to end. What the program declared meanwhile goes out in
 /// each link's first replay. A write made meanwhile is answered as on a session with no
 /// link where the session dials, and as on one whose listener waits for a peer where it
-/// only listens. `dials-at-first-run` has the open bind the listeners and join the groups,
-/// and fail where one it requires does not come up, and leaves the dials to the first step,
-/// as `at-first-run` leaves all three: a peer reaches the session and a write is taken from
-/// the open on, and no endpoint is waited for.
+/// only listens. A get made before the session's dials and groups have come up or been
+/// given up is told so by an error reply at its end (`get-tells-cut-short`), under
+/// `dials-at-first-run` too. `dials-at-first-run` has the open bind the listeners and join
+/// the groups, and fail where one it requires does not come up, and leaves the dials to the
+/// first step, as `at-first-run` leaves all three: a peer reaches the session and a write
+/// is taken from the open on, and no endpoint is waited for.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
 /// `runtime.start().await?;`).
@@ -3189,7 +3194,12 @@ impl KeepAlivePace {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_KEEP_ALIVE_PACE");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Tick)
+        let unstated = if cfg!(feature = "carries-keep-alive-after-send") {
+            Self::AfterLastSend
+        } else {
+            Self::Tick
+        };
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, unstated)
     }
 }
 
@@ -3349,8 +3359,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("peer-asks-peers-entities", Original::Zenoh, "never"),
     ("peer-ends-asks-on-peers", Original::ZenohC, "never"),
     ("peer-ends-asks-on-peers", Original::Zenoh, "never"),
-    ("keep-alive-pace", Original::ZenohC, "after-last-send"),
-    ("keep-alive-pace", Original::Zenoh, "after-last-send"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -3792,11 +3800,10 @@ pub struct SessionPolicy {
     /// `z_result_t _z_init_decode_ext(`), so it reads no peer's region name or bound and
     /// announces no bound.
     handshake_regions: HandshakeRegionsBound,
-    /// `ext-body-rules`. Upstream: zenoh-pico reads an extension entry of the reserved
-    /// encoding as one with no body (`vendor/zenoh-pico/src/protocol/codec/ext.c` @
-    /// `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),
-    /// has no reader of a timestamp stack, and leaves unread the bytes a body's fields do
-    /// not read.
+    /// `ext-body-rules`. Upstream: zenoh-pico has no reader of a timestamp stack
+    /// (`vendor/zenoh-pico/src/protocol/codec/network.c` @
+    /// `z_result_t _z_push_decode_ext_cb(_z_msg_ext_t *extension, void *ctx) {`), and
+    /// leaves unread the bytes a body's fields do not read.
     ext_body_rules: ExtBodyRulesBound,
     /// `tls-material-at-link`. Upstream: zenoh reads a TLS link's files as it makes the
     /// link: a listener's as it is added, failing the open where the listener must be added
@@ -4183,7 +4190,6 @@ impl SessionPolicy {
             group_join_rule: Bound::inside(GroupJoinRule::of_original(original)),
             peer_asks_peers_entities: Bound::inside(PeerAsksPeersEntities::of_original(original)),
             peer_ends_asks_on_peers: Bound::inside(PeerEndsAsksOnPeers::of_original(original)),
-            keep_alive_pace: Bound::inside(KeepAlivePace::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -4374,7 +4380,6 @@ impl SessionPolicy {
             Self::select_peer_ends_asks_on_peers,
             PeerEndsAsksOnPeers::STATED,
         )?;
-        pick.select(self, Self::select_keep_alive_pace, KeepAlivePace::STATED)?;
         Ok(())
     }
 
@@ -18493,24 +18498,10 @@ impl PolicyValue for KeepAlivePace {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-keep-alive-after-send"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-        Self::AfterLastSend as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh-c")
-            && cfg!(feature = "carries-keep-alive-after-send"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-        Self::AfterLastSend as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh")
-            && cfg!(feature = "carries-keep-alive-after-send"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Tick,
+        None => Self::AfterLastSend,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -18539,35 +18530,8 @@ impl KeepAlivePace {
 
 impl KeepAlivePace {
     /// Whether the build's environment states `keep-alive-pace` (`WZ_POLICY_KEEP_ALIVE_PACE`), which
-    /// then holds over every original's own value.
+    /// then holds over the declared default.
     pub const STATED: bool = option_env!("WZ_POLICY_KEEP_ALIVE_PACE").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::AfterLastSend,
-            Original::Zenoh => Self::AfterLastSend,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-            Original::Zenoh => option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
-            _ => None,
-        };
-        stated.is_some()
-    }
 }
 
 const _: () = assert!(
@@ -19819,10 +19783,11 @@ pub const STATABLE_POLICY_NAMES: [&str; 114] = [
     LeaseBesideRead::NAMES,
 ];
 
-/// The profile `standard`: Every policy at its default, zenoh-pico's own value, stated
-/// explicitly, so a document that names it behaves as the core's default build whatever the
-/// build states as its defaults. Where zenoh-pico has no such behaviour, the value is the
-/// one wz had before the policy existed.
+/// The profile `standard`: Every policy at its default, stated explicitly, so a document
+/// that names it behaves as the core's default build whatever the build states as its
+/// defaults. A default is zenoh-pico's own value, or what the policy says of itself where
+/// it has another; where zenoh-pico has no such behaviour, it is the one wz had before the
+/// policy existed.
 const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
     id: "standard",
     statements: PolicySet::declared(&[
@@ -19988,7 +19953,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
         #[cfg(feature = "carries-keep-alive-after-send")]
-        Statement::new("keep-alive-pace", "tick"),
+        Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
         Statement::new("lease-beside-read", "off"),
     ]),
@@ -20165,7 +20130,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
         #[cfg(feature = "carries-keep-alive-after-send")]
-        Statement::new("keep-alive-pace", "tick"),
+        Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
         Statement::new("lease-beside-read", "off"),
     ]),

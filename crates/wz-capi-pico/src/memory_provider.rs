@@ -332,7 +332,7 @@ pub(crate) static SESSION: Area = Area::over(crate::session::PRESET_MEMORY);
 #[cfg(feature = "tls-mbedtls")]
 static TLS: Area = Area::over(AnyMemory::of(&wz_capi_coop::arena::AllocatorMemory));
 
-/// The TLS library's arena comes from `provided`, or is the heap's block again; `false` once the
+/// The TLS library's arena comes from `provided`, or is a block of its own again; `false` once the
 /// library has started on what it keeps.
 #[cfg(feature = "tls-mbedtls")]
 fn provide_tls(provided: Option<Provided>) -> bool {

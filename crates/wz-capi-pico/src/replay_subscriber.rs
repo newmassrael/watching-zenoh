@@ -30,7 +30,9 @@
 //! reply, unconsolidated, and ends at the latest after the round deadline. A publisher whose
 //! queryable a link already held when the subscriber was made appears all the same: the declaration
 //! watch tells what each peer holds first, so the subscriber may be made before or after the links
-//! to its publishers come up.
+//! to its publishers come up. A watch that says it lost declarations is declared again for the same
+//! reason ([`Shared::watch_again`]): what each peer holds is told from the start, a publisher the
+//! table holds under the declaration told is not asked again.
 //!
 //! # Order
 //!
@@ -66,6 +68,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 use core::mem::ManuallyDrop;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use wz_app_frame::e2e_receiver::Receiver;
 use wz_app_frame::replay_admission::{admit, Admission};
@@ -90,7 +93,7 @@ use crate::decl_watch::{
     zext_declare_declaration_listener, zext_moved_declaration_listener_t,
     zext_owned_closure_declaration_event_t, zext_owned_declaration_listener_t,
     zext_undeclare_declaration_listener, ZEXT_DECLARATION_DECLARED, ZEXT_DECLARATION_LOST,
-    ZEXT_DECLARATION_UNDECLARED, ZEXT_ENTITY_QUERYABLE,
+    ZEXT_DECLARATION_PHASE_INITIAL, ZEXT_DECLARATION_UNDECLARED, ZEXT_ENTITY_QUERYABLE,
 };
 use crate::door_reads::{Clock, TimeBaseLoan};
 use crate::e2e::{
@@ -314,7 +317,9 @@ pub struct zext_replay_subscriber_counts_t {
     pub unjoined_pieces: u64,
     /// Declarations of the publishers' queryables the session's watch lost
     /// (`ZEXT_DECLARATION_LOST`): when not zero, the rounds may miss a publisher that appeared, or
-    /// wait on one that went, until the subscriber is made again. Since revision
+    /// wait on one that went, until the peers' declarations were read from the start again, which the
+    /// subscriber does by itself as it hears of the loss, or at a later event or
+    /// `zext_replay_subscriber_poll` where the session holds as many listeners as it admits. Since revision
     /// @abi-revision(replay-declarations-lost), so a struct of an older program ends before it.
     pub declarations_lost: u64,
 }
@@ -426,6 +431,20 @@ struct Shared {
     /// The subscriber's loan, which each link is told before a publisher is asked: `None` until it
     /// is declared, and from before it is undeclared, so no ask reads a loan that went.
     told_first: ThreadsMutex<Option<z_loaned_subscriber_t>>,
+    /// The declaration watch. Taken by who declares it, and only tried for from inside its calls:
+    /// a declaration tells it what the peers hold before it returns.
+    watch: ThreadsMutex<Watch>,
+    /// How many times a watch told of a loss, wrapping.
+    losses: AtomicU32,
+}
+
+/// The declaration watch of a subscriber.
+struct Watch {
+    listener: zext_owned_declaration_listener_t,
+    /// The count of [`Shared::losses`] as this watch was declared: what was lost before, it told of.
+    knows: u32,
+    /// The subscriber was dropped: no watch is declared from here.
+    over: bool,
 }
 
 // SAFETY: the session's words are the handle of a session the program keeps open while the
@@ -434,14 +453,13 @@ struct Shared {
 // time base are handed over for exactly that.
 unsafe impl Send for Shared {}
 // SAFETY: as for `Send`: nothing but the session's words, the key and the timeout, which no door
-// writes, is read without the lock.
+// writes, and an atomic count is read without a lock.
 unsafe impl Sync for Shared {}
 
-/// Behind a handle: the shared state, the subscriber and the watch.
+/// Behind a handle: the shared state and the subscriber.
 struct Handle {
     shared: Arc<Shared>,
     subscriber: z_owned_subscriber_t,
-    watch: zext_owned_declaration_listener_t,
 }
 
 /// The program's sample closure, held while the subscriber lives: its drop runs once, when the
@@ -721,12 +739,77 @@ impl Shared {
         }
     }
 
-    /// The watch lost `count` declarations: the rounds' picture of the publishers may be stale,
-    /// which the counts tell the program.
-    fn lost(&self, count: u64) {
+    /// The watch told, from its start, of a queryable `zid` holds on the replay key under
+    /// `declaration`; the publisher to ask, if the table holds none under that declaration and it is
+    /// to be asked now.
+    fn found(&self, zid: &[u8], declaration: u64) -> Option<Ask> {
         let mut guard = locked(&self.state);
-        let dropped = &mut guard.dropped;
-        dropped.declarations_lost = dropped.declarations_lost.saturating_add(count);
+        let state = &mut *guard;
+        let now = state.clock.now();
+        let slot = state
+            .round
+            .as_mut()?
+            .found(zid, declaration, now)
+            .ok()
+            .flatten()?;
+        state.ask_of(slot)
+    }
+
+    /// The watch lost `count` declarations: the rounds' picture of the publishers may be stale,
+    /// which the counts tell the program, until the watch is declared again
+    /// ([`Self::watch_again`]).
+    fn lost(&self, count: u64) {
+        {
+            let mut guard = locked(&self.state);
+            let dropped = &mut guard.dropped;
+            dropped.declarations_lost = dropped.declarations_lost.saturating_add(count);
+        }
+        self.losses.fetch_add(1, Ordering::Release);
+    }
+
+    /// Declare the watch again where it told of a loss since it was declared, so what each peer holds
+    /// is told from the start: `in_call` from inside a call of the watch's own, which stands until the
+    /// new one does and is let go of as that call returns. Refused there, the session holding as many
+    /// listeners as it admits, the old one stays and this is tried again at the next event or poll;
+    /// from a poll the old one's place is given back first. One made while another thread, or this one
+    /// further up, declares the watch leaves it to that one, or to the next event or poll.
+    ///
+    /// # Safety
+    /// The session is one the program keeps open while the subscriber lives, and with `in_call` a call
+    /// of the watch runs on this thread.
+    unsafe fn watch_again(self: &Arc<Self>, in_call: bool) {
+        loop {
+            let losses = self.losses.load(Ordering::Acquire);
+            let Some(mut watch) = self.watch.try_lock() else {
+                return;
+            };
+            if watch.over || watch.knows == losses {
+                return;
+            }
+            let old = core::mem::replace(&mut watch.listener, no_listener());
+            let old = if in_call {
+                Some(old)
+            } else {
+                undeclare(old);
+                None
+            };
+            if let Some(round) = locked(&self.state).round.as_mut() {
+                round.read_again();
+            }
+            if declare_watch(self, &mut watch.listener) != Z_OK {
+                if let Some(old) = old {
+                    watch.listener = old;
+                    if let Some(round) = locked(&self.state).round.as_mut() {
+                        round.not_read_again();
+                    }
+                }
+                return;
+            }
+            watch.knows = losses;
+            if let Some(old) = old {
+                undeclare(old);
+            }
+        }
     }
 
     /// Look at the deadlines now, and hand on what a round that ended released.
@@ -739,6 +822,50 @@ impl Shared {
             state.release(now);
         }
     }
+}
+
+/// No listener.
+fn no_listener() -> zext_owned_declaration_listener_t {
+    // SAFETY: the null listener is all zero bytes, a null handle.
+    unsafe { core::mem::zeroed() }
+}
+
+/// Undeclare `listener`, which this takes.
+///
+/// # Safety
+/// `listener` is null or a listener of this library's, held by no one else.
+unsafe fn undeclare(mut listener: zext_owned_declaration_listener_t) {
+    zext_undeclare_declaration_listener(
+        core::ptr::addr_of_mut!(listener).cast::<zext_moved_declaration_listener_t>(),
+    );
+}
+
+/// Declare into `listener`, which holds none, the watch of the peers' queryables that tells
+/// `shared`, a share of which goes with it.
+///
+/// # Safety
+/// `shared.session` is a session the program keeps open while the subscriber lives.
+unsafe fn declare_watch(
+    shared: &Arc<Shared>,
+    listener: &mut zext_owned_declaration_listener_t,
+) -> ZResult {
+    let mut closure: zext_owned_closure_declaration_event_t = core::mem::zeroed();
+    // The closure door refuses only a null closure.
+    zext_closure_declaration_event(
+        &mut closure,
+        Some(on_declaration),
+        Some(on_share_drop),
+        Arc::into_raw(Arc::clone(shared))
+            .cast_mut()
+            .cast::<c_void>(),
+    );
+    zext_declare_declaration_listener(
+        &shared.session,
+        listener,
+        ZEXT_ENTITY_QUERYABLE,
+        zext_closure_declaration_event_move(&mut closure),
+        core::ptr::null(),
+    )
 }
 
 /// Ask the publisher `ask` names, by a get on the replay key; its reply closure tells the
@@ -852,6 +979,8 @@ unsafe extern "C" fn on_share_drop(context: *mut c_void) {
 enum Heard<'a> {
     /// A queryable on the replay key, declared by the zenoh id under the declaration.
     Appeared(&'a [u8], u64),
+    /// One the zenoh id held as the watch was declared.
+    Found(&'a [u8], u64),
     /// The queryable the zenoh id declared under the declaration, retracted.
     Gone(&'a [u8], u64),
     /// Declarations the watch lost, this many.
@@ -875,10 +1004,12 @@ unsafe fn heard<'a>(event: &'a zext_declaration_event_t, replay_key: &[u8]) -> H
                 return Heard::Nothing;
             }
             let key = core::slice::from_raw_parts(event.keyexpr.cast::<u8>(), event.keyexpr_len);
-            if key == replay_key {
-                Heard::Appeared(zid, event.id)
-            } else {
+            if key != replay_key {
                 Heard::Nothing
+            } else if event.phase == ZEXT_DECLARATION_PHASE_INITIAL {
+                Heard::Found(zid, event.id)
+            } else {
+                Heard::Appeared(zid, event.id)
             }
         }
         ZEXT_DECLARATION_UNDECLARED => Heard::Gone(zid, event.id),
@@ -893,15 +1024,24 @@ unsafe extern "C" fn on_declaration<E>(event: *const E, context: *mut c_void) {
     // The listener holds the share; this borrows it, to hand a clone to a get.
     let shared = ManuallyDrop::new(Arc::from_raw(context.cast_const().cast::<Shared>()));
     let event = &*event.cast::<zext_declaration_event_t>();
-    let _ = catch(|| match heard(event, shared.replay_key.as_bytes()) {
-        Heard::Appeared(zid, declaration) => {
-            if let Some(next) = shared.appeared(zid, declaration) {
-                ask(&shared, next);
+    let _ = catch(|| {
+        let next = match heard(event, shared.replay_key.as_bytes()) {
+            Heard::Appeared(zid, declaration) => shared.appeared(zid, declaration),
+            Heard::Found(zid, declaration) => shared.found(zid, declaration),
+            Heard::Gone(zid, declaration) => {
+                shared.gone(zid, declaration);
+                None
             }
+            Heard::Lost(count) => {
+                shared.lost(count);
+                None
+            }
+            Heard::Nothing => None,
+        };
+        if let Some(next) = next {
+            ask(&shared, next);
         }
-        Heard::Gone(zid, declaration) => shared.gone(zid, declaration),
-        Heard::Lost(count) => shared.lost(count),
-        Heard::Nothing => {}
+        shared.watch_again(true);
     });
 }
 
@@ -1131,6 +1271,12 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             replay_key,
             get_timeout_ms: u64::from(options.round_ms),
             told_first: ThreadsMutex::for_threads(None),
+            watch: ThreadsMutex::for_threads(Watch {
+                listener: no_listener(),
+                knows: 0,
+                over: false,
+            }),
+            losses: AtomicU32::new(0),
         });
 
         let mut view: z_view_keyexpr_t = core::mem::zeroed();
@@ -1165,24 +1311,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         }
         // The loan's words, as the session's above, before the watch hears of a publisher to ask.
         *locked(&shared.told_first) = Some(core::ptr::read(z_subscriber_loan(&subscriber)));
-        let mut watch: zext_owned_declaration_listener_t = core::mem::zeroed();
-        let mut declaration_closure: zext_owned_closure_declaration_event_t = core::mem::zeroed();
-        // The closure door refuses only a null closure.
-        zext_closure_declaration_event(
-            &mut declaration_closure,
-            Some(on_declaration),
-            Some(on_share_drop),
-            Arc::into_raw(Arc::clone(&shared))
-                .cast_mut()
-                .cast::<c_void>(),
-        );
-        let watched = zext_declare_declaration_listener(
-            &shared.session,
-            &mut watch,
-            ZEXT_ENTITY_QUERYABLE,
-            zext_closure_declaration_event_move(&mut declaration_closure),
-            core::ptr::null(),
-        );
+        let watched = declare_watch(&shared, &mut locked(&shared.watch).listener);
         if watched != Z_OK {
             let callback = close(&mut locked(&shared.state));
             *locked(&shared.told_first) = None;
@@ -1190,11 +1319,9 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             drop(callback);
             return watched;
         }
-        let handle = Box::new(Handle {
-            shared,
-            subscriber,
-            watch,
-        });
+        // For a loss it told of while it was being declared.
+        shared.watch_again(false);
+        let handle = Box::new(Handle { shared, subscriber });
         (*this_).handle = Box::into_raw(handle).cast::<c_void>();
         Z_OK
     })
@@ -1210,7 +1337,8 @@ fn close(state: &mut State) -> Option<SampleClosure> {
 
 /// Look at the deadlines now: a round whose progress or round deadline passed is abandoned, and
 /// held samples it releases are handed on, on this thread, before this returns. `Z_ERR_NULL` for
-/// a null subscriber or the gravestone.
+/// a null subscriber or the gravestone. A watch that lost declarations while the session held as many
+/// listeners as it admits is declared again here, in its own place.
 ///
 /// # Safety
 /// `this_` is null or a loaned subscriber.
@@ -1223,6 +1351,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_poll(
             return Z_ERR_NULL;
         };
         handle.shared.poll();
+        handle.shared.watch_again(false);
         Z_OK
     })
 }
@@ -1335,9 +1464,12 @@ pub unsafe extern "C" fn zext_replay_subscriber_drop(this_: *mut zext_moved_repl
 unsafe fn free_replay_subscriber(handle: *mut c_void) {
     let mut handle = Box::from_raw(handle.cast::<Handle>());
     let callback = close(&mut locked(&handle.shared.state));
-    zext_undeclare_declaration_listener(
-        core::ptr::addr_of_mut!(handle.watch).cast::<zext_moved_declaration_listener_t>(),
-    );
+    let listener = {
+        let mut watch = locked(&handle.shared.watch);
+        watch.over = true;
+        core::mem::replace(&mut watch.listener, no_listener())
+    };
+    undeclare(listener);
     *locked(&handle.shared.told_first) = None;
     z_undeclare_subscriber(z_subscriber_move(&mut handle.subscriber));
     drop(callback);
@@ -1379,6 +1511,20 @@ pub unsafe extern "C" fn zext_internal_replay_subscriber_check(
     );
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
+
+// A watch declared again, over the simulated world, which the library of the doors alone has not.
+#[cfg(all(
+    test,
+    not(wz_additional_library),
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod watch_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1486,12 +1632,17 @@ mod tests {
             reserved_tail: [0; 7],
         };
         let declared = event(ZEXT_DECLARATION_DECLARED, 3, Some(key));
+        let held = zext_declaration_event_t {
+            phase: ZEXT_DECLARATION_PHASE_INITIAL,
+            ..declared
+        };
         let elsewhere = event(ZEXT_DECLARATION_DECLARED, 4, Some(other));
         let gone = event(ZEXT_DECLARATION_UNDECLARED, 3, None);
         let lost = event(ZEXT_DECLARATION_LOST, 5, None);
         // SAFETY: each key is null or the bytes of a live slice of its length.
         unsafe {
             assert_eq!(heard(&declared, key), Heard::Appeared(&[7, 7], 3));
+            assert_eq!(heard(&held, key), Heard::Found(&[7, 7], 3));
             assert_eq!(heard(&elsewhere, key), Heard::Nothing);
             assert_eq!(heard(&gone, key), Heard::Gone(&[7, 7], 3));
             assert_eq!(heard(&lost, key), Heard::Lost(5));

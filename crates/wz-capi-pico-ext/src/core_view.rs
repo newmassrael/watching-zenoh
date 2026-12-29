@@ -851,11 +851,11 @@ pub mod query {
         _opaque: [u8; 0],
     }
 
-    /// An owned query (pico `z_owned_query_t`): two words of the core's on a 64-bit target, one on any
-    /// other.
+    /// An owned query (pico `z_owned_query_t`): two words of the core's on a target of any width, both
+    /// of which the core writes.
     #[repr(C)]
     pub struct z_owned_query_t {
-        _opaque: [*mut core::ffi::c_void; (core::mem::size_of::<usize>() == 8) as usize + 1],
+        _opaque: [*mut core::ffi::c_void; 2],
     }
 
     /// A moved query (pico `z_moved_query_t`), only pointed at.
@@ -1107,6 +1107,8 @@ pub mod decl_watch {
     pub const ZEXT_DECLARATION_UNDECLARED: u8 = 1;
     /// `kind` of an event: the listener lost events, `id` of them.
     pub const ZEXT_DECLARATION_LOST: u8 = 3;
+    /// `phase` of an event: a declaration the peer held when the listener was declared.
+    pub const ZEXT_DECLARATION_PHASE_INITIAL: u8 = 1;
     /// `entity` of a listener and an event: a queryable (`zext_entity_kind_t`).
     pub const ZEXT_ENTITY_QUERYABLE: u8 = 2;
 

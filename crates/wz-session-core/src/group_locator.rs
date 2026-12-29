@@ -385,10 +385,13 @@ fn read_udp<'a>(
     })
 }
 
-/// Name in the log each key of the config of `endpoint`, a group's to join or a scout's to ask,
-/// that no link reads ([`EndpointView::admits_keys`]): once, where it is opened.
+/// Name in the log each key of `endpoint`, a group's to join or a scout's to ask, that no link reads:
+/// those of its metadata, of which a group's link reads none
+/// ([`EndpointView::tell_unread_metadata`]), and of its config ([`EndpointView::admits_keys`]).
+/// Once, where it is opened.
 pub fn tell_unread_keys(endpoint: &str) {
     let parts = read_endpoint(endpoint);
+    parts.tell_unread_metadata();
     if parts.config.is_empty() {
         return;
     }

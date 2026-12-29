@@ -5452,6 +5452,132 @@
       "carry_forward_bullets": [
         "the image sizes are not measured"
       ]
+    },
+    "Round 8537": {
+      "decision_summary": "In a build with threads a session's close now waits for a callback drop that runs on another thread. While one thread undeclared an entity and ran its drop, z_close and z_session_drop on another thread returned at once, so a program that then freed what the callback held freed it under the running drop. zenoh-pico waits there. The close now waits for the drop of an undeclaration, a cancelled get, a declaration watch, a periodic job and a face listener. A close called from inside such a drop still returns and waits for no other drop, so two drops that each close the session do not wait for each other.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: an undeclaration, a cancellation, a stopped job and a stopped face listener are counted from the hold that takes the row out until the drop ended (under_way, over)",
+        "crates/wz-capi-coop/src/engine.rs: every close ends in one last wait (join_rest), which reads that count, and skips it inside a drop of its own thread (drops_here)",
+        "crates/wz-capi-coop/src/engine/deliveries.rs: a thread is marked while it runs an undeclaration's drop (dropping, drops_here)",
+        "crates/wz-capi-pico/src/connectivity.rs: a listener's release goes through the engine's counted stop",
+        "crates/wz-capi-pico/include/wz_capi_pico.h, crates/wz-capi-port/include/zext/session.h: what z_close and z_session_drop wait for, and that the caller holds no lock a drop waits for",
+        "crates/wz-capi-coop/src/tests/closure_drops.rs: seven tests under the search of schedules",
+        "crates/wz-capi-coop/src/tests/close_mark.rs: the timed wait for a reader is made before the close's end, as a close makes it; the test was red on main in the app-transport form",
+        "scripts/lib/nondefault_test_legs.toml: a leg that builds the search with the declaration watch"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, model search, at de2bdf18e63, whose engine is the tip's: 18 passed, 0 failed, the seven new tests among them",
+        "red with the close's wait taken out: 5 failed; with the drops of a watch, a job and a listener uncounted and an undeclaration counted only where it does not wait: 5 failed; with a waiting canceller's get uncounted: 1 failed",
+        "red with the mark of a thread that drops taken out: the two tests of a close made inside a drop, 2 failed",
+        "wz-capi-coop neighbours (closure_drops, ticker, get, push_runs, column, deliver, held_close, decl_watch, joins_host) at 510d4be0810: 178 passed, 0 failed",
+        "wz-capi-coop close_mark with app-transport at 18203805d85: 3 passed; red, 10007 against 7, where a close tells no reader its time is spent",
+        "wz-capi-coop, the new leg's own form at 8e0754dd84b: 1 passed",
+        "wz-capi-pico model_sessions, four tests by name in the multi-thread form at 18203805d85: 4 passed, 0 failed",
+        "cargo check of wz-capi-pico in the shipped multi-thread and single-thread forms at 510d4be0810: rc 0 and rc 0; only tests and the leg table follow it",
+        "cargo clippy, all targets, warnings denied: wz-capi-coop default and wz-capi-pico default at 510d4be0810, wz-capi-coop with the features of the tests at 18203805d85: rc 0 each",
+        "land_preflight rc 0 at 8e0754dd84b, onto 49238b22fcd",
+        "not run: images, stack; the C calls on real sockets were measured apart, on c2130e6314a"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read in the source and not tested: FacePlane::unwatch of wz-session-core drops a watcher with the watchers' lock held. The pico library does not use it."
+      ]
+    },
+    "Round 8538": {
+      "decision_summary": "A message being received that failed by its silence was received after all when its last piece came later: in arrival order a piece says no place, so any piece heard under a name that was over opened a new message, and a protocol that says only which piece is the last handed over the end of a message as a whole one. A message now ends once. The place that names a failed one passes over what comes under the name up to the piece that says it is the last, and the message after that is whole. The same holds for a message whose first piece found every place taken, which was opened in its middle once a place was free. What is passed over may be the next message sent again under the name, so its last piece tells the program of the failure once more, of 0 bytes; and a sender made again under another node goes on with none of the former's. A sender that puts on after its receiver gave a transfer up is answered with an abort again, where the protocol has one.",
+      "changes_bullets": [
+        "wz-app-schema receiving.rs: a place and the name it remembers say whether their message was left unfinished; only a protocol in arrival order that offers nothing and says the last piece passes anything over",
+        "the name stays for twice the lease from the failure or from the last piece passed over, whichever is later",
+        "a protocol that says a message's length and never its last piece keeps what it did: each piece after a failure is the first of a message",
+        "a place given to another message keeps the name of the failed one, and a message no place was free for has its name kept where a place has no failure to remember",
+        "one abort for all the late pieces that come between two puts",
+        "zext/transfer_endpoint.h says which pieces are of no message, whose node tells them apart, that the failure is told again, and which protocols cannot tell a rest from the next message; no type, value or function changes",
+        "deploy/ssot_census.toml: a place and what it remembers of the transfer before are two facts"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-app-schema --lib transfer_endpoint:: : 112 passed at the tip, one of them a table of seven forms of a protocol, each followed by whole messages under the same name and another, from the same node and another",
+        "cargo test -p wz-capi-pico --lib transfer_endpoint:: : 40 passed at 325154d8862, which is the tip but for comments of a test",
+        "cargo test -p wz-capi-c --lib transfer_endpoint:: : 18 passed at c1e2a1f3c96",
+        "cargo check --release of wz-capi-pico in the forms host-peer-ext-admin and host-peer-ext-admin-st: green at c1e2a1f3c96, whose product code is the tip's but for a comment of the header",
+        "cargo clippy -D warnings, all targets, of wz-app-schema, wz-capi-pico and wz-capi-c: green at 325154d8862",
+        "a program that plays every form of a protocol through the pico door, built from c1e2a1f3c96 in both shipped forms by another lane: no message lost in silence and none received wrong",
+        "the 18 static gates 0 at 325154d8862, and the landing preflight 0 at the tip against 8ba84b32b33",
+        "not run: the tests against the code before the change, mutants, the sizes of the images, and anything for Windows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a whole message is lost with no word where one place saw two messages fail and a third comes under another name: the place still names both, and nothing is told",
+        "where more messages are passed over at once than places can remember, the rest of one more is received as a whole message",
+        "a protocol that says a message's length and never its last piece or a place: the rest of a failed message and the front of the next one add up to the length and are received as one message, as before",
+        "a node is the far end of the link a sample came over: behind two routers a sender whose way changes is taken for another, and the rest of its failed message for a message",
+        "a name whose place was given to another message is told by the name alone, whatever node sends under it: the message is passed over and told as a failure",
+        "a rest that comes later than twice the lease after the failure and after the last piece passed over is taken for a message",
+        "the time of a name counts from the failure, not from when the program asks for the event, which says no time",
+        "a protocol with no answers tells the sender nothing: it ends its message as sent though the receiver has it as failed"
+      ]
+    },
+    "Round 8539": {
+      "decision_summary": "A transfer endpoint puts a missed piece again to the node that missed it\n\nA piece put to the key counted as sent once one link took it. A link with no room lost it for good:\nwhere the pieces say their place the receiver never ended, and where they are joined as they arrive\nand only the last one says so, it handed on a message with a hole as whole, and the sender was told\nSENT.\n\nThe endpoint now reads what came of a put on each link. A piece a link had no room for is put again\nto that link's node alone, and the next piece waits for it. A node that takes nothing for the stall\ntime, or is gone, gets nothing more of the message, and its receiver ends STALLED or GONE; the\nothers have the whole. The last piece of an order of arrival is put node by node, so a node that\njoined in the middle gets no tail it would take for the end. A put that finds every link with room\nis one put to the key, as before.\n\nThe policy on a program naming a node of its own is not asked of this resend: no program named one.",
+      "changes_bullets": [
+        "crates/wz-app-schema transfer_endpoint: the nodes a message is put to, told apart by the links' report (sending/links.rs), a missed piece put again to its node alone, and a node that takes nothing given up and told of.",
+        "crates/wz-capi-pico and wz-capi-c transfer_endpoint: the binding reads each put link by link and hands it to the endpoint; the endpoint's own resend asks no targeted-publication.",
+        "crates/wz-capi-pico-ext: the additional library puts by the core's zext_put, which asks the policy; the core alone of the split form is built without the endpoint's own put.",
+        "crates/wz-capi-port/include/zext/transfer_endpoint.h, crates/wz-capi-c/include/wz_capi_c.h, deploy/wz-config.toml: the drive and the policy say what is put again and to whom.",
+        "crates/wz-capi-pico and wz-capi-c sim_world: a session's program stops reading its link and reads it again, on the world's own time.",
+        "docs/zenoh-logic-as-sce-kinds: the new file has its row."
+      ],
+      "verification_bullets": [
+        "On 5581e4fc5bc668a1943b06655a1ba803763582b9: wz-capi-pico transfer_endpoint 39 passed and wz-capi-c transfer_endpoint 21 passed, each with two receivers over a link each: both links read; one unread for a while; one unread until its node is given up. Pieces that say their place and pieces joined as they arrive, targeted-publication on and off.",
+        "The engine's transfer_endpoint tests, wz-app-schema with every feature: 103 passed on b70fc049c9f, whose crate this tip leaves as it is.",
+        "Release check of the shipped form of wz-capi-pico, multi-threaded and single-threaded: exit 0. The split form with every warning an error, exit 0: the core alone, multi-threaded on this tip and single-threaded on a560ae63a96, and the additional library, both on this tip.",
+        "Clippy: wz-capi-pico, wz-capi-c and wz-app-schema in the default form and with the endpoint, wz-capi-pico-ext and wz-app-frame with the endpoint's bench: exit 0.",
+        "The static gates and the landing's preflight: exit 0.",
+        "A piece put to the key stays one datagram to a group. A group's link names no node, so a piece it had no room for is not put to it alone: an order of arrival ends for every node, and the receivers with no node named are told STALLED.",
+        "Size against the merge base 49238b22fc: nostd, pdef, api and ship each +0 flash and +0 RAM. None of the four is built with the transfer endpoint, so what it grew by is not in these numbers.",
+        "Not run: Windows, a session the library drives over sockets with this tip, and the additional library over two links."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The additional library asks targeted-publication of its resend: with the policy off, a node that misses a piece of an order of arrival ends the message for every node, told STALLED and with no hole. The next change gives the two libraries one door.",
+        "Where a link names no node, a group's, a node that joins in the middle of an order of arrival still gets the tail and may take it for the message.",
+        "A receiver whose node the program did not say ends STALLED when any node was given up, in a protocol with no confirmation.",
+        "The last piece of an order of arrival is a put to each node and not one put with a list of them.",
+        "The endpoint holds 64 nodes a message where pieces go to the key, and the binding 64 links, both allocated once when they are made."
+      ]
+    },
+    "Round 8540": {
+      "decision_summary": "A session keeps a datagram link whose numbers jump and reads its peer as one that may have declared any key.",
+      "changes_bullets": [
+        "under until-declarations-synced a jump of the reliable channel ends no link that may lose what it carries, a datagram or a serial one, before the peer's initial declarations are over or after: a new link would lose as that one does, and zenoh-pico's peer never dials again",
+        "what the jump took may be a declaration, so from then on the peer's subscribers and queryables are read as missing one while the link stands: it is sent every put, delete and get, and a matching listener is told once that something may match; the mark is the one a table past its room already sets, and goes with the link",
+        "a peer's sync is over once it went DECLARATION_SYNC_FINAL_TIMEOUT_MS with no declaration, as zenoh-pico sends its first transport no end of it; a client's and a router's are over from the start whichever side dialled",
+        "a link that brings each message once ends while its peer declares, as before; off and always are as they were",
+        "a jump that ends no link is told in the log at the first one and at each doubling of the numbers jumped over",
+        "a session that listens on as many udp ports as UDP_PORT_SLOTS or more holds one slot more than its ports, and a new source gives way in the last slot only while its port is held; the default of 64 slots, and 10 of the zenoh-pico limits, lay out the same memory"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, simulated network: a subscriber whose declaration the link lost is sent the next put and its matching listener told once, the link standing, for a peer that ended its declarations, one that never does, one that answers no Interest, and a client; a jump while a peer declares ends the tcp link and not the udp one",
+        "what a udp port had no room for ends no link in eleven cells of policy, role and what the peer declared; under always every link ends",
+        "heard_to_end and gap_after_sync 12 passed, heard_to_end in the one-thread form 11, seven neighbouring modules 145; session_fsm_driver_loop 56 and wz-capi-pico redial_world 14",
+        "wz-session-core: every cell of the gap's decision, the sync that went quiet, the missed mark of both kinds and its end with the link",
+        "the shipped forms of both thread models compile; the images nostd, pdef and api are the same bytes as before"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a session asks no lost declaration again: it sends the peer what it does not know to be wanted, and a peer that wants none of it drops it",
+        "a matching listener told that something may match is not told otherwise until the link is gone",
+        "a get to a zenoh-pico peer built without queryables (Z_FEATURE_QUERYABLE 0) runs to its own timeout once the link lost a number: that peer drops the query and sends no Final; one built with them answers with the Final alone",
+        "a token a jump took is told to no liveliness subscriber, as nothing names it",
+        "a member of a group is read as before: a jump of its numbers marks nothing"
+      ]
     }
   },
   "inventory_entries": {
