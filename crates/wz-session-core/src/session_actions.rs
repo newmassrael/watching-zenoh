@@ -2527,6 +2527,7 @@ impl<R: SessionRuntime> LinkState<R> {
     /// ([`LinkKind::brings_each_once`](crate::link::LinkKind::brings_each_once)), as its facts say.
     #[cfg(any(
         feature = "codec-frame",
+        all(feature = "shared-key-ids", feature = "codec-init-body"),
         all(
             wz_frame_admission,
             any(
@@ -18500,10 +18501,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Take the peer's announcement of its key-id dictionary off an Init the session's step
     /// admitted: `digest`, `None` for an Init that announced none
-    /// (`crate::shared_key_ids::LinkKeys` says what follows).
+    /// (`crate::shared_key_ids::LinkKeys` says what follows), and whether the link it came over may
+    /// lose what it carries.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-init-body"))]
     pub fn admit_peer_dictionary(&self, digest: Option<u64>) {
-        let told_apart = self.with_facts(|facts| facts.link_keys.admit_peer_ids(digest));
+        let loses = !self.link.brings_each_once();
+        let told_apart = self.with_facts(|facts| {
+            facts.link_keys.note_loses(loses);
+            facts.link_keys.admit_peer_ids(digest)
+        });
         if told_apart {
             crate::diag_warn!(
                 target: crate::diag::LINK_TARGET,
