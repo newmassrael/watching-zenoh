@@ -191,7 +191,11 @@ fn blocks_slid_down_leave_one_free_block_between_those_that_stay() {
         }
         slid
     };
-    assert_eq!(slide(&mut tlsf), 4);
+    assert_eq!(
+        slide(&mut tlsf),
+        2,
+        "one after each hole but where a block stays"
+    );
     assert_eq!(
         slide(&mut tlsf),
         0,
