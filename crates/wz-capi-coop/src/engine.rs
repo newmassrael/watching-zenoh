@@ -22347,8 +22347,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.call_ended(end, |tables, at| tables.release_entity_over(at));
     }
 
-    /// [`Self::entity_call_ended`] for a call of a get's row. The program's drop of a row let go of
-    /// here is a delivery, as every callback is: a cancel it makes of its own get waits for nothing.
+    /// [`Self::entity_call_ended`] for a call of a get's row.
     #[cfg(feature = "query")]
     fn get_call_ended(&self, end: CallEnd) {
         // What came for the get while the call ran, replies and its end, was left to follow it.
@@ -22356,19 +22355,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core::hint::cold_path();
             return self.hand_what_waited();
         }
-        let leaves = matches!(end, CallEnd::LetGo(_));
-        let over = || {
-            self.call_ended(end, |tables, at| {
-                tables.release_get_over(at).map(get_callback::<Abi>)
-            });
-        };
-        if !leaves {
-            return over();
-        }
-        core::hint::cold_path();
-        self.deliveries.within(over);
         #[cfg(feature = "advanced")]
-        self.note_get_left();
+        let leaves = matches!(end, CallEnd::LetGo(_));
+        self.call_ended(end, |tables, at| {
+            tables.release_get_over(at).map(get_callback::<Abi>)
+        });
+        #[cfg(feature = "advanced")]
+        if leaves {
+            core::hint::cold_path();
+            self.note_get_left();
+        }
     }
 
     /// A get whose call outlived it left the table with that call's end, under a hold of its own
@@ -22446,8 +22442,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut guard = self.lock();
             take(tables_mut(&mut guard.0.app), at).map(|row| (row, self.releases().releasing()))
         };
-        // The program's drop runs with no lock held.
-        drop(row);
+        // The program's drop runs with no lock held and as a delivery, as every callback does: a
+        // cancel it makes of its own get, or an undeclaration after the close, waits for nothing.
+        self.deliveries.within(|| drop(row));
         #[cfg(feature = "threads")]
         self.deliveries.tell_let_go();
     }
@@ -23408,15 +23405,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Let go of the row `row`, whose undeclaration `joined` its calls in flight
     /// ([`Self::take_when_joined`]): the one body of it for an undeclaration and for the close.
-    /// Its drop is counted as under way and its end told, as an undeclaration of the same row made
-    /// after the close waits for both.
+    /// The close's drop is counted as under way and its end told, as an undeclaration of the same row
+    /// made after the close waits for both. An undeclaration's is not: no other names its row, and one
+    /// its own drop makes of another row after the close would wait for itself.
     #[cfg_attr(feature = "threads", inline(never))]
     fn release_joined(&self, row: DeclaredRow, joined: Option<Joined>, by: LetGoBy) {
         let taken = self.take_when_joined(joined, |tables| {
             // Dropped in this order: the row, then the count of its drop.
-            tables
-                .release_entity(row)
-                .map(|taken| (taken, self.under_way()))
+            tables.release_entity(row).map(|taken| {
+                (
+                    taken,
+                    matches!(by, LetGoBy::Close).then(|| self.under_way()),
+                )
+            })
         });
         self.drop_by(by, taken);
         #[cfg(feature = "threads")]
@@ -28576,9 +28577,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.stop_path_tasks(None, joins, None);
         // The watchers of the faces end first, so no face the close ends is told, as zenoh's and
         // zenoh-pico's closes take their listeners of transports and links out before anything of
-        // the session goes (`FacePlane::close`); each sink is let go of here, with no lock held.
+        // the session goes (`FacePlane::close`); each sink is let go of here, with no lock held and
+        // as a delivery (`Self::drop_by`): a close made in its drop would wait for this one.
         #[cfg(feature = "connectivity")]
-        self.faces.close();
+        self.deliveries.within(|| self.faces.close());
         // Every face the pool's owners hold goes back before the links go, so no set waits on a
         // descriptor the close frees for another socket. A close from inside a call of the
         // session's lets go of its own owner's faces and waits for no other: a row another owner
