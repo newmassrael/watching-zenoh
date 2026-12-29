@@ -1375,7 +1375,7 @@ pub(super) trait FaceSets {
     /// does not hold.
     fn held(&self, id: FaceId) -> HeldFace;
 
-    /// Hand `each` the set of every face the table holds, with the face's id, in the order of
+    /// Hand `each` the set of every face the table holds, with the face's place, in the order of
     /// their places, the dial role's first.
     #[cfg(wz_walks_face_sets)]
     fn each(&self, each: OnFace<'_>);
@@ -4362,10 +4362,10 @@ pub(super) mod test_faces {
 
         #[cfg(wz_walks_face_sets)]
         fn each(&self, mut each: OnFace<'_>) {
-            for (id, set) in self.ids.iter().zip(self.sets.iter()) {
-                if let Some(id) = id {
+            for (at, (id, set)) in self.ids.iter().zip(self.sets.iter()).enumerate() {
+                if id.is_some() {
                     // SAFETY: a held place holds a whole set.
-                    each.call(*id, unsafe { set.assume_init_ref() });
+                    each.call(at, unsafe { set.assume_init_ref() });
                 }
             }
         }
