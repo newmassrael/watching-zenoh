@@ -1523,10 +1523,17 @@ link-facts = [
     "wz-session-mcu?/link-loss-count",
     "wz-runtime-coop/link-loss-count",
 ]
-# Why each endpoint of a session came to no link, with the number its stack gave, and how often it was
-# tried (`Session::endpoint_facts`): a row of sixteen bytes for each endpoint, in the session's
-# state. Off by default: a build without it keeps and reads none of it.
-call-cause = ["wz-capi-port/call-cause", "wz-session-core/call-cause"]
+# Which links did not take a write and why the first did not, noted for the thread that made it as each
+# fails it (`wz-session-core`'s `write_failure`), with the number the link's stack gave
+# (`wz-runtime-coop`'s `call-cause`); and why each endpoint of a session came to no link, with the
+# number its stack gave, and how often it was tried (`Session::endpoint_facts`): a row of sixteen
+# bytes for each endpoint, in the session's state. Off by default: a build without it keeps, notes and
+# reads none of it.
+call-cause = [
+    "wz-capi-port/call-cause",
+    "wz-session-core/call-cause",
+    "wz-runtime-coop/call-cause",
+]
 # What a session counted since its open, read with no callback (`Session::session_counts`): the
 # transport counters of every link it held and every join of a group, those up and those let go of
 # (`wz-runtime-coop`'s `lifetime-counts`, a join's retired where its end is read), the messages and

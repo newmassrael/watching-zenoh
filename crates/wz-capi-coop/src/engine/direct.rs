@@ -8625,7 +8625,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(any(wz_face_places, wz_send_lock))]
             addr_of_mut!((*at).words.up_from_take).write(AtomicU64::new(0));
-            #[cfg(wz_kept_reports)]
+            #[cfg(any(wz_kept_reports, feature = "call-cause"))]
             addr_of_mut!((*at).words.link_slot).write(super::link_sets::SlotWord::new());
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).words.generation).write(AtomicU64::new(0));
@@ -9419,7 +9419,7 @@ pub(super) struct DirectWords<
     /// The slot of the row's link, which a put sent as a take kept it tells its report
     /// (`Session::narrow_kept`): told by the holder of the row's read slot as the link comes up,
     /// before a take can keep a put for it.
-    #[cfg(wz_kept_reports)]
+    #[cfg(any(wz_kept_reports, feature = "call-cause"))]
     link_slot: super::link_sets::SlotWord,
     /// How the wait for room of what the face's link owes stands (`DirectFace::mark_owed`):
     /// [`OWED_WAITS`], [`OWED_SPENT`] or [`OWED_ANEW`]. When it ends is read of `Self::progress`.
@@ -10132,7 +10132,7 @@ fn print_the_fields_of_a_face_row() {
     fields.push(("last_reading", offset_of!(Row, words.last_reading)));
     #[cfg(any(wz_face_places, wz_send_lock))]
     fields.push(("up_from_take", offset_of!(Row, words.up_from_take)));
-    #[cfg(wz_kept_reports)]
+    #[cfg(any(wz_kept_reports, feature = "call-cause"))]
     fields.push(("link_slot", offset_of!(Row, words.link_slot)));
     #[cfg(wz_plans)]
     fields.push(("legs (plans)", offset_of!(Row, words.legs)));
@@ -10779,6 +10779,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // bring up: each member comes up as it is heard.
         #[cfg(feature = "group")]
         if self.is_group() {
+            #[cfg(feature = "call-cause")]
+            self.face
+                .words
+                .link_slot
+                .tell(super::link_sets::group_at(self.face.at()));
             state.engine.links_so_far = super::LinksSoFar::CameUp;
             return;
         }
@@ -10835,12 +10840,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "query")]
             super::tables_mut(&mut state.app).keep_requests_to(records.actions.request_id_bits());
             // Named by now, under the lock a take keeps a put for the link under.
-            #[cfg(wz_kept_reports)]
+            #[cfg(any(wz_kept_reports, feature = "call-cause"))]
             if let Some(place) = state.faces.face(at) {
-                self.face
-                    .words
-                    .link_slot
-                    .tell(super::link_sets::face_link(&place.row));
+                let link = super::link_sets::face_link(&place.row);
+                self.face.words.link_slot.tell(link);
+                #[cfg(feature = "call-cause")]
+                records
+                    .actions
+                    .name_link_slot(super::link_sets::slot_of(link));
             }
             // The lease tasks that send its keep-alives owe it a turn before its first tick ends.
             #[cfg(wz_path_tasks)]
@@ -11177,7 +11184,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     params,
                     #[cfg(feature = "threads")]
                     ringer,
-                    |actions| group.send_part(actions, wake),
+                    |actions| {
+                        #[cfg(feature = "call-cause")]
+                        if let Some(nth) = super::group::NthGroup::at_place(at) {
+                            actions.name_link_slot(super::link_sets::slot_of(
+                                super::link_sets::group(nth),
+                            ));
+                        }
+                        group.send_part(actions, wake)
+                    },
                 )
             },
         );
@@ -24608,6 +24623,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let refused = if drops.is_some() {
                         self.dropped_on_face(at, self.tells_drop())
                     } else {
+                        #[cfg(feature = "call-cause")]
+                        self.note_unsent_at(at, FanoutError::NoRoom);
                         Some(FanoutError::NoRoom)
                     };
                     return Some(GroupsSent::row(refused.map_or(Ok(0), Err), false));
@@ -24731,8 +24748,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn lost_group(&self, row: &DirectFace<L, C, Abi>) -> Option<GroupsSent> {
-        (row.words.gate.0.link_went() && self.shut().is_none())
-            .then(|| GroupsSent::row(Err(FanoutError::LinkLost), false))
+        (row.words.gate.0.link_went() && self.shut().is_none()).then(|| {
+            // The row keeps nothing of the link that went but that it did.
+            #[cfg(feature = "call-cause")]
+            self.note_unsent_at(row.at(), FanoutError::LinkLost);
+            GroupsSent::row(Err(FanoutError::LinkLost), false)
+        })
     }
 
     /// `put` sent through `group`, the send part of the group row at place `at`, whose place
@@ -25507,7 +25528,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.count_dropped_on(at);
         #[cfg(not(feature = "link-facts"))]
         let _ = at;
+        #[cfg(feature = "call-cause")]
+        if told {
+            self.note_unsent_at(at, FanoutError::HeldConduit);
+        }
         told.then_some(FanoutError::HeldConduit)
+    }
+
+    /// The link of the row at place `at` did not take the calling thread's message, which came to
+    /// `failed` there without its send being asked: noted by the slot the row tells
+    /// (`wz_session_core::write_failure`).
+    #[cfg(all(feature = "push", feature = "call-cause"))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_unsent_at(&self, at: usize, failed: FanoutError) {
+        let slot = self
+            .direct
+            .get(at)
+            .and_then(|row| super::link_sets::slot_of(row.words.link_slot.link()));
+        wz_session_core::write_failure::on_link(slot, super::room_wait::cause_of_unsent(failed));
     }
 
     /// When the earliest face is next due, as a read's wait reads it and as the rows hold it, in
