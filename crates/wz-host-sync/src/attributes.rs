@@ -132,7 +132,8 @@ impl ThreadName {
 /// host's default or its maker's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ThreadAttributes {
-    /// The bytes of the thread's stack, 0 for the host's default.
+    /// The bytes of the thread's stack, 0 for the host's default: its body's own, beside what the
+    /// host's C library takes of a stack for the program's thread-locals.
     pub stack_bytes: usize,
     /// The CPUs the thread may run on, bit `n` CPU `n`, 0 for those its maker may run on.
     pub affinity: u64,
