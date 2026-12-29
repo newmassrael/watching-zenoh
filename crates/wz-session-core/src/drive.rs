@@ -2083,6 +2083,18 @@ where
     )
 }
 
+/// Tell `on_event` that a chain dropped was an answer past the face's room, `answered` being whose.
+// Out of line: the event is then on no frame the message of a whole chain is walked on.
+#[cfg(feature = "reassembly")]
+#[cold]
+#[inline(never)]
+fn tell_overlong<F: crate::driver_loop::EventSink + ?Sized>(
+    on_event: &mut F,
+    answered: crate::network_message::Answered,
+) {
+    on_event.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
+}
+
 /// An admissible `Fragment` read into its face's buffer for its
 /// reliability, and its priority where the build carries a conduit for each, from where it lies (`FaceRejoin`), in zenoh-pico's order: the
 /// channel's gates first, a fragment they drop leaving the channel's buffer as it was; then the buffer's own
@@ -2219,7 +2231,7 @@ where
         ));
     }
     if let Some(answered) = rejoined.overlong {
-        on_event.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
+        tell_overlong(on_event, answered);
     }
     if let Some(reason) = rejoined.dropped {
         on_event.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
