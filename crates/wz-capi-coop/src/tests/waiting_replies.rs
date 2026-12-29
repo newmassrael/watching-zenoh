@@ -295,26 +295,30 @@ fn a_callback_in_a_step_of_the_programs_waits_for_nothing() {
     });
 }
 
-/// A reply its query lets be dropped waits in its callback for as long as a put that may be, and not for as
-/// long as the link's peer may rest: it is refused then, and the next at once, as the peer is behind. The
-/// session stays, on one an expiry closes too, and every reply told sent reaches the peer that asked before
-/// the Err and the Final. The CONTROL is that a reply was refused. Turned red by a reply that waits as a
-/// blocking one does (`reply_lacks_room::may_be_dropped`), or by one whose spent wait spends that of those
-/// held (`Session::reply_behind_owed`).
+/// A reply to a query that asked for ones that may be dropped waits in its callback by what the session's
+/// queue makes of it: as long as a put that may be dropped where the queue reads the reply's own congestion
+/// control, and as long as a blocking one where every answer blocks. It is refused then, and the next at
+/// once, as the peer is behind. The session stays, on one an expiry closes too where the reply was
+/// droppable, and every reply told sent reaches the peer that asked before the Err and the Final. The
+/// CONTROL is that a reply was refused. Turned red by a reply judged apart from its queue
+/// (`reply_lacks_room::may_be_dropped`), or by one whose spent wait spends that of those held
+/// (`Session::reply_behind_owed`).
 #[cfg(all(wz_drop_marks, feature = "link-facts"))]
 #[test]
 fn a_reply_that_may_be_dropped_waits_as_long_as_such_a_put() {
     use wz_session_core::qos::{CongestionControl, Priority};
     use wz_session_core::sample::QosLevel;
     each_seed(|seed| {
-        for keeps in [true, false] {
-            let of = format!("keeps {keeps}, seed {seed:#x}");
+        for (blocks, keeps) in [(false, true), (false, false), (true, true)] {
+            let of = format!("answers block {blocks}, keeps {keeps}, seed {seed:#x}");
+            let most_us = if blocks { WAIT_US } else { DROP_US };
             let sim = Sim::new(seed);
             let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
             let waits = |tx_queue| TxQueueConf {
                 wait_before_close_us: WAIT_US,
                 wait_before_drop_us: DROP_US,
                 expiry_keeps_session: keeps,
+                answers_block: blocks,
                 ..tx_queue
             };
             let (engine, told) = answering_by(&waits, REPLIES, &sim, &[STAND_IN_AT]);
@@ -336,7 +340,7 @@ fn a_reply_that_may_be_dropped_waits_as_long_as_such_a_put() {
             assert_eq!(first.0, Err(ReplyError::NoRoom), "{of}");
             let waited = first.1 - began;
             assert!(
-                (DROP_US..2 * DROP_US).contains(&waited),
+                (most_us..2 * most_us).contains(&waited),
                 "{waited} us, {of}"
             );
             assert!(
@@ -1030,6 +1034,83 @@ fn values_heard(
         )
         .expect("the session declares the subscriber");
     (heard, declared.id)
+}
+
+/// A peer that stopped holds a session's callbacks up once, for the session's wait before close and an
+/// eighth of it at most, whichever congestion control its query asked for: the reply that waited is refused,
+/// and each after it at once, those of its next query too. The other link is read meanwhile: what its peer
+/// put is off the link inside the wait, and heard once the callback returned. The CONTROLS are the wait and
+/// that the value was put in it. Turned red by a wait for each reply, by one as long as a reply made outside
+/// a callback waits (`Session::rest_bound_us`), or by a link left to its stack (`Session::read_on`).
+#[cfg(all(feature = "listen", wz_reads_on))]
+#[test]
+fn a_stopped_peer_holds_callbacks_up_once_and_no_other_link() {
+    use wz_session_core::qos::{CongestionControl, Priority};
+    use wz_session_core::sample::QosLevel;
+    /// The wait before close of a program that states half a second.
+    const HALF_US: u64 = 500_000;
+    let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    let all = |asks| QosLevel::from_parts(Priority::Data, asks, false);
+    each_seed(|seed| {
+        for asks in [CongestionControl::Block, CongestionControl::Drop] {
+            let of = format!("{asks:?}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let stops = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let other = std::rc::Rc::new(sim.tcp_stand_in(beside, 0xc9, CatchAll::None));
+            let waits = |tx_queue| TxQueueConf {
+                wait_before_close_us: HALF_US,
+                answers_block: true,
+                ..tx_queue
+            };
+            let (engine, told) = answering_by(&waits, REPLIES, &sim, &[STAND_IN_AT, beside]);
+            let heard = values_heard(&engine).0;
+            sim.steps_until(&engine, 0, "the peer to see the queryable", || {
+                stops.seen(|s| s.declares) >= 2
+            });
+            sim.rest(&engine);
+            sim.withhold_room(STAND_IN_AT);
+            let unread = std::rc::Rc::new(std::cell::Cell::new(None));
+            let (puts, looks) = (other.clone(), unread.clone());
+            sim.beside_withheld_room(move || {
+                puts.push("demo/beside/a", value(0));
+                puts.turn_alone();
+                let put = super::sim::unread_from(beside);
+                beside_the_next_withheld_room(move || {
+                    looks.set(Some((put > 0, super::sim::unread_from(beside))));
+                });
+            });
+            let began = sim.clock().now_us();
+            for (asked, rid) in [RID, RID + 1].into_iter().enumerate() {
+                stops.send(Command::QueryOf(rid, "demo/long/a", all(asks)));
+                sim.steps_until(&engine, 0, "the callback to return", || {
+                    told.lock().unwrap().len() == (asked + 1) * usize::from(REPLIES)
+                });
+            }
+            assert_eq!(unread.get(), Some((true, 0)), "read in the wait, {of}");
+            let told = told.lock().unwrap().clone();
+            let refused: Vec<_> = told.iter().filter(|(came, _)| came.is_err()).collect();
+            assert!(refused.len() > usize::from(REPLIES), "{told:?}, {of}");
+            let stood = refused[0].1 - began;
+            assert!(
+                (HALF_US..=HALF_US + HALF_US / 8).contains(&stood),
+                "{stood} us, {of}"
+            );
+            assert!(
+                refused.iter().all(|(_, at)| *at == refused[0].1),
+                "{told:?}, {of}"
+            );
+            #[cfg(feature = "session-counts")]
+            assert_eq!(lost(&engine), refused.len() as u64, "{of}");
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&engine);
+            assert_eq!(*heard.lock().unwrap(), [0], "{of}");
+            for rid in [RID, RID + 1] {
+                let (_, errs, finals) = heard_of(&stops, rid);
+                assert_eq!((errs, finals), (1, 1), "{rid}, {of}");
+            }
+            assert_eq!(engine.faces_up(), 2, "{of}");
+        }
+    });
 }
 
 /// What the other peer puts while a reply waits, more than its link's buffer holds, is read off its

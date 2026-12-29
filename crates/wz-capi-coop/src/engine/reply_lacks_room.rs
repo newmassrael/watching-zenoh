@@ -37,10 +37,14 @@ struct LeavesReads {
     _mark: Option<super::owners::Blocked>,
 }
 
-/// Whether a reply of `answer` may be dropped for want of room: its congestion control is its query's.
+/// Whether a reply of `answer` may be dropped for want of room by the `queue` of its link: its congestion
+/// control is its query's, which a queue whose answers block does not read.
 #[cfg(wz_replies_wait)]
-pub(super) fn may_be_dropped(answer: &Answer) -> bool {
-    answer.qos.congestion() == wz_session_core::qos::CongestionControl::Drop
+pub(super) fn may_be_dropped(
+    answer: &Answer,
+    queue: &wz_session_core::session_init_params::TxQueueConf,
+) -> bool {
+    queue.drops_answer(answer.qos.congestion())
 }
 
 impl<L, C, Abi> Session<L, C, Abi>
@@ -109,7 +113,7 @@ where
             no_room.insert(at);
             self.until_room(
                 0,
-                &SendWait::past_the_store(may_be_dropped(answer), alone.then_some(at)),
+                &SendWait::past_the_store(self.reply_may_be_dropped(answer), alone.then_some(at)),
                 ((), no_room),
                 EachPass::new(&mut pass),
                 |(), _| (),
@@ -137,6 +141,13 @@ where
         stale
     }
 
+    /// [`may_be_dropped`] by the session's queue.
+    #[cfg(wz_replies_wait)]
+    fn reply_may_be_dropped(&self, answer: &Answer) -> bool {
+        self.live()
+            .is_some_and(|core| may_be_dropped(answer, &core.0.engine.config.tx_queue))
+    }
+
     /// Whether the maker of a reply of `answer` waits for its link's room: a thread of the program's
     /// outside every callback, as each send of its own waits, and the session's reader in the callback
     /// of the query, unless the session's `callback-reply-waits` policy is off, on a link its peer still
@@ -155,7 +166,7 @@ where
         }
         // A build with no put keeps no bound of a message that may be dropped.
         #[cfg(not(feature = "push"))]
-        if may_be_dropped(answer) {
+        if self.reply_may_be_dropped(answer) {
             return None;
         }
         let reads = self.reads_here();
