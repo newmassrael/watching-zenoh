@@ -700,7 +700,7 @@ fn every_way_explore() {
     'worlds: for replays in [false, true] {
         let mut seen: HashSet<u64> = HashSet::new();
         let mut frontier: Vec<Vec<Does>> = vec![Vec::new()];
-        for depth in 1..=6 {
+        for depth in 1..=8 {
             let at = AtomicUsize::new(0);
             let threads = if cfg!(feature = "threads") { 16 } else { 1 };
             let found: Vec<(Vec<Does>, u64, Option<(String, Vec<String>)>)> =
@@ -715,7 +715,7 @@ fn every_way_explore() {
                                     else {
                                         break found;
                                     };
-                                    if started.elapsed().as_secs() > 2400 {
+                                    if started.elapsed().as_secs() > 5400 {
                                         break found;
                                     }
                                     let walks = || {
@@ -742,6 +742,11 @@ fn every_way_explore() {
                                                 group.settles()
                                             }
                                         });
+                                        // One seen in a depth before tells nothing.
+                                        if went.is_ok() && seen.contains(&print) {
+                                            SessionDrive::close(&*group.session);
+                                            continue;
+                                        }
                                         let mut path = path.clone();
                                         path.push(does);
                                         let red = went
@@ -795,10 +800,10 @@ fn every_way_explore() {
                 started.elapsed()
             );
             frontier = next;
-            if started.elapsed().as_secs() > 2400 {
+            if started.elapsed().as_secs() > 5400 {
                 break 'worlds;
             }
-            if started.elapsed().as_secs() > 1200 && !replays {
+            if started.elapsed().as_secs() > 2700 && !replays {
                 continue 'worlds;
             }
         }
