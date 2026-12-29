@@ -595,35 +595,35 @@ fn a_put_a_window_holds_when_its_link_drops_is_lost_with_the_link() {
 
 /// Every message the client's link took and its stream did not is counted lost once as the link
 /// ends, whatever its put was answered and wherever the link held it: in the batch a window holds
-/// open, or in a frame handed over that the stream had no room for. The peer hears none of them.
-/// The CONTROL is a put answered as sent that is not counted while the link stands. Turned red by a
-/// link that ends with frames it has not written and counts none of their messages
-/// (`LinkTx::count_unwritten`).
-#[cfg(any(feature = "session-counts", feature = "link-facts"))]
+/// open, or in a frame handed over that the stream had no room for, which is counted among the
+/// link's frames too. The peer hears none of them. The puts stop at the first refused, whose wait is
+/// within the lease, so the link ends by its stream's end and not by its silence. The CONTROL is a
+/// put answered as sent that is not counted while the link stands. Turned red by a link that ends
+/// with frames it has not written and counts none of them (`LinkTx::count_unwritten`).
+#[cfg(feature = "link-facts")]
 #[test]
 fn what_a_full_link_held_as_it_ended_is_counted_lost() {
     use wz_capi_port::BatchStep;
     /// More puts than the link holds frames of.
     const PUTS: u64 = 8;
+    // The messages the client's face lost over every life of its link, and its link's frames.
     let lost = |side: &IpEngine| {
-        #[cfg(feature = "link-facts")]
-        let of_link = messages_lost(side)
-            .and_then(|(_, every_life)| every_life)
-            .expect("a dialled face counts each life of its link");
+        let (_, _, facts) = side.face_link_facts_at(0).expect("the client's link is up");
+        let of_link = facts.messages_lost_every_life.expect("the face counts");
         #[cfg(feature = "session-counts")]
-        let of_session = wz_capi_port::SessionApi::session_counts(side)
-            .expect("an open session reads its counts")
-            .messages_lost;
-        #[cfg(all(feature = "session-counts", feature = "link-facts"))]
-        assert_eq!(of_session, of_link, "one count, asked at two places");
-        #[cfg(feature = "session-counts")]
-        return of_session;
-        #[cfg(not(feature = "session-counts"))]
-        of_link
+        assert_eq!(
+            wz_capi_port::SessionApi::session_counts(side)
+                .expect("an open session reads its counts")
+                .messages_lost,
+            of_link,
+            "one count, asked at two places"
+        );
+        (of_link, facts.lost_frames.expect("the link counts"))
     };
     for window in [false, true] {
         for bytes in [8, 300] {
             each_seed(|seed| {
+                let case = format!("seed {seed:#x}: window {window}, {bytes} bytes");
                 let (sim, (listener, heard), (client, _), at) = linked(seed);
                 let before = lost(&client);
                 if window {
@@ -631,12 +631,15 @@ fn what_a_full_link_held_as_it_ended_is_counted_lost() {
                 }
                 sim.withhold_room(LISTENER_AT);
                 let sent = (0..PUTS)
-                    .filter(|_| put(&client, &vec![0x5a; bytes]).is_ok())
+                    .take_while(|_| put(&client, &vec![0x5a; bytes]).is_ok())
                     .count() as u64;
-                let refused = lost(&client) - before;
-                assert!(
-                    sent > 0 && refused < PUTS,
-                    "CONTROL: seed {seed:#x}: {sent} sent, {refused} counted lost"
+                let refused = u64::from(sent < PUTS);
+                let standing = lost(&client);
+                assert!(sent > 0, "CONTROL: {case}: none taken");
+                assert_eq!(
+                    standing.0 - before.0,
+                    refused,
+                    "CONTROL: {case}: {sent} sent"
                 );
                 sim.end_stream_at(at);
                 sim.turns_until("the client to dial its link again", || {
@@ -648,11 +651,14 @@ fn what_a_full_link_held_as_it_ended_is_counted_lost() {
                     let _ = client.batch_all(BatchStep::Stop);
                 }
                 sim.turns_to_rest();
-                assert!(heard_of(&heard).is_empty(), "CONTROL: seed {seed:#x}");
-                assert_eq!(
-                    lost(&client) - before,
-                    PUTS,
-                    "seed {seed:#x}: window {window}, {bytes} bytes: {sent} sent, {refused} refused"
+                assert!(heard_of(&heard).is_empty(), "CONTROL: {case}");
+                let ended = lost(&client);
+                assert_eq!(ended.0 - before.0, sent + refused, "{case}: {sent} sent");
+                assert!(
+                    window || ended.1 > standing.1,
+                    "{case}: the frame held is counted: {} then {}",
+                    standing.1,
+                    ended.1
                 );
             });
         }
