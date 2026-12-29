@@ -5329,7 +5329,7 @@ impl Sim {
     }
 
     /// [`Self::open_ip`] under `policy`, the snapshot of the session's policies a test selected.
-    #[cfg(any(feature = "push", feature = "link-sets"))]
+    #[cfg(any(feature = "push", feature = "link-sets", wz_owes_answers))]
     pub(super) fn open_ip_under(
         &self,
         config: crate::tests::Stated,
