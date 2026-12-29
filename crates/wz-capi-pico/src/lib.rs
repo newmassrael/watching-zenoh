@@ -1035,7 +1035,6 @@ mod sim_world;
     feature = "connectivity",
     feature = "time-base",
     feature = "config-policy",
-    feature = "config-limits",
     any(
         all(
             feature = "multi-thread",
@@ -1048,7 +1047,8 @@ mod sim_world;
             feature = "segment-sender",
             feature = "transfer-sender",
             feature = "replay-cache",
-            feature = "link-facts"
+            feature = "link-facts",
+            feature = "config-limits"
         )
     )
 ))]
