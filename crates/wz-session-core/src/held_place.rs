@@ -455,8 +455,13 @@ impl SparePlaces {
 
 /// An arena whose samples may lie in the places of its session's subscribers nobody holds.
 impl CacheTable {
+    /// The most bytes, its own and those it borrows, an arena that borrows has: a record there names
+    /// another by so many bits as reach every block of them.
+    pub const BORROWS_UP_TO: usize = 1 << 31;
+
     /// Let the arena's samples borrow the places `spare` keeps, which it does as it runs out: none
-    /// where they do not all lie below the arena, or it was taken from.
+    /// where they do not all lie below the arena, or it was taken from, or both have more than
+    /// [`Self::BORROWS_UP_TO`].
     ///
     /// # Safety
     /// `spare` stands while the arena does, reached by the arena's one holder alone, and its places and
@@ -468,6 +473,10 @@ impl CacheTable {
             || !SparePlaces::LENDS
             || places.place_at(places.count) > self.blocks.base()
         {
+            return;
+        }
+        let reached = places.bytes().saturating_add(self.blocks.area_bytes());
+        if reached > Self::BORROWS_UP_TO {
             return;
         }
         // Past them the page the next place starts on may wait for it to be opened.
@@ -652,6 +661,12 @@ impl CacheTable {
     /// Call `each` with every block, its bytes and whether it is free, in the order they lie.
     pub fn each_block(&self, each: &mut dyn FnMut(NonNull<u8>, usize, bool)) {
         self.blocks.each_block_from(self.low(), each);
+    }
+
+    /// [`Self::each_block`] of the arena's own bytes.
+    pub fn each_own_block(&self, each: &mut dyn FnMut(NonNull<u8>, usize, bool)) {
+        let own = self.spans().map_or(0, Spans::own);
+        self.blocks.each_block_from(own, each);
     }
 
     /// `Tlsf::gather` of the arena, the places borrowed among it.

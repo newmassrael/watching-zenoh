@@ -127,7 +127,7 @@ impl LinkStores {
 
     /// [`Self::of`] of a place a reply is to be held for, its pages committed: none where the system has
     /// no page to give, too.
-    fn to_hold(&mut self, at: usize) -> Option<&mut UnsentReplies> {
+    fn lent_to_hold(&mut self, at: usize) -> Option<&mut UnsentReplies> {
         #[cfg(wz_rows_late)]
         {
             let needed = self
@@ -143,6 +143,18 @@ impl LinkStores {
         }
         self.of(at)
     }
+}
+
+/// Whose walk of what a place is owed is made (`Session::write_owed`).
+#[cfg(wz_owes_answers)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OwedWalk {
+    /// The read's, of everything the place is owed.
+    Read,
+    /// That of a reply made after others of its query, which leave before it.
+    Reply,
+    /// That of the end of a query's turn, for the Finals left in the rows.
+    End,
 }
 
 /// What a send of one owed answer came to.
@@ -187,11 +199,11 @@ impl Held {
         }
     }
 
-    /// [`Self::replies_at`] of a place a reply is to be held for (`LinkStores::to_hold`).
+    /// [`Self::replies_at`] of a place a reply is to be held for (`LinkStores::lent_to_hold`).
     #[inline(always)]
     fn replies_to_hold(&mut self, at: usize) -> Option<&mut UnsentReplies> {
         #[cfg(wz_replies_by_link)]
-        return self.replies.to_hold(at);
+        return self.replies.lent_to_hold(at);
         #[cfg(not(wz_replies_by_link))]
         self.replies_at(at)
     }
@@ -1257,6 +1269,13 @@ impl OwedAnswers {
             .is_some_and(|replies| replies.holds_for(of))
     }
 
+    /// How many replies are held for place `at`.
+    #[cfg(wz_replies_in_line)]
+    pub(super) fn held_at(&self, at: usize) -> usize {
+        let mut held = self.held.lock();
+        held.replies_at(at).map_or(0, |replies| replies.held_at(at))
+    }
+
     /// The query the oldest reply held for place `at` answers.
     pub(super) fn first_at(&self, at: usize) -> Option<UnsentFinal> {
         let mut held = self.held.lock();
@@ -1401,28 +1420,27 @@ mod tests {
         let last = STORES - 1;
         assert!(stores.of(last).is_none());
         answer(false);
-        assert!(stores.to_hold(last).is_none() && stores.of(last).is_none());
+        assert!(stores.lent_to_hold(last).is_none() && stores.of(last).is_none());
         answer(true);
         assert_eq!((asked().len(), account.waiting()), (0, waiting));
 
         // The first store past the page the open committed with what lies before them.
         let first = (PAGE - AT) / STORE_BYTES;
         assert!(stores.of(first).is_none());
-        assert!(stores.to_hold(first).is_some());
+        assert!(stores.lent_to_hold(first).is_some());
         let chunk = ((first + 1) * STORE_BYTES + AT - PAGE).max(CHUNK);
         let chunk = chunk.next_multiple_of(PAGE);
         assert_eq!(asked(), [chunk]);
-        assert!(stores.to_hold(first).is_some() && stores.of(first).is_some());
+        assert!(stores.lent_to_hold(first).is_some() && stores.of(first).is_some());
         assert_eq!((asked().len(), account.waiting()), (0, waiting - chunk));
 
-        assert!(stores.to_hold(last).is_some());
+        assert!(stores.lent_to_hold(last).is_some());
         assert_eq!(
             (asked().as_slice(), account.waiting()),
             (&[waiting - chunk][..], 0)
         );
         assert!((0..STORES).all(|at| stores.of(at).is_some()));
         assert_eq!(asked().len(), 0);
-        drop(stores);
         // SAFETY: allocated with this layout, given back once.
         unsafe { alloc::alloc::dealloc(base.as_ptr(), layout) };
     }

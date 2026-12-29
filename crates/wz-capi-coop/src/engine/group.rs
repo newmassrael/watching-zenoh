@@ -960,11 +960,6 @@ impl<
             .and_then(|slot| unsafe { &*slot.held.get() }.as_ref())
             .into_iter()
     }
-
-    /// [`Self::joins`], each with the place of its face in the face table.
-    pub(super) fn placed(self) -> impl Iterator<Item = (usize, &'a GroupFace<K, C, G, Abi>)> + 'a {
-        self.joins().map(|group| (group.at(), group))
-    }
 }
 
 /// [`Groups`], to change: made of the face table borrowed unique (`super::groups_of_mut`), so it
