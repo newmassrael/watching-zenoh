@@ -249,12 +249,45 @@ struct Function {
     line: usize,
     exported: bool,
     answers_code: bool,
+    /// The modules of the file it lies in, and [`METHOD`] where a block of a type's holds it.
+    lies: Vec<String>,
     /// The tokens of its body.
     body: Range<usize>,
 }
 
+/// What a function of an `impl` or a trait lies in.
+const METHOD: &str = "impl";
+
+/// The blocks of modules and of types' functions in `tokens`, each by what a function in it lies in.
+fn blocks(tokens: &[Token]) -> Vec<(String, Range<usize>)> {
+    let mut out = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let name = match token.text.as_str() {
+            "mod" => match tokens.get(at + 1) {
+                Some(name) if is(tokens, at + 2, "{") => name.text.clone(),
+                _ => continue,
+            },
+            // One in a signature opens no block of its own.
+            "impl" | "trait"
+                if at == 0
+                    || ["}", ";", "{", "unsafe", "pub", ")", BY_BUILD]
+                        .contains(&tokens[at - 1].text.as_str()) =>
+            {
+                METHOD.to_owned()
+            }
+            _ => continue,
+        };
+        let end = item_end(tokens, at);
+        if let Some(open) = (at..end).find(|open| is(tokens, *open, "{")) {
+            out.push((name, open..end));
+        }
+    }
+    out
+}
+
 /// The functions of a file, those of its macros among them.
 fn functions(tokens: &[Token]) -> Vec<Function> {
+    let blocks = blocks(tokens);
     let mut out = Vec::new();
     for at in 0..tokens.len() {
         let Some(name) = tokens.get(at + 1).filter(|_| is(tokens, at, "fn")) else {
@@ -316,6 +349,11 @@ fn functions(tokens: &[Token]) -> Vec<Function> {
             line: name.line,
             exported,
             answers_code,
+            lies: blocks
+                .iter()
+                .filter(|(_, block)| block.contains(&at))
+                .map(|(name, _)| name.clone())
+                .collect(),
             body: body + 1..closing(tokens, body),
         });
     }
@@ -551,18 +589,24 @@ fn called(files: &[Source], of: usize, at: usize) -> Vec<Place> {
         && !path.starts_with(char::is_uppercase)
         && path != "Self"
     {
-        return named(&|_, lies, _| lies.lies_in(path));
+        return named(&|_, lies, function| {
+            lies.lies_in(path) || function.lies.iter().any(|module| module == path)
+        });
     }
-    let own = named(&|at, _, _| at == of);
-    if !own.is_empty() || path.starts_with(char::is_uppercase) {
+    // A path to a type names one of its functions, and any other call none.
+    let of_a_type = path.starts_with(char::is_uppercase);
+    let own = named(&|at, _, function| {
+        at == of && function.lies.iter().any(|block| block == METHOD) == of_a_type
+    });
+    if !own.is_empty() || of_a_type {
         return own;
     }
     let used = file.used_with(name);
-    let used = named(&|_, lies, _| {
-        lies.path
-            .rsplit('/')
-            .next()
-            .is_some_and(|module| used.contains(module))
+    let used = named(&|_, lies, function| {
+        // The innermost module it lies in is the one a `use` names it by.
+        let module = function.lies.last().map(String::as_str);
+        let module = module.or_else(|| lies.path.rsplit('/').next());
+        module.is_some_and(|module| used.contains(module))
     });
     if !used.is_empty() {
         return used;
@@ -738,6 +782,7 @@ fn the_reading_finds_each_way_a_failure_is_not_told() {
         "#[cfg(test)] mod tests { fn b() { own(1); } }",
         "#[no_mangle] pub extern \"C\" fn a() -> bool { false }",
         "#[no_mangle] pub extern \"C\" fn a() -> ZResult { match x { 1 => return own(1), _ => {} } own(2) }",
+        "impl T { fn own() {} } #[no_mangle] pub extern \"C\" fn a() -> ZResult { guarded(|| { T::own(); 2 }) }",
         "fn judge(x: u8) -> bool { x == 1 } #[no_mangle] pub extern \"C\" fn a() -> ZResult { guarded(|| { judge(1); 2 }) }",
     ] {
         assert_eq!(breaches_in(&format!("{told} {kept}")), [""; 0], "{kept}");

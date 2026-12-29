@@ -20,13 +20,21 @@ use crate::liveliness::{
     z_liveliness_declare_subscriber, z_liveliness_declare_token, z_liveliness_token_drop,
     z_liveliness_token_move, z_owned_liveliness_token_t,
 };
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "config-policy",
+    feature = "publication-options"
+))]
+use crate::publication::{
+    zext_publisher_put, zext_put, zext_put_options_default, zext_put_options_t,
+};
 use crate::pubsub::{z_declare_publisher, z_owned_publisher_t, z_publisher_drop, z_publisher_move};
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 use crate::pubsub::{
-    z_delete, z_delete_options_default, z_delete_options_t, z_publisher_loan,
-    z_publisher_options_default, z_publisher_options_t, z_publisher_put, z_put_options_default,
-    z_put_options_t,
+    z_delete, z_delete_options_default, z_delete_options_t, z_publisher_options_default,
+    z_publisher_options_t, z_put_options_default, z_put_options_t,
 };
+use crate::pubsub::{z_publisher_loan, z_publisher_put};
 use crate::querier::{z_declare_querier, z_owned_querier_t, z_querier_drop, z_querier_move};
 use crate::query::{
     z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
@@ -44,6 +52,7 @@ use crate::{
     z_declare_subscriber, z_loaned_session_t, z_owned_bytes_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, z_put, z_session_loan, z_subscriber_drop, z_subscriber_move,
 };
+use crate::{z_closure_reply, z_closure_reply_move, z_get, z_owned_closure_reply_t};
 
 /// A declaration of a program's, by what it declares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,11 +276,45 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
         Put,
         Delete,
         PublisherPut,
+        #[cfg(feature = "publication-options")]
+        ZextPut,
+        #[cfg(feature = "publication-options")]
+        ZextPublisherPut,
+    }
+    /// The other peer, where there is one.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Beside {
+        None,
+        /// It takes the write, and came up before the full link.
+        Before,
+        /// It takes the write, and came up after the full link.
+        After,
+        /// Its link is full too.
+        Full,
     }
     // The writes a link took with nothing read of it.
     let mut fills = 0;
-    for (waits, others) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
-        for door in [Door::Put, Door::Delete, Door::PublisherPut] {
+    let doors = [
+        Door::Put,
+        Door::Delete,
+        Door::PublisherPut,
+        #[cfg(feature = "publication-options")]
+        Door::ZextPut,
+        #[cfg(feature = "publication-options")]
+        Door::ZextPublisherPut,
+    ];
+    for (waits, beside) in [
+        (false, Beside::None),
+        (true, Beside::None),
+        (false, Beside::After),
+        (false, Beside::Before),
+        (true, Beside::After),
+        (true, Beside::Before),
+        (false, Beside::Full),
+        (true, Beside::Full),
+    ] {
+        let others = matches!(beside, Beside::Before | Beside::After);
+        for door in doors {
             let congestion = if waits {
                 crate::qos::Z_CONGESTION_CONTROL_BLOCK
             } else {
@@ -279,8 +322,10 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
             };
             let world = World::moving(STEP_MS);
             let sending = world.listening();
+            let earlier = (beside == Beside::Before).then(|| world.dialling());
             let stopped = world.dialling();
-            let reading: Vec<_> = (0..others).map(|_| world.dialling()).collect();
+            let later = (beside == Beside::After).then(|| world.dialling());
+            let full = (beside == Beside::Full).then(|| world.dialling());
             world.turns_to_rest();
             // SAFETY: an open session of the world's; every value is this frame's, and the publisher
             // is let go of before its session closes.
@@ -311,6 +356,21 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
                             options.congestion_control = congestion;
                             z_delete(zs, &on, &options)
                         }
+                        #[cfg(feature = "publication-options")]
+                        Door::ZextPut => {
+                            let mut options: z_put_options_t = zeroed();
+                            z_put_options_default(&mut options);
+                            options.congestion_control = congestion;
+                            let mut stated: zext_put_options_t = zeroed();
+                            zext_put_options_default(&mut stated);
+                            let payload = z_bytes_move(&mut payload);
+                            zext_put(zs, &on, payload, &options, &stated)
+                        }
+                        #[cfg(feature = "publication-options")]
+                        Door::ZextPublisherPut => {
+                            let from = z_publisher_loan(&publisher);
+                            zext_publisher_put(from, z_bytes_move(&mut payload), null(), null())
+                        }
                         Door::PublisherPut => {
                             let from = z_publisher_loan(&publisher);
                             z_publisher_put(from, z_bytes_move(&mut payload), null())
@@ -318,10 +378,13 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
                     }
                 };
                 world.stop_reading(&stopped, 0);
+                if let Some(full) = &full {
+                    world.stop_reading(full, 0);
+                }
                 let before = fail_for_a_key();
                 let mut taken = 0;
                 let refused = loop {
-                    if !waits && others != 0 && taken == 2 * fills {
+                    if !waits && others && taken == 2 * fills {
                         break Z_OK;
                     }
                     let code = write();
@@ -334,16 +397,20 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
                     world.turn();
                     assert!(
                         taken < FILL_AT_MOST,
-                        "{door:?}, {waits}, {others}: the link fills"
+                        "{door:?}, {waits}, {beside:?}: the link fills"
                     );
                 };
-                if others == 0 {
+                if beside == Beside::None {
                     fills = taken;
                 }
                 if refused == Z_OK {
                     z_publisher_drop(z_publisher_move(&mut publisher));
                     world.read_again();
-                    world.end(reading.into_iter().chain([stopped, sending]));
+                    world.end(
+                        [earlier, later, full, Some(stopped), Some(sending)]
+                            .into_iter()
+                            .flatten(),
+                    );
                     continue;
                 }
                 let slot = LinkSlot::listener(0).map(LinkSlot::get);
@@ -358,12 +425,12 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
                             why: Why {
                                 kind: LinkCauseKind::SendRoom,
                                 native,
-                                links_lost: 1,
+                                links_lost: if beside == Beside::Full { 2 } else { 1 },
                                 slot,
                             },
                         }
                     ),
-                    "{door:?}, waits: {waits}, other links: {others}, after {taken} taken"
+                    "{door:?}, waits: {waits}, beside: {beside:?}, after {taken} taken"
                 );
                 world.read_again();
                 world.turns_to_rest();
@@ -372,9 +439,92 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
                 }
                 z_publisher_drop(z_publisher_move(&mut publisher));
             }
-            world.end(reading.into_iter().chain([stopped, sending]));
+            world.end(
+                [earlier, later, full, Some(stopped), Some(sending)]
+                    .into_iter()
+                    .flatten(),
+            );
         }
     }
+}
+
+/// A write on a session that is closed tells the session's state; one through the handle of a publisher
+/// let go of, whose place another holds, tells a stale handle, and the other publisher writes on; a
+/// get past those a session holds waiting tells that limit, apart from an entity's. Turned red by a
+/// door that tells its code's kind alone where several causes share it.
+#[test]
+fn a_call_on_what_is_gone_or_full_tells_which() {
+    let world = World::new();
+    #[cfg(feature = "config-limits")]
+    world.limit_next_open("MAX_PENDING_QUERIES=2");
+    let mut sending = world.listening();
+    let answering = world.dialling();
+    world.turns_to_rest();
+    // SAFETY: a session of the world's; every value is this frame's, and the copied handle is read as
+    // the words a program kept, its publisher let go of once.
+    unsafe {
+        let zs = z_session_loan(sending.place());
+        let on = key("demo/state");
+        let payload = || {
+            let mut payload: z_owned_bytes_t = zeroed();
+            assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
+            payload
+        };
+        let told = |before: Failure, result, kind, of| {
+            let why = Why::of(kind);
+            let serial = before.serial.wrapping_add(1);
+            assert_eq!(
+                last(),
+                Failure {
+                    serial,
+                    result,
+                    why
+                },
+                "{of}"
+            );
+        };
+        let mut publisher: z_owned_publisher_t = zeroed();
+        assert_eq!(z_declare_publisher(zs, &mut publisher, &on, null()), Z_OK);
+        let kept = core::mem::ManuallyDrop::new(core::ptr::read(&publisher));
+        z_publisher_drop(z_publisher_move(&mut publisher));
+        assert_eq!(z_declare_publisher(zs, &mut publisher, &on, null()), Z_OK);
+        let before = fail_for_a_key();
+        let mut bytes = payload();
+        let code = z_publisher_put(z_publisher_loan(&*kept), z_bytes_move(&mut bytes), null());
+        assert!(code < 0, "CONTROL: the old handle is refused");
+        told(before, code, LinkCauseKind::StaleHandle, "an old handle");
+        let mut bytes = payload();
+        let from = z_publisher_loan(&publisher);
+        assert_eq!(
+            z_publisher_put(from, z_bytes_move(&mut bytes), null()),
+            Z_OK
+        );
+
+        let before = fail_for_a_key();
+        let mut waiting = 0;
+        let code = loop {
+            let mut closure: z_owned_closure_reply_t = zeroed();
+            assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
+            let closure = z_closure_reply_move(&mut closure);
+            let code = z_get(zs, &on, c"".as_ptr(), closure, null_mut());
+            if code != Z_OK {
+                break code;
+            }
+            waiting += 1;
+            assert!(waiting < PAST_ANY_LIMIT, "gets have a limit");
+        };
+        told(before, code, LinkCauseKind::PendingLimit, "a get too many");
+        z_publisher_drop(z_publisher_move(&mut publisher));
+
+        assert_eq!(world.close(&mut sending), Z_OK);
+        let zs = z_session_loan(sending.place());
+        let before = fail_for_a_key();
+        let mut bytes = payload();
+        let code = z_put(zs, &on, z_bytes_move(&mut bytes), null());
+        assert_eq!(code, Z_ERR_SESSION_CLOSED);
+        told(before, code, LinkCauseKind::WrongState, "a closed session");
+    }
+    world.end([answering, sending]);
 }
 
 /// A put on a session whose one link the network reset tells the reset and its number, as the
