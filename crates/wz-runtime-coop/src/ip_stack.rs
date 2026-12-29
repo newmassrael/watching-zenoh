@@ -4922,7 +4922,7 @@ mod tests {
             assert!(
                 matches!(
                     crate::dial::begin_held::<OneTask, _>(DialPeer::of(endpoint), &links),
-                    Err(Refusal::Link(LinkOpenError::Refused))
+                    Err(Refusal::Link(why)) if why.as_str() == LinkOpenError::Refused.as_str()
                 ),
                 "{endpoint}"
             );

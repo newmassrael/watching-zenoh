@@ -1138,7 +1138,12 @@ impl<T: TransportFaces> TransportState<T> {
         });
         // A host its network answers no address of now may be answered later, so the open's retry
         // follows it, as it follows a dial of one (`crate::dial`).
-        let mut why = Refusal::Link(LinkOpenError::Refused);
+        let mut why = Refusal::Link(LinkOpenError::Refused.told_by(|| {
+            wz_session_core::link::LinkCause::new(
+                wz_session_core::link::LinkCauseKind::NameNotFound,
+                0,
+            )
+        }));
         while let Some(at) = next {
             match self.listen_at(row, at) {
                 Ok(()) => return Ok(()),
