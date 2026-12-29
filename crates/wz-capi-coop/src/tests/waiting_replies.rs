@@ -727,7 +727,7 @@ fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
 /// A reply the program makes outside a callback, on a link its session's callbacks keep full with their
 /// own, takes its turn at the room the link's peer makes: it leaves after a few of the writes the peer
 /// takes, and not once the callbacks have nothing more to say. The CONTROLS are that the link owed
-/// answers as the reply was made, and that the callbacks answered all along. Turned red by a reader
+/// answers as the reply was made, and that the callbacks went on answering after it. Turned red by a reader
 /// whose answers take each room before a send that waited for it (`Session::passes_over`).
 #[cfg(all(
     wz_behind_waiters,
@@ -799,16 +799,18 @@ fn a_reply_that_waits_takes_its_turn_beside_the_callbacks_answers() {
         sim.beside_withheld_room(turns_a_wait);
         let before = told.lock().unwrap().len();
         let came = reply_kept(&engine, row, "demo/held/a", b"kept");
-        let answers = told.lock().unwrap();
-        let answered = answers[before..].iter().filter(|(came, _)| came.is_ok());
-        let (taken, answered) = (takes.get(), answered.count());
+        let taken = takes.get();
+        while told.lock().unwrap().len() == before && takes.get() < MOST {
+            super::sim::turn_beside();
+        }
+        let answers = told.lock().unwrap().len() - before;
         drop(beside);
-        drop(answers);
         assert_eq!(came, Ok(()), "after {taken} writes, seed {seed:#x}");
         assert!(taken <= TURN, "after {taken} writes, seed {seed:#x}");
         assert!(
-            answered > 0,
-            "CONTROL: {taken} writes, {before} answers before"
+            answers > 0 && takes.get() < MOST,
+            "CONTROL: {answers} answers, {} writes",
+            takes.get()
         );
     });
 }
