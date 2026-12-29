@@ -4713,6 +4713,14 @@
 "wz-capi-coop:tests::queryable:::f29c92aa queryable" = ""
 "wz-capi-coop:tests::queryable:::f29c92aa wz-session-core/limits-zenoh" = ""
 
+# The wait of an answer reads what its link took under the send place a put of another thread numbers
+# its frames under, in every order of the two (`model`).
+"wz-capi-coop:tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place:029c0ae0" = "wz-capi-coop|hook|tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place|"
+"wz-capi-coop:tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place:029c0ae0 listen" = ""
+"wz-capi-coop:tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place:029c0ae0 model" = ""
+"wz-capi-coop:tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place:029c0ae0 query" = ""
+"wz-capi-coop:tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place:029c0ae0 queryable" = ""
+
 # A look that reads a face beside a group's member without a wait (`tests/quiet_read.rs`), which only
 # a build of a group with `multicast-beside-unicast` holds.
 "wz-capi-coop:tests::quiet_read:::57031d1d" = "wz-capi-coop|hook|tests::quiet_read::|"
@@ -5289,10 +5297,10 @@
 # The `tls/` links of sessions of the simulated world (`tests::tls_keys`): two listeners asked
 # for at port 0 each present the certificate of their own endpoint, and a dial told to close at
 # its peer's expiry (`link-expiry`) ends its link when the listener's chain does.
-"wz-capi-coop:tests::tls_keys:::7d70f63d" = "wz-capi-coop|hook|tests::tls_keys::|"
-"wz-capi-coop:tests::tls_keys:::7d70f63d link-expiry" = ""
-"wz-capi-coop:tests::tls_keys:::7d70f63d listen" = ""
-"wz-capi-coop:tests::tls_keys:::7d70f63d model" = ""
+"wz-capi-coop:tests::tls_keys:::fc5d03c6" = "wz-capi-coop|hook|tests::tls_keys::|"
+"wz-capi-coop:tests::tls_keys:::fc5d03c6 link-expiry" = ""
+"wz-capi-coop:tests::tls_keys:::fc5d03c6 listen" = ""
+"wz-capi-coop:tests::tls_keys:::fc5d03c6 model" = ""
 
 # A change of the declarations told as it is made, with nothing kept of what a peer was told
 # (docs/design/kept-room-and-owed-retractions.md, section 6): to each face of a listener, under
