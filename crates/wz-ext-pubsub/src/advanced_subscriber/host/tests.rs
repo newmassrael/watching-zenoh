@@ -29,11 +29,10 @@ use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
 use wz_session_core::row_callback::EntityCallback;
-use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo};
+use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo, TimestampHint};
 use wz_session_core::serde_codec::z_serialize;
 use wz_session_core::session_tables::{KeyLoan, KEY_LOAN_WORDS};
 use wz_session_core::session_zid::SessionZid;
-use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 use super::super::state::hold_back_bytes;
 use crate::advanced_cache::records::tests::bytes_of_records;
@@ -1013,7 +1012,14 @@ fn recording(script: &Arc<Script>, options: AdvancedSubscriberOptions) -> Record
 }
 
 fn publisher_hex() -> String {
-    zid_to_zenoh_hex(&[0x02])
+    hex_of(0x02)
+}
+
+/// The zid of the one byte `zid` as the contract this image links writes it in an `@adv` key.
+fn hex_of(zid: u8) -> String {
+    let mut text = wz_session_core::text_out::FixedText::<32>::new();
+    AdvancedContract::default().write_zid(&[zid], &mut text);
+    String::from(text.finish().unwrap())
 }
 
 /// Whether this build sweeps the sources that went away (`advanced-retention`), and so starts the
@@ -2601,7 +2607,7 @@ fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
     let wide = String::from_utf8(wz_session_core::zid_hex::wide_hex(&[0x02]).to_vec())
         .expect("hex digits");
     let refused = [
-        format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        "demo/data/@adv/pub/2/7/_".to_owned(),
         format!("demo/data/@adv/pub/{wide}/0/_"),
         "demo/data/@adv/pub/00000000000000000000000000000000/7/_".to_owned(),
     ];
@@ -2694,7 +2700,7 @@ fn the_detection_token_is_last_and_the_entities_retract_in_order() {
     let id = subscriber.id();
     let token = crate::advanced_ke::subscriber_adv_ke(
         "demo/data",
-        &zid_to_zenoh_hex(id.zid()),
+        &wz_session_core::zid_hex::zid_to_zenoh_hex(id.zid()),
         id.eid(),
         None,
     );
@@ -2872,7 +2878,7 @@ fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
     drop(unsafe { place.assume_init_read() });
     let token = crate::advanced_ke::subscriber_adv_ke(
         "demo/data",
-        &zid_to_zenoh_hex(id.zid()),
+        &wz_session_core::zid_hex::zid_to_zenoh_hex(id.zid()),
         id.eid(),
         None,
     );
@@ -3488,6 +3494,8 @@ fn a_history_answered_for_many_publishers_is_handed_on_whole() {
 /// subscriber's own rows, and after it, each fill their publisher's hole, and the history's samples
 /// of the others follow at its end. Turned red as the test above is, or by a recovery's end that
 /// reaches another row than its publisher's once there are more.
+// A token of no readable id asks every publisher's history under zenoh's contract alone.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn recoveries_answered_while_a_history_brings_more_publishers_fill_their_holes() {
     for publishers in [17, 40, 300] {
@@ -3744,6 +3752,8 @@ fn a_late_publishers_refused_history_is_asked_once_there_is_room() {
 /// A history no row came for in time is given up as one nobody answered: what was held for it is
 /// handed on, and no get goes out for it later. Turned red by a wait with no end, which holds a
 /// live sample for good.
+// A token of no readable id asks every publisher's history under zenoh's contract alone.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_history_no_room_came_for_in_time_is_given_up() {
     let script = Script::new(1);
@@ -4069,10 +4079,10 @@ fn the_histories_of_missed_tokens_are_asked_for_by_one_get() {
     };
     missed("demo/other");
     assert_eq!(script.get_count(), 1, "CONTROL: the startup get alone");
-    missed("demo/data/@adv/pub/2/7/_");
+    missed(&format!("demo/data/@adv/pub/{}/7/_", publisher_hex()));
     assert_eq!(script.get_count(), 2);
     for at in 3..9 {
-        missed(&format!("demo/data/@adv/pub/{at}/7/_"));
+        missed(&format!("demo/data/@adv/pub/{}/7/_", hex_of(at)));
     }
     assert_eq!(script.get_count(), 2, "one is out");
     script.end_leg(1, 0);
@@ -5750,6 +5760,60 @@ fn a_source_row_zeroed_runs_no_job_and_hands_back_the_one_it_ran() {
     assert_eq!(row.take(), None, "a taken row runs none");
 }
 
+/// Sample `sn` of the publisher `(0x02, 7)`, put at the second `secs` of its clock.
+fn put_at(sn: u32, secs: u64, v: u8) -> Sample {
+    let mut sample = sample(sn, v);
+    sample.timestamp = TimestampHint::new(secs << 32, &[0x02u8]);
+    sample
+}
+
+/// The reply that carries [`put_at`]'s sample.
+fn reply_at(sn: u32, secs: u64, v: u8) -> InboundReply {
+    let mut answered = reply(sn, v);
+    if let InboundReplyBody::Put { timestamp, .. } = &mut answered.body {
+        *timestamp = TimestampHint::new(secs << 32, &[0x02u8]);
+    }
+    answered
+}
+
+/// A publisher that started again under its session's fixed id is heard on an engine: its
+/// history as its token comes anew, with no live sample, and its live samples once the one held
+/// back of its life before went on, its hole told. Turned red by a reply or a live sample whose
+/// walk admits it once, to a source that still holds samples back (`step_of`).
+#[test]
+fn a_restarted_publisher_is_heard_on_an_engine() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (_subscriber, delivered, misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let mut live = script.callback(0);
+    live(&put_at(0, 100, 1).record());
+    live(&put_at(1, 101, 2).record());
+    let mut token = script.token_callback(0);
+    token(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        token_id: 2,
+    });
+    assert_eq!(script.get_count(), 2, "the token asks the history");
+    script.reply(1, 0, &reply_at(0, 200, 3));
+    script.reply(1, 0, &reply_at(1, 201, 4));
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4]);
+
+    live(&put_at(3, 203, 5).record());
+    assert_eq!(script.get_count(), 3, "the hole is asked for");
+    live(&put_at(0, 300, 6).record());
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5]);
+    assert_eq!(*misses.lock().unwrap(), [1]);
+    script.end_leg(2, 0);
+    live(&put_at(1, 301, 7).record());
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(*misses.lock().unwrap(), [1]);
+}
+
 /// The gate of each link a subscriber's live samples come over: a link that comes up asks the
 /// history of its node alone, and its live samples are DROPPED until that get ends, where upstream
 /// holds a new source's samples while a history get is out and hands them on after it.
@@ -5870,6 +5934,73 @@ mod link_gates {
         over(&mut live, &sample(6, 16), node(0x0B));
         assert_eq!(*delivered.lock().unwrap(), [99, 14, 16]);
         assert_eq!(*misses.lock().unwrap(), [1], "the sample dropped is a hole");
+    }
+
+    /// A live sample held until the one before it is in names the node of its link as it is
+    /// handed on, whether that node sent it first or passed it on; the one a cache answered with
+    /// names none. Turned red by a record that keeps no peer (`Record::lay`), or reads one as its
+    /// source (`Record::view`).
+    #[test]
+    fn a_sample_held_for_its_turn_names_the_node_of_its_link() {
+        let script = Script::new(1);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&seen);
+        let _subscriber = EngineSubscriber::declare_with_miss_listener(
+            &engine(&script),
+            "demo/data",
+            AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+            move |s: Delivery<'_>| {
+                let peer = s.with_view(|view| view.link_peer);
+                into.lock().unwrap().push((first_byte(&s), peer));
+            },
+            |_| (),
+        )
+        .expect("the subscriber declares on the scripted engine");
+        let (source, passing) = (node(0x02), SessionZid::from([0x0B; 16]));
+
+        let mut live = script.callback(0);
+        over(&mut live, &sample(0, 10), source);
+        over(&mut live, &sample(2, 12), source);
+        over(&mut live, &sample(3, 13), passing);
+        assert_eq!(*seen.lock().unwrap(), [(10, Some(source))], "2 and 3 wait");
+        script.reply(0, 0, &reply(1, 11));
+        script.end_leg(0, 0);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (10, Some(source)),
+                (11, None),
+                (12, Some(source)),
+                (13, Some(passing))
+            ]
+        );
+    }
+
+    /// A node that went and came again has its history asked by its link's gate, and where its
+    /// publisher started again the answer is handed on, with no token and no live sample; where it is
+    /// the same publisher, the CONTROL, nothing is handed on twice. Turned red by a gate that closes
+    /// and does not say that its node's sources came anew (`State::node_came_anew`).
+    #[test]
+    fn a_restarted_publishers_history_passes_its_links_gate() {
+        for (secs, expected) in [(200, &[1, 2, 3, 4][..]), (100, &[1, 2])] {
+            let script = Script::new(1);
+            let (_subscriber, delivered, misses) = gating(&script);
+            script.face(FaceEventKind::Up, node(0x02), false);
+            script.end_leg(1, 0);
+            let mut live = script.callback(0);
+            for (sn, v) in [(0, 1), (1, 2)] {
+                over(&mut live, &put_at(sn, 100 + u64::from(sn), v), node(0x02));
+            }
+            script.face(FaceEventKind::Down, node(0x02), false);
+            script.face(FaceEventKind::Up, node(0x02), false);
+            assert_eq!(script.get_count(), 3);
+            for (sn, v) in [(0, 3), (1, 4)] {
+                script.reply(2, 0, &reply_at(sn, secs + u64::from(sn), v));
+            }
+            script.end_leg(2, 0);
+            assert_eq!(*delivered.lock().unwrap(), expected);
+            assert!(misses.lock().unwrap().is_empty());
+        }
     }
 
     /// Turned red by a sample of an unknown link that passes (`Admission::Unknown` answered
