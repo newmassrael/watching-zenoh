@@ -7456,7 +7456,7 @@ mod tests {
             assert_eq!(d.row_beside(0, None), None, "CONTROL");
             assert!(!d.asks_returned(), "CONTROL: it stands at one address");
             let zid = *d.member_zid_at(0).flatten().expect("the member's zid");
-            assert_eq!(d.heir_of(&zid), None, "it said it all");
+            assert_eq!(d.heir_of(&zid), Some(0), "CONTROL: its one address");
             let met = d.ingest_join(ZID_A, SRC_B, sn0(), lease_ms);
             assert_eq!(met, JoinOutcome::Admitted);
             assert_eq!(

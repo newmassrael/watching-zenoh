@@ -3338,10 +3338,11 @@ mod tests {
         assert_eq!(size_of::<RowSaid>(), size_of::<crate::wire_id::EntityId>());
     }
 
-    /// What one sender declared goes on as another's under the same ids, each kind of it, but where
-    /// the other declared something by the id itself, and a token its node took back; the rows of a
-    /// third are none of it, and with nothing left to go over nothing does. Turned red by a row that
-    /// replaces another, or by one taken from any sender (`RemoteDeclPeer::hand_over`).
+    /// What one sender declared goes on as another's under the same ids, but where the other declared
+    /// another key by the id itself, and a token, which go on by no name the node gave them; one its
+    /// node took back stays, the rows of a third are none of it, and with nothing left to go over
+    /// nothing does. Turned red by a row that replaces another, by one taken from any sender, or by a
+    /// token that keeps the name of the address that ended (`RemoteDeclPeer::hand_over`).
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-frame",
@@ -3352,6 +3353,8 @@ mod tests {
     #[test]
     fn what_a_sender_declared_goes_on_as_anothers_but_what_that_one_declared() {
         use crate::wire_id::sender_entity_id;
+        const NAMELESS_LAST: u64 = u32::MAX as u64;
+        assert!(NAMELESS_LAST >= NAMELESS, "CONTROL");
         let keys = <Profile as Storage>::Keys::default();
         let mut peer = RemoteDeclPeer::<Profile>::default();
         let said = RowSaid::entity(true, Met::UNREAD);
@@ -3371,7 +3374,7 @@ mod tests {
         let held = |kind| {
             let mut held: Vec<_> = peer
                 .iter_declared(&keys, kind)
-                .map(|(id, key)| (id >> 32, id & 0xff, String::from(key)))
+                .map(|(id, key)| (id >> 32, id & NAMELESS_LAST, String::from(key)))
                 .collect();
             held.sort();
             held
@@ -3380,13 +3383,16 @@ mod tests {
         assert_eq!(
             held(sub),
             [
-                of(1, 5, "one/5"),
                 of(2, 4, "one/4"),
                 of(2, 5, "two/5"),
+                of(2, NAMELESS_LAST, "one/5"),
                 of(3, 4, "three/4")
             ]
         );
-        assert_eq!(held(token), [of(1, 6, "one/back"), of(2, 4, "one/token")]);
+        assert_eq!(
+            held(token),
+            [of(1, 6, "one/back"), of(2, NAMELESS_LAST, "one/token")]
+        );
         assert!(!peer.hand_over(&keys, 1, 2), "CONTROL: nothing goes twice");
     }
 
