@@ -54,15 +54,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         record: &InPlaceRecord<'_, '_>,
-        long: Option<KeyexprOut<'_>>,
+        long: Option<&mut LongKeyexprRow>,
     ) {
         // Before the sample, which may borrow the stamp it is given.
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
         let mut row = KeyexprRow::new_static();
         let again = long.is_some();
-        let key = match long {
-            Some(long) => long,
+        let key: KeyexprOut<'_> = match long {
+            Some(long) => long.into(),
             None => (&mut row).into(),
         };
         let mut came = NOTHING_CAME;
@@ -106,10 +106,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let reached = self.hand_sample_held(
             held,
-            #[cfg(any(feature = "link-peer", feature = "link-dispatch"))]
+            #[cfg(any(feature = "link-peer", feature = "link-dispatch", wz_two_ways))]
             face,
             sample,
             came,
+            #[cfg(wz_two_ways)]
+            super::two_ways::Way::of(record),
         );
         #[cfg(test)]
         if reached > 0 {
@@ -150,7 +152,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         } else if len > KeyexprRow::CAPACITY {
             let mut room = LongKeyexprRow::new_static();
-            self.hand_lent_push_held(held, face, record, Some((&mut room).into()));
+            self.hand_lent_push_held(held, face, record, Some(&mut room));
         }
     }
 
@@ -187,10 +189,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.hand_sample_held(
             held,
-            #[cfg(any(feature = "link-peer", feature = "link-dispatch"))]
+            #[cfg(any(feature = "link-peer", feature = "link-dispatch", wz_two_ways))]
             face,
             &mut sample,
             came,
+            #[cfg(wz_two_ways)]
+            super::two_ways::Way::of(record),
         );
     }
 
@@ -228,15 +232,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where its caller made it: the one tail of a lent Push's hand and of its owned projection's, inlined
     /// into each so neither adds a frame. `came` is what the read of the Push found: its key's
     /// delivery plan where the lend read one (`PinnedFanOut::of_peer`), and the class and the link
-    /// the face's peer is gated by and heard through, so the face is not looked up again. How many
-    /// subscribers it reached.
+    /// the face's peer is gated by and heard through, so the face is not looked up again. A Push of a
+    /// number (`way`) reaches no subscriber handed it already as it came the other way
+    /// (`two_ways`). How many subscribers it reached.
     #[inline(always)]
     pub(in crate::engine) fn hand_sample_held(
         &self,
         held: LiveCore<'_, L, C, Abi>,
-        #[cfg(any(feature = "link-peer", feature = "link-dispatch"))] face: HeldFace,
+        #[cfg(any(feature = "link-peer", feature = "link-dispatch", wz_two_ways))] face: HeldFace,
         sample: &mut SampleRef<'_>,
         came: PushCame,
+        #[cfg(wz_two_ways)] way: Option<super::two_ways::Way>,
     ) -> usize {
         #[cfg(feature = "link-peer")]
         {
@@ -249,11 +255,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "link-dispatch")]
         if let Some(task) = self.paths.dispatch_of_row(face.at()) {
             let came = super::path_tasks::Came::new(class, link);
+            #[cfg(wz_two_ways)]
+            let came = came.numbered(way.map(|way| (face.at(), way)));
             if self.dispatch_sample(task, sample, came) {
                 return 0;
             }
         }
         let mut fan = PinnedFanOut::of_peer(sample.keyexpr, class, plan).through(link);
+        #[cfg(wz_two_ways)]
+        let mut held = held;
+        #[cfg(wz_two_ways)]
+        if let Some(way) = way {
+            fan = fan.told_through(way.told_through(&mut held.0, face.at()));
+        }
         let reached = self.pin_and_call(held, Walk::Sample(sample, &mut fan), false);
         #[cfg(test)]
         if reached > 0 {

@@ -75,11 +75,13 @@ impl CacheTable {
     /// As [`table_over`]'s.
     pub unsafe fn over(span: NonNull<u8>, bytes: usize) -> Option<Self> {
         // SAFETY: the caller's, the span committed whole.
-        unsafe { Self::over_late(span, bytes, 0, CacheLate::WHOLE) }
+        unsafe { Self::over_late(span, bytes, 0, CacheLate::WHOLE, 0) }
     }
 
     /// [`Self::over`] of a span that ends a column committed as far as `late` says and starts
-    /// `before` bytes into it: a block past that is committed as it is taken.
+    /// `before` bytes into it: a block past that is committed as it is taken. An arena that is to borrow
+    /// places ([`Self::borrow_from`]) says how many `lent` bytes they have, for its control to have the
+    /// classes of a block of them all; a span too short for those has its own.
     ///
     /// # Safety
     /// As [`table_over`]'s, but that the bytes past what `late` says are committed are valid once
@@ -90,9 +92,10 @@ impl CacheTable {
         bytes: usize,
         before: usize,
         late: CacheLate,
+        lent: usize,
     ) -> Option<Self> {
         // SAFETY: the caller's; nothing of the span is written.
-        let blocks = unsafe { table_over(span, bytes) }?;
+        let blocks = unsafe { table_reaching(span, bytes, lent) }?;
         #[cfg(not(wz_rows_late))]
         let _ = (before, late);
         #[cfg(wz_rows_late)]
@@ -156,6 +159,12 @@ impl CacheTable {
     /// where they wait; `None` where the arena has none so long free or the system no page to give. An
     /// arena that has none borrows the places of its session's subscribers nobody holds until it does.
     pub fn take(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        if self.spans_places(bytes) && self.is_borrowing() {
+            let taken = self.blocks.take_from_end(bytes);
+            if taken.is_some() {
+                return taken;
+            }
+        }
         let taken = self.take_unborrowed(bytes);
         if taken.is_some() || self.spare.is_none() {
             return taken;
@@ -167,7 +176,11 @@ impl CacheTable {
     #[inline(never)]
     fn take_borrowing(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
         while self.borrow(bytes) {
-            let taken = self.blocks.take(bytes);
+            let taken = if self.spans_places(bytes) {
+                self.blocks.take_from_end(bytes)
+            } else {
+                self.blocks.take(bytes)
+            };
             if taken.is_some() {
                 return taken;
             }
@@ -246,8 +259,7 @@ impl CacheTable {
 
     /// The most blocks that can lie between those of `bytes` held bytes and the free ones.
     pub fn most_apart(&self, bytes: usize) -> usize {
-        (self.held_bytes().saturating_sub(bytes) / LEAST_BLOCK)
-            .saturating_add(self.borrowed_places())
+        (self.held_bytes().saturating_sub(bytes) / LEAST_BLOCK).saturating_add(self.gaps())
     }
 
     /// The block the arena's holder finds its others from, by the holder's own name for it, and none
@@ -296,9 +308,24 @@ impl DerefMut for CacheTable {
 /// The span is valid for reads and writes, reached by nothing else while the arena lives, and
 /// outlives it and every block taken from it.
 pub unsafe fn table_over(span: NonNull<u8>, bytes: usize) -> Option<Blocks> {
+    // SAFETY: the caller's.
+    unsafe { table_reaching(span, bytes, 0) }
+}
+
+/// [`table_over`] of an arena that is to borrow `lent` bytes more: its control has the classes of a block
+/// of them all, but where that is more than an eighth of the span.
+///
+/// # Safety
+/// As [`table_over`]'s.
+unsafe fn table_reaching(span: NonNull<u8>, bytes: usize, lent: usize) -> Option<Blocks> {
     let skip = span.as_ptr().align_offset(GRANULE);
     let bytes = bytes.checked_sub(skip)?;
-    let control = Blocks::control_bytes(bytes);
+    let reaching = Blocks::control_bytes(bytes.saturating_add(lent));
+    let control = if reaching <= bytes / 8 {
+        reaching
+    } else {
+        Blocks::control_bytes(bytes)
+    };
     let area = bytes.checked_sub(control)?;
     // SAFETY: the caller's: the control and the blocks after it lie in the span, apart.
     unsafe {
@@ -330,6 +357,11 @@ pub const HOLD_BACK_BYTES: usize = table_bytes(crate::caps::ADVANCED_SUBSCRIBER_
 /// commits its block in parts commits of it.
 pub const fn first_bytes(bytes: usize) -> usize {
     CacheTable::control_bytes(bytes).saturating_add(LEAST_BLOCK)
+}
+
+/// [`first_bytes`] of an arena that is to borrow places, however many bytes they have.
+pub const fn first_bytes_borrowing() -> usize {
+    first_bytes(usize::MAX)
 }
 
 #[cfg(test)]
@@ -408,7 +440,7 @@ mod tests {
                     .column(0, 1, PAGES * PAGE, before + first_bytes(bytes))
                     .expect("the door answers");
                 assert!(walk.finish(PAGES * PAGE));
-                CacheTable::over_late(block.0.add(before), bytes, before, CacheLate::of(rows))
+                CacheTable::over_late(block.0.add(before), bytes, before, CacheLate::of(rows), 0)
                     .expect("an arena")
             };
             let mut held = alloc::vec::Vec::new();
@@ -466,7 +498,7 @@ mod tests {
                     .column(0, 1, PAGES * PAGE, BEFORE + first_bytes(bytes))
                     .expect("the door answers");
                 assert!(walk.finish(PAGES * PAGE));
-                CacheTable::over_late(block.0.add(BEFORE), bytes, BEFORE, CacheLate::of(late))
+                CacheTable::over_late(block.0.add(BEFORE), bytes, BEFORE, CacheLate::of(late), 0)
                     .expect("an arena")
             }
         };

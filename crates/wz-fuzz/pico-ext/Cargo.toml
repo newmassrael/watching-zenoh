@@ -103,6 +103,7 @@ default = [
     "group-answer-resume",
     "multicast-loopback",
     "multicast-beside-unicast",
+    "group-link-once",
     "connect-joins-group",
     "group-shared-port",
     "session-groups",
@@ -257,6 +258,7 @@ group-join-retry = ["wz-capi-pico/group-join-retry"]
 group-answer-resume = ["wz-capi-pico/group-answer-resume"]
 multicast-loopback = ["wz-capi-pico/multicast-loopback"]
 multicast-beside-unicast = ["wz-capi-pico/multicast-beside-unicast"]
+group-link-once = ["wz-capi-pico/group-link-once"]
 connect-joins-group = ["wz-capi-pico/connect-joins-group"]
 group-shared-port = ["wz-capi-pico/group-shared-port"]
 session-groups = ["wz-capi-pico/session-groups"]

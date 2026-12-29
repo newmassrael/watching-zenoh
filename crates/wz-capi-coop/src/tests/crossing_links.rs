@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_runtime_coop::ClockSource;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
-use wz_session_core::policy::{CrossingLinks, SessionPolicy};
+use wz_session_core::policy::{CrossingLinks, LinkAdmission, SessionPolicy};
 
 use super::config_zid;
 use super::listen::{host, world_listener_under};
@@ -25,12 +25,16 @@ const KEPT_US: u64 = 1_000_000;
 /// The lease of the links of a test that waits one out.
 const LEASE_MS: u64 = 1_000;
 
-/// The default policies with `crossing-links` at `crossing`.
+/// The default policies with `crossing-links` at `crossing` and no link admission, whose books
+/// refuse a crossing link before it comes up in a build that holds them.
 fn crossing(crossing: CrossingLinks) -> SessionPolicy {
     let mut policy = SessionPolicy::defaults();
     policy
         .select_crossing_links(crossing)
         .expect("a build that selects policies holds every value of crossing-links");
+    policy
+        .select_link_admission(LinkAdmission::Off)
+        .expect("a build that selects policies holds the admission off");
     policy
 }
 
@@ -345,6 +349,178 @@ fn a_close_waits_for_no_link_told_its_end() {
         assert!(
             closed[1].0 < LEASE_MS * 1_000,
             "seed {seed:#x}: {closed:?}, a lease waited out"
+        );
+    });
+}
+
+/// A get made while a link told its end still stands beside the one kept in its place is asked over
+/// the kept one alone: the told link's peer, its path broken, never reads that it ends, and the get
+/// ends with the kept link's answer and nothing said of a link lost. The CONTROL is the same get
+/// under `keep-each` with both links whole, which neither ends. Turned red by a told link that
+/// counts among the faces a get is sent to (`FaceRec::up`), whose closed gate cuts the get.
+#[test]
+fn a_get_asks_no_link_told_its_end() {
+    use super::get::{ask, errors_after, remote_get};
+    use super::{CatchAll, Command};
+    use wz_capi_port::SessionDrive;
+    use wz_session_core::WhatAmI;
+
+    const PEER: u8 = 0x99;
+    let at = |last: u8| SocketAddr::new(host(last), 7447);
+    each_seed(|seed| {
+        for (crosses, asked) in [(CrossingLinks::KeepEach, 2), (CrossingLinks::TieByZid, 1)] {
+            let said = format!("{crosses:?} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let (engine, _) = world_listener_under(
+                &sim,
+                host(3),
+                |config| {
+                    config.zid = config_zid(0x11);
+                    config.set_listen(vec![port_of(3)]);
+                },
+                |_| crossing(crosses),
+            );
+            let reached = sim.tcp_stand_in_announcing(at(4), PEER, WhatAmI::Peer, CatchAll::None);
+            let old = sim.tcp_stand_in_dialling(host(4), at(3), PEER, WhatAmI::Peer);
+            sim.reads_until(&engine, "the peer's link", || {
+                engine.faces_up() == 1 && old.established()
+            });
+            if asked == 1 {
+                sim.break_every_stream();
+            } else {
+                old.send(Command::Answer("demo/crossed/**", b"old"));
+            }
+            engine
+                .attach_face(&port_of(4))
+                .expect("the node dials its peer");
+            sim.reads_until(&engine, "the other link", || reached.established());
+            reached.send(Command::Answer("demo/crossed/**", b"kept"));
+            sim.rest(&engine);
+            assert_eq!(engine.faces_up(), 2, "CONTROL: {said}: both stand");
+
+            let (issued, leg) = ask(&engine, "demo/crossed/a", &remote_get(), None);
+            sim.reads_until(&engine, "the get to end", || leg.lock().unwrap().ended);
+            assert_eq!(
+                errors_after(&leg.lock().unwrap().replies),
+                (1, vec![]),
+                "{said}: the key's one latest answer, and what was told of a link"
+            );
+            assert_eq!(issued, Ok(asked), "{said}: the links asked");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// A peer whose dial role's link was kept in place of the one the node dialled dials the node again
+/// as that link is lost, though the other, told its end over a path that broke, is read for a
+/// lease yet: the told link carries nothing more and holds no node. The CONTROLs are both links
+/// standing before the loss and the first dial, taken once. Turned red by a told link counted among
+/// those that hold the node (`LinkSupervisor::link_to_node`), by which the dial role stands by
+/// until the lease ran out.
+// The books of a build that holds the admission refuse a dial role's link beside one that is up, so
+// it comes up second in none (`a_dial_role_yields_to_no_link_told_its_end`).
+#[cfg(all(feature = "push", not(feature = "link-admission")))]
+#[test]
+fn a_dial_role_stands_by_for_no_link_told_its_end() {
+    /// Past every wait of the test, so no end of the told link frees the node.
+    const LONG_LEASE_MS: u64 = 60_000;
+    /// Past what the close of the node's first session and its return take of the clock.
+    const REDIAL_MS: u64 = 2_000;
+    let by_zid = crossing(CrossingLinks::TieByZid);
+    let to = SocketAddr::new(host(4), 7447);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = node(&sim, 4, 0x99, by_zid, |_| {});
+        let low = node(&sim, 3, 0x11, by_zid, |config| {
+            config.set_dial(vec![port_of(4)]);
+            config.redial_ms = core::num::NonZeroU64::new(REDIAL_MS);
+            config.lease_ms = LONG_LEASE_MS;
+        });
+        sim.turns_until("the low node's first link", || low.faces_up() == 1);
+        drop(first);
+        sim.turns_until("the low node to lose it", || low.faces_up() == 0);
+
+        // The node comes back and dials first, so its link is up as the dial role's comes.
+        let high = node(&sim, 4, 0x99, by_zid, |config| {
+            config.lease_ms = LONG_LEASE_MS;
+        });
+        high.attach_face(&port_of(3)).expect("the high node dials");
+        sim.turns_until("the high node's link", || {
+            low.faces_up() == 1 && high.faces_up() == 1
+        });
+        sim.break_every_stream();
+        let made = sim.dialled(host(3), to).made;
+        sim.turns_with_time(10, "the low node's own link", || {
+            sim.dialled(host(3), to).made > made && low.faces_up() == 2
+        });
+        sim.turns_to_rest();
+        assert_eq!(low.faces_up(), 2, "CONTROL, seed {seed:#x}: both stand");
+
+        let kept = sim
+            .dialled_from(host(3), to)
+            .expect("the low node dialled the high one");
+        let made = sim.dialled(host(3), to).made;
+        sim.end_stream_at(kept);
+        sim.turns_until("the kept link's loss", || low.faces_up() == 1);
+        watch_for(&sim, 2 * REDIAL_MS * 1_000);
+        assert_eq!(
+            (sim.dialled(host(3), to).made - made, low.faces_up()),
+            (1, 2),
+            "seed {seed:#x}: the dials of the lost node and the links up after"
+        );
+    });
+}
+
+/// The dial role of a node reaches the node it dials though a link told its end, whose path broke,
+/// is read for a lease yet: the books that refuse a dial role's link beside one established to its
+/// node, whatever the policy, let go of the told link as it is told. The CONTROLs are the told link
+/// standing beside the one kept in its place before that one is lost, and standing yet after.
+/// Turned red by a told link left in the books (`SessionLinkActions::leave_books_told`), by which
+/// each dial is refused in its handshake until the lease ran out.
+#[cfg(all(feature = "push", feature = "link-admission"))]
+#[test]
+fn a_dial_role_yields_to_no_link_told_its_end() {
+    /// Past every wait of the test, so no end of the told link frees the node.
+    const LONG_LEASE_MS: u64 = 60_000;
+    /// Past what the close of the node's first session and its return take of the clock.
+    const REDIAL_MS: u64 = 2_000;
+    let by_zid = crossing(CrossingLinks::TieByZid);
+    let to = SocketAddr::new(host(4), 7447);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = node(&sim, 4, 0x99, by_zid, |_| {});
+        let low = node(&sim, 3, 0x11, by_zid, |config| {
+            config.set_dial(vec![port_of(4)]);
+            config.redial_ms = core::num::NonZeroU64::new(REDIAL_MS);
+            config.lease_ms = LONG_LEASE_MS;
+        });
+        sim.turns_until("the low node's first link", || low.faces_up() == 1);
+        drop(first);
+        sim.turns_until("the low node to lose it", || low.faces_up() == 0);
+
+        let high = node(&sim, 4, 0x99, by_zid, |config| {
+            config.lease_ms = LONG_LEASE_MS;
+        });
+        high.attach_face(&port_of(3)).expect("the high node dials");
+        sim.turns_until("the high node's link", || {
+            low.faces_up() == 1 && high.faces_up() == 1
+        });
+        sim.break_every_stream();
+        low.attach_face(&port_of(4)).expect("the low node dials");
+        sim.turns_until("the low node's added link", || low.faces_up() == 2);
+        sim.turns_to_rest();
+        assert_eq!(low.faces_up(), 2, "CONTROL, seed {seed:#x}: both stand");
+
+        let kept = sim
+            .dialled_from(host(3), to)
+            .expect("the low node dialled the high one");
+        sim.end_stream_at(kept);
+        sim.turns_until("the kept link's loss", || low.faces_up() == 1);
+        watch_for(&sim, 2 * REDIAL_MS * 1_000);
+        assert_eq!(
+            (low.read_dialled(|_| ()).is_some(), low.faces_up()),
+            (true, 2),
+            "seed {seed:#x}: the dial role's link, and the links up beside the told one"
         );
     });
 }

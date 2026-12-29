@@ -134,7 +134,7 @@ typedef struct zext_link_set_t {
  * is named once. Z_OK; ZEXT_ERR_NULL for a NULL out, or a NULL slots with a
  * count; Z_EINVAL for no slot or a slot past 63. A refused call leaves
  * out as it was.
- * Requires: switch-doors. Experimental. */
+ * Requires: switch-doors. Stable. */
 #if defined(ZEXT_FEATURE_SWITCH_DOORS) && ZEXT_FEATURE_SWITCH_DOORS == 1
 ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
                                                        const uint8_t *slots,
@@ -366,8 +366,9 @@ zext_config_set_link_sets(z_loaned_config_t *config,
  * z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config with rows whose
  * session resolves entity-link-restriction off, and rows that give a node a
  * slot the session numbers a link of its own by.
+ * A row is 24 bytes and stays so: a later member takes reserved bytes.
  * Since revision @abi-revision(peer-slots).
- * Requires: peer-slots. Experimental. */
+ * Requires: peer-slots. Stable. */
 typedef struct zext_peer_slot_row_t {
   uint8_t zid[16];
   uint8_t zid_len;
@@ -520,7 +521,7 @@ typedef struct zext_link_settings_t {
 
 /* Fill in the default statement, no further than its struct_size: the
  * session's width, the config's carrier, the derived origin.
- * Requires: link-settings. Experimental. */
+ * Requires: link-settings. Stable. */
 #if defined(ZEXT_FEATURE_LINK_SETTINGS) && ZEXT_FEATURE_LINK_SETTINGS == 1
 ZEXT_API void ZEXT_CALL
 zext_link_settings_default(zext_link_settings_t *settings);
@@ -558,7 +559,7 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * the program's transport is judged as the same locator over that stack is.
  * A session whose links ride both stacks is opened over both, each link on
  * the stack it states.
- * Requires: link-settings. Experimental. */
+ * Requires: link-settings. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
                               const zext_link_settings_t *settings);
@@ -585,7 +586,7 @@ zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
  * was, the earlier statement of the node included. z_open then refuses with
  * ZEXT_ERR_CONFIG_INVALID_VALUE a batch past the session's and an origin past
  * the ring of the session's width when the statement leaves the width to it.
- * Requires: link-settings. Experimental. */
+ * Requires: link-settings. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_node_settings(z_loaned_config_t *config, const z_id_t *zid,
                               const zext_link_settings_t *settings);
@@ -675,7 +676,7 @@ typedef struct zext_path_tasks_t {
  * with ZEXT_ERR_CONFIG_INVALID_VALUE, as no read task would start it; and it
  * refuses with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY a dispatch task whose lane the
  * heap has no room for. Requires: link-settings.
- * Experimental. */
+ * Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_path(z_loaned_config_t *config, const char *name,
                      const char *const *endpoints, size_t count,
@@ -719,7 +720,7 @@ typedef struct zext_group_options_t {
 
 /* Fill in the default options, no further than their struct_size: the
  * session's loopback, member cap and batch.
- * Requires: session-groups. Experimental. */
+ * Requires: session-groups. Stable. */
 #if defined(ZEXT_FEATURE_SESSION_GROUPS) && ZEXT_FEATURE_SESSION_GROUPS == 1
 ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options);
 
@@ -752,7 +753,7 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * transport.h SEVERAL GROUPS); with ZEXT_ERR_UNSUPPORTED a loopback stated
  * for a group that rides the program's transport, whose sockets are the
  * program's.
- * Requires: session-groups. Experimental. */
+ * Requires: session-groups. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_group(z_loaned_config_t *config, const char *id,
                   const char *locator, const zext_group_options_t *options);
@@ -794,7 +795,7 @@ zext_reply_get_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
  * callback keeps it. Z_OK; ZEXT_ERR_NOT_FOUND for a query the session asked of
  * itself, which came in no REQUEST, out left as it was; ZEXT_ERR_NULL for a
  * NULL query or out. Since revision @abi-revision(query-request-id).
- * Requires: query-request-id, Z_FEATURE_QUERYABLE. Experimental. */
+ * Requires: query-request-id, Z_FEATURE_QUERYABLE. Stable. */
 #if defined(ZEXT_FEATURE_QUERY_REQUEST_ID) && ZEXT_FEATURE_QUERY_REQUEST_ID == 1
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
 ZEXT_API z_result_t ZEXT_CALL
@@ -891,7 +892,13 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * Final has arrived (any other pair, the session's side alone). A declaration
  * made after does not withdraw it. Each is read as it stands when it is asked;
  * nothing is sent and nothing waits. Every struct here is sized by the
- * program, struct_size first. */
+ * program, struct_size first.
+ *
+ * zenoh-pico's z_info_routers_zid and z_info_peers_zid read the nodes one at a
+ * time, with nothing of the session held while the callback runs. A node that a
+ * link reaches and a group holds, or that several groups hold, is named once; one
+ * whose link ends while the call runs may be named again, by a group that holds
+ * it or by a link it opened since. */
 
 /* Sized by the program: a program compiled before lost_frames sized it to
  * end at reserved, one compiled before messages_lost_this_life to end at

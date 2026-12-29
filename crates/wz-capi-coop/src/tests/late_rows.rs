@@ -243,12 +243,34 @@ fn received(sim: &Sim, limits: SessionLimits) -> usize {
     stride * rows.rx_buffers.saturating_sub(2)
 }
 
+/// The bytes of the stores of unsent replies of the links a session under `limits` may hold, which its
+/// open leaves waiting: none where its links share one, which lies in the engine.
+#[cfg(not(wz_replies_by_link))]
+fn unsent(_: &Sim, _: SessionLimits) -> usize {
+    0
+}
+
+/// As above, where each link has its own: none where they take no page between them.
+#[cfg(wz_replies_by_link)]
+fn unsent(sim: &Sim, limits: SessionLimits) -> usize {
+    let config = config_under(sim, limits);
+    let regions = IpEngine::open_regions(limits, [Ok(config.shape())], HeldPlaces::NONE);
+    let region = regions.region_at(0).expect("the limits lay a region out");
+    let bytes = region.plan().reply_stores() * crate::engine::REPLY_STORE_BYTES;
+    if bytes < 2 * PAGE {
+        0
+    } else {
+        bytes
+    }
+}
+
 /// The build guarantees every row of the application's tables, so its open leaves nothing waiting
-/// but the keys past those an arena walks, the rows the peers share and the receive buffers past two its
-/// links share, and one with none of them asks
+/// but the keys past those an arena walks, the rows the peers share, the receive buffers past two its
+/// links share and the stores of its links' unsent replies, and commits no more than the rest; and one
+/// with none of them asks
 /// its memory for one block whole and for no commit. Turned red by rows left waiting under that
-/// default, by an open that commits the keys' or the shared rows' addresses, or by one that asks a
-/// door with nothing to leave.
+/// default, by an open that commits the keys', the shared rows' or the stores' addresses, or by one that
+/// asks a door with nothing to leave.
 #[test]
 fn the_builds_default_leaves_no_row_waiting() {
     use wz_session_core::key_arena::KeySpace;
@@ -260,10 +282,17 @@ fn the_builds_default_leaves_no_row_waiting() {
     // The pages each part shares with what lies beside it are committed.
     let waiting = engine.waiting_bytes();
     let limits = SessionLimits::defaults();
-    let late = keys - near + shared(&sim, limits) + received(&sim, limits);
+    let late = keys - near + shared(&sim, limits) + received(&sim, limits) + unsent(&sim, limits);
     assert!(
-        waiting <= late && waiting + 6 * PAGE > late,
+        waiting <= late && waiting + 8 * PAGE > late,
         "{waiting} waiting of {late}"
+    );
+    // A page two commits share is asked for by both.
+    let opened: usize = committed().iter().sum();
+    let whole = reserved(&engine);
+    assert!(
+        opened + late <= whole + 16 * PAGE,
+        "{opened} bytes committed of {whole}, {late} of them left"
     );
     ASKED.with_borrow(|asked| assert_eq!((asked.whole, asked.late), (0, 1)));
     drop(engine);
@@ -273,12 +302,14 @@ fn the_builds_default_leaves_no_row_waiting() {
     let _router = sim.stand_in(CatchAll::None);
     let limits = lowered(|l| {
         l.select_key_arena_bytes(near)?;
+        l.select_max_faces(Quota::at_most(1))?;
         l.select_max_peer_keyexpr_aliases(Quota::at_most(1))?;
         l.select_max_remote_decls(Quota::at_most(1))?;
         l.select_max_inbound_sub_interests(Quota::at_most(1))?;
         l.select_rx_pool_buffers(2)
     });
     assert_eq!(shared(&sim, limits), 0, "CONTROL: every row is kept");
+    assert_eq!(unsent(&sim, limits), 0, "CONTROL: the stores take no page");
     let engine = open(&sim, limits).expect("the session opens");
     assert_eq!(engine.waiting_bytes(), 0);
     ASKED.with_borrow(|asked| {

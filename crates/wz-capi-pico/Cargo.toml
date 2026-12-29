@@ -648,6 +648,22 @@ link-settings = [
 # keep-alives in a lease. zenoh-pico builds one value of each a node, so off as the reference build
 # is; without it the door refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`).
 link-times = ["link-settings", "wz-session-core/link-times", "wz-capi-coop?/link-times"]
+# `link-write-filter`: whether a write is held back from one link by what its peer declared, a member
+# of that statement. zenoh-pico decides once a session, so off as the reference build is; without it
+# the door refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`).
+link-write-filter = [
+    "link-settings",
+    "wz-session-core/link-write-filter",
+    "wz-capi-coop?/link-write-filter",
+]
+# `link-capacity`: how many links taken on one listened endpoint the session holds at once, a member
+# of that statement. zenoh-pico counts its whole session's, so off as the reference build is; without
+# it the door refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`).
+link-capacity = [
+    "link-settings",
+    "wz-session-core/link-capacity",
+    "wz-capi-coop?/link-capacity",
+]
 # `link-tasks`: a path's receive task, asked by `zext_path_tasks_t`'s `receive` at
 # `zext_config_set_path` (`docs/design/link-paths.md` section 4): the path's links are read by a
 # thread of its own, named as the path is, which the session task doors count, name, arm and run
@@ -1577,6 +1593,15 @@ reader-never-waits = ["wz-capi-coop?/reader-never-waits"]
 # and the library keeps none.
 # A build with no group has no put to keep, and the switch builds nothing there.
 prepared-group-puts = ["wz-capi-coop?/prepared-group-puts"]
+# `group-link-once`: a put or a delete a session sends both on a link and to a group handed to a
+# program that hears the node both ways once, for sessions whose policy of the same name is on
+# (`wz-capi-coop`'s feature of that name). Off, as zenoh-pico hands on what each transport brings,
+# the library numbers no message and hands on both copies.
+group-link-once = [
+    "multicast-beside-unicast",
+    "wz-capi-coop?/group-link-once",
+    "wz-session-core/carries-group-link-once",
+]
 # `rx-key-plans`: the receive key plans (`wz-capi-coop`'s `rx-key-plans`): a Push that names a key
 # its peer declared reaches the subscribers the plan in the alias's row names, compiled again only
 # after a subscriber came or went, and matches no subscriber's key. Off, as zenoh-pico matches each
@@ -1680,6 +1705,11 @@ connectivity = ["unstable-api", "wz-capi-coop?/connectivity", "wz-session-core/f
 # (`zext_link_event_*`). Off by default, as zenoh-pico has no such door; pico's listener keeps
 # pico's event as it is.
 link-event-cause = ["connectivity"]
+# `call-cause`: why a call failed, told apart where zenoh-pico's result code is one for several
+# reasons: the kinds of a call's cause (`ZEXT_CAUSE_*`, `src/link_cause.rs`) beside those of a link,
+# and a link's end told by the kinds 8 to 10 and 15 where they fit (`wz-session-core`'s feature).
+# Off by default, as zenoh-pico answers its code alone, which each call answers whatever this says.
+call-cause = ["unstable-api", "wz-session-core/call-cause"]
 # `log-sink`: the library's own log handed to a sink the program sets (`zext_log_set_callback`,
 # `zext_log_set_level`), each record formatted where it is written into a ring of the process and
 # handed on where no thread holds a lock of the library (`src/log_sink.rs`). Off by default, as
@@ -2170,6 +2200,7 @@ pinning-lock = [
     "group-answer-resume",
     "multicast-loopback",
     "multicast-beside-unicast",
+    "group-link-once",
     "connect-joins-group",
     "group-shared-port",
     "session-groups",
@@ -2204,6 +2235,7 @@ pinning-lock = [
     "config-e2e",
     "connectivity",
     "link-event-cause",
+    "call-cause",
     "log-sink",
     "session-step",
     "config-drive",
@@ -2240,6 +2272,8 @@ pinning-lock = [
     "token-state",
     "link-settings",
     "link-times",
+    "link-write-filter",
+    "link-capacity",
     "link-tasks",
     "link-dispatch",
     "task-attributes",
