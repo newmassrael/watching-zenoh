@@ -722,7 +722,10 @@ fn the_replies_refused_on_a_link_that_ends_are_counted_lost_once() {
             let (made, kept) = core::mem::take(&mut *told.lock().unwrap());
             let went = made.iter().filter(|went| **went).count();
             assert!(went > 0 && went < made.len(), "CONTROL: {case}: {went}");
-            let standing = lost(&client) - before;
+            assert!(
+                lost(&client) - before < u64::from(REPLIES),
+                "CONTROL: {case}: some may be made again"
+            );
             sim.end_stream_at(at);
             sim.turns_until("the client to dial its link again", || {
                 sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2
@@ -736,16 +739,68 @@ fn the_replies_refused_on_a_link_that_ends_are_counted_lost_once() {
                 sim.turns_to_rest();
             }
             let let_go = lost(&client) - before;
-            eprintln!("SEEN {case}: went {went}, {standing} {ended} {let_go}");
-            // The Final of an answer whose peer took none of it is one message more.
-            let all = u64::from(REPLIES);
-            assert_eq!(
-                (ended, let_go),
-                (all + u64::from(!keeps), all + 1),
-                "{case}"
-            );
+            // The Final of an answer whose link stood as it ended is one message more.
+            let all = u64::from(REPLIES) + u64::from(!keeps);
+            assert_eq!(ended, all, "{case}: {went} went");
+            assert_eq!(let_go, all, "{case}: nothing twice");
         });
     }
+}
+
+/// A declaration the client's link took and its stream did not is counted lost once as the link ends,
+/// and its peer hears it all the same: the link dialled again tells it anew. The CONTROL is that none
+/// is counted while the link stands. Turned red by a link that ends with frames it has not written and
+/// counts none of them (`LinkTx::count_unwritten`).
+#[cfg(feature = "link-facts")]
+#[test]
+fn a_declaration_a_full_link_held_is_counted_lost_and_told_again() {
+    const LATE: &str = "demo/late";
+    let lost = |side: &IpEngine| {
+        messages_lost(side)
+            .and_then(|(_, every_life)| every_life)
+            .expect("the client's link is up")
+    };
+    each_seed(|seed| {
+        let (sim, (listener, _), (client, _), at) = linked(seed);
+        let before = lost(&client);
+        sim.withhold_room(LISTENER_AT);
+        let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let into = heard.clone();
+        client
+            .declare_entity_on_wire(
+                LATE,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        assert_eq!(lost(&client), before, "CONTROL: seed {seed:#x}");
+        sim.end_stream_at(at);
+        sim.turns_until("the client to dial its link again", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2
+        });
+        sim.give_room(LISTENER_AT);
+        sim.turns_until("the link to come up again", || both_up(&listener, &client));
+        sim.turns_to_rest();
+        assert_eq!(lost(&client) - before, 1, "seed {seed:#x}");
+        listener
+            .publish_on_wire_all(
+                LATE,
+                &WireKey::literal(),
+                b"late",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the link carries");
+        sim.turns_until("the client to hear the put", || {
+            !heard_of(&heard).is_empty()
+        });
+        assert_eq!(heard_of(&heard), [b"late"], "seed {seed:#x}");
+    });
 }
 
 /// What `side` says of its one link: the messages it lost in its current life, and over every
