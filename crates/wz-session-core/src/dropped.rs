@@ -164,8 +164,8 @@ impl core::fmt::Display for Dropped {
             ),
             Self::Interest => f.write_str(
                 "kept no row of a peer's Interest (MAX_INBOUND_SUB_INTERESTS, \
-                 SESSION_MAX_INBOUND_SUB_INTERESTS, KEY_ARENA_BYTES or too long a key): its \
-                 publisher sends though none hears",
+                 SESSION_MAX_INBOUND_SUB_INTERESTS, KEY_ARENA_BYTES or a long key): puts may go \
+                 unheard, queriers miss complete queryables",
             ),
             Self::Query(request) => write!(
                 f,
@@ -522,7 +522,8 @@ mod tests {
         }
     }
 
-    /// An Interest refused a row names each limit that bounds them and what its asker does.
+    /// An Interest refused a row names each limit that bounds them and what its asker does or
+    /// misses, a publisher's and a querier's each.
     #[test]
     fn a_refused_interest_names_the_limits_it_was_past() {
         let text = alloc::format!("{}", Dropped::Interest);
@@ -537,7 +538,8 @@ mod tests {
         ] {
             assert!(text.contains(limit), "{text}");
         }
-        assert!(text.ends_with("sends though none hears"), "{text}");
+        let so = "puts may go unheard, queriers miss complete queryables";
+        assert!(text.ends_with(so), "{text}");
     }
 
     /// A node a group has no row for names the limit it was past and what follows, and a message with
