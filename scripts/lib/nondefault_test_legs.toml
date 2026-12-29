@@ -2081,6 +2081,7 @@
 "wz-capi-coop:tests::app_dial:::1a6307ad -default" = ""
 "wz-capi-coop:tests::app_dial:::1a6307ad app-transport" = ""
 "wz-capi-coop:tests::app_dial:::1a6307ad declare" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad link-facts" = ""
 "wz-capi-coop:tests::app_dial:::1a6307ad push" = ""
 "wz-capi-coop:tests::app_dial:::1a6307ad std" = ""
 "wz-capi-coop:tests::app_dial:::1a6307ad threads" = ""
@@ -2088,6 +2089,7 @@
 "wz-capi-coop:tests::app_dial:::d073b47a -default" = ""
 "wz-capi-coop:tests::app_dial:::d073b47a app-transport" = ""
 "wz-capi-coop:tests::app_dial:::d073b47a declare" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a link-facts" = ""
 "wz-capi-coop:tests::app_dial:::d073b47a push" = ""
 "wz-capi-coop:tests::app_dial:::d073b47a std" = ""
 
