@@ -29012,8 +29012,10 @@ fn tell_unplaced<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
 /// reads the link's end (`LinkKind::brings_each_once`), which then says it alone: a Close of the
 /// link with the reason upstream gives a link past the count it holds (`io/zenoh-transport/src/unicast/universal/transport.rs`
 /// @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`), which a peer's handshake reads
-/// in place of its answer. What the peer sent first is read away before, so that the link ends
-/// with the Close readable and not with the reset a socket closed over unread bytes answers with.
+/// in place of its answer. The link is closed behind it as any is, its stream ended and what came
+/// meanwhile read once: a socket let go of over unread bytes answers with a reset, which may take
+/// the Close from the peer. Nothing here waits for the peer, as the link was given no wait of a
+/// session's.
 #[cfg(feature = "listen")]
 fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
     opened: &PlacedBody<B, N>,
@@ -29032,8 +29034,9 @@ fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>
     }
     // SAFETY: the pump is read in this call alone, while `opened` holds the link.
     let pump = unsafe { opened.pump() };
-    // A peer that dials writes its first message and waits: a few reads take what it sent. A link
-    // still here under `ends` is no stream, whose end alone resets over what was not read.
+    // A peer that dials writes its first message and waits: a few reads take what it sent, and
+    // answer the opening of a framing that has one, behind which alone the Close leaves. A link
+    // still here under `ends` is no stream.
     const READS: usize = 4;
     if !ends {
         for _ in 0..READS {
@@ -29064,7 +29067,7 @@ fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>
         wz_session_core::reliability::Reliability::Reliable,
         true,
     );
-    pump.service();
+    sink.close(wz_session_core::link::CloseWait::Room);
 }
 
 #[cfg(all(test, feature = "queryable", wz_face_spans))]

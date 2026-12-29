@@ -4010,6 +4010,16 @@
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e query" = ""
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e queryable" = ""
 
+# A connection refused with a reason, past each of the bounds that refuse one: the links an address
+# states (`link-capacity`) among them.
+"wz-capi-coop:tests::listen::a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_it:e8e9e373" = "wz-capi-coop|hook|tests::listen::a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_it|"
+"wz-capi-coop:tests::listen::a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_it:e8e9e373 connectivity" = ""
+"wz-capi-coop:tests::listen::a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_it:e8e9e373 link-admission" = ""
+"wz-capi-coop:tests::listen::a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_it:e8e9e373 link-capacity" = ""
+"wz-capi-coop:tests::listen::a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_it:e8e9e373 push" = ""
+"wz-capi-coop:tests::listen::a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_it:e8e9e373 query" = ""
+"wz-capi-coop:tests::listen::a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_it:e8e9e373 queryable" = ""
+
 # A count of links past what the session holds, or stated for an endpoint it dials, refused at the
 # open (`link-capacity`).
 "wz-capi-coop:tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open:5be8001e" = "wz-capi-coop|hook|tests::listen::a_count_of_links_the_session_cannot_hold_is_refused_at_its_open|"
