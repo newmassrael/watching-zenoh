@@ -543,11 +543,11 @@ fn a_dial_behind_an_open_goes_on_past_the_connect_timeout() {
 
 /// The connect timeout the sessions of [`dialling_past`] state, a tenth of the time their handshake
 /// has.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 const STATED_MS: u64 = 1_000;
 
 /// Who dials: a client, a peer told to fail on its endpoints, and one that goes on without them.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 const DIALLERS: [(wz_session_core::WhatAmI, bool); 3] = [
     (wz_session_core::WhatAmI::Client, false),
     (wz_session_core::WhatAmI::Peer, true),
@@ -557,7 +557,7 @@ const DIALLERS: [(wz_session_core::WhatAmI, bool); 3] = [
 /// Every way an open leaves its dials to be answered: to the first step, whole or the dials alone,
 /// and to the steps after an open that began them. The open that waits for its links is
 /// [`OpenUntil::LinkUp`], no step's.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 const LEAVING: [Option<OpenUntil>; 3] = [
     None,
     Some(OpenUntil::PortsStand),
@@ -566,7 +566,7 @@ const LEAVING: [Option<OpenUntil>; 3] = [
 
 /// A session of `role` in zenoh-pico's dialect that states [`STATED_MS`] and dials `before` in their
 /// order, then the stand-in's address where `there`.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 fn dialling_past(
     sim: &Sim,
     (whatami, connect_required): (wz_session_core::WhatAmI, bool),
@@ -598,15 +598,15 @@ fn dialling_past(
 
 /// Step `config`'s session, whose open left its dials as `until` says, a millisecond apart until
 /// `done` or `most_ms` passed since its first dial, and how long that took.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 fn stepped_ms(
     sim: &Sim,
     config: super::Stated,
     until: Option<OpenUntil>,
     most_ms: u64,
-    mut done: impl FnMut(&SimEngine) -> bool,
-) -> (EngineHold<SimEngine>, u64) {
-    let engine = sim.assembled(config);
+    mut done: impl FnMut(&super::sim::IpEngine) -> bool,
+) -> (EngineHold<super::sim::IpEngine>, u64) {
+    let engine = sim.assembled_ip(config);
     let from_us = sim.clock().now_us();
     match until {
         None => engine.hold_links_to_first_step(),
@@ -630,7 +630,7 @@ fn stepped_ms(
 /// peer not told so, which is open past them all. Turned red by a retry that loses its time behind
 /// the open (`UnicastLink::dial_behind`), which gives each endpoint the handshake's own time and
 /// tries them without end.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
     const SILENT: [&str; 2] = ["udp/10.0.0.77:7447", "udp/10.0.0.78:7447"];
@@ -647,7 +647,7 @@ fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
                 let told = format!("seed {seed:#x}: {role:?}, {nobody:?}");
                 let sim = Sim::new(seed);
                 sim.spend_idle_waits();
-                let engine = sim.assembled(dialling_past(&sim, role, nobody, false));
+                let engine = sim.assembled_ip(dialling_past(&sim, role, nobody, false));
                 let from_us = sim.clock().now_us();
                 let waited = engine.open_links_until(OpenUntil::LinkUp);
                 let took_ms = (sim.clock().now_us() - from_us) / 1000;
@@ -692,7 +692,7 @@ fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
 /// the session states, whoever dials and however the open left its dials: past one at that time, past
 /// two at twice it. Turned red by a dial given the handshake's own time where no open waits for it
 /// (`UnicastLink::dial_behind`).
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn an_endpoint_that_answers_waits_out_the_stated_time_of_each_before_it_alone() {
     const SILENT: [&str; 2] = ["udp/10.0.0.77:7447", "udp/10.0.0.78:7447"];
