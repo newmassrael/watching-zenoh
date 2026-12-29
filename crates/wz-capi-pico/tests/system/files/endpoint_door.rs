@@ -26,16 +26,15 @@ fn a_refused_connect_is_told_with_the_kernels_number() {
     let time = ProgramTime::new();
     // Bound and never listened on, so the kernel answers its dials with a reset.
     let refuses = KeptPort::take();
+    let listens = KeptPort::take();
+    let at = |port: &KeptPort| value(&format!("tcp/127.0.0.1:{}", port.port()));
     let session = Opened::of(
         config(
             &time,
             &[
                 (Z_CONFIG_MODE_KEY, value("peer")),
-                (Z_CONFIG_LISTEN_KEY, value("tcp/127.0.0.1:0")),
-                (
-                    Z_CONFIG_CONNECT_KEY,
-                    value(&format!("tcp/127.0.0.1:{}", refuses.port())),
-                ),
+                (Z_CONFIG_LISTEN_KEY, at(&listens)),
+                (Z_CONFIG_CONNECT_KEY, at(&refuses)),
                 (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, value("false")),
             ],
         ),
