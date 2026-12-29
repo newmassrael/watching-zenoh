@@ -12420,6 +12420,28 @@ pub(crate) fn listening_on_loopback() -> z_owned_session_t {
     listening_on_loopback_with(|_| {})
 }
 
+/// [`listening_on_loopback`] with no read task: no thread but its caller's ever holds the session, so
+/// a call that asks whether it is held is answered as the test decides and not as threads meet.
+#[cfg(all(test, feature = "peer"))]
+#[cfg(feature = "link-tcp")]
+pub(crate) fn listening_unread_on_loopback() -> z_owned_session_t {
+    let mut options = core::mem::MaybeUninit::<z_open_options_t>::uninit();
+    // SAFETY: the defaults are written whole into this frame's block, which the open reads.
+    let session = unsafe {
+        z_open_options_default(options.as_mut_ptr());
+        // The single-threaded arm's options have no read task to leave off.
+        #[cfg(feature = "multi-thread")]
+        {
+            (*options.as_mut_ptr()).auto_start_read_task = false;
+        }
+        listening_opened(|_| {}, options.as_ptr())
+    };
+    #[cfg(feature = "multi-thread")]
+    // SAFETY: the session is live and owned by this frame.
+    assert!(!unsafe { zp_read_task_is_running(z_session_loan(&session)) });
+    session
+}
+
 /// What `open` answers for a listen locator on a loopback port of the host's choosing, which the
 /// kernel keeps for the test until the open is answered (`wz_host_test_support::kept_port`), so no
 /// other process is there before it: the one way a test listens on such a port, which a session of
@@ -12447,6 +12469,20 @@ pub(crate) fn on_a_kept_port(open: impl FnOnce(&str) -> ZResult) -> ZResult {
 pub(crate) fn listening_on_loopback_with(
     amend: impl FnOnce(*mut crate::abi::z_loaned_config_t),
 ) -> z_owned_session_t {
+    // SAFETY: null options are zenoh-pico's defaults.
+    unsafe { listening_opened(amend, core::ptr::null()) }
+}
+
+/// The open of [`listening_on_loopback_with`], by `options`.
+///
+/// # Safety
+/// `options` is null or a live `z_open_options_t`.
+#[cfg(all(test, feature = "peer"))]
+#[cfg(feature = "link-tcp")]
+unsafe fn listening_opened(
+    amend: impl FnOnce(*mut crate::abi::z_loaned_config_t),
+    options: *const z_open_options_t,
+) -> z_owned_session_t {
     use crate::config::{z_config_default, z_config_loan_mut, z_config_move, zp_config_insert};
     let mut session = z_owned_session_t::null_value();
     let code = on_a_kept_port(|endpoint| {
@@ -12465,7 +12501,7 @@ pub(crate) fn listening_on_loopback_with(
                 Z_OK
             );
             amend(z_config_loan_mut(&mut config));
-            z_open(&mut session, z_config_move(&mut config), core::ptr::null())
+            z_open(&mut session, z_config_move(&mut config), options)
         }
     });
     assert_eq!(code, Z_OK);
