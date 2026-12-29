@@ -831,8 +831,9 @@ def stage_headers(include: pathlib.Path, config_h: str) -> None:
     import pico_windows_package
 
     try:
-        pico_windows_package.stage_pico_headers(pico_windows_package.PICO_TREE, include)
-        capi_headers.stage(include, capi_headers.arm_of(config_h))
+        arm = capi_headers.arm_of(config_h)
+        pico_windows_package.stage_pico_headers(pico_windows_package.PICO_TREE, include, arm == capi_headers.MULTI_THREADED)
+        capi_headers.stage(include, arm)
     except (pico_windows_package.Refusal, capi_headers.Unshippable) as err:
         raise Refusal(f"the headers of the pico library were not staged: {err}") from None
     (include / "zenoh-pico" / "config.h").write_text(config_h, encoding="utf-8", newline="\n")
