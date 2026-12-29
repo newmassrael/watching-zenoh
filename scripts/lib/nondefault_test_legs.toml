@@ -6639,23 +6639,6 @@
 "wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:bb073a13 listen-set" = ""
 "wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:bb073a13 udp-listen" = ""
 
-# The waits a config's document states: a put to a peer of the simulated world that reads nothing
-# ends at the one stated, and the one stated is before the build's window.
-"wz-capi-pico:documents_wait:71dc79a4" = "wz-capi-pico|hook|documents_wait|"
-"wz-capi-pico:documents_wait:71dc79a4 app-transport" = ""
-"wz-capi-pico:documents_wait:71dc79a4 config-document" = ""
-"wz-capi-pico:documents_wait:71dc79a4 config-drive" = ""
-"wz-capi-pico:documents_wait:71dc79a4 config-limits" = ""
-"wz-capi-pico:documents_wait:71dc79a4 config-policy" = ""
-"wz-capi-pico:documents_wait:71dc79a4 connectivity" = ""
-"wz-capi-pico:documents_wait:71dc79a4 link-facts" = ""
-"wz-capi-pico:documents_wait:71dc79a4 peer" = ""
-"wz-capi-pico:documents_wait:71dc79a4 replay-cache" = ""
-"wz-capi-pico:documents_wait:71dc79a4 segment-sender" = ""
-"wz-capi-pico:documents_wait:71dc79a4 session-step" = ""
-"wz-capi-pico:documents_wait:71dc79a4 time-base" = ""
-"wz-capi-pico:documents_wait:71dc79a4 transfer-sender" = ""
-
 # A kind that writes its own handle, handed its door's node (`switch-doors`).
 "wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03" = "wz-capi-pico|hook|door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node|"
 "wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03 switch-doors" = ""
@@ -8166,6 +8149,23 @@
 "wz-capi-pico:segment_sender::tests:::6056c827 object-pool" = ""
 "wz-capi-pico:segment_sender::tests:::6056c827 peer" = ""
 "wz-capi-pico:segment_sender::tests:::6056c827 segment-sender" = ""
+
+# A client of the simulated world whose link fails a write, and a put to a peer that reads nothing,
+# which ends at the wait the config's document states.
+"wz-capi-pico:send_failure_world:::71dc79a4" = "wz-capi-pico|hook|send_failure_world::|"
+"wz-capi-pico:send_failure_world:::71dc79a4 app-transport" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 config-document" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 config-drive" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 config-limits" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 config-policy" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 connectivity" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 link-facts" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 peer" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 replay-cache" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 segment-sender" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 session-step" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 time-base" = ""
+"wz-capi-pico:send_failure_world:::71dc79a4 transfer-sender" = ""
 
 # `serialize-quota`: a serializer of the pico ABI held to the quota its process states, a write
 # past it refused whole; the module's tests read the quota form, and the default leg the form
