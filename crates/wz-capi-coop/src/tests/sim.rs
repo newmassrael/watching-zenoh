@@ -6614,6 +6614,15 @@ impl Sim {
             feature = "query",
             feature = "queryable",
             feature = "connectivity"
+        ),
+        all(
+            feature = "shared-key-ids",
+            feature = "push",
+            feature = "udp-listen",
+            feature = "declare",
+            feature = "query",
+            feature = "queryable",
+            feature = "liveliness-get"
         )
     ))]
     pub(super) fn lose_datagram(&self, before: usize) {

@@ -832,7 +832,9 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * another key under one of its ids. Such a peer is sent the declaration of an
  * entry once, before the first message that names a key by it, and of no other
  * key: z_declare_keyexpr succeeds, and a key the dictionary does not name goes
- * whole, as one whose entry the link has no room to declare does. State declared
+ * whole, as one whose entry the link has no room to declare does. Over a link
+ * that may lose a message, as a datagram's may, such a peer is sent every key
+ * whole and no declaration of an entry. State declared
  * for the endpoint of a peer that numbers its own keys: a declaration of its
  * lost on the way cannot be told from one it did not need to send, and its id
  * would name the dictionary's key. A count of 0 takes back a dictionary handed before.
