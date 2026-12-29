@@ -9744,6 +9744,15 @@
 "wz-runtime-coop:stream_link::tests::session_room:::7b6de42f transport-qos" = ""
 "wz-runtime-coop:stream_link::tests::session_room:::7b6de42f wz-session-core/transport-tx-lend" = ""
 
+# The close of a session over a link whose session looks at how long the stream took nothing
+# (`reader-never-waits`): the look and the close keep their number in one word of the link.
+"wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608" = "wz-runtime-coop|hook|stream_link::tests::session_room::a_close_|"
+"wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 alloc" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 codec-close" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 held-sessions" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 reader-never-waits" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 switchboard" = ""
+
 # A session over a stream link whose KeepAlive is lent none of the room a promise holds
 # (`room-promises`, with the session's KeepAlive, `transport-keepalive`). The one test by name:
 # the module's others read a session that builds its frames apart, which a promise's lend is not.
