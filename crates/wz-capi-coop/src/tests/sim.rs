@@ -8680,6 +8680,26 @@ impl HandedSession {
     feature = "listen",
     wz_initial_final
 ))]
+impl HandedSession {
+    /// The test's own hold of the session, which a queryable's callback reaches it by.
+    #[cfg(all(
+        wz_owes_answers,
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "link-facts"
+    ))]
+    pub(super) fn hold(&self) -> &EngineHold<IpEngine> {
+        &self.engine
+    }
+}
+
+#[cfg(any(
+    all(feature = "handshake-offer", feature = "negotiated-axes"),
+    feature = "push",
+    feature = "listen",
+    wz_initial_final
+))]
 impl core::ops::Deref for HandedSession {
     type Target = IpEngine;
 
