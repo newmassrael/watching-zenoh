@@ -150,9 +150,10 @@ pub struct WayNumbers {
     links: Block<[LinkWays]>,
 }
 
-/// What it takes, beside as much again for each place, and the handle of a session that keeps none.
+/// The most it takes, beside as much again for each place, and the handle of a session that keeps
+/// none. A place takes less where a `u64` is aligned on four bytes.
 const _: () = {
-    assert!(size_of::<LinkWays>() == 24);
+    assert!(size_of::<LinkWays>() <= 24);
     assert!(size_of::<WayNumbers>() <= 24);
     assert!(size_of::<Option<Block<WayNumbers>>>() == size_of::<usize>());
 };
