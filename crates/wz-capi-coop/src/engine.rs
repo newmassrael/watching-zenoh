@@ -27122,11 +27122,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             },
             #[cfg(wz_owes_answers)]
-            &|faces| self.puts_looked(faces),
-            #[cfg(wz_owes_answers)]
-            &|faces, at_once| self.ask_puts(faces, at_once),
-            #[cfg(wz_owes_answers)]
-            &|faces, sender| self.leave_puts(faces, sender),
+            answered::FacesAsked {
+                looked: &|faces| self.puts_looked(faces),
+                ask: &|faces, at_once| self.ask_puts(faces, at_once),
+                leave: &|faces, sender| self.leave_puts(faces, sender),
+            },
             #[cfg(wz_owes_answers)]
             &wz_capi_port::LinkAsk {
                 over: &|generation, rid| !self.answers(wz_capi_port::QueryRow { generation, rid }),
