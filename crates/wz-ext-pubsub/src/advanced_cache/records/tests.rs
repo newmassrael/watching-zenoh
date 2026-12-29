@@ -427,6 +427,98 @@ fn samples_between_a_caches_own_are_moved_for_its_put() {
     assert_eq!(table.free_bytes(), table.area_bytes());
 }
 
+/// Whatever the order a run of puts and evictions left the samples of several caches in, gathering
+/// them leaves every cache its samples, each in its place in the order with its bytes, no kept
+/// sample past a free block, and each queue's end where its next put links. Turned red by a sample
+/// named by where it lay, by one named after the sample that names it moved, or by a word of it not
+/// given back.
+#[test]
+fn gathering_leaves_every_cache_its_samples_in_order() {
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 33) as usize % below
+    };
+    let refuse = Overflow::RefuseNew;
+    let (mut gathered, mut back) = (0, 0);
+    for round in 0..300 {
+        let mut span = Span::new(8 << 10);
+        let mut table = span.table();
+        let mut queues = Vec::new();
+        let mut held = None;
+        for sn in 0..200 {
+            if sn % 40 == 0 {
+                queues.push(RecordQueue::declare(&mut table, 1_000).expect("a free block"));
+            }
+            let queue = queues[next(queues.len())];
+            if next(5) < 3 {
+                let _ = keep(
+                    &queue,
+                    &mut table,
+                    put(&vec![sn as u8; next(300)]),
+                    sn,
+                    refuse,
+                );
+            } else {
+                queue.evict_oldest(&mut table);
+            }
+            if sn == 100 {
+                let reserved = queue.admit(&mut table, &put(b"held"), refuse);
+                held = reserved.ok().map(|reserved| (queue, reserved));
+            }
+        }
+        let kept = |table: &CacheTable| {
+            let of = |queue: &RecordQueue| {
+                let mut of = Vec::new();
+                samples(queue, table, |sample| {
+                    of.push((
+                        sample.source_info.map(SourceRef::sn),
+                        sample.payload.to_vec(),
+                    ));
+                });
+                of
+            };
+            queues.iter().map(of).collect::<Vec<_>>()
+        };
+        let (before, free) = (kept(&table), table.free_bytes());
+        for queue in &queues {
+            let mut last = None;
+            queue.each_at(&table, &mut |at| {
+                back += usize::from(last.is_some_and(|last| at < last));
+                last = Some(at);
+            });
+        }
+        gathered += usize::from(gather(&mut table));
+        assert_eq!(kept(&table), before, "round {round}");
+        assert_eq!(table.free_bytes(), free, "round {round}");
+        let mut past_free = false;
+        table.each_block(&mut |block, _, free| {
+            // SAFETY: a held block's, the arena's one holder's here.
+            let kept = !free && unsafe { shape_at(block).read() } & KEPT != 0;
+            assert!(
+                !(past_free && kept),
+                "round {round}: a hole before a sample"
+            );
+            past_free = free;
+        });
+        if let Some((queue, reserved)) = held {
+            queue.withdraw(&mut table, reserved);
+        }
+        for (queue, before) in queues.iter().zip(&before) {
+            let added = keep(queue, &mut table, put(b"z"), 999, refuse).is_ok();
+            assert_eq!(queue.len(&table), before.len() + usize::from(added));
+            assert_eq!(numbers(queue, &table).last() == Some(&999), added);
+        }
+        for queue in &queues {
+            queue.retract(&mut table);
+        }
+        assert_eq!(table.free_bytes(), table.area_bytes(), "round {round}");
+    }
+    assert!(gathered > 200 && back > 200, "CONTROL: {gathered}, {back}");
+}
+
 /// A cache that refuses new samples is admitted to bytes that lie apart, none let go of. Turned
 /// red by a refusal while the bytes are there.
 #[test]
