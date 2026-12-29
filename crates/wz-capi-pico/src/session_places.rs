@@ -181,6 +181,14 @@ impl PicoPlaces {
         Some(at)
     }
 
+    /// How many objects of `kind` the session's limit admits, where every one's place is lent;
+    /// `None` where one is free.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn all_held(&mut self, kind: EntityKind) -> Option<usize> {
+        let table = self.tables.get(Self::row_of(kind)?)?;
+        (!table.has_free()).then(|| table.capacity())
+    }
+
     /// Commit what an object of `kind` writes of `at`, the place of `row` just lent; `false` when
     /// the system has no page to give.
     #[cfg(feature = "advanced")]

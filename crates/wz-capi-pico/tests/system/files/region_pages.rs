@@ -1385,6 +1385,81 @@ fn two_sessions_hold_no_more_pages_than_counted() {
     }
 }
 
+/// An advanced subscriber's declaration writes few pages of its session's block, however long the
+/// span it holds samples back in is, and one past the subscribers a session holds is refused for
+/// want of memory. Turned red by a declaration that writes the span it reserves, or by a session
+/// whose block has no room for the subscribers it counts.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "advanced"
+))]
+#[test]
+fn an_advanced_subscribers_declaration_writes_few_pages() {
+    use wz_capi_pico::advanced::{
+        ze_advanced_subscriber_options_default, ze_declare_advanced_subscriber,
+    };
+    use wz_session_core::caps::MAX_ADVANCED_SUBSCRIBERS;
+    /// More pages than one declaration writes, and far fewer than its span has.
+    const MOST: usize = 12;
+    let _program = crate::programs::admit();
+    // A process of the test's own: what another test maps is not read as a session's block.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(an_advanced_subscribers_declaration_writes_few_pages),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let _alone = alone();
+    let joined = Joined::open();
+    let (start, end) = joined.listener.reservation.expect("the listener's block");
+    // SAFETY: the handles are this test's, made and used on this thread; a subscriber declared is
+    // left to its session, which ends it.
+    let declare = || unsafe {
+        let mut options = std::mem::zeroed();
+        ze_advanced_subscriber_options_default(&mut options);
+        options.recovery.is_enabled = true;
+        let mut closure = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::z_closure_sample(
+                &mut closure,
+                Some(on_sample),
+                None,
+                std::ptr::null_mut()
+            ),
+            Z_OK
+        );
+        let mut subscriber = std::mem::zeroed();
+        ze_declare_advanced_subscriber(
+            wz_capi_pico::z_session_loan(&joined.listener.session),
+            &mut subscriber,
+            wz_capi_pico::z_view_keyexpr_loan(&view(c"probe/held")),
+            wz_capi_pico::z_closure_sample_move(&mut closure),
+            &mut options,
+        )
+    };
+    let mut held = vec![resident_pages(start, end)];
+    for _ in 0..MAX_ADVANCED_SUBSCRIBERS {
+        assert_eq!(declare(), Z_OK);
+        at_rest();
+        held.push(resident_pages(start, end));
+    }
+    let past = declare();
+    println!("region-pages: a listener of {held:?} pages, joined and after each declaration");
+    joined.close();
+    assert_eq!(past, wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    let mut grown = held.windows(2).map(|of| of[1].saturating_sub(of[0]));
+    assert!(
+        grown.all(|pages| pages <= MOST),
+        "{held:?}: a declaration writes at most {MOST}"
+    );
+}
+
 /// The parts `zext_session_get_memory_row` states that lie outside the block of a session whose
 /// tables are placed at its open.
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
