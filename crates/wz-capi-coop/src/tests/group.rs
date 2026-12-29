@@ -5177,13 +5177,14 @@ mod watched {
         told
     }
 
-    /// Every reader of the members reads them in one order, that of their rows of the group's
-    /// member table, the one record of them: the walk of the members by key, the faces that stand,
-    /// a history of the faces and what a watcher is told. Here the rows are the order the members
+    /// Every reader of the transports the members are reads them in one order, that of their rows
+    /// of the group's member table, the one record of them: the faces that stand, a history of the
+    /// faces and what a watcher is told. The walk of the nodes reads them by their zids. Here the rows are the order the members
     /// came in, and the member that came first is read first, though its zid sorts after the
     /// other's. Turned red by a reader that walks the members by any order but their rows'
-    /// (`Telling::read_row` as they stand or as they were announced, `Telling::standing_faces`,
-    /// `wz_capi_port::SessionApi::next_group_member`). Run under each seed of `SEEDS`, every
+    /// (`Telling::read_row` as they stand or as they were announced, `Telling::standing_faces`), or
+    /// by a walk of the nodes that reads them by their rows
+    /// (`wz_capi_port::SessionApi::next_group_member`). Run under each seed of `SEEDS`, every
     /// member stepped by the test's turns.
     #[test]
     fn every_reader_reads_the_members_in_the_order_of_their_rows() {
@@ -5210,8 +5211,8 @@ mod watched {
             assert_eq!(told.arrivals(), [3, 2], "told in the order they came");
             assert_eq!(
                 first.group_member_zids(),
-                [vec![3u8; 4], vec![2u8; 4]],
-                "the walk of the members by key"
+                [vec![2u8; 4], vec![3u8; 4]],
+                "the walk of the nodes by their zids"
             );
             let standing: Vec<u8> = (0..)
                 .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
