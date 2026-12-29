@@ -8,8 +8,8 @@
 //! the groups' joiner through them.
 //!
 //! A session also joins two groups of one device on one port, by the address each datagram was sent
-//! to; the CONTROL is one group on a device named by its name and by its address, which the
-//! endpoints do not show to be one.
+//! to; the CONTROL is one group on a device named by its name and by its address, which
+//! nothing shows to be two devices.
 
 use std::collections::BTreeSet;
 use std::ffi::{c_void, CStr};
