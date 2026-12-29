@@ -1,0 +1,10 @@
+summary = '''
+`messages_lost_this_life`, `messages_lost_every_life` and `lost_frames` of a link, and `messages_lost`
+and `frames_lost` of a session, count what a send answered 0 left waiting in the link's own memory
+where the link ended before its stream took it. Before, such a message was in no count: a put
+answered 0 whose peer was lost before it left read as sent. A link that ends counts it once, and a
+put its call answered as lost is counted once as before. No call answers another code.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking: the header says these counts hold every message of a frame the link did not write, whatever the call that sent it answered.'''
+approved_by = "the owner's delegate, 2026-12-29"

@@ -3754,6 +3754,11 @@
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 listen" = ""
 
+# What a full link held as it ended is counted lost by its session (`session-counts`).
+"wz-capi-coop:tests::link_faults:::21c3a5c7" = "wz-capi-coop|hook|tests::link_faults::|"
+"wz-capi-coop:tests::link_faults:::21c3a5c7 listen" = ""
+"wz-capi-coop:tests::link_faults:::21c3a5c7 session-counts" = ""
+
 # A client's many publishers against a listener whose block is the host's pages (`host-pages`), as
 # the C library's is: only there does a session keep more of a peer's Interests than the sixteen
 # rows each peer is kept.
@@ -9641,6 +9646,12 @@
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast-accept" = ""
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast-open" = ""
 
+# What a link answered sent and dropped unwritten as its stream failed (`link-loss-count`).
+"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c" = "wz-runtime-coop|hook|stream_link::tests::a_link_that_failed_|"
+"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c link-loss-count" = ""
+"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c session-unicast" = ""
+
 # The window a session's own senders write for a link with no writer (`paced-window`): a burst
 # leaves in two writes, a one-way stream's put at the quiet floor is held to the batching time
 # limit, and the window's end writes what it holds.
@@ -12486,6 +12497,12 @@
 "wz-session-core:tx_deadline:::5eb124a4" = "wz-session-core|hook|tx_deadline::|"
 "wz-session-core:tx_deadline:::5eb124a4 -default" = ""
 "wz-session-core:tx_deadline:::5eb124a4 session-slot" = ""
+
+# What a record of a link's ring carried, counted as it is dropped (`link-loss-count`).
+"wz-session-core:tx_ring::book::tests:::82dc1ec4" = "wz-session-core|hook|tx_ring::book::tests::|"
+"wz-session-core:tx_ring::book::tests:::82dc1ec4 link-loss-count" = ""
+"wz-session-core:tx_ring::book::tests:::82dc1ec4 session-unicast" = ""
+"wz-session-core:tx_ring::book::tests:::82dc1ec4 storage-profile" = ""
 
 # The unicast receive's per-path counts (`rx-path-counts`, over `rx-in-place`, which the
 # cooperative runtime forwards): a receive built in place starts with none, and each path is
