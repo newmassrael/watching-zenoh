@@ -15,6 +15,7 @@
 use wz_session_core::tx_ring::Clear;
 
 use super::*;
+#[cfg(wz_waits_in_call)]
 use crate::session_drive::ReadBy;
 
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {

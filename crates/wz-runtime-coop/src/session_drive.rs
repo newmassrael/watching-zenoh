@@ -388,7 +388,8 @@ impl InputStore for KeptInput {
             return false;
         }
         let mut room = alloc::vec![0; left];
-        room.truncate(read(&mut room));
+        let got = read(&mut room);
+        room.truncate(got);
         if !room.is_empty() {
             units.push_back(room);
         }
