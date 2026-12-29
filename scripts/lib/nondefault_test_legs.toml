@@ -4753,6 +4753,15 @@
 "wz-capi-coop:tests::put_targets:::ca9cb1ab query" = ""
 "wz-capi-coop:tests::put_targets:::ca9cb1ab queryable" = ""
 
+# The answers of a build of queries alone whose reader waits for no room, beside a read task.
+"wz-capi-coop:tests::queryable:::06184225" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::06184225 -default" = ""
+"wz-capi-coop:tests::queryable:::06184225 listen" = ""
+"wz-capi-coop:tests::queryable:::06184225 queryable" = ""
+"wz-capi-coop:tests::queryable:::06184225 reader-never-waits" = ""
+"wz-capi-coop:tests::queryable:::06184225 std" = ""
+"wz-capi-coop:tests::queryable:::06184225 threads" = ""
+
 # The answers a link has no room for, in the send-lock form whose read waits for no link's room
 # (`reader-never-waits` with no `face-send-places`): a face's place is tried there, and a reply its
 # place lent nothing to is refused to its caller. `replay-cache` adds the program that goes on with
