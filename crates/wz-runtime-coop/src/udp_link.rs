@@ -1380,9 +1380,10 @@ impl<H> PortRows<H> {
 
     /// Let go of the datagram queued last for `peer` of `port`, a source its port has not taken yet,
     /// and of the source with its first, where a link of the ports is taken: whether one was. For a
-    /// datagram that took the last of the room: a source waits for as long as its port is held, and
-    /// the links read nothing of their peers' meanwhile if sources hold all of it. A source that has
-    /// the ports to itself keeps it, as there is no link to read for.
+    /// datagram that took the last of the room at a held port ([`UdpPort::hold`]): a source waits for
+    /// as long as its port is held, and the links read nothing of their peers' meanwhile if sources
+    /// hold all of it, where a port that is not held has its source taken at the listener's next
+    /// look. A source that has the ports to itself keeps it, as there is no link to read for.
     #[cold]
     #[inline(never)]
     fn give_way(&mut self, port: u32, peer: SocketAddr) -> bool {
@@ -1408,6 +1409,20 @@ impl<H> PortRows<H> {
             self.queue.remove(at);
         }
         true
+    }
+
+    /// [`Self::give_way`] of the source of `port` taken off its socket last.
+    #[cold]
+    #[inline(never)]
+    fn shed_fresh(&mut self, port: u32) {
+        let last = self
+            .peers
+            .iter()
+            .rfind(|row| row.port == port && row.stage == PeerStage::Fresh)
+            .map(|row| row.peer);
+        if let Some(peer) = last {
+            self.give_way(port, peer);
+        }
     }
 
     /// Whether a datagram of `peer`'s may wait on the socket of `port`, whose reads took `read`
@@ -1674,9 +1689,17 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
     }
 
     /// The node takes no source off the port while `held` (`LinkListener::hold`); one that waits is
-    /// told again once it does.
+    /// told again once it does, but one that waits in the last room the ports' links are read into
+    /// gives way (`PortRows::give_way`).
     pub(crate) fn hold(&self, held: bool) {
         self.held.store(held, Ordering::Release);
+        if held {
+            self.with_book(|book| {
+                if !(book.slots.has_free() && book.rows.has_room()) {
+                    book.rows.shed_fresh(self.id);
+                }
+            });
+        }
     }
 
     /// Datagrams from a source with no link that were not an `InitSyn`.
@@ -1822,9 +1845,13 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
         }
         let kept = self.with_book(|book| {
             let rows = &mut book.rows;
+            // Read under the book's hold, which a hold of the port takes past its word
+            // ([`Self::hold`]): a source is let go of by one of the two.
+            let held = self.held.load(Ordering::Acquire);
             if let Some(kept) = rows.queue_for(id, from, || rx.keep(len)) {
                 let kept = kept
                     && (reader == Some(from)
+                        || !held
                         || (rx.has_room() && rows.has_room())
                         || !rows.give_way(id, from));
                 if kept && reader != Some(from) {
@@ -1833,7 +1860,7 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
                 kept
             } else if is_init_syn(rx.read(len)) {
                 let taken = rx.keep(len).is_some_and(|held| rows.take(id, from, held))
-                    && ((rx.has_room() && rows.has_room()) || !rows.give_way(id, from));
+                    && (!held || (rx.has_room() && rows.has_room()) || !rows.give_way(id, from));
                 // No wait on the socket finds the source now: the port names none and is asked at
                 // every step until a take finds none, and its links wait as for a buffer
                 // (`PortPeer::holds_port_source`).
@@ -3079,8 +3106,10 @@ mod tests {
     /// Sources that wait for a held port leave its last room to the link already taken: that link
     /// reads its peer's datagram behind more `InitSyn`s than the port holds, and its share tells of
     /// a socket it may not have read to its end where its own backlog holds the room, and of none
-    /// once it is read. CONTROL: sources alone hold all the room of a port with no link. Turned red
-    /// by a source that keeps the last room (`PortRows::give_way`), one that gives way to no link,
+    /// once it is read. A port let go of keeps a source in its last room for the listener, and sheds
+    /// it as it is held again. CONTROL: sources alone hold all the room of a port with no link. Turned red
+    /// by a source that keeps the last room of a held port (`PortRows::give_way`), one that gives way
+    /// to no link or to a listener that takes it, a hold that sheds none (`UdpPort::hold`),
     /// and a share that takes a port with no room for one read to its end
     /// (`UdpPort::may_hold_for`).
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -3100,6 +3129,7 @@ mod tests {
             !peer.may_hold_unread(false),
             "the socket is read to its end"
         );
+        port.hold(true);
         for n in 0..2 * SLOTS as u8 {
             queued_at(&port.socket, SYN, source(n));
         }
@@ -3122,6 +3152,21 @@ mod tests {
         }
         assert_eq!(peer.try_recv(&mut buf), Ok(None));
         assert!(!peer.may_hold_unread(false));
+
+        while UdpPort::take_fresh(&port)
+            .expect("the port reads")
+            .is_some()
+        {}
+        port.hold(false);
+        let dropped = port.overflows();
+        for n in 0..SLOTS as u8 {
+            queued_at(&port.socket, SYN, source(n));
+        }
+        queued(&port.socket, SYN);
+        assert_eq!(peer.try_recv(&mut buf), Ok(None), "the sources hold all");
+        assert_eq!(port.overflows(), dropped, "none gives way to the listener");
+        port.hold(true);
+        assert_eq!(peer.try_recv(&mut buf), syn, "the last one gave way");
 
         let alone = shared(lent_port(3 * SLOTS, SLOTS));
         for n in 0..2 * SLOTS as u8 {
