@@ -18722,10 +18722,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 now_us
             };
-            self.due_left_us(self.rows_due_us(), now_us)
+            let due_us = self.due_left_us(self.rows_due_us(), now_us);
+            #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+            let due_us = due_us.min(self.ports_left_us());
+            due_us
         };
         // The program reads it in milliseconds: the one conversion, rounded up.
         (wz_runtime_coop::session_drive::wait_ms(due_us), Some(links))
+    }
+
+    /// How long until a port's stack is due by a timer of its own, in microseconds, `u64::MAX` for
+    /// none: a wait reads it as it is gathered (`Self::seat_wait`), but a step that turned a row or
+    /// asked a port is reported by what stands after it. One load where no port was asked since none
+    /// kept a timer, else one hold of the session, under which the ports are asked.
+    #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+    #[inline(always)]
+    fn ports_left_us(&self) -> u64 {
+        if !self.ports_timed.load(Ordering::Relaxed) {
+            return u64::MAX;
+        }
+        cold_path();
+        self.ports_left_us_held()
+    }
+
+    /// [`Self::ports_left_us`] read under the session's lock.
+    #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+    #[inline(never)]
+    fn ports_left_us_held(&self) -> u64 {
+        let Some(held) = self.live() else {
+            return u64::MAX;
+        };
+        held.0
+            .engine
+            .transport
+            .links
+            .ports_due_us()
+            .unwrap_or_else(|| {
+                self.ports_timed.store(false, Ordering::Relaxed);
+                u64::MAX
+            })
     }
 
     /// What a step's report reads of the session after the step, under one hold of it:
@@ -23265,6 +23300,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(mut held) = self.live() else {
             return Ok(());
         };
+        #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+        self.ports_timed.store(true, Ordering::Relaxed);
         let core = &mut held.0;
         #[cfg(feature = "listen-in-background")]
         if core.listen_again(now_us).is_err() {
