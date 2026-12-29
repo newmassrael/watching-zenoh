@@ -127,7 +127,20 @@ fn an_open_over_datagrams_dials_again_where_a_message_of_its_handshake_was_lost(
                     })
                     .listen(vec![format!("udp/{listener}")]),
             );
-            let turned = sim.beside(&peer);
+            // As its read task steps it: again at once while its step leaves it due now, which a
+            // step that took a new link does, before the world is read for a rest.
+            let read = peer.clone();
+            let turned = sim.beside_stepping(
+                &peer,
+                Rc::new(move || {
+                    for _ in 0..8 {
+                        match read.step_reported(0) {
+                            Ok(report) if report.next_due_ms == 0 => {}
+                            _ => return,
+                        }
+                    }
+                }),
+            );
             sim.spend_idle_waits();
             sim.waits_block();
             if let Some(before) = lost {
