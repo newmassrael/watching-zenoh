@@ -1035,10 +1035,34 @@ fn asking(hub: &IpEngine, key: &str, what: wz_capi_port::GetOf<'_>) -> Answered 
 #[cfg(feature = "query")]
 #[test]
 fn a_query_out_as_the_first_client_comes_is_answered_and_ends() {
+    a_query_out_is_answered_as_the_first_client_comes(becoming_config);
+}
+
+/// The same of a hub whose links agree on request ids of eight bits, where a query's id is not the
+/// one its row makes. Turned red by a router told the row's (`Session::move_gets` by
+/// `request_of`): A's reply reaches no get.
+#[cfg(all(feature = "query", feature = "handshake-offer"))]
+#[test]
+fn a_query_out_under_a_narrow_id_as_the_first_client_comes_is_answered_and_ends() {
+    a_query_out_is_answered_as_the_first_client_comes(|| {
+        becoming_config().with(|config| CoopConfig {
+            handshake_offer: Some(
+                crate::SessionHandshakeOffer::new()
+                    .with_req_id_res(0)
+                    .expect("a level the build carries"),
+            ),
+            ..config
+        })
+    });
+}
+
+/// A query a hub on `config` asked A before its first client came, answered and ended after it.
+#[cfg(feature = "query")]
+fn a_query_out_is_answered_as_the_first_client_comes(config: impl Fn() -> crate::tests::Stated) {
     use wz_session_core::query_options::QueryOptions;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (hub, at) = becoming_hub(&sim);
+        let (hub, at) = answering_hub(&sim, config());
         let a = peer_beside(&sim, &hub, at);
         a.send(Command::Silence);
         sim.turns_to_rest();
