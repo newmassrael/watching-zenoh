@@ -217,7 +217,7 @@ fn spans_joined_are_blocks_of_the_area_until_they_leave() {
             assert_eq!(free, joined + 1);
             assert_eq!(walked, (own - low) as usize * GRANULE + area);
         }
-        let blocks: Vec<_> = core::iter::from_fn(|| tlsf.take(BYTES / 3)).collect();
+        let blocks: Vec<_> = core::iter::from_fn(|| tlsf.take(BYTES / 3 - GRANULE)).collect();
         assert_eq!(blocks.len(), 9);
         for &(block, _) in blocks.iter().rev() {
             // SAFETY: blocks this allocator handed out, each given once; as `spent`.
