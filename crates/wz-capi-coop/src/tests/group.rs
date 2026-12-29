@@ -3449,6 +3449,59 @@ fn a_member_that_joins_late_reads_what_stands_as_matched() {
     });
 }
 
+/// A member that joins after another declared a subscriber has its write filter's matching listener
+/// told of it, though the filter asks nothing in a group whose members declare no keyexpr. The
+/// CONTROL is a filter on a key the other is not on, whose listener is told of no match. Turned red
+/// by a join that asks for nothing (`Groups::ask_group`). Run under each seed of `SEEDS`, every
+/// member stepped by the test's turns.
+#[cfg(feature = "filter-listeners")]
+#[test]
+fn a_member_that_joins_late_has_its_filters_listener_told_of_what_stands() {
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let first = turns
+            .open(&network, 1, member_config(1, GROUP))
+            .expect("the first joins");
+        let _heard = subscribe(&first, "demo/late/**");
+        turns.for_ms(200);
+        let second = turns
+            .open(&network, 2, member_config(2, GROUP))
+            .expect("the second joins");
+        let told = ["demo/late/a", "demo/other"].map(|key| {
+            let filter = second
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key,
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let into = Arc::clone(&told);
+            second
+                .declare_filter_matching_listener(
+                    filter,
+                    wz_capi_port::MatchingSink::shared(move |matching: bool| {
+                        into.lock().unwrap().push(matching);
+                    }),
+                )
+                .expect("a row is free");
+            told
+        });
+        turns.until("the late member's listener to be told of the match", || {
+            told[0].lock().unwrap().last() == Some(&true)
+        });
+        turns.for_ms(200);
+        assert!(!told[1].lock().unwrap().contains(&true), "CONTROL");
+        SessionDrive::close(&*first);
+        SessionDrive::close(&*second);
+    });
+}
+
 /// Turn until the two members each list the other ([`until_members_know_each_other`]).
 fn members_know_each_other(turns: &Turns, first: &WorldMember, second: &WorldMember) {
     turns.until("each member to list the other", || {
