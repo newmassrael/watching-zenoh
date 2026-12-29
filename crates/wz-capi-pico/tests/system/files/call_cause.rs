@@ -240,10 +240,10 @@ pub(super) mod stand_ins {
     /// by a put that tells a loss its own write did not meet as one of a cause unknown.
     #[test]
     fn a_put_whose_link_is_reset_in_its_wait_for_room_tells_the_reset() {
+        let _program = crate::programs::admit();
         const PUT_AT_MOST: usize = 100_000;
         /// How long the count of the puts rests before one of them is taken as waiting.
         const RESTS: Duration = Duration::from_millis(200);
-        let _program = crate::programs::admit();
         let told_in = |mode: &CStr, len: usize| {
             let at = TcpListener::bind(("127.0.0.1", 0)).expect("a port of the loopback");
             let (made, over) = (AtomicUsize::new(0), AtomicBool::new(false));
