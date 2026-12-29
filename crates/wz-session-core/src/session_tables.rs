@@ -572,6 +572,10 @@ pub trait RowCallbacks {
     /// reader that walks a message's fan while another holds the tables
     /// ([`PinnedFanOut::pin_published`]): [`Unpublished`] for tables read by their holder alone.
     type Published<Row>: RowsPublished<Row>;
+    /// The ticks of the driver's clock in a millisecond, on tables a subscriber's column may ask gets
+    /// of ([`GetsOwner::of_column`]), whose time counts from their last answer; 0 on tables with
+    /// none, where every get is over at its deadline.
+    const PATIENCE_TICKS: u64 = 0;
 }
 
 /// Where a session's tables tell of each subscriber's row as it is written and before it goes,
@@ -5071,6 +5075,8 @@ pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     ask: &'a PendingGetAsk<'a>,
     /// The request id its legs carry in place of its handle's, 0 for the handle's.
     narrow: u16,
+    /// Its place in the order gets are asked in.
+    asked: u16,
     #[cfg(feature = "liveliness-get")]
     interest: crate::wire_id::InterestId,
 }
@@ -5107,6 +5113,8 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             fate: get_row::FateCell::standing(),
             expose,
             narrow: self.narrow,
+            asked: self.asked,
+            heard: 0,
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
             #[cfg(feature = "storage-profile")]
@@ -5300,6 +5308,11 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// ([`Self::time_out_gets`]), so a driver's wait reads it with no walk
     /// ([`Self::next_get_deadline`]).
     get_due: u64,
+    /// The millisecond the gets' deadlines were last read at, which an answer admitted after came at
+    /// ([`Self::waits_on`]).
+    read_ms: u32,
+    /// How many gets were asked, which wraps.
+    gets_asked: u16,
     /// The claim the gets that end now are of, as its word ([`EndedGets`]): what a hold that may
     /// have ended one reads with no walk ([`Self::take_ended_gets`]).
     ending: u32,
@@ -5788,6 +5801,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "liveliness-get")]
             snapshot_at: core::cell::Cell::new(0),
             get_due: 0,
+            read_ms: 0,
+            gets_asked: 0,
             ending: 0,
             last_ended: None,
             requests: crate::wire_id::NarrowRequests::default(),
@@ -8940,8 +8955,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         #[cfg(not(feature = "liveliness-get"))]
         let asked = request;
+        self.gets_asked = self.gets_asked.wrapping_add(1);
         Ok(GetSlot {
             vacant,
+            asked: self.gets_asked,
             get_due: &mut self.get_due,
             begun: GetBegun { handle, asked },
             gate,
@@ -9183,7 +9200,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             assert!(row_may_lie_in::<P>(ReplyCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
         let (lend, held) = (self.pending_gets_lend(), self.held_lend());
-        let tie = self.consolidation_tie.get();
+        let (tie, read_ms) = (self.consolidation_tie.get(), self.read_ms);
         let Some(row) =
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
                 .and_then(|gets| gets.get_mut_in(lend, handle))
@@ -9204,6 +9221,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return ReplyAdmitted::Dropped;
         }
         row.answered();
+        if F::PATIENCE_TICKS != 0 {
+            row.heard = read_ms;
+        }
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
             tie,
@@ -9472,8 +9492,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         row.give_fate(row.over());
         row.until = EndedGets::number(ending);
+        let of = (row.asked, row.heard);
         self.ending = EndedGets::with_one(ending);
         self.last_ended = Some(handle);
+        self.hear_behind(of);
         Some(LegEnded::Over)
     }
 
@@ -9647,9 +9669,56 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         row.give_fate(GetFate::TimedOut);
         row.until = EndedGets::number(ending);
+        let of = (row.asked, row.heard);
         self.ending = EndedGets::with_one(ending);
         self.last_ended = Some(handle);
+        self.hear_behind(of);
         true
+    }
+
+    /// The millisecond of `now`, never the 0 that is none.
+    fn ms_of(now: u64) -> u32 {
+        (now.checked_div(F::PATIENCE_TICKS).unwrap_or(0) as u32).max(1)
+    }
+
+    /// The standing get of `row` is due at `now`: the instant it is over at instead, where its owner
+    /// waits as long on every answer (`GetsOwner::of_column`) and one came since. An answer for a get
+    /// asked before it is one for it too, as a link brings the answers in the order they were asked.
+    pub fn waits_on(&self, row: &PendingGet<F, P>, now: u64) -> Option<u64> {
+        if F::PATIENCE_TICKS == 0 {
+            return None;
+        }
+        let mut left = 0;
+        let patience = row.owner?.patience_ms()?;
+        let mut cursor = 0;
+        while let Some((_, other)) = self.next_kept_pending_get(&mut cursor) {
+            let before = row.asked.wrapping_sub(other.asked) as i16 >= 0;
+            if before && other.heard != 0 && other.fate() == GetFate::Standing {
+                // An answer read past `now` came as late as one read at it.
+                let age = Self::ms_of(now).wrapping_sub(other.heard) as i32;
+                left = left.max(patience.saturating_sub(age.max(0) as u32));
+            }
+        }
+        (left != 0)
+            .then(|| now.checked_add(u64::from(left).saturating_mul(F::PATIENCE_TICKS)))
+            .flatten()
+    }
+
+    /// A get that is over, the `asked`th, had its last answer at `heard`: those asked after it
+    /// waited behind that.
+    fn hear_behind(&mut self, (asked, heard): (u16, u32)) {
+        if F::PATIENCE_TICKS == 0 || heard == 0 {
+            return;
+        }
+        let mut cursor = 0;
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            let later = row.heard == 0 || heard.wrapping_sub(row.heard) as i32 > 0;
+            if later && row.asked.wrapping_sub(asked) as i16 > 0 {
+                if let Some(row) = self.kept_pending_get_mut(handle) {
+                    row.heard = heard;
+                }
+            }
+        }
     }
 
     /// Take the gets that ended since the last claim, for the caller to hand out once it lets go of
@@ -9754,10 +9823,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Time out every standing get whose deadline is at or before `now`, whatever its legs still
-    /// owe ([`Self::time_out_get`]), and settle the gets' due time on the earliest deadline of a
+    /// owe ([`Self::time_out_get`]), but for one that waits on ([`Self::waits_on`]), and settle the gets' due time on the earliest deadline of a
     /// get that still stands, in one walk of the table. No walk while the due time is ahead of
     /// `now`: no get is due then, and as a lower bound the due time is still a true one.
     pub fn time_out_gets(&mut self, now: u64) {
+        if F::PATIENCE_TICKS != 0 {
+            self.read_ms = Self::ms_of(now);
+        }
         if !self.next_get_deadline().is_some_and(|due| due <= now) {
             return;
         }
@@ -9768,10 +9840,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 continue;
             }
             let deadline = row.until;
-            if deadline <= now {
-                self.time_out_get(handle);
-            } else {
+            if deadline > now {
                 self.lower_get_due(deadline);
+            } else if let Some(until) = self.waits_on(row, now) {
+                if let Some(row) = self.kept_pending_get_mut(handle) {
+                    row.until = until;
+                }
+                self.lower_get_due(until);
+            } else {
+                self.time_out_get(handle);
             }
         }
     }

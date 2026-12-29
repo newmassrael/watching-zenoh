@@ -379,7 +379,7 @@ impl<E: SubscriberHost> Shared<E> {
             addr_of_mut!((*at).hold_owner).write(owner);
             let held = Held::over(&mut *UnsafeCell::raw_get(cell));
             let machine = &mut *addr_of_mut!((*at).state).cast::<MaybeUninit<State>>();
-            state(machine, HoldIn { held, overflow });
+            state(machine, HoldIn { held, overflow }).waits_for(timeout_ms);
             addr_of_mut!((*at).held).write(HeldAt(held));
             addr_of_mut!((*at).on_sample).write(on_sample);
             addr_of_mut!((*at).scope).write(scope);
@@ -1417,7 +1417,10 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
                 return Err(refused);
             }
         };
-        rows.gets = Some(wz_capi_port::GetsOwner::of_column(shared.place()));
+        rows.gets = Some(wz_capi_port::GetsOwner::of_column(
+            shared.place(),
+            shared.timeout_ms,
+        ));
         // SAFETY: the field is inside the place and is written once, the rows having been above.
         unsafe { addr_of_mut!((*at).id).write(id) };
         // Every field is named here, so a field added to the subscriber and not written above fails
@@ -1859,7 +1862,10 @@ fn asked<'a, E: SubscriberHost>(
         }
         .composed(),
         // The subscriber's part owns each of its gets, which its teardown ends by it.
-        owner: Some(wz_capi_port::GetsOwner::of_column(shared.place())),
+        owner: Some(wz_capi_port::GetsOwner::of_column(
+            shared.place(),
+            shared.timeout_ms,
+        )),
         ..QueryAsk::PLAIN
     }
 }
@@ -2154,7 +2160,23 @@ unsafe fn await_next_node<E: SubscriberHost>(shared: &Shared<E>, every: bool) {
         }
     }
     // SAFETY: the caller's.
-    unsafe { decide(shared, State::await_node) };
+    unsafe { wait_for_node(shared, &engine) };
+}
+
+/// Wait for the next node that comes to ask it the history, and be told by when what is held back
+/// for it goes on ([`State::await_node`]).
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn wait_for_node<E: SubscriberHost>(shared: &Shared<E>, engine: &E) {
+    // SAFETY: the caller's.
+    unsafe {
+        if let Some(by) = decide(shared, |state| state.await_node(engine.now_ms())) {
+            // A node that came since is told of already.
+            let _ =
+                engine.awaits_node_after(decide(shared, |state| state.nodes_at_ask()), Some(by));
+        }
+    }
 }
 
 /// Ask for every publisher's history if it is owed and its get may go out, or, when `last`, end
@@ -2178,8 +2200,10 @@ unsafe fn pay_history<E: SubscriberHost>(shared: &Shared<E>, last: bool) {
     // Asked all the same, of this session's own caches where the engine asks them.
     // SAFETY: the caller's.
     if !last && unsafe { lacks_node(shared) } {
-        // SAFETY: the caller's.
-        unsafe { decide(shared, State::await_node) };
+        if let Some(engine) = E::upgrade(&shared.engine) {
+            // SAFETY: the caller's.
+            unsafe { wait_for_node(shared, &engine) };
+        }
     }
     // SAFETY: the caller's.
     if !last
@@ -2215,11 +2239,30 @@ unsafe fn ask_again<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
         return;
     }
     // SAFETY: the caller's.
+    if !unsafe { asks_begun(shared, finish) } {
+        // SAFETY: the caller's.
+        unsafe { decide(shared, State::count_unheard) };
+    }
+}
+
+/// Ask once more of the nodes that began to answer what `finish`'s get, out of its time, asked for
+/// ([`ask_again`]): whether any was.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn asks_begun<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) -> bool {
+    let recovery = match finish {
+        Finish::Source(tag) => Some(tag),
+        _ => None,
+    };
+    let mut asked = false;
+    // SAFETY: the caller's.
     let watched = unsafe { decide(shared, |state| state.is_watching()) };
     if let Some(tag) = recovery.filter(|_| !watched) {
         // SAFETY: the caller's.
         unsafe {
             if let Some(source) = decide(shared, |state| state.source_to_ask_again(tag)) {
+                asked = true;
                 if ask_begun(shared, &source, finish) != Asked::NoRow {
                     decide(shared, |state| state.source_asked(tag));
                 }
@@ -2227,7 +2270,7 @@ unsafe fn ask_again<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
         }
     }
     let Some(engine) = E::upgrade(&shared.engine).filter(|_| finish == Finish::History) else {
-        return;
+        return asked;
     };
     // SAFETY: the caller's.
     let mut alone = unsafe { decide(shared, |state| state.ends_alone()) };
@@ -2242,6 +2285,7 @@ unsafe fn ask_again<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
         })
         .flatten()
     {
+        asked = true;
         // SAFETY: the caller's.
         unsafe {
             if ask_begun(shared, &source, Finish::Again(tag)) == Asked::NoRow {
@@ -2257,6 +2301,17 @@ unsafe fn ask_again<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
         await_next_node(shared, false);
         decide(shared, |state| state.waited_whole_get(alone));
     }
+    asked
+}
+
+/// Whether `finish`'s get asked for the history of one source ordered by time.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn is_of_time<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) -> bool {
+    // SAFETY: the caller's.
+    matches!(finish, Finish::Source(tag)
+        if unsafe { decide(shared, |state| state.is_timestamped(tag)) })
 }
 
 /// Ask once more for the history of `source` that began to come, by `finish`'s get: of its node
@@ -2831,9 +2886,10 @@ unsafe fn get_ended<E: SubscriberHost>(
     now: u64,
 ) -> bool {
     let of_every = matches!(finish, Finish::History | Finish::Again(_));
-    if of_every && matches!(end, GetOutcome::Cut) {
+    // SAFETY: the caller's.
+    if matches!(end, GetOutcome::Cut) && (of_every || unsafe { is_of_time(shared, finish) }) {
         // SAFETY: the caller's.
-        unsafe { await_next_node(shared, matches!(finish, Finish::History)) };
+        unsafe { await_next_node(shared, true) };
     }
     if matches!(end, GetOutcome::Unasked) {
         // SAFETY: the caller's.

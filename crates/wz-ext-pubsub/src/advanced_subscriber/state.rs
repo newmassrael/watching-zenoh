@@ -2497,6 +2497,12 @@ pub struct State {
     /// those that are out are taken for silent at, where they are watched ([`Self::WATCHED`]).
     #[cfg(feature = "engine-host")]
     every_by: (u32, u32),
+    /// How long a get waits on its last answer, and the millisecond the last answer to any of them
+    /// lets those that are out wait until.
+    #[cfg(feature = "engine-host")]
+    patience_ms: u32,
+    #[cfg(feature = "engine-host")]
+    heard_by: u64,
     /// What those gets were asked for, and how often.
     #[cfg(feature = "engine-host")]
     every_attempt: Attempt,
@@ -2639,6 +2645,10 @@ impl State {
             #[cfg(feature = "engine-host")]
             every_by: (0, 0),
             #[cfg(feature = "engine-host")]
+            patience_ms: 0,
+            #[cfg(feature = "engine-host")]
+            heard_by: 0,
+            #[cfg(feature = "engine-host")]
             every_attempt: Attempt::NEW,
             #[cfg(feature = "advanced-history")]
             max_history_depth: usize::MAX,
@@ -2742,6 +2752,8 @@ impl State {
             core::ptr::addr_of_mut!((*at).recoveries_owed).write(None);
             core::ptr::addr_of_mut!((*at).silence_ms).write(0);
             core::ptr::addr_of_mut!((*at).every_by).write((0, 0));
+            core::ptr::addr_of_mut!((*at).patience_ms).write(0);
+            core::ptr::addr_of_mut!((*at).heard_by).write(0);
             core::ptr::addr_of_mut!((*at).every_attempt).write(Attempt::NEW);
             core::ptr::addr_of_mut!((*at).max_history_depth).write(max_history_depth);
             #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
@@ -2773,6 +2785,8 @@ impl State {
                 recoveries_owed: _,
                 silence_ms: _,
                 every_by: _,
+                patience_ms: _,
+                heard_by: _,
                 every_attempt: _,
                 max_history_depth: _,
                 #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
@@ -3279,10 +3293,21 @@ impl State {
         #[cfg(feature = "engine-host")]
         let silence_ms = self.silence_ms;
         #[cfg(feature = "engine-host")]
+        let waits_until = now_ms.saturating_add(u64::from(self.patience_ms));
+        #[cfg(feature = "engine-host")]
+        if !live {
+            self.heard_by = waits_until;
+        }
+        #[cfg(feature = "engine-host")]
         if !live && self.marks.has(Self::WATCHED) {
+            if self.patience_ms != 0 {
+                self.every_by.0 = waits_until as u32;
+            }
             self.every_by.1 = silent_after(now_ms, silence_ms, self.every_attempt, self.every_by.0);
         }
         let ordered = ordered_by(&sample);
+        #[cfg(feature = "engine-host")]
+        let patient = self.patience_ms != 0;
         let (sources, mut out) = self.parts();
         // The one word of what the step hands on, whichever way it ends.
         let mut run = Run::NONE;
@@ -3306,6 +3331,10 @@ impl State {
         state.retention.touch(now_ms);
         if !live && (held_for_history || state.pending_queries != 0) {
             state.marks.set(SourceState::ANSWERS, true);
+        }
+        #[cfg(feature = "engine-host")]
+        if !live && patient && state.pending_queries != 0 {
+            state.owed_by = waits_until as u32;
         }
         #[cfg(feature = "engine-host")]
         if !live && state.owed == Owes::Answer {
@@ -4272,12 +4301,41 @@ impl State {
         self.nodes_at_ask
     }
 
+    /// Each get of the subscriber waits `patience_ms` on its last answer.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn waits_for(&mut self, patience_ms: u32) {
+        self.patience_ms = patience_ms;
+    }
+
     /// The get of every publisher's history finds no node, or lost one before it answered: it is
     /// asked again once another comes, however long that takes, as nobody answered for what the
-    /// node holds.
+    /// node holds. A timestamped source holds back what came of it meanwhile, and the answer is the
+    /// millisecond until when: its publishers of one node answer one after another, so with it handed
+    /// on what the later ones hold would come behind it. No longer than the get that was cut would
+    /// have waited on its last answer, as a node that comes later than that may be another.
     #[cfg(feature = "engine-host")]
-    pub(super) fn await_node(&mut self) {
+    pub(super) fn await_node(&mut self, now_ms: u64) -> Option<u64> {
         self.marks.set(Self::AWAITS_NODE, true);
+        let by = self.heard_by;
+        let mut waits = false;
+        let mut slot = 0;
+        while by > now_ms {
+            let Some((_, source, state)) = self.sources.next_held(&mut slot) else {
+                break;
+            };
+            if matches!(source, SourceKey::Timestamped(_))
+                && matches!(state.owed, Owes::Nothing | Owes::Answer)
+                && (state.held.len() != 0 || state.let_go_from().is_some())
+            {
+                (state.owed, state.owed_by) = (Owes::Node, by as u32);
+                state.pending_queries += 1;
+                waits = true;
+            }
+        }
+        if waits {
+            self.note_owed(by as u32);
+        }
+        waits.then_some(by)
     }
 
     /// A get of every publisher's history ran out of its time: the next node that comes is asked, of
@@ -4327,7 +4385,28 @@ impl State {
     pub(super) fn node_came(&mut self) {
         if self.marks.take(Self::AWAITS_NODE) {
             self.owe_history(false);
+            // What each held back for the node waits for that history from here.
+            let mut slot = 0;
+            while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
+                if matches!(source, SourceKey::Timestamped(_)) && state.owed == Owes::Node {
+                    state.owed = Owes::Nothing;
+                    let _ = state.one_less();
+                }
+            }
         }
+    }
+
+    /// Whether the source `tag` names is ordered by time.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn is_timestamped(&mut self, tag: SourceTag) -> bool {
+        (self.sources.tagged_mut(tag))
+            .is_some_and(|(key, _)| matches!(key, SourceKey::Timestamped(_)))
+    }
+
+    /// Count a history whose end was not heard, as nothing tells how many samples it left out.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn count_unheard(&mut self) {
+        self.lost = self.lost.saturating_add(1);
     }
 
     /// Count the asking of a get of the source `tag` names beside the get's own count, so a get
@@ -4579,9 +4658,14 @@ impl State {
     #[cfg(feature = "engine-host")]
     pub(super) fn owe_to_node(&mut self, tag: SourceTag, now_ms: u64) -> bool {
         let (recovers, history) = (self.retransmission, self.global_pending_queries != 0);
+        let heard_by = self.heard_by;
         let Some((SourceKey::Sequenced(_), state)) = self.sources.tagged_mut(tag) else {
             return false;
         };
+        // One that waited behind another's answer had its own time start with that.
+        if heard_by > now_ms && no_later(heard_by, state.owed_by) != heard_by {
+            state.owed_by = heard_by as u32;
+        }
         let by = state.owed_by;
         let owes = matches!(state.owed, Owes::Nothing | Owes::Answer)
             && if state.went.has(SourceState::FILLS) {
@@ -4691,17 +4775,34 @@ impl State {
                 state.attempt.over();
                 state.pending_queries = 1;
                 state.marks.set(SourceState::GOES_ON, true);
+                if !state.delivers() || !matches!(key, SourceKey::Sequenced(_)) {
+                    self.count_unheard();
+                }
                 return Some(Owed::Unanswered(tag));
             }
-            if !matches!(key, SourceKey::Sequenced(_)) || state.owed == Owes::Nothing {
+            if state.owed == Owes::Nothing {
                 continue;
             }
             let by = state.owed_by;
+            if !matches!(key, SourceKey::Sequenced(_)) {
+                // What it holds back waits for a node every history is asked of
+                // ([`Self::await_node`]).
+                if !is_come(by, now_ms) {
+                    self.note_owed(by);
+                    continue;
+                }
+                state.owed = Owes::Nothing;
+                self.count_unheard();
+                return Some(Owed::Unanswered(tag));
+            }
             let left = by.wrapping_sub(now_ms as u32);
             if state.owed == Owes::Node {
                 let waits = state.held.len() != 0 || state.went.has(SourceState::FILLS);
                 if is_come(by, now_ms) || !waits {
                     state.owed = Owes::Nothing;
+                    if waits && !state.delivers() {
+                        self.count_unheard();
+                    }
                     return Some(Owed::Unanswered(tag));
                 }
                 let nodes = state.asked_at_nodes;
