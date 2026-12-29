@@ -168,7 +168,8 @@ fn synced() -> SessionPolicy {
 
 /// How a session may be opened beside a peer that holds no dictionary of key ids: with none itself,
 /// and with one whose ids 1 and 3, numbers such a peer gives keys of its own, are other keys', under
-/// the form that names no key by them and the one that does.
+/// the form that names no key by them and the one that does. `shared` vouches for its peers, and one
+/// that numbers keys of its own is known there by what it declares ([`numbers_its_own`]).
 fn dictionaries() -> Vec<(SessionPolicy, crate::OpenKeyIds)> {
     #[cfg(feature = "shared-key-ids")]
     let held = [
@@ -183,6 +184,7 @@ fn dictionaries() -> Vec<(SessionPolicy, crate::OpenKeyIds)> {
         let ids = wz_session_core::shared_key_ids::KeyIds::new([
             (1, "demo/dictionary"),
             (3, "demo/dictionary/too"),
+            (9, "demo/dictionary/third"),
         ]);
         (
             policy,
@@ -194,6 +196,13 @@ fn dictionaries() -> Vec<(SessionPolicy, crate::OpenKeyIds)> {
     core::iter::once((synced(), crate::OpenKeyIds::none()))
         .chain(held)
         .collect()
+}
+
+/// `peer` numbers a key of its own 9, the number of another key in the dictionaries of
+/// [`dictionaries`], which the link does not lose.
+fn numbers_its_own(sim: &Sim, engine: &IpEngine, peer: &StandIn) {
+    peer.send(Command::DeclareKeyexpr(9, "demo/unwatched"));
+    sim.rest(engine);
 }
 
 /// Whether a put through `filter` was sent to `peer`.
@@ -275,6 +284,7 @@ fn a_key_whose_number_the_link_lost_is_learnt_over_a_new_link() {
             let tokens = watched(&engine);
             declares(&sim, &engine, &peer, &[(1, "demo/other")]);
             assert_eq!(*told.lock().unwrap(), [], "CONTROL: {what}");
+            numbers_its_own(&sim, &engine, &peer);
             loses_numbered_keys(&sim, &engine, &peer);
             assert_eq!(*told.lock().unwrap(), [true], "{what}");
             let _ = is_let_go_of(&sim, &engine, &peer, &told, &what);
@@ -334,6 +344,7 @@ fn a_number_lost_before_it_was_used_is_learnt_as_well() {
             let (sim, engine, peer) = dialled_by_keyed(policy, ids, seed, "udp", WhatAmI::Peer);
             let (_, told) = filtered(&engine);
             declares(&sim, &engine, &peer, &[]);
+            numbers_its_own(&sim, &engine, &peer);
             peer.send(Command::SkipReliable);
             peer.send(Command::AnswersByNumber(ByNumber {
                 subscribers: &[],
@@ -369,6 +380,7 @@ fn a_late_publisher_is_told_of_a_key_whose_number_alone_was_lost() {
             let what = format!("dictionary {at} (seed {seed:#x})");
             let (sim, engine, peer) = dialled_by_keyed(policy, ids, seed, "udp", WhatAmI::Peer);
             declares(&sim, &engine, &peer, &[]);
+            numbers_its_own(&sim, &engine, &peer);
             peer.send(Command::SkipReliable);
             peer.send(Command::AnswersByNumber(ByNumber {
                 subscribers: &[(2, 1)],
