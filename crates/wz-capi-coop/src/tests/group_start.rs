@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{EntityRow, ListenerAsk, LivelinessSink, SessionDrive, WireKey};
 use wz_codecs::declare::DeclareVariantIn;
-use wz_session_core::declare::liveliness_sample::LivelinessSample;
+use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::frame_encode::encode_frame_with_interest;
 use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
 use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
@@ -353,9 +353,10 @@ fn a_session_counts_its_entities_from_its_zid_where_it_joins_a_group_alone() {
 /// A member whose interface went and came back within its lease is heard from another address and
 /// says none of its tokens again of itself: each stands, told neither gone nor alive, past the lease
 /// of the address it left, whether or not its subscriber asked for history, and is told gone as the
-/// member goes. It is so for each time. The CONTROL is the last. Turned red by a member met at
-/// another address read as a second one, whose first is let go of with its tokens
-/// (`MulticastDispatcher::meet_join_seated`), or by tokens in doubt that are not asked for
+/// member goes. It is so for each time. The CONTROL is the last. Turned red by an address that
+/// lapses before the member said at its other one what it declares
+/// (`MulticastDispatcher::waits_for_beside`), by a token said there told for itself
+/// (`pinned::said_by_node`), or by tokens left unsaid there that are not asked for
 /// (`Return::answered`). Run under each seed of `SEEDS`.
 #[test]
 fn a_member_whose_address_went_and_came_keeps_its_tokens() {
@@ -384,6 +385,165 @@ fn a_member_whose_address_went_and_came_keeps_its_tokens() {
             turns.for_ms(JOIN_MS);
             assert_eq!(*heard.lock().unwrap(), [key_of(2)], "CONTROL: told gone");
             SessionDrive::close(&*members[0]);
+        }
+    });
+}
+
+/// A node that comes to stand at a second address of the group beside its first, as one with two
+/// interfaces does, is heard at each: every value it puts from either is delivered in its order on
+/// the key its number names at that address, before the first address says a JOIN again and past the
+/// lease of either, and the numbers of one address drop nothing of the other's. So it is of a node
+/// that numbers its keys and tokens once, whose tokens are told once, and gone as the last of its
+/// addresses goes quiet for its lease, whichever goes first; and of one that numbers them for each
+/// address apart, as zenoh does for each group it joins. The CONTROL is what it puts from the first
+/// address alone. Turned red by a member met at another address let go of at the one it stood at
+/// (`MulticastDispatcher::meet_join_seated`), by its rows read under one tag
+/// (`MulticastDispatcher::sender_at`), or by the numbers of one address not named at the other
+/// (`DirectSink::name_as_beside`). Run under each seed of `SEEDS`.
+#[cfg(feature = "push")]
+#[test]
+fn a_node_that_stands_at_two_addresses_is_heard_at_both() {
+    use wz_capi_port::SubscriberSink;
+    use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::push_build::build_push_aliased;
+    use wz_session_core::sink::SampleRef;
+    use wz_session_core_test_support as fx;
+
+    use super::group_wire::{beacon_at, hand_in_from};
+
+    const NODE: u8 = 9;
+    const KEY_ID: u16 = 7;
+    const FROM: [&str; 2] = ["udp/192.0.2.9:7447", "udp/198.51.100.9:7447"];
+    const BEAT_MS: u64 = 500;
+    /// A JOIN each quarter of the lease the node states.
+    const JOIN_BEATS: u32 = 5;
+    /// More than the lease.
+    const LONG: u32 = 25;
+    each_seed(|seed| {
+        for (stays, apart) in [(0, false), (1, false), (0, true), (1, true)] {
+            // The key its number names at each address, and its tokens in the order of their ids.
+            let keys = [0, usize::from(apart)].map(|key| ["demo/two/a", "demo/two/b"][key]);
+            let mut tokens = [
+                [key_of(NODE), key_of(NODE + 1)],
+                [key_of(NODE), key_of(NODE + 1)],
+            ];
+            if apart {
+                tokens[1].reverse();
+            }
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let values: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+            let into = Arc::clone(&values);
+            let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                let put = (sample.keyexpr.to_owned(), sample.payload.to_vec());
+                into.lock().unwrap().push(put);
+            });
+            session
+                .declare_entity_on_wire(
+                    "demo/two/**",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(Locality::Any, sink),
+                )
+                .expect("a session with ids left declares");
+            // Whether each was told alive, and its key.
+            let told: Arc<Mutex<Vec<(bool, String)>>> = Arc::default();
+            let into = Arc::clone(&told);
+            let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                let alive = sample.kind == LivelinessSampleKind::Put;
+                into.lock()
+                    .unwrap()
+                    .push((alive, sample.keyexpr.to_owned()));
+            });
+            session
+                .declare_entity_on_wire(
+                    "demo/alive/**",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::liveliness_subscriber(false, sink),
+                )
+                .expect("the engine has liveliness");
+            let mut next = [0u8; 2];
+            let mut sends = |at: usize, frame: &dyn Fn(u64) -> Vec<u8>| {
+                hand_in_from(&network, 1, FROM[at], &frame(next[at].into()));
+                next[at] += 1;
+                next[at]
+            };
+            let joins = |at: usize, next: u8| {
+                hand_in_from(&network, 1, FROM[at], &beacon_at(NODE, next));
+            };
+            let mut sent = Vec::new();
+            let mut said = [0u8; 2];
+            for (beats, addresses) in [
+                (3, &[0][..]),
+                (LONG, &[0, 1]),
+                (LONG, core::slice::from_ref(&stays)),
+            ] {
+                for beat in 0..beats {
+                    for &at in addresses {
+                        if said[at] == 0 {
+                            joins(at, 0);
+                            let token = |id: u64, key: &str| {
+                                fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(key)))
+                            };
+                            for said_there in [
+                                fx::declare(fx::decl_kexpr(KEY_ID.into(), keys[at])),
+                                token(4, &tokens[at][0]),
+                                token(5, &tokens[at][1]),
+                            ] {
+                                // One that numbers its keys once says none again where it
+                                // opens its transport anew.
+                                let of_key = matches!(
+                                    said_there.body,
+                                    wz_session_core::transport_profile::owned::DeclareOwnedVariant::CodecZenohDeclKexpr(
+                                        _
+                                    )
+                                );
+                                if of_key && at == 1 && !apart {
+                                    continue;
+                                }
+                                said[at] = sends(at, &|sn| {
+                                    let said = fx::stamped(said_there.clone());
+                                    encode_frame_with_declare(sn, said, true)
+                                });
+                            }
+                        } else if beat % JOIN_BEATS == JOIN_BEATS - 1 {
+                            joins(at, said[at]);
+                        }
+                        let value = [at as u8, said[at]];
+                        said[at] = sends(at, &|sn| {
+                            let put = build_push_aliased(KEY_ID, None, &value).expect("a put");
+                            encode_frame_with_push(sn, put, true)
+                        });
+                        sent.push((keys[at].to_owned(), value.to_vec()));
+                    }
+                    turns.for_ms(BEAT_MS);
+                    assert_eq!(
+                        *values.lock().unwrap(),
+                        sent,
+                        "beat {beat} at {addresses:?}, then at {stays}, {apart}"
+                    );
+                }
+                let case = format!("at {addresses:?}, then at {stays}, {apart}");
+                let told = told.lock().unwrap();
+                assert!(told.iter().all(|(alive, _)| *alive), "{case}: {told:?}");
+                // Two ids are two tokens, each told of.
+                if !apart {
+                    let once = tokens[0].clone().map(|key| (true, key));
+                    assert_eq!(*told, once, "{case}");
+                }
+            }
+            turns.for_ms(u64::from(LONG) * BEAT_MS);
+            let mut ended = told.lock().unwrap().clone();
+            ended.retain(|(alive, _)| !alive);
+            ended.sort_unstable();
+            let gone = [key_of(NODE + 1), key_of(NODE)].map(|key| (false, key));
+            assert_eq!(ended, gone, "gone from both, once");
+            SessionDrive::close(&*session);
         }
     });
 }
