@@ -1171,6 +1171,10 @@ pubsub-source-info = []
 # so a build without it links none of that. The `ts_stack` module's types stay with `alloc`:
 # `PushMetadata`, `Sample` and `PublishOptions` hold a stack as a value that is `None` here.
 pubsub-ts-stack = ["alloc"]
+# The number of a Push sent both on a link and to a group (extension 0x0b of wz's own): the slot of
+# it in `PushMetadata`, its write into the outer chain and its read off a Push received, and the
+# numbers a link keeps (`way_number`). A build without it writes and reads none.
+group-link-once = ["codec-push"]
 
 # R311y307 — the Push QoS extension (network ext id 0x01, ENC_ZINT) is ONE
 # compile unit. `pubsub-qos` gates its encode (`build_push_outer_extensions`)

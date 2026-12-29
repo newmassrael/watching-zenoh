@@ -1379,6 +1379,25 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         ))
     }
 
+    /// The number its session gave the Push this record lends, one it sends both on a link and to a
+    /// group ([`crate::way_number`]). `None` for a Push of no number, for one past what a number is
+    /// counted in, which no session gives, and when the record is of another kind.
+    #[cfg(all(
+        feature = "group-link-once",
+        feature = "storage-profile",
+        any(feature = "pubsub-put", feature = "pubsub-delete")
+    ))]
+    pub fn way_number(&self) -> Option<u32> {
+        #[cfg(feature = "rx-push")]
+        if let RecordView::Push(push) = self.record {
+            let entries = crate::ext_view::walked(push.view.extensions.as_option());
+            let number =
+                crate::ext_nodeid::read_z64_of(entries, crate::way_number::WAY_NUMBER_EXT_HEADER)?;
+            return u32::try_from(number).ok();
+        }
+        None
+    }
+
     /// The Request, as its view: its keyexpr and body ranges of the frame, and its extension chains as
     /// the bytes they occupy, walked where they lie (a chain is not held, so a Request is a few words
     /// however many extensions it may carry). `None` when the record is of another kind, and for a
@@ -4649,6 +4668,58 @@ mod record_view_tests {
             }
             other => panic!("a lent Push is made a Push, not {other:?}"),
         }
+    }
+
+    /// The number a Push carries is read where its frame lies, whatever else its chain holds, and
+    /// one of no number reads none. Turned red by a read of another extension's value, and by a
+    /// number past `u32` cut to one.
+    #[cfg(all(feature = "rx-push", feature = "group-link-once"))]
+    #[test]
+    fn a_lent_push_tells_the_number_its_session_gave_it() {
+        use crate::metadata::PushMetadata;
+        let read = |sent: &crate::wire::PushOwned| {
+            let wire = sent.encode_to_vec();
+            let push = PushRead {
+                view: wz_codecs::push::PushView::decode(
+                    &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+                )
+                .expect("the Push decodes where it lies"),
+                #[cfg(wz_relay_wire)]
+                tail: &[],
+            };
+            InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Push(&push),
+                true,
+                1,
+                crate::qos::Priority::DEFAULT,
+            )
+            .way_number()
+        };
+        for way_number in [None, Some(0), Some(300), Some(u32::MAX)] {
+            for qos in [None, Some(crate::sample::QosLevel::from_raw(0x1a))] {
+                let meta = PushMetadata {
+                    qos,
+                    way_number,
+                    ..PushMetadata::default()
+                };
+                let sent =
+                    crate::push_build::build_push_literal_with_meta("demo/ways", b"v", &meta)
+                        .expect("a literal put");
+                assert_eq!(read(&sent), way_number, "{qos:?}");
+            }
+        }
+        let mut past = crate::push_build::build_push_literal("demo/ways", b"v").expect("a put");
+        crate::push_routing_context::set_push_hoplimit(&mut past, 7).expect("room");
+        assert_eq!(read(&past), None, "the hop limit is no number");
+        crate::held_list::edit_chain(&mut past.extensions, |chain| {
+            crate::ext_nodeid::set_z64_ext(
+                chain,
+                crate::way_number::WAY_NUMBER_EXT_HEADER,
+                Some(1 << 32),
+            )
+        })
+        .expect("room");
+        assert_eq!(read(&past), None, "no session gives a number past `u32`");
     }
 
     /// A lent Oam is of its own kind, and made into its owned message it is the Oam its frame

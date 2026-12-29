@@ -435,6 +435,7 @@ fn build_body_extensions<L: GrowableList<ExtEntryOwned>>(
 fn build_push_outer_extensions<L: GrowableList<ExtEntryOwned>>(
     qos: Option<crate::sample::QosLevel>,
     #[cfg(feature = "pubsub-ts-stack")] ts_stack: Option<&crate::ts_stack::TsStack>,
+    #[cfg(feature = "group-link-once")] way_number: Option<u32>,
 ) -> Result<Option<ExtChain<L>>, CodecError> {
     // Only the QoS ext is pushed here, and it is gated: with `pubsub-qos` off the chain is empty.
     #[cfg_attr(not(feature = "pubsub-qos"), allow(unused_mut))]
@@ -475,14 +476,23 @@ fn build_push_outer_extensions<L: GrowableList<ExtEntryOwned>>(
     if ts_stack.is_some() {
         crate::ts_stack::set_ts_stack(&mut chain, ts_stack);
     }
+    #[cfg(feature = "group-link-once")]
+    if let Some(number) = way_number {
+        chain.get_or_insert_default().push(ExtEntryOwned {
+            header: crate::way_number::WAY_NUMBER_EXT_HEADER,
+            body: ExtEntryOwnedVariant::CodecZenohExtZint(ExtZint {
+                value: u64::from(number),
+            }),
+        });
+    }
     if let Some(exts) = chain.as_mut() {
         crate::ext_nodeid::apply_chain_z_bits(exts);
     }
     chain.map(crate::held_list::held).transpose()
 }
 
-/// The outer extension chain of a Push built from `meta`: its QoS, and with `pubsub-ts-stack` the
-/// timestamp stack it starts.
+/// The outer extension chain of a Push built from `meta`: its QoS, with `pubsub-ts-stack` the
+/// timestamp stack it starts, and with `group-link-once` its number.
 fn outer_extensions_of<L: GrowableList<ExtEntryOwned>>(
     meta: &PushMetadata,
 ) -> Result<Option<ExtChain<L>>, CodecError> {
@@ -490,6 +500,8 @@ fn outer_extensions_of<L: GrowableList<ExtEntryOwned>>(
         meta.qos,
         #[cfg(feature = "pubsub-ts-stack")]
         meta.ts_stack.as_ref(),
+        #[cfg(feature = "group-link-once")]
+        meta.way_number,
     )
 }
 
@@ -1419,6 +1431,8 @@ mod tests {
             qos,
             #[cfg(feature = "pubsub-ts-stack")]
             None,
+            #[cfg(feature = "group-link-once")]
+            None,
         )
         .expect("two entries at most")
     }
@@ -1898,6 +1912,8 @@ mod tests {
             qos: Some(QosLevel::from_raw(0b0001_1010)),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
+            #[cfg(feature = "group-link-once")]
+            way_number: None,
         };
         let push = build_push_literal_with_meta("home/temp", b"payload", &meta).unwrap();
         let encoded = push.wire();
@@ -1988,6 +2004,8 @@ mod tests {
             qos: Some(QosLevel::from_raw(0x10)),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
+            #[cfg(feature = "group-link-once")]
+            way_number: None,
         };
         let push = build_push_del_literal_with_meta("home/temp", &meta).unwrap();
         let encoded = push.wire();

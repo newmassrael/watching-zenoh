@@ -11108,7 +11108,12 @@ fn meets<Key: KeyBacking, Cb>(row: &SubscriberRow<Key, Cb>, key: &mut AskedKey<'
 enum FanReach {
     /// A message: `remote` when it is a peer's, not the session's own, which reads which origins
     /// of the rows admit it.
-    Samples { remote: bool },
+    Samples {
+        remote: bool,
+        /// The face its other copy was told through ([`PinnedFanOut::told_through`]).
+        #[cfg(feature = "group-link-once")]
+        told: Option<FaceLink>,
+    },
     /// A peer token, `historical` when it answers a CURRENT interest, which reaches only the rows
     /// that asked for history.
     Tokens {
@@ -11148,13 +11153,22 @@ impl FanReach {
         row: &KindsRow<Key, S, L, T, Q, M, O, Lt>,
     ) -> bool {
         match self {
-            Self::Samples { remote } => {
-                handed(row, KindRecord::Sample)
-                    && row_hears(
+            Self::Samples {
+                remote,
+                #[cfg(feature = "group-link-once")]
+                told,
+            } => {
+                let hears = |face| {
+                    row_hears(
                         row.stated.origin.get(),
                         row.links,
                         HeardFrom::remote_through(remote, face),
                     )
+                };
+                let through = handed(row, KindRecord::Sample) && hears(face);
+                #[cfg(feature = "group-link-once")]
+                let through = through && !told.is_some_and(hears);
+                through
             }
             Self::Tokens {
                 historical,
@@ -11367,6 +11381,17 @@ impl<'k> PinnedFanOut<'k> {
         }
     }
 
+    /// This walk, of the second copy of a peer's message its node sent two ways, the first told
+    /// through `first`: a row that hears that face was handed it. `None` for a message told by no
+    /// other way.
+    #[cfg(feature = "group-link-once")]
+    pub fn told_through(mut self, first: Option<FaceLink>) -> Self {
+        if let FanReach::Samples { told, .. } = &mut self.reach {
+            *told = first;
+        }
+        self
+    }
+
     /// This walk, of a token whose key `holders` hold beside it: a row one of them reaches hears
     /// the key alive before the token comes and after it goes, and is told neither.
     #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
@@ -11514,7 +11539,11 @@ impl<'k> PinnedFanOut<'k> {
         Self {
             key: AskedKey::new(key),
             planned: None,
-            reach: FanReach::Samples { remote },
+            reach: FanReach::Samples {
+                remote,
+                #[cfg(feature = "group-link-once")]
+                told: None,
+            },
             class,
             ungated: remote,
             reaches_none: false,
