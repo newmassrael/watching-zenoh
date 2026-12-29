@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A udp port has the slot of the datagram it reads before it reads it.
+'''
+changes = '''
+- a port looked whether a slot was free, read a datagram off its socket and claimed the slot as it sorted it: another udp port of the session could take the last one between, and the datagram, off the socket already, was dropped and counted
+- the port claims the slot first and gives it back where the read finds nothing, so the port that finds none leaves its datagram on the socket, late and not lost
+- the lease of a peer was judged by whether a slot was free after the read that looked for its datagrams: a read that stopped for no slot, with the slot back by that look, answered that nothing waited, and the link of a peer whose datagram lay on the socket ended; the read says itself why it stopped
+'''
+verification = '''
+- wz-runtime-coop, two threads under the model checker over two ports and one spare slot, red before: a datagram of each port is read whatever the order; a link whose datagram is on the socket is told one may wait
+- udp_link with `model` and `udp-listen` 160 tests, the dtls and stack tests of a port 58, wz-capi-coop heard_to_end 6 and 8 in two forms; clippy of the crate in its default form and in that one; the shipped forms of both thread models compile
+'''
+carry = '''
+- the image sizes are not measured
+'''
