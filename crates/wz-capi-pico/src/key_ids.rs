@@ -473,13 +473,17 @@ mod tests {
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     #[test]
     fn a_documents_dictionary_takes_nothing_of_the_heap() {
+        // The place is one for the process, so no other test's dictionary may hold it.
+        if wz_host_test_support::ran_alone(wz_host_test_support::child_test(
+            "key_ids::tests::a_documents_dictionary_takes_nothing_of_the_heap",
+        )) {
+            return;
+        }
         const LISTED: &CStr = cr#"{ zext: { "key-ids": {
             dictionary: [ { id: 7, key: "placed/one" }, { id: 5, key: "placed/two" } ] } } }"#;
         let mut state = ConfigState::default();
-        // Another test's dictionary may hold the place for a moment.
-        let placed = (0..1 << 16)
-            .any(|_| crate::test_heap::refused(|| hand_document(&mut state, LISTED)) == Z_OK);
-        assert!(placed);
+        let handed = crate::test_heap::refused(|| hand_document(&mut state, LISTED));
+        assert_eq!(handed, Z_OK);
         let read = state.policies.document_key_ids().expect("handed");
         assert_eq!(
             read.ids.as_ref().and_then(|ids| ids.key_of(5)),
