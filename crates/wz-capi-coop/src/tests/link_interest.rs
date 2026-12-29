@@ -1953,8 +1953,8 @@ impl AskedKind {
 /// one told in the first turn, whose end the peer hears too. Turned red by an answer written while
 /// the face is owed declarations (`DirectSink::tell_before_answer`): the tables hold what the
 /// answer alone named as told to nobody, so no end of it is sent and the peer keeps it for as long
-/// as the link stands. The initial Final ends the declarations before the answer, a turn it would
-/// else wait for or not, and comes once.
+/// as the link stands. The initial Final ends the declarations before the answer, in a turn of its
+/// own or not, and comes once.
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
@@ -2013,9 +2013,9 @@ fn an_entity_an_interests_answer_named_is_retracted_though_its_turn_never_came()
         let finals = || peer.seen(|s| s.interest_finals.clone());
         let ends = [wz_session_core::extbound::INITIAL_INTEREST_ID, ASKED];
         assert_eq!(
-            finals(),
-            ends,
-            "{kind:?}, {final_in_burst:?}: with no turn waited for"
+            (finals(), kind.told(&peer).len()),
+            (vec![], 1),
+            "{kind:?}, {final_in_burst:?}: the answer waits for the turns before it"
         );
         for gone in [rows[0], rows[LAST]] {
             listener.undeclare_entity(gone);
@@ -2457,6 +2457,120 @@ fn an_unpaced_replay_and_its_answer_leave_at_once_in_a_few_datagrams() {
         assert_eq!(told.finals(), [0, 7], "seed {seed:#x}");
         let datagrams = sim.addressed_to(STAND_IN_AT) - before;
         assert!(datagrams <= 6, "seed {seed:#x}: {datagrams} datagrams");
+    });
+}
+
+/// A paced turn whose datagram the session's socket lost, full or not, is told again and no other:
+/// the peer is told each declaration once and the initial Final once, behind them, the last turn's
+/// among what may be lost. CONTROL: the turn told the peer nothing. Turned red by a turn's
+/// declarations held as told though their frame is lost, by one that has the whole replay told
+/// again (`Turned::untell`), or by a Final that is not owed again.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "push",
+    feature = "query",
+    feature = "threads",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_paced_turn_whose_datagram_is_lost_is_told_again_alone() {
+    use wz_session_core::policy::DeclarationSyncPacing;
+
+    // ENOBUFS, as Linux numbers it.
+    const NO_ROOM: i32 = 105;
+    // Longer than a keep-alive, shorter than a turn.
+    const PAST: usize = 100;
+    if !wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
+        return;
+    }
+    each_seed(|seed| {
+        for lost in [2, TOLD_IN] {
+            let sim = Sim::new(seed);
+            let told =
+                RepliesInTurns::begun(&sim, LinkedOver::Datagrams, DeclarationSyncPacing::On);
+            for _ in 2..lost {
+                assert_eq!(told.turn().0, A_TURN, "seed {seed:#x}");
+            }
+            sim.refuse_next_datagram_of(SESSION_HOST, PAST, NO_ROOM);
+            assert_eq!(told.turn().0, 0, "CONTROL: seed {seed:#x}: turn {lost}");
+            for _ in lost..=TOLD_IN + 2 {
+                let _ = told.turn();
+            }
+            for kind in AskedKind::EACH {
+                let heard: Vec<u64> = kind.told(&told.peer).iter().map(|(_, id)| *id).collect();
+                assert_eq!(
+                    heard,
+                    told.ids(kind),
+                    "seed {seed:#x}: {kind:?}, turn {lost}"
+                );
+            }
+            assert_eq!(told.finals(), [0], "seed {seed:#x}: turn {lost}");
+        }
+    });
+}
+
+/// A session of this engine that asks a paced one for its tokens as soon as it is up has them all
+/// within the time the turns take: the replay's and then the answer's, whatever it was told of them
+/// before. Turned red by an answer whose turns come later than the pace has them, or one that waits
+/// for something the asker never sends.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "liveliness-get"
+))]
+#[test]
+fn a_liveliness_get_of_a_paced_session_ends_as_its_last_turn_does() {
+    use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing};
+
+    if !wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
+        return;
+    }
+    let held = caps::MAX_LOCAL_TOKENS.min(1000);
+    let (mut policy, mut limits) = super::declaration_pace::snapshots(
+        DeclarationSyncPacing::On,
+        DeclarationSyncFinalInBurst::Off,
+    );
+    policy
+        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+        .expect("a build carrying interest-answer admits it on");
+    limits
+        .select_declaration_sync_burst_messages(A_TURN)
+        .expect("a test build takes the burst");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_listener, _stand_in, _heard) =
+            a_client_dials_the_listener_of(&sim, policy, limits, |listener| {
+                for n in 0..held {
+                    let _ = hold_token(listener, &format!("live/{n}"));
+                }
+            });
+        let client = sim.open_handed(
+            CLIENT_HOST_COOP,
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc2),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{LISTENER_AT}")]),
+        );
+        let (issued, leg) = super::snapshot::ask(&client, "live/*", 10_000, None);
+        assert_eq!(issued, Ok(1), "one leg: the listener");
+        let mut turns = 0;
+        sim.turns_to_rest();
+        while !leg.lock().unwrap().ended {
+            assert!(
+                turns <= 2 * held.div_ceil(A_TURN),
+                "seed {seed:#x}: {turns} turns, {} heard",
+                super::snapshot::keys(&leg).len()
+            );
+            sim.advance_ms(super::declaration_pace::INTERVAL_MS);
+            sim.turns_to_rest();
+            turns += 1;
+        }
+        assert_eq!(super::snapshot::keys(&leg).len(), held, "seed {seed:#x}");
     });
 }
 
@@ -3215,11 +3329,12 @@ mod searches {
 
 /// A peer that asks for what the session declared and then says nothing is told all of it, and the
 /// Final of its Interest, by a program that only spins its session, in no more spins and no more
-/// sleep however many are owed: the turn the end of a paced transfer may wait for is all the
-/// session waits for, and no spin sleeps for each declaration. Asked of a session that paces its
-/// transfer, once the first is told, and of one that told it whole. The CONTROL is what the peer
-/// was told before the question. Turned red by a step that writes one declaration and then
-/// waits for input, which such a peer never sends.
+/// sleep however many are owed a turn: with no pace all of it is one, and a session that paces its
+/// transfer sleeps from turn to turn, those it tells the declarations in and those it answers in,
+/// and spins no more than each takes. Asked of the paced one once the first is told, and of one that
+/// told it whole. The CONTROL is what the peer was told before the question. Turned red by a step
+/// that writes one declaration and then waits for input, which such a peer never sends, or by an
+/// answer that waits for its turn as for its link's room, which a link with room ends at once.
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
@@ -3296,10 +3411,12 @@ fn a_silent_peer_is_answered_in_as_many_spins_however_much_it_is_owed() {
                     );
                     peer.send(Command::Ask(ASKED, ask, "live/*"));
                     let answered = || peer.seen(|s| s.interest_finals.contains(&ASKED));
+                    // The declarations and the answers, one a turn, and an end that takes a turn.
+                    let turns = if paced { 2 * owed + 1 } else { 1 };
                     let _ = sim.take_waits();
                     let mut spins = 0;
                     let mut slept_us = 0;
-                    while !answered() && spins < 2 * owed + 20 {
+                    while !answered() && spins < 8 * turns + 20 {
                         assert!(wz_capi_port::SessionDrive::spin_once(&*listener), "{case}");
                         sim.turn();
                         let waited_us: u64 = sim.take_waits().into_iter().sum();
@@ -3322,8 +3439,9 @@ fn a_silent_peer_is_answered_in_as_many_spins_however_much_it_is_owed() {
                         "{case}: each is declared apart from the answer that names it"
                     );
                     if !answered()
-                        || spins > 3
-                        || slept_us > 2_000 * super::declaration_pace::INTERVAL_MS
+                        || spins > 3 * turns
+                        || slept_us
+                            > (turns as u64 + 1) * 1_000 * super::declaration_pace::INTERVAL_MS
                     {
                         late.push(format!("{case}: {spins} spins, slept {slept_us} us"));
                     }

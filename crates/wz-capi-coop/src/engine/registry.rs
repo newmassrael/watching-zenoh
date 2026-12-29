@@ -3086,8 +3086,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// hold still, then its end, the aggregated subscribers told as the kept row says of them now.
     /// Once nothing is left of the answer under way, the Interests kept owed are answered in turn,
     /// each from where the session's numbering stood at its read, until one stops where the link
-    /// has no room. With no `sink`, another send holding the face's place, nothing is written: an
-    /// answer is kept from where it stands. A face the face table no longer holds owes nothing.
+    /// has no room or the turn `owed` holds is spent, which they all share
+    /// (`replay::AnswerTurn`). With no `sink`, another send holding the face's place or the turn
+    /// still to come, nothing is written: an answer is kept from where it stands. A face the face table no longer holds owes nothing.
     ///
     /// Answers whether `read` is the first of the link's Interests that found no row
     /// ([`asked_past_rows`]).
@@ -3124,10 +3125,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         let link = super::link_sets::face_link(set);
         // Nothing of the link is touched without its place, the burst's window among it.
         let burst = sink.map(|sink| (sink, sink.begin_burst()));
-        let head = &mut owed.head;
         match read.map(|record| (record, record.interest())) {
             None => {
-                if let Some(under_way) = head.as_mut() {
+                if let Some(under_way) = owed.head.as_mut() {
                     if let Some(sink) = sink {
                         let id = under_way.id();
                         let in_row = under_way.key_in_row();
@@ -3146,13 +3146,19 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                         let mut side = set.peer.subscribers_mut();
                         let key = if in_row { side.under_way_key(id) } else { None };
                         let asked = under_way.asked(key);
-                        let (told, stopped) =
-                            super::replay::answer_link(&app.tables, &asked, progress, link, sink);
+                        let (told, stopped) = super::replay::answer_link(
+                            &app.tables,
+                            &asked,
+                            progress,
+                            link,
+                            sink,
+                            &mut owed.turn,
+                        );
                         side.hold_link_interest_told(id, told);
                         match stopped {
                             Some(progress) => under_way.went(progress),
                             None => {
-                                *head = None;
+                                owed.head = None;
                                 if in_row {
                                     side.end_under_way(id);
                                 }
@@ -3163,7 +3169,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             }
             Some((_, None)) => {}
             Some((record, Some(interest)))
-                if head
+                if owed
+                    .head
                     .as_ref()
                     .is_some_and(|under_way| interest.interest_id != under_way.id()) =>
             {
@@ -3180,12 +3187,12 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             // The answer under way of this Interest's id, if any, is let go of: its end or its
             // asking again ends it.
             Some((record, Some(interest))) => {
-                if head.as_ref().is_some_and(OwedAnswer::key_in_row) {
+                if owed.head.as_ref().is_some_and(OwedAnswer::key_in_row) {
                     set.peer
                         .subscribers_mut()
                         .end_under_way(interest.interest_id);
                 }
-                *head = None;
+                owed.head = None;
                 set.peer.subscribers_mut().take_link_interest(
                     &mut app.tables,
                     interest,
@@ -3198,14 +3205,14 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                             AnswerProgress::start(tables),
                             link,
                             sink,
-                            head,
+                            owed,
                         )
                     }),
                     app.room.buffer(&mut Default::default()),
                 );
             }
         }
-        while head.is_none()
+        while owed.head.is_none()
             && set
                 .peer
                 .subscribers_mut()
@@ -3221,7 +3228,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                         },
                         link,
                         sink,
-                        head,
+                        owed,
                     )
                 }))
         {}
