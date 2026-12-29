@@ -7956,6 +7956,14 @@
 "wz-capi-pico:files::stream_supervision_doors::an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing:6a0114ae object-pool" = ""
 "wz-capi-pico:files::stream_supervision_doors::an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing:6a0114ae time-base" = ""
 
+# The `tls/` link through the C symbols, and what an open refused for its certificate tells
+# (`call-cause`; `tests/system/files/tls_coop_roundtrip.rs`).
+"wz-capi-pico:files::tls_coop_roundtrip:::8f826e53" = "wz-capi-pico|hook|files::tls_coop_roundtrip::|"
+"wz-capi-pico:files::tls_coop_roundtrip:::8f826e53 call-cause" = ""
+"wz-capi-pico:files::tls_coop_roundtrip:::8f826e53 object-pool" = ""
+"wz-capi-pico:files::tls_coop_roundtrip:::8f826e53 time-base" = ""
+"wz-capi-pico:files::tls_coop_roundtrip:::8f826e53 tls-mbedtls" = ""
+
 # The certificate names a TLS link reads (`tests/it/files/tls_link_auth_identifier.rs`, Mbed TLS
 # with `link-accessors`), built as lane C1co builds its Mbed TLS legs, with no default feature.
 "wz-capi-pico:files::tls_link_auth_identifier:::6780813d" = "wz-capi-pico|hook|files::tls_link_auth_identifier::|"
@@ -13973,6 +13981,14 @@
 "wz-tls-mbedtls:*:9a3212b4" = "wz-tls-mbedtls|hook||"
 "wz-tls-mbedtls:*:9a3212b4 host-lock" = ""
 "wz-tls-mbedtls:*:9a3212b4 vendored" = ""
+
+# A handshake whose write finds its peer gone is refused by the alert the peer left, which only a
+# build that tells a program why reads (`call-cause`, a feature of the engine these tests build
+# beside it); the row above builds it told by the stream below.
+"wz-tls-mbedtls:--test=dial_started:5a5d2a94" = "wz-tls-mbedtls|hook|--test=dial_started|"
+"wz-tls-mbedtls:--test=dial_started:5a5d2a94 host-lock" = ""
+"wz-tls-mbedtls:--test=dial_started:5a5d2a94 vendored" = ""
+"wz-tls-mbedtls:--test=dial_started:5a5d2a94 wz-capi-coop/call-cause" = ""
 
 # DTLS as the datagram socket of the cooperative runtime (`dtls`): a dial and an accept over two
 # sockets carry one datagram for each the link sends, a datagram past the MTU is lost alone, another

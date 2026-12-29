@@ -25,9 +25,18 @@ use rcgen::ExtendedKeyUsagePurpose;
 use common::{library, server_config, Authority, NOW_UNIX};
 use memory::{at, ConnectRefused, Dial, Network};
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
+use wz_session_core::link::LostCause;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{TlsError, Trust};
 use wz_tls_mbedtls::stream::{ChainTrust, HandshakeBudget, TlsDial, TlsStreamError};
+
+/// The stream below failed: its peer is gone.
+const GONE: TlsStreamError<ConnectRefused, TlsError> = TlsStreamError::Transport(ConnectRefused);
+
+/// Whether this build tells a program why a link ended (`call-cause`).
+fn tells_why() -> bool {
+    LostCause::of_channel(1).said_by_channel()
+}
 
 /// `MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE` (`mbedtls/ssl.h`): the peer ended the session with an alert.
 const SSL_FATAL_ALERT_MESSAGE: i32 = -0x7780;
@@ -197,11 +206,13 @@ fn a_begun_dial_to_a_server_it_does_not_trust_fails_its_handshake() {
 }
 
 /// A server that refuses this end's certificate and closes, its alert come before this end is done
-/// writing: the write that finds it closed is told by the alert, whichever write that is: one of the
-/// handshake's, with a certificate the server does not trust or with none, or the stream's first once
-/// the handshake is over here, as TLS 1.3's is before the server has read this end's last flight. A
-/// peer that closes and says nothing is told by the stream below. Turned red by a write that fails
-/// with what came left unread (`TlsStream::ended_by_peer`).
+/// writing. The handshake whose write finds it closed is refused by the alert, in a build that tells
+/// a program why (`call-cause`); and a stream whose handshake was over here first, as TLS 1.3's is
+/// before the server has read this end's last flight, reads the alert after the write that failed.
+/// The CONTROL is a peer that is gone and said nothing: the stream below says why. Turned red by a
+/// handshake that leaves unread what came before its write failed (`TlsStream::told_by_peer`), and
+/// by a session that answers every call after a failed write as that write
+/// (`csrc/wz_tls.c` @ `static int result(`).
 #[test]
 fn a_write_that_finds_the_peer_gone_is_told_by_its_alert() {
     let _library = library();
@@ -228,33 +239,49 @@ fn a_write_that_finds_the_peer_gone_is_told_by_its_alert() {
             if in_handshake {
                 network.run_before_writes();
             }
-            let told = match ask_until_answered(&network, &mut stream).0 {
-                Err(why) => why,
-                Ok(()) => {
-                    network.run_before_writes();
-                    stream.write(b"\x04\x00ping").expect_err(&case)
-                }
-            };
-            assert_eq!(
-                told,
-                TlsStreamError::Tls(TlsError::Code(SSL_FATAL_ALERT_MESSAGE)),
-                "{case}"
-            );
+            let alert = TlsStreamError::Tls(TlsError::Code(SSL_FATAL_ALERT_MESSAGE));
+            let (answer, _) = ask_until_answered(&network, &mut stream);
+            if in_handshake {
+                let told = if tells_why() { alert } else { GONE };
+                assert_eq!(answer, Err(told), "{case}");
+                continue;
+            }
+            assert_eq!(answer, Ok(()), "{case}");
+            network.run_before_writes();
+            assert_eq!(stream.write(b"\x04\x00ping"), Err(GONE), "{case}");
+            assert_eq!(stream.try_read(&mut [0; 16]), Err(alert), "{case}");
         }
     }
 
-    let network = Network::new();
-    let served = network.serve(server_config(&server, None));
-    let mut stream = chain_dial(&network, &authority)
-        .dial_started(at(served.port))
-        .expect("the dial begins");
-    let (answer, _) = ask_until_answered(&network, &mut stream);
-    assert!(answer.is_ok(), "the server asks for no certificate");
-    stream.below().shutdown();
-    network.run_before_writes();
-    assert_eq!(
-        stream.write(b"\x04\x00ping"),
-        Err(TlsStreamError::Transport(ConnectRefused)),
-        "CONTROL: an end that nothing was said of"
-    );
+    for in_handshake in [true, false] {
+        let network = Network::new();
+        let served = network.serve(server_config(&server, None));
+        let mut stream = chain_dial(&network, &authority)
+            .dial_started(at(served.port))
+            .expect("the dial begins");
+        for _ in 0..2 {
+            assert_eq!(
+                stream.connected(),
+                Ok(false),
+                "the server's flight is to come"
+            );
+            network.turn();
+        }
+        if !in_handshake {
+            assert_eq!(
+                stream.connected(),
+                Ok(true),
+                "the server asks for no certificate"
+            );
+        }
+        stream.below().shutdown();
+        network.run_before_writes();
+        if in_handshake {
+            assert_eq!(stream.connected(), Err(GONE), "CONTROL: nothing was said");
+        } else {
+            assert_eq!(stream.write(b"\x04\x00ping"), Err(GONE), "CONTROL");
+            let read = stream.try_read(&mut [0; 16]);
+            assert!(read.is_ok(), "CONTROL: nothing was said: {read:?}");
+        }
+    }
 }

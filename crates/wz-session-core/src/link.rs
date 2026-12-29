@@ -4281,6 +4281,21 @@ impl LostCause {
         self
     }
 
+    /// Whether the secure channel over the link's stream said it ([`Self::of_channel`]): what the
+    /// peer said of the end, or a record that does not open. Never in a build that tells no program
+    /// why.
+    #[inline(always)]
+    pub const fn said_by_channel(self) -> bool {
+        #[cfg(feature = "call-cause")]
+        {
+            matches!(self, Self::Channel(_))
+        }
+        #[cfg(not(feature = "call-cause"))]
+        {
+            false
+        }
+    }
+
     /// Whether a link that ended for this cause takes its session's Close still: it ended by what it
     /// read, a unit it could not or the end of what its peer sends, and the peer may read on.
     #[inline(always)]
