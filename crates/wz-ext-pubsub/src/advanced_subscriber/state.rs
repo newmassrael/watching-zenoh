@@ -2834,16 +2834,14 @@ impl State {
                 }
                 Hold::Held | Hold::Refused => {}
                 // Admitted again once a wait left its room, and so until the sample is held or goes on:
-                // past its hole where nothing is left to give up. One longer than the whole share
-                // gives up its own source's waits alone, as no room of another's holds it.
+                // past its hole where nothing is left to give up. One longer than what the share has
+                // beside the sources' rows gives up its own source's waits alone, as no room of
+                // another's holds it.
                 Hold::Overflowed => {
-                    let outgrown =
-                        (out.held).is_some_and(|held| held.is_outgrown_by(sample.0.payload.len()));
-                    let oldest = if outgrown {
-                        (state.held.len() != 0).then_some(tag)
-                    } else {
-                        gives_up(sources)
-                    };
+                    let own = (state.held.len() != 0).then_some(tag);
+                    let outgrown = (out.held)
+                        .is_some_and(|held| held.is_outgrown_by(sample.0, sources.blocks()));
+                    let oldest = if outgrown { own } else { gives_up(sources) };
                     return match oldest {
                         Some(oldest) => Run {
                             first: Some(Drain::one(oldest, How::First)),
