@@ -237,31 +237,27 @@ mod publish_code_tests {
     #[test]
     fn a_write_with_no_room_is_told_apart_from_any_other_failed_send() {
         use wz_session_core::link::LinkCauseKind;
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let told = |refused| {
-                    let code = crate::ffi::guarded(|| publish_code(Err(refused)));
-                    let last = crate::call_cause::last();
-                    assert_eq!(last.result, code);
-                    (code, last.why.kind)
-                };
-                for full in [
-                    FanoutError::HeldConduit,
-                    FanoutError::Expired,
-                    FanoutError::NoRoom,
-                ] {
-                    assert_eq!(
-                        told(full),
-                        (Z_ERR_TRANSPORT_TX_FAILED, LinkCauseKind::SendRoom)
-                    );
-                }
-                assert_eq!(
-                    told(FanoutError::LinkLost),
-                    (Z_ERR_TRANSPORT_TX_FAILED, LinkCauseKind::Other)
-                );
-                assert_eq!(told(FanoutError::NoPush).1, LinkCauseKind::Unstated);
-            });
-        });
+        let told = |refused| {
+            let code = crate::ffi::guarded(|| publish_code(Err(refused)));
+            let last = crate::call_cause::last();
+            assert_eq!(last.result, code);
+            (code, last.why.kind)
+        };
+        for full in [
+            FanoutError::HeldConduit,
+            FanoutError::Expired,
+            FanoutError::NoRoom,
+        ] {
+            assert_eq!(
+                told(full),
+                (Z_ERR_TRANSPORT_TX_FAILED, LinkCauseKind::SendRoom)
+            );
+        }
+        assert_eq!(
+            told(FanoutError::LinkLost),
+            (Z_ERR_TRANSPORT_TX_FAILED, LinkCauseKind::Other)
+        );
+        assert_eq!(told(FanoutError::NoPush).1, LinkCauseKind::Unstated);
     }
 
     /// A publication dropped behind a held conduit answers pico's code for a failed send; one the
