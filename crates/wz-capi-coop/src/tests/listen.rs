@@ -2754,8 +2754,7 @@ fn a_put_that_meets_the_end_of_its_datagram_socket_wakes_the_read_that_waits_on_
         let peer = sim.open_ip_on(host(3), config.dial(vec![endpoint]));
         sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
         sim.turns_to_rest();
-        let lost = |peer: &IpEngine| wz_capi_port::SessionApi::session_link_counts(peer).links_lost;
-        assert_eq!(lost(&peer), 0, "CONTROL: the link stands");
+        assert_eq!(peer.faces_up(), 1, "CONTROL: the link stands");
 
         sim.refuse_next_datagram_of(host(3), PAST, ENDED);
         let found = Rc::new(Cell::new(None));
@@ -2774,7 +2773,7 @@ fn a_put_that_meets_the_end_of_its_datagram_socket_wakes_the_read_that_waits_on_
                 return true;
             }
             // The next rest: of the same wait where the put did not end it.
-            out.set(Some((lost(&putting), clock.now_us() - put_us)));
+            out.set(Some((putting.faces_up(), clock.now_us() - put_us)));
             false
         });
         assert!(
@@ -2783,8 +2782,8 @@ fn a_put_that_meets_the_end_of_its_datagram_socket_wakes_the_read_that_waits_on_
         );
         assert_eq!(
             found.get(),
-            Some((1, 0)),
-            "links lost by the read's next rest, and how long after the put it came (seed {seed:#x})"
+            Some((0, 0)),
+            "links up at the read's next rest, and how long after the put it came (seed {seed:#x})"
         );
     });
 }
@@ -3243,11 +3242,11 @@ fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
 
 /// A put of a listener with two clients takes the session once, to answer it and read the faces
 /// it goes to, and sends each face its leg with that face's send place alone held
-/// (`Session::put_on_faces`): a droppable put whose wait for its turn on one face's place is
-/// spent while another sender holds it is dropped on that face alone, the listener opened under
-/// `held-publish-drop = held-faces`, and the other face is sent it once; its caller is answered as
-/// sent, so a caller that sends again on a failure hands that face no second copy.
-/// With the place free, a blocking put takes the session once too and reaches each face once. The
+/// (`Session::put_on_faces`), and again only to count a leg it dropped on that face's link: a
+/// droppable put whose wait for its turn on one face's place is spent while another sender holds it
+/// is dropped on that face alone, the listener opened under `held-publish-drop = held-faces`, and
+/// the other face is sent it once; its caller is answered as sent, so a caller that sends again on a
+/// failure hands that face no second copy. With the place free, a blocking put takes the session once too and reaches each face once. The
 /// place is held by the test's own thread, as a send holds it, and the put is made inside that hold
 /// barred from a wait on a face (`NoFaceWait`), so a leg that waited for the held place panics
 /// rather than hangs. Turned red by a put that takes the session for each face's leg, by a
@@ -3305,8 +3304,8 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
             .expect("a client's face holds its link at the first place");
         assert_eq!(
             takes() - before,
-            1,
-            "one take for the put, whatever its faces"
+            1 + usize::from(cfg!(feature = "link-facts")),
+            "one take for the put, whatever its faces, and one to count its loss on the held one"
         );
         assert_eq!(
             dropped,
@@ -4901,7 +4900,7 @@ fn a_put_kept_for_the_other_face_leaves_ahead_of_the_close() {
 /// next bare put asks again and keeps the plan, and the put after it is written from the plan.
 /// The place is held by the test's own thread, as a send holds it. The session states
 /// `held-publish-drop = held-faces`, the one under which a droppable put is dropped on the held
-/// face alone: under the build's default, zenoh-pico's `every-face`, no face is sent it. Turned
+/// face alone: under `every-face`, which a build may state, no face is sent it. Turned
 /// red by a try under the deciding take that a debug build fails on (`found_held`), by a plan kept
 /// past a face not asked, or by one not kept once the place is free. Run under each seed of
 /// `SEEDS`, every session handed to the world.

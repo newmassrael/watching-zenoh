@@ -11,10 +11,10 @@ comment "Each policy is behaviour beyond upstream; its default is zenoh-pico's o
 config WZ_POLICIES_ZENOH_PICO
 	bool "Every policy at zenoh-pico's own value"
 	help
-	  The default of keep-alive-pace is not zenoh-pico's own value. With this on it
-	  is, as that of every other policy is either way. The zenoh-pico defconfig
-	  turns it on, so a build based on it behaves as zenoh-pico until it states
-	  another value.
+	  The default of held-publish-drop and tx-held-wait and keep-alive-pace is not
+	  zenoh-pico's own value. With this on it is, as that of every other policy is
+	  either way. The zenoh-pico defconfig turns it on, so a build based on it
+	  behaves as zenoh-pico until it states another value.
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -2017,7 +2017,8 @@ config WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST
 
 choice WZ_POLICY_HELD_PUBLISH_DROP
 	prompt "held-publish-drop"
-	default WZ_POLICY_HELD_PUBLISH_DROP_EVERY_FACE
+	default WZ_POLICY_HELD_PUBLISH_DROP_EVERY_FACE if WZ_POLICIES_ZENOH_PICO
+	default WZ_POLICY_HELD_PUBLISH_DROP_HELD_FACES
 	help
 	  What a droppable publish is dropped on when it finds the session held by a send
 	  that waits on one of its faces, in a session that holds every face under one
@@ -2631,6 +2632,7 @@ config WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_ON
 
 config WZ_POLICY_TX_HELD_WAIT
 	bool "tx-held-wait"
+	default y if !WZ_POLICIES_ZENOH_PICO
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_TX_HELD_WAIT
 	help
@@ -4989,7 +4991,8 @@ choice WZ_POLICY_KEEP_ALIVE_PACE
 	  When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end
 	  of each keep-alive interval the link sent nothing in, as zenoh-pico does, so a
 	  link that sent just after an interval began is silent for up to two intervals;
-	  that stays within the peer's lease where the lease holds more than two.
+	  that stays within the peer's lease where the lease holds more than two, and an
+	  open refuses a count of keepalives that divides it by two or less.
 	  after-last-send: one interval after the link last sent anything, as zenoh does,
 	  so the link is never silent for longer than an interval, whatever the lease's
 	  division.

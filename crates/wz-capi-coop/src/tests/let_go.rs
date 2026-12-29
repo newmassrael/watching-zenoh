@@ -618,8 +618,8 @@ fn what_reads_a_peers_declarations_stays_right_across_its_tokens() {
 #[test]
 fn the_last_filters_undeclaration_leaves_no_verdict_of_it() {
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     // The peer told all it holds: nothing.
     router.send(Command::FinishInitial);
     sim.rest(&engine);
@@ -674,13 +674,13 @@ fn a_filter_is_judged_by_none_before_a_link_came_up() {
     ] {
         let at = format!("{without_link:?}, subscribed {subscribed}");
         let sim = Sim::new(SEED);
-        let router = sim.stand_in(CatchAll::None);
-        let config = sim.config();
+        let router = sim.stream_stand_in();
+        let config = sim.stream_config();
         let mut policy = crate::engine::resolve_policy(&config);
         policy
             .select_send_without_link(without_link)
             .expect("the test build's domain holds every value");
-        let engine = sim.open_begun_under(config, policy);
+        let engine = sim.open_ip_begun_on(super::sim::SESSION_HOST, config, policy);
         assert_eq!(engine.faces_up(), 0, "{at}: the open only began its dial");
         let filter = engine
             .declare_write_filter(
@@ -821,8 +821,8 @@ fn a_filter_counts_the_own_subscriber_that_came_while_none_stood() {
 #[test]
 fn a_filters_first_put_has_it_judged_once() {
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     // The peer told all it holds: nothing.
     router.send(Command::FinishInitial);
     sim.rest(&engine);
@@ -849,8 +849,8 @@ fn a_filters_first_put_has_it_judged_once() {
 #[test]
 fn a_filter_asked_before_its_first_put_answers_as_judged() {
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     // The peer told all it holds: nothing.
     router.send(Command::FinishInitial);
     sim.rest(&engine);
@@ -869,8 +869,8 @@ fn a_filter_asked_before_its_first_put_answers_as_judged() {
 #[test]
 fn a_first_put_that_may_be_dropped_waits_for_no_holder_of_the_session() {
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     // The peer told all it holds: nothing.
     router.send(Command::FinishInitial);
     sim.rest(&engine);
@@ -927,8 +927,8 @@ fn past_the_loss_of_its_link_no_filter_holds_a_put_back() {
     use crate::CoopConfig;
 
     let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let config = sim.config().with(|config| CoopConfig {
+    let router = sim.stream_stand_in();
+    let config = sim.stream_config().with(|config| CoopConfig {
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..config
@@ -937,7 +937,7 @@ fn past_the_loss_of_its_link_no_filter_holds_a_put_back() {
     policy
         .select_send_without_link(SendWithoutLink::Refuse)
         .expect("the test build's domain holds every value");
-    let engine = sim.open_under(config, policy);
+    let engine = sim.open_ip_under(config, policy);
     let asked = filter_with(&engine, FIRST, Some(FIRST));
     sim.steps_until(&engine, 0, "the router to read the Interest", || {
         router.seen(|s| s.interests) >= 1
@@ -973,8 +973,8 @@ fn past_the_loss_of_its_link_no_filter_holds_a_put_back() {
 /// The write filter of a publisher on `key` that counts no entity of the session's own, which asks
 /// the peers for `asks`.
 #[cfg(feature = "push")]
-fn filter_with(
-    engine: &SimEngine,
+fn filter_with<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
     key: &'static str,
     asks: Option<&'static str>,
 ) -> wz_capi_port::FilterId {

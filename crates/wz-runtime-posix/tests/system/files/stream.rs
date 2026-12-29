@@ -972,6 +972,33 @@ fn what_a_peer_acknowledged_is_what_its_stack_took() {
     until("every byte acknowledged", || acked() == written);
 }
 
+/// What a stream says its peer has still to acknowledge is what this end's stack was handed and the
+/// peer's did not take: with what was acknowledged it is every byte written, while the peer reads
+/// none and once it read them, and none of them then. Turned red by a count of the bytes on their
+/// way alone, or by one that leaves out what a full stack holds (`StreamSocket::peer_counts`).
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn what_a_peer_has_still_to_take_is_what_was_written_and_not_acknowledged() {
+    let (near, mut far) = pair();
+    let start = near.peer_counts().expect("the system counts it").acked;
+    let written = filled(&near, || true);
+    let sums = || {
+        let counts = near.peer_counts().expect("the system counts it");
+        (counts.acked.wrapping_sub(start) as usize) + counts.held as usize == written
+    };
+    // It comes: what is on its way is acknowledged, and nothing more is sent to a full peer.
+    until("the two to be what was written", sums);
+    let held = near.peer_counts().expect("the system counts it").held;
+    assert_ne!(held, 0, "CONTROL: the peer reads none");
+    // It ends: every byte was written.
+    far.read_exact(&mut vec![0u8; written])
+        .expect("what was written");
+    // It comes: the peer's stack has room for the rest.
+    until("nothing held for the peer", || {
+        near.peer_counts().expect("the system counts it").held == 0
+    });
+}
+
 /// What a stream says came from its peer is what its stack took of it, though no one reads it here,
 /// and stays as it is while the peer sends nothing. Turned red by a count of what was read or of what
 /// was sent (`StreamSocket::peer_counts`), or by a place of the kernel's structure read wrong.

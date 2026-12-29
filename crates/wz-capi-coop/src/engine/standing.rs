@@ -85,10 +85,13 @@ pub(super) struct HeldFacts {
     /// Whether the facts held stand for nothing: the link has not come up since it said them, or a
     /// step of it was seen to end its session.
     down: bool,
-    /// The number of the node the link came to among those of the session's opening
-    /// (`GetRoom::number_in_opening`), kept past the link, whose facts tell whether it is up.
+    /// Whether the link came to its node once the session's opening was over.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
-    opened: u32,
+    later: bool,
+    /// How many nodes the session had come to reach with the link's (`GetRoom::nodes_came`), kept
+    /// past the link, whose facts tell whether it is up.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+    came: u32,
 }
 
 impl Default for HeldFacts {
@@ -100,7 +103,9 @@ impl Default for HeldFacts {
             facts: ZeroOption::NONE,
             down: false,
             #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
-            opened: 0,
+            later: false,
+            #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+            came: 0,
         }
     }
 }
@@ -110,7 +115,9 @@ wz_session_core::zero_empty!(HeldFacts {
     facts,
     down,
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
-    opened,
+    later,
+    #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+    came,
 });
 
 impl HeldFacts {
@@ -119,17 +126,22 @@ impl HeldFacts {
         self.facts.as_ref()
     }
 
-    /// Keep the number of the node the link just came to among those of the session's opening.
+    /// Keep the count of the nodes the session came to reach with the one the link just came to,
+    /// and whether it did so once the session's opening was over (`later`).
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
-    pub(super) fn number(&mut self, opened: u32) {
-        self.opened = opened;
+    pub(super) fn number(&mut self, came: u32, later: bool) {
+        (self.came, self.later) = (came, later);
     }
 
-    /// The number of the node the link came to among those of the session's opening: zero for one
-    /// that is not of it.
+    /// The count the link's node came with, of a node of the session's opening or, `later`, of any:
+    /// zero for another, and for the one node in a word's count that is numbered so.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
-    pub(super) fn opened(&self) -> u32 {
-        self.opened
+    pub(super) fn came(&self, later: bool) -> u32 {
+        if later || !self.later {
+            self.came
+        } else {
+            0
+        }
     }
 
     /// The facts to write what a read of the link adds to them, while the link is up. Whether

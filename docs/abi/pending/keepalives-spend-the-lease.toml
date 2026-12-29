@@ -1,0 +1,10 @@
+summary = '''
+z_open answers `ZEXT_ERR_CONFIG_INVALID_VALUE` for a session whose `keep-alive-pace` is `tick` and
+whose keepalives in a lease are 1 or 2, the session's own (`Z_TRANSPORT_LEASE_EXPIRE_FACTOR` of the
+build, or the limit the config states), an endpoint's (`keep_alive`) or a group's
+(`group_keep_alive`). It opened, and its peer could let go of a link that lived. A session of the
+pace `after-last-send` opens with any count from 1, as before.
+'''
+change = "meaning"
+reason = '''Under `tick` a line sends nothing in an interval it spoke in, so it may be silent for two, which 2 in a lease make the whole of. zenoh-pico opens such a session and loses its links; the owner's standing rule, of 2026-12-24, is that a defect of zenoh-pico is not followed. The refusal at the open is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-29"

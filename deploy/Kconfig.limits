@@ -800,11 +800,17 @@ config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	  together, reserved when the session opens: one arena, each cache a queue in a
 	  block of its own and each sample a block as long as what it has: its header,
 	  encoding schema, payload and attachment. A cache keeps at most its own
-	  max_samples samples; a sample that finds no block free lets that cache's own
-	  oldest samples go, never another cache's. A put its cache cannot hold even with
-	  all of its own let go is sent all the same and not kept, as zenoh-pico's is. A
-	  sample a cache loses either way below its max_samples is told to the log, at the
-	  first and at each doubling of their count. A cache a program lent bytes of its
+	  max_samples samples, and the caches share the bytes evenly: a cache may keep more
+	  than its share, the bytes over as many caches as are declared, while a block is
+	  free, and where none is the cache furthest past its share lets its oldest samples
+	  go. A cache within its share loses no sample to another's put; one that has let
+	  its own go to keep to its share, and holds more than seven eighths of it, may let
+	  one more of its own go for its own put where the free bytes lie in pieces. A put
+	  its cache cannot hold even so, longer than its share while the others are within
+	  theirs, is sent all the same and not kept, as zenoh-pico's is. A sample a cache
+	  loses below its max_samples, and one never kept, are told to the log, each at the
+	  first and at each doubling of its count. The bytes of a put still under way are
+	  counted in no share until it ends. A cache a program lent bytes of its
 	  own with the choice to refuse what it has no room for refuses the put instead,
 	  before it is sent. An open reserves the arena's addresses and writes none of
 	  it: a page is taken as samples first reach it. On Windows, which charges memory
@@ -1790,7 +1796,10 @@ config WZ_LIMIT_PICO_KEEPALIVES_PER_LEASE
 	help
 	  How many keepalives a session of the zenoh-pico interface sends in one lease,
 	  as zenoh-pico's Z_TRANSPORT_LEASE_EXPIRE_FACTOR: whenever the line has been
-	  idle for the adopted lease divided by this, the session sends one. At least 1.
+	  idle for the adopted lease divided by this, the session sends one. At least 1,
+	  and at least 3 where keep-alive-pace is tick: a line sends none in an interval
+	  it spoke in, so 1 or 2 may leave it silent for its whole lease, and the open
+	  refuses them.
 	  The lease is the smaller of the two the peers advertised.
 
 config WZ_LIMIT_QUIC_SENT_ROWS

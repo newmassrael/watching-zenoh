@@ -1524,6 +1524,7 @@ pub unsafe extern "C" fn zext_internal_replay_subscriber_check(
     feature = "connectivity",
     feature = "time-base"
 ))]
+#[path = "replay_subscriber/watch_tests.rs"]
 mod watch_tests;
 
 #[cfg(test)]
