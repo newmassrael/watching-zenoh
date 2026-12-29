@@ -295,12 +295,14 @@ fn write_report(out: &mut zext_instance_key_t, due: Report) {
         // the keyer's own count in `out` stands either way.
         // SAFETY: `args` is readable for its length for the call.
         let _ = unsafe {
-            zext_event_emit(
-                ZEXT_EVENT_LEVEL_LIBRARY,
-                ZEXT_EVENT_SOURCE_INSTANCE_KEY_DROPPED,
-                args.as_ptr(),
-                args.len(),
-            )
+            crate::ffi::aside(|| {
+                zext_event_emit(
+                    ZEXT_EVENT_LEVEL_LIBRARY,
+                    ZEXT_EVENT_SOURCE_INSTANCE_KEY_DROPPED,
+                    args.as_ptr(),
+                    args.len(),
+                )
+            })
         };
     }
 }

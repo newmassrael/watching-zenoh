@@ -295,7 +295,7 @@ pub(crate) unsafe fn retire_with(
     live: Live,
     release: impl FnOnce(*mut u8) -> crate::result::ZResult,
 ) -> crate::result::ZResult {
-    crate::ffi::guarded(|| {
+    crate::ffi::guard_val(|| {
         if obj.is_null() {
             return vacant;
         }

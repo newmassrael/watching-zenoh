@@ -888,6 +888,20 @@ unsafe fn key_from(
     Z_OK
 }
 
+/// [`key_from`] as the whole answer of a door.
+///
+/// # Safety
+/// As [`key_from`]'s.
+unsafe fn key_door(
+    out: *mut c_void,
+    text: *mut c_char,
+    len: usize,
+    len_at: *mut usize,
+    flags: u8,
+) -> ZResult {
+    guarded(|| key_from(out, text, len, len_at, flags))
+}
+
 // An owned key's struct and a view's are each six words, and the null value of either is all zero.
 const _: () = assert!(
     core::mem::size_of::<z_view_keyexpr_t>() == core::mem::size_of::<z_owned_keyexpr_t>()
@@ -911,7 +925,7 @@ pub unsafe extern "C" fn z_view_keyexpr_from_str(
     keyexpr: *mut z_view_keyexpr_t,
     name: *const c_char,
 ) -> ZResult {
-    key_from(
+    key_door(
         keyexpr.cast(),
         name.cast_mut(),
         0,
@@ -974,7 +988,7 @@ pub unsafe extern "C" fn z_view_keyexpr_from_substr(
     name: *const c_char,
     len: usize,
 ) -> ZResult {
-    key_from(
+    key_door(
         keyexpr.cast(),
         name.cast_mut(),
         len,
@@ -1308,7 +1322,7 @@ pub unsafe extern "C" fn z_keyexpr_from_str(
     keyexpr: *mut z_owned_keyexpr_t,
     name: *const c_char,
 ) -> ZResult {
-    key_from(
+    key_door(
         keyexpr.cast(),
         name.cast_mut(),
         0,
@@ -1329,7 +1343,7 @@ pub unsafe extern "C" fn z_keyexpr_from_substr(
     name: *const c_char,
     len: usize,
 ) -> ZResult {
-    key_from(
+    key_door(
         keyexpr.cast(),
         name.cast_mut(),
         len,
@@ -1349,7 +1363,7 @@ pub unsafe extern "C" fn z_keyexpr_from_str_autocanonize(
     keyexpr: *mut z_owned_keyexpr_t,
     name: *const c_char,
 ) -> ZResult {
-    key_from(
+    key_door(
         keyexpr.cast(),
         name.cast_mut(),
         0,
@@ -1375,7 +1389,7 @@ pub unsafe extern "C" fn z_keyexpr_from_substr_autocanonize(
     name: *const c_char,
     len: *mut usize,
 ) -> ZResult {
-    key_from(
+    key_door(
         keyexpr.cast(),
         name.cast_mut(),
         0,
@@ -1450,14 +1464,16 @@ pub unsafe extern "C" fn z_keyexpr_take_from_loaned(
             .as_ref()
             .is_some_and(|key| key._pad[1] == OWN_KEY)
         {
-            return crate::abi::take_loaned(
-                dst.cast(),
-                src.cast(),
-                core::mem::size_of::<z_owned_keyexpr_t>(),
-            );
+            return crate::ffi::step(|| {
+                crate::abi::take_loaned(
+                    dst.cast(),
+                    src.cast(),
+                    core::mem::size_of::<z_owned_keyexpr_t>(),
+                )
+            });
         }
         // A null loan is refused as the copy of none is, `dst` left null.
-        let rc = z_keyexpr_clone(dst, src as *const z_loaned_keyexpr_t);
+        let rc = crate::ffi::step(|| z_keyexpr_clone(dst, src as *const z_loaned_keyexpr_t));
         if rc == Z_OK {
             (*src)._start = core::ptr::null();
             (*src)._len = 0;
@@ -1488,14 +1504,16 @@ pub unsafe extern "C" fn z_keyexpr_concat(
     right: *const c_char,
     len: usize,
 ) -> ZResult {
-    key_make(
-        key,
-        left,
-        right.cast(),
-        len,
-        KeyParts::Appended,
-        core::ptr::null_mut(),
-    )
+    guarded(|| {
+        key_make(
+            key,
+            left,
+            right.cast(),
+            len,
+            KeyParts::Appended,
+            core::ptr::null_mut(),
+        )
+    })
 }
 
 /// What an owned key is made of ([`key_make`]), as data, so every door hands its parts in the
@@ -1623,14 +1641,16 @@ pub unsafe extern "C" fn z_keyexpr_join(
     left: *const z_loaned_keyexpr_t,
     right: *const z_loaned_keyexpr_t,
 ) -> ZResult {
-    key_make(
-        key,
-        left,
-        right.cast(),
-        0,
-        KeyParts::Joined,
-        core::ptr::null_mut(),
-    )
+    guarded(|| {
+        key_make(
+            key,
+            left,
+            right.cast(),
+            0,
+            KeyParts::Joined,
+            core::ptr::null_mut(),
+        )
+    })
 }
 
 /// Whether two keyexprs denote the same set (pico `z_keyexpr_equals`).
@@ -1747,22 +1767,28 @@ pub unsafe extern "C" fn z_keyexpr_relation_to(
 /// `start` must be null or point at `len` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn z_keyexpr_is_canon(start: *const c_char, len: usize) -> ZResult {
-    use crate::result::{
-        Z_KEYEXPR_CANON_DOUBLE_STAR_AFTER_DOUBLE_STAR, Z_KEYEXPR_CANON_LONE_DOLLAR_STAR,
-        Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR,
-    };
-    use wz_session_core::keyexpr_canon::CanonStop;
-    if start.is_null() {
-        return Z_ERR_NULL;
-    }
-    let text = core::slice::from_raw_parts(start.cast::<u8>(), len);
-    match wz_session_core::keyexpr_canon::canon_status(text) {
-        Ok(_) => Z_OK,
-        Err(CanonStop::LoneDollarStar) => Z_KEYEXPR_CANON_LONE_DOLLAR_STAR,
-        Err(CanonStop::SingleStarAfterDoubleStar) => Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR,
-        Err(CanonStop::DoubleStarAfterDoubleStar) => Z_KEYEXPR_CANON_DOUBLE_STAR_AFTER_DOUBLE_STAR,
-        Err(CanonStop::Refused(err)) => pico_canon_status(&err),
-    }
+    guarded(|| {
+        use crate::result::{
+            Z_KEYEXPR_CANON_DOUBLE_STAR_AFTER_DOUBLE_STAR, Z_KEYEXPR_CANON_LONE_DOLLAR_STAR,
+            Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR,
+        };
+        use wz_session_core::keyexpr_canon::CanonStop;
+        if start.is_null() {
+            return Z_ERR_NULL;
+        }
+        let text = core::slice::from_raw_parts(start.cast::<u8>(), len);
+        match wz_session_core::keyexpr_canon::canon_status(text) {
+            Ok(_) => Z_OK,
+            Err(CanonStop::LoneDollarStar) => Z_KEYEXPR_CANON_LONE_DOLLAR_STAR,
+            Err(CanonStop::SingleStarAfterDoubleStar) => {
+                Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR
+            }
+            Err(CanonStop::DoubleStarAfterDoubleStar) => {
+                Z_KEYEXPR_CANON_DOUBLE_STAR_AFTER_DOUBLE_STAR
+            }
+            Err(CanonStop::Refused(err)) => pico_canon_status(&err),
+        }
+    })
 }
 
 /// wz's typed canon error as pico's `zp_keyexpr_canon_status_t`
@@ -1813,7 +1839,7 @@ fn pico_canon_status(err: &wz_session_core::keyexpr_canon::KeyexprCanonError) ->
 /// must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_keyexpr_canonize(start: *mut c_char, len: *mut usize) -> ZResult {
-    key_from(
+    key_door(
         core::ptr::null_mut(),
         start,
         0,
@@ -1830,16 +1856,18 @@ pub unsafe extern "C" fn z_keyexpr_canonize(start: *mut c_char, len: *mut usize)
 /// `start` must be null or a valid NUL-terminated, WRITABLE buffer.
 #[no_mangle]
 pub unsafe extern "C" fn z_keyexpr_canonize_null_terminated(start: *mut c_char) -> ZResult {
-    if start.is_null() {
-        return crate::result::Z_KEYEXPR_CANON_EMPTY_CHUNK;
-    }
-    key_from(
-        core::ptr::null_mut(),
-        start,
-        0,
-        core::ptr::null_mut(),
-        how::CANONIZE | how::NUL,
-    )
+    guarded(|| {
+        if start.is_null() {
+            return crate::result::Z_KEYEXPR_CANON_EMPTY_CHUNK;
+        }
+        key_from(
+            core::ptr::null_mut(),
+            start,
+            0,
+            core::ptr::null_mut(),
+            how::CANONIZE | how::NUL,
+        )
+    })
 }
 
 /// Point a view keyexpr at a NUL-terminated string, canonizing it IN PLACE
@@ -1857,7 +1885,7 @@ pub unsafe extern "C" fn z_view_keyexpr_from_str_autocanonize(
     keyexpr: *mut z_view_keyexpr_t,
     name: *mut c_char,
 ) -> ZResult {
-    key_from(
+    key_door(
         keyexpr.cast(),
         name,
         0,
@@ -1880,7 +1908,7 @@ pub unsafe extern "C" fn z_view_keyexpr_from_substr_autocanonize(
     name: *mut c_char,
     len: *mut usize,
 ) -> ZResult {
-    key_from(
+    key_door(
         keyexpr.cast(),
         name,
         0,

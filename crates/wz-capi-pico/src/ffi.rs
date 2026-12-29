@@ -23,7 +23,7 @@ use wz_platform::os::Mutex;
 // The guard and the thread-crossing pointer are compiled by every library of the ABI for itself.
 mod boundary;
 #[cfg(not(feature = "call-cause"))]
-pub(crate) use boundary::guarded;
+pub(crate) use boundary::{aside, guarded, step};
 pub(crate) use boundary::{catch, guard_val, SendPtr};
 
 /// Run an export body that returns a status code, its failure told to the calling thread's record
@@ -32,6 +32,21 @@ pub(crate) use boundary::{catch, guard_val, SendPtr};
 #[inline(always)]
 pub(crate) fn guarded(body: impl FnOnce() -> crate::result::ZResult) -> crate::result::ZResult {
     crate::call_cause::answered(boundary::guarded(body))
+}
+
+/// Call an export as a step of another call, whose refusal is the thread's failure where the step's
+/// ends it.
+#[cfg(feature = "call-cause")]
+#[inline(always)]
+pub(crate) fn step(call: impl FnOnce() -> crate::result::ZResult) -> crate::result::ZResult {
+    crate::call_cause::step(|| boundary::step(call))
+}
+
+/// Call an export whose answer is not the program's: its failure is not the thread's.
+#[cfg(feature = "call-cause")]
+#[inline(always)]
+pub(crate) fn aside(call: impl FnOnce() -> crate::result::ZResult) -> crate::result::ZResult {
+    crate::call_cause::aside(|| boundary::aside(call))
 }
 
 /// A pico closure `{ context, call, drop }` adopted from the C side, generic
@@ -377,7 +392,7 @@ impl InCallback {
     #[inline(always)]
     pub(crate) fn run(#[allow(unused_mut)] mut call: impl FnMut()) {
         #[cfg(feature = "call-cause")]
-        let call = || crate::call_cause::in_callback(&mut call);
+        let call = || wz_session_core::write_failure::in_callback(&mut call);
         Self::mark(call);
     }
 
@@ -456,10 +471,10 @@ impl InCallback {
             // SAFETY: the caller's.
             return unsafe { Self::call_inside_write(call, argument, context) };
         }
-        let before = crate::call_cause::record_aside();
+        let before = wz_session_core::write_failure::record_aside();
         // SAFETY: the caller's, inside the mark.
         Self::mark(|| unsafe { Self::call_marked(call, argument, context) });
-        crate::call_cause::record_back(before);
+        wz_session_core::write_failure::record_back(before);
     }
 
     /// [`Self::call_beside_failure`] inside a write that noted a link it failed on: the note lies in
