@@ -11702,6 +11702,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
     }
 
+    /// This link leaves its node's books once it was told its end ([`Self::tell_link_end`]) and is
+    /// read on: they refuse a dial role's link beside one established to its node, and this one
+    /// carries nothing more to it. By a step of the link's own loop, which alone reaches the lease
+    /// while the link lives. A link whose writer a write found gone stays in them until it goes.
+    #[cfg(all(
+        feature = "link-admission",
+        feature = "session-unicast-accept",
+        target_has_atomic = "ptr"
+    ))]
+    pub(crate) fn leave_books_told(&self) {
+        if self.link_end_owed() && self.end_cause().kind == crate::link::LinkCauseKind::ClosedHere {
+            self.release_link_admission();
+        }
+    }
+
     /// The node this link's admission was last asked about, whatever the answer: the remote of a
     /// link that was refused for it, which [`Self::peer_zid`] may not name yet (an initiator
     /// refused at the InitAck has not taken the Init that carried the zid). `None` before the
