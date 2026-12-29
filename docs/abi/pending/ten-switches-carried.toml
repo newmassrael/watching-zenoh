@@ -1,0 +1,16 @@
+summary = '''
+The libraries built from the profiles `host-peer-ext`, `host-peer-ext-admin` and `host-peer-all`, and
+from the single-threaded arms of the last two, carry the capabilities `listen-set`, `link-tls-psk`,
+`link-tls-psk-legacy-suite`, `link-dtls`, `entity-link-rules` and `link-times`, whose
+`ZEXT_FEATURE_*` macros are 1 in their headers. Each acts only where a config, an endpoint or a call
+asks for it: a session that states none of them runs as it did.
+'''
+change = "addition"
+turns_on = [
+    "entity-link-rules",
+    "link-dtls",
+    "link-times",
+    "link-tls-psk",
+    "link-tls-psk-legacy-suite",
+    "listen-set",
+]
