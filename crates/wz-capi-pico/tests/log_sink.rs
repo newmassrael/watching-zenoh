@@ -330,6 +330,66 @@ fn a_message_past_the_bound_reaches_the_sink_cut_and_marked() {
     unset();
 }
 
+/// A library of one thread says in the log the first element a full fifo drops, once for each fifo,
+/// naming the places it was made with; a fifo with a place for each says nothing, nor does a full
+/// ring. Turned red by a drop that says nothing, or one said for every element
+/// (`drop_newest` in `src/handlers.rs`).
+#[cfg(not(feature = "multi-thread"))]
+#[test]
+fn a_full_fifo_of_one_thread_says_once_that_it_drops() {
+    use wz_capi_pico::handlers::{
+        _z_fifo_mt_clear, _z_fifo_mt_init, _z_fifo_mt_push, _z_fifo_mt_t, _z_ring_mt_clear,
+        _z_ring_mt_init, _z_ring_mt_push, _z_ring_mt_t,
+    };
+    unsafe extern "C" fn free(slot: *mut *mut c_void) {
+        // SAFETY: an element of `elem`'s, released once.
+        unsafe {
+            drop(Box::from_raw((*slot).cast::<usize>()));
+            *slot = std::ptr::null_mut();
+        }
+    }
+    fn elem() -> *const c_void {
+        Box::into_raw(Box::new(1usize)).cast_const().cast()
+    }
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    // SAFETY: collections of this frame, cleared once, and elements each handed to one push.
+    unsafe {
+        for (places, pushed) in [(3, 6), (5, 5), (4, 5)] {
+            let mut fifo = std::mem::MaybeUninit::<_z_fifo_mt_t>::uninit();
+            assert_eq!(_z_fifo_mt_init(fifo.as_mut_ptr(), places), Z_OK);
+            for _ in 0..pushed {
+                assert_eq!(
+                    _z_fifo_mt_push(elem(), fifo.as_mut_ptr().cast(), Some(free)),
+                    Z_OK
+                );
+            }
+            _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(free));
+        }
+        let mut ring = std::mem::MaybeUninit::<_z_ring_mt_t>::uninit();
+        assert_eq!(_z_ring_mt_init(ring.as_mut_ptr(), 2), Z_OK);
+        for _ in 0..4 {
+            assert_eq!(
+                _z_ring_mt_push(elem(), ring.as_mut_ptr().cast(), Some(free)),
+                Z_OK
+            );
+        }
+        _z_ring_mt_clear(ring.as_mut_ptr(), Some(free));
+    }
+    wz_session_core::diag::flush();
+    let said = |places: usize| {
+        let message = format!(
+            "a fifo of {places} is full and its library has no thread to wait for a receive: it \
+             drops what comes until the program receives, and says so once"
+        );
+        (ZEXT_LOG_LEVEL_WARN, message)
+    };
+    assert_eq!(kept.messages("session"), [said(3), said(4)]);
+    unset();
+}
+
 /// The library's context holds the log: a release of the pools is refused while a sink is set on
 /// it, records still reach the sink after the refusal, and once the sink is unset the release
 /// gives the context up, the next sink reserving one again and reaching it. A release with no sink
@@ -367,6 +427,115 @@ fn the_pools_are_kept_while_a_sink_is_set_on_the_log_they_hold() {
     assert_eq!(
         again.messages(TARGET),
         [(ZEXT_LOG_LEVEL_WARN, "in the next context".to_owned())]
+    );
+    unset();
+}
+
+/// The names a config's document states and its session does not read are told as the session opens,
+/// in one line, of every session opened over it, and not as the document is handed; a protection no
+/// session gives is told by its name and refuses the open; and no value of either is told. Turned
+/// red by a member stepped over in silence, by a line told of a document alone or of the first
+/// session's alone, by a line of each name, or by a line that holds a value.
+#[cfg(all(
+    feature = "config-document",
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[test]
+fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
+    use streams::{Answers, Streams};
+    use wz_capi_pico::config_policy::zext_config_apply_document;
+    use wz_capi_pico::result::ZEXT_ERR_UNSUPPORTED;
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        z_owned_session_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    };
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let streams = Streams::new();
+    let text = |text: &str| std::ffi::CString::new(text).expect("no NUL");
+    let told = || {
+        wz_session_core::diag::flush();
+        let mut told = kept.messages("session");
+        told.retain(|(_, message)| message.contains("read:") || message.contains("protect"));
+        told
+    };
+    // How many lines stood as the open began.
+    let handed = Cell::new(0);
+    // What the open of a config of `document` and `keys` answered: its dial is refused, so none
+    // stays open.
+    let open = |document: &str, keys: &[(u8, &str)]| {
+        streams.answer_dials(streams.next_session(), Streams::LOCATOR, Answers::Refused);
+        // SAFETY: a fresh config, moved into the open, texts live for their calls, and a session
+        // the failed open left unopened.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            let loaned = z_config_loan_mut(&mut cfg);
+            assert_eq!(
+                zext_config_apply_document(loaned, text(document).as_ptr()),
+                Z_OK,
+                "{document}"
+            );
+            let dialled = zp_config_insert(loaned, Z_CONFIG_CONNECT_KEY, Streams::LOCATOR.as_ptr());
+            assert_eq!(dialled, Z_OK);
+            for (key, value) in keys {
+                assert_eq!(zp_config_insert(loaned, *key, text(value).as_ptr()), Z_OK);
+            }
+            handed.set(told().len());
+            streams.carry(&mut cfg);
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null())
+        }
+    };
+    assert_ne!(
+        open("{ transport: { unicast: null } }", &[]),
+        Z_OK,
+        "the dial is refused"
+    );
+    assert_eq!(told(), [], "CONTROL: a document that states nothing unread");
+
+    const UNREAD: &str = "{ adminspace: { enabled: true }, \
+                            transport: { unicast: { accept_pending: 4711 } } }";
+    for session in 0..2 {
+        assert_ne!(open(UNREAD, &[]), Z_OK, "the dial is refused");
+        assert_eq!(handed.get(), session, "the document alone tells nothing");
+        let told = told();
+        assert_eq!(told.len(), session + 1, "{told:?}");
+        assert_eq!(
+            told.last(),
+            Some(&(
+                ZEXT_LOG_LEVEL_WARN,
+                "z_open: the config's document states what this session does not read: \
+                 adminspace, transport/unicast"
+                    .to_owned()
+            ))
+        );
+    }
+
+    const ASKS: &str = "{ transport: { auth: { usrpwd: { user: 'alice' } } } }";
+    assert_eq!(
+        open(ASKS, &[(0x43, "alice"), (0x44, "secret")]),
+        ZEXT_ERR_UNSUPPORTED
+    );
+    let told = told();
+    assert_eq!(
+        told.get(2..),
+        Some(
+            &[(
+                ZEXT_LOG_LEVEL_WARN,
+                "z_open: this library does not protect a session by transport/auth, \
+                 Z_CONFIG_USER_KEY, Z_CONFIG_PASSWORD_KEY, which its config asks for"
+                    .to_owned()
+            )][..]
+        )
     );
     unset();
 }

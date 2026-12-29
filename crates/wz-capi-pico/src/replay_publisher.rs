@@ -2795,10 +2795,12 @@ mod tests {
 
         /// The queries a cache has no place for are told nothing until one of its answers is over, and
         /// are answered then in the order they came, each with what the cache holds as it begins and
-        /// no error, the place of one the next one's; a cache dropped meanwhile tells each an error and
-        /// its final. A put goes to the peer though its queries wait, as nothing is held for one that is
+        /// no error, the place of one the next one's; whoever frees the place answers none of them, a put
+        /// of the program's as likely as any, and leaves that to the step that reads their link. A cache
+        /// dropped meanwhile tells each an error and its final. A put goes to the peer though its queries wait, as nothing is held for one that is
         /// not answered yet. Turned red by a query refused for want of a place, by one left waiting as a
-        /// place comes free or as the cache goes, or by a put held for one that waits.
+        /// place comes free or as the cache goes, by one answered in the call that freed the place, or by
+        /// a put held for one that waits.
         #[test]
         fn the_queries_with_no_place_wait_for_one_in_the_order_they_came() {
             // SAFETY: handles of this frame, over sessions of the world's, let go of below.
@@ -2842,8 +2844,16 @@ mod tests {
                         if let Some(cache) = locked(&shared.cache).as_mut() {
                             cache.leave_answer(first, true);
                         }
+                        let sent = served.world.sends_of(&served.session);
                         shared.place_came();
-                        served.world.turns_to_rest();
+                        assert_eq!(
+                            served.world.sends_of(&served.session),
+                            sent,
+                            "answered by whoever freed the place"
+                        );
+                        served.world.turns_until("the queries to be answered", || {
+                            served.ended.load(Ordering::Relaxed) == before + gets.len()
+                        });
                         // The frame recorded first, and the one put as they waited.
                         [2, 0]
                     };

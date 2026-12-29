@@ -573,6 +573,12 @@ impl<F: CellFlag> CountedBuf<F> {
         }
     }
 
+    /// The buffer's first byte and its length, for its link to write behind what a payload or a
+    /// batch lent reads of it. Valid for as long as the claim is.
+    pub fn raw(&self) -> (*mut u8, usize) {
+        (self.base(), self.len)
+    }
+
     /// The buffer's head, which a payload that keeps bytes of it counts itself in.
     pub fn head(&self) -> NonNull<CellHead<F::Count>> {
         self.head

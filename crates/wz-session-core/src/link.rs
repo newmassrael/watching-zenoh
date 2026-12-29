@@ -4319,19 +4319,27 @@ impl LostCause {
     /// teardown of this side's own (a certificate's deadline, a frame the session refused, a unit
     /// the link could not read, a close that gave up on its peer or one that ended in order) as
     /// `Other`, there being no number of a stack for it. A build with `call-cause` names what this
-    /// side found by its own kind.
+    /// side found, what the peer sent that it could not take, and its own close however it ended, by
+    /// their own kinds.
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
             Self::Timeout => LinkCause::new(LinkCauseKind::Timeout, 0),
             Self::OsError(0) => LinkCause::new(LinkCauseKind::Other, 0),
             Self::OsError(code) => LinkCause::of_os_error(code),
-            Self::CertificateExpired
+            #[cfg(feature = "call-cause")]
+            Self::CloseExpired | Self::ClosedHere => LinkCause::new(LinkCauseKind::ClosedHere, 0),
+            #[cfg(feature = "call-cause")]
+            Self::UnknownPriority | Self::ReliableGap | Self::Unreadable => {
+                LinkCause::new(LinkCauseKind::Protocol, 0)
+            }
+            #[cfg(not(feature = "call-cause"))]
+            Self::CloseExpired
+            | Self::ClosedHere
             | Self::UnknownPriority
             | Self::ReliableGap
-            | Self::CloseExpired
-            | Self::ClosedHere
             | Self::Unreadable => LinkCause::new(LinkCauseKind::Other, 0),
+            Self::CertificateExpired => LinkCause::new(LinkCauseKind::Other, 0),
             Self::Stated(cause) => cause,
             #[cfg(feature = "call-cause")]
             Self::Channel(code) => LinkCause::new(LinkCauseKind::Secure, code),
@@ -4511,15 +4519,26 @@ mod tests {
             LinkCause::of_os_error(42)
         );
         assert_eq!(LostCause::OsError(42).link_cause().native, 42);
+        assert_eq!(
+            LostCause::CertificateExpired.link_cause(),
+            LinkCause::new(LinkCauseKind::Other, 0)
+        );
+        // What the peer sent that this side could not take, and this side's own close, in order or
+        // given up on, are told as such where the kinds that fit are told.
+        let (against, closed) = if cfg!(feature = "call-cause") {
+            (LinkCauseKind::Protocol, LinkCauseKind::ClosedHere)
+        } else {
+            (LinkCauseKind::Other, LinkCauseKind::Other)
+        };
         for own in [
-            LostCause::CertificateExpired,
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
-            LostCause::CloseExpired,
-            LostCause::ClosedHere,
             LostCause::Unreadable,
         ] {
-            assert_eq!(own.link_cause(), LinkCause::new(LinkCauseKind::Other, 0));
+            assert_eq!(own.link_cause(), LinkCause::new(against, 0), "{own:?}");
+        }
+        for own in [LostCause::CloseExpired, LostCause::ClosedHere] {
+            assert_eq!(own.link_cause(), LinkCause::new(closed, 0), "{own:?}");
         }
         let stated = LinkCause::new(LinkCauseKind::Refused, -7);
         assert_eq!(LostCause::Stated(stated).link_cause(), stated);

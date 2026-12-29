@@ -211,8 +211,8 @@ impl RequestIdBits {
     }
 }
 
-/// How the ids of a session's requests, and of its Interests in the tokens alive now, read on one of
-/// its transports.
+/// How the ids of a session's requests read on one of its transports, and where a session that joins
+/// a group counts its entities from.
 ///
 /// Every session draws its ids from its own rows and generations, so the first get of each carries
 /// the same one. On a link that names no other's get, as its one peer answers this session alone.
@@ -220,7 +220,10 @@ impl RequestIdBits {
 /// whose request it answers: the session answered by an id another member's get carries too would
 /// take that member's replies and Finals for its own get's. zenoh-pico counts each session's ids
 /// from one and is so confused (`vendor/zenoh-pico/src/session/utils.c` @ `zn->_query_id = 1;`).
-/// The Declares that answer an Interest name it by its id alone, and are read the same way.
+///
+/// The entities a session declares, and the Interests it asks by, are named by the ids of one count,
+/// and a declaration names no more of the member that made it: such a session counts from a place of
+/// its own ([`Self::entities_from`]), so its links and its groups are told one id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestNames(RequestId);
 
@@ -230,15 +233,24 @@ impl RequestNames {
 
     /// The names the session of `zid` gives its requests on a group: each id turned by a word of
     /// the zid, a session's own among the group's members. Two members' ids meet only where their
-    /// words differ by what their ids do, and zids that differ in their last byte alone differ in
-    /// the word's highest, which no id of a table of up to 256 rows reaches.
+    /// words differ by what their ids do, and zids that differ in one byte alone, whichever it is,
+    /// differ by more than any count of either reaches.
     // Out of line: the get's issue and the read of each answer on a group ask it, and a link neither.
     #[inline(never)]
     pub fn on_group(zid: &[u8]) -> Self {
-        // FNV-1a over the zid's bytes.
+        // The zid's bytes as the digits of a polynomial in the prime of FNV: each is added, so two
+        // words of zids that differ in one byte differ by that byte's difference times a power of
+        // the prime.
         Self(zid.iter().fold(0x811c_9dc5, |word: RequestId, byte| {
-            (word ^ RequestId::from(*byte)).wrapping_mul(0x0100_0193)
+            word.wrapping_add(RequestId::from(*byte))
+                .wrapping_mul(0x0100_0193)
         }))
+    }
+
+    /// The first id the session of `zid`, which joins a group, numbers its entities and its
+    /// Interests by. In the lower half of the ids, whose count ends at the last and does not wrap.
+    pub fn entities_from(zid: &[u8]) -> EntityId {
+        Self::on_group(zid).0 >> 1
     }
 
     /// The id the transport carries for the session's own `id`, and the session's own for one the
@@ -410,6 +422,35 @@ mod tests {
             }
         }
         assert_eq!(request_id_of_word((0xFFFF << 16) | 0xFF) >> 24, 0);
+    }
+
+    /// Sessions whose zids differ in one byte, as a program that numbers its nodes gives them, count
+    /// their entities from places further apart than a session declares: whichever byte it is, of a
+    /// zid of any length, and whatever the others are. Turned red by a word the bytes are xored
+    /// into, which leaves two bytes ahead of the last a few ids apart, or by a start past the lower
+    /// half of the ids.
+    #[test]
+    fn sessions_named_by_number_count_their_entities_far_apart() {
+        for others in [0x00, 0x01, 0x5A, 0xA7, 0xFF] {
+            for len in 1..=16 {
+                for at in 0..len {
+                    let mut starts: alloc::vec::Vec<EntityId> = (0..=u8::MAX)
+                        .map(|named| {
+                            let mut zid = [others; 16];
+                            zid[at] = named;
+                            RequestNames::entities_from(&zid[..len])
+                        })
+                        .collect();
+                    starts.sort_unstable();
+                    let narrowest = starts.windows(2).map(|two| two[1] - two[0]).min();
+                    assert!(
+                        narrowest.is_some_and(|gap| gap > 65_536),
+                        "byte {at} of {len}, the others {others:#04x}: {narrowest:?}"
+                    );
+                    assert!(starts[255] <= EntityId::MAX / 2);
+                }
+            }
+        }
     }
 
     /// A row of the low 255 is named in one byte at its first generation and in two until its

@@ -1600,10 +1600,13 @@ pub unsafe extern "C" fn z_queryable_keyexpr(
 /// room for is held for that link, the query's Final after it, and the queries the link sends
 /// until it left are read and kept, each handed once the link owes nothing. The session holds at
 /// most eight such replies, or `MAX_PENDING_REPLIES` where that is fewer, together the bytes of
-/// one reply of `MAX_REPLY_PAYLOAD_BYTES`: one past them waits in this call for as long as the peer
-/// takes what it is sent, and is answered `_Z_ERR_TRANSPORT_TX_FAILED`, not sent, once it took
-/// nothing for the time a send waits before it closes. Where the wait would leave another link of the
-/// session with no thread to read it, it is answered so at once: to answer more there, keep the query
+/// one reply of `MAX_REPLY_PAYLOAD_BYTES`: one past them waits in this call, as a blocking message
+/// does whatever congestion control the get stated, for as long as the peer takes what it is sent, and
+/// is answered `_Z_ERR_TRANSPORT_TX_FAILED`, not sent, once it took nothing for the time a send waits
+/// before it closes; the next ones to that peer are answered so at once until it takes more. The
+/// session's other links are read meanwhile. It is answered so at once, with no wait, where the
+/// `callback-reply-waits` policy is off, in a step the program makes (`zext_session_step`), and where
+/// the build has no thread to read the other links with: to answer more there, keep the query
 /// (`z_query_clone`) and reply outside the callback.
 ///
 /// R311y562 — of `options`, `attachment`, `encoding`, `timestamp` AND
