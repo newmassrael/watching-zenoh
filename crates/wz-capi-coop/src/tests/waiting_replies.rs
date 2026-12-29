@@ -1079,6 +1079,8 @@ fn a_callbacks_reply_waits_behind_the_one_already_in_the_line() {
     use wz_capi_port::QueryRow;
     /// More replies than any form's link takes before one waits.
     const MOST: usize = 64;
+    /// What the callback's reply was answered, and how long it waited, once it has.
+    type Came = Arc<Mutex<Option<(Result<(), ReplyError>, u64)>>>;
     /// Turn the world, and so the session's read, at this wait for room and at each after it.
     fn turns_a_wait() {
         super::sim::turn_beside();
@@ -1093,7 +1095,7 @@ fn a_callbacks_reply_waits_behind_the_one_already_in_the_line() {
         declare(&engine, "demo/held/**", move |engine, _, row| {
             *into.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         });
-        let told: Arc<Mutex<Option<(Result<(), ReplyError>, u64)>>> = Arc::default();
+        let told = Came::default();
         let (into, clock) = (told.clone(), sim.clock());
         declare(&engine, "demo/behind/**", move |engine, query, row| {
             room_again(STAND_IN_AT);
