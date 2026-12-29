@@ -244,7 +244,8 @@ pub struct Reconnect {
     #[cfg(feature = "carries-peer-close-final")]
     pub after_peer_close: bool,
     /// How long each dial after a loss, and its handshake, may take, in milliseconds; `0`
-    /// gives it the open's timeout. In no byte where the build fixes the limit.
+    /// gives it the open's: its timeout, and no more than the connect timeout stated
+    /// ([`OpenRetry::For`]). In no byte where the build fixes the limit.
     pub attempt_timeout: crate::limits::ReconnectAttemptTimeoutMsHeld,
 }
 
@@ -603,7 +604,7 @@ pub enum OpenRetry {
     /// ([`OpenCounts`]); in zenoh-pico's each endpoint of the first round has as many from its own
     /// dial, so one that answers nothing takes none of the next one's time, and an open of `n`
     /// endpoints ends within `n` times them; and each of a later round of a session that goes on
-    /// without its endpoints has as many again.
+    /// without its endpoints, and each dialled after a loss, has as many again.
     For {
         /// The bound, in milliseconds.
         ms: u64,
@@ -1284,7 +1285,8 @@ enum DialBound {
     /// What is left of it since the open: a round after the first; and the whole of it for each
     /// endpoint again where the tries go on past it (`LinkData::outlasts_open`).
     Left,
-    /// None of it, once the link was up, and of the endpoints of a node looked up
+    /// None of what is left of it, once the link was up, a dial after a loss having the whole again
+    /// (`LinkData::has_its_time_again`), and none of it of the endpoints of a node looked up
     /// ([`UnicastLink::walk_over`]), which are dialled once it is found, however long that took.
     Unbound,
     /// None of it, of a face whose retry only paces its tries ([`UnicastLink::own_dial_time`]) and
@@ -1527,22 +1529,34 @@ impl LinkData {
         }
     }
 
+    /// Whether each endpoint dialled past the open has the time its retry has once more: one of a
+    /// session that goes on without it, and one dialled after a loss, for which nothing states another
+    /// time. Not in zenoh's dialect, whose dials past its connect have its transport's own timeout
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `.open_transport_unicast(peer.clone())`).
+    fn has_its_time_again(&self) -> bool {
+        #[cfg(feature = "link-settings")]
+        let own = self.dial_open_us.is_some();
+        #[cfg(not(feature = "link-settings"))]
+        let own = false;
+        let again = match self.bound {
+            DialBound::Left => self.outlasts_open(),
+            DialBound::Unbound => self.has_been_up && !own && self.stated_attempt_us() == 0,
+            DialBound::Each | DialBound::Own => false,
+        };
+        again && !self.times.counts.is_from_dial()
+    }
+
     /// When the time the open's retry gives an endpoint dialled at `now_us` is over, for its dial and
     /// the handshake after it: zenoh-pico's dialect gives each endpoint of the first round the whole
     /// of it, since zenoh-pico states that it tries the locators until that time expires and tries
     /// each at least once (`vendor/zenoh-pico/docs/config.rst` @
     /// `Zenoh-Pico tries them until one succeeds or the configured timeout expires.`). A session
-    /// that goes on past that time gives it to each endpoint of a later round too, so one that
-    /// answers nothing holds the next as long as it did in the first.
+    /// that goes on past that time gives it to each endpoint of a later round too, and after a loss,
+    /// so one that answers nothing holds the next as long as it did in the first.
     fn dial_end(&self, now_us: u64) -> u64 {
         match self.dial_bound() {
             DialBound::Each => now_us.saturating_add(self.times.retry.us()),
-            // Zenoh's dials past its connect have its transport's own timeout
-            // (`zenoh/src/net/runtime/orchestrator.rs` @
-            // `.open_transport_unicast(peer.clone())`).
-            DialBound::Left if self.outlasts_open() && !self.times.counts.is_from_dial() => {
-                now_us.saturating_add(self.times.retry.us())
-            }
+            _ if self.has_its_time_again() => now_us.saturating_add(self.times.retry.us()),
             DialBound::Left => self.open_end(),
             DialBound::Unbound | DialBound::Own => u64::MAX,
         }
@@ -1582,16 +1596,20 @@ impl LinkData {
         }
     }
 
-    /// What a dial after a loss is given: the endpoint's own attempt timeout where it states one,
-    /// the session's where that does, and the open's timeout otherwise.
-    fn attempt_us(&self) -> u64 {
+    /// The time stated of a dial after a loss, the endpoint's own over the session's; `0` where
+    /// neither states one.
+    fn stated_attempt_us(&self) -> u64 {
         let attempt_us = us_of_ms(self.times.attempt.get() as u64);
         #[cfg(feature = "link-times")]
         let attempt_us = self.dial_attempt_us.unwrap_or(attempt_us);
-        if attempt_us == 0 {
-            self.times.open_us
-        } else {
-            attempt_us
+        attempt_us
+    }
+
+    /// What a dial after a loss is given: the time stated of it, or the open's timeout.
+    fn attempt_us(&self) -> u64 {
+        match self.stated_attempt_us() {
+            0 => self.times.open_us,
+            attempt_us => attempt_us,
         }
     }
 
