@@ -51,7 +51,9 @@ pub enum Overflow {
     /// further past its share of the memory.
     EvictOldest,
     /// Refuse the new sample before it is sent, keeping every sample it holds: the put answers
-    /// [`PublishError::ExceedsCacheRoom`] and nothing goes out.
+    /// [`PublishError::ExceedsCacheRoom`] and nothing goes out. One put joins no more of the bytes free
+    /// between samples than its length asks, so one is refused too that found them in more pieces than
+    /// that, and what it joined is there for the next.
     RefuseNew,
 }
 
