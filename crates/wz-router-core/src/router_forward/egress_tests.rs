@@ -1944,6 +1944,32 @@ fn a_blocking_local_put_tells_what_its_destinations_links_made_of_it() {
     }
 }
 
+/// The same of a put whose payload lies in shared memory, which is sent inside its route. Turned red
+/// by a send made there that tells the span nothing (`local_publish::note`).
+#[cfg(all(feature = "transport-shm", target_os = "linux"))]
+#[test]
+fn a_blocking_local_put_of_shared_memory_tells_what_its_destinations_link_made_of_it() {
+    let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
+    let fwd =
+        RouterForwarder::with_clock_keyed(zid(0x01), clock_at(now), crate::route_cache::TEST_KEYS);
+    let mut options = PublishOptions::put();
+    options.qos = Some(QosLevel::DEFAULT.with_congestion(CongestionControl::Block));
+    let mut chunk = wz_shm_host::shm_buffer::IssuedBuffer::alloc(4).expect("a POSIX segment");
+    chunk.write(b"told");
+    let chunk = Arc::new(chunk);
+    let put = || fwd.publish_shm_with("demo/x", chunk.send_handle(), &options);
+
+    fwd.register(FaceId(1), &client_over(&RoomLink::new(false), zid(0xCD)));
+    subscribe(&fwd, FaceId(1));
+    let sends = put().expect("the put was built");
+    assert_eq!((sends.took, sends.failed), (true, None));
+
+    add_blocked_destination(&fwd, FaceId(2), zid(0xCC));
+    let sends = put().expect("the put was built");
+    let expired = Some(wz_session_core::send_wire_error::SendWireError::Expired);
+    assert_eq!((sends.took, sends.failed), (true, expired));
+}
+
 /// A put its session's own subscriber makes as it is called is no send of the put it was called
 /// for: that one tells what its own destinations' links made of it. Turned red by what a route
 /// owes and tells taken once the callbacks ran (`FaceRouter::publishing`).

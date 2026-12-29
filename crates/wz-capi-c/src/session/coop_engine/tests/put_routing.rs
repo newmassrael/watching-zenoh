@@ -82,3 +82,97 @@ fn a_subscriber_that_undeclared_receives_nothing_that_is_put_afterwards() {
         assert_eq!(heard.samples.load(SeqCst), 1, "{via:?}: once undeclared");
     });
 }
+
+/// Puts of a node whose one client reads nothing: one that waits for its room is told that no link
+/// had any, one that may be dropped is told nothing, and the node's own subscriber hears each.
+/// Turned red by `Session::routed_answer` answering either as the other, and by a put its router's
+/// links refused kept from the node's own subscribers (`Session::put_once`).
+#[cfg(all(feature = "router-node", feature = "time-base"))]
+#[test]
+fn a_nodes_put_its_client_has_no_room_for_is_answered_as_it_rides() {
+    use crate::publisher::{Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP};
+    use crate::result::Z_EGENERIC;
+
+    // More than a link holds of what its stream did not take, in every two puts.
+    const BYTES: usize = 60_000;
+    const PUTS: usize = 6;
+    let message = vec![7_u8; BYTES];
+    for (congestion, told) in [
+        (Z_CONGESTION_CONTROL_BLOCK, Z_EGENERIC),
+        (Z_CONGESTION_CONTROL_DROP, Z_OK),
+    ] {
+        let world = crate::sim_world::World::timed_by_looks(1);
+        let endpoint = format!("[\"{}\"]", crate::sim_world::World::locator(0));
+        let node = world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+                (
+                    "zext",
+                    r#"{ policies: { "tx-expiry-keeps-session": "on" } }"#.to_owned(),
+                ),
+            ],
+            "the node opens",
+        );
+        let client = world.opened(
+            &[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ],
+            "its client opens",
+        );
+        world.turns_to_rest();
+        let (at_client, own): (&'static Heard, &'static Heard) =
+            (Box::leak(Box::default()), Box::leak(Box::default()));
+        let subscribers = [
+            subscriber_of(&client, WANTED, at_client),
+            subscriber_of(&node, WANTED, own),
+        ];
+        // SAFETY: a local the default assigns whole.
+        let mut options = unsafe {
+            let mut options = std::mem::MaybeUninit::uninit();
+            crate::publisher::z_publisher_options_default(options.as_mut_ptr());
+            options.assume_init()
+        };
+        options.congestion_control = congestion;
+        let publisher = super::pair::publisher_under(&node, KEY, &mut options);
+        world.turns_to_rest();
+        world.stop_reading(&client);
+        let codes = [(); PUTS].map(|()| {
+            let mut payload = crate::abi::z_owned_bytes_t::null_value();
+            // SAFETY: every argument is a local of the test's, live for its call.
+            unsafe {
+                assert_eq!(
+                    crate::bytes::z_bytes_copy_from_buf(
+                        &mut payload,
+                        message.as_ptr(),
+                        message.len()
+                    ),
+                    Z_OK
+                );
+                let mut moved = crate::abi::z_moved_bytes_t { _this: payload };
+                crate::publisher::z_publisher_put(
+                    crate::publisher::z_publisher_loan(&publisher),
+                    &mut moved,
+                    std::ptr::null_mut(),
+                )
+            }
+        });
+        assert_eq!(codes[PUTS - 1], told, "{congestion}: {codes:?}");
+        assert_eq!(
+            own.samples.load(SeqCst),
+            PUTS,
+            "{congestion}: the node's own"
+        );
+        assert_eq!(
+            at_client.samples.load(SeqCst),
+            0,
+            "CONTROL: it reads nothing"
+        );
+        super::pair::undeclare_publisher(publisher);
+        for subscriber in subscribers {
+            undeclare_subscriber(subscriber);
+        }
+        world.end([client, node]);
+    }
+}
