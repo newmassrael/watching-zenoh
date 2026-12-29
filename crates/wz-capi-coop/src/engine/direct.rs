@@ -4577,14 +4577,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
         self.keep_at.store(at, Ordering::Relaxed);
     }
 
-    /// How long ago `began_us` was on the session's clock, for a wait that counted `waited_us` since:
-    /// the longer of the two. A platform's wait may take many times what it was asked for, as
-    /// Windows's of a millisecond does, and a program's clock may stand still while it waits in its
-    /// close.
-    pub(super) fn since_us(&self, began_us: u64, waited_us: u64) -> u64 {
-        self.now_us().saturating_sub(began_us).max(waited_us)
-    }
-
     /// How often a read read the clock here since the open ([`Self::now_us`]).
     #[cfg(all(test, feature = "std"))]
     pub(super) fn clock_reads(&self) -> usize {
@@ -5224,20 +5216,9 @@ pub(crate) struct HoldersWait {
     /// Whether the walk waits: not one whose own thread may hold a place or has no time to give.
     #[cfg(wz_close_waits_place)]
     waits: bool,
+    /// The clock of the wait, from the first place found held.
     #[cfg(wz_close_waits_place)]
-    begun: Option<BegunWait>,
-}
-
-/// A [`HoldersWait`] under way.
-#[cfg(wz_close_waits_place)]
-struct BegunWait {
-    /// The session's clock as the first place was found held, in microseconds.
-    since_us: u64,
-    /// That clock as the last wait began.
-    seen_us: u64,
-    /// Whether the last wait was ended by a wake, its length told by that clock alone.
-    woken: bool,
-    waited: wz_runtime_coop::session_drive::CloseClock,
+    begun: Option<wz_runtime_coop::session_drive::CloseClock>,
 }
 
 impl HoldersWait {
@@ -5267,32 +5248,21 @@ impl HoldersWait {
     /// tells how the wait ended ([`Self::waited`]).
     #[cfg(wz_close_waits_place)]
     fn left_us(&mut self, now_us: u64, bound_us: u64) -> Option<u64> {
-        let begun = self.begun.get_or_insert(BegunWait {
-            since_us: now_us,
-            seen_us: now_us,
-            woken: false,
-            waited: Default::default(),
-        });
-        // Wakes with the clock standing are counted, so none of them keeps the wait for good.
-        if core::mem::take(&mut begun.woken) && now_us == begun.seen_us {
-            begun.waited.waited(0);
-        }
-        begun.seen_us = now_us;
-        let gone_us = now_us
-            .saturating_sub(begun.since_us)
-            .max(begun.waited.now_us());
-        bound_us.checked_sub(gone_us).filter(|&left_us| left_us > 0)
+        let begun = self
+            .begun
+            .get_or_insert(wz_runtime_coop::session_drive::CloseClock::begun_at(now_us));
+        bound_us
+            .checked_sub(begun.at(now_us))
+            .filter(|&left_us| left_us > 0)
     }
 
     /// The wait begun by the last [`Self::left_us`] is over: `Some` with its length where it ran to
-    /// its end, `None` where a wake ended it.
+    /// its end, `None` where a wake ended it, which a clock that stands still counts a tick, so no
+    /// wakes keep the wait for good.
     #[cfg(wz_close_waits_place)]
     fn waited(&mut self, whole_us: Option<u64>) {
         if let Some(begun) = &mut self.begun {
-            match whole_us {
-                Some(us) => begun.waited.waited(us),
-                None => begun.woken = true,
-            }
+            begun.waited(whole_us.unwrap_or(0));
         }
     }
 }
@@ -15207,7 +15177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<T, SessionClosed> {
         #[cfg(wz_reads_out_beside)]
         if wz_runtime_coop::reading_out::any() {
-            wz_runtime_coop::reading_out::turn_each(None);
+            wz_runtime_coop::reading_out::turn_each(false);
         }
         #[cfg(wz_leaders)]
         crate::atomic::fence(Ordering::SeqCst);
@@ -15508,51 +15478,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether no row was left to a close under way (`Self::close_row`).
     #[cfg_attr(any(feature = "listen", feature = "group", wz_leaders), inline(never))]
     pub(crate) fn let_go_links(&self, read_us: u64, wait: &mut HoldersWait) -> bool {
+        use wz_runtime_coop::session_drive::{CloseClock, READ_OUT_TICK_US};
+        #[cfg(wz_reads_out_beside)]
+        let beside = self.reading_out.another_is_open();
+        #[cfg(not(wz_reads_out_beside))]
+        let beside = false;
+        let mut clock = CloseClock::begun_at(self.read_out_clock_us());
+        let whole = loop {
+            let since_us = clock.at(self.read_out_clock_us());
+            let over = since_us >= read_us;
+            #[cfg(any(feature = "listen", feature = "group"))]
+            let over = over || self.standing.expired();
+            let now_us = if over { u64::MAX } else { since_us };
+            let (whole, reads) = self.read_out_round(now_us, !beside, wait);
+            if !reads {
+                break whole;
+            }
+            #[cfg(wz_reads_out_beside)]
+            if beside {
+                self.reading_out.stand(self.due.now_us());
+                break whole;
+            }
+            // The peer may be one that stands, which ends its stream in its turns alone.
+            #[cfg(wz_reads_out_beside)]
+            if wz_runtime_coop::reading_out::any() {
+                wz_runtime_coop::reading_out::turn_each(false);
+            }
+            #[cfg(all(test, feature = "std"))]
+            self.takes.read_out_waits.fetch_add(1, Ordering::Relaxed);
+            clock.waited(READ_OUT_TICK_US);
+        };
+        #[cfg(wz_reads_out_beside)]
+        if !beside {
+            wz_runtime_coop::reading_out::wait_for_all();
+        }
+        whole
+    }
+
+    /// The session's clock as the peers of its closed links are read out by it.
+    #[inline]
+    fn read_out_clock_us(&self) -> u64 {
         #[cfg(any(feature = "listen", feature = "group"))]
         {
-            use wz_runtime_coop::session_drive::{CloseClock, READ_OUT_TICK_US};
-            #[cfg(wz_reads_out_beside)]
-            let beside = self.reading_out.another_is_open();
-            #[cfg(not(wz_reads_out_beside))]
-            let beside = false;
-            let mut clock = CloseClock::default();
-            let began_us = self.due.now_us();
-            let whole = loop {
-                let since_us = self.due.since_us(began_us, clock.now_us());
-                let now_us = if self.standing.expired() || since_us >= read_us {
-                    u64::MAX
-                } else {
-                    since_us
-                };
-                let (whole, reads) = self.read_out_round(now_us, !beside, wait);
-                if !reads {
-                    break whole;
-                }
-                #[cfg(wz_reads_out_beside)]
-                if beside {
-                    self.reading_out.stand(self.due.now_us());
-                    break whole;
-                }
-                // The peer may be one that stands, which ends its stream in its turns alone.
-                #[cfg(wz_reads_out_beside)]
-                if wz_runtime_coop::reading_out::any() {
-                    wz_runtime_coop::reading_out::turn_each(None);
-                }
-                #[cfg(all(test, feature = "std"))]
-                self.takes.read_out_waits.fetch_add(1, Ordering::Relaxed);
-                clock.waited(READ_OUT_TICK_US);
-            };
-            #[cfg(wz_reads_out_beside)]
-            if !beside {
-                wz_runtime_coop::reading_out::wait_for_all();
-            }
-            whole
+            self.due.now_us()
         }
-        // The one link's drop reads its peer out.
         #[cfg(not(any(feature = "listen", feature = "group")))]
         {
-            let _ = read_us;
-            self.close_rows(wait, |_, _| false)
+            self.lock_called().0.engine.clock.now_us()
         }
     }
 
@@ -15580,7 +15552,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A peer that stands closed on this thread reads in its turns alone.
         #[cfg(wz_reads_out_beside)]
         if wz_runtime_coop::reading_out::any() {
-            wz_runtime_coop::reading_out::turn_each(None);
+            wz_runtime_coop::reading_out::turn_each(false);
         }
         #[cfg(feature = "threads")]
         let seat = self.seat.sit_after_a_mark(self);
@@ -15639,7 +15611,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One round of `Self::let_go_links` at `now_us` since its first: whether no row was left to a
     /// close under way, and whether a link still reads its peer, or was left owing. With `waits` it waits a tick, on
     /// the first link that still reads: the turns of the others follow it.
-    #[cfg(any(feature = "listen", feature = "group"))]
     pub(super) fn read_out_round(
         &self,
         now_us: u64,
@@ -15667,11 +15638,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (whole, reads)
     }
 
-    /// A turn of a session that stands closed: the time since its close is its clock's, or the waits
-    /// made where that stood still for them, as a time base the program moves does (`CloseClock`).
+    /// A turn of a session that stands closed, on the clock of its close.
     #[cfg(wz_reads_out_beside)]
-    pub(super) fn read_out_standing(&self, waited_us: u64, waits: bool) -> bool {
-        let now_us = self.due.since_us(self.reading_out.since_us(), waited_us);
+    pub(super) fn read_out_standing(&self, waits: bool) -> bool {
+        let now_us = self.reading_out.now_us(self.due.now_us());
         self.read_out_round(now_us, waits, &mut HoldersWait::none())
             .1
     }
@@ -15681,7 +15651,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// links ended has rows a program's put or its close may be writing on beside this walk: where
     /// a link's send half keeps no hold of its own, the session's send lock, which each of those is
     /// made under, keeps the turn apart from them.
-    #[cfg(any(feature = "listen", feature = "group"))]
     #[inline]
     fn read_out_turn(
         &self,
@@ -15715,7 +15684,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A turn that reads the peer out ends the link's stream, so it is made once the Close is
             // written; the places are let go of before it, as it may wait.
-            #[cfg(all(wz_close_waits_place, any(feature = "listen", feature = "group")))]
+            #[cfg(wz_close_waits_place)]
             if !self.standing.closes() && self.places_to_close(face, wait).is_none() {
                 continue;
             }
@@ -26106,16 +26075,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.driven_read_armed() {
             return;
         }
-        let began_us = self.due.now_us();
-        let (mut left_us, mut waited_us) = (read_us, 0u64);
+        let mut clock = wz_runtime_coop::session_drive::CloseClock::begun_at(self.due.now_us());
+        let mut left_us = read_us;
         // A close that gives no time finds the seat free where no reader is in its way, and then reads
         // the peers out itself, each to its link's own due.
         let given_us = |left_us: u64| if left_us == 0 { u64::MAX } else { left_us };
         while !self.let_go_link(given_us(left_us), wait) && left_us > 0 {
             let look_us = left_us.min(READER_LOOK_US);
             super::sleep_us(look_us);
-            waited_us = waited_us.saturating_add(look_us);
-            left_us = read_us.saturating_sub(self.due.since_us(began_us, waited_us));
+            clock.waited(look_us);
+            left_us = read_us.saturating_sub(clock.at(self.due.now_us()));
             if left_us == 0 {
                 self.raise(Standing::EXPIRED);
             }

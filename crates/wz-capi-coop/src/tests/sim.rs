@@ -311,7 +311,7 @@ impl SetClock {
         self.advance_us(ms.saturating_mul(1000));
     }
 
-    fn advance_us(&self, us: u64) {
+    pub(super) fn advance_us(&self, us: u64) {
         self.0.fetch_add(us, Ordering::SeqCst);
     }
 
@@ -640,7 +640,7 @@ struct NetState {
     closes_as_tcp: bool,
     /// Whether a stream reset takes from its peer what that peer had not read, though its stack had
     /// it (`Sim::reset_takes_unread`).
-    #[cfg(all(feature = "listen", feature = "push"))]
+    #[cfg(feature = "push")]
     reset_takes_unread: bool,
     /// How often a stream was read, whether or not anything waited on it (`Sim::stream_reads`).
     stream_reads: usize,
@@ -1366,7 +1366,7 @@ impl NetState {
             .map(|end| (end.ended, end.other))
             .ok_or(StreamReset)?;
         // The stack takes the bytes, and the reset that answers them takes what this end had unread.
-        #[cfg(all(feature = "listen", feature = "push"))]
+        #[cfg(feature = "push")]
         if self.reset_takes_unread && !self.streams.contains_key(&other) {
             self.reset_stream(id);
             return Ok(bytes.len());
@@ -1494,7 +1494,7 @@ impl NetState {
         if let Some(end) = self.streams.get_mut(&id) {
             end.shut = true;
         }
-        #[cfg(all(feature = "listen", feature = "push"))]
+        #[cfg(feature = "push")]
         if self.reset_takes_unread {
             let other = self.streams.get(&id).map(|end| end.other);
             if let Some(other) = other.and_then(|other| self.streams.get_mut(&other)) {
@@ -1516,7 +1516,7 @@ impl NetState {
     }
 
     /// Reset the stream end `id`: what waited there is gone, and a read of it fails.
-    #[cfg(all(feature = "listen", feature = "push"))]
+    #[cfg(feature = "push")]
     fn reset_stream(&mut self, id: usize) {
         if let Some(end) = self.streams.get_mut(&id) {
             end.inbox.clear();
@@ -1558,7 +1558,7 @@ impl NetState {
 
     /// Let go of the stream end `id`: its stream is ended, and the address it held is free.
     fn release_stream(&mut self, id: usize) {
-        #[cfg(all(feature = "listen", feature = "push"))]
+        #[cfg(feature = "push")]
         if self.reset_takes_unread {
             let unread = self
                 .streams
@@ -2474,7 +2474,7 @@ fn run_beside_stream_write() {
 /// Run what the test set beside the waits of a stream for its peer's input
 /// (`Sim::beside_stream_waits`), on the waiter's thread, with nothing of the world borrowed while it
 /// runs.
-#[cfg(all(feature = "listen", feature = "push"))]
+#[cfg(feature = "push")]
 fn run_beside_stream_wait() {
     let Some(mut beside) = WORLD.with(|world| world.beside_waits.borrow_mut().take()) else {
         return;
@@ -2486,7 +2486,7 @@ fn run_beside_stream_wait() {
 /// Have the peer whose stream end is bound at `at` send a KeepAlive, where no borrow of the
 /// simulation reaches: inside what a test set beside a wait (`Sim::beside_stream_waits`). Nothing
 /// where that end is gone.
-#[cfg(all(feature = "listen", feature = "push"))]
+#[cfg(feature = "push")]
 pub(super) fn speak_beside(at: SocketAddr) {
     // A stream's unit is led by its length, two bytes little-endian.
     const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
@@ -3901,13 +3901,13 @@ impl StreamSocket for SimStream {
     // and is counted.
     fn wait_readable(&self, _timeout_ms: c_int) {
         self.net.state().stream_waits += 1;
-        #[cfg(all(feature = "listen", feature = "push"))]
+        #[cfg(feature = "push")]
         uncounted(run_beside_stream_wait);
     }
 
     // The peer's stack has every byte as it is written, where the test asks what a reset takes; and
     // nothing tells elsewhere.
-    #[cfg(all(feature = "listen", feature = "push"))]
+    #[cfg(feature = "push")]
     fn holds_sent(&self) -> bool {
         !self.net.state().reset_takes_unread
     }
@@ -4246,7 +4246,7 @@ struct World {
     beside_writes: RefCell<Option<Box<dyn FnMut()>>>,
     /// What the test runs inside each wait of a stream for its peer's input
     /// (`Sim::beside_stream_waits`).
-    #[cfg(all(feature = "listen", feature = "push"))]
+    #[cfg(feature = "push")]
     beside_waits: RefCell<Option<Box<dyn FnMut()>>>,
     /// Whether the seat of a team the world drives is in a turn (`Sim::hand_team`).
     #[cfg(all(
@@ -6283,14 +6283,14 @@ impl Sim {
     /// what it holds for its program, as Windows's does: a shutdown ends what its end sends alone,
     /// each byte written is acknowledged at once, and what a peer sends to an end let go of resets
     /// the peer's, whose unread bytes are gone.
-    #[cfg(all(feature = "listen", feature = "push"))]
+    #[cfg(feature = "push")]
     pub(super) fn reset_takes_unread(&self) {
         self.net.state().reset_takes_unread = true;
     }
 
     /// Run `beside` inside each wait a stream makes for its peer's input, which takes no time of its
     /// own: what the rest of the world does meanwhile. What it holds is let go of with the world.
-    #[cfg(all(feature = "listen", feature = "push"))]
+    #[cfg(feature = "push")]
     pub(super) fn beside_stream_waits(&self, beside: impl FnMut() + 'static) {
         WORLD.with(|world| *world.beside_waits.borrow_mut() = Some(Box::new(beside)));
     }
@@ -7843,7 +7843,7 @@ impl Drop for Sim {
                 world.beside.borrow_mut().take(),
                 world.beside_receive.borrow_mut().take(),
                 world.beside_drop.borrow_mut().take(),
-                #[cfg(all(feature = "listen", feature = "push"))]
+                #[cfg(feature = "push")]
                 world.beside_waits.borrow_mut().take(),
             )
         });
