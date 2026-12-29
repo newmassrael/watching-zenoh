@@ -11174,12 +11174,21 @@ const _: () = assert!(LinksSoFar::NoneUp as u8 == 0);
 /// group joined is one while it is up; one that only listens holds its own before its port listens
 /// ([`LinksSoFar::PortsAlone`]). The faces are read by the count of those that stand (`FacesStanding`), which
 /// each move of a face's facts keeps, so no reader walks them.
+#[inline(always)]
+fn transport_under<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+) -> bool {
+    transport_over(state, state.engine.standing.count())
+}
+
+/// [`transport_under`] with `standing` of the faces counted as standing.
 // Out of line where ports or groups are read for it, which each take that asks carried whole; the
 // count of the faces alone is less than a call.
 #[cfg_attr(any(feature = "listen", feature = "group"), inline(never))]
 #[cfg_attr(not(any(feature = "listen", feature = "group")), inline(always))]
-fn transport_under<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+fn transport_over<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
+    standing: usize,
 ) -> bool {
     match state.engine.links_so_far {
         LinksSoFar::CameUp if state.engine.config.whatami != WhatAmI::Client => return true,
@@ -11187,7 +11196,6 @@ fn transport_under<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         LinksSoFar::PortsAlone => return true,
         _ => {}
     }
-    let standing = state.engine.standing.count();
     #[cfg(feature = "group")]
     let standing = standing.saturating_add(groups_up(&state.faces));
     state.engine.transport.holds_transport(standing)
@@ -11205,13 +11213,33 @@ fn refuses_unlinked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
         && !transport_under(state)
 }
 
-/// Whether a link of the session `state` is the take of came up, the session holds no transport now
-/// and it refuses a write for want of one ([`refuses_unlinked`]).
+/// Whether a declaration of the session `state` is the take of has lost the links it would be told
+/// on: one came up, no transport is held now over a face a declaration reaches, and the
+/// `send-without-link` policy refuses a write for want of one. The one rule of a link that is gone
+/// and of one that refused a change or ended under one, whose end the session has yet to read: a
+/// client's declaration made then would be told to nobody before the next link.
 #[inline(always)]
 fn links_lost<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
 ) -> bool {
-    state.engine.links_so_far == LinksSoFar::CameUp && refuses_unlinked(state)
+    state.engine.links_so_far == LinksSoFar::CameUp
+        && wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
+        && state.engine.policy.send_without_link().refuses_unlinked()
+        // Any other session's transport stands past its links, so its faces are not walked.
+        && state.engine.config.whatami == WhatAmI::Client
+        && !transport_over(state, faces_reached(state))
+}
+
+/// How many of the faces that stand a declaration made now reaches (`Replay::admits_changes`):
+/// each, but for one whose link refused a change or ended under one.
+fn faces_reached<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+) -> usize {
+    state
+        .faces
+        .placed()
+        .filter(|(_, place)| FaceRec::facts(place).is_some() && place.replay.admits_changes())
+        .count()
 }
 
 /// Whether the session delivers to its own entities of `plane`'s kind: its subscribers and its
@@ -19701,9 +19729,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a declaration made now cannot be told to the session's links: a client whose link
-    /// came up once and was lost holds no transport, and its `send-without-link` policy refuses
-    /// such a send, as zenoh-pico's client refuses every declaration it cannot send once its
-    /// transport is cleared (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// came up once and was lost, or refused a change and is about to be, holds no transport, and
+    /// its `send-without-link` policy refuses such a send, as zenoh-pico's client refuses every
+    /// declaration it cannot send once its transport is cleared
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`). A session whose link never came up keeps the
     /// declaration and tells it to the link that comes up. Not counted among the writes not sent.
     pub fn declaration_unlinked(&self) -> bool {
@@ -22619,7 +22648,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(LegFate::Took) => {}
                     Some(LegFate::TookNothing) => {
                         if leg.excludes(at) {
-                            self.leg_refused(face, at);
+                            self.leg_refused(face, at, false);
                         }
                     }
                     None => {
@@ -23240,10 +23269,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The key goes with the ask that names it, once the history is handed: an entity the
                 // history's callback declares on it tells it first. A client tells it now, as its one
                 // link's refusal of it fails the declaration whole.
-                if owes
-                    && CoopTables::<Abi>::TOLD_KEPT
-                    && !replay::fails_whole(true, core.engine.config.whatami)
-                {
+                if owes && CoopTables::<Abi>::TOLD_KEPT && !core.engine.fails_whole(true) {
                     tables_mut(&mut core.app).untell_keyexprs(&made.told);
                     *held = core::mem::take(&mut made.told);
                 }
@@ -23729,7 +23755,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if let (Some(id), Some(_)) = (own_id, &taken) {
                     counted = self.counts_own_token(id, None);
                 }
-                unsent = legs.retraction_unsent(core.engine.config.whatami);
+                unsent = legs.retraction_unsent(core.engine.fails_whole(true));
                 #[cfg(all(feature = "router", feature = "open-plan"))]
                 retired.extend(core.engine.aggregation.take_retired());
                 // A row that stood in no slot changed nothing more; a listener that counted one that
