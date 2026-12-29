@@ -4339,6 +4339,11 @@ pub(crate) struct Takes {
     /// between two of the issue's holds.
     #[cfg(all(feature = "query", feature = "std"))]
     pub(crate) mid_issue: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
+    /// Set by a test: what a look that found the first dials answered runs once before it notes the
+    /// opening over (`Session::settle_opening`), with no lock held, as another thread may ask a get
+    /// then.
+    #[cfg(all(feature = "query", feature = "std"))]
+    pub(crate) opening_settles: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// Set by a test: what a send whose first pass found no room runs once before it looks for what
     /// held it back (`Session::passes_until_room`), with nothing held, as another thread may write
     /// a face the list it is owed then.
