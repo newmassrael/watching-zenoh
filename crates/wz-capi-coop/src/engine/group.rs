@@ -168,7 +168,6 @@ type MemberColumns = wz_runtime_coop::reassembly_rx::SessionMemberRow<
         crate::arena::LinkCellFlag,
     >>::OwnChains,
     MemberToldColumn,
-    { cfg!(feature = "declare") },
 >;
 
 /// What each row of a group's member table keeps of its member for the session's watchers of its
@@ -4764,6 +4763,11 @@ fn member_row(sender: u64) -> Option<usize> {
     usize::try_from(sender).ok()?.checked_sub(1)
 }
 
+/// The tag the records of the member in row `row` are handed under: what [`member_row`] reads.
+pub(super) fn member_tag(row: usize) -> Option<u64> {
+    u64::try_from(row).ok()?.checked_add(1)
+}
+
 /// What a group's read notes each event of the group's session against before it is handed out,
 /// as only a group's events ask: the asks of its members, and its members.
 pub(super) struct GroupNotes<
@@ -4847,6 +4851,14 @@ impl<
         }
     }
 
+    /// The tags of the member that sends from `addr` and of the other address its node stands at,
+    /// where it stands at one (`MulticastDispatcher::row_beside`). Under the session's lock.
+    pub(super) fn beside(&self, addr: core::net::SocketAddr) -> Option<(u64, u64)> {
+        let table = self.member_table()?;
+        let row = table.row_of(addr)?;
+        Some((member_tag(row)?, member_tag(table.row_beside(row)?)?))
+    }
+
     /// Whether the member whose records are handed under the tag `sender` had been let go of while
     /// it stood, and was met again (`MulticastDispatcher::returned_at`). Under the session's lock.
     #[cfg(feature = "liveliness")]
@@ -4901,14 +4913,6 @@ impl<
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
             table.note_unread(row);
         }
-    }
-
-    /// Whether the declarations of the member whose records are handed under the tag `sender` are in
-    /// doubt since it moved (`MulticastDispatcher::in_doubt_at`). Under the session's lock.
-    pub(super) fn in_doubt(&self, sender: u64) -> bool {
-        member_row(sender)
-            .zip(self.member_table())
-            .is_some_and(|(row, table)| table.in_doubt_at(row))
     }
 
     /// Whether what the member whose records are handed under the tag `sender` says in answer to an
