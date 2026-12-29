@@ -114,8 +114,8 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::datagram_peer::PeerBinding;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LinkSubject, RoomAnswer,
-    RoomWait, TxLent, TxSlot, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
+    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LinkSubject, LostCause,
+    RoomAnswer, RoomWait, TxLent, TxSlot, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
@@ -444,6 +444,9 @@ struct Listening {
 /// Why a stream of the world's network failed a call: it has ended, so it takes no more bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StreamReset;
+
+/// What the world's hosts number a failed stream by: Linux's `ECONNRESET`.
+const ECONNRESET: i32 = 104;
 
 /// A fault the network puts on a dialled stream (`Sim::fault_stream_from`).
 #[cfg(all(
@@ -3905,6 +3908,10 @@ impl StreamSocket for SimStream {
     type Error = StreamReset;
     type Carried = wz_runtime_coop::erased_socket::Present;
 
+    fn lost_cause_of(StreamReset: &StreamReset) -> LostCause {
+        LostCause::OsError(ECONNRESET)
+    }
+
     const WRITES_NOW: bool = true;
 
     fn ends(&self) -> StreamEnds<'_> {
@@ -4129,6 +4136,10 @@ pub(super) struct RecordStream {
 impl StreamSocket for RecordStream {
     type Error = StreamReset;
     type Carried = wz_runtime_coop::erased_socket::Present;
+
+    fn lost_cause_of(StreamReset: &StreamReset) -> LostCause {
+        LostCause::OsError(ECONNRESET)
+    }
 
     fn ends(&self) -> StreamEnds<'_> {
         self.below.ends()

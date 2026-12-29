@@ -466,10 +466,6 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
         actions: super::LinkHandle<C, K>,
         wake: super::direct::RowWake,
     ) -> GroupTx<K, C> {
-        #[cfg(feature = "call-cause")]
-        actions.name_link_slot(super::link_sets::slot_of(super::link_sets::group(
-            self.row().facts().answering.group,
-        )));
         GroupTx {
             actions,
             // SAFETY: the row lies in the session's table of groups, where the open made it, and

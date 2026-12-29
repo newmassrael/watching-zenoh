@@ -11015,7 +11015,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     params,
                     #[cfg(feature = "threads")]
                     ringer,
-                    |actions| group.send_part(actions, wake),
+                    |actions| {
+                        #[cfg(feature = "call-cause")]
+                        if let Some(nth) = super::group::NthGroup::at_place(at) {
+                            actions.name_link_slot(super::link_sets::slot_of(
+                                super::link_sets::group(nth),
+                            ));
+                        }
+                        group.send_part(actions, wake)
+                    },
                 )
             },
         );
