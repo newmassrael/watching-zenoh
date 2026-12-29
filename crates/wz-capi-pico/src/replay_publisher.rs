@@ -1370,13 +1370,29 @@ impl Shared {
         node: *mut zext_after_answer_t,
     ) -> ZResult {
         let share = Arc::into_raw(Arc::clone(self));
-        // Counted before the session has it, whose run of it may come at once.
-        self.runs_owed.fetch_add(1, Ordering::SeqCst);
         let code = crate::ffi::aside(|| zext_interface_after_answer(query, node));
         if code != Z_OK {
             // Refused: the share is this one's again.
-            self.runs_owed.fetch_sub(1, Ordering::SeqCst);
             drop(Arc::from_raw(share));
+        }
+        code
+    }
+
+    /// [`Self::runs_after`] of a node that takes a place of the queries the session waits for, which its
+    /// run counts off: any but a [`Lane`]'s, which stands for its link.
+    ///
+    /// # Safety
+    /// As [`Self::runs_after`]'s.
+    unsafe fn owes_run(
+        self: &Arc<Self>,
+        query: *const z_loaned_query_t,
+        node: *mut zext_after_answer_t,
+    ) -> ZResult {
+        // Counted before the session has it, whose run of it may come at once.
+        self.runs_owed.fetch_add(1, Ordering::SeqCst);
+        let code = self.runs_after(query, node);
+        if code != Z_OK {
+            self.runs_owed.fetch_sub(1, Ordering::SeqCst);
         }
         code
     }
@@ -1390,7 +1406,7 @@ impl Shared {
     unsafe fn end(self: &Arc<Self>, query: *const z_loaned_query_t, told: Told) -> Settled {
         let whole = told.is_whole();
         let node = if whole { &self.after } else { &self.short };
-        if self.runs_after(query, node.get()) != Z_OK {
+        if self.owes_run(query, node.get()) != Z_OK {
             self.end_answer(!whole);
             self.place_left();
         }
@@ -1513,7 +1529,7 @@ impl Shared {
         }
         if !told.is_whole() {
             // Refused where the link is gone, or past what a session waits for: the cache knows.
-            if self.runs_after(query, self.gives_up.get()) != Z_OK {
+            if self.owes_run(query, self.gives_up.get()) != Z_OK {
                 self.place_left();
             }
         }
@@ -1526,7 +1542,7 @@ impl Shared {
     /// # Safety
     /// `query` is a live loaned query.
     unsafe fn tells_of_room(self: &Arc<Self>, query: *const z_loaned_query_t) -> bool {
-        match self.runs_after(query, self.room.get()) {
+        match self.owes_run(query, self.room.get()) {
             // Refused as waited for already: another link's room came first, and this one's comes yet.
             Z_OK | Z_EINVAL => true,
             ZEXT_ERR_BUSY => {
@@ -3053,7 +3069,7 @@ mod tests {
                 for (at, query) in queries.into_iter().enumerate() {
                     if at == 1 {
                         assert_eq!(
-                            shared.runs_after(query.loan(), shared.room.get()),
+                            shared.owes_run(query.loan(), shared.room.get()),
                             ZEXT_ERR_BUSY,
                             "CONTROL: the session has no place for the room"
                         );
@@ -3108,7 +3124,7 @@ mod tests {
                     finals.push((of, settled));
                 }
                 assert_eq!(
-                    shared.runs_after(query.loan(), shared.room.get()),
+                    shared.owes_run(query.loan(), shared.room.get()),
                     ZEXT_ERR_BUSY,
                     "CONTROL: the session has no place for the room"
                 );
