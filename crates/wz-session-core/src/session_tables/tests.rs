@@ -6039,14 +6039,18 @@ fn a_reply_with_no_room_to_wait_is_told_of_at_the_gets_end() {
 
 /// A get is told at its end that a reply was lost where a face that owes it an answer lost one, and is
 /// not where that was no answer to it: of another kind, or of a face it was not asked of, or one that
-/// ended its answer already. Turned red by a loss that asks nothing of the get's row
+/// ended its answer already; and so is one asked under a narrow id. Turned red by a loss that asks
+/// nothing of the get's row, or that reads the row the id's word names alone
 /// (`SessionTables::lose_reply`).
 #[cfg(feature = "storage-profile")]
 #[test]
 fn a_get_is_told_of_a_reply_lost_by_a_face_that_owes_it() {
-    let told = |answers, at| {
+    let told = |narrow, answers, at| {
         let mut tables = keys_open(latched_tables());
-        let get = tables
+        if narrow {
+            tables.keep_requests_to(crate::wire_id::RequestIdBits::Eight);
+        }
+        let begun = tables
             .begin_get(
                 PendingGetAsk {
                     kind: GetKind::Query,
@@ -6056,12 +6060,14 @@ fn a_get_is_told_of_a_reply_lost_by_a_face_that_owes_it() {
                 },
                 latched(1),
             )
-            .unwrap()
-            .handle;
+            .unwrap();
+        let get = begun.handle;
+        let named = get_of_request(begun.asked).expect("an id that names a row");
+        assert_eq!(named != get, narrow, "CONTROL: the id its row makes");
         assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
-        tables.lose_reply(get, answers, at, None);
+        tables.lose_reply(named, answers, at, None);
         assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Over));
-        tables.lose_reply(get, GetKind::Query, ASKED_AT, None);
+        tables.lose_reply(named, GetKind::Query, ASKED_AT, None);
         let claim = tables.take_ended_gets().expect("the get ended");
         let taken = tables
             .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
@@ -6071,10 +6077,12 @@ fn a_get_is_told_of_a_reply_lost_by_a_face_that_owes_it() {
             .map(|reply| flat_bytes(&reply.payload))
     };
     let lost = crate::session_tables::get_row::MAY_TELL_CUT.then(|| b"Reply lost".to_vec());
-    assert_eq!(told(GetKind::Query, ASKED_AT), lost);
-    assert_eq!(told(GetKind::Query, ASKED_AT + 1), None);
-    #[cfg(feature = "liveliness-get")]
-    assert_eq!(told(GetKind::Snapshot, ASKED_AT), None);
+    for narrow in [false, true] {
+        assert_eq!(told(narrow, GetKind::Query, ASKED_AT), lost, "{narrow}");
+        assert_eq!(told(narrow, GetKind::Query, ASKED_AT + 1), None);
+        #[cfg(feature = "liveliness-get")]
+        assert_eq!(told(narrow, GetKind::Snapshot, ASKED_AT), None);
+    }
 }
 
 /// A get of a claim a call of which runs is not taken but left to that call: its row stands, what it
