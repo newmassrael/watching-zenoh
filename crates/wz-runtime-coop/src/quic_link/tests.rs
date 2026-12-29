@@ -124,6 +124,10 @@ impl StreamSocket for TestConnection {
         self.due.get()
     }
 
+    fn keeps_timer(&self) -> bool {
+        true
+    }
+
     fn wait_readable(&self, _timeout_ms: c_int) {}
 
     fn try_read_by(
@@ -337,6 +341,11 @@ impl SessionLinks for NoLinks {
     type Listener = crate::session_drive::NoListener<crate::session_drive::HeapBody>;
     type Waits = NoWaits;
 
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        // Not what a stack that joins no group says, so that who answered is told.
+        crate::group_transport::GroupsApart::ByAddress
+    }
+
     fn waits(&self) -> NoWaits {
         NoWaits
     }
@@ -386,6 +395,16 @@ fn quic(streams: QuicStreams) -> Locator {
 
 fn links(open: &TestOpen) -> QuicLinks<NoLinks, TestOpen> {
     QuicLinks::new(NoLinks::default(), open.clone())
+}
+
+/// The links tell groups apart by what the stack beside them does. Turned red by links that answer
+/// for themselves.
+#[test]
+fn the_links_tell_groups_apart_as_the_stack_beside_does() {
+    assert_eq!(
+        links(&TestOpen::default()).groups_apart(),
+        crate::group_transport::GroupsApart::ByAddress
+    );
 }
 
 /// The text a link reports as the end it writes to.
@@ -877,6 +896,7 @@ fn a_link_its_owner_waits_on_reports_its_connections_next_timer() {
     assert_eq!(dialled.pump().step_due_ms(), None);
     open.0.due.set(Some(7));
     assert_eq!(dialled.pump().step_due_ms(), Some(7));
+    assert!(dialled.pump().keeps_timer(), "a link asked for its timer");
 }
 
 /// A listener reports when its endpoint's timers next come due, which a handshake under way on

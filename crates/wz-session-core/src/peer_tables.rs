@@ -288,12 +288,12 @@ impl<P: Storage> PeerTables<P> {
         TableViewMut::from_set(&mut self.subscribers, SetLent::new(&self.keys, face))
     }
 
-    /// Read the peer's ids of the build's key table as `event` tells, where it is the receive's
+    /// Read the ids the peer declared no key by as `event` tells, where it is the receive's
     /// report of the link these tables read (`IterationEvent::KeyTable`); any other event leaves
     /// them. The one way the tables learn it: every fan of a link's events into them takes each
     /// event here first (`SlotObserverOf::dispatch_event_among`), and an engine that hands a
     /// face's events apart hands them here (`FaceRow::follow_link`).
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     pub fn follow_link(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
         self.subscribers.follow_link(event);
     }
@@ -495,8 +495,8 @@ unsafe impl<P: crate::bounded::ZeroTables> ZeroEmpty for PeerTables<P> {}
 pub const PEER_TABLE_LINES: usize = 1;
 
 /// The lines a plan lends one [`PeerTables`] of the lent policy, at most: its own lines and the
-/// line of the rows of the queries answered ([`PeerTables::finals_place`]).
-pub const LENT_PEER_TABLE_LINES: usize = PEER_TABLE_LINES + 1;
+/// lines of the rows of the queries answered ([`PeerTables::finals_places`]).
+pub const LENT_PEER_TABLE_LINES: usize = PEER_TABLE_LINES + 2;
 
 impl PeerRows {
     /// The counts the lines of the tables' description are lent ([`PeerTables::lend_rows`]).
@@ -514,9 +514,14 @@ impl<P: crate::bounded::LaidOut> PeerTables<P> {
         RegionLines::EMPTY.keys_at(at.wrapping_add(core::mem::offset_of!(Self, keys)))
     }
 
-    /// The line that lends the rows of the queries answered, the tables at `at`: for every plan.
-    pub const fn finals_place(at: usize) -> crate::bounded::SeqPlace {
-        FinalHolds::<P>::place(at.wrapping_add(core::mem::offset_of!(Self, finals)))
+    /// The lines that lend the rows of the queries answered and those of the replies refused of them,
+    /// the tables at `at`: for every plan.
+    pub const fn finals_places(at: usize) -> [crate::bounded::SeqPlace; 2] {
+        let finals = at.wrapping_add(core::mem::offset_of!(Self, finals));
+        [
+            FinalHolds::<P>::place(finals),
+            FinalHolds::<P>::refused_place(finals),
+        ]
     }
 }
 
@@ -524,9 +529,13 @@ impl PeerTables<Lent> {
     /// The description of tables of the lent policy, the region's of the same tables and stages:
     /// the lines [`Self::lend_rows`] lends and [`Self::arena_bytes`] counts, from the tables'
     /// start.
-    const LINES: RegionLines<LENT_PEER_TABLE_LINES> = RegionLines::EMPTY
-        .with(&Self::places(0), 0)
-        .seq(Self::finals_place(0));
+    const LINES: RegionLines<LENT_PEER_TABLE_LINES> = {
+        let [finals, refused] = Self::finals_places(0);
+        RegionLines::EMPTY
+            .with(&Self::places(0), 0)
+            .seq(finals)
+            .seq(refused)
+    };
 
     /// Empty tables, for a peer that has said nothing yet, the rows of each table `rows` states
     /// lent from `arena`, the keys of every row kept in `keys`, the session's key arena, which
@@ -2990,7 +2999,7 @@ mod lent_tests {
         let tables = PeerTables::<Lent>::lent(&mut memory, keys, rows, &SessionLimits::defaults())
             .expect("the arena has the rows");
         let lines = PeerTables::<Lent>::LINES;
-        assert_eq!(lines.seq_lines().len(), 1, "the Finals' one line");
+        assert_eq!(lines.seq_lines().len(), 2, "the Finals' two lines");
         assert!(lines
             .seq_lines()
             .iter()

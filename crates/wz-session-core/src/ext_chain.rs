@@ -869,14 +869,15 @@ impl ChainHeaders for Vec<ExtEntryOwned> {
 /// identity a reader tells it by (`crate::ext_header::ext_eid`, upstream's `iext::eid`) and
 /// whether this build reads it: the patch level, the remote bound and the region name always,
 /// the others where a feature of the build reads them or the passive tracker is built, and the
-/// digest of the key table where the build was made with one.
+/// digests of the key table and of the dictionary where the build has either.
 ///
 /// A row is an extension, not a place: the patch level (`init::ext::Patch`) and the remote
 /// bound (`open::ext::RemoteBound`) are two extensions of one identity, `zextz64!(0x7, false)`,
 /// and the keeper holds one entry per identity ([`RECEIVED_EXT_KINDS`]).
 #[cfg(feature = "session-slot")]
 const RECEIVED_EXTENSIONS: [(u8, bool);
-    12 + cfg!(all(feature = "static-key-ids", feature = "codec-init-body")) as usize] = {
+    12 + cfg!(all(feature = "static-key-ids", feature = "codec-init-body")) as usize
+        + cfg!(all(feature = "shared-key-ids", feature = "codec-init-body")) as usize] = {
     use crate::ext_header::establishment_ext_id as id;
     use crate::ext_header::{ext_identity, EXT_ENC_UNIT, EXT_ENC_Z64, EXT_ENC_ZBUF};
     let qos = cfg!(feature = "transport-qos") || PASSIVE_READS_EVERY_OFFER;
@@ -921,6 +922,9 @@ const RECEIVED_EXTENSIONS: [(u8, bool);
         // made with one.
         #[cfg(all(feature = "static-key-ids", feature = "codec-init-body"))]
         (ext_identity(id::KEY_TABLE, false, EXT_ENC_Z64), true),
+        // wz's own digest of the key-id dictionary, a z64 at 0xE (`crate::extkeytable`).
+        #[cfg(all(feature = "shared-key-ids", feature = "codec-init-body"))]
+        (ext_identity(id::DICTIONARY, false, EXT_ENC_Z64), true),
     ]
 };
 

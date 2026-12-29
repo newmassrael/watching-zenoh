@@ -480,6 +480,14 @@ pub enum IterationEvent<'a, 'f> {
     /// ended (`crate::multicast_dispatch::MulticastDispatcher::ends_ask`), no member owing it an
     /// answer. Ungated, as the others. `Copy`.
     MulticastPeerReturned,
+    /// A group's member was met at another address (`crate::multicast_dispatch::JoinOutcome::Moved`):
+    /// the host marks what the member of this tag declared unheard, and sends it the JOIN owed.
+    /// Ungated, as the others. `Copy`.
+    MulticastPeerMoved(u64),
+    /// The member of this tag did not say again, in a lease since it moved, what is marked of it
+    /// (`crate::multicast_dispatch::MulticastDispatcher::takes_unsaid`): the host lets go of that.
+    /// Ungated, as the others. `Copy`.
+    MulticastPeerUnsaid(u64),
     /// A node's JOIN was turned away for want of a row in the group's member table
     /// (`crate::multicast_dispatch::JoinRefuse::PeerTableFull`): nothing the node sends is heard
     /// until a member leaves and it announces itself again. Told only in a build whose log is
@@ -554,14 +562,14 @@ pub enum IterationEvent<'a, 'f> {
     /// the slot. Ungated, like the other variants; only the producer is gated.
     /// `Copy`.
     InPlaceFragment(InPlaceFragment<'a>),
-    /// How the readers of a unicast link's records read an id of the build's key table that no
-    /// declaration names, as the handshake message the session just took left the link
+    /// How the readers of a unicast link's records read an id that no declaration names, as the
+    /// handshake message the session just took left the link
     /// ([`KeyTableReading`]): told by the receive after each message the session's machine
     /// took, before any record that follows it, so every table that reads the link's records
-    /// takes it alike ([`KeyTableReading::follow`]). Gated with the table, unlike the other
-    /// variants: a variant more moves the tables a match over the events compiles to, in every
-    /// build, and a build without the table tells nothing of it. `Copy`.
-    #[cfg(feature = "static-key-ids")]
+    /// takes it alike ([`KeyTableReading::follow`]). Gated with the lists of key ids, unlike the
+    /// other variants: a variant more moves the tables a match over the events compiles to, in
+    /// every build, and a build with no list tells nothing of it. `Copy`.
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     KeyTable(KeyTableReading),
     /// A message of a kind this build reads nothing of, passed over with the rest of its frame
     /// ([`crate::dropped`]): told by the walk of the frame's records where it found the message,
@@ -578,30 +586,51 @@ pub enum IterationEvent<'a, 'f> {
     AnswerOverlong(crate::network_message::Answered),
 }
 
-/// How the readers of a link's records read an id of the build's key table that no declaration
-/// names (`static-key-ids`): in the table where the link's handshake agreed it, the two ends
-/// having announced the same table (`crate::extkeytable`), and as nothing otherwise. The session
-/// decides it (`SessionLinkActions::key_table_agreed`) and its receive tells it to the readers in
+/// How the readers of a link's records read an id that no declaration names: in a list of key ids
+/// the peer holds too, and as nothing otherwise, since a peer that numbers keys of its own calls
+/// another key by an id of ours. The build's key table (`static-key-ids`) is read where the link's
+/// handshake agreed it, the two ends having announced the same table (`crate::extkeytable`), and
+/// the dictionary the session was handed (`shared-key-ids`) where the link's peer holds it
+/// (`crate::shared_key_ids::LinkKeys::reads_by_ids`). The session decides both
+/// (`SessionLinkActions::key_table_reading`) and its receive tells them to the readers in
 /// `IterationEvent::KeyTable`; a reader holds one and takes each report by `Self::follow`, so
-/// no reader decides it apart. Holds nothing in a build without the table, which reads none.
+/// no reader decides it apart. Holds nothing in a build with neither list, which reads none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyTableReading {
     #[cfg(feature = "static-key-ids")]
     agreed: bool,
+    #[cfg(feature = "shared-key-ids")]
+    dictionary: bool,
 }
 
 impl KeyTableReading {
-    /// The table not read: a link before its handshake agreed it, and every link of a build
-    /// without one.
+    /// Neither list read: a link before its handshake, and every link of a build without one.
     pub const UNAGREED: Self = Self {
         #[cfg(feature = "static-key-ids")]
         agreed: false,
+        #[cfg(feature = "shared-key-ids")]
+        dictionary: false,
     };
 
-    /// The table read where `agreed`.
+    /// The table read where `agreed`, and no dictionary.
     #[cfg(feature = "static-key-ids")]
     pub const fn of_agreement(agreed: bool) -> Self {
-        Self { agreed }
+        let mut reading = Self::UNAGREED;
+        reading.agreed = agreed;
+        reading
+    }
+
+    /// The same, the session's dictionary read where `read`.
+    #[cfg(feature = "shared-key-ids")]
+    pub const fn with_dictionary(mut self, read: bool) -> Self {
+        self.dictionary = read;
+        self
+    }
+
+    /// Whether the session's dictionary is read.
+    #[cfg(feature = "shared-key-ids")]
+    pub const fn reads_dictionary(self) -> bool {
+        self.dictionary
     }
 
     /// Whether the table is read.
@@ -612,7 +641,7 @@ impl KeyTableReading {
 
     /// Take what `event` tells the link's readers where it is the receive's report of the
     /// reading ([`IterationEvent::KeyTable`]); any other event leaves the reading as it is.
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     #[inline]
     pub fn follow(&mut self, event: IterationEvent<'_, '_>) {
         if let IterationEvent::KeyTable(reading) = event {
@@ -1851,13 +1880,16 @@ pub trait EventSink {
         true
     }
 
-    /// The step made next answers the peer's OpenSyn with the OpenAck its open returns by: a host
-    /// that lists the nodes it is linked to lists this one from here on, so no program at the peer
-    /// that asks it after that open finds itself missing. Called with nothing held that the step's
-    /// sends are made under ([`Self::sends`]), and again by no other step of the link. A sink around
-    /// another tells that one. Defaults to nothing, for a host that lists none.
+    /// Run `step`, the one that answers the peer's OpenSyn with the OpenAck its open returns by, as
+    /// [`Self::sends`] runs a step it waits for. A host whose other threads reach the link has it up
+    /// before that message is written, and gives the step what its sends are made under before
+    /// that: the peer's open returns to a program that may ask this host for its links at once, and
+    /// a link shown then is one a send goes to, behind the OpenAck. A sink around another asks that
+    /// one. Defaults to [`Self::sends`], for a host nothing reaches between two steps of a link.
     #[cfg(feature = "session-unicast-accept")]
-    fn opens(&mut self) {}
+    fn opens(&mut self, step: crate::thin_call::Step<'_>) {
+        self.sends(true, step);
+    }
 
     /// Whether the host has room for what it keeps beside one more row of a group's member table,
     /// asked as the table grows a row past the most it grew to, before the row is made: a host

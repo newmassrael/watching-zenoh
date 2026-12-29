@@ -4184,6 +4184,10 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
         wz_runtime_coop::with_heap_link_seams! {
             type Waits = <SimLinks as SessionLinks<LinkCount>>::Waits;
 
+        fn groups_apart(&self) -> wz_runtime_coop::group_transport::GroupsApart {
+            self.0.groups_apart()
+        }
+
             fn waits(&self) -> Self::Waits {
                 self.0.waits()
             }

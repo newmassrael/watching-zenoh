@@ -1420,21 +1420,23 @@ impl Default for HandshakeCookie {
 /// the fewest bytes, with no declaration first; a key with a wildcard goes by an id only
 /// when the dictionary holds that exact pattern, a peer that announced itself a router is
 /// sent the declared form, and a reply on the key of a query that came by an id of the
-/// dictionary names it by that id and rest, its mapping bit turned. A peer that does not
-/// hold the same dictionary cannot read what `shared` sends, so both ends of the link must
-/// hold it. Every node that holds the dictionary reads an id only the dictionary names,
-/// whatever its own value. The value is the session's, and an endpoint the configuration
-/// dials or listens on may be stated a value of its own (zext/key-ids/links,
-/// zext_config_set_key_wire_form), which every link to or from that endpoint takes. A
-/// session opened with `shared`, for itself or an endpoint, and no dictionary is refused,
-/// and so is one whose value is not `declared` in a build without the key-wire-forms
-/// capability, and a router node, whose faces read no id of a dictionary, with any value
-/// but `declared`. Interests and liveliness interests name their keys as under `declared`.
-/// `on-use` (the keyexpr-declare-on-use capability) declares a key expression of the node
-/// to a peer only just before the first message that names a key by it: a key expression no
-/// message names is never sent nor retracted there, and a token, a get and an Interest name
-/// their keys whole. A session opened with `on-use` in a build without that capability is
-/// refused.
+/// dictionary names it by that id and rest, its mapping bit turned. A node tells its peer
+/// in the handshake which dictionary it holds, and only where the peer told of the same one
+/// does `shared` name a key by it: to a peer that told of another, which the link's log
+/// says, or of none, the link is of `declared`. An id its peer declared no key by is read
+/// in the dictionary on the same links, whatever the node's own value; on any other the
+/// peer numbers keys of its own, and such an id names nothing. The value is the session's,
+/// and an endpoint the configuration dials or listens on may be stated a value of its own
+/// (zext/key-ids/links, zext_config_set_key_wire_form), which every link to or from that
+/// endpoint takes. A session opened with `shared`, for itself or an endpoint, and no
+/// dictionary is refused, and so is one whose value is not `declared` in a build without
+/// the key-wire-forms capability, and a router node, whose faces read no id of a
+/// dictionary, with any value but `declared`. Interests and liveliness interests name their
+/// keys as under `declared`. `on-use` (the keyexpr-declare-on-use capability) declares a
+/// key expression of the node to a peer only just before the first message that names a key
+/// by it: a key expression no message names is never sent nor retracted there, and a token,
+/// a get and an Interest name their keys whole. A session opened with `on-use` in a build
+/// without that capability is refused.
 /// Upstream: Names a key on the wire by the id of a key expression it declared to that peer
 /// first, or by the whole key; a peer reads an id only when it was declared to it, and
 /// refuses one it never was.
@@ -2891,20 +2893,21 @@ impl Default for EstablishmentFailure {
 /// or a run of the program's answering what the open would have, and the time the config
 /// gives its connection counts from the first step: in zenoh-pico's API a client or a peer
 /// whose config states neither connect key dials without end, as no open waits for the node
-/// it dials. A session never stepped, as one whose task is withdrawn before it runs, has no
-/// link, and its close has none to end. What the program declared meanwhile goes out in
-/// each link's first replay. A write made meanwhile is answered as on a session with no
-/// link where the session dials, and as on one whose listener waits for a peer where it
-/// only listens. A get made before each of the session's first dials was answered or
-/// refused and its groups were joined is told so by an error reply at its end
-/// (`get-tells-cut-short`), whatever link it was asked on, and after that one that had no
-/// link or group to ask while an endpoint that never answered is still dialled, under
-/// `dials-at-first-run` too. Under `at-open` that last is told of a session its program
-/// drives, whose open begins its dial and returns, and nothing of one whose open waited for
-/// its links. `dials-at-first-run` has the open bind the listeners and join the groups, and
-/// fail where one it requires does not come up, and leaves the dials to the first step, as
-/// `at-first-run` leaves all three: a peer reaches the session and a write is taken from
-/// the open on, and no endpoint is waited for.
+/// it dials, and one that states a connect timeout above 0 does too, that timeout being an
+/// open's to wait; one of 0 dials each endpoint once. A session never stepped, as one whose
+/// task is withdrawn before it runs, has no link, and its close has none to end. What the
+/// program declared meanwhile goes out in each link's first replay. A write made meanwhile
+/// is answered as on a session with no link where the session dials, and as on one whose
+/// listener waits for a peer where it only listens. A get made before each of the session's
+/// first dials was answered or refused and its groups were joined is told so by an error
+/// reply at its end (`get-tells-cut-short`), whatever link it was asked on, and after that
+/// one that had no link or group to ask while an endpoint that never answered is still
+/// dialled, under `dials-at-first-run` too. Under `at-open` that last is told of a session
+/// its program drives, whose open begins its dial and returns, and nothing of one whose
+/// open waited for its links. `dials-at-first-run` has the open bind the listeners and join
+/// the groups, and fail where one it requires does not come up, and leaves the dials to the
+/// first step, as `at-first-run` leaves all three: a peer reaches the session and a write
+/// is taken from the open on, and no endpoint is waited for.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
 /// `runtime.start().await?;`).

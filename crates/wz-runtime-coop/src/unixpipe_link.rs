@@ -746,6 +746,13 @@ where
 
     const IPV6: bool = S::IPV6;
 
+    // The links of the stack beneath, and its groups, are this stack's.
+    #[cfg(feature = "fragment-pacing")]
+    const DATAGRAMS_HOLD: bool = S::DATAGRAMS_HOLD;
+
+    #[cfg(feature = "fragment-pacing")]
+    const GROUPS_HOLD: bool = S::GROUPS_HOLD;
+
     // A name is resolved by the network the stack's IP links are opened on.
     const RESOLVES: bool = S::RESOLVES;
 
@@ -1163,6 +1170,10 @@ mod tests {
         type Group = crate::group_transport::NoGroup;
         type Listener = crate::session_drive::NoListener<crate::session_drive::HeapBody>;
         type Waits = NoWaits;
+
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            crate::group_transport::GroupsApart::ByNothing
+        }
 
         fn waits(&self) -> NoWaits {
             NoWaits
