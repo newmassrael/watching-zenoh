@@ -1163,6 +1163,14 @@ struct Seen {
         feature = "liveliness"
     ))]
     undeclared_tokens: Vec<u64>,
+    /// Each token's declaration (`true`) and retraction (`false`) the router was told, by id, in
+    /// the one order they arrived in (`tests::congestion` reads it).
+    #[cfg(all(
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    token_changes: Vec<(bool, u64)>,
     #[cfg(any(feature = "push", all(feature = "connectivity", feature = "listen")))]
     pushes: usize,
     /// The sequence number of the frame each Push the router was sent came in, in the order they
@@ -1994,6 +2002,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclToken(token) => {
                                 seen.tokens_told
                                     .push((declare.interest_id.as_option().copied(), token.id));
+                                seen.token_changes.push((true, token.id));
                             }
                             #[cfg(all(
                                 feature = "listen",
@@ -2002,6 +2011,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclToken(gone) => {
                                 seen.undeclared_tokens.push(gone.id);
+                                seen.token_changes.push((false, gone.id));
                             }
                             _ => {}
                         }

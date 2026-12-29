@@ -54,10 +54,11 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use wz_host_test_support::kept_port::KeptPort;
 use wz_host_test_support::stall::until;
 use wz_integration_tests::common::{
     assert_zenoh_c_arm_pairing, compile_zenoh_c_example, wz_capi_c_cdylib, zenoh_c_oracle,
-    zenoh_c_shared_library, NetnsPair, PortReservation, ZENOH_C_FIXTURE,
+    zenoh_c_shared_library, NetnsPair, ZENOH_C_FIXTURE,
 };
 
 /// A node: it opens a session of the given mode on the endpoints stated (a port of 0 states none)
@@ -707,7 +708,7 @@ fn find_a_router(y: &Built, reference: &Built, y_mode: &str, key: &str, want: &s
         delay_ms,
         timeout_ms: NEVER_MS,
     };
-    let router = Node::opened_with(reference, &spec("router", a_free_port(), "R", 500), &[]);
+    let router = Node::opened_with(reference, &spec("router", a_kept_port(), "R", 500), &[]);
     let node = Node::opened_with(y, &spec(y_mode, 0, "Y", NEVER_MS), &[]);
     rows_of([(node, want), (router, want)])
 }
@@ -774,7 +775,7 @@ fn a_peer_with_a_live_endpoint_opens_at_once_though_it_scouts_on_wz_and_libzenoh
     let expect = "open=0 | declare=0 senders=L,Y dups=0";
     let run = |built: &Built, key: &str| {
         let group = next_group();
-        let port = a_free_port();
+        let port = a_kept_port();
         let spec = |listen, connect, tag, delay_ms| Spec {
             mode: "peer",
             listen,
@@ -963,7 +964,7 @@ const WITNESS_HOST: &str = "127.0.0.9";
 fn witness(reference: &Built, group: &str, what: u8) -> Vec<Node> {
     let host = ("LISTEN_HOST", WITNESS_HOST);
     let spec = Spec {
-        listen: a_free_port(),
+        listen: a_kept_port(),
         ..peer_spec("wz/scouting/witness", "W", group)
     };
     if what & 2 != 0 {
@@ -973,7 +974,7 @@ fn witness(reference: &Built, group: &str, what: u8) -> Vec<Node> {
     let silent = Node::opened_with(reference, &spec, &[("SCOUT_LISTEN", "false")]);
     let client = Spec {
         mode: "client",
-        listen: a_free_port(),
+        listen: a_kept_port(),
         connect: spec.listen,
         ..spec
     };
@@ -1105,7 +1106,7 @@ fn asked_around_its_bind(
     spec: &Spec<'_>,
     ask_at: impl Fn(&str) -> Vec<String>,
 ) -> (Vec<Node>, Vec<String>) {
-    let port = a_free_port();
+    let port = a_kept_port();
     let taken = TcpListener::bind(("127.0.0.1", port)).expect("the port is free to take");
     let listen = loopback_endpoints(&[port]);
     let node = Node::opened_with(
@@ -1218,8 +1219,8 @@ fn hellos_of(
             // in is a thing the row can tell (the probe's output has its ports made the same).
             let two = format!(
                 "[\"tcp/127.0.0.1:{}\",\"tcp/127.0.0.2:{}\"]",
-                a_free_port(),
-                a_free_port()
+                a_kept_port(),
+                a_kept_port()
             );
             let env: Vec<(&str, &str)> = match shape {
                 Shape::PeerOnTheWildcard => vec![("LISTEN_HOST", "0.0.0.0")],
@@ -1234,22 +1235,22 @@ fn hellos_of(
                 Shape::PeerWithNoListener
                 | Shape::PeerListenStatedEmpty
                 | Shape::PeerOnTwoListeners => 0,
-                _ => a_free_port(),
+                _ => a_kept_port(),
             };
             let node = Node::opened_with(built, &spec("peer", listen, 0), &env);
             (vec![node], ask(want))
         }
         Shape::PeerBoundLate => asked_around_its_bind(built, &spec("peer", 0, 0), ask_at),
         Shape::PeerWalkingItsConnects => {
-            asked_around_its_walk(built, |silent| spec("peer", a_free_port(), silent), ask_at)
+            asked_around_its_walk(built, |silent| spec("peer", a_kept_port(), silent), ask_at)
         }
         Shape::ClientConnectedWithAListener | Shape::ClientConnectedWithNone => {
             // The peer the client connects to is the real library's, so the only thing that
             // differs between the two rows of a pair is the client.
-            let peer_port = a_free_port();
+            let peer_port = a_kept_port();
             let peer = Node::opened_with(reference, &spec("peer", peer_port, 0), &[]);
             let listen = match shape {
-                Shape::ClientConnectedWithAListener => a_free_port(),
+                Shape::ClientConnectedWithAListener => a_kept_port(),
                 _ => 0,
             };
             let node = Node::opened_with(built, &spec("client", listen, peer_port), &[]);
@@ -1260,7 +1261,7 @@ fn hellos_of(
             // witness, a client, and a peer, so it searches until the test ends it.
             let spec = Spec {
                 timeout_ms: NEVER_MS,
-                ..spec("client", a_free_port(), 0)
+                ..spec("client", a_kept_port(), 0)
             };
             let node = Node::start_with(
                 built,
@@ -1455,7 +1456,7 @@ fn real_finds(
     };
     // A found node that states no listener binds one of its own, as a peer does by default, and
     // names it in its Hello; the finder dials what the Hello names.
-    let listen = if stated_listener { a_free_port() } else { 0 };
+    let listen = if stated_listener { a_kept_port() } else { 0 };
     let found = Node::opened_with(built, &spec("peer", listen, "F", 500), &[]);
     let finder = Node::opened_with(reference, &spec(finder_mode, 0, "Y", NEVER_MS), &[]);
     rows_of([(finder, want), (found, want)])
@@ -1553,7 +1554,7 @@ fn a_real_peer_that_dials_a_node_opens_at_once_identically_on_wz_and_libzenohc()
     let expect = "open=0 | declare=0 senders=F,Y dups=0";
     let run = |built: &Built, key: &str| {
         let group = next_group();
-        let port = a_free_port();
+        let port = a_kept_port();
         let spec = |listen, connect, tag, delay_ms| Spec {
             mode: "peer",
             listen,
@@ -1619,7 +1620,7 @@ fn trio_with(
 ) -> Vec<String> {
     let [hub, b, c] = libs;
     let group = next_group();
-    let port = a_free_port();
+    let port = a_kept_port();
     let spec = |tag, listen, connect| Spec {
         listen,
         connect,
@@ -2026,11 +2027,15 @@ fn a_gossip_target_that_names_clients_fails_the_open_identically_on_wz_and_libze
 // failure unless the config says to go on. R3076.
 // ---------------------------------------------------------------------------------------------
 
-/// A port picked and released at once, for an endpoint a row states and then binds itself.
-fn a_free_port() -> u16 {
-    let reservation = PortReservation::pick();
-    let port = reservation.port();
-    drop(reservation);
+/// A port for an endpoint a row states and then binds itself, which the kernel keeps for this test
+/// to its end: every test here that asks for one runs in a network and a process of its own, so what
+/// is held goes with it. A node dials from ports the kernel picks, and one let go before its
+/// listener binds it could be picked for a dial.
+fn a_kept_port() -> u16 {
+    static KEPT: Mutex<Vec<KeptPort>> = Mutex::new(Vec::new());
+    let kept = KeptPort::take();
+    let port = kept.port();
+    KEPT.lock().expect("no holder panics").push(kept);
     port
 }
 
@@ -2122,7 +2127,7 @@ fn a_peer_that_states_two_listeners_is_reached_at_both_identically_on_wz_and_lib
     .into_iter()
     .enumerate()
     {
-        let ports = [a_free_port(), a_free_port()];
+        let ports = [a_kept_port(), a_kept_port()];
         let key = format!("wz/listen-set/reach/{n}");
         let rows = hub_and_leaves(
             hub,
@@ -2192,7 +2197,7 @@ fn a_listener_that_cannot_bind_fails_the_open_identically_on_wz_and_libzenohc() 
     let taken_port = taken.local_addr().expect("the held port").port();
     let also_taken = TcpListener::bind("127.0.0.1:0").expect("a second port to hold");
     let also_taken_port = also_taken.local_addr().expect("the held port").port();
-    let free = a_free_port();
+    let free = a_kept_port();
     let rows = [
         OpenRow {
             what: "the taken endpoint second, by default",
@@ -2279,7 +2284,7 @@ fn a_listener_that_cannot_bind_is_skipped_when_told_to_identically_on_wz_and_lib
     .into_iter()
     .enumerate()
     {
-        let free = a_free_port();
+        let free = a_kept_port();
         let rows = [
             SkipRow {
                 what: "the taken endpoint second",
@@ -2365,7 +2370,7 @@ struct BudgetRow<'a> {
 /// took in milliseconds.
 fn budget_run(hub: &Built, leaf: &Built, key: &str, row: &BudgetRow<'_>) -> (Vec<String>, u64) {
     let group = next_group();
-    let port = a_free_port();
+    let port = a_kept_port();
     let taken = TcpListener::bind(("127.0.0.1", port)).expect("the port is free to take");
     let listen = loopback_endpoints(&[port]);
     let mut env = vec![
@@ -2560,7 +2565,7 @@ fn a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libz
 /// its own bootstrap, and the address the hub tells is one of the listeners it holds then.
 fn late_hub_line(probe: &Built, hub: &Built, b: &Built, c: &Built, key: &str) -> Vec<String> {
     let group = next_group();
-    let (port_hub, port_b) = (a_free_port(), a_free_port());
+    let (port_hub, port_b) = (a_kept_port(), a_kept_port());
     let taken = TcpListener::bind(("127.0.0.1", port_hub)).expect("the port is free to take");
     let hub_listens = loopback_endpoints(&[port_hub]);
     let spec = |tag, listen, connect| Spec {
@@ -2764,7 +2769,7 @@ fn client_whose_node_is_lost(client_under_test: &Built, reference: &Built, key: 
     let router = |tag| {
         let spec = Spec {
             mode: "router",
-            listen: a_free_port(),
+            listen: a_kept_port(),
             ..peer_spec(key, tag, &group)
         };
         Node::opened_with(reference, &spec, &[])

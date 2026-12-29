@@ -13573,6 +13573,12 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     #[cfg(feature = "listen-in-background")]
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal>;
 
+    /// Whether the open tries each listen locator, a port or a group, once and goes on, one the
+    /// network refuses tried again behind it: under the session's `listen-in-background` policy,
+    /// where the open requires none of them.
+    #[cfg(feature = "listen-in-background")]
+    fn listens_behind(&self) -> bool;
+
     /// Take from a session that waits on its ports alone ([`LinksSoFar::PortsAlone`]) and was left
     /// with none, each let go of, the transport it held for them: asked once every port of a walk was
     /// judged, as a port let go of before the next is opened leaves that one ahead.
@@ -13657,8 +13663,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "listen")]
         {
             #[cfg(feature = "listen-in-background")]
-            let behind = !self.engine.config.persistence.listen_required
-                && self.engine.policy.listen_in_background();
+            let behind = self.listens_behind();
             #[cfg(not(feature = "listen-in-background"))]
             let behind = false;
             let rows = self.engine.transport.endpoints.listens();
@@ -13820,6 +13825,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "listen")]
     fn link_times(&self) -> LinkTimes {
         link_times(&self.engine.config)
+    }
+
+    #[cfg(feature = "listen-in-background")]
+    fn listens_behind(&self) -> bool {
+        !self.engine.config.persistence.listen_required && self.engine.policy.listen_in_background()
     }
 
     #[cfg(feature = "listen-in-background")]
@@ -14048,7 +14058,9 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         C: Clone;
 
     /// Whether the open still waits for a group (`Session::read_until_open`): one no join of
-    /// which was up yet, its life neither settled nor waiting for the program's own answer.
+    /// which was up yet, its life neither settled nor waiting for the program's own answer. Nor
+    /// for one whose join was refused and is tried again later where the open goes on past such a
+    /// listen locator (`LinkPlan::listens_behind`): its life joins it behind the open.
     #[cfg(feature = "group")]
     fn groups_open(&self) -> bool
     where
@@ -14273,7 +14285,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     where
         C: Clone,
     {
-        group_lives(&self.faces).any(|(_, life)| life.opens())
+        #[cfg(feature = "listen-in-background")]
+        let behind = self.listens_behind();
+        #[cfg(not(feature = "listen-in-background"))]
+        let behind = false;
+        group_lives(&self.faces).any(|(_, life)| {
+            use wz_session_core::link_life::LinkPhase;
+            life.opens() && !(behind && matches!(life.phase(), LinkPhase::Backoff { .. }))
+        })
     }
 
     #[cfg(feature = "group")]
@@ -25501,6 +25520,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             first: core::cell::Cell::new(true),
             #[cfg(wz_owes_answers)]
             lacks: core::cell::Cell::new(false),
+            #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+            counted: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
             waits: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
@@ -25523,7 +25544,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if stale == Some(true) {
             self.plane.note_stale();
         }
-        self.reply_told(answer, parts, reply.told())
+        let told = reply.told();
+        // One refused with no link to send it on, the session closed or in its program's own call,
+        // or another link in its place, is lost on none.
+        #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+        if told == Err(ReplyError::NoRoom) && stale == Some(false) {
+            self.refused_reply_lost(answer, parts, !reply.counted.get());
+        }
+        self.reply_told(answer, parts, told)
     }
 
     /// What the maker of the reply `parts` of `answer` is told of it, `told`, once its query's row says
@@ -25541,6 +25569,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.judge_reply(answer, parts, told);
         }
         told
+    }
+
+    /// Have the reply `parts` of `answer`, refused to its maker for want of room, counted lost on the
+    /// link its query came by unless it goes as its maker makes it again: with the query's Final
+    /// (`Self::write_owed`), or now where its row does not keep it. Asked before the row says the
+    /// reply was refused (`Self::judge_reply`). Not counted where its link's own send counted it (not
+    /// `unsaid`), nor on a session its program drives, which keeps what it is refused.
+    #[cfg(all(wz_owes_answers, feature = "link-facts"))]
+    #[cold]
+    #[inline(never)]
+    fn refused_reply_lost(&self, answer: &query::Answer, parts: &ReplyParts<'_>, unsaid: bool) {
+        let unsaid = unsaid && !self.keeps_refused();
+        let (generation, rid) = (answer.generation, answer.rid);
+        let lost = self
+            .plane
+            .with_holds(|holds| holds.say_refused(generation, rid, parts.digest(), unsaid));
+        if lost {
+            // A place past what a count of places holds is none.
+            let place = u32::try_from(answer.at).unwrap_or(u32::MAX);
+            self.given_up_on(place, generation, 1);
+        }
     }
 
     /// Mark the query of `answer` as short of the reply `parts`, refused to its maker in its callback or
@@ -26082,7 +26131,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the caller's, whose node it is again and who has it stand for this call.
         let (place, generation, lost) = unsafe { node.as_ref() }.given_up();
         if lost != 0 {
-            self.puts_lost(place, generation, lost);
+            self.given_up_on(place, generation, lost);
         }
         Ok(())
     }
@@ -26200,7 +26249,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 over: &|generation, rid| !self.answers(wz_capi_port::QueryRow { generation, rid }),
                 stands: &|place, generation| self.stands_for(place, generation),
                 asks: &|place| self.request_kept_at(place),
-                lost: &|place, generation, puts| self.puts_lost(place, generation, puts),
+                lost: &|place, generation, puts| self.given_up_on(place, generation, puts),
             },
         );
     }

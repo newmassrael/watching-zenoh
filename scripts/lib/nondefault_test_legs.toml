@@ -2591,6 +2591,15 @@
 "wz-capi-coop:tests::congestion::stalled_link:::ea847d1b" = "wz-capi-coop|hook|tests::congestion::stalled_link::|"
 "wz-capi-coop:tests::congestion::stalled_link:::ea847d1b link-pipeline" = ""
 
+# A session at its bound of a kind changes the whole set beside a peer that reads nothing: the
+# queryables and the tokens, whose changes the stand-in keeps where a listening session answers
+# Interests. NOT YET MEASURED.
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332" = "wz-capi-coop|hook|tests::congestion::stalled_link::a_full_set_of|"
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332 interest-answer" = ""
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332 listen" = ""
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332 liveliness" = ""
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332 queryable" = ""
+
 # A publish that states a bounded retry (`admission-retry`), carried out where each face's legs
 # are sent apart (`listen` beside the default `threads`, `wz_face_places`): the retried
 # publishes of `tests::congestion::stalled_link::retried::`, and the retry a session carries
@@ -7569,6 +7578,25 @@
 "wz-capi-pico:gossip:::6a346b52 config-document" = ""
 "wz-capi-pico:gossip:::6a346b52 gossip" = ""
 "wz-capi-pico:gossip:::6a346b52 tls-mbedtls" = ""
+
+# What a channel of that arm does with an element there is no memory for, in the row's own build: a
+# fifo gives it up at once, and a program that pulls is told of the replies it lost.
+"wz-capi-pico:handlers::refused_take_tests:::015a9756" = "wz-capi-pico|lane|handlers::refused_take_tests::|"
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 -default" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 app-transport" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 config-drive" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 connectivity" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 link-tcp" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 link-udp" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 object-pool" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 os-host" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 peer" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 query" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 session-step" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 time-base" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 udp-listen" = ""
+
+# The channels' own tests in it.
 "wz-capi-pico:handlers::tests:::015a9756" = "wz-capi-pico|lane|handlers::tests::|"
 "wz-capi-pico:handlers::tests:::015a9756 -default" = ""
 "wz-capi-pico:handlers::tests:::015a9756 app-transport" = ""
@@ -9685,6 +9713,12 @@
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast-accept" = ""
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast-open" = ""
+
+# How long a stream took nothing of what its link owes it (`reader-never-waits`): the look of a
+# session that bounds it.
+"wz-runtime-coop:stream_link::tests::a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed:ca162a3a" = "wz-runtime-coop|hook|stream_link::tests::a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed|"
+"wz-runtime-coop:stream_link::tests::a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed:ca162a3a alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed:ca162a3a reader-never-waits" = ""
 
 # What a link answered sent and dropped unwritten as its stream failed (`link-loss-count`).
 "wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c" = "wz-runtime-coop|hook|stream_link::tests::a_link_that_failed_|"
@@ -11937,6 +11971,13 @@
 "wz-session-core:session_actions::bundle_tests::link_stamps::a_build_without_the_declaration_watch_wakes_for_the_lease_alone:c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::a_build_without_the_declaration_watch_wakes_for_the_lease_alone:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::a_build_without_the_declaration_watch_wakes_for_the_lease_alone:c2f259c3 tx-lend-only" = ""
+
+# The bound on how long a peer may take nothing of what it is owed (`reader-never-waits`), judged
+# beside the lease.
+"wz-session-core:session_actions::bundle_tests::link_stamps::a_link_that_takes_nothing_is_ended_at_the_stated_bound_and_asked_nothing_without_one:3856732c" = "wz-session-core|hook|session_actions::bundle_tests::link_stamps::a_link_that_takes_nothing_is_ended_at_the_stated_bound_and_asked_nothing_without_one|"
+"wz-session-core:session_actions::bundle_tests::link_stamps::a_link_that_takes_nothing_is_ended_at_the_stated_bound_and_asked_nothing_without_one:3856732c codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::link_stamps::a_link_that_takes_nothing_is_ended_at_the_stated_bound_and_asked_nothing_without_one:3856732c reader-never-waits" = ""
+"wz-session-core:session_actions::bundle_tests::link_stamps::a_link_that_takes_nothing_is_ended_at_the_stated_bound_and_asked_nothing_without_one:3856732c session-unicast" = ""
 
 # The same build has no `link-wire-reports` (a default left out with the four: no driver of
 # the cooperative engine queues its writes or carries a class apart), so the line mark and the

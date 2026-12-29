@@ -117,6 +117,7 @@ the statement is the residue of this change.
 | `GROUP_READS_PER_MOVE` | timing | session | 16 |
 | `TX_NO_PROGRESS_WINDOW_US` | timing | session | 5000000 |
 | `TX_EXPIRY_CLOSE_AFTER` | timing | session | 0 |
+| `LINK_TX_NO_PROGRESS_MS` | timing | session | 0 (never: a program states it) |
 | `DATAGRAM_FRAGMENT_BURST` | timing | link | 0 (none: a program states it) |
 | `DATAGRAM_FRAGMENT_GAP_US` | timing | link | 0 (none: a program states it) |
 | `PICO_TX_QUEUE_SIZE` | timing | session | 8 |
