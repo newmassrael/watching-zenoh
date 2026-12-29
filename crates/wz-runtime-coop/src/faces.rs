@@ -5840,6 +5840,8 @@ impl<
         // (`UnicastLink::dial_behind`). One whose node would answer a second dial otherwise is
         // dialled anew ahead of that (`UnicastLink::dial_anew`).
         let answers_anew = read.over && wire.answers_anew();
+        // Such a node's Close ended this try alone; where none came, a message was lost.
+        let in_turn = answers_anew && wire.closed_by_peer();
         let refused = read.over
             && (wire.refused_answer()
                 || wire
@@ -5852,7 +5854,7 @@ impl<
         drop(wire);
         #[cfg(feature = "listen")]
         let (id, phase) = (place.id, life.phase());
-        let anew = answers_anew && place.life.dial_anew(now_us);
+        let anew = answers_anew && place.life.dial_anew(now_us, in_turn);
         if refused
             && !anew
             && (place.life.rests_when_unreached() || !place.life.end_retry())

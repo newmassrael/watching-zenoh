@@ -234,9 +234,19 @@ fn udp_dialling(
     policy: SessionPolicy,
     within_ms: u64,
 ) -> Result<EngineHold<IpEngine>, OpenError> {
+    udp_dialling_as(sim, 0xc5, policy, within_ms)
+}
+
+/// [`udp_dialling`] of the node `zid`.
+fn udp_dialling_as(
+    sim: &Sim,
+    zid: u8,
+    policy: SessionPolicy,
+    within_ms: u64,
+) -> Result<EngineHold<IpEngine>, OpenError> {
     let config = client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(0xc5),
+            zid: config_zid(zid),
             open_timeout_ms: within_ms,
             ..config
         })
@@ -551,8 +561,23 @@ fn opens_asked_again<L: CoopLinks + 'static, D: CoopLinks + 'static>(
     sim: &Sim,
     listener: &EngineHold<Session<L, SetClock>>,
     after_ms: u64,
-    mut read: impl FnMut(SocketAddr, &[u8]) -> Message + Send + 'static,
+    read: impl FnMut(SocketAddr, &[u8]) -> Message + Send + 'static,
     dial: impl Fn(u64) -> Result<EngineHold<Session<D, SetClock>>, OpenError>,
+) -> Result<(), String> {
+    let dial = |_, within_ms| dial(within_ms);
+    opens_behind_a_cut_one(sim, listener, Message::InitSyn, after_ms, read, dial)
+}
+
+/// Open a session to `listener` behind one whose `last` message the network of `sim` brought, nothing
+/// after it from either end arriving for the `after_ms` that one was given. `dial` opens the first,
+/// and then the second, within the time it is given.
+fn opens_behind_a_cut_one<L: CoopLinks + 'static, D: CoopLinks + 'static>(
+    sim: &Sim,
+    listener: &EngineHold<Session<L, SetClock>>,
+    last: Message,
+    after_ms: u64,
+    mut read: impl FnMut(SocketAddr, &[u8]) -> Message + Send + 'static,
+    dial: impl Fn(Dialled, u64) -> Result<EngineHold<Session<D, SetClock>>, OpenError>,
 ) -> Result<(), String> {
     let mends = Arc::new(AtomicBool::new(false));
     let mended = mends.clone();
@@ -564,15 +589,25 @@ fn opens_asked_again<L: CoopLinks + 'static, D: CoopLinks + 'static>(
         } else if asked {
             Carried::Lost
         } else {
-            asked = message == Message::InitSyn;
+            asked = message == last;
             Carried::Once
         }
     });
     opens(sim, listener, after_ms, || {
-        assert!(dial(after_ms).is_err(), "CONTROL: its answer was lost");
+        let cut = dial(Dialled::Cut, after_ms);
+        assert!(cut.is_err(), "CONTROL: its answer was lost");
         mends.store(true, Ordering::SeqCst);
-        dial(OPEN_MS)
+        dial(Dialled::Behind, OPEN_MS)
     })
+}
+
+/// Which session of [`opens_behind_a_cut_one`] is dialled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dialled {
+    /// The one the network cuts off.
+    Cut,
+    /// The one after it.
+    Behind,
 }
 
 /// A node that asks again over `udp/` by the InitSyn its peer answered, the answer lost, is answered
@@ -631,6 +666,259 @@ fn an_init_said_again_over_dtls_is_answered_whenever_it_comes() {
     }
     let red = red.into_inner().unwrap();
     assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// The reasons of a Close that a peer answers a handshake with (`CloseReason`).
+const UNSUPPORTED: u8 = 1;
+const INVALID: u8 = 2;
+const MAX_SESSIONS: u8 = 3;
+const MAX_LINKS: u8 = 4;
+const EXPIRED: u8 = 5;
+
+/// The times, in milliseconds since, at which the dialler began a handshake.
+type Tries = Arc<Mutex<Vec<u64>>>;
+
+/// Have the network of `sim` bring none of the first `times` of the message `of` and answer each by a Close
+/// of the reason `reason` in its peer's name, as a peer does to which a message of the handshake came
+/// out of its step.
+fn close_on(
+    sim: &Sim,
+    of: Message,
+    times: usize,
+    reason: u8,
+    mut read: impl FnMut(SocketAddr, &[u8]) -> Message + Send + 'static,
+) -> Tries {
+    let (tries, clock) = (Tries::default(), sim.clock());
+    let (begun, from_us) = (tries.clone(), clock.now_us());
+    let mut done = 0;
+    sim.carry_by(move |from, bytes| {
+        let message = read(from, bytes);
+        if message == Message::InitSyn {
+            let at_ms = (clock.now_us() - from_us) / 1_000;
+            begun.lock().unwrap().push(at_ms);
+        }
+        if message != of || done == times {
+            return Carried::Once;
+        }
+        done += 1;
+        Carried::Answered([0x03, reason])
+    });
+    tries
+}
+
+/// Whether the first of `tries` were made at `at_ms`, give or take what a pass takes.
+fn began_at(tries: &Tries, at_ms: &[u64]) -> Result<(), String> {
+    let tries = tries.lock().unwrap();
+    let as_told = tries.len() >= at_ms.len()
+        && (tries.iter().zip(at_ms)).all(|(got, want)| (*want..want + 50).contains(got));
+    as_told
+        .then_some(())
+        .ok_or_else(|| format!("tried at {tries:?} ms, not at {at_ms:?}"))
+}
+
+/// When the tries of an open whose peer closes each begin, one behind the other.
+const TURNS_MS: [u64; 3] = [0, 1_000, 3_000];
+
+/// How long an open that meets nothing but Closes is given: the third try's turn is its last.
+const REFUSED_MS: u64 = 5_000;
+
+/// A peer that closes a try of an open over `udp/`, at its Init or at its Open, as invalid was sent a
+/// message it did not wait for then, by a network that brings one twice or late, and as expired let go of
+/// a place whose time ran out: the open goes on, and dials again when that try's turn is over, until the
+/// time it was given is.
+#[test]
+fn a_close_of_one_try_over_udp_leaves_the_open_its_time() {
+    let red = Mutex::new(Vec::new());
+    for policy in policies() {
+        for (relayed, of) in relays()
+            .flat_map(|relayed| [Message::InitSyn, Message::OpenSyn].map(|of| (relayed, of)))
+        {
+            for (reason, times) in [INVALID, EXPIRED]
+                .into_iter()
+                .flat_map(|reason| [1, 2, usize::MAX].map(|times| (reason, times)))
+            {
+                each_seed(|seed| {
+                    let run = || {
+                        let sim = Sim::new(seed);
+                        let listener = udp_listening(&sim, 1, 4, policy);
+                        if relayed {
+                            sim.relay(DIALLER, RELAY);
+                        }
+                        let tries = close_on(&sim, of, times, reason, udp_message);
+                        if times == usize::MAX {
+                            let _steps = sim.beside(&listener);
+                            sim.spend_idle_waits();
+                            sim.waits_block();
+                            let refused = udp_dialling(&sim, policy, REFUSED_MS).err();
+                            refused.ok_or("it opened")?;
+                            let spent_ms = sim.clock().now_us() / 1_000;
+                            if spent_ms > REFUSED_MS {
+                                return Err(format!("{spent_ms} ms"));
+                            }
+                            return began_at(&tries, &TURNS_MS);
+                        }
+                        let turns = &TURNS_MS[..=times];
+                        opens(&sim, &listener, turns[times] + 200, || {
+                            udp_dialling(&sim, policy, OPEN_MS)
+                        })?;
+                        began_at(&tries, turns)
+                    };
+                    if let Err(why) = run() {
+                        red.lock().unwrap().push(format!(
+                            "seed {seed:#x}, {}, relayed {relayed}, reason {reason}, {of:?} times {times}: {why}",
+                            named(&policy)
+                        ));
+                    }
+                });
+            }
+        }
+    }
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// The same over `dtls/`, whose peer closes each try: the dialler states batches that hold no message of a
+/// session, which a listener answers as invalid under `handshake-stray-message = fail`, and else passes
+/// over, its place expiring a second later.
+#[cfg(feature = "link-dtls")]
+#[test]
+fn a_close_of_one_try_over_dtls_leaves_the_open_its_time() {
+    use super::psk_sessions::{dialling_in_batches_of, listening_under};
+    for policy in policies() {
+        each_seed(|seed| {
+            let cell = format!("seed {seed:#x}, {}", named(&policy));
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listening_under(&sim, "dtls", policy);
+            let _steps = sim.beside(&listener);
+            sim.spend_idle_waits();
+            sim.waits_block();
+            // It answers none itself: the listener does.
+            let tries = close_on(&sim, Message::Other, 0, INVALID, dtls_message());
+            let from_us = sim.clock().now_us();
+            let opened = dialling_in_batches_of(&sim, 4, &endpoint, policy, REFUSED_MS);
+            assert!(opened.is_err(), "CONTROL: {cell}");
+            let spent_ms = (sim.clock().now_us() - from_us) / 1_000;
+            assert!(spent_ms <= REFUSED_MS, "{cell}: {spent_ms} ms");
+            if let Err(why) = began_at(&tries, &TURNS_MS) {
+                panic!("{cell}: {why}, {:?} after {spent_ms} ms", opened.err());
+            }
+        });
+    }
+}
+
+/// A peer that refuses the link for what no later try changes ends the open over `udp/` with its first
+/// answer, whatever time is left.
+#[test]
+fn a_refusal_over_udp_ends_the_open_at_once() {
+    for policy in policies() {
+        for reason in [UNSUPPORTED, MAX_SESSIONS, MAX_LINKS] {
+            each_seed(|seed| {
+                let cell = format!("seed {seed:#x}, {}, reason {reason}", named(&policy));
+                let sim = Sim::new(seed);
+                sim.spend_idle_waits();
+                sim.waits_block();
+                let tries = close_on(&sim, Message::InitSyn, usize::MAX, reason, udp_message);
+                assert!(udp_dialling(&sim, policy, OPEN_MS).is_err(), "{cell}");
+                assert_eq!(*tries.lock().unwrap(), [0], "{cell}");
+            });
+        }
+    }
+}
+
+/// The last message of a node that goes in the middle of its handshake that its peer heard, and what
+/// the peer holds of it then: a link half open, and one that is up.
+const CUT_AFTER: [Message; 2] = [Message::InitSyn, Message::OpenSyn];
+
+/// A node that goes in the middle of its handshake over `udp/` holds up no other that dials from its
+/// address: the peer lets go of the half-open link and opens the new node's at once. A link that is up
+/// goes on beside the new one until that is, as the node may have restarted there or not.
+#[test]
+fn another_nodes_init_over_udp_ends_a_half_open_link_at_its_address() {
+    let red = Mutex::new(Vec::new());
+    for policy in policies() {
+        for pending in [1, client_config().accept_pending] {
+            for last in CUT_AFTER {
+                each_seed(|seed| {
+                    let cell = format!(
+                        "seed {seed:#x}, {}, {pending} at once, cut after {last:?}",
+                        named(&policy)
+                    );
+                    let sim = Sim::new(seed);
+                    let listener = udp_listening(&sim, pending, 4, policy);
+                    sim.relay(DIALLER, RELAY);
+                    let opened = opens_behind_a_cut_one(
+                        &sim,
+                        &listener,
+                        last,
+                        100,
+                        udp_message,
+                        |of, ms| {
+                            let zid = if of == Dialled::Cut { 0xc5 } else { 0xc6 };
+                            udp_dialling_as(&sim, zid, policy, ms)
+                        },
+                    );
+                    if let Err(why) = opened {
+                        red.lock().unwrap().push(format!("{cell}: {why}"));
+                    }
+                });
+            }
+        }
+    }
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// The same over `dtls/`, where the new node's hello comes first.
+#[cfg(feature = "link-dtls")]
+#[test]
+fn another_nodes_init_over_dtls_ends_a_half_open_link_at_its_address() {
+    use super::psk_sessions::{dialling_under, listening_under};
+    let red = Mutex::new(Vec::new());
+    for policy in policies() {
+        for last in CUT_AFTER {
+            each_seed(|seed| {
+                let cell = format!("seed {seed:#x}, {}, cut after {last:?}", named(&policy));
+                let sim = Sim::new(seed);
+                let (listener, endpoint) = listening_under(&sim, "dtls", policy);
+                sim.relay(SESSION_HOST, RELAY);
+                let opened =
+                    opens_behind_a_cut_one(&sim, &listener, last, 100, dtls_message(), |of, ms| {
+                        let zid = if of == Dialled::Cut { 0xc1 } else { 0xc2 };
+                        dialling_under(&sim, SESSION_HOST, zid, &endpoint, policy, ms)
+                    });
+                if let Err(why) = opened {
+                    red.lock().unwrap().push(format!("{cell}: {why}"));
+                }
+            });
+        }
+    }
+    let red = red.into_inner().unwrap();
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// The listener ends a half-open link for another node's InitSyn with no word to its address, which is
+/// that node's now: it is answered by the InitAck alone, and opens with every place the listener has for
+/// handshakes and for links taken by the first.
+#[test]
+fn a_half_open_link_ends_for_another_nodes_init_with_no_word() {
+    for policy in policies() {
+        for faces in [1, 4] {
+            each_seed(|seed| {
+                let cell = format!("seed {seed:#x}, {}, {faces} links", named(&policy));
+                let sim = Sim::new(seed);
+                let listener = udp_listening(&sim, 1, faces, policy);
+                let _steps = sim.beside(&listener);
+                let mut node = Node::on(DIALLER);
+                for zid in 0..3 {
+                    let heard = node.says(&sim, &Node::init_syn(Node::ZID + zid));
+                    Node::cookie(&heard).unwrap_or_else(|why| panic!("{cell}, node {zid}: {why}"));
+                }
+                node.opens(&sim, Node::ZID + 3)
+                    .unwrap_or_else(|why| panic!("{cell}: {why}"));
+                assert_eq!(listener.faces_up(), 1, "{cell}");
+            });
+        }
+    }
 }
 
 /// A `dtls/` port whose flight to a new peer the network lost, the peer silent since, sends it again

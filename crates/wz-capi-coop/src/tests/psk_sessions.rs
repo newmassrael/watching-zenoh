@@ -181,6 +181,22 @@ pub(super) fn dialling_under(
     open_under(sim, host, config, policy, (KEY, NAME))
 }
 
+/// [`dialling_under`] on [`SESSION_HOST`] of a node that states batches of `batch` bytes.
+pub(super) fn dialling_in_batches_of(
+    sim: &Sim,
+    batch: u16,
+    endpoint: &str,
+    policy: SessionPolicy,
+    within_ms: u64,
+) -> Result<EngineHold<Engine>, OpenError> {
+    let config = dials(0xc1, endpoint).with(|config| CoopConfig {
+        open_timeout_ms: within_ms,
+        batch_size: batch,
+        ..config
+    });
+    open_under(sim, SESSION_HOST, config, policy, (KEY, NAME))
+}
+
 /// The config of a client of the node `zid` that dials `endpoint`.
 fn dials(zid: u8, endpoint: &str) -> super::Stated {
     client_config()
