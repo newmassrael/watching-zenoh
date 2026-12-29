@@ -14,8 +14,8 @@
 //!   refuse the rest: the get's end delivers that one alone, and a put after it is delivered live
 //!   past the hole the refused ones left.
 //! - The same bytes under `ZEXT_HISTORY_REFUSE_NEW`, for a publisher that stamps its samples with
-//!   a time and no sequence number, hold the first and count the three refused in the
-//!   subscriber's losses (`zext_advanced_subscriber_get_losses`), which no miss listener is told of.
+//!   a time and no sequence number, deliver the four in order: what had no room is asked for again
+//!   until it is in, and none is counted lost (`zext_advanced_subscriber_get_losses`).
 //! - The samples held back are written in the lent bytes, which start zeroed: a hold-back in the
 //!   subscriber's own place would leave them so.
 //! - The bytes are released once per declaration, at its undeclare, and not before.
@@ -353,7 +353,7 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
 }
 
 #[test]
-fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
+fn a_timestamped_history_longer_than_the_lent_bytes_is_delivered_whole() {
     let _program = crate::programs::admit();
     unsafe {
         let world = World::new();
@@ -374,14 +374,12 @@ fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
             &mut words,
             ZEXT_HISTORY_REFUSE_NEW,
             &released,
-            1,
+            HISTORY.len(),
         );
-        // Whatever else the get's end would deliver has arrived by now.
-        world.for_ms(300);
         assert_eq!(
             *delivered.lock().unwrap(),
-            ["one"],
-            "the bytes held the first sample and refused the rest"
+            ["one", "two", "three", "four"],
+            "what had no room was asked for again"
         );
         let mut losses = zext_advanced_subscriber_losses_t {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
@@ -396,8 +394,8 @@ fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
             Z_OK
         );
         assert_eq!(
-            losses.unattributed, 3,
-            "each refused sample of no sequence number is counted"
+            losses.unattributed, 0,
+            "each sample of no sequence number came back"
         );
         assert_eq!(
             losses.struct_size,
