@@ -391,6 +391,13 @@ impl PlannedOpen {
                 interest_timeout: plan.interest_timeout,
                 link_weights,
             });
+            // Such a peer opens and serves each of its clients, and nothing its program sees says
+            // that they do not hear each other.
+            if let Some(why) = keeps_clients_apart(&plan, ask.is_some()) {
+                wz_session_core::diag_warn!(
+                    "a listening peer routes nothing between its clients: its router does not do {why}"
+                );
+            }
             if is_node {
                 (ask, None)
             } else {
@@ -627,6 +634,22 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
         return Some("more than one multicast group");
     }
     None
+}
+
+/// What `plan` states, by its name, that keeps a peer clients may come to from routing between
+/// them, where a build with the router and another value would: a policy value the router does not
+/// do (`SessionPolicy::kept_from_node`), more groups than a router holds ([`uncarried_on_node`]), or
+/// a router weighed twice, of which no graph is made. `None` for a plan that opens a node or one
+/// that becomes one (`routes`), and for one no client comes to.
+#[cfg(feature = "router")]
+fn keeps_clients_apart(plan: &OpenPlan, routes: bool) -> Option<&'static str> {
+    if routes || plan.role != WhatAmI::Peer || plan.listen.is_empty() || !plan.carries.router_node {
+        return None;
+    }
+    plan.session_policy
+        .kept_from_node()
+        .or_else(|| uncarried_on_node(plan))
+        .or((!plan.link_weights.is_empty()).then_some("a repeated link weight"))
 }
 
 /// Whether the session `plan` opens as no node becomes one with its first link to a remote south of
@@ -1220,6 +1243,55 @@ pub(crate) mod tests {
         ] {
             assert_eq!(opens(PORT, stated), (true, false), "{stated}");
             assert_eq!(opens("[]", stated), (false, false), "CONTROL: {stated}");
+        }
+    }
+
+    /// A listening peer that states what its router does not do opens and is named for the log: a
+    /// policy value, a second group, a router weighed twice. The CONTROLs name nothing: the same
+    /// peer that states none, one no client comes to, and a router. Turned red by a peer that opens
+    /// to route nothing between its clients and says so nowhere (`keeps_clients_apart`).
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_listening_peer_that_keeps_its_clients_apart_says_why() {
+        const PORT: &str = r#""tcp/127.0.0.1:0""#;
+        let listening = |mode: &str, listens: &str, extra: &str| {
+            let document = alone(mode, extra).replacen("[]", &format!("[{listens}]"), 1);
+            plan(&document, Some(mode), &[]).expect("a document this engine reads")
+        };
+        let said = |plan: OpenPlan| {
+            let [apart, routing] = [false, true].map(|routes| keeps_clients_apart(&plan, routes));
+            let open = PlannedOpen::of(plan, choices()).expect("the plan opens");
+            if open.config.node.is_some() || open.config.node_at_south.is_some() {
+                routing
+            } else {
+                apart
+            }
+        };
+        assert_eq!(said(listening("peer", PORT, "")), None, "CONTROL");
+        assert_eq!(said(listening("router", PORT, "")), None, "CONTROL");
+        let twice = weighing(r#"{ dst_zid: "a1", weight: 250 }, { dst_zid: "a1", weight: 7 }"#);
+        assert_eq!(
+            said(listening("peer", PORT, &twice)),
+            Some("a repeated link weight")
+        );
+        assert_eq!(said(listening("peer", "", &twice)), None, "CONTROL");
+        let mut restricted = listening("peer", PORT, "");
+        let on = wz_session_core::policy::EntityLinkRestriction::On;
+        if restricted
+            .session_policy
+            .select_entity_link_restriction(on)
+            .is_ok()
+        {
+            assert_eq!(said(restricted), Some("entity-link-restriction"));
+        }
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+        {
+            const GROUPS: &str =
+                r#""udp/224.0.0.224:7446#iface=lo", "udp/224.0.0.225:7447#iface=lo""#;
+            assert_eq!(
+                said(listening("peer", &format!("{PORT}, {GROUPS}"), "")),
+                Some("more than one multicast group")
+            );
         }
     }
 

@@ -384,7 +384,8 @@ that joined more than one group, as a router holds one, and one that states a po
 does not do (`SessionPolicy::kept_from_node`): entities that name the links they are told on, say.
 Each policy's declaration says who does it once a router speaks for the session
 (`on_node`, `deploy/wz-config.toml`), so a new policy is judged as it is added. A client of such a
-peer reaches that peer alone, as before.
+peer reaches that peer alone, as before, and the open of one that listens says so in the log, with
+what it stated that keeps its clients apart.
 
 **What a node does by the session's policies**, each read by its router from the policy the session
 opened under: an Interest whose id it answered already in the frame, a query's replies held for their
