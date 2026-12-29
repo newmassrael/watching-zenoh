@@ -1084,17 +1084,16 @@ fn a_second_global_get_holds_the_buffers_the_first_would_have_released() {
     );
 }
 
-/// R2555 — the depth bound on the timestamped buffer, as a PAIR that
-/// differs only in the bound and is fed the identical samples.
+/// The depth bound of the history and what a timestamped source holds back,
+/// each fed the identical samples.
 ///
-/// `max_history_depth == 1` is upstream's escape hatch, not a degenerate
-/// case to leave untested: that build must deliver LIVE rather than buffer,
-/// because a buffer of one can hold nothing reordering would help. The
-/// unbounded arm is the control that proves the difference is the bound and
-/// not the samples.
+/// The depth is each publisher's and the row every one's of its node, so a
+/// live sample waits at depth 1 too, where both upstreams hand it on at once
+/// and drop the older one of another publisher with no word. Turned red by
+/// that hand-on.
 #[cfg(feature = "advanced-history")]
 #[test]
-fn a_depth_of_one_delivers_live_where_an_unbounded_buffer_reorders() {
+fn a_timestamped_sample_waits_for_the_history_whatever_its_depth() {
     let feed = |depth: usize| {
         let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
         let d = Arc::clone(&delivered);
@@ -1112,18 +1111,9 @@ fn a_depth_of_one_delivers_live_where_an_unbounded_buffer_reorders() {
         out
     };
 
-    assert_eq!(
-        feed(1),
-        vec![0xC3],
-        "at depth 1 the live sample delivers immediately, and the older \
-         recovered one is then correctly dropped as not strictly newer"
-    );
-    assert_eq!(
-        feed(usize::MAX),
-        vec![0xC1, 0xC3],
-        "unbounded, both are held and drain in clock order — the same two \
-         samples, so the bound is what differs"
-    );
+    for depth in [1, 2, usize::MAX] {
+        assert_eq!(feed(depth), [0xC1, 0xC3], "in clock order at {depth}");
+    }
 }
 
 /// R2503 clause (4), the HISTORY arm — a PAIR that differs only in the
@@ -2570,12 +2560,13 @@ fn what_no_room_can_be_made_for_goes_on_and_its_history_is_told() {
     }
 }
 
-/// Samples of no number that go for the room while their history is out are counted lost as it ends, but
-/// for those it brought back. Turned red by the oldest handed on for the room, which drops the history
-/// behind it with no word, by a count of all that went, or by none.
+/// Samples of no number that go for the room while their history is out are counted lost as it ends,
+/// each once whether it went as it came live, as an answer or as both, where no host asks for them again.
+/// Turned red by the oldest handed on for the room, which drops the history behind it with no word, by an
+/// answer's counted beside its live one, or by none counted.
 #[cfg(feature = "engine-host")]
 #[test]
-fn samples_of_no_number_that_went_for_room_are_counted_but_those_brought_back() {
+fn samples_of_no_number_that_went_for_room_are_counted_once() {
     full_of(2, &timestamped(0, 0), |state, _, _| {
         state.global_pending_queries = 1;
         let heard = heard_of(state);
@@ -2588,8 +2579,153 @@ fn samples_of_no_number_that_went_for_room_are_counted_but_those_brought_back() 
         }
         assert_eq!(state.unattributed_losses(), 0, "an answer may bring more");
         state.finish_history();
-        assert_eq!(heard_from(&heard, 0), [50, 100, 200, 300, 600]);
-        assert_eq!(state.unattributed_losses(), 2, "400 and 500");
+        assert_eq!(heard_from(&heard, 0), [50, 600]);
+        assert_eq!(state.unattributed_losses(), 5, "100 to 500");
+    });
+}
+
+/// End the history of `state` as an engine's host does: each time its samples of no number are asked for
+/// again `answer` is handed the state and how often they were before, and answers. How often in all.
+#[cfg(feature = "engine-host")]
+fn asked_for_the_rest(state: &mut State, mut answer: impl FnMut(&mut State, u64)) -> u64 {
+    let mut run = state.ended_beside_others();
+    let mut asked = 0;
+    loop {
+        if let Some(mut drain) = run.then() {
+            state.drain_here(&mut drain);
+        }
+        let Some((tag, source)) = state.next_rest(true) else {
+            return asked;
+        };
+        if source.is_some() {
+            answer(state, asked);
+            asked += 1;
+            assert!(asked < 1000, "asked without end");
+        }
+        run = state.recovery_ended(tag);
+    }
+}
+
+/// The histories of three publishers of one node whose samples have no number, each longer than all the
+/// hold-back has room for, are handed on whole and in order beside what they put meanwhile: nothing goes
+/// on before every cache answered, and what went for the room is asked for until it is in. Turned red by
+/// a sample handed on for the room, for the history's depth or for a sample of the first cache that
+/// answers, which leaves the later ones' older samples behind, or by a history not asked for again.
+#[cfg(feature = "engine-host")]
+#[test]
+fn histories_longer_than_the_hold_back_are_whole_for_every_publisher_of_a_node() {
+    const PUT: u64 = 40;
+    let time = |publisher: u64, nth: u64| 10 * nth + publisher + 1;
+    // The caches one after another, each from its oldest on.
+    let answer = |state: &mut State, put: u64| {
+        for publisher in 0..3 {
+            for nth in 0..put {
+                let _ = state.ingest(timestamped(time(publisher, nth), 0), false, NOW);
+            }
+        }
+    };
+    let live = |state: &mut State, nth: u64| {
+        for publisher in 0..3 {
+            let _ = state.ingest(timestamped(time(publisher, nth), 0), true, NOW);
+        }
+    };
+    for overflow in [Overflow::EvictOldest, Overflow::RefuseNew] {
+        for depth in [usize::MAX, 4, 1] {
+            full_of(8, &timestamped(0, 0), |state, _, _| {
+                state.global_pending_queries = 1;
+                (state.overflow, state.max_history_depth) = (overflow, depth);
+                let heard = heard_of(state);
+                for nth in PUT - 10..PUT {
+                    live(state, nth);
+                }
+                answer(state, PUT);
+                assert!(heard.lock().unwrap().is_empty(), "each waits, {depth}");
+                let mut put = PUT;
+                let asked = asked_for_the_rest(state, |state, asked| {
+                    if asked < 3 {
+                        live(state, put);
+                        put += 1;
+                    }
+                    answer(state, put);
+                });
+                let whole: Vec<u64> = (0..put)
+                    .flat_map(|nth| (0..3).map(move |publisher| time(publisher, nth)))
+                    .collect();
+                assert_eq!(heard_from(&heard, 0), whole, "{overflow:?}, {depth}");
+                assert_eq!(state.unattributed_losses(), 0);
+                assert!(asked <= whole.len() as u64 / 4, "{asked}");
+                let _ = state.ingest(timestamped(time(0, put), 0), true, NOW);
+                assert_eq!(heard.lock().unwrap().len(), whole.len() + 1, "none waits");
+            });
+        }
+    }
+}
+
+/// Of what went for the room that a cache holds no more, or no answer brings, each is counted lost once
+/// and all else is handed on: where the cache kept its newest alone, where the get ends with no answer,
+/// and where one ends before the last of its samples. Turned red by a get asked again without end, by one
+/// not asked after an answer that brought some, or by what is held left behind as it ends.
+#[cfg(feature = "engine-host")]
+#[test]
+fn what_no_answer_brings_back_is_counted_lost_and_all_else_goes_on() {
+    const PUT: u64 = 40;
+    let whole = (1..=PUT).map(|nth| nth * 10).collect::<Vec<u64>>();
+    type Brings = fn(u64, u64) -> bool;
+    let answers: [(&str, Brings); 3] = [
+        ("the newest alone", |_, nth| nth > PUT - 15),
+        ("nothing", |_, _| false),
+        ("cut short", |asked, nth| asked == 0 && nth < 20),
+    ];
+    for (named, brings) in answers {
+        full_of(8, &timestamped(0, 0), |state, _, _| {
+            state.global_pending_queries = 1;
+            let heard = heard_of(state);
+            for &time in &whole {
+                let _ = state.ingest(timestamped(time, 0), true, NOW);
+            }
+            let asked = asked_for_the_rest(state, |state, asked| {
+                for nth in (1..=PUT).filter(|&nth| brings(asked, nth)) {
+                    let _ = state.ingest(timestamped(nth * 10, 0), false, NOW);
+                }
+            });
+            let heard = heard_from(&heard, 0);
+            assert!(heard.is_sorted_by(|one, next| one < next), "{named}");
+            assert_eq!(heard.last(), Some(&(PUT * 10)), "{named}: the newest");
+            let lost = state.unattributed_losses();
+            assert_eq!(heard.len() as u64 + lost, PUT, "{named}: asked {asked}");
+            assert!(lost != 0 && asked <= 10, "{named}: {lost}, {asked}");
+        });
+    }
+}
+
+/// A sample of no number longer than all the hold-back has room for goes on in its place once those
+/// before it did. Turned red by one handed on as it comes, ahead of what an answer is to bring, or never.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_sample_no_hold_back_holds_goes_on_in_its_place_once_it_is_asked_for_again() {
+    let of = |time| {
+        let mut sample = timestamped(time, 0);
+        if time == 300 {
+            sample.payload = vec![0u8; 4096].into();
+        }
+        sample
+    };
+    full_of(4, &timestamped(0, 0), |state, _, _| {
+        state.global_pending_queries = 1;
+        let heard = heard_of(state);
+        for time in [300, 400] {
+            let _ = state.ingest(of(time), true, NOW);
+        }
+        let answer = |state: &mut State| {
+            for time in [100, 200, 300, 400] {
+                let _ = state.ingest(of(time), false, NOW);
+            }
+        };
+        answer(state);
+        assert!(heard.lock().unwrap().is_empty(), "each waits");
+        let asked = asked_for_the_rest(state, |state, _| answer(state));
+        assert_eq!(heard_from(&heard, 0), [100, 200, 300, 400]);
+        assert_eq!((asked, state.unattributed_losses()), (1, 0));
     });
 }
 
@@ -2907,13 +3043,13 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
     unsafe { place.assume_init_drop() };
 }
 
-/// A timestamped sample a full lent ring refuses is neither held nor delivered, and, having no
-/// source a miss listener could be told of, is counted lost on the subscriber; what is held goes
-/// on at the history's end. Turned red by a refusal of no number that is not counted, or one that
-/// flushes or delivers.
+/// A timestamped sample a full lent ring that refuses has no room for takes the place of the newest but
+/// the last its own source holds, which, having no source a miss listener could be told of, is counted
+/// lost on the subscriber; what is held goes on at the history's end. Turned red by one let go of that
+/// is not counted, or by one handed on for the room.
 #[cfg(feature = "engine-host")]
 #[test]
-fn a_timestamped_sample_a_full_ring_refuses_is_counted_lost() {
+fn a_timestamped_sample_a_full_ring_has_no_room_for_is_counted_lost() {
     let bytes = bytes_of_records(2, &timestamped(0, 0).record());
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = span_of(&mut words, bytes);
@@ -2947,9 +3083,10 @@ fn a_timestamped_sample_a_full_ring_refuses_is_counted_lost() {
         assert!(state.ingest(timestamped(time, 0), true, NOW).is_none());
     }
     assert!(times.lock().unwrap().is_empty(), "nothing goes on early");
-    assert_eq!(state.unattributed_losses(), 1, "the third is refused");
+    assert_eq!(state.unattributed_losses(), 0, "an answer may bring it");
     state.finish_history();
-    assert_eq!(*times.lock().unwrap(), [100, 200]);
+    assert_eq!(state.unattributed_losses(), 1, "the second");
+    assert_eq!(*times.lock().unwrap(), [100, 300]);
     assert!(misses.lock().unwrap().is_empty());
     // SAFETY: as the test above's.
     unsafe { place.assume_init_drop() };
