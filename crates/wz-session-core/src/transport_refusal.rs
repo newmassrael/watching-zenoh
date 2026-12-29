@@ -320,7 +320,12 @@ impl Refusal {
             return LinkCause::new(kind, i32::from(reason));
         }
         match self {
-            Refusal::HandshakeEnded(HandshakeLoss::LinkLost) if told.end.is_stated() => told.end,
+            // A dial whose link was never made was answered nothing, and the link says why.
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost | HandshakeLoss::Unanswered)
+                if told.end.is_stated() =>
+            {
+                told.end
+            }
             _ => of_its_own,
         }
     }
@@ -1051,9 +1056,19 @@ mod tests {
             end: secure,
             peer_close: None,
         };
+        for how in [HandshakeLoss::LinkLost, HandshakeLoss::Unanswered] {
+            assert_eq!(
+                Refusal::HandshakeEnded(how).handshake_cause(lost),
+                secure,
+                "{how:?}"
+            );
+        }
         assert_eq!(
-            Refusal::HandshakeEnded(HandshakeLoss::LinkLost).handshake_cause(lost),
-            secure
+            Refusal::HandshakeEnded(HandshakeLoss::Unanswered)
+                .handshake_cause(HandshakeTold::default())
+                .kind,
+            LinkCauseKind::Timeout,
+            "a link that says nothing of a dial no one answered"
         );
         assert_eq!(
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused)
