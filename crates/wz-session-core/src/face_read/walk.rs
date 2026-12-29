@@ -456,8 +456,8 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
     }
 
     #[cfg(feature = "session-unicast-accept")]
-    fn opens(&mut self) {
-        self.0.opens();
+    fn opens(&mut self, step: crate::thin_call::Step<'_>) {
+        self.0.opens(step);
     }
 
     fn room_for_member(&self) -> bool {
@@ -2144,6 +2144,57 @@ mod tests {
         );
         assert_eq!((asked.0, asked.1), (1, 2));
         assert_eq!(stepped, 1, "the step that waits is run once");
+    }
+
+    /// The step that answers a peer's OpenSyn reaches the hand a wrapping read passes on as that
+    /// step, run once by whoever holds the link's sends for it; a hand that says nothing of it runs
+    /// it as any step it waits for. Turned red by an `Around` that does not pass `opens` on, or a
+    /// default of it that runs the step past the hand's hold of its sends.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn the_step_that_answers_an_open_reaches_the_hand_as_that_step() {
+        struct Opened<const SAYS: bool> {
+            opens: usize,
+            waited: Vec<bool>,
+        }
+
+        impl EventSink for Opened<true> {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn opens(&mut self, mut step: crate::thin_call::Step<'_>) {
+                self.opens += 1;
+                step.call();
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        impl EventSink for Opened<false> {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn sends(&mut self, waits: bool, mut step: crate::thin_call::Step<'_>) -> bool {
+                self.waited.push(waits);
+                step.call();
+                true
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let mut stepped = 0;
+        let mut says = Opened::<true> {
+            opens: 0,
+            waited: Vec::new(),
+        };
+        Around(&mut says).opens(crate::thin_call::Step::new(&mut || stepped += 1));
+        assert_eq!((says.opens, says.waited.len()), (1, 0));
+        let mut says_none = Opened::<false> {
+            opens: 0,
+            waited: Vec::new(),
+        };
+        Around(&mut says_none).opens(crate::thin_call::Step::new(&mut || stepped += 1));
+        assert_eq!((says_none.opens, says_none.waited), (0, vec![true]));
+        assert_eq!(stepped, 2, "each step is run once");
     }
 
     /// A take of whole units through a wrapping read begins and ends as the hand the read passes
