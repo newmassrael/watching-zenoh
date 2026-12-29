@@ -13925,9 +13925,8 @@ def selftest() -> int:
                {LIKE_PROFILE, wz_config.PACKAGE_PICO_PROFILE.stem} <= set(LAYOUT_ARMS))
         # Each single-threaded arm is its multi-threaded profile with the threading switch off and
         # what implies it left out: its features that profile's without them and with what the
-        # declaration turns on in a build without each, its limits the same and its policies but those
-        # of a capability left out, which its environment states nothing of, so the line of one
-        # changed alone is a finding.
+        # declaration turns on in a build without each, its limits and policies the same but for those of
+        # a capability left out, so the line of one changed alone is a finding.
         for arm, multi_profile in THREAD_ARMS.items():
             arm_plan, multi_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, multi_profile)
             of_the_arm = {feature for feature in multi_plan["features"] if feature in twin_decl["caps"]
@@ -13936,18 +13935,15 @@ def selftest() -> int:
             turned_on = {feature for off in of_the_arm
                          for feature in twin_decl["caps"][off].get("off_features", {}).get("pico", [])}
             differ = set(arm_plan["features"]) ^ ((set(multi_plan["features"]) - of_the_arm) | turned_on)
-            of_env = tuple(pol["kconfig"] for pol in twin_decl["policies"] if pol.get("capability") in of_the_arm)
-            arm_env, multi_env = ({name: value for name, value in plan["env"].items()
-                                   if not any(name == own or name.startswith(f"{own}_ALLOWS_") for own in of_env)}
-                                  for plan in (arm_plan, multi_plan))
-            env_differ = sorted(name for name in arm_env.keys() | multi_env.keys()
-                                if arm_env.get(name) != multi_env.get(name))
+            # A policy of a capability the arm leaves out has no value in it to state.
+            unheld = {pol["kconfig"] for pol in twin_decl["policies"] if pol.get("capability") in of_the_arm}
+            multi_env = {name: value for name, value in multi_plan["env"].items() if name not in unheld}
             expect(f"{arm} is {multi_profile} without {THREAD_SWITCH}, what implies it and "
                    f"{sorted(THREAD_ARM_DOORS)}, with what the declaration turns on without them "
                    f"({sorted(turned_on)}), and nothing else "
-                   f"({sorted(differ)} differ, and {env_differ} of the environment)",
+                   f"({sorted(differ)} differ, the environment {'the same' if arm_plan['env'] == multi_env else 'not'})",
                    THREAD_SWITCH in multi_plan["features"] and THREAD_SWITCH not in arm_plan["features"]
-                   and not differ and not env_differ)
+                   and not differ and arm_plan["env"] == multi_env)
         release_mt, release_st = (resolve_profile(twin_decl, profile)["features"] for profile in RELEASE_PROFILES)
         expect("the package's single-threaded library is the all-doors library's arm, its twin the twin's arm, "
                "and it leaves out the doors that step a session in place of the read task",

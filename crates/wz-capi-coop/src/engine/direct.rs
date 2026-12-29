@@ -9436,9 +9436,9 @@ pub(super) struct DirectWords<
     /// peer lives. Left as it is for the next link of the row, whose peer it may count heard once.
     #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
     stopped_count: AtomicU32,
-    /// How often in a row the links to a peer were closed for new ones, the last of them this row's
-    /// (`wz_session_core::reask::Reopened`): left as it is for the peer's next link, which another
-    /// row may hold. Written under the session's lock.
+    /// How often in a row the links to a peer were closed for new ones
+    /// (`wz_session_core::reask::Reopened`), whichever rows held them: the row's own peer may be
+    /// another. Written under the session's lock.
     reopened: [AtomicU32; wz_session_core::sn::GAPS_ARE_REACTED_TO as usize],
     /// Since when the peer of the row's link takes nothing of what it was sent, as the sends that
     /// find no room on it (`Session::progress_left_us`) and the read of what it is owed
@@ -11155,8 +11155,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Join the group of the face at `at` into its row: what the stack's answer is to the life
     /// (`join_answered`), a refusal of the stack's kept in the face. One a retry would meet again
-    /// ends the open's retry: a group on the port of another is refused for as long as that other
-    /// is joined, and a row or a member table that takes no join takes none later.
+    /// ends the open's retry and is told in the log (`Refusal::listened_again`): what the endpoint
+    /// states and the links carry stay as they are, and a row or a member table that takes no join
+    /// takes none later.
     // Out of line, for the stack: the join's parameters and the stack's answer lie in this frame,
     // not in the frame of the look a link's dial and its placing run under.
     #[inline(never)]
@@ -11211,9 +11212,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         };
         let retries = matches!(&why, TransportRefusal::Group(refused)
-            if refused.why.retries()
-                && matches!(refused.why, Refusal::Link(link)
-                    if link != wz_session_core::transport_refusal::LinkOpenError::GroupPortShared));
+            if refused.why.retries() && refused.why.listened_again());
+        if Doublings::TELLS && !retries {
+            if let (TransportRefusal::Group(refused), Some(plan)) =
+                (&why, groups_of(&state.faces).plan(row))
+            {
+                super::group::tell_not_joined(plan.locator().endpoint(), refused.why);
+            }
+        }
         if let Some(place) = state.faces.get_mut(at) {
             place.up.keep_refused(why);
             if !retries {
@@ -11861,6 +11867,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let core = &mut core.0;
                 #[cfg(wz_interest_future)]
                 core.keep_peer_interests();
+                #[cfg(all(
+                    feature = "group",
+                    any(feature = "group-port-kept", feature = "app-transport")
+                ))]
+                if self.joins_groups {
+                    core.refuse_shared_port()?;
+                }
                 core.open_ports()?;
                 #[cfg(not(feature = "group"))]
                 core.join_groups()?;
@@ -17306,8 +17319,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut locked = self.lock_called();
             let core = &mut locked.0;
             if let Some(Err(why)) = groups_of(&core.faces).join(at).map(|join| &join.endpoint) {
-                // A group passed over has no face.
+                // A group passed over has no face, whose looks would note the try.
                 let refused = EndpointRefusal::new(EndpointAt::Group(at), *why);
+                #[cfg(feature = "call-cause")]
+                {
+                    let cause = refused.why.link_cause();
+                    core.engine.tries.note(refused.endpoint, Came::Tried);
+                    core.engine
+                        .tries
+                        .note(refused.endpoint, Came::Failed(cause));
+                }
                 core.group_judged(at, OpenError::Group(refused))?;
                 continue;
             }
@@ -21381,15 +21402,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The word of the row that counts how often in a row the links to the peer `zid` were closed for
-    /// new ones, and its count. The session's lock is held.
+    /// The word that counts how often in a row the links to the peer `zid` were closed for new ones,
+    /// and its count, in whichever row, one that holds no face now among them. The session's lock is
+    /// held.
     #[cold]
     fn reopened(&self, zid: &[u8]) -> Option<(&AtomicU32, u8)> {
-        self.direct.walked().find_map(|face| {
+        self.direct.slots().flatten().find_map(|face| {
             let word = face.words.reopened.first()?;
             let kept = wz_session_core::reask::Reopened::read(word.load(Ordering::Relaxed));
             Some((word, kept.times(zid)?))
         })
+    }
+
+    /// The word the next count of the peer whose is `kept` ([`Self::reopened`]) goes in: its own, or
+    /// for a first count one that counts no peer. Where each counts one, the row `at`'s, whose peer
+    /// starts anew.
+    #[cold]
+    fn reopened_place<'a>(
+        &'a self,
+        kept: Option<(&'a AtomicU32, u8)>,
+        at: usize,
+    ) -> Option<&'a AtomicU32> {
+        let rows = || self.direct.slots().flatten();
+        kept.map(|(word, _)| word)
+            .or_else(|| {
+                rows()
+                    .filter_map(|face| face.words.reopened.first())
+                    .find(|word| word.load(Ordering::Relaxed) == 0)
+            })
+            .or_else(|| self.direct.get(at)?.words.reopened.first())
     }
 
     /// The steps of [`Self::reask_face`] taken under one hold of the face's link: whether what its
@@ -21482,11 +21523,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     reask.stop();
                     // A Close the link loses leaves its peer the old link until the lease ends it.
                     place.life.reopen(now_us, lease_ms.saturating_mul(1000));
-                    if let Some((word, _)) = kept {
-                        word.store(0, Ordering::Relaxed);
-                    }
-                    let own = self.direct.get(at);
-                    if let Some(word) = own.and_then(|face| face.words.reopened.first()) {
+                    if let Some(word) = self.reopened_place(kept, at) {
                         let count = wz_session_core::reask::Reopened::of(&zid, times);
                         word.store(count.word(), Ordering::Relaxed);
                     }
