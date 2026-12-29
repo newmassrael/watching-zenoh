@@ -2175,7 +2175,7 @@ impl<P: Storage> RemoteTokens<P> {
             peer_keyexpr_table.into(),
             news.given,
             composed,
-            &mut |holding, key, _, id| news.write(holding, key, id, historical, link),
+            &mut |holding, key, held, id| news.write(holding, key, held, id, historical, link),
         )
     }
 
@@ -2199,7 +2199,7 @@ impl<P: Storage> RemoteTokens<P> {
             body,
             peer_keyexpr_table.into(),
             news.given,
-            &mut |holding, key, _, id| news.write(holding, key, id, historical, link),
+            &mut |holding, key, held, id| news.write(holding, key, held, id, historical, link),
         )
     }
 
