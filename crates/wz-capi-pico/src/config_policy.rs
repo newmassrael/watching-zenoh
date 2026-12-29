@@ -399,16 +399,17 @@ impl PolicyStatements {
         self.document.said.unread
     }
 
-    /// The ids of the policies the config states, by its document or a door of the caller.
+    /// The places in `POLICIES` of the policies the config states, by its document or a door of the
+    /// caller, a bit each.
     #[cfg(feature = "log-sink")]
-    pub(crate) fn stated_policies(&self) -> impl Iterator<Item = &'static str> + Clone + use<> {
-        self.stated.stated_ids()
+    pub(crate) fn stated_policies(&self) -> u128 {
+        self.stated.stated_places()
     }
 
-    /// The ids of the limits its document states.
+    /// The places in `SESSION_LIMITS` of the limits its document states, a bit each.
     #[cfg(all(feature = "config-document", feature = "log-sink"))]
-    pub(crate) fn stated_limits(&self) -> impl Iterator<Item = &'static str> + Clone + use<> {
-        self.document.limits.stated_ids()
+    pub(crate) fn stated_limits(&self) -> u128 {
+        self.document.limits.stated_places()
     }
 
     /// The document let go, what the caller's own doors state staying.
@@ -4240,6 +4241,51 @@ mod tests {
         ] {
             assert_eq!(config.document(taken), Z_OK, "{taken}");
         }
+    }
+
+    /// An endpoint a document dials out of an interface is the key's: the document takes it, a unicast
+    /// one or a group's address, the config holds the same text, and the open's reading answers it as
+    /// the same endpoint inserted by its key, a name no interface may have among them. The CONTROL is
+    /// the same unicast text to listen on, which is a group's join and names no group. Turned red by
+    /// a connect list judged as a listen list is, or by a judgement of the document's own.
+    #[cfg(all(feature = "config-document", feature = "link-udp"))]
+    #[test]
+    fn a_document_dials_out_of_an_interface_as_its_key_does() {
+        use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
+        let read = |config: &Config| {
+            read_open_of(config)
+                .err()
+                .map(crate::session::OpenRefused::code)
+        };
+        for (endpoint, impossible) in [
+            ("udp/192.0.2.1:7447#iface=lo", false),
+            ("udp/[2001:db8::1]:7447#iface=lo", false),
+            ("udp/192.0.2.1:7447#tout=5;iface=lo", false),
+            ("udp/239.10.0.1:7450#iface=lo", false),
+            ("udp/192.0.2.1:7447#iface=.", true),
+            ("udp/192.0.2.1:7447#iface=aaaaaaaaaaaaaaaaaaaaaaaa", true),
+        ] {
+            let mut by_key = Config::new();
+            assert_eq!(
+                by_key.state_mut().insert(Z_CONFIG_CONNECT_KEY, endpoint),
+                Z_OK
+            );
+            let mut config = Config::new();
+            let text = alloc::format!(r#"{{ connect: {{ endpoints: ["{endpoint}"] }} }}"#);
+            assert_eq!(config.document(&text), Z_OK, "{endpoint}");
+            assert_eq!(config.state().get(Z_CONFIG_CONNECT_KEY), Some(endpoint));
+            assert_eq!(read(&config), read(&by_key), "{endpoint}");
+            let refused =
+                (impossible && cfg!(unix)).then_some(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED);
+            assert_eq!(read(&config), refused, "{endpoint}");
+        }
+        let mut config = Config::new();
+        assert_eq!(
+            config.document(r#"{ listen: { endpoints: ["udp/192.0.2.1:7447#iface=lo"] } }"#),
+            Z_ERR_CONFIG_INVALID_VALUE,
+            "CONTROL"
+        );
+        assert_eq!(config.state().get(Z_CONFIG_LISTEN_KEY), None);
     }
 
     // A document known by its text and stated again unread.

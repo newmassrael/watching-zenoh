@@ -2231,6 +2231,14 @@ impl SiteFacts {
             .fetch_or(READ_ESTABLISHED | READ_AHEAD, Ordering::AcqRel);
     }
 
+    /// The link is told its end ([`FaceSession::told_end`]) and its peer nothing: the peer left it for
+    /// another it opened from the same address, where a Close of this one would be read as that
+    /// one's. Under the session's lock, as [`FaceSession::tell_end`].
+    #[cfg(feature = "udp-listen")]
+    pub fn tell_left(&self) {
+        self.told_end.store(true, Ordering::Relaxed);
+    }
+
     /// A receive buffer came back, given by another face's read or found by this one's after it
     /// told its link waits for one: where the word the read told waits for a buffer, it says the
     /// link's input is read at once from now on, until the read tells anew. Whether it was marked.
@@ -5147,6 +5155,15 @@ impl<
             .any(|listener| listener.links_wait() == Some(on))
     }
 
+    /// What wakes the reader of the link that the one whose reader `opening` wakes puts an end to by
+    /// its OpenAck, of whichever port the session holds (`LinkListener::link_beside`).
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    pub fn link_beside(&self, opening: &core::task::Waker) -> Option<core::task::Waker> {
+        self.held_ports()
+            .filter_map(|listening| listening.listener.as_ref())
+            .find_map(|listener| listener.link_beside(opening))
+    }
+
     /// Keep `listener`, the port in `row` of `ports`, its links stated for the endpoint in row
     /// `endpoint`. A port listened on again takes the place of the one refused in its row, which
     /// keeps its pace until it listens, so the ports the open made room for are all the session
@@ -5821,8 +5838,10 @@ impl<
         // that goes on without the link dials its endpoint on, as zenoh's peer does whatever a
         // connection ended with, and so does one whose open waited for no link
         // (`UnicastLink::dial_behind`). One whose node would answer a second dial otherwise is
-        // dialled once more ahead of that (`UnicastLink::dial_once_more`).
+        // dialled anew ahead of that (`UnicastLink::dial_anew`).
         let answers_anew = read.over && wire.answers_anew();
+        // Such a node's Close ended this try alone; where none came, a message was lost.
+        let in_turn = answers_anew && wire.closed_by_peer();
         let refused = read.over
             && (wire.refused_answer()
                 || wire
@@ -5835,8 +5854,9 @@ impl<
         drop(wire);
         #[cfg(feature = "listen")]
         let (id, phase) = (place.id, life.phase());
+        let anew = answers_anew && place.life.dial_anew(now_us, in_turn);
         if refused
-            && !(answers_anew && place.life.dial_once_more(now_us))
+            && !anew
             && (place.life.rests_when_unreached() || !place.life.end_retry())
             && matches!(role, LinkRole::Dial | LinkRole::Added { .. })
             && matches!(place.life.phase(), LinkPhase::Handshaking { .. })

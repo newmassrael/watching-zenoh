@@ -13,7 +13,7 @@
 //! names, and one that names none outside the list opens. An empty one is an ask too, of no link at
 //! all.
 
-use core::fmt;
+use wz_session_core::locator_grammar::split_byte;
 
 use crate::config::ConfigState;
 use crate::session::OpenConfig;
@@ -25,81 +25,140 @@ pub(crate) const USER_KEY: u8 = 0x43;
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_PASSWORD_KEY 0x44`).
 pub(crate) const PASSWORD_KEY: u8 = 0x44;
 
-/// A member of zenoh's document that asks for a protection, by the bit it holds.
+/// A member of zenoh's document that asks for a protection, by its number among them.
 #[cfg(feature = "config-document")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Guard {
     /// `access_control`: an ask where it is `enabled`, as zenoh enforces none otherwise
     /// (`zenoh/src/net/routing/interceptor/access_control.rs` @ `if acl_config.enabled {`).
-    AccessControl = 1,
+    AccessControl,
     /// `low_pass_filter`: an ask where the list holds a filter.
-    LowPassFilter = 2,
+    LowPassFilter,
     /// `transport/auth`: an ask where any name in it states a value.
-    Auth = 4,
-    /// `transport/link/tls`: an ask where any name in it but those of [`PASSED`] states one. The
-    /// material of a session's `tls/` links is its keys' and its endpoints'.
-    Tls = 8,
+    Auth,
     /// `transport/link/protocols`: an ask of each link the config names, whatever the list holds: one
     /// of no name, or of names no link has, allows none, as zenoh's does
     /// (`io/zenoh-transport/src/unicast/manager.rs` @
     /// `if !self.config.supported_links.contains(&link_kind) {`).
-    Protocols = 16,
+    Protocols,
+    /// `transport/link/tls`: an ask where any name in it but those of [`PASSED`] states one. The
+    /// material of a session's `tls/` links is its keys' and its endpoints'.
+    Tls,
 }
 
 #[cfg(feature = "config-document")]
 impl Guard {
-    /// The guards whose ask no session keeps, whatever else the config states.
-    const UNKEPT: u8 =
-        Self::AccessControl as u8 | Self::LowPassFilter as u8 | Self::Auth as u8 | Self::Tls as u8;
+    const ALL: [Self; 5] = [
+        Self::AccessControl,
+        Self::LowPassFilter,
+        Self::Auth,
+        Self::Protocols,
+        Self::Tls,
+    ];
+
+    /// The places in [`NAMES`] of the member and of the names within it, a bit each.
+    const fn names(self) -> u32 {
+        match self {
+            Self::AccessControl => 1,
+            Self::LowPassFilter => 1 << 1,
+            Self::Auth => 0x3ff << 2,
+            Self::Protocols => 1 << 12,
+            Self::Tls => 0xffff << 13,
+        }
+    }
+
+    /// The bit of the member itself, the first of them: told for a name within it that zenoh's
+    /// config has not.
+    const fn itself(self) -> u32 {
+        let names = self.names();
+        names & names.wrapping_neg()
+    }
+
+    /// Its bit among the guards a document states.
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
 }
 
-/// The names of `transport/link/tls` that ask for no protection: a session that does not read
-/// `verify_name_on_connect` checks the name whatever it states, and the others size a socket.
+/// Every name a config asks for a protection by, a line each, in the order an open tells them: a
+/// name within `transport/auth` or `transport/link/tls` by its path below it ([`within`]). One
+/// text, which a build places with no address to be made good as it is loaded.
 #[cfg(feature = "config-document")]
-const PASSED: [&str; 3] = ["verify_name_on_connect", "so_sndbuf", "so_rcvbuf"];
+const NAMES: &str = "access_control
+low_pass_filter
+transport/auth
+usrpwd/user
+usrpwd/password
+usrpwd/dictionary_file
+pubkey/public_key_pem
+pubkey/private_key_pem
+pubkey/public_key_file
+pubkey/private_key_file
+pubkey/key_size
+pubkey/known_keys_file
+transport/link/protocols
+transport/link/tls
+root_ca_certificate
+root_ca_certificate_base64
+listen_private_key
+listen_private_key_base64
+listen_certificate
+listen_certificate_base64
+enable_mtls
+connect_private_key
+connect_private_key_base64
+connect_certificate
+connect_certificate_base64
+close_link_on_expiration
+verify_name_on_connect
+so_sndbuf
+so_rcvbuf
+Z_CONFIG_USER_KEY
+Z_CONFIG_PASSWORD_KEY";
+#[cfg(not(feature = "config-document"))]
+const NAMES: &str = "Z_CONFIG_USER_KEY
+Z_CONFIG_PASSWORD_KEY";
 
-/// The names within `transport/auth` and `transport/link/tls` that ask, each by its path below its
-/// guard's member, at the place of its bit in [`Protections::names`]. The empty one of each is a
-/// name zenoh's config has not, told by the member it lies in.
+/// The bits of the two keys, the last of [`NAMES`].
+const USER: u32 = PASSWORD >> 1;
+const PASSWORD: u32 = if cfg!(feature = "config-document") {
+    1 << 30
+} else {
+    1 << 1
+};
+
+/// The names of `transport/link/tls` that ask for no protection, by their bits in [`NAMES`]: a
+/// session that does not read `verify_name_on_connect` checks the name whatever it states, and the
+/// others size a socket.
 #[cfg(feature = "config-document")]
-const WITHIN: [(Guard, &str); 23] = [
-    (Guard::Auth, ""),
-    (Guard::Auth, "usrpwd/user"),
-    (Guard::Auth, "usrpwd/password"),
-    (Guard::Auth, "usrpwd/dictionary_file"),
-    (Guard::Auth, "pubkey/public_key_pem"),
-    (Guard::Auth, "pubkey/private_key_pem"),
-    (Guard::Auth, "pubkey/public_key_file"),
-    (Guard::Auth, "pubkey/private_key_file"),
-    (Guard::Auth, "pubkey/key_size"),
-    (Guard::Auth, "pubkey/known_keys_file"),
-    (Guard::Tls, ""),
-    (Guard::Tls, "root_ca_certificate"),
-    (Guard::Tls, "root_ca_certificate_base64"),
-    (Guard::Tls, "listen_private_key"),
-    (Guard::Tls, "listen_private_key_base64"),
-    (Guard::Tls, "listen_certificate"),
-    (Guard::Tls, "listen_certificate_base64"),
-    (Guard::Tls, "enable_mtls"),
-    (Guard::Tls, "connect_private_key"),
-    (Guard::Tls, "connect_private_key_base64"),
-    (Guard::Tls, "connect_certificate"),
-    (Guard::Tls, "connect_certificate_base64"),
-    (Guard::Tls, "close_link_on_expiration"),
-];
+const PASSED: u32 = 0b111 << 26;
+
+/// The path of the member the name at `place` of [`NAMES`] lies within, to be written before it.
+fn within(place: usize) -> &'static str {
+    match place {
+        #[cfg(feature = "config-document")]
+        3..=11 => "transport/auth/",
+        #[cfg(feature = "config-document")]
+        14..=28 => "transport/link/tls/",
+        _ => "",
+    }
+}
+
+/// The name at `place` of [`NAMES`].
+fn name_at(place: usize) -> &'static str {
+    split_byte(NAMES, b'\n').nth(place).unwrap_or_default()
+}
 
 /// What the documents a config was handed state of the guards.
 #[cfg(feature = "config-document")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Protections {
-    /// The guards a document states, asking or not.
+    /// The guards a document states, asking or not ([`Guard::bit`]).
     stated: u8,
-    /// Those of them that ask.
-    asked: u8,
     /// The links `transport/link/protocols` lists, each by its place in `Scheme::NAMED`.
     links: u16,
-    /// The names within the guards that ask, by their places in [`WITHIN`].
+    /// The names that ask, by their places in [`NAMES`].
     names: u32,
 }
 
@@ -109,11 +168,11 @@ pub(crate) use document::states;
 #[cfg(feature = "config-document")]
 mod document {
     use wz_session_core::endpoint::{read_endpoint, Scheme};
-    use wz_session_core::json5_lex::{Json5Keyword, Lexer};
+    use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer};
     use wz_session_core::json5_rows::{after_element, after_member, next_element, Refused};
-    use wz_session_core::locator_grammar::split_once_byte;
+    use wz_session_core::locator_grammar::{split_byte, split_once_byte};
 
-    use super::{Guard, Protections, PASSED, WITHIN};
+    use super::{Guard, Protections, NAMES, PASSED};
     use crate::config_members::at_keyword;
 
     impl Protections {
@@ -121,10 +180,14 @@ mod document {
         /// deep: a value that cannot be read again asks, so no fault of a reader opens a session
         /// less protected than its config says.
         pub(crate) fn read(&mut self, guard: Guard, value: Lexer<'_>, depth: usize) {
+            let itself = guard.itself();
+            let whole = |asks| if asks { itself } else { 0 };
             let asks = match guard {
-                Guard::AccessControl => enabled(value, depth),
-                Guard::LowPassFilter => lists(value),
-                Guard::Auth | Guard::Tls => self.names_within(guard, value, depth),
+                Guard::AccessControl => enabled(value, depth).map(whole),
+                Guard::LowPassFilter => lists(value).map(whole),
+                Guard::Auth | Guard::Tls => {
+                    asking(value, depth, (guard.names() & !itself, 0), itself)
+                }
                 Guard::Protocols => {
                     self.links = 0;
                     let null = at_keyword(&value)
@@ -133,59 +196,41 @@ mod document {
                         // A value that is no list leaves none allowed.
                         self.links = links(value, depth).unwrap_or(0);
                     }
-                    Ok(!null)
+                    Ok(whole(!null))
                 }
             };
-            let bit = guard as u8;
-            self.stated |= bit;
-            if asks.unwrap_or(true) {
-                self.asked |= bit;
-            }
-        }
-
-        /// Whether a name within the member of `guard` asks, each that does noted.
-        fn names_within(
-            &mut self,
-            guard: Guard,
-            value: Lexer<'_>,
-            depth: usize,
-        ) -> Result<bool, Refused> {
-            self.names &= !names_of(guard);
-            let read = asking(guard, value, depth, Some(""), &mut self.names);
-            if read.is_err() {
-                self.names |= name_bit(guard, None);
-            }
-            read.map(|()| self.names & names_of(guard) != 0)
+            self.stated |= guard.bit();
+            self.names = (self.names & !guard.names()) | asks.unwrap_or(itself);
         }
 
         /// What stands once this, a document's, is taken over `held`, that of the document before
         /// it: a guard it does not state is as the one before left it.
         pub(crate) fn over(self, held: Self) -> Self {
-            let links = if self.stated & Guard::Protocols as u8 == 0 {
+            let links = if self.stated & Guard::Protocols.bit() == 0 {
                 held.links
             } else {
                 self.links
             };
-            let restated = [Guard::Auth, Guard::Tls]
-                .into_iter()
-                .filter(|guard| self.stated & *guard as u8 != 0)
-                .fold(0, |names, guard| names | names_of(guard));
+            let mut left = held.names;
+            for guard in Guard::ALL {
+                if self.stated & guard.bit() != 0 {
+                    left &= !guard.names();
+                }
+            }
             Self {
                 stated: self.stated | held.stated,
-                asked: self.asked | (held.asked & !self.stated),
                 links,
-                names: self.names | (held.names & !restated),
+                names: self.names | left,
             }
         }
 
-        /// The guards that ask for what a session whose links are at `endpoints` does not do.
-        pub(super) fn unkept<'e>(self, mut endpoints: impl Iterator<Item = &'e str>) -> u8 {
-            let unkept = self.asked & Guard::UNKEPT;
-            let protocols = self.asked & Guard::Protocols as u8;
-            if protocols != 0 && endpoints.any(|endpoint| !self.lists(endpoint)) {
-                unkept | protocols
+        /// The names that ask for what a session whose links are at `endpoints` does not do.
+        pub(super) fn unkept<'e>(self, mut endpoints: impl Iterator<Item = &'e str>) -> u32 {
+            let protocols = self.names & Guard::Protocols.names();
+            if protocols != 0 && !endpoints.any(|endpoint| !self.lists(endpoint)) {
+                self.names & !protocols
             } else {
-                unkept
+                self.names
             }
         }
 
@@ -196,78 +241,56 @@ mod document {
         }
     }
 
-    /// The bits of the names within the member of `guard`.
-    fn names_of(guard: Guard) -> u32 {
-        let own = WITHIN
-            .iter()
-            .enumerate()
-            .filter(|(_, (of, _))| *of == guard);
-        own.fold(0, |names, (place, _)| names | bit(place))
-    }
-
-    /// The bit of the name at `path` within the member of `guard`: of its empty one for a path
-    /// the member has not.
-    fn name_bit(guard: Guard, path: Option<&str>) -> u32 {
-        let place = |path| WITHIN.iter().position(|within| *within == (guard, path));
-        let place = path.and_then(place).or_else(|| place(""));
-        place.map_or(0, bit)
-    }
-
-    /// The bit of the name at `place` in [`WITHIN`].
-    pub(super) fn bit(place: usize) -> u32 {
-        const _: () = assert!(WITHIN.len() <= u32::BITS as usize);
-        1u32.rotate_left(place as u32)
-    }
-
-    /// Note in `names` each name of the value next in `value` that states something, at most
-    /// `depth` deep, the value being that of `path` within the member of `guard`: `None` for a
-    /// path the member has not.
+    /// The names of the value next in `value` that state something, at most `depth` deep. The value
+    /// is that of the names of `below`, the bits of those whose paths begin with its own and the
+    /// bytes of that path with its `/`: `itself` is told for one that is of no name.
     fn asking(
-        guard: Guard,
         mut value: Lexer<'_>,
         depth: usize,
-        path: Option<&'static str>,
-        names: &mut u32,
-    ) -> Result<(), Refused> {
+        below: (u32, usize),
+        itself: u32,
+    ) -> Result<u32, Refused> {
         if value.peek() != Some(b'{') {
-            if states(value, depth)? {
-                *names |= name_bit(guard, path);
-            }
-            return Ok(());
+            let named = if below.0.is_power_of_two() {
+                below.0
+            } else {
+                itself
+            };
+            return Ok(if states(value, depth)? { named } else { 0 });
         }
         let depth = depth.checked_sub(1).ok_or(Refused)?;
         value.bump();
+        let mut names = 0;
         while let Some(name) = value.next_member()? {
             let member = value.clone();
             value.skip_value(depth)?;
             after_member(&mut value)?;
-            let passed = guard == Guard::Tls && PASSED.iter().any(|passed| name.eq_str(passed));
-            if !passed {
-                let below = path.and_then(|path| {
-                    let own = WITHIN.iter().filter(|(of, _)| *of == guard);
-                    own.filter_map(|(_, within)| step(within, path))
-                        .find(|(_, step)| name.eq_str(step))
-                });
-                asking(guard, member, depth, below.map(|(path, _)| path), names)?;
+            let below = step(below, name);
+            if below.0 & PASSED == 0 {
+                names |= asking(member, depth, below, itself)?;
             }
         }
-        Ok(())
+        Ok(names)
     }
 
-    /// The path one name below `path` on the way to `within`, and that name.
-    fn step(within: &'static str, path: &str) -> Option<(&'static str, &'static str)> {
-        let rest = within.strip_prefix(path)?;
-        let rest = if path.is_empty() {
-            rest
-        } else {
-            rest.strip_prefix('/')?
-        };
-        let name = split_once_byte(rest, b'/').map_or(rest, |(name, _)| name);
-        let end = within
-            .len()
-            .saturating_sub(rest.len())
-            .saturating_add(name.len());
-        Some((within.get(..end)?, name))
+    /// The names of `below` whose next name on the path is `name`, and the bytes of the path to there
+    /// with its `/`.
+    fn step((below, at): (u32, usize), name: Json5Str<'_>) -> (u32, usize) {
+        let (mut found, mut to) = (0, at);
+        let mut bit = 1u32;
+        for path in split_byte(NAMES, b'\n') {
+            if below & bit != 0 {
+                if let Some(rest) = path.get(at..) {
+                    let next = split_once_byte(rest, b'/').map_or(rest, |(next, _)| next);
+                    if name.eq_str(next) {
+                        found |= bit;
+                        to = at.saturating_add(next.len()).saturating_add(1);
+                    }
+                }
+            }
+            bit = bit.rotate_left(1);
+        }
+        (found, to)
     }
 
     /// The bit of `scheme` in [`Protections::links`]: none for a text no link is named by.
@@ -357,18 +380,10 @@ mod document {
     }
 }
 
-/// What a config asks for and its session would not do, by the names the config states it by.
+/// What a config asks for and its session would not do, by the names the config states it by: their
+/// places in [`NAMES`], a bit each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Unkept {
-    /// The guards of its document ([`Guard`]).
-    #[cfg(feature = "config-document")]
-    guards: u8,
-    /// The names within them ([`Protections::names`]).
-    #[cfg(feature = "config-document")]
-    names: u32,
-    user: bool,
-    password: bool,
-}
+pub(crate) struct Unkept(u32);
 
 impl Unkept {
     /// What `cfg`, read as `open`, asks for and its session would not do: `None` where nothing.
@@ -376,7 +391,7 @@ impl Unkept {
     pub(crate) fn of(cfg: &ConfigState, open: &OpenConfig<'_>) -> Option<Self> {
         let keys = cfg.entries.holds_any::<USER_KEY, PASSWORD_KEY>();
         #[cfg(feature = "config-document")]
-        let keys = keys || cfg.policies.protections().asked != 0;
+        let keys = keys || cfg.policies.protections().names != 0;
         if keys {
             Self::judged(cfg, open)
         } else {
@@ -388,83 +403,32 @@ impl Unkept {
     #[cold]
     #[inline(never)]
     fn judged(cfg: &ConfigState, open: &OpenConfig<'_>) -> Option<Self> {
-        // An empty text is how a program that fills every key states that it has none.
-        let stated = |key| cfg.get(key).is_some_and(|value| !value.is_empty());
-        let unkept = Self {
-            #[cfg(feature = "config-document")]
-            guards: cfg.policies.protections().unkept(endpoints(cfg, open)),
-            #[cfg(feature = "config-document")]
-            names: cfg.policies.protections().names,
-            user: stated(USER_KEY),
-            password: stated(PASSWORD_KEY),
-        };
+        #[cfg(feature = "config-document")]
+        let mut names = cfg.policies.protections().unkept(endpoints(cfg, open));
+        #[cfg(not(feature = "config-document"))]
+        let mut names = 0;
         #[cfg(not(feature = "config-document"))]
         let _ = open;
-        let asks = unkept.user || unkept.password;
-        #[cfg(feature = "config-document")]
-        let asks = asks || unkept.guards != 0;
-        asks.then_some(unkept)
-    }
-
-    /// Hand `each` the name of each of them: the names alone, as what a config states by one may be
-    /// a secret.
-    fn each(&self, mut each: impl FnMut(fmt::Arguments<'_>) -> fmt::Result) -> fmt::Result {
-        #[cfg(feature = "config-document")]
-        crate::config_members::each_guard(|guard, path| {
-            if self.guards & guard as u8 == 0 {
-                return Ok(());
-            }
-            let mut within = WITHIN
-                .iter()
-                .enumerate()
-                .filter(|(place, (of, _))| *of == guard && self.names & document::bit(*place) != 0)
-                .peekable();
-            if within.peek().is_none() {
-                return each(format_args!("{path}"));
-            }
-            within.try_for_each(|(_, (_, name))| match *name {
-                "" => each(format_args!("{path}")),
-                name => each(format_args!("{path}/{name}")),
-            })
-        })?;
-        for (stated, name) in [
-            (self.user, "Z_CONFIG_USER_KEY"),
-            (self.password, "Z_CONFIG_PASSWORD_KEY"),
-        ] {
-            if stated {
-                each(format_args!("{name}"))?;
+        for (key, bit) in [(USER_KEY, USER), (PASSWORD_KEY, PASSWORD)] {
+            // An empty text is how a program that fills every key states that it has none.
+            if cfg.get(key).is_some_and(|value| !value.is_empty()) {
+                names |= bit;
             }
         }
-        Ok(())
+        (names != 0).then_some(Self(names))
     }
 
-    /// Tell the log their names.
-    pub(crate) fn tell(&self) {
+    /// Tell the log their names, and none of what a config states by one, which may be a secret.
+    pub(crate) fn tell(self) {
         #[cfg(feature = "log-sink")]
-        {
-            let mut count = 0usize;
-            // Counting refuses nothing.
-            let _ = self.each(|_| {
-                count = count.saturating_add(1);
-                Ok(())
-            });
-            crate::told_names::tell(
-                "z_open: the config asks for what no session of this library protects by: ",
-                count,
-                &|nth, out| {
-                    let mut at = 0usize;
-                    self.each(|name| {
-                        let this = at == nth;
-                        at = at.saturating_add(1);
-                        if this {
-                            out.write_fmt(name)
-                        } else {
-                            Ok(())
-                        }
-                    })
-                },
-            );
-        }
+        crate::told_names::tell(
+            "z_open: the config asks for what no session of this library protects by: ",
+            u128::from(self.0),
+            |place, told| {
+                told.push(within(place));
+                told.push(name_at(place));
+            },
+        );
         #[cfg(not(feature = "log-sink"))]
         wz_session_core::diag_warn!(
             "z_open: the config asks for what no session of this library protects by: {self}"
@@ -478,7 +442,7 @@ impl Unkept {
 #[inline(always)]
 pub(crate) fn unread(cfg: &ConfigState, open: &OpenConfig<'_>) -> crate::config_members::Unread {
     let mut unread = cfg.policies.document_unread();
-    let protocols = cfg.policies.protections().asked & Guard::Protocols as u8 != 0;
+    let protocols = cfg.policies.protections().names & Guard::Protocols.names() != 0;
     if protocols && endpoints(cfg, open).next().is_none() {
         unread.note_guard(Guard::Protocols);
     }
@@ -497,14 +461,15 @@ fn endpoints<'c>(cfg: &'c ConfigState, open: &OpenConfig<'c>) -> impl Iterator<I
 
 /// Their names, each parted from the next by a comma.
 #[cfg(any(test, not(feature = "log-sink")))]
-impl fmt::Display for Unkept {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl core::fmt::Display for Unkept {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut apart = "";
-        self.each(|name| {
-            write!(f, "{apart}{name}")?;
+        for place in (0..32).filter(|place| self.0.rotate_right(*place) & 1 != 0) {
+            let place = place as usize;
+            write!(f, "{apart}{}{}", within(place), name_at(place))?;
             apart = ", ";
-            Ok(())
-        })
+        }
+        Ok(())
     }
 }
 

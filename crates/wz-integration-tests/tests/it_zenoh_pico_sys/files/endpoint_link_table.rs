@@ -496,7 +496,7 @@ fn every_tls_endpoint_keeps_the_config_zenoh_picos_tls_link_reads() {
     let behind = "tls/127.0.0.1:7447#iface=lo;enable_mtls=1";
     let admitted = |endpoint: &str| {
         let link = LinkKeys::of(&TLS_MATERIAL);
-        read_endpoint(endpoint).admits_keys(&|pair: &str| link.reads(pair))
+        read_endpoint(endpoint).admits_keys(link, &|pair: &str| link.reads(pair))
     };
     each_its_own(
         &[JudgedCell::named("z_open 0 scene-sealed-unread-key")],

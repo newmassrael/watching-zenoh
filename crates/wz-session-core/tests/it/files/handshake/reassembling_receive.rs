@@ -6,8 +6,8 @@
 //! unit is written here as its bytes, so nothing the session writes is held against itself.
 
 use super::world::{
-    drive_to_established, fixture_session_init_params, new_session_actions, new_session_engine,
-    LifecycleRecordingDriver, SessionLinkActions, SetClock, TestEngine,
+    drive_to_established, fixture_session_init_params, frame_of_a_put, new_session_actions,
+    new_session_engine, LifecycleRecordingDriver, SessionLinkActions, SetClock, TestEngine,
 };
 use std::sync::Arc;
 use wz_session_core::chain_staging::{ChainStaging, HeapStaging};
@@ -31,11 +31,6 @@ const PEER: [u8; 4] = [0x0A; 4];
 /// A reliable Fragment with more to come (`0x06 | R | M`), its number in one byte.
 fn more(sn: u8, payload: &[u8]) -> Vec<u8> {
     [&[0x66, sn], payload].concat()
-}
-
-/// A reliable Frame of no record (`0x05 | R`).
-fn empty_frame(sn: u8) -> Vec<u8> {
-    vec![0x25, sn]
 }
 
 /// A link's receive, and the session and the machine it reads for.
@@ -128,7 +123,7 @@ fn a_unit_its_gate_drops_leaves_the_chain_under_way() {
     let mut rejected = 0usize;
     for unit in [
         more(10, &[1]),
-        empty_frame(9),
+        frame_of_a_put(9, true),
         more(11, &[1]),
         more(9, &[1]),
     ] {
@@ -181,7 +176,10 @@ fn a_fragment_with_no_router_passes_its_gates_and_is_dropped() {
     assert_eq!(path, DatagramPath::FragmentUnstaged);
     assert_eq!(handed_nothing, 1, "told once, with nothing handed on");
     let mut rejected = 0usize;
-    receive.read_alone(&empty_frame(9), &mut |event: IterationEvent<'_, '_>| {
+    receive.read_alone(&frame_of_a_put(9, true), &mut |event: IterationEvent<
+        '_,
+        '_,
+    >| {
         rejected += usize::from(matches!(
             event,
             IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. })

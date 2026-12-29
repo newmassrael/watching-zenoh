@@ -695,6 +695,12 @@ struct NetState {
     /// How many datagrams are carried before the one that is lost ([`Sim::lose_datagram`]).
     #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     loses: Option<usize>,
+    /// What the network does with each datagram ([`Sim::carry_by`]).
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    carrier: Option<Carrier>,
+    /// The one address a host's datagrams come from ([`Sim::relay`]).
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    relay: Option<Relay>,
     /// How many datagrams were sent, lost ones among them, and the bytes of them all
     /// ([`Sim::datagrams_sent`]).
     #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
@@ -784,6 +790,48 @@ pub(super) struct KeptDatagram {
     pub(super) from: SocketAddr,
     pub(super) to: SocketAddr,
     pub(super) bytes: Vec<u8>,
+}
+
+/// How often a datagram arrives ([`Sim::carry_by`]).
+#[cfg(all(feature = "push", feature = "udp-listen"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Carried {
+    /// Never.
+    Lost,
+    /// Once.
+    Once,
+    /// Twice, the second right after the first.
+    Twice,
+    /// Never, and the end that sent it hears this from the one it was for.
+    Answered([u8; 2]),
+}
+
+/// What a network does with each datagram, by the end that sent it and its bytes.
+#[cfg(all(feature = "push", feature = "udp-listen"))]
+type Carrier = Box<dyn FnMut(SocketAddr, &[u8]) -> Carried + Send>;
+
+/// The one address a host's datagrams come from ([`Sim::relay`]).
+#[cfg(all(feature = "push", feature = "udp-listen"))]
+struct Relay {
+    host: IpAddr,
+    seen: SocketAddr,
+    /// The end of the host that sent last.
+    behind: Option<SocketAddr>,
+}
+
+#[cfg(all(feature = "push", feature = "udp-listen"))]
+impl Relay {
+    /// The two ends of a datagram `from` sent `to`, as they are past the relay.
+    fn carry(&mut self, from: SocketAddr, to: SocketAddr) -> (SocketAddr, SocketAddr) {
+        if from.ip() == self.host {
+            self.behind = Some(from);
+            return (self.seen, to);
+        }
+        match self.behind {
+            Some(behind) if to == self.seen => (from, behind),
+            _ => (from, to),
+        }
+    }
 }
 
 /// What befalls one datagram on its way, as UDP may deliver it (`Sim::fault_fragment`).
@@ -1834,7 +1882,27 @@ impl Net {
         if state.faulted(from, to, bytes) {
             return;
         }
+        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        let carried = match state.carrier.as_mut() {
+            Some(carrier) => carrier(from, bytes),
+            None => Carried::Once,
+        };
+        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        match carried {
+            Carried::Lost => return,
+            Carried::Answered(answer) => return state.arrive(to, from, &answer, 0),
+            Carried::Once | Carried::Twice => {}
+        }
+        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        let (from, to) = match state.relay.as_mut() {
+            Some(relay) => relay.carry(from, to),
+            None => (from, to),
+        };
         state.arrive(from, to, bytes, ahead);
+        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        if carried == Carried::Twice {
+            state.arrive(from, to, bytes, 0);
+        }
         #[cfg(any(
             all(feature = "link-dtls", feature = "push"),
             all(
@@ -6538,9 +6606,40 @@ impl Sim {
 
     /// Lose the datagram sent after `before` others from now on, as a network loses one: taken whole
     /// by its sender's socket, and neither end told.
-    #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
+    #[cfg(any(
+        wz_two_ways,
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     pub(super) fn lose_datagram(&self, before: usize) {
         self.net.state().loses = Some(before);
+    }
+
+    /// From now on the network does with each datagram what `carrier` answers to the end that sent
+    /// it and its bytes.
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    pub(super) fn carry_by(
+        &self,
+        carrier: impl FnMut(SocketAddr, &[u8]) -> Carried + Send + 'static,
+    ) {
+        self.net.state().carrier = Some(Box::new(carrier));
+    }
+
+    /// From now on what `host` sends comes from `seen`, whichever of its ports it left, and what is
+    /// sent to `seen` goes to the port that sent last, as through a relay with one socket on its far
+    /// side.
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    pub(super) fn relay(&self, host: IpAddr, seen: SocketAddr) {
+        self.net.state().relay = Some(Relay {
+            host,
+            seen,
+            behind: None,
+        });
     }
 
     /// How many datagrams the ends of the world sent since the simulation began, lost ones among

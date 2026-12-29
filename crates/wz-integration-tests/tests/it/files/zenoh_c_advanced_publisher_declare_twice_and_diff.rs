@@ -18,8 +18,8 @@
 //! delivered.
 //!
 //! Measuring the real library found the other half. Its refusal is `Z_EGENERIC` and is exactly
-//! "a cache with no miss detection while timestamping is off"; every other configuration is
-//! accepted, and with the key set all of them are. A second defect of the same shape sat beside it:
+//! "a cache with no miss detection while timestamping is off", and a cache of no samples whatever
+//! the clock; every other configuration is accepted. A second defect of the same shape sat beside it:
 //! the in-process plane refused a declaration WITH a heartbeat, on a precondition (a tokio runtime
 //! on the declaring thread) that stopped being true when the beacon moved onto the process's own
 //! runtime, so an advanced publisher and subscriber of ONE session heard nothing in any
@@ -27,7 +27,7 @@
 //!
 //! ## What is compared
 //!
-//! The return code of the declaration for each of fourteen configurations (seven option shapes,
+//! The return code of the declaration for each of eighteen configurations (nine option shapes,
 //! with and without the timestamp key), and whether a subscriber of the SAME session hears three
 //! puts, for a publisher with a cache and a heartbeat, one with a heartbeat only, and a plain one;
 //! and, against the full publisher, for a subscriber with periodic recovery, with heartbeat
@@ -73,6 +73,7 @@ static int declare(int ts, int cache, int miss, int detection, int use_null_opti
         ze_advanced_publisher_options_t opts;
         ze_advanced_publisher_options_default(&opts);
         if (cache) { ze_advanced_publisher_cache_options_default(&opts.cache); }
+        if (cache == 2) { opts.cache.max_samples = 0; }
         if (miss) {
             ze_advanced_publisher_sample_miss_detection_options_default(&opts.sample_miss_detection);
             opts.sample_miss_detection.heartbeat_period_ms = 500;
@@ -96,6 +97,8 @@ int main(void) {
         printf("ts=%d detection     rc=%d\n", ts, declare(ts, 0, 0, 1, 0));
         printf("ts=%d cache+miss    rc=%d\n", ts, declare(ts, 1, 1, 0, 0));
         printf("ts=%d cache+detect  rc=%d\n", ts, declare(ts, 1, 0, 1, 0));
+        printf("ts=%d cache_of_0    rc=%d\n", ts, declare(ts, 2, 0, 0, 0));
+        printf("ts=%d cache_of_0+miss rc=%d\n", ts, declare(ts, 2, 1, 0, 0));
     }
     printf("done\n");
     return 0;
@@ -293,7 +296,8 @@ fn needs_the_shm_oracle(include: &Path) -> bool {
 }
 
 /// THE GATE, the declaration: every configuration is answered with the same code on wz and on
-/// libzenohc, and the refusals are exactly the two that put a cache on a node with no clock.
+/// libzenohc, and the refusals are exactly the two that put a cache on a node with no clock and
+/// the four that ask a cache of no samples.
 // wz-proves: api-compat-c zenoh-c->wz partial
 #[test]
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
@@ -319,21 +323,22 @@ fn an_advanced_publisher_declaration_is_answered_with_the_same_code_on_wz_and_li
     let refused: Vec<&&str> = ref_rows.iter().filter(|r| r.ends_with("rc=-128")).collect();
     assert_eq!(
         refused,
-        [&"ts=0 cache         rc=-128", &"ts=0 cache+detect  rc=-128"],
-        "the reference did not refuse exactly the two configurations that put a cache on a node \
-         that holds no clock, so the rule this leg compares against is not what it assumes:\n{ref_stdout}"
-    );
-    assert!(
-        ref_rows
-            .iter()
-            .filter(|r| r.starts_with("ts=1"))
-            .all(|r| r.ends_with("rc=0")),
-        "the reference refused a declaration with timestamping on:\n{ref_stdout}"
+        [
+            &"ts=0 cache         rc=-128",
+            &"ts=0 cache+detect  rc=-128",
+            &"ts=0 cache_of_0    rc=-128",
+            &"ts=0 cache_of_0+miss rc=-128",
+            &"ts=1 cache_of_0    rc=-128",
+            &"ts=1 cache_of_0+miss rc=-128",
+        ],
+        "the reference did not refuse exactly the configurations that put a cache on a node that \
+         holds no clock or ask a cache of no samples, so the rule this leg compares against is \
+         not what it assumes:\n{ref_stdout}"
     );
     assert_eq!(
         ref_rows.len(),
-        15,
-        "the table has fourteen rows and a done line:\n{ref_stdout}"
+        19,
+        "the table has eighteen rows and a done line:\n{ref_stdout}"
     );
 
     assert_eq!(

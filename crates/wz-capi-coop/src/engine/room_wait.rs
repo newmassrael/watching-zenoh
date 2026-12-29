@@ -13,6 +13,7 @@ use super::*;
 use wz_capi_port::EngineCallbacks;
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 use wz_session_core::tx_deadline::PushDeadline;
+use wz_session_core::tx_deadline::PROGRAM_SENDER;
 
 /// The bit every name `Session::chain_sender` gives is marked by, which no plan's leg's name
 /// carries.
@@ -45,11 +46,6 @@ fn next_sender(count: &AtomicU64, one_thread: bool) -> u64 {
     sender | NAMED_SENDER
 }
 
-/// The one name of every send of a session its program drives (`Session::program_sender`):
-/// past the names the count gives under `NAMED_SENDER` and every plan leg's, and just before those of
-/// the sends that come back, so one comparison tells these from any other (`names_one_back`).
-const PROGRAM_SENDER: u64 = COMES_BACK_FIRST - 1;
-
 /// The one name of every send of a put of a run that puts (`answered`), which comes back for the
 /// links that had no room: one such run has its turn at a time.
 #[cfg(all(feature = "replay-cache", wz_owes_answers))]
@@ -57,6 +53,7 @@ pub(super) const COMES_BACK: u64 = u64::MAX;
 
 /// The first of the names of the sends that come back, as many as stand below it: a word every
 /// comparison takes as the constant of one instruction.
+#[cfg(any(feature = "replay-cache", wz_keeps_puts))]
 const COMES_BACK_FIRST: u64 = u64::MAX - 0x3fff_ffff;
 
 /// The name of every send of a put of the run of the node `number` that stands for a link
@@ -66,15 +63,16 @@ pub(super) const fn link_sender(number: u32) -> u64 {
     (COMES_BACK - 1).wrapping_sub(number as u64)
 }
 
-/// The names of the answers' sends stand apart from every other: past the names the count gives, and
-/// before the program's and those of the puts that come back.
-#[cfg(wz_owes_answers)]
-const _: () = {
-    use wz_session_core::tx_deadline::{answer_sender, refused_answer};
-    assert!(
-        refused_answer(0) > NAMED_SENDER | (1 << 62) && answer_sender(u32::MAX) < PROGRAM_SENDER
-    );
-};
+/// The program's name, and those of the answers' sends past it, stand past the names the count gives.
+#[cfg(any(
+    wz_owes_answers,
+    all(
+        any(wz_send_legs, all(wz_plans, feature = "queryable")),
+        wz_send_waits,
+        not(wz_one_link)
+    )
+))]
+const _: () = assert!(PROGRAM_SENDER > NAMED_SENDER | (1 << 62));
 
 /// The one name of the sends of the puts kept for the end of a link's declarations
 /// (`Session::keep_put`), whichever thread makes them: whoever sends what the link is owed goes on
@@ -82,12 +80,12 @@ const _: () = {
 #[cfg(wz_keeps_puts)]
 pub(super) const KEPT_PUTS: u64 = (u32::MAX as u64) << 32;
 
-/// Past the names of the answers' sends and before the program's, and of many messages, so a chain
-/// kept under it is told by its bytes.
+/// Past the names of the answers' sends and before those of the puts that come back, and of many
+/// messages, so a chain kept under it is told by its bytes.
 #[cfg(wz_keeps_puts)]
 const _: () = {
     use wz_session_core::tx_deadline::{answer_sender, MANY_MESSAGES};
-    assert!(KEPT_PUTS > answer_sender(u32::MAX) && KEPT_PUTS < PROGRAM_SENDER);
+    assert!(KEPT_PUTS > answer_sender(u32::MAX) && KEPT_PUTS < COMES_BACK_FIRST);
     assert!(KEPT_PUTS & MANY_MESSAGES != 0);
 };
 
@@ -102,19 +100,11 @@ pub(super) const fn names_one_back(sender: u64) -> bool {
 /// Whether `sender` names a send whose thread waits for its link's room itself and comes back as soon
 /// as there is some (`Session::until_room`), which ends its chain whatever the session's reader does:
 /// one the count or a plan's leg named. The names past those are of senders that wait for no room:
-/// an answer's, the program's of a session it drives, and those that come back.
+/// the program's of a session it drives, an answer's, and those that come back.
 #[cfg(wz_place_waits)]
 pub(super) fn waits_itself(sender: u64) -> bool {
-    #[cfg(any(wz_owes_answers, feature = "replay-cache"))]
-    const PAST: u64 = wz_session_core::tx_deadline::refused_answer(0);
-    #[cfg(not(any(wz_owes_answers, feature = "replay-cache")))]
-    const PAST: u64 = PROGRAM_SENDER;
-    sender != 0 && sender < PAST
+    sender != 0 && sender < PROGRAM_SENDER
 }
-
-/// The program's name is of every message it sends, so a chain kept for it is told by its bytes.
-#[cfg(feature = "app-transport")]
-const _: () = assert!(PROGRAM_SENDER & wz_session_core::tx_deadline::MANY_MESSAGES != 0);
 
 /// How the passes of a send that waits for its links' room ended (`Session::passes_until_room`):
 /// with the last pass's outcome as it is, or with it handed to the answer of a sender that waits
@@ -223,6 +213,14 @@ pub(super) struct SendWait {
     /// ([`Self::offered`]).
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
     legs: core::cell::Cell<usize>,
+    /// Those of them whose send noted that its link is lost ([`Self::failed_on`]).
+    #[cfg(all(
+        feature = "push",
+        feature = "call-cause",
+        wz_waits_find_lost,
+        not(wz_dial_alone)
+    ))]
+    noted: core::cell::Cell<usize>,
     /// The legs offered to the pass at hand that no link was asked to send yet ([`Self::met`]).
     #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
     unmet: core::cell::Cell<usize>,
@@ -231,7 +229,7 @@ pub(super) struct SendWait {
     says_none: bool,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(
-        any(wz_links_end_apart, feature = "link-facts"),
+        any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
         feature = "publish-targets",
         wz_promises
     ))]
@@ -451,12 +449,19 @@ impl SendWait {
             lost: core::cell::Cell::new(None),
             #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
             legs: core::cell::Cell::new(0),
+            #[cfg(all(
+                feature = "push",
+                feature = "call-cause",
+                wz_waits_find_lost,
+                not(wz_dial_alone)
+            ))]
+            noted: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             unmet: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             says_none: false,
             #[cfg(all(
-                any(wz_links_end_apart, feature = "link-facts"),
+                any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
                 feature = "publish-targets",
                 wz_promises
             ))]
@@ -618,7 +623,7 @@ impl SendWait {
     /// Wait as a message sent to every face of its set or to none: the first link whose own wait
     /// is spent ends it for all of them.
     #[cfg(all(
-        any(wz_links_end_apart, feature = "link-facts"),
+        any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
         feature = "publish-targets",
         wz_promises
     ))]
@@ -808,8 +813,40 @@ impl SendWait {
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
     pub(super) fn offered(&self, legs: usize) {
         self.legs.set(legs);
+        // A set's lost links are counted once for all its passes.
+        #[cfg(all(feature = "push", feature = "call-cause"))]
+        if !self.is_of_a_set() {
+            self.noted.set(0);
+        }
         #[cfg(feature = "link-facts")]
         self.unmet.set(if self.says_none { 0 } else { legs });
+    }
+
+    /// Whether the message goes to a set of faces: a face of it lost may be none of those the message
+    /// waits on, so its sender notes the lost ones once the wait is over (`Session::note_lost_of`), and
+    /// the reading of the wait's legs notes none.
+    #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
+    fn is_of_a_set(&self) -> bool {
+        #[cfg(all(feature = "publish-targets", wz_promises))]
+        {
+            self.whole.get()
+        }
+        #[cfg(not(all(feature = "publish-targets", wz_promises)))]
+        false
+    }
+
+    /// How many legs of the pass at hand noted, as their send failed, that their link is lost.
+    #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
+    fn told_lost(&self) -> usize {
+        #[cfg(not(wz_dial_alone))]
+        {
+            self.noted.get()
+        }
+        // The one link of the one face is asked by no pass once it is gone.
+        #[cfg(wz_dial_alone)]
+        {
+            0
+        }
     }
 
     /// One leg of the pass at hand said what became of it.
@@ -878,6 +915,9 @@ impl SendWait {
         #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
         if !lost {
             self.legs.set(self.legs.get().saturating_sub(1));
+        } else {
+            #[cfg(feature = "call-cause")]
+            self.noted.set(self.noted.get().saturating_add(1));
         }
         // A send that waits in place waited inside the link that says it is lost.
         if self.misses(failed) || (lost && cfg!(wz_in_place)) {
@@ -1590,11 +1630,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         if wait.left_by(no_room) && !(last && wait.ends_in_a_drop()) {
-            // The one link it waited on is the one that went.
-            let alone = asked
-                .next_from(0)
-                .filter(|at| asked.next_from(at.saturating_add(1)).is_none());
-            self.lost_in_wait(wait, alone);
+            self.lost_in_wait(wait, Some((asked, no_room)));
         }
     }
 
@@ -1635,26 +1671,109 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A link the message of `wait` waited on is gone, or the session with it: the message is one
     /// that link failed, where the session answers such a write (`Session::answers_unsent`),
-    /// whether or not another link took it (`SendWait::answer`). `went` is the place of that link
-    /// where the message waited on it alone, `None` where which of several went is not known.
+    /// whether or not another link took it (`SendWait::answer`). `legs` are the places it was
+    /// waited for on and those of them found with no room again, `None` where the session ended.
     #[cfg(wz_waits_find_lost)]
     #[cold]
-    pub(super) fn lost_in_wait(&self, wait: &SendWait, went: Option<usize>) {
+    pub(super) fn lost_in_wait(&self, wait: &SendWait, legs: Option<(&DroppedOn, &DroppedOn)>) {
         let fails = self.answers_unsent();
         #[cfg(all(feature = "push", feature = "call-cause"))]
         if fails {
-            use wz_session_core::link::{LinkCause, LinkCauseKind};
-            match went {
-                Some(at) => self.note_unsent_at(at, FanoutError::LinkLost),
-                None => wz_session_core::write_failure::on_link(
-                    None,
-                    LinkCause::new(LinkCauseKind::Other, 0),
-                ),
+            match legs {
+                _ if wait.is_of_a_set() => {}
+                Some((asked, no_room)) => self.note_went(asked, no_room, wait.told_lost()),
+                None => self.note_last_end(),
             }
         }
         #[cfg(not(all(feature = "push", feature = "call-cause")))]
-        let _ = went;
+        let _ = legs;
         wait.lost.set(Some(fails));
+    }
+
+    /// Note the links that went of the faces `of` the message of `wait` is made to, or to none, where
+    /// its wait found one lost: each that says so, one unknown where none does, or the end of the
+    /// session where that is what went. The sends noted some of them as they failed
+    /// (`SendWait::told_lost`): those are counted already, whichever they were.
+    #[cfg(all(
+        feature = "publish-targets",
+        feature = "call-cause",
+        wz_promises,
+        wz_waits_find_lost
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_lost_of(&self, wait: &SendWait, of: &DroppedOn) {
+        let mut told = wait.told_lost();
+        let mut unsaid = told == 0;
+        if self.live().is_none() {
+            if unsaid {
+                self.note_last_end();
+            }
+            return;
+        }
+        let mut from = 0;
+        while let Some(at) = of.next_from(from) {
+            from = at.saturating_add(1);
+            let Some(cause) = self.lost_at(at) else {
+                continue;
+            };
+            if told == 0 {
+                self.note_link_at(at, cause);
+                unsaid = false;
+            } else {
+                told = told.saturating_sub(1);
+            }
+        }
+        if unsaid {
+            let unknown = cause_of_unsent(FanoutError::LinkLost);
+            wz_session_core::write_failure::on_link(None, unknown);
+        }
+    }
+
+    /// Note the links that went of those at the places `asked` a message of the calling thread's
+    /// waited on, one at least: the one place not of `no_room`, or each such place whose link is
+    /// gone, or says that it takes no more, where others of them took the message or refused it; and
+    /// one unknown where none does. The sends of the pass noted `told` of them as they failed: those
+    /// are counted already, whichever they were.
+    #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
+    #[cold]
+    #[inline(never)]
+    fn note_went(&self, asked: &DroppedOn, no_room: &DroppedOn, mut told: usize) {
+        let next = |mut from: usize| loop {
+            let at = asked.next_from(from)?;
+            from = at.saturating_add(1);
+            if !no_room.contains(at) {
+                return Some((at, from));
+            }
+        };
+        let Some((mut at, mut from)) = next(0) else {
+            return;
+        };
+        let alone = next(from).is_none();
+        let mut unsaid = told == 0;
+        let unknown = cause_of_unsent(FanoutError::LinkLost);
+        loop {
+            #[cfg(not(wz_dial_alone))]
+            let went = alone || self.link_went(at, asked);
+            #[cfg(wz_dial_alone)]
+            let went = alone;
+            let lost = self.lost_at(at);
+            if went || lost.is_some() {
+                if told == 0 {
+                    self.note_link_at(at, lost.unwrap_or(unknown));
+                    unsaid = false;
+                } else {
+                    told = told.saturating_sub(1);
+                }
+            }
+            match next(from) {
+                Some(then) => (at, from) = then,
+                None => break,
+            }
+        }
+        if unsaid {
+            wz_session_core::write_failure::on_link(None, unknown);
+        }
     }
 
     /// The links of `no_room` have no room for a message of the calling thread's, which waits for
@@ -2478,8 +2597,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// from that fragment then, as upstream's queue waits for each fragment's batch, rather than
     /// being sent again from its first: a chain past the link's bound is sent whole once over the
     /// steps it takes. The program is the one sender that comes back, so one name serves all of
-    /// its sends: any other message of its that its link takes lets the cut chain go, and no send
-    /// of the session waits on a put the program gave up; one its link has no room for either is
+    /// its sends. Nothing says whether it will: any other message its link takes, whoever sends it and
+    /// on whichever channel, lets the cut chain go (`tx_deadline::waits_for_no_maker`), so no send of
+    /// the session waits on a put the program gave up; one its link has no room for either is
     /// refused and leaves the cut chain to go on.
     pub(super) fn program_sender(&self) -> Option<u64> {
         self.program_drives().then_some(PROGRAM_SENDER)

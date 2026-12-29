@@ -2150,11 +2150,27 @@ typedef struct wz_capi_c_session_step_report_t {
   uint16_t reserved;
 } wz_capi_c_session_step_report_t;
 
-/* Step session once on the calling thread, waiting for input at most
- * timeout_ms, and write what it did and left to report when it is not
- * NULL. While a dial is under way timeout_ms bounds the wait for its answer;
- * a step with 0 returns at once, whatever its callbacks answer: a reply its
- * link has no room to take or hold is refused there. A step made while another thread's step
+/* Step session once on the calling thread, and write what it did and left
+ * to report when it is not NULL. How long it waits for input is by the
+ * drive (THE DRIVE, above):
+ *
+ *   WZ_CAPI_C_DRIVE_LIBRARY      at most timeout_ms, and no longer than
+ *                                until input comes. While a dial is under
+ *                                way timeout_ms bounds the wait for its
+ *                                answer; a step with 0 returns at once.
+ *   WZ_CAPI_C_DRIVE_APPLICATION  not at all: timeout_ms is not read, and
+ *                                every step returns at once. Between two
+ *                                steps the program sleeps for the report's
+ *                                next_due_ms, or until its own transport
+ *                                has input or it has work of its own,
+ *                                whichever is first; one that steps again
+ *                                without sleeping keeps one core busy. The
+ *                                library tells it of no input on the
+ *                                system's sockets, so over those it sleeps
+ *                                no longer than it can leave input unread.
+ *
+ * Under either, a reply its callbacks make that its link has no room to
+ * take or hold is refused at once. A step made while another thread's step
  * reads the session, or inside a callback, reads nothing and returns Z_OK at
  * once, its report written. WZ_CAPI_C_E_READ_TASK_RUNS while its read task
  * runs;

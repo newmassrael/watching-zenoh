@@ -23,8 +23,9 @@ use std::sync::Arc;
 
 use super::world::{
     close_the_peer_reads, drive_to_established, fixture_params_of_each_establishment_failure,
-    fixture_session_init_params, new_session_actions, new_session_engine, poll_and_dispatch_one,
-    read_one_unit, LifecycleRecordingDriver, QueueDriver, SessionLinkActions, SetClock, TestEngine,
+    fixture_session_init_params, frame_of_a_put, new_session, new_session_actions,
+    new_session_engine, poll_and_dispatch_one, read_one_unit, LifecycleRecordingDriver,
+    QueueDriver, SessionLinkActions, SetClock, TestEngine,
 };
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::link::{BoxedLinkDriver, LinkEvent, LostCause, RxFrame};
@@ -924,8 +925,8 @@ fn r311ke_rx_duplicate_frame_sn_rejected_per_channel() {
 
     let mut driver = QueueDriver::with(vec![
         LinkEvent::Rx(RxFrame::new(craft_frame_wire(2, true))),
-        LinkEvent::Rx(RxFrame::new(craft_frame_wire(2, true))), // duplicate
-        LinkEvent::Rx(RxFrame::new(craft_frame_wire(1, true))), // backward
+        LinkEvent::Rx(RxFrame::new(frame_of_a_put(2, true))), // duplicate
+        LinkEvent::Rx(RxFrame::new(frame_of_a_put(1, true))), // backward
         LinkEvent::Rx(RxFrame::new(craft_frame_wire(2, false))), // other channel
     ]);
 
@@ -978,6 +979,59 @@ fn r311ke_rx_duplicate_frame_sn_rejected_per_channel() {
         ),
         "best-effort channel gates independently of reliable; got {outcome:?}"
     );
+}
+
+/// An empty reliable Frame under a number that came is dropped with nothing told on a link that may
+/// lose a datagram, where it is the keep-alive of a peer that repeats its last number. A link that
+/// brings each message once is sent none, and refuses it as it does every other duplicate. A value
+/// under such a number and an empty best-effort Frame are refused on both. Turned red by a value or
+/// a lane the keep-alive does not use passed over with it (`drive::frame_in_place`), or by a stream
+/// that passes it over (`drive::admit_repeated`).
+#[test]
+fn an_old_number_goes_untold_only_as_a_datagram_links_keep_alive() {
+    use super::joined_links::CountingLink;
+    use wz_session_core::link::LinkKind;
+    use wz_session_core::sn::GAPS_ARE_REACTED_TO;
+    use wz_session_wire_fixtures::craft_frame_wire;
+
+    for (kind, untold) in [(LinkKind::Udp, GAPS_ARE_REACTED_TO), (LinkKind::Tcp, false)] {
+        let (actions, mut engine) = new_session(
+            CountingLink::over(kind, false),
+            fixture_session_init_params(),
+        );
+        drive_to_established(&mut engine);
+        let first = deliver_frames(
+            &actions,
+            &mut engine,
+            vec![craft_frame_wire(2, true), craft_frame_wire(2, false)],
+        );
+        assert!(
+            first
+                .iter()
+                .all(|told| matches!(told, DriverLoopOutcome::FramePayload { sn: 2, .. })),
+            "CONTROL, {kind:?}: number 2 comes on each lane; got {first:?}"
+        );
+        let gates = actions.kernel_peer().gates().row();
+        for (unit, refused) in [
+            (craft_frame_wire(2, true), !untold),
+            (craft_frame_wire(1, true), !untold),
+            (frame_of_a_put(2, true), true),
+            (frame_of_a_put(1, true), true),
+            (craft_frame_wire(2, false), true),
+        ] {
+            let what = format!("{kind:?}, {unit:02x?}");
+            let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(unit))]);
+            let told = poll_outcomes(&mut driver, &actions, &mut engine);
+            assert_eq!(told.len(), usize::from(refused), "{what}: {told:?}");
+            assert!(
+                told.iter()
+                    .all(|told| matches!(told, DriverLoopOutcome::RxSnRejected { .. })),
+                "{what}: {told:?}"
+            );
+        }
+        assert_eq!(actions.kernel_peer().gates().row(), gates, "{kind:?}");
+        assert_eq!(engine.get_current_state(), S::Established, "{kind:?}");
+    }
 }
 
 // ── R311kj review fix: the InitAck params gate is SCOPED to
@@ -2413,12 +2467,11 @@ fn a_replayed_open_ack_after_established_is_not_admitted() {
     );
     assert_eq!(engine.get_current_state(), S::Established);
 
-    let mut driver =
-        QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_frame_wire(1, true)))]);
+    let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(frame_of_a_put(1, true)))]);
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         matches!(outcome, DriverLoopOutcome::RxSnRejected { .. }),
-        "the already-delivered frame 1 is a duplicate and stays one; got {outcome:?}"
+        "number 1 was delivered, and a value under it is refused; got {outcome:?}"
     );
     assert_eq!(
         actions.kernel_peer().gates().row(),

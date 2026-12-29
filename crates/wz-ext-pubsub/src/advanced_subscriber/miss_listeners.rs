@@ -234,15 +234,16 @@ impl MissListeners {
 
     /// Call every listener with `event`, in the order they were declared: one declared during
     /// the walk is not called by it, nor is one retracted before the walk reaches it. A call may
-    /// tell the listeners again, from a walk it makes inside it.
+    /// tell the listeners again, from a walk it makes inside it. Whether any was called.
     ///
     /// # Safety
     /// In the column's turn, from a walk of the column; `event` is what each listener's function
     /// reads for its call alone.
-    pub(crate) unsafe fn tell(&self, event: *const c_void) {
+    pub(crate) unsafe fn tell(&self, event: *const c_void) -> bool {
         // SAFETY: the caller's.
         let last = unsafe { *self.last.get() };
         let mut from = 1u64;
+        let mut told = false;
         loop {
             // The next row by order, read with no reference kept: a call may write any row.
             let mut next: Option<(u64, usize)> = None;
@@ -255,11 +256,12 @@ impl MissListeners {
                 }
             }
             let Some((seq, index)) = next else {
-                return;
+                return told;
             };
             let Some(row) = self.rows.get(index) else {
-                return;
+                return told;
             };
+            told = true;
             // SAFETY: the caller's; the row is counted called, so a retraction during the call
             // leaves its callback where it is, and the function and context are read out before.
             let called = unsafe {

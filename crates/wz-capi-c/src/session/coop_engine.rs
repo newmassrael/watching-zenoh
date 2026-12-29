@@ -902,7 +902,7 @@ impl NotOpened {
                 | OpenError::Listen(_)
                 | OpenError::Group(_)
                 | OpenError::Unreachable(_)
-                | OpenError::PartialConnectivity
+                | OpenError::PartialConnectivity(_)
                 | OpenError::EntropyUnavailable
                 | OpenError::NoTask(_)
                 | OpenError::NoEngineRow
@@ -2554,7 +2554,7 @@ mod tests {
     fn the_engines_refusals_are_zenoh_cs_two_codes() {
         assert_eq!(NotOpened::Engine(OpenError::NoEndpoint).code(), Z_ENETWORK);
         assert_eq!(
-            NotOpened::Engine(OpenError::PartialConnectivity).code(),
+            NotOpened::Engine(OpenError::PartialConnectivity(Default::default())).code(),
             Z_ENETWORK
         );
         assert_eq!(NotOpened::Engine(OpenError::HeapRefused).code(), Z_ENETWORK);

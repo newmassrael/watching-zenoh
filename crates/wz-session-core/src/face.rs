@@ -424,7 +424,7 @@ impl FaceSnapshot {
     /// The face a row of one link that joined it or left it is told by
     /// ([`FaceEventKind::LinkUp`], [`FaceEventKind::LinkDown`]): its facts with that link alone,
     /// the other links of the face no part of the change.
-    #[cfg(feature = "transport-multilink")]
+    #[cfg(any(feature = "transport-multilink", feature = "session-multicast"))]
     pub fn of_link_row(told: &NumberedRow) -> Self {
         let mut face = Self::of_face_row(&told.row);
         if let Some(link) = told.link() {
@@ -1340,12 +1340,13 @@ pub enum FaceEventKind {
     Up,
     /// The face left the live set.
     Down,
-    /// A link joined a face that stands: the face is no change of a transport, and its link the
-    /// one row told with it.
-    #[cfg(feature = "transport-multilink")]
+    /// A link joined a face that stands, or a node of a group was met at one more address: the face
+    /// is no change of a transport, and its link the one row told with it.
+    #[cfg(any(feature = "transport-multilink", feature = "session-multicast"))]
     LinkUp,
-    /// A link of a face that goes on over its other links left it.
-    #[cfg(feature = "transport-multilink")]
+    /// A link of a face that goes on over its other links left it, or a node of a group ended at one
+    /// of its addresses.
+    #[cfg(any(feature = "transport-multilink", feature = "session-multicast"))]
     LinkDown,
 }
 
@@ -1356,9 +1357,9 @@ impl FaceEventKind {
         match self {
             Self::Up => true,
             Self::Down => false,
-            #[cfg(feature = "transport-multilink")]
+            #[cfg(any(feature = "transport-multilink", feature = "session-multicast"))]
             Self::LinkUp => true,
-            #[cfg(feature = "transport-multilink")]
+            #[cfg(any(feature = "transport-multilink", feature = "session-multicast"))]
             Self::LinkDown => false,
         }
     }
@@ -1368,7 +1369,7 @@ impl FaceEventKind {
     pub const fn of_face(self) -> bool {
         match self {
             Self::Up | Self::Down => true,
-            #[cfg(feature = "transport-multilink")]
+            #[cfg(any(feature = "transport-multilink", feature = "session-multicast"))]
             Self::LinkUp | Self::LinkDown => false,
         }
     }

@@ -349,6 +349,9 @@ struct TwoClients {
     _clients: [HandedSession; 2],
     heard: [Keys; 2],
     reads_at: [SocketAddr; 2],
+    /// Where the listener is dialled.
+    #[cfg(all(feature = "call-cause", not(wz_in_place)))]
+    listener_endpoint: String,
 }
 
 impl TwoClients {
@@ -407,6 +410,8 @@ impl TwoClients {
             _clients: clients,
             heard,
             reads_at,
+            #[cfg(all(feature = "call-cause", not(wz_in_place)))]
+            listener_endpoint: endpoint,
         }
     }
 
@@ -1285,6 +1290,167 @@ fn a_long_put_to_a_set_is_sent_once_a_link_took_it_whichever_others_were_reset()
             );
             sim.turns_to_rest();
             assert_eq!(world.heard(), [left, 0], "nothing more was heard");
+        });
+    }
+}
+
+/// A blocking put to three clients waits for the room of two of their links, and in that wait one of
+/// the two, or both, is reset while the other reads again: the put is taken in part, and its caller is
+/// told each link that failed once, the first by its slot and by what ended it. So it is where the
+/// listener was told of the loss before the put wakes, and where the put's own write meets the reset
+/// first. CONTROL: the link was lost inside the wait, and
+/// told of there in the first order alone. Turned red by a wait on several links that tells the loss
+/// of one as a failure of a link unknown (`Session::note_went`), as one of the link that stood, or
+/// twice (`SendWait::told_lost`), and by an end kept for one link of the session alone.
+#[cfg(all(feature = "call-cause", not(wz_in_place)))]
+#[test]
+fn a_put_that_loses_one_of_the_links_it_waits_for_tells_that_link_and_its_end() {
+    use wz_session_core::link::LinkCauseKind;
+    use wz_session_core::link_restriction::LinkSlot;
+    use wz_session_core::write_failure;
+
+    let both: &[usize] = &[0, 1];
+    let rows = [&both[..1], &both[1..], both]
+        .into_iter()
+        .flat_map(|lost| [(lost, true), (lost, false)]);
+    for (lost, told_first) in rows {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let world = TwoClients::up_under(&sim, listener_policy, |config| config.max_faces = 3);
+            let endpoint = world.listener_endpoint.clone();
+            let _third = world_client(&sim, &endpoint, 5, 0xc3);
+            sim.turns_until("the third face", || world.listener.faces_up() == 3);
+            sim.turns_to_rest();
+            let of = |at| lost.contains(&at);
+            let [gone, stalled] = [true, false].map(|gone| {
+                let ends = world.reads_at.iter().enumerate();
+                ends.filter(|&(at, _)| of(at) == gone)
+                    .map(|(_, &end)| end)
+                    .collect::<Vec<_>>()
+            });
+            let left = 3 - lost.len();
+            for at in world.reads_at {
+                sim.withhold_room(at);
+            }
+            let watch = EngineHold::clone(world.listener.holder());
+            let waited = Arc::new(AtomicUsize::new(0));
+            let waits = Arc::clone(&waited);
+            sim.beside_withheld_room(move || {
+                waits.fetch_add(1, Ordering::Relaxed);
+                for at in gone {
+                    leave_stream_beside(at, Leaves::Reset);
+                }
+                for _ in 0..10_000 {
+                    if !told_first || watch.faces_up() == left {
+                        break;
+                    }
+                    turn_beside();
+                }
+                let up = if told_first { left } else { 3 };
+                assert_eq!(watch.faces_up(), up, "CONTROL: what the listener was told");
+                for at in stalled {
+                    room_again(at);
+                }
+            });
+            let put = || {
+                write_failure::forget();
+                world.listener.publish_on_wire_all(
+                    "demo/set/three",
+                    &WireKey::literal(),
+                    b"v",
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Block),
+                )
+            };
+            let refused = (0..PUT_AT_MOST).map(|_| put()).find(Result::is_err);
+            let told = write_failure::take();
+            assert_eq!(
+                waited.load(Ordering::Relaxed),
+                1,
+                "CONTROL: the link was lost inside a wait for room"
+            );
+            assert_eq!(
+                refused,
+                Some(Err(FanoutError::TookInPart)),
+                "lost {lost:?}, told first {told_first}"
+            );
+            let told = told.expect("the put tells the link that failed");
+            let slot = LinkSlot::listener(0)
+                .filter(|_| cfg!(feature = "link-sets"))
+                .map(LinkSlot::get);
+            assert_eq!(
+                (told.links, told.slot, told.cause.kind),
+                (lost.len() as u16, slot, LinkCauseKind::Reset),
+                "lost {lost:?}, told first {told_first}, seed {seed:#x}"
+            );
+        });
+    }
+}
+
+/// A blocking put to a set of two nodes, all of them or none, or to a list of the two, each that can be
+/// reached, waits for the room of one's link, and in that wait the
+/// connection of the other is reset: its caller is told the reset, whether the listener was told of it
+/// before the put wakes or the put's own write meets it. CONTROL: the link was lost inside the wait.
+/// Turned red by a set's lost face told as a link unknown, or not told at all.
+#[cfg(all(feature = "call-cause", not(wz_in_place)))]
+#[test]
+fn a_put_to_a_set_that_loses_a_link_in_its_wait_tells_why_it_ended() {
+    use wz_session_core::link::LinkCauseKind;
+    use wz_session_core::link_restriction::LinkSlot;
+    use wz_session_core::write_failure;
+
+    let rows = [true, false]
+        .into_iter()
+        .flat_map(|told_first| [(told_first, false), (told_first, true)])
+        .filter(|&(_, list)| !list || cfg!(feature = "publish-reached-targets"));
+    for (told_first, list) in rows {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let world = TwoClients::up(&sim);
+            let [stalled, lost] = world.reads_at;
+            let watch = EngineHold::clone(world.listener.holder());
+            let waited = Arc::new(AtomicUsize::new(0));
+            let waits = Arc::clone(&waited);
+            sim.withhold_room(stalled);
+            // A link with room took the list's put before the wait, and is none it loses.
+            if list {
+                sim.withhold_room(lost);
+            }
+            sim.beside_withheld_room(move || {
+                waits.fetch_add(1, Ordering::Relaxed);
+                leave_stream_beside(lost, Leaves::Reset);
+                for _ in 0..10_000 {
+                    if !told_first || watch.faces_up() < 2 {
+                        break;
+                    }
+                    turn_beside();
+                }
+                assert_eq!(watch.faces_up() < 2, told_first, "CONTROL: what was told");
+                room_again(stalled);
+            });
+            write_failure::forget();
+            let refused = (0..PUT_AT_MOST)
+                .map(|_| {
+                    #[cfg(feature = "publish-reached-targets")]
+                    if list {
+                        return world.put_to_list_of_both("demo/set/reset", PublishOptions::put());
+                    }
+                    world.put_to_both("demo/set/reset", CongestionControl::Block)
+                })
+                .find(Result::is_err);
+            let told = write_failure::take();
+            assert_eq!(waited.load(Ordering::Relaxed), 1, "CONTROL: lost in a wait");
+            assert!(refused.is_some(), "told first {told_first}, list {list}");
+            let slot = LinkSlot::listener(0)
+                .filter(|_| cfg!(feature = "link-sets"))
+                .map(LinkSlot::get);
+            let told = told.map(|told| (told.links, told.slot, told.cause.kind));
+            assert_eq!(
+                told,
+                Some((1, slot, LinkCauseKind::Reset)),
+                "told first {told_first}, list {list}, seed {seed:#x}, {refused:?}"
+            );
         });
     }
 }

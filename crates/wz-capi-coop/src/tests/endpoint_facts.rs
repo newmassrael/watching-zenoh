@@ -183,6 +183,121 @@ fn a_refused_open_tells_why_its_endpoint_came_to_no_link() {
     }
 }
 
+/// An open whose endpoints all came to no link tells what the last of them that answered said, by that
+/// endpoint's slot, and is told as out of time only where none answered. What the open refuses for stays
+/// the last endpoint's. Turned red by an endpoint left unanswered whose timeout is told over the
+/// answer of the one before it (`EndpointRefusal::or_answered`).
+#[test]
+fn an_open_tells_the_last_answer_over_an_endpoint_that_gave_none() {
+    let refuses = format!("tcp/{NOBODY}");
+    let silent = format!("udp/{NOBODY}");
+    for (dial, last, kind, of) in [
+        (vec![&silent], 0, LinkCauseKind::Timeout, 0),
+        (vec![&refuses, &silent], 1, LinkCauseKind::Refused, 0),
+        (vec![&silent, &refuses], 1, LinkCauseKind::Refused, 1),
+    ] {
+        let sim = Sim::new(1);
+        sim.spend_idle_waits();
+        let texts = dial.iter().map(|&text| text.clone());
+        let config = client_config().dial(texts.collect::<Vec<_>>());
+        let Err(OpenError::Unreachable(refused)) = opened(&sim, config) else {
+            panic!("{dial:?} is reached, or refused as no endpoint of the config");
+        };
+        assert_eq!(refused.endpoint.slot(), LinkSlot::dial(last), "{dial:?}");
+        assert_eq!(
+            (refused.cause.kind, refused.slot),
+            (kind, LinkSlot::dial(of)),
+            "{dial:?}"
+        );
+    }
+}
+
+/// An open of a peer that listens and is told to fail on its endpoints answers partial connectivity
+/// and tells the endpoint it did not reach that answered last, as out of time where none of those
+/// did: of a walk none of whose endpoints came up, of one passed before the endpoint that did, of
+/// those dialled besides it, and of none that came up at a later dial. The CONTROL reaches both and
+/// opens. Turned red by a refusal dropped with its face (`AddedFaces::keep_unreached`), or by one
+/// told of an endpoint reached since (`Besides::unreached`).
+#[test]
+fn an_open_partly_connected_tells_an_endpoint_it_did_not_reach() {
+    let refuses = format!("tcp/{NOBODY}");
+    let silent = format!("udp/{NOBODY}");
+    let up = format!("tcp/{STAND_IN_AT}");
+    let late = "tcp/late.lab:7447".to_owned();
+    let retried = OpenRetry::For { ms: 5_000 };
+    for (dial, connect, told) in [
+        (
+            vec![&refuses, &silent],
+            OpenRetry::Once,
+            Some((LinkCauseKind::Refused, 0)),
+        ),
+        (
+            vec![&refuses, &silent, &up],
+            OpenRetry::Once,
+            Some((LinkCauseKind::Refused, 0)),
+        ),
+        (
+            vec![&silent, &up],
+            OpenRetry::Once,
+            Some((LinkCauseKind::Timeout, 0)),
+        ),
+        (
+            vec![&up, &refuses, &silent],
+            OpenRetry::Once,
+            Some((LinkCauseKind::Refused, 1)),
+        ),
+        (
+            vec![&up, &silent, &refuses],
+            OpenRetry::Once,
+            Some((LinkCauseKind::Refused, 2)),
+        ),
+        (
+            vec![&up, &silent],
+            OpenRetry::Once,
+            Some((LinkCauseKind::Timeout, 1)),
+        ),
+        (
+            vec![&late, &silent, &up],
+            retried,
+            Some((LinkCauseKind::Timeout, 1)),
+        ),
+        (vec![&late, &up], retried, None),
+    ] {
+        let sim = Sim::new(1);
+        sim.spend_idle_waits();
+        let _up = sim.tcp_stand_in(STAND_IN_AT, 0x21, CatchAll::None);
+        let late_at = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 98)), 7447);
+        let _late = sim.tcp_stand_in(late_at, 0x22, CatchAll::None);
+        sim.name_host_after(1, "late.lab", &[late_at.ip()]);
+        let texts: Vec<_> = dial.iter().map(|text| text.as_str()).collect();
+        let config = peer(&["tcp/10.0.0.2:7447"], &texts, connect).with(|config| CoopConfig {
+            dial_set: crate::DialSet::Every,
+            // A silent endpoint leaves the ones after it most of the time to dial again.
+            open_timeout_ms: 300,
+            persistence: OpenPersistence {
+                connect_required: true,
+                ..config.persistence
+            },
+            ..config
+        });
+        let case = format!("{dial:?}, {connect:?}");
+        let last = match (opened(&sim, config), told) {
+            (Err(OpenError::PartialConnectivity(at)), Some(_)) => at.last,
+            (Ok(engine), None) => {
+                SessionDrive::close(&*engine);
+                None
+            }
+            (Err(why), _) => panic!("{case}: {why:?}"),
+            (Ok(_), Some(_)) => panic!("{case}: opens"),
+        };
+        assert_eq!(
+            last.map(|at| (at.cause.kind, at.slot)),
+            told.map(|(kind, row)| (kind, LinkSlot::dial(row))),
+            "{case}"
+        );
+    }
+}
+
 /// An endpoint whose datagrams nothing answers is told as out of time: what a node that is not
 /// there, and one that takes no word of a peer with another key, come to alike. Turned red by a
 /// handshake given up that is told by no kind (`Refusal::link_cause`).
@@ -234,7 +349,7 @@ fn a_port_held_elsewhere_is_told_beside_the_one_that_listens() {
 /// A node that closes the handshake for want of a face is told as full, with the reason its Close
 /// named. Turned red by a Close whose reason is let go of as the machine is told of it
 /// (`SessionLinkActions::note_peer_close`), or read after the link went.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "query", feature = "queryable"))]
 #[test]
 fn a_node_with_no_face_left_is_told_as_full() {
     use wz_session_core::close_reason::CloseReason;

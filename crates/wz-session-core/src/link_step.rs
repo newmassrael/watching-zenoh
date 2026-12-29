@@ -11,6 +11,7 @@
 //! | awaits one handshake message | that message | pass |
 //! | awaits one handshake message | a Close | pass |
 //! | awaits one handshake message | any other, data among them | `handshake-stray-message` |
+//! | awaits the message after an Init | that Init, brought twice by the link | drop |
 //! | open | data, a KeepAlive, a Close | pass |
 //! | open | an Init, an Open, a JOIN, a transport OAM | drop |
 //! | shut | any | drop |
@@ -31,6 +32,10 @@
 //!   it. A Close ends the attempt with nothing written back, in both
 //!   (`io/zenoh-transport/src/unicast/establishment/open.rs` @
 //!   `"Received a close message (reason {}) in response to an InitSyn on: {}",`).
+//!   An Init the step before took and the network then repeated, the same bytes over a link that may
+//!   bring a message twice, is no message of its peer's to judge under any value: an initiator drops
+//!   it (`drive::step_verdict`), and an acceptor answers it by the InitAck it sent, as a peer whose
+//!   first answer was lost asks again.
 //! - **Open.** zenoh's receive takes a Frame, a Fragment, a Close and a KeepAlive and passes over any
 //!   other message (`io/zenoh-transport/src/unicast/universal/rx.rs` @
 //!   `"Transport: {}. Message handling`); zenoh-pico's clears a late Init or
@@ -168,6 +173,13 @@ pub const fn repeats_answered_step(awaited: Message, got: Message) -> bool {
         (awaited, got),
         (Message::OpenSyn, Message::InitSyn) | (Message::OpenAck, Message::InitAck)
     )
+}
+
+/// A word `init`, an Init as it came, is told from another by: of the same bytes, the same. A port that
+/// holds one link's handshake at an address tells by it whether an InitSyn from there is that link's
+/// again or begins another.
+pub fn init_mark(init: &[u8]) -> u32 {
+    crate::text_hash::hash(0, init) as u32
 }
 
 /// The table: what a link in `step` does with `got`, under `policy`.

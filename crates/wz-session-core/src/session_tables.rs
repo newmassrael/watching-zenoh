@@ -1528,7 +1528,7 @@ impl<'a, Key, Len: crate::bounded::KeyLength> KeyexprRow<'a, Key, Len> {
     pub fn told_on(&self) -> ToldOn {
         let on = ToldOn::from(self.links());
         #[cfg(feature = "shared-key-ids")]
-        let on = on.of_dictionary(self.row().in_dictionary);
+        let on = on.of_key(self.row().in_dictionary);
         on
     }
 }

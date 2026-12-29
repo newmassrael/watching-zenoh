@@ -123,12 +123,24 @@ other member of the bundle must then be zero.
   takes (`Z_EINVAL` below it).
 - Overflow, for a sample the ring has no room for: `ZEXT_HISTORY_EVICT_OLDEST` gives up the oldest
   wait, as the build's span does: the hole that the source holding the most waits on is told as a miss
-  and what follows it goes on, in order, until there is room; later holes wait on. An answer that
-  comes before all its source holds goes on at once. One that comes before the first sample delivered
+  and what follows it goes on, in order, until there is room; later holes wait on. A numbered answer
+  that comes before all its source holds goes on at once. A source whose history is still on its way gives up
+  its newest samples instead, but for the last, so its history is handed on whole. One that comes before the first sample delivered
   of its source, which left while the history was out, is told as a miss with what lies between.
   `ZEXT_HISTORY_REFUSE_NEW` neither holds nor delivers it and keeps what is held: the order of what
-  is delivered is kept, and a sequenced source's refused sample is a hole its recovery asks for again, or a miss once given up; a timestamped source's is lost, as zenoh loses a
-  timestamped sample its buffer lets go.
+  is delivered is kept, and a sequenced source's refused sample is a hole its recovery asks for again,
+  or a miss once given up. A timestamped source, under either, waits while its history is out, as every
+  such publisher of one node shares it and their caches answer one after another. Once the bytes are full
+  the oldest of what the answers brought is delivered for the room, so each publisher's samples keep their
+  order and the order of time across them is given up; a history that fits keeps it. The time of each is
+  noted in the bytes, eight of them and a little, up to half of them, so one an answer brings again, of a
+  get beside the first or of one asked after a link was cut, is dropped and what it had not brought goes
+  on. The live ones wait for the last answer. One that finds no room, or an answer once the notes have
+  none, is let go of, the newest but the last first, and the history is then asked for again,
+  under the subscriber's own bounds, and what was delivered is dropped as it comes, until an answer
+  brings back none of what went; that is counted lost. The get names no range of time, as a cache reads
+  one by its own clock. The history's `max_samples` lets nothing of such a source go early, as it is
+  each publisher's bound and the source is all of its node's.
 - The staging queue never fills, however many walks a round owes, because what it keeps is bounded
   by kind (`kept_outs` in `advanced_subscriber/state.rs`): held samples and the keys a get is asked
   on are records of the ring, R at most; gets on a source or the history, one per row and the
@@ -141,7 +153,7 @@ other member of the bundle must then be zero.
   (the round still walks ticks, get ends and retention while it owes), and a joined hole is the miss
   the listener would have summed.
 - A sample of no source (timestamped, or with neither number nor time) that is lost names no miss
-  listener: one `ZEXT_HISTORY_REFUSE_NEW` refuses, one a round owes whose place it finds gone, one
+  listener: one let go for the room that no answer brings back, one a round owes whose place it finds gone, one
   whose staging has no place. The subscriber counts it, and `zext_advanced_subscriber_get_losses` reads the
   count into a sized struct (`unattributed`, saturating). The miss listener was not used: its
   `ze_miss_t` names a source, and upstream tells no miss of a timestamped source;

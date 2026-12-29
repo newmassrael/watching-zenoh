@@ -503,7 +503,7 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
     assert_eq!(told(), [], "CONTROL: a document that states nothing unread");
 
     const UNREAD: &str = "{ adminspace: { enabled: true }, \
-                            transport: { unicast: { accept_pending: 4711 } } }";
+                            transport: { unicast: { accept_pending: 4711, bogus: 1 } } }";
     for session in 0..2 {
         assert_ne!(open(UNREAD, &[]), Z_OK, "the chain is refused");
         assert_eq!(handed.get(), session, "the document alone tells nothing");
@@ -514,7 +514,7 @@ fn an_open_tells_the_sink_what_of_its_config_no_session_reads() {
             Some(&(
                 ZEXT_LOG_LEVEL_WARN,
                 "z_open: the config's document states what this session does not read: \
-                 adminspace, transport/unicast"
+                 transport/unicast, transport/unicast/accept_pending, adminspace/enabled"
                     .to_owned()
             ))
         );
@@ -655,6 +655,193 @@ fn an_open_tells_the_sink_each_setting_no_reader_reads() {
                 "zp_start_read_task: the task attributes it is handed are not read",
                 "zp_start_lease_task: the task attributes it is handed are not read",
             ]
+        );
+    }
+    unset();
+}
+
+/// Roots a `tls/` listener is given and asks no client for a certificate by are told of, by the key's
+/// name where its endpoint states them and by its number where the session does: whoever wrote them
+/// may take its peers for checked. Under mutual TLS, and at a dial, they are read and nothing is
+/// told. Turned red by roots a listener passes over in silence, or by ones it reads told of.
+#[cfg(all(feature = "peer", feature = "tls-mbedtls"))]
+#[test]
+fn a_listener_that_checks_no_client_tells_the_sink_of_its_roots() {
+    use wz_capi_pico::{
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY,
+        Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY, Z_CONFIG_TLS_ENABLE_MTLS_KEY,
+        Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
+        Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
+    };
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let files = scratch::Scratch::new("roots-told");
+    let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
+    // A chain no handshake could present: the open refuses it past what it tells, with nothing
+    // bound or dialled.
+    let chain = files.file("chain.pem", &format!("{}\n", cert.trim_end()).repeat(64));
+    let (roots, key) = (files.file("roots.pem", &cert), files.file("key.pem", &key));
+    let own = format!(
+        "tls/127.0.0.1:7447#root_ca_certificate={}",
+        roots.to_str().expect("a path of the test's own")
+    );
+    let own = std::ffi::CString::new(own).expect("an endpoint holds no NUL");
+    let told = |settings: &[(u8, &std::ffi::CStr)]| {
+        let before = kept.messages("session").len();
+        assert_ne!(open_of(settings), Z_OK, "the chain is refused");
+        wz_session_core::diag::flush();
+        let lines = kept.messages("session").split_off(before);
+        lines
+            .into_iter()
+            .map(|(_, line)| line)
+            .filter(|line| line.contains("read"))
+            .collect::<Vec<_>>()
+    };
+    let bare = c"tls/127.0.0.1:7447";
+    let presents = [
+        (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, chain.as_c_str()),
+        (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, key.as_c_str()),
+    ];
+    let proves = [
+        (Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY, chain.as_c_str()),
+        (Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY, key.as_c_str()),
+        (Z_CONFIG_TLS_ENABLE_MTLS_KEY, c"true"),
+    ];
+    let by_session = (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, roots.as_c_str());
+    let mutual = (Z_CONFIG_TLS_ENABLE_MTLS_KEY, c"true");
+    let [chain, key] = presents;
+    assert_eq!(
+        told(&[(Z_CONFIG_LISTEN_KEY, &own), chain, key]),
+        ["the endpoint tls/127.0.0.1:7447: the key `root_ca_certificate` is passed over, unread"]
+    );
+    // A peer that gossips dials the nodes it is told of by the session's roots.
+    if !cfg!(feature = "gossip") {
+        assert_eq!(
+            told(&[(Z_CONFIG_LISTEN_KEY, bare), chain, key, by_session]),
+            ["z_open: the config holds keys this session does not read: 0x4B"]
+        );
+    }
+    let none: [String; 0] = [];
+    assert_eq!(
+        told(&[(Z_CONFIG_LISTEN_KEY, &own), chain, key, mutual]),
+        none
+    );
+    let [chain, key, asks] = proves;
+    assert_eq!(
+        told(&[(Z_CONFIG_CONNECT_KEY, &own), chain, key, asks]),
+        none
+    );
+    unset();
+}
+
+/// A `tls/` listener refused for a key its link does not read tells the sink that key once, and
+/// nothing of the roots its mutual TLS lacks. Turned red by the material made before the keys are
+/// judged, or by a judgement told twice.
+#[cfg(all(feature = "peer", feature = "tls-mbedtls"))]
+#[test]
+fn an_endpoint_refused_for_an_unread_key_tells_the_sink_that_key_once() {
+    use wz_capi_pico::result::Z_ERR_CONFIG_LOCATOR_INVALID;
+    use wz_capi_pico::Z_CONFIG_LISTEN_KEY;
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let at = c"tls/127.0.0.1:7447#none=lo;enable_mtls=true";
+    assert_eq!(
+        open_of(&[(Z_CONFIG_LISTEN_KEY, at)]),
+        Z_ERR_CONFIG_LOCATOR_INVALID
+    );
+    wz_session_core::diag::flush();
+    let told = kept.messages("session");
+    let refused = "the endpoint tls/127.0.0.1:7447 is refused: its link reads no key `none`";
+    let named = told.iter().filter(|(_, line)| line == refused).count();
+    assert_eq!(named, 1, "{told:?}");
+    assert!(
+        !told.iter().any(|(_, line)| line.contains("roots")),
+        "{told:?}"
+    );
+    unset();
+}
+
+/// The answer of an open of `settings`, which it lets go of where it opened.
+#[cfg(any(
+    all(feature = "peer", feature = "tls-mbedtls"),
+    all(feature = "tls-mbedtls", feature = "link-tls-psk")
+))]
+fn open_of(settings: &[(u8, &std::ffi::CStr)]) -> ZResult {
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        z_owned_session_t, z_session_drop, z_session_move, zp_config_insert,
+    };
+    // SAFETY: a fresh config, moved into the open, texts live for their calls, and a session let go
+    // of only once opened.
+    unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        for (key, value) in settings {
+            let loaned = z_config_loan_mut(&mut cfg);
+            assert_eq!(zp_config_insert(loaned, *key, value.as_ptr()), Z_OK);
+        }
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        let opened = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+        if opened == Z_OK {
+            z_session_drop(z_session_move(&mut session));
+        }
+        opened
+    }
+}
+
+/// An endpoint of a pre-shared key that is refused for what it states beside the key, or for half of
+/// it, tells the sink over which key, and no value. Turned red by a refusal with no record, one that
+/// names another key, or one that holds a value.
+#[cfg(all(feature = "tls-mbedtls", feature = "link-tls-psk"))]
+#[test]
+fn an_endpoint_refused_beside_its_pre_shared_key_tells_the_sink_the_key() {
+    use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
+    use wz_capi_pico::Z_CONFIG_CONNECT_KEY;
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    const WHOLE: &str = "psk=a1b2c3d4e5f60718293a4b5c6d7e8f90;psk_identity=n4711";
+    for (config, over) in [
+        (format!("{WHOLE};enable_mtls=true"), "enable_mtls"),
+        (
+            format!("{WHOLE};root_ca_certificate=/4711"),
+            "root_ca_certificate",
+        ),
+        ("psk_identity=n4711".to_owned(), "psk"),
+        ("psk=a1b2".to_owned(), "psk_identity"),
+        ("psk=a1b2;psk_identity=n4711".to_owned(), "psk"),
+        (format!("{WHOLE};min_tls_version=4711"), "min_tls_version"),
+    ] {
+        let at = std::ffi::CString::new(format!("tls/127.0.0.1:7447#{config}"))
+            .expect("an endpoint holds no NUL");
+        let before = kept.messages("session").len();
+        assert_eq!(
+            open_of(&[(Z_CONFIG_CONNECT_KEY, &at)]),
+            Z_ERR_CONFIG_INVALID_VALUE,
+            "{config}"
+        );
+        wz_session_core::diag::flush();
+        let told = kept.messages("session").split_off(before);
+        let refused = format!(
+            "the endpoint tls/127.0.0.1:7447 is refused over its `{over}`: a link of a pre-shared \
+             key is made of psk and psk_identity, whole, and of no certificate"
+        );
+        assert!(told.iter().any(|(_, line)| *line == refused), "{told:?}");
+        assert!(
+            !told.iter().any(|(_, line)| line.contains("4711")),
+            "{told:?}"
+        );
+        assert!(
+            !told.iter().any(|(_, line)| line.contains("a1b2")),
+            "{told:?}"
         );
     }
     unset();
@@ -962,6 +1149,99 @@ fn an_open_whose_chain_no_message_holds_tells_the_sink_why() {
             *level == ZEXT_LOG_LEVEL_ERROR && message.contains("the certificate chain this end")
         }),
         "the refusal reached the sink by the open's return: {told:?}"
+    );
+    unset();
+}
+
+/// A secret written in a key's place, of the letters a key is written in, is in no record at any
+/// level where it is longer than every key its link knows: not of an endpoint refused for it, of one
+/// that is dialled past it, of one no reader could cut, nor of a document. CONTROL: a key misspelled is
+/// named, and so is what stands in the secret's place. Turned red by a door of the log that names a
+/// word of the config's by another judgement than the one of all.
+#[cfg(all(feature = "tls-mbedtls", feature = "config-document"))]
+#[test]
+fn the_records_name_no_word_longer_than_the_keys_of_its_link() {
+    use wz_capi_pico::config_policy::zext_config_apply_document;
+    use wz_capi_pico::log_sink::ZEXT_LOG_LEVEL_TRACE;
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        z_owned_session_t, z_session_drop, z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    };
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_TRACE), Z_OK);
+    let every = || -> Vec<String> {
+        wz_session_core::diag::flush();
+        let seen = kept.records.lock().expect("the records");
+        seen.iter().map(|seen| seen.message.clone()).collect()
+    };
+    // The records of an open of `endpoint` with `document`, whatever it answers.
+    let records = |endpoint: &str, document: &str| {
+        let text = |text: &str| std::ffi::CString::new(text).expect("no NUL");
+        let before = every().len();
+        // SAFETY: a fresh config, moved into the open, texts live for their calls, and a session let
+        // go of once, or left unopened by the failed open.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            let loaned = z_config_loan_mut(&mut cfg);
+            let applied = zext_config_apply_document(loaned, text(document).as_ptr());
+            assert_eq!(applied, Z_OK, "{document}");
+            let inserted = zp_config_insert(loaned, Z_CONFIG_CONNECT_KEY, text(endpoint).as_ptr());
+            assert_eq!(inserted, Z_OK, "{endpoint}");
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
+                z_session_drop(z_session_move(&mut session));
+            }
+        }
+        every().split_off(before)
+    };
+    let shown = |records: &[String], word: &str| records.iter().any(|one| one.contains(word));
+
+    let mut told = Vec::new();
+    for word in [
+        "a_secret_of_small_letters_and_of_no_digit",
+        &"s".repeat(150),
+    ] {
+        for endpoint in [
+            format!("tls/127.0.0.1:1#{word}=1"),
+            format!("tls/127.0.0.1:1#enable_mtls=true;{word}=1"),
+            format!("dtls/127.0.0.1:1#{word}=1"),
+            format!("tcp/127.0.0.1:1#{word}=1"),
+            format!("tcp/127.0.0.1:1?{word}=1"),
+            format!("tcp/127.0.0.1#{word}=1"),
+        ] {
+            let records = records(&endpoint, "{}");
+            if shown(&records, word) {
+                told.push(endpoint);
+            } else {
+                let named = shown(&records, "(a word)") || shown(&records, "<no name, ");
+                assert!(
+                    named || endpoint.contains('?'),
+                    "CONTROL: {endpoint}: {records:?}"
+                );
+            }
+        }
+        let document = format!("{{ transport: {{ unicast: {{ {word}: 1 }} }} }}");
+        if shown(&records("tcp/127.0.0.1:1", &document), word) {
+            told.push(document);
+        }
+    }
+    // Shorter than the longest key of a `tls/` link, and longer than any of a `dtls/` one.
+    #[cfg(feature = "link-dtls")]
+    if shown(
+        &records("dtls/127.0.0.1:1#a_shorter_secret=1", "{}"),
+        "a_shorter_secret",
+    ) {
+        told.push("dtls: a_shorter_secret".to_owned());
+    }
+    assert_eq!(told, [] as [String; 0]);
+    let misspelled = records("tls/127.0.0.1:1#enable_mlts=true", "{}");
+    assert!(
+        shown(&misspelled, "`enable_mlts`"),
+        "CONTROL: {misspelled:?}"
     );
     unset();
 }

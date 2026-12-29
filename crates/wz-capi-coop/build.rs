@@ -68,9 +68,10 @@
 //! program's calls waits on: a `threads` build with the face's locks.
 //! Where a read task beside the program's calls steps the faces under the face's locks outside the
 //! send-lock form, an operation writes its sends to the faces after the session's lock, from a
-//! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). There, and in a
-//! build of one thread, a session that takes faces sends the KeepAlives due between two records a
-//! read hands, as the cfg `wz_keeps_between` reads it. Where a `wz_plans` build reads from several
+//! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). In every form but
+//! the send-lock one whose sends end in their calls, a session that takes faces sends the KeepAlives
+//! due between two records a read hands, as the cfg `wz_keeps_between` reads it. Where a
+//! `wz_plans` build reads from several
 //! threads at once (`concurrent-reads`), the reads lead and follow each other on the reader's seat,
 //! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). In a build without
 //! `reader-never-waits` every send ends in the call that makes it, waiting there for its link's
@@ -585,18 +586,27 @@ fn main() {
     if plans {
         println!("cargo:rustc-cfg=wz_plans");
     }
-    // Where a read hands what it read outside every lock of the session, and keeps its links' dues
-    // apart from it, it sends the KeepAlives that fall due between two of the records it hands
-    // (`Session::keep_links`).
-    if takes_faces && (!threads || plans) {
+    // Every send ends in the call that makes it, the read's own among them: one that may not be
+    // dropped waits there for its link's room, as zenoh-pico's send waits in its socket's write
+    // (`docs/design/reader-stops-for-room.md`, section 7). Not where `reader-never-waits` is
+    // named, and not where the wait would hold the lock the read needs: the one-lock form, whose
+    // every send is made under the session's lock.
+    let in_place = !never_waits && !one_lock;
+    if in_place {
+        println!("cargo:rustc-cfg=wz_in_place");
+    }
+    // Where a session takes faces, its read sends the KeepAlives that fall due between two of the
+    // records it hands and while a callback waits (`Session::keep_links`). Not where the sends share
+    // a lock and end in their calls: one may hold that lock for as long as its link has no room.
+    let keeps_between = takes_faces && !(send_lock && in_place);
+    if keeps_between {
         println!("cargo:rustc-cfg=wz_keeps_between");
     }
     // Where a group's JOIN and KeepAlive leave beside the step that reads its members too: between
     // two of the records a read hands, or by a thread that sends the session's KeepAlives beside it
     // (`Session::keep_groups`).
     if set("CARGO_FEATURE_GROUP")
-        && (!threads
-            || plans
+        && (keeps_between
             || set("CARGO_FEATURE_LEASE_BESIDE_READ")
             || set("CARGO_FEATURE_PACED_WINDOW"))
     {
@@ -630,15 +640,6 @@ fn main() {
     // program's as a peer over a stream.
     if !threads && set("CARGO_FEATURE_LISTEN") {
         println!("cargo:rustc-cfg=wz_reads_out_beside");
-    }
-    // Every send ends in the call that makes it, the read's own among them: one that may not be
-    // dropped waits there for its link's room, as zenoh-pico's send waits in its socket's write
-    // (`docs/design/reader-stops-for-room.md`, section 7). Not where `reader-never-waits` is
-    // named, and not where the wait would hold the lock the read needs: the one-lock form, whose
-    // every send is made under the session's lock.
-    let in_place = !never_waits && !one_lock;
-    if in_place {
-        println!("cargo:rustc-cfg=wz_in_place");
     }
     // A put lets go of what keeps its links between the take that decides it and the last of its
     // legs, so every one of them may be lost to it there: it waits for its links' room with nothing

@@ -127,7 +127,7 @@ entry a budget of its own, is wz's, stated in the document's `zext` member:
   `endpoint`, bound after it in the list's order.
 - `accept-pending` (optional): how many links taken on the entry's addresses may be in their
   handshake at once, 1 to `MAX_ACCEPT_PENDING`. An entry that states none takes from the session's
-  `transport/unicast/accept_pending`, shared with every other entry that states none.
+  limit `MAX_ACCEPT_PENDING`, shared with every other entry that states none.
 - Each address keeps what wz states per endpoint text: its link name
   (`zext_config_link_name(config, "listen", endpoint, id)`), its retry pace
   (`#retry_period_init_ms`, `#retry_period_max_ms` under `link-settings`, read by

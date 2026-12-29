@@ -530,7 +530,7 @@ fn a_node_that_left_a_history_owing_is_named_and_asked_again_by_its_next_link() 
         assert_ne!(lines(&node), 0, "seed {seed:#x}: {told:?}");
         assert_eq!(
             lines(&node),
-            lines("ran out of time"),
+            lines("subscriber on demo/data: "),
             "seed {seed:#x}: once for each get that ran out: {told:?}"
         );
         let asked = router.seen(|s| s.queries);

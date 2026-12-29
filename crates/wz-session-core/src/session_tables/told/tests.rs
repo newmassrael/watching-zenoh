@@ -354,12 +354,19 @@ fn a_face_that_names_keys_by_the_shared_ids_is_told_none_of_them() {
         });
     assert_eq!(inside.id, 7, "CONTROL: the dictionary's own id");
     let row = DeclaredRow::of(inside.handle);
-    let by_ids = FACE.naming(true);
+    let by_ids = FACE.told(crate::shared_key_ids::KeysTold::Outside);
+    let silent = FACE.told(crate::shared_key_ids::KeysTold::None);
     assert!(tables.told_on(row).is_some_and(ToldOn::held_by_all));
     for other in [apart.handle, outside.handle] {
         let on = tables.told_on(DeclaredRow::of(other)).expect("a key's row");
         assert!(!on.held_by_all() && by_ids.hears(on));
+        assert!(!silent.hears(on), "a face told no key");
     }
+    assert!(!tables.tells(row, silent));
+    assert!(
+        silent.hears(RowLinks::ANY.into()),
+        "CONTROL: any other declaration is told"
+    );
     assert!(!tables.tells(row, by_ids) && !tables.owes_row(0, by_ids, row));
     assert_eq!(said_on(&tables, 0, Owed::Declared(row), by_ids), None);
     assert!(
@@ -1195,9 +1202,11 @@ fn tables_that_keep_nothing_owe_nothing() {
 }
 
 /// What a row keeps of its telling is its going's four bytes and a bit a face, in single bytes: laid in
-/// the bytes the fields of a key expression's row leave, it widens that row by nothing, and it widens
-/// an entity's by the one word its other fields fill to the byte. The CONTROL is that it keeps
-/// something. Turned red by a set kept in wider words, or by a field that takes the bytes left.
+/// the bytes the fields of a key expression's row leave, it widens that row by nothing where they hold
+/// it, and by one word in a build whose row also keeps whether the shared dictionary names its key and
+/// whose faces take a third byte. It widens an entity's by the one word its other fields fill to the
+/// byte. The CONTROL is that it keeps something. Turned red by a set kept in wider words, or by a field
+/// that takes the bytes left.
 #[test]
 fn a_told_set_lies_in_the_bytes_its_row_leaves() {
     use core::mem::{align_of, size_of};
@@ -1211,9 +1220,17 @@ fn a_told_set_lies_in_the_bytes_its_row_leaves() {
         return;
     }
     let word = align_of::<usize>();
-    let apart = size_of::<Key>() + size_of::<KeyexprStage>();
+    let in_dictionary = usize::from(cfg!(feature = "shared-key-ids"));
+    let apart = size_of::<Key>() + size_of::<KeyexprStage>() + in_dictionary;
     if word == 8 {
-        assert_eq!(size_of::<KeyRow>(), apart.next_multiple_of(word));
+        let left = apart.next_multiple_of(word) - apart;
+        assert!(left + in_dictionary >= told, "{left} bytes left of {told}");
+        let wider = if told > left { word } else { 0 };
+        assert_eq!(
+            size_of::<KeyRow>(),
+            apart.next_multiple_of(word) + wider,
+            "{told}"
+        );
     }
     let entity = size_of::<SubscriberRow<Key, usize>>();
     let fields = size_of::<crate::session_tables::EntityKey<Key>>()

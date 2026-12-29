@@ -517,7 +517,7 @@ pub use engine::{
     PreparedRules, Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression,
     SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPeerSlots, SessionPubKey,
     SessionRegion, SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy,
-    SessionTransport, SessionUsrPwd, Shut, StartRefused, StepReport,
+    SessionTransport, SessionUsrPwd, Shut, StartRefused, StepReport, Unreached,
 };
 /// A close that keeps its session closing until it is done, under one deadline.
 #[cfg(feature = "held-close")]

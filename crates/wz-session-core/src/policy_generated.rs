@@ -1303,15 +1303,18 @@ impl Default for ZidDerivation {
 /// had: nothing a peer sends extends an establishment. The message the step awaits, refused
 /// for what it carries (that OpenSyn, an InitAck past what the InitSyn offered, or an Init
 /// whose stated batch size no Open fits in), ends the attempt under `ignore` too over a
-/// link that brings each message once (a stream), where its peer sends no other. Under
-/// `ignore` an Init or Open that reaches an established session is dropped as well, and is
-/// not counted as a sign of the peer's life for the lease, nor does it change anything the
-/// session negotiated. `ignore-and-replay` is `ignore`, and in addition a peer that repeats
-/// the step this node last answered (an InitSyn after the InitAck went out, an InitAck
-/// after the OpenSyn went out) is sent that answer again, the very bytes first sent, so its
-/// cookie is the one already issued. A build whose domain allows this value holds one
-/// answer per establishment in flight, released when the establishment ends; an answer
-/// longer than the hold is not sent again.
+/// link that brings each message once (a stream), where its peer sends no other. An Init
+/// the step before took, brought again byte for byte by a link that may bring a message
+/// twice, is out of no step under any value: an initiator drops it, and an acceptor answers
+/// an InitSyn by the InitAck it sent and gives its peer the time for the OpenSyn anew.
+/// Under `ignore` an Init or Open that reaches an established session is dropped as well,
+/// and is not counted as a sign of the peer's life for the lease, nor does it change
+/// anything the session negotiated. `ignore-and-replay` is `ignore`, and in addition a peer
+/// that repeats the step this node last answered (an InitSyn after the InitAck went out, an
+/// InitAck after the OpenSyn went out) is sent that answer again, the very bytes first
+/// sent, so its cookie is the one already issued. A build whose domain allows this value
+/// holds one answer per establishment in flight, released when the establishment ends; an
+/// answer longer than the hold is not sent again.
 /// Upstream: Ends a unicast establishment, closing the link with INVALID, on any message
 /// but the one its current step reads next and on an OpenSyn whose cookie its acceptor
 /// refuses, and drops an Init or Open that reaches an established session while counting it
@@ -1417,26 +1420,30 @@ impl Default for HandshakeCookie {
 /// key-id dictionary every node of the deployment holds (the shared-key-ids capability):
 /// the key's own id when the dictionary holds it, the id of the longest entry that ends at
 /// one of its slashes followed by the rest of the key, or the whole key, whichever takes
-/// the fewest bytes, with no declaration first; a key with a wildcard goes by an id only
-/// when the dictionary holds that exact pattern, a peer that announced itself a router is
-/// sent the declared form, and a reply on the key of a query that came by an id of the
-/// dictionary names it by that id and rest, its mapping bit turned. A node tells its peer
-/// in the handshake which dictionary it holds, and only where the peer told of the same one
-/// does `shared` name a key by it: to a peer that told of another, which the link's log
-/// says, or of none, the link is of `declared`. An id its peer declared no key by is read
-/// in the dictionary on the same links, whatever the node's own value; on any other the
-/// peer numbers keys of its own, and such an id names nothing. The value is the session's,
-/// and an endpoint the configuration dials or listens on may be stated a value of its own
-/// (zext/key-ids/links, zext_config_set_key_wire_form), which every link to or from that
-/// endpoint takes. A session opened with `shared`, for itself or an endpoint, and no
-/// dictionary is refused, and so is one whose value is not `declared` in a build without
-/// the key-wire-forms capability, and a router node, whose faces read no id of a
-/// dictionary, with any value but `declared`. Interests and liveliness interests name their
-/// keys as under `declared`. `on-use` (the keyexpr-declare-on-use capability) declares a
-/// key expression of the node to a peer only just before the first message that names a key
-/// by it: a key expression no message names is never sent nor retracted there, and a token,
-/// a get and an Interest name their keys whole. A session opened with `on-use` in a build
-/// without that capability is refused.
+/// the fewest bytes, with no declaration first to a peer that told of the same dictionary;
+/// a key with a wildcard goes by an id only when the dictionary holds that exact pattern, a
+/// peer that announced itself a router is sent the declared form, and a reply on the key of
+/// a query that came by an id of the dictionary names it by that id and rest, its mapping
+/// bit turned. A node tells its peer in the handshake which dictionary it holds: to a peer
+/// that told of another, which the link's log says, a link of `shared` is of `declared`. A
+/// peer that told of none is taken at the word of `shared` to hold the same one, until it
+/// declares another key under an id of the dictionary, which the link's log says. Such a
+/// peer is declared each entry of the dictionary once, before the first message that names
+/// a key by it, and no other key: a key outside the dictionary, and one whose entry the
+/// link has no room to declare, goes whole. An id its peer declared no key by is read in
+/// the dictionary where the peer told of the same one, whatever the node's own value, or is
+/// taken to hold it; any other peer numbers keys of its own, and such an id names nothing.
+/// The value is the session's, and an endpoint the configuration dials or listens on may be
+/// stated a value of its own (zext/key-ids/links, zext_config_set_key_wire_form), which
+/// every link to or from that endpoint takes. A session opened with `shared`, for itself or
+/// an endpoint, and no dictionary is refused, and so is one whose value is not `declared`
+/// in a build without the key-wire-forms capability, and a router node, whose faces read no
+/// id of a dictionary, with any value but `declared`. Interests and liveliness interests
+/// name their keys as under `declared`. `on-use` (the keyexpr-declare-on-use capability)
+/// declares a key expression of the node to a peer only just before the first message that
+/// names a key by it: a key expression no message names is never sent nor retracted there,
+/// and a token, a get and an Interest name their keys whole. A session opened with `on-use`
+/// in a build without that capability is refused.
 /// Upstream: Names a key on the wire by the id of a key expression it declared to that peer
 /// first, or by the whole key; a peer reads an id only when it was declared to it, and
 /// refuses one it never was.
@@ -1895,14 +1902,16 @@ impl Default for Reconnect {
 
 /// `loss-close`: What a session writes on a link it lets go of while it can still write to
 /// it: its own lease ran out, a send failed, the peer ended the stream, or the peer sent a
-/// Close. client-sessions: a client writes a Close with the reason EXPIRED before it lets
-/// the link go, as zenoh-pico's client does, so the peer ends the link at once rather than
-/// at its own lease; a peer or a router writes nothing, as zenoh-pico's peer.
-/// every-session: every session writes that Close, a peer's and a router's too, so the node
-/// at the other end of any link learns at once that it ended. never: no session writes
-/// anything, as zenoh's. A link the network reset is let go of with nothing written
-/// whatever the value. The Close is code a build with the lease-expiry-close capability
-/// carries; a build without it writes nothing whatever the value.
+/// Close over a stream. A Close over datagrams is answered by nothing: the answer would
+/// reach whatever dials from that address next. client-sessions: a client writes a Close
+/// with the reason EXPIRED before it lets the link go, as zenoh-pico's client does, so the
+/// peer ends the link at once rather than at its own lease; a peer or a router writes
+/// nothing, as zenoh-pico's peer. every-session: every session writes that Close, a peer's
+/// and a router's too, so the node at the other end of any link learns at once that it
+/// ended. never: no session writes anything, as zenoh's. A link the network reset is let go
+/// of with nothing written whatever the value. The Close is code a build with the
+/// lease-expiry-close capability carries; a build without it writes nothing whatever the
+/// value.
 /// Upstream: zenoh-pico's client closes its transport with a Close carrying EXPIRED on
 /// every failure its lease task reads, the lease's expiry, a keepalive it could not send
 /// and a read that failed (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
@@ -2893,9 +2902,12 @@ impl Default for EstablishmentFailure {
 /// or a run of the program's answering what the open would have, and the time the config
 /// gives its connection counts from the first step: in zenoh-pico's API a client or a peer
 /// whose config states neither connect key dials without end, as no open waits for the node
-/// it dials, and one that states a connect timeout above 0 does too, that timeout being an
-/// open's to wait; one of 0 dials each endpoint once. A session never stepped, as one whose
-/// task is withdrawn before it runs, has no link, and its close has none to end. What the
+/// it dials. A connect timeout stated is each endpoint's at its first dial, whoever waits
+/// for it: one of 0 dials each once, and past a longer one a client, or a peer told to fail
+/// on its endpoints, that reached none closes, where another peer dials on, each endpoint
+/// given that time again at each dial. So is each dialled after a loss, unless
+/// reconnect-attempt-timeout-ms states another. A session never stepped, as one whose task
+/// is withdrawn before it runs, has no link, and its close has none to end. What the
 /// program declared meanwhile goes out in each link's first replay. A write made meanwhile
 /// is answered as on a session with no link where the session dials, and as on one whose
 /// listener waits for a peer where it only listens. A get made before each of the session's
@@ -3043,12 +3055,12 @@ impl Default for KnownPeerMismatch {
 /// a member whose resolutions or batch size changed is one the group can no longer read,
 /// and the group sends a KeepAlive in each keep-alive tick it sent nothing in. `zenoh` is
 /// zenoh's: a member's JOIN seeds nothing, another id, role, lease or offer of conduits
-/// than its admission's is one the group can no longer read, another node's JOIN at a
-/// member's address replaces the member, a full table turns a new node away before its
-/// terms are read, a node that offers no per-priority conduits ignores a JOIN that does,
-/// and the group sends only its JOINs. What becomes of a member the group can no longer
-/// read is `known-peer-mismatch`. The library is built with one value, which no session or
-/// document chooses.
+/// than its admission's is one the group can no longer read, a full table turns a new node
+/// away before its terms are read, a node that offers no per-priority conduits ignores a
+/// JOIN that does, and the group sends only its JOINs. What becomes of a member the group
+/// can no longer read is `known-peer-mismatch`. Under either, another node's JOIN at a
+/// member's address that leaves the group running replaces the member. The library is built
+/// with one value, which no session or document chooses.
 /// Upstream: Reads a member's JOIN against the JOIN that admitted it, and another id, role,
 /// lease or offer of conduits than the admission's fails the read
 /// (`io/zenoh-transport/src/multicast/rx.rs` @

@@ -448,6 +448,12 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.ended_a_wait())
     }
 
+    #[cfg(feature = "call-cause")]
+    #[inline(never)]
+    fn failed_for(&self) -> wz_session_core::link::LinkCause {
+        on_flow!(self, flow => flow.failed_for())
+    }
+
     #[cfg(not(feature = "keeps-rest"))]
     fn leaves_rest(&self) -> bool {
         on_flow!(self, flow => flow.leaves_rest())

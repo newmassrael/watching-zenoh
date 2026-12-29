@@ -14,7 +14,6 @@
 use core::mem::size_of;
 
 use crate::policy::{SessionPolicy, POLICIES, POLICY_COUNT};
-use crate::policy_binding::PolicyEntry;
 use crate::policy_document::{admitted_place, PolicySet};
 
 /// How many bytes keep a bit for each policy.
@@ -66,7 +65,7 @@ impl Layered {
 
     /// Each place this states, in the order of the table. Walked a word at a time: a layer states few
     /// of the many it has a bit for.
-    fn places(self) -> impl Iterator<Item = usize> + Clone {
+    fn places(self) -> impl Iterator<Item = usize> {
         (0..BYTES).step_by(WORD).flat_map(move |byte| {
             let mut left = self.word(byte);
             core::iter::from_fn(move || {
@@ -199,10 +198,13 @@ impl StatedPolicies {
         self.document != Layered::NONE
     }
 
-    /// The ids of the policies the document or a door of the caller states, in the table's order.
-    pub fn stated_ids(&self) -> impl Iterator<Item = &'static str> + Clone + use<> {
-        let places = self.document.with(self.doors).places();
-        places.filter_map(|place| POLICIES.get(place).map(PolicyEntry::id))
+    /// The places in [`POLICIES`] of the policies the document or a door of the caller states, a bit
+    /// each.
+    pub fn stated_places(&self) -> u128 {
+        const { assert!(POLICY_COUNT <= u128::BITS as usize) };
+        let Layered(held) = self.document.with(self.doors);
+        let bytes = held.iter().rev();
+        bytes.fold(0, |places, byte| (places << 8) | u128::from(*byte))
     }
 
     /// The policies the document states and no door of the caller does, each at its value: for a
@@ -337,11 +339,11 @@ mod tests {
                 assert_eq!(alone.value_in(snapshot), *own);
                 assert_eq!(stated.of_doors().value_of(both.id()), Some(*high));
                 assert_eq!(stated.of_doors().len(), 1);
-                assert_eq!(
-                    stated.stated_ids().collect::<Vec<_>>(),
-                    [both.id(), alone.id()],
-                    "each once, in the table's order"
-                );
+                let bit = |entry: &PolicyEntry| {
+                    let place = POLICIES.iter().position(|held| held.id() == entry.id());
+                    1u128 << place.expect("a policy of the build")
+                };
+                assert_eq!(stated.stated_places(), bit(both) | bit(alone));
                 assert_eq!(stated.of_document().value_of(alone.id()), Some(*own));
                 assert_eq!(stated.of_document().len(), 1);
             }
