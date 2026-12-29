@@ -1027,9 +1027,12 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * it. A reply refused for want of room is counted as its answer ends, and not
  * at all where the program made it again, the same in all it states, and it
  * went; one past those of a query the library knows at once
- * (zext_link_settings_t) is counted as it is refused. A link that comes back is
- * a new link and starts at 0, and messages_lost_every_life goes on across the
- * links one dial brought up; a group's member reports its group's link. */
+ * (zext_link_settings_t) is counted as it is refused. Two replies of a query
+ * that state the same, byte for byte, are one here: where one was refused and
+ * the other went, none is counted, and the answer is told whole, as it holds
+ * all that was said. A link that comes back is a new link and starts at 0, and
+ * messages_lost_every_life goes on across the links one dial brought up; a
+ * group's member reports its group's link. */
 typedef struct zext_link_facts_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
