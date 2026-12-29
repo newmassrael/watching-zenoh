@@ -235,8 +235,9 @@ fn a_run_of_callbacks_leaves_the_session_a_member_of_its_group() {
 /// lease, each paced after its last send, and hears a value each `gap_ms`, the first at any place in
 /// the interval. CONTROL: the values wait behind one another where they come faster than their
 /// callbacks run, and the group hears the session speak. Turned red by a callback begun with no look
-/// at the group's KeepAlive (`Session::keep_groups`), or by a run that reads on past a wait untold
-/// (`wz_session_core::group_step::StepReads::take_run`).
+/// at the group's KeepAlive (`Session::keep_groups`), by a run that reads on past a wait untold
+/// (`wz_session_core::group_step::StepReads::take_run`), or by a look the session's lock held
+/// again keeps from being made (`DirectSink::goes_on_held`).
 #[cfg(all(wz_keeps_between, feature = "keep-alive-after-send"))]
 #[test]
 fn no_callback_begins_behind_a_groups_keep_alive_that_came_due() {
@@ -326,6 +327,8 @@ fn no_callback_begins_behind_a_groups_keep_alive_that_came_due() {
                     policy
                         .select_keep_alive_pace(KeepAlivePace::AfterLastSend)
                         .expect("a build of keep-alive-after-send holds after-last-send");
+                    #[cfg(not(wz_leaders))]
+                    let _ = several;
                     #[cfg(wz_leaders)]
                     policy
                         .select_concurrent_reads(if several {
