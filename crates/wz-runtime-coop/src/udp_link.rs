@@ -2667,7 +2667,9 @@ mod tests {
     use wz_session_core::datagram_peer::ForeignCounts;
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     use wz_session_core::link::UDP_LINK_MTU;
-    use wz_session_core::link::{LinkDropCause, LinkEndpoints, LinkEnds, LinkSendOutcome};
+    use wz_session_core::link::{
+        LinkCause, LinkDropCause, LinkEndpoints, LinkEnds, LinkSendOutcome,
+    };
     #[cfg(feature = "stream-socket-buffers")]
     use wz_session_core::locator_grammar::StreamBuffers;
     use wz_session_core::qos::Priority;
@@ -4052,7 +4054,7 @@ mod tests {
                 UdpInterfaceBind::Address
             )
             .err(),
-            Some(LinkOpenError::Exhausted)
+            Some(LinkOpenError::Exhausted.told_by(|| LinkCause::UNSTATED))
         );
         assert_eq!(
             dial_socket::<Lending>(
@@ -4099,7 +4101,7 @@ mod tests {
         assert_eq!(on_lo.local(), LOCAL, "bound as a dial that names none");
         assert_eq!(
             dial_socket::<Loop>(&(), node, peer, "udp/10.0.0.1:7447#iface=eth9", device).err(),
-            Some(LinkOpenError::Exhausted)
+            Some(LinkOpenError::Exhausted.told_by(|| LinkCause::UNSTATED))
         );
         assert!(
             dial_socket::<Lending>(&(), node, peer, "udp/10.0.0.1:7447#iface=lo", device).is_ok(),

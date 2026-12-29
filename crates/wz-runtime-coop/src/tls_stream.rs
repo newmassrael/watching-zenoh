@@ -1518,7 +1518,11 @@ mod tests {
         let fails = Turns(Cell::new(&[WAITS_READ, WAITS_ROOM, Err(NoRoom)]));
         let asked = Asked::default();
         let dial = TlsDial::new(asked.clone(), fails).with_budget(budget);
-        assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Exhausted));
+        // Each end told by its kind, in a build that keeps one (`call-cause`).
+        let no_room = LinkOpenError::Exhausted.told_by(|| LinkCause::UNSTATED);
+        let unanswered =
+            LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::Timeout, 0));
+        assert_eq!(dial.dial(to).err(), Some(no_room));
         assert_eq!(asked.0.get(), (100, 100), "a wait for each want");
 
         let mut begun = dial.dial_started(to).expect("the dial begins");
@@ -1526,14 +1530,11 @@ mod tests {
         assert_eq!(begun.connected(), Ok(false));
         assert_eq!(begun.connected(), Ok(false));
         let why = begun.connected().expect_err("the handshake failed");
-        assert_eq!(
-            TlsStream::<Waited, Turns>::open_refused(why),
-            LinkOpenError::Exhausted
-        );
+        assert_eq!(TlsStream::<Waited, Turns>::open_refused(why), no_room);
 
         let quiet = Asked::default();
         let dial = TlsDial::new(quiet.clone(), Turns(Cell::new(&[WAITS_READ]))).with_budget(budget);
-        assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Refused));
+        assert_eq!(dial.dial(to).err(), Some(unanswered));
         assert_eq!(quiet.0.get(), (300, 0), "the budget's waits and no more");
     }
 
