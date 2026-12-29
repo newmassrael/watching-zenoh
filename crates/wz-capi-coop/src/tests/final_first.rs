@@ -26,7 +26,7 @@ use wz_session_core::fragment_pacing::is_fragment;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::qos::CongestionControl;
+use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::replay_pacing::ReplayPacing;
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::sink::SampleRef;
@@ -146,7 +146,11 @@ impl<L: CoopLinks + 'static> Late<L> {
                 whatami: WhatAmI::Peer,
                 initial_final: InitialFinal::EVERY_PEER_LINK,
                 redial_ms: NonZeroU64::new(50),
+                // A lane holds one batch, as a link of the arena does whatever its queue says, so
+                // a link its peer takes nothing from has no room where it has lanes of its own
+                // (`link-pipeline`) too.
                 tx_queue: TxQueueConf {
+                    sizes: [1; Priority::NUM],
                     wait_before_drop_us: DROP_WAIT_US,
                     wait_before_close_us: CLOSE_WAIT_US,
                     expiry_keeps_session: true,
