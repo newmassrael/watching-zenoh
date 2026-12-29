@@ -2231,6 +2231,14 @@ impl SiteFacts {
             .fetch_or(READ_ESTABLISHED | READ_AHEAD, Ordering::AcqRel);
     }
 
+    /// The link is told its end ([`FaceSession::told_end`]) and its peer nothing: the peer left it for
+    /// another it opened from the same address, where a Close of this one would be read as that
+    /// one's. Under the session's lock, as [`FaceSession::tell_end`].
+    #[cfg(feature = "udp-listen")]
+    pub fn tell_left(&self) {
+        self.told_end.store(true, Ordering::Relaxed);
+    }
+
     /// A receive buffer came back, given by another face's read or found by this one's after it
     /// told its link waits for one: where the word the read told waits for a buffer, it says the
     /// link's input is read at once from now on, until the read tells anew. Whether it was marked.
@@ -5145,6 +5153,15 @@ impl<
         self.held_ports()
             .filter_map(|listening| listening.listener.as_ref())
             .any(|listener| listener.links_wait() == Some(on))
+    }
+
+    /// What wakes the reader of the link that the one whose reader `opening` wakes puts an end to by
+    /// its OpenAck, of whichever port the session holds (`LinkListener::link_beside`).
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    pub fn link_beside(&self, opening: &core::task::Waker) -> Option<core::task::Waker> {
+        self.held_ports()
+            .filter_map(|listening| listening.listener.as_ref())
+            .find_map(|listener| listener.link_beside(opening))
     }
 
     /// Keep `listener`, the port in `row` of `ports`, its links stated for the endpoint in row

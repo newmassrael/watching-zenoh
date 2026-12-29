@@ -15,11 +15,15 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::link_step::Message;
 use wz_session_core::locality::Locality;
+#[cfg(feature = "liveliness")]
+use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, IpEngine, KeptDatagram, Sim, StandIn, SESSION_HOST};
+#[cfg(feature = "liveliness")]
+use crate::tests::Command;
 use crate::{CoopConfig, EngineHold};
 
 const LISTENER: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
@@ -34,6 +38,9 @@ const KEY: &str = "demo/restarted";
 enum Told {
     Up,
     Gone,
+    /// A token its peer declared came, or went.
+    #[cfg(feature = "liveliness")]
+    Alive(bool),
 }
 
 /// A session listening on a port, what its program took on [`KEY`], how many links it was told it
@@ -103,6 +110,27 @@ impl Listening {
             lost,
             told,
         }
+    }
+
+    /// Have the program told of each token on [`KEY`], among what it is told of its links.
+    #[cfg(feature = "liveliness")]
+    fn watches_tokens(&self) {
+        use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+        let order = Arc::clone(&self.told);
+        self.engine
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
+                    false,
+                    wz_capi_port::LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        let came = sample.kind == LivelinessSampleKind::Put;
+                        order.lock().unwrap().push(Told::Alive(came));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
     }
 
     /// The peer, which dials the session from [`PEER_HOST`] and is linked.
@@ -178,6 +206,66 @@ fn a_peer_restarted_at_its_address_is_linked_at_once() {
         );
         listening.takes(&sim, &new, &[2]);
         assert_eq!(*listening.lost.lock().unwrap(), 1, "seed {seed:#x}");
+    });
+}
+
+/// What a peer declared on its old link goes with that link, before what it declares on the new one,
+/// under the same numbers, is told: the new one's stands, and the program hears the old link go
+/// before the new one is up. The new one is sent what the program puts, and the old one's loss, read
+/// after the new one was up, is told and counted once. Turned red by an old link lost under what its
+/// peer declared on the new one, and by a face ended twice (`Session::end_beside`).
+#[cfg(feature = "liveliness")]
+#[test]
+fn what_a_peer_declared_before_it_restarted_goes_before_what_it_declares_after() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.keep_datagrams();
+        let listening = Listening::on(&sim);
+        listening.watches_tokens();
+        let old = listening.dialled(&sim);
+        let declares = |peer: &StandIn| {
+            peer.send(Command::DeclareToken(1, KEY));
+            listening.settle(&sim);
+        };
+        declares(&old);
+        let at = sim.kept_datagrams()[0].from;
+        old.freeze();
+        drop(old);
+        sim.bind_next_at(at.port());
+        let new = sim.udp_stand_in_dialling(PEER_HOST, LISTENER, NEW_ZID, WhatAmI::Client);
+        listening.settle(&sim);
+        assert!(new.established(), "CONTROL: seed {seed:#x}");
+        declares(&new);
+        let told = listening.told.lock().unwrap().clone();
+        let (tokens, links): (Vec<_>, Vec<_>) = told
+            .iter()
+            .copied()
+            .partition(|told| matches!(told, Told::Alive(_)));
+        assert_eq!(
+            tokens,
+            [Told::Alive(true), Told::Alive(false), Told::Alive(true)],
+            "seed {seed:#x}: {told:?}"
+        );
+        assert_eq!(
+            links,
+            [Told::Up, Told::Gone, Told::Up],
+            "seed {seed:#x}: {told:?}"
+        );
+        assert_eq!(told.last(), Some(&Told::Alive(true)), "seed {seed:#x}");
+        assert_eq!(listening.engine.faces_up(), 1, "seed {seed:#x}");
+        let puts = || new.seen(|seen| seen.pushes);
+        let before = puts();
+        listening
+            .engine
+            .publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the link carries");
+        listening.settle(&sim);
+        assert_eq!(puts(), before + 1, "seed {seed:#x}");
     });
 }
 

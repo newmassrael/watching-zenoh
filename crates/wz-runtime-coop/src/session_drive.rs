@@ -4486,6 +4486,17 @@ pub trait LinkListener<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::
         let _ = held;
     }
 
+    /// What wakes the reader of the link that the one whose reader `opening` wakes puts an end to by
+    /// its OpenAck: the one its peer had at the same address before it restarted there. Each waker is
+    /// the one its link was given (`SessionDatagramLink::wake_on_input`), which names the link to the
+    /// session that gave it. The provided form knows of none, for a port whose links each have a
+    /// connection of their own.
+    #[cfg(feature = "udp-listen")]
+    fn link_beside(&self, opening: &core::task::Waker) -> Option<core::task::Waker> {
+        let _ = opening;
+        None
+    }
+
     /// Whether a connection lies on the port only while its wait ([`Self::input_wait`]) finds it
     /// ready, so the node asks for one only after a wait did: a stream port's queue of
     /// connections. `false` for a port whose accept does work of its own, which the node asks at
@@ -4647,6 +4658,14 @@ where
         }
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn link_beside(&self, opening: &core::task::Waker) -> Option<core::task::Waker> {
+        match self {
+            Self::Stack(port) => port.link_beside(opening),
+            Self::Own(port) => port.link_beside(opening),
+        }
+    }
+
     fn asked_when_ready(&self) -> bool {
         match self {
             Self::Stack(port) => port.asked_when_ready(),
@@ -4725,6 +4744,11 @@ impl<B: LinkBody<N>, N: crate::link_cells::CountKind, T: LinkListener<B, N> + ?S
     #[cfg(feature = "udp-listen")]
     fn hold(&self, held: bool) {
         (**self).hold(held);
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn link_beside(&self, opening: &core::task::Waker) -> Option<core::task::Waker> {
+        (**self).link_beside(opening)
     }
 
     fn asked_when_ready(&self) -> bool {
