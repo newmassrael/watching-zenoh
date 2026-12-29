@@ -548,6 +548,7 @@ fn in_sessions_the_application_drives_records_are_handed_on_their_drive_thread()
     feature = "link-peer",
     feature = "connectivity",
     feature = "locality-options-sub",
+    feature = "config-policy",
     feature = "peer",
     feature = "link-udp",
     feature = "app-transport",
@@ -559,6 +560,7 @@ fn in_sessions_the_application_drives_records_are_handed_on_their_drive_thread()
 fn a_bound_endpoint_passes_over_a_group_s_samples_and_tells_the_sink_once() {
     use streams::Streams;
     use world::{Node, World};
+    use wz_capi_pico::config_policy::zext_config_set_policy;
     use wz_capi_pico::transfer_endpoint::{
         zext_owned_transfer_endpoint_t, zext_transfer_endpoint_bind, zext_transfer_endpoint_drive,
         zext_transfer_endpoint_drop, zext_transfer_endpoint_event_t, zext_transfer_endpoint_loan,
@@ -570,10 +572,10 @@ fn a_bound_endpoint_passes_over_a_group_s_samples_and_tells_the_sink_once() {
     use wz_capi_pico::zid::z_id_t;
     use wz_capi_pico::{
         z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
-        z_config_default, z_declare_subscriber, z_loaned_sample_t, z_owned_bytes_t,
-        z_owned_closure_sample_t, z_owned_config_t, z_owned_subscriber_t, z_put, z_session_loan,
-        z_subscriber_drop, z_subscriber_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-        z_view_keyexpr_t, Z_CONFIG_LISTEN_KEY,
+        z_config_default, z_config_loan_mut, z_declare_subscriber, z_loaned_sample_t,
+        z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_subscriber_t, z_put,
+        z_session_loan, z_subscriber_drop, z_subscriber_move, z_view_keyexpr_from_str,
+        z_view_keyexpr_loan, z_view_keyexpr_t, Z_CONFIG_LISTEN_KEY,
     };
 
     const GROUP: &CStr = c"udp/239.20.0.1:7447#iface=lan7";
@@ -645,6 +647,7 @@ fn a_bound_endpoint_passes_over_a_group_s_samples_and_tells_the_sink_once() {
         let options = zext_transfer_endpoint_options_t {
             me,
             piece_bytes: 10,
+            continues: 1,
             ..zext_transfer_endpoint_options_t::default()
         };
         let mut this: zext_owned_transfer_endpoint_t = std::mem::zeroed();
@@ -701,7 +704,7 @@ fn a_bound_endpoint_passes_over_a_group_s_samples_and_tells_the_sink_once() {
         told.retain(|(_, message)| message.contains("came over a multicast group"));
         told
     };
-    let (ready, heard) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let [ready, heard, crossed] = [const { AtomicUsize::new(0) }; 3];
     let world = World::new();
     let streams = Streams::new();
     // SAFETY: each handle is made here and let go of once, the endpoints before their sessions;
@@ -710,15 +713,26 @@ fn a_bound_endpoint_passes_over_a_group_s_samples_and_tells_the_sink_once() {
         let open = || -> Node {
             let mut cfg: z_owned_config_t = std::mem::zeroed();
             assert_eq!(z_config_default(&mut cfg), Z_OK);
+            assert_eq!(
+                zext_config_set_policy(
+                    z_config_loan_mut(&mut cfg),
+                    c"local-subscriber".as_ptr(),
+                    c"on".as_ptr(),
+                ),
+                Z_OK
+            );
             streams
                 .open_with(&world, &mut cfg, &[(Z_CONFIG_LISTEN_KEY, GROUP)])
                 .expect("a member opens")
         };
         let (from, to) = (open(), open());
-        let mut hears = [counts(&to, READY, &ready), counts(&to, STREAM, &heard)];
+        let mut hears = [
+            counts(&to, READY, &ready),
+            counts(&to, STREAM, &heard),
+            counts(&from, STREAM, &crossed),
+        ];
         let mut storages = [[0u8; PLACE_BYTES]; 2];
         let [sends, receives] = &mut storages;
-        let mut sender = bound(&from, 1, sends);
         let mut receiver = bound(&to, 2, receives);
         world.every_until(
             "a put of one member to reach the other",
@@ -727,10 +741,15 @@ fn a_bound_endpoint_passes_over_a_group_s_samples_and_tells_the_sink_once() {
             || ready.load(Ordering::SeqCst) > 0,
         );
 
+        // Of the session's own to its endpoint and of a group to the other member, which has none
+        // bound yet to tell of it.
         put(&to, STREAM);
-        assert_eq!(heard.load(Ordering::SeqCst), 1, "CONTROL: its own put");
+        world.until("a put to reach both members", || {
+            [&heard, &crossed].map(|heard| heard.load(Ordering::SeqCst)) == [1, 1]
+        });
         assert_eq!(told(), [], "a sample of the session's own");
 
+        let mut sender = bound(&from, 1, sends);
         for sent in 1..=2 {
             let recipients = [zext_transfer_recipient_t {
                 number: 2,
