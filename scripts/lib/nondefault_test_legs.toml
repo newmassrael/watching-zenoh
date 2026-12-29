@@ -4419,8 +4419,10 @@
 
 # A droppable put beside a send of another thread, on a form whose sends wait for room with no
 # place held (`reader-never-waits`), under each schedule the model checker searches (`model`).
-# Scope `lane`: the searches took 183 s.
+# Scope `lane`: the searches took 183 s, and the two of a wait for room or for two turns
+# (`link-facts`, which counts what is lost) 430 s on a host under load.
 "wz-capi-coop:tests::place_turn:::ff708fc7" = "wz-capi-coop|lane|tests::place_turn::|"
+"wz-capi-coop:tests::place_turn:::ff708fc7 link-facts" = ""
 "wz-capi-coop:tests::place_turn:::ff708fc7 listen" = ""
 "wz-capi-coop:tests::place_turn:::ff708fc7 local-queryable" = ""
 "wz-capi-coop:tests::place_turn:::ff708fc7 model" = ""
