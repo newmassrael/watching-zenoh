@@ -1620,6 +1620,15 @@ impl PlaceState {
         lane
     }
 
+    /// Tell `wire` what the batch it is offered next carries ([`PlaceWire::carries`]).
+    // Out of line: read in the send's own body, what the loss of the batch is settled by is kept
+    // across the send in its frame.
+    #[cfg(feature = "link-loss-count")]
+    #[inline(never)]
+    fn tell_carried<W: PlaceWire + ?Sized>(&self, wire: &W) {
+        wire.carries(self.loss.carries(self.messages));
+    }
+
     /// Offer the batch to the socket as it is written, or as the group's compression wraps it:
     /// the claim on the lender's bytes ends unless the socket has no room for it.
     fn offer_batch<L: BatchLend<W>, W: PlaceWire + ?Sized>(
@@ -1628,7 +1637,7 @@ impl PlaceState {
     ) -> PlaceOffer {
         // Ahead of the lane, which the frame would keep across the call.
         #[cfg(feature = "link-loss-count")]
-        io.wire.carries(self.loss.carries(self.messages));
+        self.tell_carried(io.wire);
         let lane = self.lane();
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
