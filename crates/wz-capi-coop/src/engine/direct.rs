@@ -2639,6 +2639,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if !group.notes.answers_interests() {
             return false;
         }
+        // Whatever the Interest but its end asks, its CURRENT half answered or not, it is of a member
+        // that takes nothing of this session before a JOIN of it: one goes ahead of the answer where
+        // none left since a member was met, and that one is every asking member's.
+        let asks = record
+            .interest()
+            .is_some_and(|asked| asked.c() || asked.f());
+        #[cfg(feature = "threads")]
+        self.hold();
+        let joins = asks
+            && self
+                .group
+                .as_ref()
+                .is_some_and(|group| group.notes.take_owed_join());
         #[cfg(feature = "threads")]
         self.let_go();
         let Some(group) = &self.group else {
@@ -2655,11 +2668,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             notes.hold_row(
                 key,
                 super::group::LendTx::new(&mut |tx| {
-                    // Every Interest but its end, the CURRENT half answered or not.
-                    if record
-                        .interest()
-                        .is_some_and(|asked| asked.c() || asked.f())
-                    {
+                    if joins {
                         tx.join_ahead();
                     }
                     if let Some(mut held) = session.live() {
@@ -2674,10 +2683,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         notes.hold_row(
             key,
             super::group::LendTx::new(&mut |tx| {
-                if record
-                    .interest()
-                    .is_some_and(|asked| asked.c() || asked.f())
-                {
+                if joins {
                     tx.join_ahead();
                 }
                 if let Some(mut held) = session.live() {
