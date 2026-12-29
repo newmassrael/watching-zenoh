@@ -543,112 +543,77 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
     assert_eq!(deaf.released.load(Ordering::SeqCst), 1);
 }
 
-/// A dialled session lists its peer from before the OpenAck that the peer's open returns by, asked
-/// here inside the send of it, and is told of the arrival as the link comes up, once. A link cut in
-/// that send leaves the peer in no list, its arrival and its departure told once each. zenoh
-/// holds its table of transports from before that send until the transport is in it
-/// (`io/zenoh-transport/src/unicast/manager.rs` @ `guard.insert(config.zid, t.clone());`). Turned
-/// red by a step that writes the OpenAck without `EventSink::opens`, a history that names a peer
-/// before it is told, or an ended handshake that keeps what its link said.
+/// A link cut in the send of the OpenAck that the peer's open returns by leaves the peer in no
+/// list, and its arrival and its departure told once each. What a program on another thread is
+/// answered in that send is the model checker's (`tests/model_sessions.rs` @
+/// `fn a_watcher_declared_as_an_open_returns_hears_the_peer_once() {`). Turned red by an ended
+/// handshake that keeps what its link said.
 #[test]
 #[cfg(feature = "link-tcp")]
-fn a_peer_is_listed_before_its_open_returns_and_told_once_it_stands() {
+fn a_link_cut_as_its_open_ack_goes_is_told_come_and_gone_and_is_listed_no_more() {
     /// The listener's second send of a handshake: the OpenAck, behind its InitAck.
     const OPEN_ACK: usize = 2;
     /// More steps of both ends than a handshake takes, two each way.
     const HANDSHAKE_STEPS: usize = 16;
 
     let _program = crate::programs::admit();
-    for refused in [false, true] {
-        let world = World::new();
-        let streams = Streams::new();
-        streams.record_next();
-        // SAFETY: closed once, below.
-        let session = unsafe { open_c_listener(&world, &streams) };
-        let live = sink();
-        // SAFETY: the open session above, which lets go of both at its close.
-        let _transport = unsafe { transport_listener(&session, false, live) };
-        // SAFETY: as above.
-        let (rc, _link) = unsafe { link_listener(&session, false, std::ptr::null_mut(), live) };
-        assert_eq!(rc, Z_OK);
+    let world = World::new();
+    let streams = Streams::new();
+    streams.record_next();
+    // SAFETY: closed once, below.
+    let session = unsafe { open_c_listener(&world, &streams) };
+    let live = sink();
+    // SAFETY: the open session above, which lets go of both at its close.
+    let _transport = unsafe { transport_listener(&session, false, live) };
+    // SAFETY: as above.
+    let (rc, _link) = unsafe { link_listener(&session, false, std::ptr::null_mut(), live) };
+    assert_eq!(rc, Z_OK);
 
-        let (inside, history) = (sink(), sink());
-        let at = core::ptr::from_ref::<z_owned_session_t>(&*session) as usize;
-        let net = Arc::downgrade(&streams);
-        let sends = AtomicUsize::new(0);
-        streams.before_each_send(move |_| {
-            if sends.fetch_add(1, Ordering::SeqCst) + 1 != OPEN_ACK {
-                return;
-            }
-            // From another thread of the program: the session refuses its doors to the one inside
-            // its transport's call.
-            let asked = std::thread::spawn(move || {
-                // SAFETY: the session is open and in its place for as long as it sends.
-                unsafe {
-                    let session = &*(at as *const z_owned_session_t);
-                    assert_eq!(list_transports(session, inside), Z_OK);
-                    assert_eq!(list_links(session, std::ptr::null_mut(), inside), Z_OK);
-                    let _replayed = transport_listener(session, true, history);
-                }
-            });
-            asked.join().expect("the thread asks");
-            if refused {
-                net.upgrade().expect("the test holds the streams").cut();
-            }
-        });
-
-        // The open returns with its dial begun; the handshake is the turns'.
-        // SAFETY: closed once, below.
-        let peer = unsafe { open_peer(&world, &streams) };
-        // SAFETY: the peer is open.
-        let zid = unsafe { wz_capi_pico::zid::z_info_zid(z_session_loan(&*peer)).id };
-        // Stepped by hand and not in turns: a client whose handshake is cut ends, and its step in
-        // the turn the listener cuts it in would be refused.
-        for _ in 0..HANDSHAKE_STEPS {
-            if !seen(inside).is_empty() {
-                break;
-            }
-            world.faces_up(&peer);
-            world.faces_up(&session);
+    let net = Arc::downgrade(&streams);
+    let sends = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::clone(&sends);
+    streams.before_each_send(move |_| {
+        if sent.fetch_add(1, Ordering::SeqCst) + 1 == OPEN_ACK {
+            net.upgrade().expect("the test holds the streams").cut();
         }
-        let named = |line: &String| line.contains(&format!("zid={}", hex(&zid)));
-        let listed = seen(inside);
-        assert_eq!(listed.len(), 2, "a transport and its link: {listed:?}");
-        assert!(listed.iter().all(named), "{listed:?}");
+    });
 
-        if refused {
-            // The cut is read by the listener's next step.
-            assert_eq!(world.faces_up(&session), 0, "no link came up");
-            let after = sink();
-            // SAFETY: the session is open.
-            unsafe {
-                assert_eq!(list_transports(&session, after), Z_OK);
-                assert_eq!(list_links(&session, std::ptr::null_mut(), after), Z_OK);
-            }
-            assert!(seen(after).is_empty(), "still listed: {:?}", seen(after));
-            // The listener learns of the cut from its link and not from the send, so the link it
-            // had shaken hands on came and went: each is told, and told once.
-            let told = seen(live);
-            let kinds = ["transport PUT", "link PUT", "link DEL", "transport DEL"];
-            assert_eq!(told.len(), kinds.len(), "{told:?}");
-            assert!(
-                told.iter()
-                    .zip(kinds)
-                    .all(|(line, kind)| line.starts_with(kind)),
-                "{told:?}"
-            );
-            assert_eq!(seen(history).len(), 2, "{:?}", seen(history));
-        } else {
-            world.until("the arrival's events", || seen(live).len() >= 2);
-            world.turn();
-            assert_eq!(seen(live).len(), 2, "told once: {:?}", seen(live));
-            assert!(seen(live).iter().all(named), "{:?}", seen(live));
-            let told = seen(history);
-            assert_eq!(told.len(), 1, "the watcher heard it as it came: {told:?}");
+    // The open returns with its dial begun; the handshake is the turns'.
+    // SAFETY: closed once, below.
+    let peer = unsafe { open_peer(&world, &streams) };
+    // Stepped by hand and not in turns: a client whose handshake is cut ends, and its step in
+    // the turn the listener cuts it in would be refused.
+    for _ in 0..HANDSHAKE_STEPS {
+        if sends.load(Ordering::SeqCst) >= OPEN_ACK {
+            break;
         }
-        world.close(peer);
-        world.close(session);
+        world.faces_up(&peer);
+        world.faces_up(&session);
     }
+    assert!(sends.load(Ordering::SeqCst) >= OPEN_ACK, "no OpenAck went");
+
+    // The cut is read by the listener's next step.
+    assert_eq!(world.faces_up(&session), 0, "no link came up");
+    let after = sink();
+    // SAFETY: the session is open.
+    unsafe {
+        assert_eq!(list_transports(&session, after), Z_OK);
+        assert_eq!(list_links(&session, std::ptr::null_mut(), after), Z_OK);
+    }
+    assert!(seen(after).is_empty(), "still listed: {:?}", seen(after));
+    // The listener learns of the cut from its link and not from the send, so the link it had
+    // shaken hands on came and went: each is told, and told once.
+    let told = seen(live);
+    let kinds = ["transport PUT", "link PUT", "link DEL", "transport DEL"];
+    assert_eq!(told.len(), kinds.len(), "{told:?}");
+    assert!(
+        told.iter()
+            .zip(kinds)
+            .all(|(line, kind)| line.starts_with(kind)),
+        "{told:?}"
+    );
+    world.close(peer);
+    world.close(session);
 }
 
 /// A listener refused for want of a session, a NULL one or a closed one, takes its closure and

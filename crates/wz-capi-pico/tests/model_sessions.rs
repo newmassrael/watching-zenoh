@@ -44,6 +44,13 @@ mod models {
         ze_internal_advanced_subscriber_check, ze_owned_advanced_subscriber_t,
         ze_undeclare_advanced_subscriber,
     };
+    #[cfg(feature = "connectivity")]
+    use wz_capi_pico::connectivity::{
+        z_closure_transport, z_closure_transport_event, z_closure_transport_event_move,
+        z_closure_transport_move, z_declare_transport_events_listener, z_info_transports,
+        z_loaned_transport_event_t, z_loaned_transport_t, z_transport_event_kind,
+        z_transport_events_listener_options_default,
+    };
     use wz_capi_pico::get::z_loaned_reply_t;
     use wz_capi_pico::liveliness::{
         z_liveliness_declare_subscriber, z_liveliness_declare_token, z_liveliness_token_drop,
@@ -70,6 +77,8 @@ mod models {
     use wz_capi_pico::zid::{
         z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid, z_info_routers_zid,
     };
+    #[cfg(feature = "connectivity")]
+    use wz_capi_pico::Z_SAMPLE_KIND_PUT;
     use wz_capi_pico::{
         z_bytes_copy_from_str, z_bytes_len, z_bytes_move, z_close, z_closure_query,
         z_closure_query_move, z_closure_reply, z_closure_reply_move, z_closure_sample,
@@ -3404,6 +3413,93 @@ mod models {
                 close(listener);
                 assert_eq!(listed, 1, "the peers the listener lists");
             }
+        });
+    }
+
+    /// The transport events of a watcher: the arrivals, then the departures.
+    #[cfg(feature = "connectivity")]
+    #[derive(Default)]
+    struct Told([AtomicUsize; 2]);
+
+    #[cfg(feature = "connectivity")]
+    unsafe extern "C" fn count_event(event: *mut z_loaned_transport_event_t, told: *mut c_void) {
+        // SAFETY: the context is the test's own count, and the event the library's for the call.
+        let (told, kind) = unsafe { (&*told.cast::<Told>(), z_transport_event_kind(event)) };
+        told.0[usize::from(kind != Z_SAMPLE_KIND_PUT)].fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "connectivity")]
+    unsafe extern "C" fn count_transport(_transport: *mut z_loaned_transport_t, seen: *mut c_void) {
+        // SAFETY: the context is the test's own count.
+        unsafe { &*seen.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A watcher of transports that asks for its history, declared on a listener as soon as the
+    /// peer's open returned, hears that peer's arrival once in every schedule: from its history or
+    /// as the link comes up, never both and never neither. The listing asked beside it names the
+    /// peer. Turned red by a step that writes the OpenAck without `EventSink::opens`, or a history
+    /// that names a peer before its arrival is told.
+    #[cfg(feature = "connectivity")]
+    #[test]
+    fn a_watcher_declared_as_an_open_returns_hears_the_peer_once() {
+        model::check_with(SEARCH, || {
+            let streams = Streams::new();
+            let (told, listed) = (Told::default(), AtomicUsize::new(0));
+            // SAFETY: both sessions are the test's own, alive until they are closed here, and the
+            // counts outlive the listener that reaches them.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let dialler = open_with(&streams, Z_CONFIG_CONNECT_KEY, |config| {
+                    state_in(config, Z_CONFIG_MODE_KEY, c"peer");
+                });
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_transport(
+                        &mut closure,
+                        Some(count_transport),
+                        None,
+                        core::ptr::from_ref(&listed).cast_mut().cast(),
+                    ),
+                    Z_OK
+                );
+                assert_eq!(
+                    z_info_transports(
+                        z_session_loan(&listener),
+                        z_closure_transport_move(&mut closure)
+                    ),
+                    Z_OK
+                );
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_transport_event(
+                        &mut closure,
+                        Some(count_event),
+                        None,
+                        core::ptr::from_ref(&told).cast_mut().cast(),
+                    ),
+                    Z_OK
+                );
+                let mut options = std::mem::zeroed();
+                z_transport_events_listener_options_default(&mut options);
+                options.history = true;
+                let mut watcher = std::mem::zeroed();
+                assert_eq!(
+                    z_declare_transport_events_listener(
+                        z_session_loan(&listener),
+                        &mut watcher,
+                        z_closure_transport_event_move(&mut closure),
+                        &options,
+                    ),
+                    Z_OK
+                );
+                let arrived = until(|| told.0[0].load(Ordering::SeqCst) != 0);
+                close(dialler);
+                let left = until(|| told.0[1].load(Ordering::SeqCst) != 0);
+                close(listener);
+                assert!(arrived && left, "the peer's arrival and departure are told");
+            }
+            assert_eq!(listed.into_inner(), 1, "the transports the listener lists");
+            assert_eq!(told.0.map(AtomicUsize::into_inner), [1, 1]);
         });
     }
 
