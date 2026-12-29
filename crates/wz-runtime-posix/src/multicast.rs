@@ -393,11 +393,8 @@ fn iface_selector(iface: &str, v6: bool) -> Result<MulticastInterface, PlanError
         return held_by_one(address, v6);
     }
     match interfaces::interface_named(iface, v6).map_err(PlanError::Iface)? {
-        // An IPv6 socket names its interface by the index alone, and 0 would be the system's choice.
-        Some(MulticastInterface { index: 0, .. }) if v6 => {
-            Err(PlanError::Iface(IfaceResolveError::NotFound))
-        }
-        Some(interface) => Ok(interface),
+        Some(interface) if interface.pins(v6) => Ok(interface),
+        Some(_) => Err(PlanError::Iface(IfaceResolveError::NotFound)),
         None => Err(PlanError::IfaceHoldsNoAddress),
     }
 }
