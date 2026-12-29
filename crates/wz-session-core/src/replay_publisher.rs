@@ -1436,6 +1436,10 @@ pub struct AnswerLine<Q> {
     sending: bool,
     /// How many more of them that thread goes on with in its turn.
     left: u32,
+    /// The place behind that of the answer gone on with last, from which the next is looked for: the
+    /// place of one that is over is taken at once by the next question of whoever asks fastest, so one
+    /// looked for from the first place on would be that peer's each time.
+    next: usize,
 }
 
 /// What becomes of a query as it comes ([`AnswerLine::arrives`]).
@@ -1488,6 +1492,7 @@ impl<Q: Waits> AnswerLine<Q> {
             waiting: None,
             sending: false,
             left: 0,
+            next: 0,
         }
     }
 
@@ -1648,23 +1653,26 @@ impl<Q: Waits> AnswerLine<Q> {
         })
     }
 
+    /// The answer that is ready and was gone on with longest ago, by the order of the places.
     fn goes_on(&mut self) -> Option<NextAnswer<Q>> {
-        let ready = |row: &&mut Row<Q>| matches!(row, Row::Stopped { waits: false, .. });
-        let mut rows = self.rows.iter_mut().zip(0..u32::BITS);
-        rows.find(|(row, _)| ready(row)).and_then(|(row, at)| {
-            match core::mem::replace(row, Row::Sent) {
-                Row::Stopped {
-                    pieces,
-                    transfer,
-                    query,
-                    ..
-                } => {
-                    let within = Within { transfer, pieces };
-                    Some(NextAnswer::GoesOn(Answer(at), query, within))
-                }
-                Row::Sent => None,
+        let ready =
+            |at: &usize| matches!(self.rows.get(*at), Some(Row::Stopped { waits: false, .. }));
+        let at = (0..MOST_ANSWERS)
+            .map(|past| (self.next + past) % MOST_ANSWERS)
+            .find(ready)?;
+        self.next = at + 1;
+        match core::mem::replace(self.rows.get_mut(at)?, Row::Sent) {
+            Row::Stopped {
+                pieces,
+                transfer,
+                query,
+                ..
+            } => {
+                let within = Within { transfer, pieces };
+                Some(NextAnswer::GoesOn(Answer::at(at)?, query, within))
             }
-        })
+            Row::Sent => None,
+        }
     }
 }
 
@@ -1707,6 +1715,7 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use core::cell::Cell;
     use std::vec;
     use std::vec::Vec;
 
@@ -2173,6 +2182,85 @@ mod tests {
         assert_eq!(line.next_ready(taken, told), goes_on, "not told of");
         assert_eq!(line.next_ready(taken, UNASKED), None, "the others wait");
         assert!(line.room_came(), "the turn is given anew");
+    }
+
+    /// Questions of a test, by who asks each: a line of them, the one that came first at its head.
+    impl Waits for Vec<usize> {
+        fn behind(self, last: Option<Self>) -> Self {
+            let mut line = last.unwrap_or_default();
+            line.extend(self);
+            line
+        }
+
+        fn first_of(mut last: Self) -> (Self, Option<Self>) {
+            let others = last.split_off(1);
+            (last, (!others.is_empty()).then_some(others))
+        }
+    }
+
+    /// While one thread sends the answers and another reads the questions, each peer asking its next one
+    /// as an answer of its ends, no peer waits for an answer while the others are given more than all of
+    /// them have open together: with as many questions as there are places for, and with more. Turned red
+    /// by an answer looked for from the first place on, which is taken again at once by the peer that was
+    /// answered there: it is answered for ever, and the others never.
+    #[test]
+    fn every_peer_that_asks_is_answered_in_its_turn() {
+        const OPEN: usize = 6;
+        const ENOUGH: usize = 10_000;
+        for askers in [4, 10] {
+            let held = Cell::new(0_u32);
+            let place = || match Answer::at((!held.get()).trailing_zeros() as usize) {
+                Some(answer) => {
+                    held.set(held.get() | answer.bit());
+                    AnswerPlace::Free(answer)
+                }
+                None => AnswerPlace::Taken,
+            };
+            let mut line = AnswerLine::<Vec<usize>>::new();
+            let asks = |line: &mut AnswerLine<Vec<usize>>, asker: usize| {
+                let kept = || Some((vec![asker], ()));
+                if let Arrives::Begins(answer) = line.arrives(place, kept) {
+                    if line.line_up(answer, kept) == LinedUp::Turn {
+                        line.is_ready(answer, vec![asker]);
+                    }
+                }
+            };
+            for asker in 0..askers {
+                for _ in 0..OPEN {
+                    asks(&mut line, asker);
+                }
+            }
+            let mut since = vec![0; askers];
+            let mut answered = 0;
+            while answered < ENOUGH {
+                let (answer, query) = match line.next_ready(place, |_| true) {
+                    Some(
+                        NextAnswer::GoesOn(answer, query, _) | NextAnswer::Begins(answer, query),
+                    ) => (answer, query),
+                    Some(NextAnswer::LinesUp(answer, query)) => {
+                        line.is_ready(answer, query);
+                        continue;
+                    }
+                    Some(NextAnswer::Never(_)) => unreachable!("the cache stands"),
+                    None => {
+                        assert!(line.room_came(), "each link's room gives the turn anew");
+                        continue;
+                    }
+                };
+                for waited in &mut since {
+                    *waited += 1;
+                }
+                since[query[0]] = 0;
+                answered += 1;
+                let most = askers * OPEN;
+                assert!(
+                    since.iter().all(|waited| *waited <= most),
+                    "{askers} peers, {answered} answers: {since:?} since each had one"
+                );
+                held.set(held.get() & !answer.bit());
+                asks(&mut line, query[0]);
+            }
+        }
     }
 
     /// As many answers are under way as a frame has bits for, and one more has no place until one of
