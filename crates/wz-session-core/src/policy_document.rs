@@ -3257,6 +3257,7 @@ mod tests {
             all.state(statement).expect("a limit of the build");
             let walked: std::vec::Vec<_> = one.stated().map(|(at, _, held)| (at, held)).collect();
             assert_eq!(walked, [(index, value)]);
+            assert_eq!(one.stated_ids().collect::<std::vec::Vec<_>>(), [entry.id()]);
         }
         let walked: std::vec::Vec<_> = all.stated().map(|(at, _, _)| at).collect();
         assert_eq!(
