@@ -655,17 +655,56 @@ mod labels {
         }
     }
 
-    /// The entry accepts every notice and the handler searches on; the marker is a zero.
+    /// The `DllMain` of the test program, which the entry hands each notice on to: it answers the
+    /// reason, and that it was handed the module and what is reserved as the loader hands them.
+    extern "C" fn dll_main(module: *mut c_void, reason: u32, reserved: *mut c_void) -> i32 {
+        if module as usize == 0x1000 && reserved as usize == 0x2000 {
+            reason as i32
+        } else {
+            -1
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    core::arch::global_asm!(
+        ".text",
+        ".globl wzrt_DllMain",
+        "wzrt_DllMain:",
+        "jmp {}",
+        sym dll_main
+    );
+    #[cfg(target_arch = "x86")]
+    core::arch::global_asm!(
+        ".text",
+        ".globl _wzrt_DllMain@12",
+        "_wzrt_DllMain@12:",
+        "push dword ptr [esp + 12]",
+        "push dword ptr [esp + 12]",
+        "push dword ptr [esp + 12]",
+        "call {}",
+        "add esp, 12",
+        "ret 12",
+        sym dll_main
+    );
+
+    /// The entry hands every notice on to the library's `DllMain`, the process's attach after the
+    /// cookie was drawn, and answers what it answers. Turned red by an entry that answers itself, or
+    /// one that loses an argument over the draw.
     #[test]
-    fn the_entry_succeeds_and_the_handler_searches_on() {
-        // SAFETY: neither reads its arguments.
+    fn the_entry_hands_every_notice_on() {
+        for reason in 0..4 {
+            // SAFETY: the entry reads the reason alone, and the test's `DllMain` reads no memory.
+            let answer =
+                unsafe { label_entry(0x1000 as *mut c_void, reason, 0x2000 as *mut c_void) };
+            assert_eq!(answer, reason as i32);
+        }
+    }
+
+    /// The handler searches on; the marker is a zero.
+    #[test]
+    fn the_handler_searches_on() {
+        // SAFETY: the handler reads no argument, and the marker is a word of the label's.
         unsafe {
-            for reason in 0..4 {
-                assert_eq!(
-                    label_entry(core::ptr::null_mut(), reason, core::ptr::null_mut()),
-                    1
-                );
-            }
             let null = core::ptr::null_mut();
             assert_eq!(
                 label_frame_handler(null, null, null, null),

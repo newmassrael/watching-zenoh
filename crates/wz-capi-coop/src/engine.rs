@@ -407,6 +407,15 @@ mod leader_seat;
 // The faces a read team's threads own, each waited on in its owner's own readiness set.
 #[cfg(wz_owners)]
 pub(crate) mod owners;
+/// Give back the process's pool of owners ([`crate::let_go_at_unload`]).
+///
+/// # Safety
+/// As [`crate::let_go_at_unload`].
+#[cfg(all(windows, wz_owners))]
+pub(crate) unsafe fn let_go_of_owners() {
+    // SAFETY: the caller's contract.
+    unsafe { owners::PROCESS.let_go() }
+}
 // The process's runtime variable, read once for the width of that pool.
 #[cfg(wz_owners)]
 mod runtime_variable;

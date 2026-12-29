@@ -73,6 +73,36 @@ wz_runtime_coop::without_heap_link_seams! {
     /// What a socket keeps for its session's waits.
     pub(crate) type Standing = Unheld;
 }
+
+/// Whether a session of the process is open: its sockets' standing operations name its memory, which
+/// the system may write until they end. A slot's session, which posts none, is never told open.
+pub fn any_session() -> bool {
+    wz_runtime_coop::with_heap_link_seams! {
+        #[cfg(feature = "alloc")]
+        if posted::any_session() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Let go of what the waits of the closed sessions left kept with a handle, the ports of the
+/// process's owners, as the image is unloaded: whether the system writes none of the pages the
+/// sessions kept after it, which may then go too (`wz_host_sync::image::let_go_of_kept_pages`).
+/// Nothing here waits.
+///
+/// # Safety
+/// The image is being unloaded, no session is open ([`any_session`]) and no owner's set is left.
+pub unsafe fn let_go_of_ports() -> bool {
+    wz_runtime_coop::with_heap_link_seams! {
+        #[cfg(feature = "alloc")]
+        // SAFETY: the caller's contract.
+        if !unsafe { posted::let_go_of_ports() } {
+            return false;
+        }
+    }
+    true
+}
 // The host's COM ports as the lines of the cooperative engine's serial links.
 #[cfg(feature = "serial")]
 pub mod serial;

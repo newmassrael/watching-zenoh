@@ -1181,8 +1181,8 @@ impl Drop for Entry {
 /// may give a session one of its own): what a program states before any start, and the pool
 /// itself, laid by the first start that gives faces to it ([`Laid`]).
 pub(crate) struct OwnerPool {
-    /// The pool laid by the first start (`Self::lay`), null before it: a box leaked once, kept
-    /// for the process, never freed nor moved.
+    /// The pool laid by the first start (`Self::lay`), null before it: a box leaked once, never
+    /// moved, and freed only as a library's image is unloaded (`Self::let_go`).
     laid: AtomicPtr<Laid>,
     /// The width the program named, `0` for none.
     named: AtomicUsize,
@@ -1514,6 +1514,39 @@ impl OwnerPool {
                 drop(unsafe { Box::from_raw(made) });
                 // SAFETY: as `Self::laid`: a pool another start placed and leaked.
                 unsafe { &*first }
+            }
+        }
+    }
+
+    /// Give back what the pool keeps for the process: the places its first start laid, with each
+    /// owner's set, and the driver's start. The pool is then as no one used it, but for the widths
+    /// named.
+    ///
+    /// # Safety
+    /// No owner's thread runs and no driver holds an owner, no session gives a face to the pool,
+    /// and nothing reached through the pool before is read after: the library's image is being
+    /// unloaded, or the pool is a test's.
+    #[cfg(any(windows, all(test, feature = "std")))]
+    pub(crate) unsafe fn let_go(&self) {
+        let laid = self.laid.swap(core::ptr::null_mut(), Ordering::AcqRel);
+        if !laid.is_null() {
+            // SAFETY: the box `Self::lay` leaked, dropped once: the pool names it no more, and no
+            // other thread holds it (the caller's contract).
+            let laid = unsafe { Box::from_raw(laid) };
+            for place in laid.places.iter() {
+                let set = place.set.swap(core::ptr::null_mut(), Ordering::AcqRel);
+                if !set.is_null() {
+                    // SAFETY: the box `Self::spawn` leaked, dropped once, as above.
+                    drop(unsafe { Box::from_raw(set) });
+                }
+            }
+        }
+        #[cfg(feature = "driven-reader")]
+        {
+            let start = self.driver.swap(core::ptr::null_mut(), Ordering::AcqRel);
+            if !start.is_null() {
+                // SAFETY: the box `Self::drive_owners` leaked, dropped once, as above.
+                drop(unsafe { Box::from_raw(start) });
             }
         }
     }
