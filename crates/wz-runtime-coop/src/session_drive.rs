@@ -234,6 +234,10 @@ pub trait LinkReadiness {
     /// [`SessionDatagramLink::step_due_ms`].
     #[cfg(wz_link_steps)]
     fn fact_step_due_ms(&self) -> Option<u64>;
+
+    /// [`SessionDatagramLink::keeps_timer`].
+    #[cfg(wz_link_steps)]
+    fn fact_keeps_timer(&self) -> bool;
 }
 
 impl<T: SessionDatagramLink> LinkReadiness for T {
@@ -285,6 +289,11 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     #[cfg(wz_link_steps)]
     fn fact_step_due_ms(&self) -> Option<u64> {
         self.step_due_ms()
+    }
+
+    #[cfg(wz_link_steps)]
+    fn fact_keeps_timer(&self) -> bool {
+        self.keeps_timer()
     }
 }
 
@@ -805,6 +814,14 @@ pub trait SessionDatagramLink: LinkReadiness {
     #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         None
+    }
+
+    /// Whether the link's stack may ever name such a time ([`Self::step_due_ms`]): asked once, as
+    /// the link is placed, so the wait on a link that says it keeps no timer never asks for one. The
+    /// provided form is a link that is asked each time.
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        true
     }
 
     /// Whether the link carries the session's messages yet: a link whose own layer makes it first
@@ -1682,6 +1699,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).step_due_ms()
     }
 
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        (**self).keeps_timer()
+    }
+
     #[cfg(feature = "dtls")]
     fn sealed(&self) -> Result<bool, LostCause> {
         (**self).sealed()
@@ -1832,6 +1854,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).step_due_ms()
     }
 
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        (**self).keeps_timer()
+    }
+
     #[cfg(feature = "dtls")]
     fn sealed(&self) -> Result<bool, LostCause> {
         (**self).sealed()
@@ -1980,6 +2007,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
+    }
+
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        (**self).keeps_timer()
     }
 
     #[cfg(feature = "dtls")]
