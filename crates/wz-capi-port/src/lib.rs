@@ -146,8 +146,8 @@ pub use peers::{
 };
 pub use query::{
     answer_as, answer_query, CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal,
-    GetOutcome, GetsOwner, MadeReply, PortReply, QblId, QueryRow, QueryableSink, RawQueryCallback,
-    RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
+    GetOutcome, GetsOwner, MadeReply, OwnerEnd, PortReply, QblId, QueryRow, QueryableSink,
+    RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
 };
 pub use result_kind::ResultKind;
 pub use scout_ask::ScoutAsk;

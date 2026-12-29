@@ -7982,20 +7982,18 @@ struct DeclareLeft {
 
 /// The end a get a walk ends is told, by the fate the walk found it in or stopped it with
 /// (`EndsGets::stops`). A refused get's callback was told its refusal already, which no later end
-/// replaces (`PortReply::refuse`), so it is told the end its answer gave it. A get whose link ended
-/// is told answered, as the port's outcome counts it, the error reply before it saying the rest.
+/// replaces (`PortReply::refuse`), so it is told the end its answer gave it. What cut a get short is
+/// told the program by the error reply before its end, so the port's outcome says no more of it.
 #[cfg(feature = "query")]
 fn outcome_of(fate: GetFate) -> wz_capi_port::GetOutcome {
     match fate {
         GetFate::TimedOut => wz_capi_port::GetOutcome::TimedOut,
         GetFate::Closed => wz_capi_port::GetOutcome::Closed,
         GetFate::Cancelled => wz_capi_port::GetOutcome::Cancelled,
-        GetFate::Standing
-        | GetFate::Answered
-        | GetFate::Lost
-        | GetFate::Unasked
-        | GetFate::Short
-        | GetFate::Refused => wz_capi_port::GetOutcome::Answered,
+        GetFate::Lost | GetFate::Unasked | GetFate::Short => wz_capi_port::GetOutcome::Cut,
+        GetFate::Standing | GetFate::Answered | GetFate::Refused => {
+            wz_capi_port::GetOutcome::Answered
+        }
     }
 }
 
@@ -29451,6 +29449,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         !reaches
     }
 
+    /// The session's [`SessionApi::nodes_came`].
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    pub(crate) fn nodes_came(&self) -> u32 {
+        self.live()
+            .map_or(0, |held| held.0.engine.get_room.nodes_came())
+    }
+
+    /// The session's [`SessionApi::awaits_node_after`].
+    // Read and noted under the lock a node comes under, as `Self::awaits_node` is.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn awaits_node_after(&self, since: u32) -> bool {
+        self.live()
+            .is_some_and(|mut held| held.0.engine.get_room.awaits_node_after(since))
+    }
+
     /// The session's [`SessionApi::links_moved`].
     #[cfg(all(
         feature = "advanced",
@@ -30770,6 +30785,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn awaits_node(&self) -> bool {
         Session::awaits_node(self)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[inline(always)]
+    fn nodes_came(&self) -> u32 {
+        Session::nodes_came(self)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[inline(always)]
+    fn awaits_node_after(&self, since: u32) -> bool {
+        Session::awaits_node_after(self, since)
     }
 
     #[cfg(all(
