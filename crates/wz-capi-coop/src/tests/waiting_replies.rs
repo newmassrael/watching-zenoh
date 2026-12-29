@@ -22,6 +22,8 @@ use crate::{CoopConfig, EngineHold};
 
 /// The sessions' wait for room.
 const WAIT_US: u64 = 50_000;
+/// The wait of a put that may be dropped, well inside it.
+const DROP_US: u64 = 10_000;
 /// The bytes of a reply past what the session holds of them, and of several batches.
 const LONG: usize = 3_500;
 /// The replies a callback makes: more than the session holds, and more than the link's batches.
@@ -62,6 +64,7 @@ fn answering_with(
                 },
                 tx_queue: TxQueueConf {
                     wait_before_close_us: WAIT_US,
+                    wait_before_drop_us: DROP_US,
                     expiry_keeps_session: true,
                     ..config.tx_queue
                 },
@@ -183,6 +186,77 @@ fn a_callback_waits_once_for_a_peer_that_takes_nothing() {
         assert_eq!((went, errs, finals), (told.len() - refused.len(), 1, 1));
         #[cfg(feature = "session-counts")]
         assert_eq!(lost(&engine), refused.len() as u64, "each, seed {seed:#x}");
+    });
+}
+
+/// A callback that waited for the room of a peer behind already with what a droppable put gave up on
+/// leaves it behind: the next such put is dropped there at once, whether the link's stack tells what the
+/// peer took or not. The CONTROLs are the wait of the first put, none of the one after it, and the
+/// callback's own wait. Turned red by the answers' wait that begins anew after the callback and takes the
+/// peer for another link's (`DirectFace::mark_owed`).
+#[cfg(all(wz_drop_marks, feature = "link-facts"))]
+#[test]
+fn a_peer_behind_stays_behind_after_a_callback_waited_for_it() {
+    use wz_session_core::qos::CongestionControl;
+    let put = |sim: &Sim, engine: &EngineHold<IpEngine>| {
+        let lost =
+            || wz_capi_port::SessionApi::session_link_counts(&**engine).messages_lost_this_life;
+        let (from_us, before) = (sim.clock().now_us(), lost());
+        // A put its one link drops may be told its caller: what is judged is the link's count.
+        let _ = engine.publish_on_wire_all(
+            "demo/beside",
+            &wz_capi_port::WireKey::literal(),
+            &[0x5a; 512],
+            &wz_session_core::publish_options::PublishOptions::put()
+                .with_locality(wz_session_core::locality::Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop),
+        );
+        (lost() - before, sim.clock().now_us() - from_us)
+    };
+    each_seed(|seed| {
+        for uncounted in [false, true] {
+            let of = format!("uncounted {uncounted}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            if uncounted {
+                sim.count_nothing_of_peers();
+            }
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let (engine, told) = answering(&sim, &[STAND_IN_AT]);
+            sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            sim.rest(&engine);
+            // A stack that counts what its peer took holds some of it still.
+            if uncounted {
+                sim.withhold_room(STAND_IN_AT);
+            } else {
+                sim.fill_stack_of(STAND_IN_AT, None);
+            }
+            let waited_us = loop {
+                let (lost, held_us) = put(&sim, &engine);
+                if lost != 0 {
+                    break held_us;
+                }
+            };
+            assert!(
+                (DROP_US..WAIT_US).contains(&waited_us),
+                "CONTROL: {waited_us} us, {of}"
+            );
+            assert_eq!(put(&sim, &engine), (1, 0), "CONTROL: it is behind, {of}");
+            let began = sim.clock().now_us();
+            router.send(Command::Query(RID, "demo/long/a"));
+            sim.steps_until(&engine, 0, "the callback to return", || {
+                told.lock().unwrap().len() == usize::from(REPLIES)
+            });
+            let ended = told.lock().unwrap().last().map(|(_, at_us)| *at_us);
+            assert!(ended > Some(began), "CONTROL: the callback waited, {of}");
+            let mut steps = 0;
+            sim.steps_until(&engine, 0, "steps with the clock standing still", || {
+                steps += 1;
+                steps > 20
+            });
+            assert_eq!(put(&sim, &engine), (1, 0), "{of}");
+        }
     });
 }
 
