@@ -287,7 +287,12 @@ fn a_dial_that_hears_a_session_of_before_ends_it_and_is_linked() {
         sim.lose_datagram(0);
         let engine = sim.open_ip_on(
             PEER_HOST,
-            super::client_config().dial(vec![format!("udp/{LISTENER}")]),
+            super::client_config()
+                .with(|config| CoopConfig {
+                    zid: super::config_zid(PEER_ZID),
+                    ..config
+                })
+                .dial(vec![format!("udp/{LISTENER}")]),
         );
         let spent_ms = (sim.clock().now_us() - from_us) / 1_000;
         assert!(
@@ -350,12 +355,16 @@ fn a_peer_past_the_handshakes_admitted_is_taken_as_one_ends() {
         let within_ms = SessionTimeouts::spec_defaults().accepting_inactivity_ms
             + SessionTimeouts::spec_defaults().closing_ms;
         let mut slept_ms = 0;
-        while !answered(from(admitted)) {
+        loop {
             let due_ms = listening
                 .engine
                 .step_reported(0)
                 .expect("the session stands")
                 .next_due_ms;
+            // What the step that answered is next due for is the newcomer's own handshake.
+            if answered(from(admitted)) {
+                break;
+            }
             slept_ms += u64::from(due_ms);
             assert!(
                 slept_ms <= within_ms + 10,
