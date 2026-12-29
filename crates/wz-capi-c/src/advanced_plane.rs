@@ -185,6 +185,9 @@ pub(crate) struct SessionPublisher {
     /// The token, the beacon's job and the cache's queryable; `Some` until the drop.
     entities: Option<PublisherEntities<EngineHold>>,
     block: PublisherBlock,
+    /// Where the publisher sends, which its matching counts.
+    #[cfg(feature = "os-host")]
+    destination: wz_session_core::locality::Locality,
     plane: CPlane,
 }
 
@@ -199,8 +202,8 @@ impl SessionPublisher {
         zid: SessionZid,
     ) -> Result<Self, AdvancedPublisherError> {
         let plan = PublisherPlan::check(keyexpr, options, zid, plane.clock().is_stamping())?;
-        let (publisher, eid) =
-            plane.declare_publisher(plan.keyexpr(), &plan.publisher_options())?;
+        let stated = plan.publisher_options();
+        let (publisher, eid) = plane.declare_publisher(plan.keyexpr(), &stated)?;
         // A refusal retracts what the host declared, then the plain publisher, as upstream's
         // declaration lets go of what it made.
         let (block, entities) =
@@ -209,6 +212,8 @@ impl SessionPublisher {
             publisher: Some(publisher),
             entities: Some(entities),
             block,
+            #[cfg(feature = "os-host")]
+            destination: stated.allowed_destination,
             plane,
         })
     }
@@ -230,6 +235,7 @@ impl SessionPublisher {
         crate::advanced::AdvMatchHost {
             engine: self.plane.engine.clone(),
             keyexpr: self.block.keyexpr().to_owned(),
+            destination: self.destination,
             filter: self.publisher.as_ref().and_then(|publisher| publisher.id),
         }
     }
