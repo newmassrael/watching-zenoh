@@ -49,22 +49,13 @@ const _: () = assert!(Class::ALL.len() <= HELD_UP as usize);
 /// sender of the transfer it names is kept in the place ([`Word`]) and takes no room here.
 ///
 /// Each is a byte of its class and two bits, a byte of its length, its node when it is known, and
-/// the number of every role its class has a place for, as a varint.
+/// the number of every role its class has a place for, as a varint. Zeroed bytes are none.
 pub(super) struct Answers {
     bytes: [u8; ANSWERS_BYTES],
     len: u16,
 }
 
 impl Answers {
-    /// Let the ones at `at` be none.
-    ///
-    /// # Safety
-    /// `at` is valid for writes of a `Self`.
-    pub(super) unsafe fn begin(at: *mut Self) {
-        // SAFETY: zeroed bytes are a value of the array and of the count, and the caller's promise.
-        unsafe { at.write_bytes(0, 1) }
-    }
-
     /// Whether one more, whatever its numbers, may find no room.
     pub(super) const fn is_full(&self) -> bool {
         !self.has_room_for(1)

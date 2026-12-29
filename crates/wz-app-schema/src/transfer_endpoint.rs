@@ -608,7 +608,8 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             addr_of_mut!((*at).place_bytes).write(place_bytes);
             addr_of_mut!((*at).piece_bytes).write(fit.piece_bytes);
             addr_of_mut!((*at).sample_bytes).write(fit.sample_bytes);
-            Answers::begin(addr_of_mut!((*at).answers));
+            // Zeroed where they lie, as they are more bytes than a frame should hold: no answers.
+            addr_of_mut!((*at).answers).write_bytes(0, 1);
             addr_of_mut!((*at).answers_lost).write(0);
             addr_of_mut!((*at).places_owe).write(false);
             addr_of_mut!((*at).held_up_until).write(None);
