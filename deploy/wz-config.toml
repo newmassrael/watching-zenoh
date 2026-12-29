@@ -7926,63 +7926,6 @@ reason = "No key of upstream's configuration states it: zenoh bounds only the wh
 cite = ["`commons/zenoh-config/src/lib.rs` @ `/// The maximum time in microseconds to wait for an available batch before closing the transport session`", "`commons/zenoh-config/src/defaults.rs` @ `wait_before_close: 5000000,`"]
 
 [[limit]]
-id = "TX_DROP_NO_PROGRESS_WINDOW_US"
-kconfig = "WZ_LIMIT_TX_DROP_NO_PROGRESS_WINDOW_US"
-kind = "parameter"
-range = [0, 5000000]
-default = 100000
-storage = "quota"
-scope = "session"
-binding_heap = "open"
-binding_fixed = "none"
-read = "snapshot"
-wire = "timing"
-help = '''
-How long, in microseconds, a droppable message of the pico C ABI waits for a
-link that takes nothing: once the link's peer took no byte for this long, the
-message is dropped on that link alone and counted there. A peer that goes on
-taking bytes, however slowly, is waited for up to TX_DROP_WAIT_US. 0 drops the
-message as soon as its link has no room.
-'''
-
-[limit.pico]
-bound = "none"
-reason = "zenoh-pico has no bound on a write that makes no progress: it waits on its socket."
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration states it: zenoh bounds only the whole wait of a droppable message (transport/link/tx/queue/congestion_control/drop/wait_before_drop), whether or not the link moves meanwhile. A node of zenoh's queue profile keeps that key."
-cite = ["`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`"]
-
-[[limit]]
-id = "TX_DROP_WAIT_US"
-kconfig = "WZ_LIMIT_TX_DROP_WAIT_US"
-kind = "parameter"
-range = [0, 5000000]
-default = 5000000
-storage = "quota"
-scope = "session"
-binding_heap = "open"
-binding_fixed = "none"
-read = "snapshot"
-wire = "timing"
-help = '''
-The longest, in microseconds, a droppable message of the pico C ABI waits for
-room in all, on a link whose peer goes on taking bytes. By default it is as
-long as a blocking message waits, so the end of a burst put before a close
-reaches a peer that still reads. A link whose peer takes nothing ends the wait
-after TX_DROP_NO_PROGRESS_WINDOW_US.
-'''
-
-[limit.pico]
-bound = "none"
-reason = "zenoh-pico has no transmit queue and no bound on a write: a droppable put waits on its socket."
-
-[limit.upstream]
-zenoh = "transport/link/tx/queue/congestion_control/drop/wait_before_drop"
-cite = ["`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`"]
-
-[[limit]]
 id = "TX_EXPIRY_CLOSE_AFTER"
 kconfig = "WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER"
 kind = "bound"

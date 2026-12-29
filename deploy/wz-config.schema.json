@@ -2392,32 +2392,6 @@
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "timing"
             },
-            "TX_DROP_NO_PROGRESS_WINDOW_US": {
-              "description": "How long, in microseconds, a droppable message of the pico C ABI waits for a link that takes nothing: once the link's peer took no byte for this long, the message is dropped on that link alone and counted there.",
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 5000000,
-              "default": 100000,
-              "x-zext-kind": "parameter",
-              "x-zext-storage": "quota",
-              "x-zext-scope": "session",
-              "x-zext-binding-heap": "open",
-              "x-zext-binding-fixed": "none",
-              "x-zext-wire": "timing"
-            },
-            "TX_DROP_WAIT_US": {
-              "description": "The longest, in microseconds, a droppable message of the pico C ABI waits for room in all, on a link whose peer goes on taking bytes.",
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 5000000,
-              "default": 5000000,
-              "x-zext-kind": "parameter",
-              "x-zext-storage": "quota",
-              "x-zext-scope": "session",
-              "x-zext-binding-heap": "open",
-              "x-zext-binding-fixed": "none",
-              "x-zext-wire": "timing"
-            },
             "TX_EXPIRY_CLOSE_AFTER": {
               "description": "How many blocking messages in a row may find no room within their deadline before the session is closed as unresponsive, when the tx-expiry-keeps-session policy is on.",
               "oneOf": [

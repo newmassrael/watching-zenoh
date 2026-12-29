@@ -1200,30 +1200,6 @@ pub const TX_NO_PROGRESS_WINDOW_US: LimitBinding = LimitBinding {
     wire: Wire::Timing,
 };
 
-/// Where [`super::TX_DROP_NO_PROGRESS_WINDOW_US`] is bound.
-pub const TX_DROP_NO_PROGRESS_WINDOW_US: LimitBinding = LimitBinding {
-    kind: LimitKind::Parameter,
-    driven: None,
-    range: Some((0, 5000000)),
-    storage: Storage::Quota,
-    scope: &[Scope::Session],
-    binding_heap: Some(Binding::Open),
-    binding_fixed: None,
-    wire: Wire::Timing,
-};
-
-/// Where [`super::TX_DROP_WAIT_US`] is bound.
-pub const TX_DROP_WAIT_US: LimitBinding = LimitBinding {
-    kind: LimitKind::Parameter,
-    driven: None,
-    range: Some((0, 5000000)),
-    storage: Storage::Quota,
-    scope: &[Scope::Session],
-    binding_heap: Some(Binding::Open),
-    binding_fixed: None,
-    wire: Wire::Timing,
-};
-
 /// Where [`super::TX_EXPIRY_CLOSE_AFTER`] is bound.
 #[cfg(feature = "tx-expiry-run")]
 pub const TX_EXPIRY_CLOSE_AFTER: LimitBinding = LimitBinding {

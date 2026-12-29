@@ -869,18 +869,6 @@ pub const QUERIER_MAX_PENDING_QUERIES: usize = generated::QUERIER_MAX_PENDING_QU
 /// table size: it sizes no memory.
 pub const TX_NO_PROGRESS_WINDOW_US: usize = generated::TX_NO_PROGRESS_WINDOW_US;
 
-/// How long, in microseconds, a droppable message of the pico C ABI waits for a link whose peer
-/// takes nothing (`crate::session_init_params::TxQueueConf::pico_of_snapshot`): past it the message
-/// is dropped on that link alone. `0` drops it as soon as the link has no room. A time and not a
-/// table size: it sizes no memory.
-pub const TX_DROP_NO_PROGRESS_WINDOW_US: usize = generated::TX_DROP_NO_PROGRESS_WINDOW_US;
-
-/// The longest, in microseconds, a droppable message of the pico C ABI waits for room in all, on a
-/// link whose peer goes on taking bytes
-/// (`crate::session_init_params::TxQueueConf::pico_of_snapshot`). A time and not a table size: it
-/// sizes no memory.
-pub const TX_DROP_WAIT_US: usize = generated::TX_DROP_WAIT_US;
-
 /// How many blocking messages in a row may find no room within their deadline before the
 /// session is closed as unresponsive, when the `tx-expiry-keeps-session` policy is on
 /// (`crate::tx_deadline::ExpiryRun`). `0`, the default, never closes it: the policy as it was

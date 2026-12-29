@@ -1231,50 +1231,6 @@ const _: LimitDomain = TxNoProgressWindowUs::DOMAIN;
 /// How `TX_NO_PROGRESS_WINDOW_US` is held: in no byte when its domain is one value.
 pub type TxNoProgressWindowUsHeld = Limited<TxNoProgressWindowUs, { TxNoProgressWindowUs::HELD }>;
 
-/// `TX_DROP_NO_PROGRESS_WINDOW_US`: How long, in microseconds, a droppable message of the
-/// pico C ABI waits for a link that takes nothing: once the link's peer took no byte for
-/// this long, the message is dropped on that link alone and counted there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TxDropNoProgressWindowUs;
-
-impl LimitSpec for TxDropNoProgressWindowUs {
-    type Value = usize;
-    const LIMIT: &'static str = "TX_DROP_NO_PROGRESS_WINDOW_US";
-    const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = None;
-    const DOMAIN: LimitDomain =
-        LimitDomain::of_parameter(0, 5000000, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
-    const DEFAULT: usize = caps::TX_DROP_NO_PROGRESS_WINDOW_US;
-}
-
-const _: LimitDomain = TxDropNoProgressWindowUs::DOMAIN;
-
-/// How `TX_DROP_NO_PROGRESS_WINDOW_US` is held: in no byte when its domain is one value.
-pub type TxDropNoProgressWindowUsHeld =
-    Limited<TxDropNoProgressWindowUs, { TxDropNoProgressWindowUs::HELD }>;
-
-/// `TX_DROP_WAIT_US`: The longest, in microseconds, a droppable message of the pico C ABI
-/// waits for room in all, on a link whose peer goes on taking bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TxDropWaitUs;
-
-impl LimitSpec for TxDropWaitUs {
-    type Value = usize;
-    const LIMIT: &'static str = "TX_DROP_WAIT_US";
-    const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = None;
-    const DOMAIN: LimitDomain =
-        LimitDomain::of_parameter(0, 5000000, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
-    const DEFAULT: usize = caps::TX_DROP_WAIT_US;
-}
-
-const _: LimitDomain = TxDropWaitUs::DOMAIN;
-
-/// How `TX_DROP_WAIT_US` is held: in no byte when its domain is one value.
-pub type TxDropWaitUsHeld = Limited<TxDropWaitUs, { TxDropWaitUs::HELD }>;
-
 /// `TX_EXPIRY_CLOSE_AFTER`: How many blocking messages in a row may find no room within
 /// their deadline before the session is closed as unresponsive, when the
 /// tx-expiry-keeps-session policy is on.
@@ -2269,8 +2225,6 @@ impl SessionLimits {
         limits.keep(&SessionMaxInboundSubInterestsHeld::build_default());
         limits.keep(&QuerierMaxPendingQueriesHeld::build_default());
         limits.keep(&TxNoProgressWindowUsHeld::build_default());
-        limits.keep(&TxDropNoProgressWindowUsHeld::build_default());
-        limits.keep(&TxDropWaitUsHeld::build_default());
         #[cfg(feature = "tx-expiry-run")]
         limits.keep(&TxExpiryCloseAfterHeld::build_default());
         limits.keep(&DatagramFragmentBurstHeld::build_default());
@@ -3217,43 +3171,6 @@ impl SessionLimits {
         Ok(())
     }
 
-    /// `TX_DROP_NO_PROGRESS_WINDOW_US` as this snapshot holds it.
-    pub const fn tx_drop_no_progress_window_us(&self) -> usize {
-        self.tx_drop_no_progress_window_us_held().get()
-    }
-
-    /// `TX_DROP_NO_PROGRESS_WINDOW_US` as the snapshot keeps it, for a machine that keeps the value beside
-    /// its own state: in no byte where the build allows one value.
-    pub const fn tx_drop_no_progress_window_us_held(&self) -> TxDropNoProgressWindowUsHeld {
-        self.limit()
-    }
-
-    /// Selects `TX_DROP_NO_PROGRESS_WINDOW_US`, when the build's domain holds `value`.
-    pub fn select_tx_drop_no_progress_window_us(
-        &mut self,
-        value: usize,
-    ) -> Result<(), OutsideLimitDomain> {
-        self.keep(&TxDropNoProgressWindowUsHeld::select(value)?);
-        Ok(())
-    }
-
-    /// `TX_DROP_WAIT_US` as this snapshot holds it.
-    pub const fn tx_drop_wait_us(&self) -> usize {
-        self.tx_drop_wait_us_held().get()
-    }
-
-    /// `TX_DROP_WAIT_US` as the snapshot keeps it, for a machine that keeps the value beside
-    /// its own state: in no byte where the build allows one value.
-    pub const fn tx_drop_wait_us_held(&self) -> TxDropWaitUsHeld {
-        self.limit()
-    }
-
-    /// Selects `TX_DROP_WAIT_US`, when the build's domain holds `value`.
-    pub fn select_tx_drop_wait_us(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
-        self.keep(&TxDropWaitUsHeld::select(value)?);
-        Ok(())
-    }
-
     /// `TX_EXPIRY_CLOSE_AFTER` as this snapshot holds it.
     #[cfg(feature = "tx-expiry-run")]
     pub const fn tx_expiry_close_after(&self) -> Quota {
@@ -4108,21 +4025,9 @@ unsafe impl LimitField<SessionLimits> for TxNoProgressWindowUs {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for TxDropNoProgressWindowUs {
-    const WORD: usize = word_after::<TxNoProgressWindowUs, SessionLimits>();
-}
-
-// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
-// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for TxDropWaitUs {
-    const WORD: usize = word_after::<TxDropNoProgressWindowUs, SessionLimits>();
-}
-
-// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
-// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
 #[cfg(feature = "tx-expiry-run")]
 unsafe impl LimitField<SessionLimits> for TxExpiryCloseAfter {
-    const WORD: usize = word_after::<TxDropWaitUs, SessionLimits>();
+    const WORD: usize = word_after::<TxNoProgressWindowUs, SessionLimits>();
 }
 
 /// The word after those of `TX_EXPIRY_CLOSE_AFTER` in [`SessionLimits`]: after the words it
@@ -4131,7 +4036,7 @@ unsafe impl LimitField<SessionLimits> for TxExpiryCloseAfter {
 #[cfg(feature = "tx-expiry-run")]
 const TX_EXPIRY_CLOSE_AFTER_WORD_END: usize = word_after::<TxExpiryCloseAfter, SessionLimits>();
 #[cfg(not(feature = "tx-expiry-run"))]
-const TX_EXPIRY_CLOSE_AFTER_WORD_END: usize = word_after::<TxDropWaitUs, SessionLimits>();
+const TX_EXPIRY_CLOSE_AFTER_WORD_END: usize = word_after::<TxNoProgressWindowUs, SessionLimits>();
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
@@ -4298,7 +4203,7 @@ const SESSION_LIMIT_CAPABILITIES: [bool; 3] = [
 ];
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 75 + count_set(&SESSION_LIMIT_CAPABILITIES);
+pub const SESSION_LIMIT_COUNT: usize = 73 + count_set(&SESSION_LIMIT_CAPABILITIES);
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -4355,8 +4260,6 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "SESSION_MAX_INBOUND_SUB_INTERESTS",
     "QUERIER_MAX_PENDING_QUERIES",
     "TX_NO_PROGRESS_WINDOW_US",
-    "TX_DROP_NO_PROGRESS_WINDOW_US",
-    "TX_DROP_WAIT_US",
     #[cfg(feature = "tx-expiry-run")]
     "TX_EXPIRY_CLOSE_AFTER",
     "DATAGRAM_FRAGMENT_BURST",
@@ -4441,8 +4344,6 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<SessionMaxInboundSubInterests>(),
     LimitEntry::of::<QuerierMaxPendingQueries>(),
     LimitEntry::of::<TxNoProgressWindowUs>(),
-    LimitEntry::of::<TxDropNoProgressWindowUs>(),
-    LimitEntry::of::<TxDropWaitUs>(),
     #[cfg(feature = "tx-expiry-run")]
     LimitEntry::of::<TxExpiryCloseAfter>(),
     LimitEntry::of::<DatagramFragmentBurst>(),
