@@ -1113,6 +1113,7 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
             | IterationEvent::Poll(DriverLoopOutcome::SideEffectOnly)
             | IterationEvent::MulticastSource(_)
             | IterationEvent::MulticastPeerReturned
+            | IterationEvent::MulticastPeerBeganAnew(_)
             | IterationEvent::AnswerOverlong(_)
     )
 }
@@ -1223,6 +1224,10 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// that left or that said again all it declares without them.
     #[cfg(feature = "liveliness")]
     left: bool,
+    /// Whether the token handed last waits for the id it names, held on another key
+    /// (`DirectSink::declare_renumbered`).
+    #[cfg(feature = "liveliness")]
+    id_held: core::cell::Cell<bool>,
     /// The tag of the member that ended, in the frame being read, an answer that said again all it
     /// declares (`DirectSink::let_go_unsaid`): 0 for none.
     // Of its 32 bits, the high half of the ids of the member's rows: a link's sink, which lies in the
@@ -1378,6 +1383,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 notes: super::group::GroupNotes::of(records.actions),
                 #[cfg(feature = "liveliness")]
                 left: false,
+                #[cfg(feature = "liveliness")]
+                id_held: core::cell::Cell::new(false),
                 answered: 0,
                 #[cfg(feature = "router")]
                 routes: engine.routes_groups(),
@@ -2156,7 +2163,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let place = held.0.faces.get_mut(at);
             if let Some((place, heir)) = place.zip(group.notes.heir_of(&lost.peer)) {
                 if place.row.peer.remote_mut().hand_over(lost.sender, heir) {
-                    group.notes.note_handed(heir);
+                    group.notes.note_unread(heir);
                 }
             }
         }
@@ -2286,6 +2293,25 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// Mark what the member at `addr`, which began again there, said before as not said again: by an id
+    /// of it the member may name another from here on.
+    // Out of line: a JOIN is never a record's path.
+    #[cfg(feature = "group")]
+    #[cold]
+    #[inline(never)]
+    fn hear_anew(&mut self, addr: core::net::SocketAddr) {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let at = self.records.face.at();
+        let (Some(group), Some(mut held)) = (&self.group, self.engine.live()) else {
+            return;
+        };
+        let place = held.0.faces.get_mut(at);
+        if let Some((place, member)) = place.zip(group.notes.tag_at(addr)) {
+            place.row.peer.remote_mut().mark_member_unheard(member);
+        }
+    }
+
     /// Note `declare` where it is the end of the answer a member gives to the last ask of what the
     /// members declared (`Self::ask_returned`): one heard whole lets go of what it did not say, at
     /// the end of the frame (`Self::let_go_unsaid`). Under the session's lock.
@@ -2326,7 +2352,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         if answered != 0 {
             use wz_session_core::multicast_member_scope::MemberRows;
-            self.retract_rows(MemberRows::unheard_of(answered.into()));
+            // What its node said at another address it stands at and did not say again is no more either.
+            let mut next = Some(answered.into());
+            let mut after = 0;
+            while let Some(member) = next {
+                self.retract_rows(MemberRows::unheard_of(member));
+                #[cfg(feature = "threads")]
+                self.let_go();
+                let held = self.engine.live();
+                let group = self.group.as_ref().filter(|_| held.is_some());
+                next = group.and_then(|group| group.notes.next_beside(answered.into(), after));
+                after = next.unwrap_or_default();
+                drop(held);
+            }
         }
     }
 
@@ -2519,7 +2557,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         } else {
             #[cfg(feature = "liveliness")]
             if token {
-                self.declare_token(&mut taken, declare)
+                let moved = self.declare_token(&mut taken, declare);
+                #[cfg(feature = "group")]
+                let moved = if self.id_held() {
+                    self.declare_renumbered(&mut taken, declare)
+                } else {
+                    moved
+                };
+                moved
             } else {
                 self.declare(&mut held.0, declare, None)
             }
@@ -3412,6 +3457,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 group.notes.note_unread(declare.sender());
             }
         }
+        #[cfg(all(feature = "group", feature = "liveliness"))]
+        if came.id_held() {
+            cold_path();
+            if let Some(group) = &self.group {
+                group.id_held.set(true);
+            }
+        }
         self.tell_refused(core, declare, came.refused());
         came.moved()
     }
@@ -3488,6 +3540,97 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         DeclareCame::moving(moved)
     }
 
+    /// Have the token `declare` names held under the name its member gives it
+    /// (`registry::name_token`), before it is read. Whether that member took back one by an id that
+    /// names none it was heard to say: it is asked for what it holds instead.
+    #[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
+    #[inline(always)]
+    fn names_none(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) -> bool {
+        // One no member said names the very row it takes away.
+        let Some(group) = self.group.as_ref().filter(|group| !group.left) else {
+            return false;
+        };
+        let (at, sender) = (self.records.face.at(), declare.sender());
+        let named = wz_session_core::declare::remote::named_token(declare.view());
+        let Some((id, taken_back)) = named else {
+            return false;
+        };
+        let asks = if taken_back {
+            id != 0
+        } else {
+            group.notes.stands_beside(sender)
+        };
+        let id = wz_session_core::wire_id::sender_entity_id(sender, id);
+        let place = core.faces.get(at).filter(|_| asks);
+        if place.is_none_or(|place| place.row.peer.tokens().names(id)) {
+            return false;
+        }
+        let none = super::registry::name_token(&mut core.app, &mut core.faces, at, declare);
+        if none {
+            group.notes.note_unread(sender);
+        }
+        none
+    }
+
+    /// Whether the token handed last waits for its id ([`DeclareCame::id_held`]), told once.
+    ///
+    /// [`DeclareCame::id_held`]: wz_session_core::declare::remote::DeclareCame::id_held
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[inline(always)]
+    fn id_held(&self) -> bool {
+        self.group
+            .as_ref()
+            .is_some_and(|group| group.id_held.replace(false))
+    }
+
+    /// The Declare of a token a member says by the id of another it held: it started again, and counts
+    /// its ids anew. The one held is told gone now, unless another says its key, or, where `declare`
+    /// answers an ask, kept until the answer ends (`Self::let_go_unsaid`), as it may say that one
+    /// too, by another id. Then `declare` is taken as any other (`Self::declare_token`), whose answer
+    /// this is.
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[cold]
+    #[inline(never)]
+    fn declare_renumbered(
+        &mut self,
+        held: &mut Option<LiveCore<'a, L, C, Abi>>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) -> bool {
+        use wz_session_core::declare::remote::declared_id;
+        let (Some(core), Some(id)) = (held.as_mut(), declared_id(declare.view())) else {
+            return false;
+        };
+        let sender = declare.sender();
+        let id = wz_session_core::wire_id::sender_entity_id(sender, id);
+        if let Some(group) = &self.group {
+            group.notes.note_owed(sender);
+        }
+        let named = declare.view().interest_id.as_option().copied();
+        let mut moved = false;
+        if wz_session_core::extbound::answers_current_interest(named) {
+            if let Some(place) = core.0.faces.get_mut(self.records.face.at()) {
+                place.row.peer.tokens_mut().set_aside(id);
+            }
+        } else {
+            self.retracts_member(true);
+            let gone = wz_session_core::multicast_member_scope::Retraction::of_token(id);
+            gone.lend(|record| {
+                if let Some(gone) = record.lent_declare() {
+                    moved = self.declare_token(held, gone);
+                }
+            });
+            self.retracts_member(false);
+            if held.is_none() {
+                *held = self.take_session();
+            }
+        }
+        self.declare_token(held, declare) || moved
+    }
+
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
     /// lent in the room this keeps for it. An alive token answering a pending liveliness get is
     /// then handed to that get as a reply is (`replies`); any other token is handed to each
@@ -3513,6 +3656,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .takes
             .token_rooms
             .fetch_add(1, Ordering::Relaxed);
+        #[cfg(all(feature = "group", wz_counts_others))]
+        if self.names_none(&mut core.0, declare) {
+            return false;
+        }
         let mut room = TokenRoom::default();
         let tables = tables(&core.0.app);
         room.news.read_after(tables.last_entity_id());
@@ -3679,6 +3826,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _ => None,
         };
         #[cfg(feature = "group")]
+        let anew = match &event {
+            IterationEvent::MulticastPeerBeganAnew(addr) => Some(*addr),
+            _ => None,
+        };
+        #[cfg(feature = "group")]
         let returned = matches!(event, IterationEvent::MulticastPeerReturned);
         // Dispatched under the step's hold, which the dispatch lets go of before it calls out. One
         // no plane reads (`passed_over`) takes no session and calls nothing: the lock stays held
@@ -3699,6 +3851,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if let Some(addr) = arrived {
             self.name_as_beside(addr);
+        }
+        #[cfg(feature = "group")]
+        if let Some(addr) = anew {
+            self.hear_anew(addr);
         }
         #[cfg(feature = "group")]
         if returned {

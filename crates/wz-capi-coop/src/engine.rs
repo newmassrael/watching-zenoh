@@ -4273,6 +4273,42 @@ fn walk_hold() -> Option<Box<dyn FnOnce()>> {
     WALK_HOLD.with(|held| held.borrow_mut().take())
 }
 
+/// What a session holds of the group it is in ([`Session::group_read`]).
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+#[derive(Default)]
+pub(crate) struct GroupRead {
+    /// The rows of the table of the group's members.
+    pub(crate) rows: Vec<wz_session_core::multicast_dispatch::RowRead>,
+    pub(crate) tokens: Vec<TokenRead>,
+    /// The word of the last ask, and how many members no row remembers left.
+    pub(crate) asked: (u8, u16),
+}
+
+/// A token of a group's member as [`GroupRead`] tells it.
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+pub(crate) struct TokenRead {
+    pub(crate) id: u64,
+    pub(crate) key: String,
+    /// Whether it stands, told and not taken back.
+    pub(crate) holds: bool,
+    /// Whether the member was asked for all it declares and has not said it again since.
+    pub(crate) unheard: bool,
+}
+
 /// How often the session's lock ([`Session::live`], and a droppable publish's try of it) and its
 /// queue of handed legs were taken: what a test of the cost of one message counts.
 #[cfg(test)]
@@ -14915,6 +14951,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         if asked {
             if let Some(place) = self.faces.get_mut(at) {
                 use wz_session_core::declare::remote::DeclKind;
+                #[cfg(feature = "liveliness")]
+                if tokens.taken == 0 {
+                    place.row.peer.remote_mut().mark_entities_unheard();
+                    return true;
+                }
                 let mut asks = |kind, _key: Option<&str>| match kind {
                     #[cfg(feature = "liveliness")]
                     DeclKind::Token => {
@@ -21325,6 +21366,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn subscriber_rows(&self) -> usize {
         tables(&self.lock().0.app).subscribers().len()
+    }
+
+    /// What the session holds of the one group it is in, and of the tokens its members declared: what
+    /// a walk over every way the group can go tells one state of it from another by. Read under the
+    /// lock.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "liveliness",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(crate) fn group_read(&self) -> GroupRead {
+        let held = self.lock();
+        let core = &held.0;
+        let mut read = GroupRead::default();
+        for (at, place) in core.faces.held_places() {
+            let group = group_at(&core.faces, at);
+            let Some(table) = group.and_then(|group| group.table_read()) else {
+                continue;
+            };
+            read.rows = table.rows_read().collect();
+            read.asked = table.asked_read();
+            let tokens = place.row.peer.tokens();
+            let held = tokens.iter().map(|(id, key)| TokenRead {
+                id,
+                key: key.to_owned(),
+                holds: tokens.holds(id, key, wz_session_core::wire_id::EntityId::MAX),
+                unheard: tokens.unheard(id),
+            });
+            read.tokens = held.collect();
+        }
+        read
     }
 
     /// `read` of the session's tables as they stand, whether or not the session is closed: what a

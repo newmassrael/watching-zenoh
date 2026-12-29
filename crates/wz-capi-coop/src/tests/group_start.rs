@@ -940,7 +940,7 @@ fn a_member_that_comes_back_under_another_id_is_another_member() {
 /// CONTROLs are the same with no other member: the token its member says no more is told gone, once, and one said again stands; and the key told gone at last, as every member closes. Turned red by a
 /// token its node did not say again told gone whoever else says its key
 /// (`DirectSink::let_go_unsaid`), or by a member that began again at its address asked for nothing
-/// (`Return::began_again`). Run under each seed of `SEEDS`.
+/// (`NodeDebt::began_again`). Run under each seed of `SEEDS`.
 #[test]
 fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1191,8 +1191,8 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
 /// history, and at a JOIN each second and at zenoh-pico's interval alike. The CONTROL is nothing told
 /// before that JOIN. Turned red by a JOIN's number read past
 /// (`MulticastDispatcher::meet_join_seated`), by an ask that names no token
-/// (`Return::owes_tokens`), or by one lost before the member answered read as one that stood before
-/// the session joined (`Return::lost`). Run under each seed of `SEEDS`.
+/// (`NodeDebt::owes_tokens`), or by one lost before the member answered read as one that stood before
+/// the session joined (`NodeDebt::lost`). Run under each seed of `SEEDS`.
 #[test]
 fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
     const LOST: &str = "demo/alive/lost";
@@ -1234,7 +1234,7 @@ fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
 /// answer, both it and the one that stood are told, once: the answer names the two alike, and
 /// zenoh-pico tells either so of every token it did not know. The group is asked no more for the loss.
 /// The CONTROL is the member that lost nothing. Turned red by a loss that leaves the answer a
-/// history's (`Return::lost`), or by an answer that is news with nothing lost (`Return::news`). Run
+/// history's (`NodeDebt::lost`), or by an answer that is news with nothing lost (`NodeDebt::news`). Run
 /// under each seed of `SEEDS`.
 #[test]
 fn what_stood_is_told_late_where_its_member_lost_something_alone() {

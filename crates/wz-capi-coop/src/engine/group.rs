@@ -2936,6 +2936,18 @@ impl<
         unsafe { self.slot.members().read() }
     }
 
+    /// The group's member table, for `engine::Session::group_read`.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "app-transport",
+        feature = "liveliness",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(super) fn table_read(&self) -> Option<&MemberTable> {
+        self.table()
+    }
+
     /// How many rows the group's member table has, held or free; none before a session built it.
     pub(super) fn member_rows(&self) -> usize {
         self.table().map_or(0, MemberTable::rows)
@@ -5199,21 +5211,33 @@ impl<
     pub(super) fn beside(&self, addr: core::net::SocketAddr) -> Option<(u64, u64)> {
         let table = self.member_table()?;
         let row = table.row_of(addr)?;
-        Some((member_tag(row)?, member_tag(table.row_beside(row)?)?))
+        Some((member_tag(row)?, member_tag(table.row_beside(row, None)?)?))
+    }
+
+    /// Whether the node of the member tagged `sender` stands at another address too. Under the session's
+    /// lock.
+    #[inline(always)]
+    pub(super) fn stands_beside(&self, sender: u64) -> bool {
+        self.next_beside(sender, 0).is_some()
+    }
+
+    /// The tag past `after` of another address the node of the member tagged `sender` stands at
+    /// (`MulticastDispatcher::row_beside`). Under the session's lock.
+    #[cold]
+    pub(super) fn next_beside(&self, sender: u64, after: u64) -> Option<u64> {
+        let table = self.member_table()?;
+        member_tag(table.row_beside(member_row(sender)?, member_row(after))?)
+    }
+
+    /// The tag of the member that sends from `addr`. Under the session's lock.
+    pub(super) fn tag_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
+        member_tag(self.member_table()?.row_of(addr)?)
     }
 
     /// The tag of the member what the node `zid` declared at an address that ended goes on as
     /// (`MulticastDispatcher::heir_of`). Under the session's lock.
     pub(super) fn heir_of(&self, zid: &wz_session_core::session_zid::SessionZid) -> Option<u64> {
         member_tag(self.member_table()?.heir_of(zid)?)
-    }
-
-    /// The member tagged `sender` holds what its node declared at an address that ended, and is
-    /// owed asking for (`MulticastDispatcher::note_unread`). Under the session's lock.
-    pub(super) fn note_handed(&self, sender: u64) {
-        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
-            table.note_unread(row);
-        }
     }
 
     /// Whether the member whose records are handed under the tag `sender` had been let go of while
@@ -5309,11 +5333,22 @@ impl<
     }
 
     /// The member whose records are handed under the tag `sender` declared something by the number of
-    /// a key it was not heard to say (`MulticastDispatcher::note_unread`). Under the session's lock.
+    /// a key it was not heard to say, or holds what its node declared at an address that ended
+    /// (`MulticastDispatcher::note_unread`). Under the session's lock.
     #[cold]
     pub(super) fn note_unread(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
             table.note_unread(row);
+        }
+    }
+
+    /// The member whose records are handed under the tag `sender` declared a token by the id of
+    /// another it held, or goes on where its node said nothing of what it holds
+    /// (`MulticastDispatcher::note_owed`). Under the session's lock.
+    #[cold]
+    pub(super) fn note_owed(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_owed(row);
         }
     }
 
