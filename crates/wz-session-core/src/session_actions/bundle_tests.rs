@@ -14752,6 +14752,214 @@ mod unicast_transport {
         assert_eq!(actions.handshake_loss(), None);
     }
 
+    /// What this end refuses while the handshake runs is told as an answer it refused, whether the
+    /// message does not read, is no message of the protocol or is out of its step, and what it cannot
+    /// read of an open session is not. Turned red by an end told by its event alone, whichever step
+    /// the session stood in (`drive::step_session`), or by a refusal told ahead of the event as
+    /// another failure (`drive::note_refused`, `drive::step_verdict`).
+    #[cfg(all(
+        feature = "call-cause",
+        feature = "alloc",
+        feature = "codec-close",
+        feature = "codec-init-body",
+        feature = "codec-open-body",
+        feature = "rx-in-place"
+    ))]
+    #[test]
+    fn a_refused_answer_of_the_handshake_is_told_as_one() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::policy::HandshakeStrayMessage;
+        use wz_codecs::wire_const::{FLAG_T_INIT_A, T_MID_INIT, T_MID_KEEP_ALIVE};
+
+        /// A dialled session's handshake as far as the OpenAck it awaits.
+        const ANSWERED: &[E] = &[E::OutboundStart, E::LinkOpened, E::InitAckReceived];
+        let refused = LinkCause::new(LinkCauseKind::AnswerRefused, 0);
+        let unread = LinkCause::new(LinkCauseKind::Other, 0);
+        for (steps, unit, cause, of) in [
+            (
+                DIALLED,
+                &[T_MID_INIT | FLAG_T_INIT_A, 0x00][..],
+                refused,
+                "an InitAck cut short",
+            ),
+            (DIALLED, &[0x1F], refused, "no message of the protocol"),
+            (DIALLED, &[T_MID_KEEP_ALIVE], refused, "out of its step"),
+            (
+                ANSWERED,
+                &[T_MID_KEEP_ALIVE],
+                refused,
+                "an open session's, where the OpenAck was due",
+            ),
+            (OPEN, &[0x1F], unread, "CONTROL: the session stands open"),
+        ] {
+            let mut params = super::params();
+            params
+                .policy
+                .select_handshake_stray_message(HandshakeStrayMessage::Fail)
+                .expect("the value every upstream takes");
+            let link: Arc<dyn super::BoxedLinkDriver + Send + Sync> =
+                Arc::new(super::CountingLink::default());
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                link, params, StillClock,
+            )
+            .expect("the heap has room");
+            let mut engine = engine(&actions, steps);
+            let mut reader = crate::drive::DatagramReader::new();
+            let _ = crate::drive::dispatch_datagram(
+                unit,
+                crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |_: IterationEvent<'_, '_>| {},
+            );
+            assert_eq!(actions.end_cause(), cause, "{of}");
+        }
+    }
+
+    /// A link this end lets go of over a `Frame`, one whose number leaves frames of the reliable
+    /// channel out or whose priority the session never agreed to, is told a cause. Turned red by
+    /// an end whose event alone is told (`drive::end_by`), which names none.
+    #[cfg(all(
+        feature = "call-cause",
+        feature = "codec-frame",
+        feature = "codec-open-body",
+        feature = "rx-in-place",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_link_ended_over_a_frame_is_told_why() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::policy::ReliableGapReconnect as Mode;
+        use wz_codecs::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
+
+        // The QoS extension at the priority of real time, on a session that agreed to none.
+        let prioritized = [T_MID_FRAME | FLAG_T_FRAME_R | 0x80, 0, 0x31, 1];
+        for (mode, unit, of) in [
+            (
+                Mode::Always,
+                &[T_MID_FRAME | FLAG_T_FRAME_R, 26][..],
+                "a jump of the numbers",
+            ),
+            (Mode::Off, &prioritized[..], "a priority not agreed to"),
+        ] {
+            let Some((actions, _link)) = super::bundle_gapping(mode, false) else {
+                // A build whose domain leaves out the mode that reacts: no gap ends a link there.
+                continue;
+            };
+            let mut engine = engine(&actions, OPEN);
+            assert!(actions.admit_open_ack(actions.kernel_peer(), 5, 0, Ok(None)));
+            assert_eq!(actions.end_cause(), LinkCause::UNSTATED, "CONTROL: {of}");
+            let mut reader = crate::drive::DatagramReader::new();
+            let _ = crate::drive::dispatch_datagram(
+                unit,
+                crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |_: IterationEvent<'_, '_>| {},
+            );
+            assert_eq!(
+                actions.end_cause(),
+                LinkCause::new(LinkCauseKind::Other, 0),
+                "{of}"
+            );
+        }
+    }
+
+    /// A link this end gave up on, a sender having waited out its time for the link's room, is told
+    /// as a time that ran out, and the link is told nothing of its peer, which is still there.
+    /// Turned red by an end that names no cause (`drive::check_out_of_band`), or by one noted as the
+    /// lease's, whose peer is gone.
+    #[cfg(all(feature = "call-cause", feature = "rx-in-place"))]
+    #[test]
+    fn a_link_given_up_on_for_want_of_room_is_told_as_timed_out() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        let (actions, link) = bundle();
+        let mut engine = engine(&actions, OPEN);
+        actions.request_congestion_close();
+        assert!(crate::drive::check_out_of_band(
+            &*actions,
+            &mut engine,
+            &mut crate::driver_loop::Unread
+        ));
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::new(LinkCauseKind::Timeout, 0)
+        );
+        assert_eq!(
+            link.peers_gone.load(core::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    /// A dialled link whose peer's first declarations did not come in their time is told as a time
+    /// that ran out, by the watch of their progress and by the bound of the whole, and the link is
+    /// told nothing of its peer. Turned red by either end naming no cause (`drive::judge_lease`).
+    #[cfg(all(
+        feature = "call-cause",
+        feature = "alloc",
+        feature = "limit-selection",
+        feature = "policy-selection",
+        feature = "rx-in-place",
+        any(
+            feature = "declaration-sync-watch",
+            feature = "declaration-sync-lose-link"
+        )
+    ))]
+    #[test]
+    fn a_link_whose_peers_declarations_did_not_come_is_told_as_timed_out() {
+        use crate::lease::LeaseCheckOutcome;
+        use crate::link::{LinkCause, LinkCauseKind};
+
+        fn told_of(stated: fn(&mut super::SessionInitParams)) {
+            let mut params = super::params();
+            stated(&mut params);
+            let link = Arc::new(super::CountingLink::default());
+            let sink: Arc<dyn super::BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink, params, StillClock,
+            )
+            .expect("the heap has room");
+            let mut engine = engine(&actions, OPEN);
+            // The engine notes what comes in, with which the watch begins.
+            actions.note_declare_finals_in(IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
+            assert_eq!(
+                crate::drive::check_lease_deadline(&*actions, &mut engine, u64::MAX - 1),
+                LeaseCheckOutcome::DeclarationsStalled
+            );
+            assert_eq!(
+                actions.end_cause(),
+                LinkCause::new(LinkCauseKind::Timeout, 0)
+            );
+            assert_eq!(
+                link.peers_gone.load(core::sync::atomic::Ordering::SeqCst),
+                0
+            );
+        }
+        #[cfg(feature = "declaration-sync-watch")]
+        told_of(|params| {
+            params
+                .policy
+                .select_reliable_gap_reconnect(
+                    crate::policy::ReliableGapReconnect::UntilDeclarationsSynced,
+                )
+                .expect("a build that watches the declarations reacts to them");
+            params
+                .limits
+                .select_declaration_sync_rx_no_progress_ms(500)
+                .expect("a build that states its limits allows each");
+        });
+        #[cfg(feature = "declaration-sync-lose-link")]
+        told_of(|params| {
+            params
+                .policy
+                .select_declaration_sync_timeout(crate::policy::DeclarationSyncTimeout::LoseLink)
+                .expect("the feature carries the value");
+        });
+    }
+
     /// Under the `reliable-gap-reconnect` that ends a link at every jump of its reliable channel,
     /// a peer whose Open announced `initial_sn` 0 and whose first `Frame` is the reliable one at
     /// 26, as a listener's is on a link dialled to it again when it numbers its frames on from its
