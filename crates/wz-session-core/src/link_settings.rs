@@ -2252,6 +2252,8 @@ mod tests {
             .with_init_phase_ms(Some(10))
             .with_open_phase_ms(Some(11))
             .with_group_keep_alive(Some(12));
+        #[cfg(feature = "link-capacity")]
+        let stated = stated.with_max_links(Some(LinkMember::MaxLinks as u16 + 1));
         assert_eq!(LinkSettings::of_counts(counts), stated);
         assert_eq!(
             LinkSettings::of_counts([0; LinkSettings::COUNTS]),
