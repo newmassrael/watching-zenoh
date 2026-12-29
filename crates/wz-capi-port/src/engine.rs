@@ -1012,7 +1012,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// wire names it, as the entity was declared with them, so the
     /// caller keeps neither. Nothing is sent when the filter holds the write back
     /// (`Suppressed`, answered as a success as zenoh-pico answers it), nor for a filter the
-    /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
+    /// engine holds no more (`FanoutError::EntityGone`: its entity is). A write with options of its
     /// own (`FilteredWrite::Options`) goes the general way. A bare one (`FilteredWrite::Bare`)
     /// is decided by a take, which reads no plan ([`Self::publish_kept`] reads it), and goes as its
     /// filter's row keeps it: the plain way the row keeps
