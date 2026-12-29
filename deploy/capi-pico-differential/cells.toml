@@ -2804,10 +2804,12 @@
 "z_open 0 scene-refused-answer" = "pico-defect `vendor/zenoh-pico/src/transport/manager.c` @ `ret = _z_unicast_open_client(&tp_param, zl, local_zid);` against `vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @ `1) in response to an OPEN message which is not accepted;` by crates/wz-integration-tests/tests/system/files/pico_open_answers_twice_and_diff.rs::a_refused_answer_names_its_cause_and_tells_the_peer"
 
 # The first locator takes the connection and answers nothing, and the second answers. With a connect
-# timeout of 1000 ms both open over the second once the silent handshake's own time is over, as with
-# none stated: the timeout is read between the rounds of the locators, each dialled once a round.
+# timeout of 1000 ms the reference opens over the second at 10.1 s, once the silent handshake's own
+# time is over, and wz at 1.0 s: the timeout is the longest a silent endpoint takes of the open, and
+# the one after it is dialled then. With one silent endpoint and no other the reference answers at
+# 10 s and wz at 1 s. Unstated, wz and the reference try both once and open at 10 s.
 "z_open 0 scene-sealed-unread-key" = "pico-defect `vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {` against `commons/zenoh-protocol/src/core/parameters.rs` @ `iter(s).find(|(key, _)| *key == k).map(|(_, value)| value)` by crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/endpoint_link_table.rs::every_tls_endpoint_keeps_the_config_zenoh_picos_tls_link_reads"
-"z_open 0 scene-silent-endpoint-first" = "compared crates/wz-integration-tests/tests/system/files/pico_open_answers_twice_and_diff.rs::a_silent_endpoint_leaves_the_next_its_dial_past_the_timeout"
+"z_open 0 scene-silent-endpoint-first" = "pico-defect `vendor/zenoh-pico/src/net/session.c` @ `if (!_z_backoff_sleep(&now, timeout_ms, &sleep_ms)) {` against `vendor/zenoh-pico/docs/config.rst` @ `Zenoh-Pico tries them until one succeeds or the configured timeout expires.` by crates/wz-integration-tests/tests/system/files/pico_open_answers_twice_and_diff.rs::a_silent_endpoint_holds_an_open_to_its_timeout"
 
 # The one-thread build's `zp_read` with `single_read`. zenoh-pico decodes a frame whose payload stays
 # a view of the decoding function's own, handles it once that function has returned, and moves past

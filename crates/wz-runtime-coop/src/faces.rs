@@ -13668,12 +13668,13 @@ mod tests {
         // A dial whose link the memory had no room for ends the retry of the open that dialled
         // it; one refused for a stack out of sockets leaves it (the CONTROL).
         use wz_session_core::link_life::OpenRetry as Retry;
-        for (refused, left) in [
-            (LinkOpenError::Exhausted, Retry::Endless),
-            (LinkOpenError::NoMemory, Retry::Once),
+        for (refused, goes_on) in [
+            (LinkOpenError::Exhausted, true),
+            (LinkOpenError::NoMemory, false),
         ] {
             let face = faces.face_mut(0).expect("the dial role's face");
             face.life = FaceLife::from(life_as(LinkRole::Dial, Retry::Endless, &[LinkInput::Open]));
+            let left = face.life.open_left();
             faces.put_dial(0, dialing(Some(Err(refused))));
             assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::DialRefused);
             assert_eq!(
@@ -13684,7 +13685,7 @@ mod tests {
                 ))
             );
             let face = faces.face_mut(0).expect("the dial role's face");
-            assert_eq!(face.life.retry_left(0), left, "{refused:?}");
+            assert_eq!(face.life.open_left() == left, goes_on, "{refused:?}");
         }
         faces.face_mut(0).expect("the dial role's face").life = FaceLife::from(idle_life());
 

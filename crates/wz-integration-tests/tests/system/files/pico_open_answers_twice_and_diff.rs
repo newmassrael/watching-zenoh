@@ -25,10 +25,14 @@ use super::one_dialled_peer::{answer, dial_of, printed, read_message, send, sess
 use super::pico_node_lists_twice_and_diff::compiled;
 
 /// Opens a client on the connect locators the command line gives behind its connect timeout, in
-/// milliseconds, or `none`, says the code and lets go of the session.
+/// milliseconds, or `none`, says the code and, of one with a timeout, whether the open was over
+/// before a silent handshake would be, and lets go of the session.
 const PROGRAM: &str = r#"#include <stdio.h>
 #include <string.h>
 #include "zenoh-pico.h"
+
+// Under the 10 s both libraries give a handshake that is not answered.
+#define HANDSHAKE_MS 8000
 
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: program <timeout|none> <endpoint>...\n"); return 2; }
@@ -41,8 +45,11 @@ int main(int argc, char **argv) {
         if (zp_config_insert(z_loan_mut(config), Z_CONFIG_CONNECT_KEY, argv[i]) < 0) return 1;
     }
     z_owned_session_t session;
+    z_clock_t began = z_clock_now();
     z_result_t rc = z_open(&session, z_move(config), NULL);
     printf("open=%d\n", (int)rc);
+    if (strcmp(argv[1], "none") != 0)
+        printf("within_a_handshake=%d\n", z_clock_elapsed_ms(&began) < HANDSHAKE_MS);
     if (rc == Z_OK) z_drop(z_move(session));
     return 0;
 }
@@ -307,24 +314,32 @@ fn behind_a_silent_peer(program: &Path, timeout: &str) -> (String, bool) {
     (said, opened)
 }
 
-/// A client whose first connect locator is silent and whose second answers waits the silent one's
-/// handshake out, past a connect timeout shorter than it, and opens over the second on both
-/// libraries, as with no timeout stated: cell `z_open 0 scene-silent-endpoint-first`. Turned red by
-/// an open whose timeout ends it before its second locator was dialled, or one that never leaves a
-/// silent peer.
+/// A client whose first connect locator is silent and whose second answers, its connect timeout
+/// shorter than a handshake's own time, opens over the second on both libraries. zenoh-pico waits
+/// the silent one's handshake out before it, past the timeout; wz gives the silent one the timeout
+/// and dials the second then: cell `z_open 0 scene-silent-endpoint-first`. The CONTROL is wz with no
+/// timeout stated, which tries each locator once and opens over the second. Turned red by an open
+/// whose timeout ends it before its second locator was dialled, or one whose silent locator holds
+/// it past the timeout.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]
-fn a_silent_endpoint_leaves_the_next_its_dial_past_the_timeout() {
+fn a_silent_endpoint_holds_an_open_to_its_timeout() {
     let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
     let (on_pico, on_wz) = programs(dir.path());
-    // The cell `z_open 0 scene-silent-endpoint-first`.
-    let opened = ("open=0\n".to_owned(), true);
-    for timeout in ["1000", "none"] {
-        for (library, program) in [("zenoh-pico", &on_pico), ("wz", &on_wz)] {
-            let said = behind_a_silent_peer(program, timeout);
-            assert_eq!(said, opened, "{library}, a timeout of {timeout}");
-        }
-    }
+    let control = behind_a_silent_peer(&on_wz, "none");
+    assert_eq!(control, ("open=0\n".to_owned(), true), "CONTROL");
+    let opened = |within: u8| (format!("open=0\nwithin_a_handshake={within}\n"), true);
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-silent-endpoint-first")],
+        Answer {
+            said: behind_a_silent_peer(&on_pico, "1000"),
+            own: opened(0),
+        },
+        Answer {
+            said: behind_a_silent_peer(&on_wz, "1000"),
+            own: opened(1),
+        },
+    );
 }

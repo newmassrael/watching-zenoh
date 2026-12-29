@@ -119,8 +119,8 @@ pub const Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY: u8 = 0x55;
 pub const Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY: u8 = 0x56;
 
 /// pico `Z_CONFIG_CONNECT_TIMEOUT_KEY` (unstable API): how long the open tries the locators it
-/// connects to again, in milliseconds, `0` once and `-1` without end, read between the rounds of
-/// those locators, so each is tried once whatever the ones before it took of it
+/// connects to again, in milliseconds, `0` once and `-1` without end, and the longest it stays with
+/// one that does not answer, each being tried once whatever the ones before it took
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_CONNECT_TIMEOUT_KEY 0x57`).
 #[cfg(feature = "unstable-api")]
 pub const Z_CONFIG_CONNECT_TIMEOUT_KEY: u8 = 0x57;
