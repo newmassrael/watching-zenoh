@@ -34,8 +34,10 @@ const WINDOW: usize = 2_000;
 /// The most puts a link takes before its stream is full.
 const MOST: usize = 4_096;
 
-/// How long a put waits for its link's room, so that the one that finds none ends soon.
+/// How long a put waits for its link's room, so that the one that finds none ends soon. Its peer
+/// was silent for as long as a close made after it begins.
 const PUT_WAIT_US: u64 = 50_000;
+const PUT_WAIT_MS: u64 = PUT_WAIT_US / 1_000;
 
 const LINGER_MS: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64 / 1_000;
 
@@ -77,7 +79,7 @@ fn dialled(sim: &Sim, lease_ms: u64) -> (Rc<StandIn>, EngineHold<IpEngine>) {
 fn dialled_with(
     sim: &Sim,
     lease_ms: u64,
-    with: fn(CoopConfig) -> CoopConfig,
+    with: impl FnOnce(CoopConfig) -> CoopConfig,
 ) -> (Rc<StandIn>, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in_leasing(STAND_IN_AT, ROUTER_ZID, lease_ms, CatchAll::Held);
     let engine = sim.open_ip(
@@ -259,6 +261,60 @@ fn a_full_links_puts_of_every_priority_are_heard() {
     assert_eq!(all, took, "closed in {took_ms} ms");
 }
 
+/// A peer that stopped before its session closed is let go of a lease after it stopped, which the
+/// close waits the rest of: a put that waited for it for most of the lease leaves the close little,
+/// and one of which the lease is over leaves it nothing. The CONTROL is the peer that read again
+/// after the put gave up, which has the whole lease from the close on.
+/// Turned red by a close that counts its peers' silence from its first turn
+/// (`Session::tell_silences`), or by one that takes the rest of a peer that read since for its silence
+/// (`PeerProgress::rests_for_us`).
+#[cfg(all(wz_peer_progress, wz_runtime_link_owes))]
+#[test]
+fn a_peer_that_stopped_before_the_close_is_waited_for_from_there() {
+    // The lease, how long the put waited, how long the program did nothing after, whether the peer
+    // read meanwhile, and how long the close is to take.
+    for (lease_ms, put_ms, idle_ms, reads, holds_ms) in [
+        (10_000, 5_000, 0, false, 5_000),
+        (1_000, 500, 0, false, 500),
+        (1_000, 50, 0, false, 950),
+        (10_000, 50, 4_000, false, 5_950),
+        (1_000, 50, 2_000, false, 0),
+        (1_000, 500, 0, true, 1_000),
+    ] {
+        let case = format!("lease {lease_ms}, a put of {put_ms}, {idle_ms} after, reads {reads}");
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine) = dialled_with(&sim, lease_ms, |config| {
+            let mut config = queued(config);
+            config.tx_queue.wait_before_close_us = put_ms * 1_000;
+            config
+        });
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        let clock = sim.clock();
+        let from_us = clock.now_us();
+        let took = (0..MOST)
+            .take_while(|&n| put(&engine, n, 700, &blocking()))
+            .count();
+        assert!((1..MOST).contains(&took), "CONTROL {case}: {took} taken");
+        let waited_ms = (clock.now_us() - from_us) / 1_000;
+        assert_eq!(waited_ms, put_ms, "CONTROL {case}: the last put waited");
+        clock.advance_ms(idle_ms);
+        if reads {
+            router.thaw();
+            sim.turns_to_rest();
+            router.freeze();
+        }
+        assert_eq!(engine.faces_up(), 1, "CONTROL {case}: the link stands");
+        let _beside = read_again(&sim, vec![], 0);
+        let took_ms = closed_in_ms(&clock, &engine);
+        assert!(
+            (holds_ms..holds_ms + 10).contains(&took_ms),
+            "{case}: closed in {took_ms} ms"
+        );
+    }
+}
+
 /// A peer that never reads again holds the close of a link that owes it puts for the lease it said,
 /// and for the linger where that is the shorter, as one does that has every byte.
 /// Turned red by a close that waits its linger for a rest whatever the peer's lease says, or by one
@@ -278,7 +334,7 @@ fn a_peer_that_reads_no_more_holds_a_full_links_close_for_its_lease() {
         let _beside = read_again(&sim, vec![], 0);
         let took_ms = closed_in_ms(&sim.clock(), &engine);
         assert!(
-            (holds_ms..holds_ms + 10).contains(&took_ms),
+            (holds_ms - PUT_WAIT_MS..holds_ms + 10).contains(&took_ms),
             "lease {lease_ms}: closed in {took_ms} ms"
         );
     }
@@ -363,7 +419,7 @@ fn a_close_waits_its_linger_once_however_many_of_its_peers_hang() {
         let _beside = read_again(&sim, vec![], 0);
         let took_ms = closed_in_ms(&sim.clock(), &engine);
         assert!(
-            (LINGER_MS..LINGER_MS + 10).contains(&took_ms),
+            (LINGER_MS - PUT_WAIT_MS..LINGER_MS + 10).contains(&took_ms),
             "the second hangs {second_hangs}: closed in {took_ms} ms"
         );
         sim.turns_to_rest();
