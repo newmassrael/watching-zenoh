@@ -11880,9 +11880,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// it already holds (`MAX_LINKS`); under `fin` the link's end is all the peer reads, as
     /// zenoh-pico writes nothing on a link it refuses
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
-    /// `_Z_INFO("Refusing connection as max connections currently reached");`). A link whose peer
-    /// reads no end ([`LinkState::brings_each_once`]) is told why under either: with
-    /// nothing written, its peer waits for the answer until the end of its own handshake's time.
+    /// `_Z_INFO("Refusing connection as max connections currently reached");`). Of a link whose peer
+    /// reads no end ([`LinkState::brings_each_once`]) it is what refused it that says, under `fin`:
+    /// past the count of its listening address the peer is told nothing, and dials again once its
+    /// handshake's time is over, where a Close is the last word to a client of zenoh-pico
+    /// (`vendor/zenoh-pico/src/net/session.c` @ `_Z_ERROR("Reopen failed, will not retry");`); a
+    /// second link to a node held is told why, so that a node started again as itself is back as
+    /// soon as its old link is gone.
     /// This side ends the link at once under either, which its machine is told of as a link lost:
     /// one left to its peer to end would hold its place for as long as that peer keeps it, or until
     /// its handshake's deadline. Upstream writes the Close on every link it refuses and ends it
@@ -11897,7 +11901,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     pub(crate) fn refuse_link(&self) {
         let fin = self.params.policy.link_refusal() == crate::policy::LinkRefusal::Fin;
-        if !(fin && self.link.brings_each_once()) {
+        #[cfg(feature = "link-capacity")]
+        let past_count = || {
+            R::with_mutex_mut(&self.link.link_lease, |slot| {
+                slot.as_ref()
+                    .is_some_and(crate::link_admission::LinkLease::port_refused)
+            })
+        };
+        // No address of this build states a count.
+        #[cfg(not(feature = "link-capacity"))]
+        let past_count = || false;
+        if !(fin && (self.link.brings_each_once() || past_count())) {
             self.send_close_with_reason(CloseReason::MaxLinks);
         }
         // A dial its own node refused is a link that went, not one its peer left unanswered.
@@ -12532,10 +12546,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether the node dialled would answer a second dial otherwise than it did the handshake that
     /// ended (`HandshakeLoss::answers_anew`): so too where it let the link go with no word, over one
-    /// that may lose what either end sends. A node that refuses a dial says so there
-    /// (`Self::refuse_link`), and one that heard nothing more within its own time says nothing:
-    /// its answer was lost. And so too where the link went with a Close that ended one try alone
-    /// (`Self::hears_past_close`).
+    /// that may lose what either end sends: it heard nothing more within its own time, its answer
+    /// lost, or had no room for the dial and said no reason (`Self::refuse_link`). And so too where
+    /// the link went with a Close that ended one try alone (`Self::hears_past_close`).
     #[cfg(feature = "codec-frame")]
     pub fn answers_anew(&self) -> bool {
         use crate::link::LinkCauseKind;
