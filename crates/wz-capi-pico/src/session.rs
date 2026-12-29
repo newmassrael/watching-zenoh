@@ -7655,12 +7655,14 @@ fn ahead_of(
         },
         rows,
         |limits| {
+            #[cfg(feature = "config-limits")]
+            let mut held = crate::process_pool::Held::LEAST;
             resolve_limits(
                 cfg,
                 crate::config_limits::StatedAt {
                     limits,
                     #[cfg(feature = "config-limits")]
-                    held: &mut crate::process_pool::Held::LEAST,
+                    held: &mut held,
                 },
             )
             .ok()?;
