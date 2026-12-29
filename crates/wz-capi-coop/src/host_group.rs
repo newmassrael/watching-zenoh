@@ -141,10 +141,9 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
         )
     }
 
-    /// The first interface of the host, as it lists them, that is up, carries
-    /// multicast, is no loopback and holds an address of the group's family
-    /// (`interfaces::name_group_interface`): the interface an `#iface=` that writes its name joins
-    /// it on.
+    /// The first interface of the host, as it lists them, that carries multicast, is no loopback and
+    /// takes a join of the group by its name (`interfaces::name_group_interface`): the interface an
+    /// `#iface=` that writes that name joins it on.
     fn choose_interface(&self, group: &mut UdpGroup) -> bool {
         let mut named = false;
         let v6 = group.group().is_ipv6();

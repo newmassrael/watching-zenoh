@@ -188,7 +188,7 @@ name the session has no link of with `Z_EINVAL`. `link_slot_of_face` takes its n
 
 | option | where stated | range, default | where it acts |
 |---|---|---|---|
-| interface | the locator's `#iface=` | as today; `auto` is the first fit interface of the host | the group's sockets (`HostGroups`, the tokio group socket) |
+| interface | the locator's `#iface=` | as today; `auto` is the host's first interface that carries multicast, is no loopback and whose join by name is not refused (up, with a carrier, an address of the family) | the group's sockets (`HostGroups`, the tokio group socket) |
 | loopback | `loopback` | the four values, default the session's `multicast-loopback` | the joined and the sending socket of that group alone |
 | members | `members` | 1 to `MAX_GROUP_MEMBERS`, default it | `GroupProfile::max_sessions`: a Join past it is refused and counted |
 | batch | `batch_bytes` | 64 to the session's multicast batch, default it | `GroupProfile::batch_size`, the batch the Join advertises and the session sends |
