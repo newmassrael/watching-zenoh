@@ -2,12 +2,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The session's block taken before its config is read ([`crate::open_ahead`]), of the size the lend
-//! would ask for a session of the region its caller names.
+//! asks for a session of the region its caller names.
 
 use super::*;
 #[cfg(wz_open_ahead)]
 use crate::arena::PlanFrom;
-use crate::arena::{OpenStorage, RegionSet};
+use crate::arena::{OpenStorage, PlanShape, RegionSet};
 #[cfg(wz_open_ahead)]
 use crate::open_ahead::SettingsAt;
 use crate::open_ahead::{AheadRows, OpenAhead};
@@ -52,17 +52,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// config apart and answers for its memory where it always does. The block lends the open the room
     /// of an `R` too, in the session's first buffer: a session none of whose holds one is given no
     /// block ahead.
+    ///
+    /// `counted` answers the shape the config lays its session out in ([`PlanShape`]), and writes
+    /// over the build's limits those it states. A build whose sessions may be of another shape than
+    /// their kind's region (`runtime-plan`) asks it, and takes no block ahead for one that is, whose
+    /// open lays its plan out from the config and asks for its block then.
     pub fn take_ahead<S: RegionSet + ?Sized, R>(
         storage: &OpenStorage<S>,
         rows: AheadRows,
+        counted: impl FnOnce(&mut SessionLimits) -> Option<PlanShape>,
     ) -> Option<OpenAhead<R>> {
         #[cfg(wz_open_ahead)]
         let ahead = {
-            let plan = match storage.plan {
-                PlanFrom::Regions { regions, at } => regions.region_at(at).ok()?.plan(),
+            let region = match storage.plan {
+                PlanFrom::Regions { regions, at } => regions.region_at(at).ok()?,
                 #[cfg(any(feature = "runtime-plan", test))]
                 PlanFrom::Config => return None,
             };
+            #[cfg(not(feature = "runtime-plan"))]
+            let _ = counted;
+            #[cfg(feature = "runtime-plan")]
+            {
+                let mut limits = SessionLimits::BUILD;
+                let shape = counted(&mut limits)?;
+                if region.shape.whole() != shape || !LaidLimits::of(&limits).are_the_builds() {
+                    return None;
+                }
+            }
+            let plan = region.plan();
             #[cfg(wz_queues_parted)]
             let reserved = plan.reserved_over(storage.memory.link_queues().is_some())?;
             #[cfg(not(wz_queues_parted))]

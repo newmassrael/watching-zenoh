@@ -387,7 +387,9 @@ pub(crate) fn taken_ahead<R>(
         },
     };
     let rows = IpEngine::ahead_rows(&guessed.limits).expect("a build that takes blocks ahead");
-    IpEngine::take_ahead(&storage, rows).expect("a memory of pages gives one")
+    // The region was laid out under these limits and this shape: the count is of the two.
+    IpEngine::take_ahead(&storage, rows, |_| Some(guessed.shape()))
+        .expect("a memory of pages gives one")
 }
 
 /// A session of `sim`'s network assembled of what `config` states, read into a block of `memory` taken
@@ -474,7 +476,7 @@ fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
         };
         let rows = IpEngine::ahead_rows(&config().limits).expect("a build that takes blocks");
         let mut ahead: Option<OpenAhead<[MaybeUninit<u8>; BYTES]>> =
-            IpEngine::take_ahead(&over(), rows);
+            IpEngine::take_ahead(&over(), rows, |_| Some(config().shape()));
         ahead.as_ref()?;
         let block = PAGES.0.at.load(Ordering::SeqCst) as usize;
         let block = block..block + PAGES.0.last.load(Ordering::SeqCst);
@@ -555,23 +557,63 @@ fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
     }
 }
 
-/// A session of another size than the block its open took ahead opens in a memory with room for one
-/// block, in one of its own size, its config read again once the first has gone back. Turned red by an
-/// open that holds a wrong guess to the session, that refuses the config for it, or that asks its
-/// memory for a block while it holds the first.
-#[cfg(wz_open_ahead)]
+/// A session of another shape than the region its open names, or whose limits size another block,
+/// takes no block ahead: its config is read once, apart, and it opens in the one block it asks its
+/// memory for. The CONTROL is the session the region was laid out for. Turned red by a count of the
+/// config that leaves its endpoints or its limits out, whose open then holds two blocks at once.
+#[cfg(all(wz_open_ahead, feature = "runtime-plan"))]
 #[test]
-fn a_session_of_another_size_takes_its_own_block() {
+fn a_session_of_another_shape_than_its_region_asks_for_one_block() {
     use super::CatchAll;
 
     static PAGES: Paged = Paged::new();
     let sim = Sim::new(0x5eed_9e65);
     let _router = sim.stand_in(CatchAll::None);
-    let mut guessed = sim.config();
-    guessed.set_dial((0..3).map(|n| alloc::format!("udp/10.0.0.{n}:7447")));
-    let engine = opened_ahead(&sim, || sim.config(), &guessed, AnyMemory::of(&PAGES))
-        .expect("the session opens");
-    assert_eq!(PAGES.counts(), (2, 1), "its own, and the first given back");
+    let config = || {
+        let first = sim.config().dials().to_vec();
+        sim.config()
+            .dial(first.into_iter().chain(["tcp/10.0.0.9:7447".to_owned()]))
+    };
+    let regions = region_of(&sim.config());
+    let storage = || OpenStorage {
+        memory: AnyMemory::of(&PAGES),
+        plan: PlanFrom::Regions { regions, at: 0 },
+    };
+    let rows = IpEngine::ahead_rows(&sim.config().limits).expect("a build that takes blocks ahead");
+    let ahead = |counted: &dyn Fn(
+        &mut wz_session_core::limits::SessionLimits,
+    ) -> Option<crate::arena::PlanShape>| {
+        IpEngine::take_ahead::<_, ()>(&storage(), rows, counted)
+    };
+    assert!(ahead(&|_| Some(config().shape())).is_none());
+    assert!(ahead(&|limits| {
+        let halved = limits.select_key_arena_bytes(limits.key_arena_bytes() / 2);
+        halved.expect("within the limit's domain");
+        Some(sim.config().shape())
+    })
+    .is_none());
+    assert!(ahead(&|_| None).is_none());
+    assert_eq!(PAGES.counts(), (0, 0), "no block is taken for another's");
+    assert!(ahead(&|_| Some(sim.config().shape())).is_some());
+    let before = PAGES.counts();
+    assert_eq!(before, (1, 1), "CONTROL");
+    let engine =
+        crate::open_ahead::read_into(&mut None::<crate::open_ahead::OpenAhead<()>>, |places| {
+            config().open_read_to(places, |input| {
+                IpEngine::assemble(
+                    sim.ip_links(SESSION_HOST),
+                    sim.clock(),
+                    sim.entropy(),
+                    input,
+                    wz_session_core::policy::SessionPolicy::defaults(),
+                    crate::OpenKeyIds::none(),
+                    storage(),
+                )
+            })
+        })
+        .expect("the session is assembled");
+    let engine = IpEngine::open_assembled(engine).expect("the session opens");
+    assert_eq!(PAGES.counts(), (2, 1), "one block, of its own size");
     drop(engine);
     assert_eq!(PAGES.counts(), (2, 2));
 }
