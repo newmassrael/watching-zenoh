@@ -294,6 +294,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
+    println!("cargo:rustc-check-cfg=cfg(wz_reads_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_peer_progress)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_end_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_drop_marks)");
@@ -808,6 +809,11 @@ fn main() {
     let replies_wait = owes_answers && peer_progress;
     if replies_wait {
         println!("cargo:rustc-cfg=wz_replies_wait");
+        // One made in its query's callback reads on the links nothing else reads meanwhile
+        // (`Session::read_on`), where a link of the runtime is read ahead of its step.
+        if stated(LINK_OWES) == Some(true) {
+            println!("cargo:rustc-cfg=wz_reads_on");
+        }
     }
     // The answers to a link stand in one line: one that waits for the link's room and those the
     // session's reader holds for it take turns at that room, where another thread's sends wait beside
@@ -1139,6 +1145,7 @@ fn main() {
     // held, as for its link's room. None where a send waits in its call, whose wait would hold
     // what the end leaves by.
     println!("cargo:rustc-check-cfg=cfg(wz_holds_chains)");
+    println!("cargo:rustc-check-cfg=cfg(wz_keeps_puts)");
     if set("CARGO_FEATURE_DECLARE")
         && (interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP"))
         && send_waits
@@ -1146,6 +1153,12 @@ fn main() {
         && !told_at_once
     {
         println!("cargo:rustc-cfg=wz_holds_chains");
+        // A put its link may not take before that end is kept in the store of the replies the link
+        // had no room for (`src/engine/owed.rs`), and leaves behind it: where each link has a store
+        // of its own and each face's leg is sent under its own place.
+        if owes_answers && pushes && face_places && set("CARGO_FEATURE_HOST_PAGES") {
+            println!("cargo:rustc-cfg=wz_keeps_puts");
+        }
     }
     // Whether a replay may tell its peer something ahead of its turns: a declaration a cache's
     // replay names, or all of them before the peer's Interest is answered.

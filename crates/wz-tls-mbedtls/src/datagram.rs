@@ -26,7 +26,7 @@ use wz_runtime_coop::read_right::ReadRight;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::tls_stream::ChannelError;
 use wz_runtime_coop::udp_link::{
-    dialled_socket, DatagramLink, DatagramSocket, OnDatagram, ReceiveRoom, Received,
+    dialled_socket, DatagramLink, DatagramSocket, Destination, OnDatagram, ReceiveRoom, Received,
     SERVICE_WAIT_MS,
 };
 use wz_runtime_coop::ClockSource;
@@ -245,9 +245,10 @@ impl<S: DatagramSocket, C, const HELD: usize> Below<S, C, HELD> {
         }
     }
 
-    /// Take the socket's next datagram, from any address, into the inbound one: the address, or
-    /// `None` when the socket holds none. A datagram cut to the buffer is dropped.
-    fn fetch_any(&self) -> Result<Option<SocketAddr>, S::Error> {
+    /// Take the socket's next datagram, from any address, into the inbound one: the address, and the
+    /// one it was sent to, or `None` when the socket holds none. A datagram cut to the buffer is
+    /// dropped.
+    fn fetch_any(&self) -> Result<Option<(SocketAddr, Destination)>, S::Error> {
         let mut inbound = self.inbound.borrow_mut();
         inbound.len = 0;
         loop {
@@ -256,7 +257,7 @@ impl<S: DatagramSocket, C, const HELD: usize> Below<S, C, HELD> {
             };
             if !got.cut {
                 inbound.len = got.len;
-                return Ok(Some(got.from));
+                return Ok(Some((got.from, got.to)));
             }
         }
     }
@@ -544,6 +545,16 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
         }
     }
 
+    // The library's own transport failure is the socket below's, which gave no error of its own.
+    fn unsealed_cause_of(error: &Self::Error) -> LostCause {
+        match error {
+            DtlsError::Channel(why) if *why != TlsError::Transport => {
+                LostCause::of_channel(why.code())
+            }
+            error => Self::lost_cause_of(error).unwrap_or(LostCause::OsError(0)),
+        }
+    }
+
     fn lost_datagram(error: &Self::Error) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
         match error {
             DtlsError::Socket(error) => S::lost_datagram(error),
@@ -641,6 +652,8 @@ where
 /// the port last heard from the peer.
 struct Peer<S: DatagramSocket, C> {
     at: SocketAddr,
+    /// Where its hello was sent: the end a port on every address was reached at.
+    reached: Destination,
     session: Session<'static, PortBelow<S, C>>,
     open: bool,
     /// When the port made the cookie its hello carried (`DtlsPort::hello_asked_ms`), which tells a
@@ -919,10 +932,10 @@ where
         Some(now.saturating_sub(u64::from(age)))
     }
 
-    /// Hand the inbound datagram, from `from`, to the session it is for: a record of application
+    /// Hand the inbound datagram, from `from` to `to`, to the session it is for: a record of application
     /// data opened into `buf`, or `None` for a record of a handshake, one dropped, or one that
     /// ended a session.
-    fn take(&self, from: SocketAddr, buf: &mut [u8]) -> Option<Received> {
+    fn take(&self, from: SocketAddr, to: Destination, buf: &mut [u8]) -> Option<Received> {
         self.memory.below.peer.set(from);
         let now = self.memory.below.now_ms();
         let hello = self.memory.below.holds_client_hello();
@@ -977,6 +990,7 @@ where
         let index = under_way.or_else(|| peers.room())?;
         *peers.place(index)? = Some(Peer {
             at: from,
+            reached: to,
             session,
             open: false,
             asked_ms: asked_ms?,
@@ -1002,8 +1016,8 @@ where
         if let Some(got) = self.open_held(buf)? {
             return Ok(Some(got));
         }
-        while let Some(from) = self.memory.below.fetch_any().map_err(DtlsError::Socket)? {
-            let got = self.take(from, buf);
+        while let Some((from, to)) = self.memory.below.fetch_any().map_err(DtlsError::Socket)? {
+            let got = self.take(from, to, buf);
             self.memory.below.drop_inbound();
             if got.is_some() {
                 return Ok(got);
@@ -1067,8 +1081,27 @@ where
         self.memory.below.socket.local()
     }
 
+    // The end the peer's session was reached at, where the socket below told it: the records the
+    // port hands on tell none.
     fn local_toward(&self, peer: SocketAddr) -> SocketAddr {
-        self.memory.below.socket.local_toward(peer)
+        let below = &self.memory.below;
+        let reached = {
+            let _turn = below.turns.take();
+            let peers = self.memory.peers.borrow();
+            let open = peers
+                .iter()
+                .flatten()
+                .find(|held| held.open && held.at == peer);
+            open.and_then(|held| held.reached.address())
+        };
+        reached.map_or_else(
+            || below.socket.local_toward(peer),
+            |own| SocketAddr::new(own, below.socket.local().port()),
+        )
+    }
+
+    fn tell_destinations(&self) {
+        self.memory.below.socket.tell_destinations();
     }
 
     fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
@@ -1161,15 +1194,15 @@ where
             below.right.set(Some(below_right));
         }
         let got = got.map_err(DtlsError::Socket)?;
-        let Some((from, held)) = got
+        let Some((from, to, held)) = got
             .filter(|got| !got.cut)
-            .and_then(|got| Some((got.from, datagram.get(..got.len)?)))
+            .and_then(|got| Some((got.from, got.to, datagram.get(..got.len)?)))
         else {
             return Ok(None);
         };
         let _turn = self.memory.below.turns.take();
         self.memory.below.hold(held);
-        let got = self.take(from, buf);
+        let got = self.take(from, to, buf);
         self.memory.below.drop_inbound();
         Ok(got)
     }
@@ -1892,6 +1925,32 @@ mod tests {
         crosses::<Mem>();
         crosses::<Sealed>();
         crosses::<Port>();
+    }
+
+    /// A dial whose session is not made is told as the session's own failure with its number, and a
+    /// failure of the socket below as that socket's; the CONTROL is a link that stands, which a
+    /// refused call of its session does not end. Turned red by a failed handshake that names no
+    /// number (`DtlsSocket::unsealed_cause_of`), or by the library's word for a failure of the
+    /// socket below told as its own.
+    #[test]
+    fn a_session_that_is_not_made_is_told_with_the_librarys_number() {
+        let refused = DtlsError::Channel(TlsError::Code(-0x2700));
+        assert_eq!(Sealed::lost_cause_of(&refused), None);
+        for (error, cause) in [
+            (refused, LostCause::of_channel(-0x2700)),
+            (
+                DtlsError::Channel(TlsError::NoPeerCertificate),
+                LostCause::of_channel(0),
+            ),
+            (
+                DtlsError::Channel(TlsError::Transport),
+                LostCause::OsError(0),
+            ),
+            (DtlsError::Socket(()), LostCause::OsError(0)),
+            (DtlsError::Closed, LostCause::PeerClosed),
+        ] {
+            assert_eq!(Sealed::unsealed_cause_of(&error), cause, "{error:?}");
+        }
     }
 
     /// A sealed socket is its socket, its clock and a few words, holding no datagram, and a port

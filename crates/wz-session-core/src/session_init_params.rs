@@ -900,6 +900,13 @@ impl TxQueueConf {
         self.droppable.get().drops(reliable, congestion)
     }
 
+    /// Whether an answer to a query whose congestion control is `congestion` may be dropped when its link
+    /// has no room within its wait: none may in a queue that sends each as one that blocks
+    /// (`Self::answers_block`).
+    pub const fn drops_answer(&self, congestion: crate::qos::CongestionControl) -> bool {
+        !self.answers_block && self.drops(true, congestion)
+    }
+
     /// Refuse a size outside `1..=16`, as upstream's config does, and a no-progress window
     /// that is zero or longer than the total wait.
     pub fn validate(&self) -> Result<(), TxQueueConfError> {
@@ -1589,12 +1596,17 @@ mod no_progress_tests {
 
     /// zenoh's queue sends a reply and a `Final` by the congestion control of the QoS it carries, and
     /// pico's sends each as one that may not be dropped, as zenoh-pico's queryable does whatever its
-    /// query asked. Turned red by a profile that sends its answers the other's way.
+    /// query asked, so it drops none. Turned red by a profile that sends its answers the other's way, or
+    /// by an answer judged apart from how its queue sends it (`TxQueueConf::drops_answer`).
     #[test]
     fn each_profile_states_how_it_sends_an_answer() {
+        use crate::qos::CongestionControl::{Block, Drop};
         assert!(!TxQueueConf::upstream().answers_block);
         assert!(!zenoh_queue().answers_block);
         assert!(pico_queue().answers_block);
+        let drops = |queue: TxQueueConf| (queue.drops_answer(Drop), queue.drops_answer(Block));
+        assert_eq!(drops(zenoh_queue()), (true, false));
+        assert_eq!(drops(pico_queue()), (false, false));
     }
 
     /// Each queue drops what its session's `droppable` policy says: a best-effort message that

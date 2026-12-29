@@ -7,8 +7,9 @@
 //! such message would keep the two apart for as long as it is answered.
 //!
 //! The declarations are told at a pace (`declaration-sync-pacing`), so there is a time between the
-//! first of them and the end. A put that fits a frame goes on meanwhile; a longer one waits as one
-//! its link has no room for, on that link alone, and goes once the end left. The wait of one that may
+//! first of them and the end. A put that fits a frame goes on meanwhile; a longer one is kept for the
+//! end where the build keeps any (`final_first::kept`), and else waits as one its link has no room for,
+//! on that link alone, and goes once the end left. The wait of one that may
 //! not be dropped counts from there, or from when the link took no more of the declarations; one that
 //! may be waits its own from the call, and is dropped on that link past it. A question asked meanwhile is handed to its
 //! queryable once the end left, as the length of an answer is not known before it is made.
@@ -58,6 +59,13 @@ const LIVE: &str = "demo/live";
 /// A payload of some batches, short enough for a stand-in to rejoin, and longer than the session
 /// holds of an answer its link has no room for.
 const LONG: usize = 3_000;
+/// The payload of a put that waits for the end of the declarations: one of [`LONG`] bytes is kept for
+/// it where the build keeps any (`Session::keep_put`), and this one is longer than a link's store.
+const WAITS: usize = if cfg!(wz_keeps_puts) { 70_000 } else { LONG };
+
+// The puts kept for the end.
+#[cfg(wz_keeps_puts)]
+mod kept;
 
 /// A payload of `len` bytes, each told from its neighbours.
 fn payload(len: usize) -> Vec<u8> {
@@ -364,6 +372,17 @@ impl<L: CoopLinks + 'static> Late<L> {
         self.late.seen(|seen| seen.answers.clone())
     }
 
+    /// Whether the late peer's link carried `payload` whole as `late` says, and the other peer's,
+    /// where there is one, as `told` says: what is read of one longer than a stand-in rejoins.
+    fn carries(&self, payload: &[u8], late: bool, told: bool) -> bool {
+        let streams = self.sim.recorded_writes();
+        let whole =
+            |stream: &Vec<u8>, whole: bool| (carried(stream, payload) == payload.len()) == whole;
+        let mut newest = streams.iter().rev();
+        newest.next().is_some_and(|stream| whole(stream, late))
+            && (self.told.is_none() || newest.next().is_some_and(|stream| whole(stream, told)))
+    }
+
     /// Whether what the late peer heard of the program's puts is `late`, and the other peer, where
     /// there is one, `told`, each in its order.
     fn heard(&self, late: &[Vec<u8>], told: &[Vec<u8>]) -> bool {
@@ -550,11 +569,11 @@ fn a_long_put_goes_whole_behind_the_end_however_long_it_takes() {
         // The last two take as long as three hundred subscribers do, which a build's table may not hold.
         let congestion = CongestionControl::Block;
         for (subscribers, interval_ms, asks, len) in [
-            (2, INTERVAL_MS, false, LONG),
-            (15, INTERVAL_MS, true, LONG),
-            (16, INTERVAL_MS, false, LONG),
+            (2, INTERVAL_MS, false, WAITS),
+            (15, INTERVAL_MS, true, WAITS),
+            (16, INTERVAL_MS, false, WAITS),
             (30, INTERVAL_MS, false, 100_000),
-            (100, 3 * INTERVAL_MS, false, LONG),
+            (100, 3 * INTERVAL_MS, false, WAITS),
             (100, 3 * INTERVAL_MS, false, 100_000),
         ] {
             let case = format!("seed {seed:#x}: {subscribers}, {len} B");
@@ -629,7 +648,7 @@ fn a_long_blocking_put_waits_its_own_wait_for_room_past_the_end() {
             world
                 .sim
                 .room_for_one_write_at(LATE_AT, started + ends_us + after_us);
-            let long = payload(LONG);
+            let long = payload(WAITS);
             let answer = world.put(&long, CongestionControl::Block);
             let now_us = world.sim.clock().now_us();
             assert!(answer.is_err(), "{case}: {answer:?}");
@@ -657,7 +676,7 @@ fn a_long_blocking_put_waits_its_own_wait_for_room_past_the_end() {
             world.sim.give_room(LATE_AT);
             world.sim.rest(&world.engine);
             world.judged();
-            assert!(world.heard(&[], &[long]), "{case}");
+            assert!(world.carries(&long, false, true), "{case}");
         }
     });
 }
@@ -680,14 +699,13 @@ fn a_long_put_goes_whole_behind_the_end_of_a_link_that_came_back() {
         let declared = world.declared + QUERYABLES;
         let world = world.returned(seed, declared);
         let started = world.sim.clock().now_us();
-        let long = payload(LONG);
+        let long = payload(WAITS);
         assert_eq!(world.put(&long, CongestionControl::Block), Ok(0), "{case}");
         let took_us = world.sim.clock().now_us() - started;
         assert!(took_us > CLOSE_WAIT_US, "CONTROL: {case}: {took_us} us");
         world.sim.rest(&world.engine);
         world.judged();
-        let puts = [long];
-        assert!(world.heard(&puts, &puts), "{case}");
+        assert!(world.carries(&long, true, true), "{case}");
         #[cfg(feature = "link-facts")]
         assert_eq!(world.lost(), Some(0), "{case}");
     });
@@ -696,10 +714,12 @@ fn a_long_put_goes_whole_behind_the_end_of_a_link_that_came_back() {
 /// What holds a long put back from a peer whose link came back is the pace the declarations are told
 /// at and nothing else: the caller of a blocking one stands for the turns left, a hundred at an
 /// interval of 10 ms as at one of 1 ms, that of one that may be dropped for the put's own wait and no
-/// longer, after which it is dropped on that link alone, and neither for any time where they are told
-/// at once. Turned red by a droppable put whose wait begins anew with each declaration told
+/// longer, after which it is dropped on that link alone, but for one longer than any store of a build
+/// that keeps puts for the end, whose wait counts from there, and neither for any time where they are
+/// told at once. Turned red by a droppable put whose wait begins anew with each declaration told
 /// (`SendWait::waits_out_declarations`), by a put that waits for more than the end
-/// (`Session::rest_a_look`), or by one that waits where nothing is paced.
+/// (`Session::rest_a_look`), by one no store keeps dropped amid the turns
+/// (`SendWait::outlasts_declarations`), or by one that waits where nothing is paced.
 #[test]
 fn a_long_put_stands_for_the_turns_left_or_for_the_wait_of_a_drop() {
     const QUERYABLES: usize = 97;
@@ -720,11 +740,14 @@ fn a_long_put_stands_for_the_turns_left_or_for_the_wait_of_a_drop() {
                 let declared = world.declared + QUERYABLES;
                 let world = world.link_back(declared);
                 let started = world.sim.clock().now_us();
-                let long = payload(LONG);
+                let long = payload(WAITS);
                 assert_eq!(world.put(&long, congestion), Ok(0), "{case}");
                 let took_us = world.sim.clock().now_us() - started;
                 let turns_us = interval_ms.map_or(0, |ms| (declared as u64 - 1) * ms * 1_000);
-                let dropped = congestion == CongestionControl::Drop && turns_us > DROP_WAIT_US;
+                // One no store keeps waits its own wait from the end.
+                let dropped = cfg!(not(wz_keeps_puts))
+                    && congestion == CongestionControl::Drop
+                    && turns_us > DROP_WAIT_US;
                 let (least_us, most_us) = if dropped {
                     (DROP_WAIT_US, DROP_WAIT_US + LOOK_US)
                 } else {
@@ -738,9 +761,7 @@ fn a_long_put_stands_for_the_turns_left_or_for_the_wait_of_a_drop() {
                 );
                 world.to_the_end();
                 world.judged();
-                let (puts, none) = ([long], []);
-                let late: &[Vec<u8>] = if dropped { &none } else { &puts };
-                assert!(world.heard(late, &puts), "{case}");
+                assert!(world.carries(&long, !dropped, true), "{case}");
                 #[cfg(feature = "link-facts")]
                 assert_eq!(world.lost(), Some(u64::from(dropped)), "{case}");
             }
@@ -752,8 +773,8 @@ fn a_long_put_stands_for_the_turns_left_or_for_the_wait_of_a_drop() {
 /// link takes each of them: it is dropped then on that link alone, which counts it lost once, and
 /// reaches the peer told whole at once; its caller is told where no other link took it and its
 /// profile tells. With no wait stated it stands for no time, and one whose wait the end comes within
-/// goes whole behind it. The link stands, its declarations go on in their turns, and a put after the
-/// end reaches both. Turned red by a wait that begins anew with each declaration told
+/// goes whole behind it, as every one does where the link keeps it for the end. The link stands, its
+/// declarations go on in their turns, and a put after the end reaches both. Turned red by a wait that begins anew with each declaration told
 /// (`SendWait::waits_out_declarations`), by a drop on every link, or by a loss no link counts.
 #[test]
 fn a_long_put_that_may_be_dropped_waits_its_own_wait_amid_the_declarations() {
@@ -775,7 +796,9 @@ fn a_long_put_that_may_be_dropped_waits_its_own_wait_amid_the_declarations() {
                             ..scene(subscribers)
                         },
                     );
-                    let dropped = subscribers > 1;
+                    // One the link's store keeps waits for nothing.
+                    let kept = cfg!(wz_keeps_puts);
+                    let dropped = subscribers > 1 && !kept;
                     let started = world.sim.clock().now_us();
                     let told_at = world.told_at(1);
                     let long = payload(LONG);
@@ -793,10 +816,12 @@ fn a_long_put_that_may_be_dropped_waits_its_own_wait_amid_the_declarations() {
                             "{case}: {took_us} us"
                         );
                         assert!(!world.ended(), "CONTROL: {case}: amid the declarations");
+                    } else if kept {
+                        assert_eq!(took_us, 0, "{case}");
                     } else {
                         assert!(took_us < drop_wait_us, "{case}: {took_us} us");
                     }
-                    if !alone && drop_wait_us != 0 {
+                    if !alone && !kept && drop_wait_us != 0 {
                         let told_us = told_at.get().map(|at| at - started);
                         assert!(
                             told_us.is_some_and(|us| us <= INTERVAL_MS * 1_000),
@@ -837,7 +862,7 @@ fn a_long_blocking_put_outlasts_turns_further_apart_than_its_own_wait() {
             },
         );
         let started = world.sim.clock().now_us();
-        let long = payload(LONG);
+        let long = payload(WAITS);
         let answer = world.put(&long, CongestionControl::Block);
         assert_eq!(answer, Ok(0), "seed {seed:#x}");
         let took_us = world.sim.clock().now_us() - started;
@@ -848,8 +873,7 @@ fn a_long_blocking_put_outlasts_turns_further_apart_than_its_own_wait() {
         );
         world.sim.rest(&world.engine);
         world.judged();
-        let puts = [long];
-        assert!(world.heard(&puts, &puts), "seed {seed:#x}");
+        assert!(world.carries(&long, true, true), "seed {seed:#x}");
         #[cfg(feature = "link-facts")]
         assert_eq!(world.lost(), Some(0), "seed {seed:#x}");
     });
@@ -875,7 +899,7 @@ fn a_long_blocking_put_waits_for_a_peer_that_takes_the_declarations_slowly() {
         world
             .sim
             .room_again_at(LATE_AT, started + (writes + 1) * TAKES_EVERY_US);
-        let long = payload(LONG);
+        let long = payload(WAITS);
         let answer = world.put(&long, CongestionControl::Block);
         assert_eq!(answer, Ok(0), "seed {seed:#x}");
         let took_us = world.sim.clock().now_us() - started;
@@ -885,8 +909,7 @@ fn a_long_blocking_put_waits_for_a_peer_that_takes_the_declarations_slowly() {
         );
         world.sim.rest(&world.engine);
         world.judged();
-        let puts = [long];
-        assert!(world.heard(&puts, &puts), "seed {seed:#x}");
+        assert!(world.carries(&long, true, true), "seed {seed:#x}");
     });
 }
 
@@ -920,7 +943,7 @@ fn a_long_blocking_put_waits_for_a_client_that_takes_what_it_asked_nothing_of_sl
         world
             .sim
             .room_again_at(LATE_AT, started + (writes + 1) * TAKES_EVERY_US);
-        let long = payload(LONG);
+        let long = payload(WAITS);
         let answer = world.put(&long, CongestionControl::Block);
         assert_eq!(answer, Ok(0), "seed {seed:#x}");
         let took_us = world.sim.clock().now_us() - started;
@@ -935,8 +958,7 @@ fn a_long_blocking_put_waits_for_a_client_that_takes_what_it_asked_nothing_of_sl
             "CONTROL: seed {seed:#x}: each told"
         );
         world.judged();
-        let puts = [long];
-        assert!(world.heard(&puts, &puts), "seed {seed:#x}");
+        assert!(world.carries(&long, true, true), "seed {seed:#x}");
     });
 }
 
@@ -978,7 +1000,7 @@ fn a_long_blocking_put_ends_at_its_own_wait_where_the_declarations_stop() {
                     ..scene(100)
                 },
             );
-            let long = payload(LONG);
+            let long = payload(WAITS);
             let started = world.sim.clock().now_us();
             world.sim.withhold_room(LATE_AT);
             let answer = world.put(&long, CongestionControl::Block);
@@ -997,7 +1019,7 @@ fn a_long_blocking_put_ends_at_its_own_wait_where_the_declarations_stop() {
             world.sim.give_room(LATE_AT);
             world.to_the_end();
             world.judged();
-            assert!(world.heard(&[], &[long]), "seed {seed:#x}");
+            assert!(world.carries(&long, false, true), "seed {seed:#x}");
         }
     });
 }
@@ -1020,14 +1042,13 @@ fn a_put_that_waits_for_the_end_keeps_the_other_links_alive() {
             },
         );
         let started = world.sim.clock().now_us();
-        let long = payload(LONG);
+        let long = payload(WAITS);
         assert_eq!(world.put(&long, CongestionControl::Block), Ok(0));
         let took_ms = (world.sim.clock().now_us() - started) / 1_000;
         assert!(took_ms > LEASE_MS, "CONTROL: {took_ms} ms");
         world.sim.keeps_alive(0, started, LEASE_MS);
         world.sim.rest(&world.engine);
         world.judged();
-        let puts = [long];
-        assert!(world.heard(&puts, &puts), "seed {seed:#x}");
+        assert!(world.carries(&long, true, true), "seed {seed:#x}");
     });
 }
