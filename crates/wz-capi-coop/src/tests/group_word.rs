@@ -414,6 +414,13 @@ impl Group {
         }
     }
 
+    /// How many tokens the session holds on the key.
+    fn rows_of(&self, key: usize) -> usize {
+        let (_, tokens, _) = self.session.group_print();
+        let holds = |(_, held, holds, _): &&(u64, String, bool, bool)| *holds && held == KEYS[key];
+        tokens.iter().filter(holds).count()
+    }
+
     /// Whether each thing told since is one the contract has.
     fn judges(&mut self, mut own: [usize; 2]) -> Result<(), String> {
         let told = self.told.lock().unwrap()[self.seen..].to_vec();
@@ -423,8 +430,7 @@ impl Group {
             let key = KEYS.iter().position(|held| *held == key).unwrap();
             self.alive[key] = alive;
             if alive {
-                let says = |node: &&Node| node.tokens.iter().any(|t| t.1 == key);
-                if self.puts[key] == 0 && self.nodes.iter().filter(says).count() < 2 {
+                if self.puts[key] == 0 && self.rows_of(key) < 2 {
                     return Err("alive again and not gone between".to_owned());
                 }
                 self.puts[key] = self.puts[key].saturating_sub(1);
@@ -443,7 +449,7 @@ impl Group {
                 if own[key] != 0 {
                     // A token its node takes back is told gone whoever else says its key.
                     own[key] -= 1;
-                    self.alive[key] = (0..NODES).any(heard);
+                    self.alive[key] = self.rows_of(key) != 0;
                 } else if (0..NODES).any(heard) {
                     return Err("gone while a node that stands holds it".to_owned());
                 } else {

@@ -775,10 +775,14 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 }
                 // Its node holds one of the two by that id: the one it said at `to` since it came
                 // there, or, where it said that one before, which is not known until it answers.
-                let goes_on = match own {
+                let goes_on = match own.map(|own| own.said.unheard()) {
                     None => goes_on,
-                    Some(own) if !own.said.unheard() => continue,
-                    Some(_) => match self.free_id(keys, kind, to) {
+                    Some(false) => continue,
+                    Some(true) if !row.said.unheard() => {
+                        self.set_aside(keys, kind, goes_on);
+                        goes_on
+                    }
+                    Some(true) => match self.free_id(keys, kind, to) {
                         Some(free) => free,
                         None => continue,
                     },
