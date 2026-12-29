@@ -330,7 +330,8 @@ struct Rig<const S: usize> {
 }
 
 fn hex_of(zid: u8) -> String {
-    wz_session_core::zid_hex::zid_to_zenoh_hex(&[zid; 4])
+    // An id of equal bytes, none of them below 0x10, reads the same from either end.
+    format!("{zid:02x}").repeat(4)
 }
 
 fn rig<const S: usize>(s: &'static Statics<S>, link: LinkRef, zid: u8, port: u16) -> Rig<S> {

@@ -4437,14 +4437,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether the send just refused is its owner's to make again: refused for want of room, which
     /// the owner has yet to read ([`Self::take_room_refused`]). Never where every send ends in its
-    /// call.
+    /// call, nor where the link holds the query until its answers left (`wz_requests_stay`): the
+    /// dispatch that made the reply makes it again, and is told so by the reply's own answer.
     fn owner_comes_back(&self) -> bool {
-        #[cfg(feature = "alloc")]
+        #[cfg(all(feature = "alloc", not(wz_requests_stay)))]
         {
             !R::SENDS_END_IN_CALL
                 && crate::runtime_cell::FlagCell::load(&self.room_refused, Ordering::Relaxed)
         }
-        #[cfg(not(feature = "alloc"))]
+        #[cfg(any(not(feature = "alloc"), wz_requests_stay))]
         {
             false
         }
