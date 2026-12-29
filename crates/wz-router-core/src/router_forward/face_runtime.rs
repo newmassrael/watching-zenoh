@@ -97,6 +97,17 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
         }
     }
 
+    /// How an id the face's peer sent that no declaration names is read: as the link said when the
+    /// face registered, but in no dictionary once the peer's declarations showed that it numbers keys
+    /// of its own (`FaceKeyForm::hear_key_declared`).
+    pub(super) fn key_table_reading(&self) -> wz_session_core::driver_loop::KeyTableReading {
+        #[cfg(feature = "shared-key-ids")]
+        if self.key_form.numbers_own() {
+            return self.key_table.with_dictionary(false);
+        }
+        self.key_table
+    }
+
     /// The face's id and where its row lies, for whoever is to find it in the tables again.
     pub(super) fn place(&self) -> FaceRowRef {
         FaceRowRef {

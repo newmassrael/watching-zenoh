@@ -23317,10 +23317,7 @@ mod retraction_naming {
         actions.install_link_keys(keys(KeyWireForm::Declared).agreed());
         assert!(actions.keeps_together(8), "CONTROL");
         actions.install_link_keys(keys(KeyWireForm::Shared));
-        assert!(
-            actions.keeps_together(8),
-            "CONTROL: a peer that told of none"
-        );
+        assert!(!actions.keeps_together(8), "a peer that told of none");
         for form in [KeyWireForm::Shared, KeyWireForm::Literal] {
             actions.install_link_keys(keys(form).agreed());
             assert!(!actions.keeps_together(8), "{form:?}");

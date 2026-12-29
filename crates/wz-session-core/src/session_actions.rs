@@ -18370,6 +18370,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Take the peer's declaration of `key` under `id`, by which a peer vouched for shows that it
+    /// numbers keys of its own (`crate::shared_key_ids::LinkKeys::hear_key_declared`): the reading
+    /// of the link's records from the next one on where it does, `None` where nothing moved.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn hear_key_declared(
+        &self,
+        id: crate::wire_id::ExprId,
+        key: &str,
+    ) -> Option<crate::driver_loop::KeyTableReading> {
+        if !self.with_facts(|facts| facts.link_keys.hear_key_declared(id, key)) {
+            return None;
+        }
+        crate::diag_warn!(
+            target: crate::diag::LINK_TARGET,
+            "{} declared a key of its own under an id of the dictionary: the link reads no id in \
+             the dictionary and names its keys whole",
+            crate::diag::PeerId(self.peer_session_zid().as_deref())
+        );
+        Some(self.key_table_reading())
+    }
+
     /// Whether the peer announced the key table the build was made with
     /// (`Self::admit_peer_key_table`): `false` until an Init that did is admitted.
     #[cfg(feature = "static-key-ids")]

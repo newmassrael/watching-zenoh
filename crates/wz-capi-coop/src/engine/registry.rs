@@ -2026,6 +2026,31 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         came
     }
 
+    /// The key face `face`'s peer declared by `declare`, a key's Declare its tables took
+    /// (`Self::dispatch_key_declare`), handed to `hear` with its id: where that says how the peer's
+    /// ids are read from here on, the tables read them so and are marked written. Whether it did.
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    pub(super) fn read_key_declared(
+        &mut self,
+        face: HeldFace,
+        declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+        hear: &mut dyn FnMut(
+            wz_session_core::wire_id::ExprId,
+            &str,
+        ) -> Option<wz_session_core::driver_loop::KeyTableReading>,
+    ) -> bool {
+        let Some(set) = self.faces.set_mut(face) else {
+            return false;
+        };
+        let Some(reading) = set.peer.key_declared(declare, hear).flatten() else {
+            return false;
+        };
+        core::hint::cold_path();
+        set.follow_link(IterationEvent::KeyTable(reading));
+        self.matching.wrote();
+        true
+    }
+
     /// What a face's legs and the gets' rows take of `record`, a reply lent where its frame lies: a
     /// ResponseFinal ends its leg at the last its face owes, and then that leg of its get's row, as
     /// a DeclFinal ends a snapshot's (`Self::dispatch_declare_record`).
