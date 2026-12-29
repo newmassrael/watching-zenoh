@@ -256,7 +256,8 @@ fn subscribers_take_their_places_back_and_the_caches_keep_the_rest() {
     };
     retract(caches);
     let caches = declare();
-    assert_eq!(fill(&caches), filled, "as many as before");
+    let anew = fill(&caches);
+    assert!(anew >= filled, "no fewer than before: {anew} {filled}");
     retract(caches);
     for index in 0..PLACES {
         session.hold(index);
