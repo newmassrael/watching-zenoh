@@ -7281,6 +7281,7 @@
 # key opens nothing, an endpoint of no key is refused at the open, and each end reads the
 # dialler's address as its link names it (`connectivity`).
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489" = "wz-capi-pico|hook|files::dtls_coop_roundtrip::|"
+"wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 config-policy" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 connectivity" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 link-dtls" = ""
 "wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 object-pool" = ""
