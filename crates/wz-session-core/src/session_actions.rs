@@ -736,6 +736,15 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// the layer ([`Self::set_app_wake_deadline_ms`]), read by the link's timers with its other
     /// deadlines into the link's due, the one word a wait reads.
     app_wake_deadline_ms: AtomicU64,
+    /// When the peer last declared something while its sync was not over
+    /// ([`crate::declaration_sync::went_quiet`]): the milliseconds since the establishment, held
+    /// at the most the word holds, and 0 for never. Reset with `peer_declarations_final`.
+    #[cfg(feature = "alloc")]
+    peer_declared_ms: core::sync::atomic::AtomicU32,
+    /// How many numbers of the peer's reliable channels were jumped over on this link, for the
+    /// line that tells it (`Self::tell_missing`). Reset with `peer_declarations_final`.
+    #[cfg(feature = "log")]
+    rx_numbers_missing: core::sync::atomic::AtomicU32,
     /// R248 — monotonic outbound liveliness `token_id` allocator.
     /// Mirrors zenoh-pico's `_z_get_entity_id`
     /// (`vendor/zenoh-pico/src/net/liveliness.c:58` — the entity-id
@@ -1090,15 +1099,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// with `peer_declarations_final`.
     #[cfg(feature = "alloc")]
     peer_sync_bits: AtomicU8,
-    /// When the peer last declared something while its sync was not over
-    /// ([`crate::declaration_sync::went_quiet`]): the milliseconds since the establishment, held
-    /// at the most the word holds, and 0 for never. Reset with `peer_declarations_final`.
-    #[cfg(feature = "alloc")]
-    peer_declared_ms: core::sync::atomic::AtomicU32,
-    /// How many numbers of the peer's reliable channels were jumped over on this link, for the
-    /// line that tells it (`Self::tell_missing`). Reset with `peer_declarations_final`.
-    #[cfg(feature = "log")]
-    rx_numbers_missing: core::sync::atomic::AtomicU32,
     /// Whether the session's transport was closed whole rather than lost with its link
     /// ([`SessionLinkActions::note_closed_whole`]): which of upstream's two ends a face's
     /// departure is. Cleared by [`SessionLinkActions::reset_for_reopen`]. Only a build whose
@@ -7184,8 +7184,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::tx_queue_shape`] over the batch `batch`, the link's negotiated one as read by the
-    /// caller. A write that waits for its stream to begin a frame waits within what the lease
-    /// leaves ([`Self::lease_left_us`]), as any blocking send does.
+    /// caller. A write that waits for its stream waits within what the lease leaves
+    /// ([`Self::lease_left_us`]), as any blocking send does.
     fn tx_queue_shape_over(&self, batch: usize) -> crate::link::TxQueueShape {
         let mut shape = self.params.tx_queue.shape(
             self.negotiated_qos(),
@@ -7193,8 +7193,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.params.effective_batch_size() as usize,
             self.keepalive_interval_ms().saturating_mul(1_000),
         );
-        let begin_wait_us = &mut shape.pipeline.begin_wait_us;
-        *begin_wait_us = self.lease_left_us().min(*begin_wait_us);
+        let write_wait_us = &mut shape.pipeline.write_wait_us;
+        *write_wait_us = self.lease_left_us().min(*write_wait_us);
         shape
     }
 
@@ -7639,6 +7639,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = of;
             false
         }
+    }
+
+    /// A count that moves with each frame and fragment of a message the link takes, and wraps: what
+    /// says of a link whose stack counts nothing of its peer that the peer still reads.
+    #[inline(never)]
+    pub fn frames_numbered(&self) -> u32 {
+        self.tx.conduits.numbered() as u32
     }
 
     /// How many fragments left of the chain a send place of this session keeps for `sender`
@@ -13812,7 +13819,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let owed = self.link.tx.is_paced();
         #[cfg(not(feature = "fragment-pacing"))]
         let owed = false;
-        #[cfg(wz_link_keeps)]
+        #[cfg(wz_step_offers)]
         let owed = owed || self.tx.conduits.kept();
         if owed {
             sink.sends(true, crate::thin_call::Step::new(&mut || self.offer_kept()));
@@ -13828,11 +13835,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Offer each batch a conduit keeps because its link had no room to begin it, under that
     /// conduit's lock taken only if free: what the drive does once its link may have written
     /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered
-    /// so since, and nothing in a build whose links' places keep no batch.
+    /// so since, and nothing in a build whose links' places keep no batch and whose sends end in
+    /// their call.
     pub fn offer_kept(&self) {
         #[cfg(feature = "fragment-pacing")]
         self.pace_link();
-        #[cfg(wz_link_keeps)]
+        #[cfg(wz_step_offers)]
         self.route().offer_kept();
     }
 
@@ -18422,6 +18430,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.reached_session()
     }
 
+    /// When this link last heard its peer, on the session's clock in milliseconds: its last receipt,
+    /// or its establishment where that is later. What the link's lease counts from, kept past the
+    /// session's end; `None` before the establishment.
+    pub fn heard_at_ms(&self) -> Option<u64> {
+        word_stamp(self.link.stamps.heard())
+    }
+
     /// The lease this link is let go for once its peer is quiet, in milliseconds: the one the
     /// peer's Open said, longer or shorter than the link's own, as a peer paces what it sends by
     /// the lease it said (`io/zenoh-transport/src/unicast/establishment/open.rs` @
@@ -21448,6 +21463,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.peer_sync_bits
                 .fetch_and(!SYNC_NOT_PEER, Ordering::AcqRel);
         }
+    }
+
+    /// Whether the session's link brings each message its peer sends once
+    /// ([`LinkKind::brings_each_once`](crate::link::LinkKind::brings_each_once)): what makes a
+    /// declaration that did not arrive one the peer did not make.
+    #[cfg(feature = "codec-frame")]
+    pub fn brings_each_once(&self) -> bool {
+        self.link.brings_each_once()
     }
 
     /// Whether this node accepted the link, as the establishment it ran says

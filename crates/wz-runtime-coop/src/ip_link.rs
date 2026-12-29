@@ -646,6 +646,10 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.read_ahead()
     }
 
+    fn loses_untold(&self) -> bool {
+        self.0.loses_untold()
+    }
+
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         self.0.close_turn(now_us)
     }

@@ -445,6 +445,8 @@ struct CountingLink {
     promises_one: AtomicBool,
     /// Whether the link drops each write for want of room, writing nothing.
     refuses: AtomicBool,
+    /// Whether the rest of a frame waits in the link for the session's next send.
+    rest: AtomicBool,
     /// The bytes of each write the link took, in order.
     frames: std::sync::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
     /// Each receive pool the session told the link to keep, in order.
@@ -467,6 +469,10 @@ struct CountingLink {
 }
 
 impl BoxedLinkDriver for CountingLink {
+    fn leaves_rest(&self) -> bool {
+        self.rest.load(Ordering::SeqCst)
+    }
+
     fn tx_slot_acquire(
         &self,
         want: usize,
@@ -2607,13 +2613,12 @@ fn an_established_links_close_waits_the_keep_alive_interval() {
     );
 }
 
-/// An established link's write waits for its stream to begin a frame as long as a blocking send
-/// waits for room: within what the lease leaves the link's KeepAlive, and no longer than a shorter
-/// `wait_before_close`. A frame begun is waited for that `wait_before_close` whole, whose end is the
-/// link's. Turned red by a wait to begin that reads no lease, or by one of a begun frame that does
+/// An established link's write waits for its stream as long as a blocking send waits for room:
+/// within what the lease leaves the link's KeepAlive, and no longer than a shorter
+/// `wait_before_close`. Turned red by a wait that reads no lease
 /// (`SessionLinkActions::tx_queue_shape`).
 #[test]
-fn an_established_links_write_waits_to_begin_within_what_the_lease_leaves() {
+fn an_established_links_write_waits_within_what_the_lease_leaves() {
     for wait_before_close_us in [crate::session_init_params::WAIT_BEFORE_CLOSE_US, 1_000] {
         let mut params = params();
         params.tx_queue.wait_before_close_us = wait_before_close_us;
@@ -2633,11 +2638,8 @@ fn an_established_links_write_waits_to_begin_within_what_the_lease_leaves() {
         );
         let pipeline = actions.tx_queue_shape().pipeline;
         assert_eq!(
-            [pipeline.begin_wait_us, pipeline.write_wait_us],
-            [
-                wait_before_close_us.min(actions.lease_left_us()),
-                wait_before_close_us
-            ]
+            pipeline.write_wait_us,
+            wait_before_close_us.min(actions.lease_left_us())
         );
     }
 }
@@ -12609,6 +12611,27 @@ mod link_stamps {
         let interval = actions.keepalive_interval_ms();
         assert_eq!(check(interval), K::Emitted, "the next tick was silent");
         super::assert_own_door(&link, 1);
+    }
+
+    /// A frame whose rest waits in its link is no speech in its tick: the tick ends in the KeepAlive
+    /// that writes the rest on, and one the link has no room for behind the rest is tried again at
+    /// the next turn. CONTROL: a tick whose frame left no rest ends in none. Turned red by a tick
+    /// that reads the hand-over alone (`crate::drive::judge_keepalive`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_tick_whose_frame_left_a_rest_owes_its_keepalive() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use core::sync::atomic::Ordering::SeqCst;
+        for (rest, ends) in [(false, K::WithinInterval), (true, K::Emitted)] {
+            let (actions, link, interval) = keeping_alive();
+            let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+            actions.link.tx.transmitted.mark();
+            link.rest.store(rest, SeqCst);
+            link.refuses.store(true, SeqCst);
+            assert_eq!(check(interval), K::WithinInterval, "no room, rest {rest}");
+            link.refuses.store(false, SeqCst);
+            assert_eq!(check(interval + 1), ends, "the next turn, rest {rest}");
+        }
     }
 
     /// A tick the line was silent in ends in one keepalive, at its end and not before, and that
