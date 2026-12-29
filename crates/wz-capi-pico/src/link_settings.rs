@@ -1315,7 +1315,7 @@ mod tests {
         };
         assert_eq!(state(&mut cfg, DIAL, &counted), ZEXT_ERR_UNSUPPORTED);
         let node = crate::zid::z_id_t { id: [7; 16] };
-        let mut state_node = |raw: &zext_link_settings_t| {
+        let state_node = |raw: &zext_link_settings_t| {
             let mut other = config(false);
             // SAFETY: a live config, a zid and a whole statement.
             unsafe { zext_config_set_node_settings(&mut loaned(&mut other), &node, raw) }
