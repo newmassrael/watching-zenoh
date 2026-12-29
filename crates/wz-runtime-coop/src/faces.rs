@@ -923,8 +923,26 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// to the last link goes with it, not made, and a change left during the hold is made as it
     /// lets go ([`Self::let_go`]).
     fn taken_for_another(&self) -> PlaceHold<'_, K, InPlace<P>> {
-        let (held, _left_to_the_last) = self.place.hold_place_noted();
+        let (held, left_to_the_last) = self.place.hold_place_noted();
+        self.keep_tell(left_to_the_last);
         held
+    }
+
+    /// Of `left`, what was left to the link of a place that passes to another link or to none, leave
+    /// the tell again with the holder that let the rest go, the caller: who left it waits for the
+    /// place and not for the link, and nothing else wakes it.
+    #[inline(always)]
+    fn keep_tell(&self, left: u8) {
+        if Self::TELLS && left & NEXT_TELL != 0 {
+            let _held = self.place.leave_held(NEXT_TELL);
+        }
+    }
+
+    /// Let what was left to the link of the place `held` holds go with it, but a tell
+    /// ([`Self::keep_tell`]).
+    #[inline(always)]
+    fn forget_left(&self, held: &PlaceHold<'_, K, InPlace<P>>) {
+        self.keep_tell(PlaceHold::take_notes(held));
     }
 
     /// Give a place that holds no parts the reader of its row's links, `reader`, so a tell left
@@ -959,7 +977,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// last link so far goes with it.
     #[inline(always)]
     fn fill_held(&self, held: &mut PlaceHold<'_, K, InPlace<P>>, make: impl FnOnce() -> P) {
-        PlaceHold::take_notes(held);
+        self.forget_left(held);
         self.facts.clear();
         **held = InPlace::Parts(make());
     }
@@ -968,7 +986,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// the link go with it, and what was left to it; the place keeps the parts' reader.
     pub fn take(&self) -> Option<P> {
         let mut held = self.taken_for_another();
-        PlaceHold::take_notes(&held);
+        self.forget_left(&held);
         self.facts.clear();
         let parts = Self::parts_go(&mut held);
         self.let_go(held);
@@ -1391,9 +1409,9 @@ impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
 
     /// Let go of the parts the place holds, as the last link goes: dropped where they lie, under
     /// the hold, so a part whose drop tried the place would find it held. The facts of the link go
-    /// with it, and what was left to it.
+    /// with it, and what was left to it but a tell, which wakes the reader as the hold lets go.
     pub fn empty(&mut self) {
-        PlaceHold::take_notes(&self.hold);
+        self.site.forget_left(&self.hold);
         self.site.facts.clear();
         let place: &mut InPlace<P> = &mut self.hold;
         drop(FaceSite::<K, P>::parts_go(place));
@@ -12195,6 +12213,37 @@ mod tests {
         site.hold_for_placing().empty();
         assert!(!holds_read_parts(&site), "the placing let the parts go");
         assert_eq!(wakes_of_a_tell_on_the_empty_place(&site, &told), 1);
+    }
+
+    /// A tell left while a placing holds the place wakes the reader as the placing lets go, once,
+    /// though the placing let the link go or put another in meanwhile: what waits for the place, a
+    /// close's walk or the thread that keeps the groups, is told by nothing else. CONTROL: a let go
+    /// of the parts left in the same hold is not made of the link put in after. Turned red by a
+    /// placing that lets a tell go with what was left to the last link (`FaceSite::forget_left`).
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_tell_outlives_the_link_a_placing_lets_go_of_or_replaces() {
+        for (empties, fills) in [(true, false), (false, true), (true, true)] {
+            let told = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+            let wakes = || told.0.load(Ordering::SeqCst);
+            let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+            assert!(site.hold(read_parts(&told)).is_none());
+            let mut placing = site.hold_for_placing();
+            assert!(site.tell_reader_if_held(), "CONTROL: the place is held");
+            site.empty_parts_or_next();
+            if empties {
+                placing.empty();
+            }
+            if fills {
+                placing.fill(|| read_parts(&told));
+            }
+            assert_eq!(wakes(), 0, "nothing told while the placing holds the place");
+            drop(placing);
+            assert_eq!(wakes(), 1, "empties {empties}, fills {fills}");
+            assert_eq!(holds_read_parts(&site), fills, "CONTROL");
+            drop(site.hold_send());
+            assert_eq!(wakes(), 1, "a tell made once is not made again");
+        }
     }
 
     /// The parts taken out as the face goes leave the place the reader they gave, and a place

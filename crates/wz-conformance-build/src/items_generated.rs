@@ -303,7 +303,6 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         4096,
     ),
     ("HELD_SESSIONS", "WZ_LIMIT_HELD_SESSIONS", 4),
-    ("CALLBACK_THREADS", "WZ_LIMIT_CALLBACK_THREADS", 8),
     ("ENGINE_ROWS", "WZ_LIMIT_ENGINE_ROWS", 256),
     (
         "HELD_COMMITTED_SLOTS",
