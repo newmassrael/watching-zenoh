@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A link read ahead by a send that waits for its room, in a build of one thread: nothing else
-//! reads what the peer sends while the send waits, and the peer may leave meanwhile. What the wait
-//! reads stays in the link's buffer, behind what it holds, for the link's next receive, and is
-//! looked through for the peer's Close and no further, as the callbacks the rest may run are the
-//! program's, which is inside its own send.
+//! A link read ahead by a send that waits for its room where nothing else reads what the peer sends
+//! meanwhile: a build of one thread, and a send made in a callback of the thread that reads the
+//! link. What the wait reads stays in the link's buffer, behind what it holds, for the link's next
+//! receive, and is looked through for the peer's Close and no further, as the callbacks the rest may
+//! run are the program's, which is inside its own send. So is what it reads while the session holds a
+//! unit of the buffer, the one the callback was handed: it lies behind that unit, and moves nothing.
 //!
 //! The wait may be the link's own ([`super::in_call`], or [`super::rest`] for a session of one link)
 //! or the session's over its links (`SessionDatagramLink::read_ahead`). Input is waited for beside
@@ -36,9 +37,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Look for the peer's Close among the whole batches the link holds, for a send that waits for
     /// its stream's room, what the stream holds read behind them first where `reads`: what the
-    /// read found, or the failure of a link whose peer left. None is read while the session is
-    /// handed a batch of the buffer, nor where the buffer is full, the pool has none, or the link
-    /// reads through or in places of the stream's own. A Close behind another message of its batch,
+    /// read found, or the failure of a link whose peer left. None is read where the buffer is full,
+    /// the pool has none, or the link reads through or in places of the stream's own. A Close behind another message of its batch,
     /// or in a batch written compressed or framed for a serial line, is the next receive's to find.
     // Cold and apart: a send reaches it only to wait.
     #[cold]
@@ -49,10 +49,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // such a stream is read before the wait too.
         let posts = socket.completes_into_buffer();
         let reads = reads || posts;
-        if self.rx.out.get()
-            || self.reads_in_place()
-            || (!reads && self.rx.spent.get() == self.rx.held.get())
-        {
+        if self.reads_in_place() || (!reads && self.rx.spent.get() == self.rx.held.get()) {
             return Ok(Ahead::Shut);
         }
         #[cfg(feature = "handshake-sieve")]
@@ -62,6 +59,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         #[cfg(feature = "ws")]
         if self.framing().opening() {
             return Ok(Ahead::Shut);
+        }
+        if self.rx.out.get() {
+            return self.look_behind_unit(reads);
         }
         let Ok(mut reading) = self.rx.reading.try_borrow_mut() else {
             return Ok(Ahead::Shut);
@@ -109,7 +109,93 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.rx.held.set(held);
         let first = self.front_of(bytes, start, held, false);
         self.rx.behind.set(Behind::after(Some(first), more));
-        let (mut at, mut unit) = (start, first);
+        self.look_for_leaving(bytes, start, held, first)?;
+        // As the receive leaves it: a pool's buffer that holds nothing of the link's goes back.
+        if pooled && start == held {
+            self.rx.spent.set(0);
+            self.rx.held.set(0);
+            buf.idle();
+        }
+        Ok(match read {
+            Some(_) => Ahead::Added,
+            None if asked == 0 => Ahead::Shut,
+            None => Ahead::Quiet,
+        })
+    }
+
+    /// [`Self::look_ahead`] of a link whose session holds a unit of the buffer, which a callback may
+    /// read yet: what is read lies behind all the buffer holds, and no byte before it is moved or
+    /// written. The session done with the unit, the front behind it is read anew (`Self::unit_over`).
+    fn look_behind_unit(&self, reads: bool) -> Result<Ahead, SocketFault> {
+        let Ok(mut reading) = self.rx.reading.try_borrow_mut() else {
+            return Ok(Ahead::Shut);
+        };
+        let Reading { buf, right } = &mut *reading;
+        let (start, mut held) = (self.rx.spent.get(), self.rx.held.get());
+        let Some(room) = buf.behind(held) else {
+            return Ok(Ahead::Shut);
+        };
+        let asked = room.len();
+        let read = match asked {
+            0 => None,
+            _ if reads => self.stream_socket().try_read_by(right.lend(), room)?,
+            _ => None,
+        };
+        if let Some(got) = read {
+            if got == 0 {
+                return Err(SocketFault::PEER_LEFT);
+            }
+            held = held.saturating_add(got);
+            self.rx.held.set(held);
+            self.rx.behind.set(match got == asked {
+                true => Behind::PartMore,
+                false => Behind::Part,
+            });
+        }
+        // Where a framing does not say so at its unit's head, a Close behind it is the next
+        // receive's to find.
+        let ends = buf
+            .held_from(start)
+            .and_then(|unit| self.unit_ends(unit))
+            .map(|used| start.saturating_add(used));
+        if let Some(ends) = ends {
+            if let Some(behind) = buf.behind(ends) {
+                let held = held.saturating_sub(ends);
+                let first = self.front_of(behind, 0, held, false);
+                self.look_for_leaving(behind, 0, held, first)?;
+            }
+        }
+        Ok(match read {
+            Some(_) => Ahead::Added,
+            None if asked == 0 => Ahead::Shut,
+            None => Ahead::Quiet,
+        })
+    }
+
+    /// Where the unit at the front of `unit` ends, as its head says it, of a framing whose head is
+    /// the length of the batch behind it.
+    fn unit_ends(&self, unit: &[u8]) -> Option<usize> {
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            let prefix = unit.first_chunk::<LEAN_LENGTH_BYTES>()?;
+            return Some(lean_length(*prefix).saturating_add(LEAN_LENGTH_BYTES));
+        }
+        let prefix = unit.first_chunk::<STREAM_BATCH_LENGTH_BYTES>()?;
+        let length = usize::from(u16::from_le_bytes(*prefix));
+        self.framing()
+            .length_prefixed()
+            .then_some(length.saturating_add(STREAM_BATCH_LENGTH_BYTES))
+    }
+
+    /// Look through the whole batches of `bytes[at..held]`, the first of them `unit`, for the peer's
+    /// leaving: its Close leading a batch, or its end inside the framing.
+    fn look_for_leaving(
+        &self,
+        bytes: &mut [u8],
+        mut at: usize,
+        held: usize,
+        mut unit: Front,
+    ) -> Result<(), SocketFault> {
         loop {
             at = match unit {
                 Front::Skip(used) if used > 0 => at.saturating_add(used),
@@ -128,21 +214,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     at.saturating_add(used)
                 }
                 Front::Closed => return Err(SocketFault::PEER_LEFT),
-                _ => break,
+                _ => return Ok(()),
             };
             unit = self.front_of(bytes, at, held, false);
         }
-        // As the receive leaves it: a pool's buffer that holds nothing of the link's goes back.
-        if pooled && start == held {
-            self.rx.spent.set(0);
-            self.rx.held.set(0);
-            buf.idle();
-        }
-        Ok(match read {
-            Some(_) => Ahead::Added,
-            None if asked == 0 => Ahead::Shut,
-            None => Ahead::Quiet,
-        })
     }
 
     /// [`Self::look_ahead`] of all the stream holds that the buffer has room for, for a wait made
@@ -150,8 +225,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// on input too, or `None` for a link whose peer left, which writes nothing more, as one whose
     /// stream failed a write.
     #[cfg(feature = "keeps-rest")]
-    pub(crate) fn read_ahead(&self) -> Option<bool> {
-        if !Self::READS_AHEAD || self.datagram().is_some() {
+    pub(crate) fn read_ahead(&self, reader: bool) -> Option<bool> {
+        if !(Self::READS_AHEAD || reader) || self.datagram().is_some() {
             return Some(false);
         }
         if self.unwritable() {

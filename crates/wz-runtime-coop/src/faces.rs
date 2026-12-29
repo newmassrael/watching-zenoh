@@ -525,10 +525,12 @@ pub trait FaceWire: FaceSession {
     fn write_owed_now(&self) -> Result<(), LostCause>;
 
     /// Read what the link's stack holds before a wait for its room that nothing reads the link
-    /// beside ([`SessionDatagramLink::read_ahead`]), and tell the face's read what the link then
-    /// holds. The provided form reads nothing.
+    /// beside, the caller holding the face's read where `reader`
+    /// ([`SessionDatagramLink::read_ahead`]), and tell the face's read what the link then holds. The
+    /// provided form reads nothing.
     #[cfg(wz_link_owes)]
-    fn read_ahead(&self) -> Option<bool> {
+    fn read_ahead(&self, reader: bool) -> Option<bool> {
+        let _ = reader;
         Some(false)
     }
 
@@ -3189,9 +3191,9 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
     }
 
     #[cfg(wz_link_owes)]
-    fn read_ahead(&self) -> Option<bool> {
+    fn read_ahead(&self, reader: bool) -> Option<bool> {
         let read = on_written_link(self.row(), |link| {
-            let ahead = link.facts.fact_read_ahead();
+            let ahead = link.facts.fact_read_ahead(reader);
             tell_held(self.row().site().facts(), &link);
             ahead
         });
@@ -6171,7 +6173,7 @@ impl<
     pub fn owing_waits<P: FacePlaces<K, N>>(&self, faces: &P) -> Option<OwingWaits> {
         let mut waits = OwingWaits::new_static();
         for wire in self.owing(faces) {
-            let input = wire.read_ahead()?;
+            let input = wire.read_ahead(false)?;
             let Some(on) = wire.input_wait() else {
                 continue;
             };
@@ -7246,8 +7248,8 @@ mod tests {
         }
 
         #[cfg(wz_link_owes)]
-        fn read_ahead(&self) -> Option<bool> {
-            self.link.read_ahead()
+        fn read_ahead(&self, reader: bool) -> Option<bool> {
+            self.link.read_ahead(reader)
         }
 
         fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -7419,8 +7421,8 @@ mod tests {
         }
 
         #[cfg(wz_link_owes)]
-        fn read_ahead(&self) -> Option<bool> {
-            (**self).read_ahead()
+        fn read_ahead(&self, reader: bool) -> Option<bool> {
+            (**self).read_ahead(reader)
         }
 
         fn look(&self) -> WireLook {
@@ -8668,7 +8670,7 @@ mod tests {
         }
 
         #[cfg(wz_link_owes)]
-        fn read_ahead(&self) -> Option<bool> {
+        fn read_ahead(&self, _reader: bool) -> Option<bool> {
             self.ahead
         }
 
@@ -9424,7 +9426,7 @@ mod tests {
 
         /// Input is worth a wait where it holds some.
         #[cfg(wz_link_owes)]
-        fn fact_read_ahead(&self) -> Option<bool> {
+        fn fact_read_ahead(&self, _reader: bool) -> Option<bool> {
             Some(self.holds)
         }
 
@@ -15698,7 +15700,7 @@ mod tests {
     fn a_placed_link_read_ahead_tells_the_faces_read_what_it_holds() {
         let end = Rc::new(HeldEnd::default());
         let read = |row: &'static SiteFaceRow| match placed_from(row) {
-            Link::Placed(link) => link.wire().read_ahead(),
+            Link::Placed(link) => link.wire().read_ahead(false),
             _ => None,
         };
         for established in [false, true] {

@@ -642,8 +642,8 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     }
 
     #[cfg(feature = "keeps-rest")]
-    fn read_ahead(&self) -> Option<bool> {
-        self.0.read_ahead()
+    fn read_ahead(&self, reader: bool) -> Option<bool> {
+        self.0.read_ahead(reader)
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

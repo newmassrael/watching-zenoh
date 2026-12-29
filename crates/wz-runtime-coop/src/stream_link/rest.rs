@@ -452,7 +452,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         #[cfg(wz_waits_in_call)]
         if Self::READS_AHEAD {
             let mut took_us = 0u64;
-            while let Some(input) = self.read_ahead() {
+            while let Some(input) = self.read_ahead(false) {
                 let left_us = left_us.saturating_sub(took_us);
                 let (woke, waited_us) = self.stream_socket().wait_to_write(left_us, input);
                 took_us = took_us.saturating_add(waited_us);
