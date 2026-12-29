@@ -468,9 +468,11 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
             // places hold the part; it is written with no holder of the part reading it
             // (`GroupRow::begin`).
             row: unsafe { InRow::at(core::ptr::NonNull::from(self.row())) },
-            wake,
-            #[cfg(wz_group_beside)]
-            dues: Cell::new(KeptDues::NONE_YET),
+            steps: RowSteps {
+                wake,
+                #[cfg(wz_group_beside)]
+                dues: Cell::new(KeptDues::NONE_YET),
+            },
         }
     }
 
@@ -2759,13 +2761,18 @@ pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource> {
     /// A handle that counts nothing on the link in the parts the part lies in, let go of before it.
     actions: super::LinkHandle<C, K>,
     row: InRow<GroupRow>,
-    /// What the part holds of its row to leave the row due where a send through it leaves the
-    /// group work (`Self::join_now`), as a link's parts are lent their row's due word and the
-    /// reader's waker as they are placed.
+    steps: RowSteps,
+}
+
+/// What a group's send part and the steps of its row tell each other.
+struct RowSteps {
+    /// What leaves the row due where a send through the part leaves the group work
+    /// (`GroupTx::join_now`), as a link's parts are lent their row's due word and the reader's
+    /// waker as they are placed.
     wake: super::direct::RowWake,
     /// When the group's own sends are due next, as the last of them left it: whichever makes them,
-    /// a step of the group or a sender beside it ([`Self::keep_beside`]), reads them here under the
-    /// row's send place, so each is made once.
+    /// a step of the group or a sender beside it ([`GroupTx::keep_beside`]), reads them here under
+    /// the row's send place, so each is made once.
     #[cfg(wz_group_beside)]
     dues: Cell<KeptDues>,
 }
@@ -2893,7 +2900,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// The row due at once and the session's reader woken, once the part was placed.
     fn arm_row(&self) {
-        self.wake.arm();
+        self.steps.wake.arm();
     }
 
     /// Whether a message sent through the part leaves its frame open for the messages after it,
@@ -2905,7 +2912,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cfg(wz_tx_coalesce)]
     fn coalesces(&self) -> bool {
         self.row.params().policy.group_tx_coalesce()
-            && (self.cells().owes_drive() || self.wake.reader_waits())
+            && (self.cells().owes_drive() || self.steps.wake.reader_waits())
     }
 
     /// Count one send of an operation that reached the part through the row's send place.
@@ -3313,7 +3320,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cfg(wz_group_beside)]
     pub(super) fn keep_beside(&self, now_ms: u64) -> u64 {
         use wz_session_core::dues::next_due;
-        let mut kept = self.dues.get();
+        let mut kept = self.steps.dues.get();
         // The first JOIN, which begins the group, is its step's.
         if kept.next.join_ms == 0 {
             return u64::MAX;
@@ -3336,7 +3343,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             });
             self.own_sends(join, end_tick);
             kept.next.alive_ms = alive_ms;
-            self.dues.set(kept);
+            self.steps.dues.set(kept);
         }
         kept.next.join_ms.min(kept.next.alive_ms)
     }
@@ -3950,7 +3957,7 @@ where
         let Some(tx) = self.held.as_mut().and_then(H::tx) else {
             return dues;
         };
-        let kept = tx.dues.get().next;
+        let kept = tx.steps.dues.get().next;
         OwnDues {
             join_ms: match dues.join_ms {
                 0 => 0,
@@ -3963,8 +3970,8 @@ where
     #[cfg(wz_group_beside)]
     fn dues_stand(&mut self, dues: OwnDues, interval_ms: Option<u64>) {
         if let Some(tx) = self.held.as_mut().and_then(H::tx) {
-            let interval_ms = interval_ms.unwrap_or_else(|| tx.dues.get().interval_ms);
-            tx.dues.set(KeptDues {
+            let interval_ms = interval_ms.unwrap_or_else(|| tx.steps.dues.get().interval_ms);
+            tx.steps.dues.set(KeptDues {
                 next: dues,
                 interval_ms,
             });
@@ -3981,7 +3988,7 @@ where
         if let Some(tx) = self.tx() {
             tx.actions.end_behind(close);
             #[cfg(wz_group_beside)]
-            tx.dues.set(KeptDues::LEFT);
+            tx.steps.dues.set(KeptDues::LEFT);
         }
     }
 
