@@ -28489,7 +28489,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have the calling thread stand for one of the program's that runs the session's read task, until
     /// what this returns is let go of: the task is told as running and steps nothing, and no thread of
     /// the library's is made for it, whose looks would come beside the test's own.
-    #[cfg(all(test, feature = "threads", feature = "replay-cache"))]
+    #[cfg(all(
+        test,
+        wz_owes_answers,
+        feature = "listen",
+        feature = "model",
+        feature = "query",
+        feature = "replay-cache",
+        feature = "threads"
+    ))]
     pub(crate) fn stands_for_the_reader(&self) -> impl Drop + '_ {
         struct Stands<F: Fn()>(F);
         impl<F: Fn()> Drop for Stands<F> {
