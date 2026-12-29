@@ -73,7 +73,8 @@ pub(super) struct Paced {
     #[cfg(feature = "multicast-send-hold")]
     refused: Cell<bool>,
     /// Whether a frame the socket had no room for is offered again once it has (`app-link`), which
-    /// the read of the link waits for, and not at the tick.
+    /// the read of the link waits for, and not at the tick. No session paces such a link
+    /// (`SessionLinks::GROUPS_HOLD`), so nothing it keeps has a time of its own.
     #[cfg(feature = "app-link")]
     by_room: Cell<bool>,
 }
