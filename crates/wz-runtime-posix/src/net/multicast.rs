@@ -16,13 +16,10 @@ use super::{bound_at, call_at, name_of, set_option, PosixNetError, PosixUdpSocke
 use super::{poll_writable, set_nonblocking};
 #[cfg(any(
     all(
-        feature = "group-destinations",
-        any(target_os = "linux", target_os = "android", target_os = "macos")
-    ),
-    all(
-        feature = "group-rx-burst",
+        feature = "host-multicast",
         any(target_os = "linux", target_os = "android")
-    )
+    ),
+    all(feature = "group-destinations", target_os = "macos")
 ))]
 use crate::group::Arrival;
 #[cfg(all(
@@ -252,7 +249,8 @@ impl PosixUdpSocket {
     /// Hand this socket the IPv4 groups it joined itself, each on the interface it joined it on,
     /// and no group another socket of the host joined (`IP_MULTICAST_ALL`, which Linux leaves on).
     /// Nothing is asked for an IPv6 socket, whose option of that name tells groups apart and not the
-    /// interface one arrived on.
+    /// interface one arrived on: a reader tells its own by each datagram's arrival
+    /// ([`Self::receive_destination`]).
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(crate) fn receive_own_groups(&self) -> Result<(), PosixNetError> {
         match bound_at(self.fd) {
@@ -364,9 +362,12 @@ impl PosixUdpSocket {
     }
 }
 
-#[cfg(all(
-    feature = "group-destinations",
-    any(target_os = "linux", target_os = "android", target_os = "macos")
+#[cfg(any(
+    all(
+        feature = "host-multicast",
+        any(target_os = "linux", target_os = "android")
+    ),
+    all(feature = "group-destinations", target_os = "macos")
 ))]
 impl PosixUdpSocket {
     /// Ask the kernel for each datagram's destination and arrival interface, and on Linux and
@@ -398,43 +399,42 @@ impl PosixUdpSocket {
 ))]
 impl PosixUdpSocket {
     /// Up to `GROUP_RX_SLOTS` datagrams in one `recvmmsg`, each into its slot of `width` bytes of
-    /// `buf` and told to `each` with its slot, with where it was sent
-    /// (`wz_dgram_dest::Receiver::recv_burst`). `wait`: the first waits for the socket's receive
-    /// timeout, the rest are taken only where queued already.
-    #[cfg(feature = "group-destinations")]
+    /// `buf` and told to `each` with its slot: with where it was sent
+    /// (`wz_dgram_dest::Receiver::recv_burst`) where `told`, else with none (`super::Rooms`), a
+    /// reading a build whose every link is told links no part of. `wait`: the first waits for the
+    /// socket's receive timeout, the rest are taken only where queued already.
     pub(crate) fn receive_burst(
         &self,
         buf: &mut [u8],
         width: usize,
         wait: bool,
+        told: bool,
         each: impl FnMut(usize, Arrival),
     ) -> Result<usize, PosixNetError> {
+        #[cfg(feature = "group-destinations")]
+        let _ = told;
+        #[cfg(not(feature = "group-destinations"))]
+        if !told {
+            let mut each = each;
+            let flags = if wait {
+                libc::MSG_WAITFORONE
+            } else {
+                libc::MSG_DONTWAIT
+            };
+            return super::Rooms::<GROUP_RX_SLOTS>::new().take(
+                self,
+                buf,
+                width,
+                flags,
+                |at, got| {
+                    each(at, Arrival::untold(got.len, got.from, got.cut));
+                },
+            );
+        }
         wz_dgram_dest::Receiver::default()
             .recv_burst::<GROUP_RX_SLOTS, { wz_dgram_dest::CONTROL_WORDS }>(
                 self.fd, buf, width, wait, each,
             )
             .map_err(PosixNetError::Recv)
-    }
-
-    /// Up to `GROUP_RX_SLOTS` datagrams in one `recvmmsg`, each into its slot of `width` bytes of
-    /// `buf` and told to `each` with its slot (`super::Rooms`): a build that reads no
-    /// destination is told none. `wait`: the first waits
-    /// for the socket's receive timeout, the rest are taken only where queued already.
-    #[cfg(not(feature = "group-destinations"))]
-    pub(crate) fn receive_burst(
-        &self,
-        buf: &mut [u8],
-        width: usize,
-        wait: bool,
-        mut each: impl FnMut(usize, Arrival),
-    ) -> Result<usize, PosixNetError> {
-        let flags = if wait {
-            libc::MSG_WAITFORONE
-        } else {
-            libc::MSG_DONTWAIT
-        };
-        super::Rooms::<GROUP_RX_SLOTS>::new().take(self, buf, width, flags, |at, got| {
-            each(at, Arrival::untold(got.len, got.from, got.cut));
-        })
     }
 }
