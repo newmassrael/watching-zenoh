@@ -514,6 +514,7 @@ fn every_endpoint_of_an_open_that_waits_for_none_is_dialled_past_a_refusal() {
             Some(OpenUntil::LinkUp),
         ] {
             let sim = Sim::new(seed);
+            sim.spend_idle_waits();
             let _router = sim.stand_in(CatchAll::None);
             let config = sim
                 .config()
