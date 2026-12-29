@@ -899,9 +899,20 @@ mod after_a_loss {
         scheme: &str,
         whatami: WhatAmI,
     ) -> (Sim, EngineHold<IpEngine>, StandIn) {
+        let gap = ReliableGapReconnect::UntilDeclarationsSynced;
+        dialled_by_under(gap, seed, scheme, whatami)
+    }
+
+    /// [`dialled_by`], the session under `gap`.
+    fn dialled_by_under(
+        gap: ReliableGapReconnect,
+        seed: u64,
+        scheme: &str,
+        whatami: WhatAmI,
+    ) -> (Sim, EngineHold<IpEngine>, StandIn) {
         let mut policy = SessionPolicy::defaults();
         policy
-            .select_reliable_gap_reconnect(ReliableGapReconnect::UntilDeclarationsSynced)
+            .select_reliable_gap_reconnect(gap)
             .expect("a test build carries every value");
         let mut limits = SessionLimits::defaults();
         limits
@@ -964,6 +975,98 @@ mod after_a_loss {
                 "over {scheme}: pushes heard past the jump and links up"
             );
             SessionDrive::close(&*engine);
+        }
+    }
+
+    /// A peer that ended its initial declarations and whose later ones a datagram link lost, one or
+    /// all of them, with nothing after them to show it, is sent every put, and a querier's filter
+    /// holds no get back from it, whether it ended its answer to the filters' Interests too or
+    /// answers none, and whatever the session does at a gap; no matching listener is told of a match.
+    /// CONTROL: over a stream, which loses nothing, the same node declared nothing, and every put is
+    /// held back. Turned red by a `registry::face_told_all` that reads either end over a link that
+    /// may lose a declaration, or by a link that is not said to (`FaceRow::loses_unseen`).
+    #[test]
+    fn a_silent_peer_whose_last_declarations_were_lost_is_sent_every_put() {
+        const PUTS: usize = 90;
+        let ask = || InterestAsk {
+            mapping_id: 0,
+            suffix: Some(KEY),
+            aggregate: false,
+        };
+        let gaps = [
+            ReliableGapReconnect::Off,
+            ReliableGapReconnect::UntilDeclarationsSynced,
+        ];
+        for (gap, (scheme, sent)) in gaps
+            .into_iter()
+            .flat_map(|gap| [("udp", PUTS), ("tcp", 0)].map(|link| (gap, link)))
+        {
+            for (lost, answers) in [(1, true), (1, false), (PUTS, true), (PUTS, false)] {
+                let what = format!("{gap:?}, over {scheme}, {lost} lost, answers: {answers}");
+                let (sim, engine, peer) = dialled_by_under(gap, 11, scheme, WhatAmI::Peer);
+                if !answers {
+                    peer.send(Command::MuteInterests);
+                }
+                let [filter, queryables] = [
+                    FilterPlane::Subscribers,
+                    FilterPlane::Queryables {
+                        complete_required: false,
+                    },
+                ]
+                .map(|plane| {
+                    engine
+                        .declare_write_filter(
+                            plane,
+                            KEY,
+                            &WireKey::literal(),
+                            Some(ask()),
+                            Locality::Remote,
+                            None,
+                        )
+                        .expect("a session with ids left declares")
+                        .id
+                });
+                let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+                let into = Arc::clone(&told);
+                engine
+                    .declare_filter_matching_listener(
+                        filter,
+                        MatchingSink::shared(move |matching: bool| {
+                            into.lock().unwrap().push(matching)
+                        }),
+                    )
+                    .expect("a row is free");
+                peer.send(Command::FinishInitial);
+                sim.rest(&engine);
+                for _ in 0..lost {
+                    peer.send(Command::SkipReliable);
+                }
+                sim.rest(&engine);
+                let before = peer.seen(|seen| seen.pushes);
+                for _ in 0..PUTS {
+                    let _ = engine.publish_filtered(
+                        filter,
+                        b"x",
+                        FilteredWrite::Options(&PublishOptions::put()),
+                    );
+                    sim.rest(&engine);
+                }
+                assert_eq!(
+                    (
+                        peer.seen(|seen| seen.pushes) - before,
+                        engine.holds_back(queryables),
+                        engine.faces_up(),
+                    ),
+                    (sent, sent == 0, 1),
+                    "puts the node was sent, whether a get is held back and links up, {what}"
+                );
+                assert_eq!(
+                    *told.lock().unwrap(),
+                    [],
+                    "nothing is known to match, {what}"
+                );
+                SessionDrive::close(&*engine);
+            }
         }
     }
 

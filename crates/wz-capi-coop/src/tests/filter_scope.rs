@@ -197,7 +197,8 @@ const HEARD_BY_BOTH: &str = "demo/scope/barrier";
 /// A session of role `own` under `scope` on two faces, the stand-ins at their far ends of role
 /// `far` and subscribed to [`HEARD_BY_BOTH`], the first to [`KEY`] too, and the publisher's
 /// filter on [`KEY`], open and keeping its entity's bare way. `second_ends` where the second ends
-/// its initial declarations, as the first does.
+/// its initial declarations, as the first does. The second is met over a stream, as nothing is held
+/// back from a peer over a link that may lose its declarations (`FaceRow::loses_unseen`).
 fn on_two_nodes(
     sim: &Sim,
     (own, far): (WhatAmI, WhatAmI),
@@ -210,14 +211,14 @@ fn on_two_nodes(
         far,
         CatchAll::None,
     );
-    let second = sim.stand_in_announcing(SECOND_AT, SECOND_ROUTER_ZID, far, CatchAll::None);
+    let second = sim.tcp_stand_in_announcing(SECOND_AT, SECOND_ROUTER_ZID, far, CatchAll::None);
     let config = sim.config().with(|config| crate::CoopConfig {
         whatami: own,
         ..config
     });
     let engine = sim.open_ip_under(config, under(scope));
     engine
-        .attach_face(&format!("udp/{SECOND_AT}"))
+        .attach_face(&format!("tcp/{SECOND_AT}"))
         .expect("the second node is dialled");
     sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
     let levels = PublishOptions::put()
