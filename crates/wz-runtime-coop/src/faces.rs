@@ -11959,6 +11959,28 @@ mod tests {
         }
     }
 
+    /// A link told up ahead keeps what its placing said of its stack's timer, and does not rest
+    /// until the step after is told: its entry is asked for the timer where the stack keeps one and
+    /// only there. Turned red by a tell ahead that writes the wait's words anew
+    /// (`SiteFacts::write_wait`), or by one that reads as rest (`SiteFacts::stands_at_rest`).
+    #[cfg(all(wz_link_steps, feature = "listen"))]
+    #[test]
+    fn a_link_told_up_ahead_keeps_the_word_of_its_stacks_timer() {
+        for timed in [true, false] {
+            let facts = SiteFacts::new();
+            facts.tell_wait(Some(crate::session_drive::WaitOn::Socket(3)));
+            if !timed {
+                facts.tell_untimed();
+            }
+            facts.tell_ahead();
+            assert_eq!(facts.keeps_timer(), timed);
+            assert!(!facts.stands_at_rest(), "the step after is owed");
+            facts.tell(ReadFacts::STANDING);
+            assert_eq!(facts.keeps_timer(), timed);
+            assert_eq!(facts.stands_at_rest(), !timed);
+        }
+    }
+
     /// Every fact a read tells is read back as it was told, each Close by the session's own word
     /// of it and read as the reason that word names, and a word told over another replaces it
     /// whole. The one word that says a link stands says it of no other facts. Turned red by a word
