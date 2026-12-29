@@ -573,8 +573,16 @@ one link and one thread, or one whose sends end in their call, has none of this 
 - A session its spent wait does not close (`tx-expiry-keeps-session`) refuses that reply alone:
   what is held for the same link was told as sent and keeps a wait of its own, which begins anew once
   the callback's ends, and which it outlives as long as the link does.
+- It is judged as its link's queue judges an answer (`TxQueueConf::drops_answer`): zenoh-pico sends
+  every answer as a blocking message, whatever congestion control its query stated, so there it waits so;
+  under zenoh's queue the reply to a droppable query waits as a droppable put does, and is refused alone.
+- A reply refused is lost on its link once, as its query's answer ends, whoever drives the session
+  (`Session::refused_reply_lost`); one its maker makes again, which then goes, is not lost.
 - It leaves no link of the session unread (next subsection). A reply made in a callback is refused at once
-  in a session whose `callback-reply-waits` policy is off, and in four places whatever it says: where its
+  in a session whose `callback-reply-waits` policy is off, and in five places whatever it says: in a step
+  the program makes on its own cycle (`zext_session_step`, `Session::steps_for_program`), which returns
+  at once whatever a peer does, where the program's own loop over `zp_read` or `zp_spin_once` waits as
+  a read task would; where its
   maker goes on from it by itself once the link has room (`ReplyFrom::goes_on`), as an advanced
   publisher's cache does with its memory's lock held, which its publisher's puts take; on a
   link a node of the program stands for, whose runs come back for the room; in a session its program
