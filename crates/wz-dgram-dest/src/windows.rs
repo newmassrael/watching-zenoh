@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! Winsock's reading of a datagram's destination: `IP_PKTINFO` and `IPV6_PKTINFO`, read from the
-//! control messages of `WSARecvMsg`, the extension function `WSAIoctl` hands.
+//! control messages of `WSARecvMsg`, the extension function `WSAIoctl` hands; and the source of one
+//! sent, written into those of `WSASendMsg`.
 
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
@@ -174,6 +175,112 @@ impl Receiver {
             to,
             interface,
         }))
+    }
+}
+
+/// One control message as Winsock reads it: its header, and the information right after it, at the
+/// alignment `WSA_CMSG_DATA` gives it.
+#[repr(C)]
+struct Stated<I> {
+    header: ws::CMSGHDR,
+    info: I,
+}
+
+/// Send `bytes` to the address of `to_len` bytes at `to` from the address `own` of this host, on a
+/// socket bound to every address of it: `WSASendMsg` with the source in `IP_PKTINFO` or
+/// `IPV6_PKTINFO`, and no interface named, so the system's routes pick the way. The bytes sent, or
+/// the Winsock error.
+///
+/// # Safety
+/// `to` points to a live socket address of `to_len` bytes, of `own`'s family.
+pub unsafe fn send_from(
+    socket: RawSocket,
+    own: IpAddr,
+    to: *const ws::SOCKADDR,
+    to_len: i32,
+    bytes: &[u8],
+) -> Result<usize, i32> {
+    match own {
+        IpAddr::V4(own) => {
+            let info = ws::IN_PKTINFO {
+                ipi_addr: ws::IN_ADDR {
+                    S_un: ws::IN_ADDR_0 {
+                        S_addr: u32::from_ne_bytes(own.octets()),
+                    },
+                },
+                ipi_ifindex: 0,
+            };
+            // SAFETY: the caller's contract; `IP_PKTINFO` carries an `IN_PKTINFO`.
+            unsafe {
+                send_stating(
+                    socket,
+                    (ws::IPPROTO_IP, ws::IP_PKTINFO),
+                    info,
+                    to,
+                    to_len,
+                    bytes,
+                )
+            }
+        }
+        IpAddr::V6(own) => {
+            let info = ws::IN6_PKTINFO {
+                ipi6_addr: ws::IN6_ADDR {
+                    u: ws::IN6_ADDR_0 { Byte: own.octets() },
+                },
+                ipi6_ifindex: 0,
+            };
+            let kind = (ws::IPPROTO_IPV6, ws::IPV6_PKTINFO);
+            // SAFETY: the caller's contract; `IPV6_PKTINFO` carries an `IN6_PKTINFO`.
+            unsafe { send_stating(socket, kind, info, to, to_len, bytes) }
+        }
+    }
+}
+
+/// [`send_from`] with the control message of level and type `kind` that carries `info`.
+///
+/// # Safety
+/// `to` points to a live socket address of `to_len` bytes, and a message of `kind` carries an `I`.
+unsafe fn send_stating<I>(
+    socket: RawSocket,
+    kind: (i32, i32),
+    info: I,
+    to: *const ws::SOCKADDR,
+    to_len: i32,
+    bytes: &[u8],
+) -> Result<usize, i32> {
+    let mut control = Stated {
+        header: ws::CMSGHDR {
+            cmsg_len: core::mem::offset_of!(Stated<I>, info)
+                .saturating_add(core::mem::size_of::<I>()),
+            cmsg_level: kind.0,
+            cmsg_type: kind.1,
+        },
+        info,
+    };
+    let mut data = ws::WSABUF {
+        len: u32::try_from(bytes.len()).map_err(|_| ws::WSAEMSGSIZE)?,
+        buf: bytes.as_ptr().cast_mut(),
+    };
+    let msg = ws::WSAMSG {
+        name: to.cast_mut(),
+        namelen: to_len,
+        lpBuffers: &mut data,
+        dwBufferCount: 1,
+        Control: ws::WSABUF {
+            len: core::mem::size_of::<Stated<I>>() as u32,
+            buf: (&mut control as *mut Stated<I>).cast(),
+        },
+        dwFlags: 0,
+    };
+    let mut sent: u32 = 0;
+    // SAFETY: every buffer `msg` names is live for the call and of the length it gives, the caller
+    // answering for `to`; no overlapped call, so Winsock keeps none past it, and it writes through
+    // none of them.
+    let rc = unsafe { ws::WSASendMsg(socket, &msg, 0, &mut sent, core::ptr::null_mut(), None) };
+    if rc == 0 {
+        Ok(sent as usize)
+    } else {
+        Err(last_error())
     }
 }
 

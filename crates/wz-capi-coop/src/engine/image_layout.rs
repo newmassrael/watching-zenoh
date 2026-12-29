@@ -493,6 +493,43 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     laid
 }
 
+/// What an open writes of the image past its first page is one run, the registry its first part, and
+/// the run starts a page whatever lies ahead of it comes to: the pages it takes are its own bytes'.
+/// The CONTROL is the state, which starts inside a page, past the block's count. Turned red by a
+/// field laid ahead of the registry the count of the bytes to its page does not read.
+#[cfg(wz_rows_apart)]
+#[test]
+fn the_registry_starts_a_page_of_the_block() {
+    let (state_at, _, _) = crate::image::parts_of::<Own, Engine>();
+    assert_ne!(state_at % PAGE, 0, "CONTROL");
+    let registry_at = state_at + Own::REGISTRY_AT;
+    assert!(registry_at > PAGE, "the seats lie ahead of it");
+    assert_eq!(registry_at % PAGE, 0, "at {registry_at} of the block");
+}
+
+/// What an open writes whole ahead of the registry lies on the block's first page: the seats of the
+/// faces' changes, which it leaves unwritten and which reach past it, end the places. The CONTROL is
+/// the places' bytes, which are more than a page. Turned red by a field of the places declared after
+/// the seats, or by fields ahead of the faces' plane that no longer leave it the page.
+#[cfg(all(wz_rows_apart, feature = "connectivity"))]
+#[test]
+fn what_an_open_writes_ahead_of_the_registry_lies_on_the_first_page() {
+    let (state_at, _, _) = crate::image::parts_of::<Own, Engine>();
+    type Places = StatePlaces<FaceRec<Clock, Links, Abi>, Abi>;
+    assert!(size_of::<Places>() > PAGE, "CONTROL");
+    let (faces_end, seats_at) = Places::FACES_AND_SEATS;
+    let seats = size_of::<wz_session_core::face_plane::SeatRoom<{ told::FACE_SEATS }>>();
+    assert!(
+        size_of::<Places>() - (seats_at + seats) < core::mem::align_of::<Places>(),
+        "nothing lies past the seats"
+    );
+    let ends = state_at + Own::PLACES_AT + faces_end;
+    assert!(
+        ends <= PAGE,
+        "the faces' plane ends {ends} bytes into the block"
+    );
+}
+
 /// The engine's own tables keep their heads alone among the fields an open writes, whatever their
 /// rows come to: their rows are the arena's (`table_rows`). The one set of faces a put held back for
 /// an answer stands on is no table of rows: a bit for each face the build holds, counted apart. Turned
