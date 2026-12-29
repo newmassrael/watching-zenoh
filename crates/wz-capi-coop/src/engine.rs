@@ -527,8 +527,9 @@ use filter_scope::Reach;
 #[cfg(wz_rows_held)]
 pub(crate) use registry::placed::app_table;
 pub(crate) use registry::placed::{app_row_bytes, AfterArena, RegistryRegion};
-// Named only by the tests of a host (`std`), which build a session of no link.
-#[cfg(all(test, feature = "std"))]
+// Named by the count of what lies ahead of the registry in a block of the system's pages
+// (`crate::region`), and by the tests of a host (`std`), which build a session of no link.
+#[cfg(any(wz_rows_apart, all(test, feature = "std")))]
 pub(crate) use registry::LinklessParts;
 // The values the state owns and its tasks reach by handles, as fields of the region.
 mod state_places;
@@ -698,15 +699,6 @@ use {
 #[cfg(feature = "connectivity")]
 type FacePlane<Abi> =
     wz_session_core::face_plane::FacePlane<CoopLocks, <Abi as EngineCallbacks>::FaceListeners>;
-
-/// The place of the session's [`FacePlane`] with the seats of its queue beside it, two for each
-/// cell of the faces the build fixes (`told::FACE_SEATS`).
-#[cfg(feature = "connectivity")]
-type SeatedFaces<Abi> = wz_session_core::face_plane::SeatedPlace<
-    CoopLocks,
-    <Abi as EngineCallbacks>::FaceListeners,
-    { told::FACE_SEATS },
->;
 
 /// What an operation on a query's answer reads, under the session's lock, of the place it writes
 /// to (`Session::write_at_query_place`).
@@ -7759,8 +7751,15 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     // nothing (`replay::at_once`).
     #[cfg(wz_told_at_once)]
     type Told = wz_session_core::session_tables::told::Untold;
-    #[cfg(not(wz_told_at_once))]
+    #[cfg(not(any(wz_told_at_once, wz_rows_apart)))]
     type Told = wz_session_core::session_tables::told::ToldRows<{ crate::arena::FACE_SLOT_WORDS }>;
+    // Where the block is the system's pages the sets of the rows lie apart from the fields the open
+    // writes (`crate::region::StateRegion`).
+    #[cfg(all(wz_rows_apart, not(wz_told_at_once)))]
+    type Told = wz_session_core::session_tables::told::ToldRows<
+        { crate::arena::FACE_SLOT_WORDS },
+        wz_session_core::session_tables::told::RowSetsApart,
+    >;
     // A get's legs are a column of its row: a bit for each place of the face table.
     type GetLegs = registry::GetColumn;
     // Where several threads read the session's links, a Push of a link is handed with nothing of

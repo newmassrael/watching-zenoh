@@ -269,6 +269,12 @@ pub(crate) struct ImageHead<S, E> {
     engine: SharedPlace<E>,
 }
 
+/// How far into its block an image's state `S` lies: past the count, on the state's alignment.
+#[cfg(wz_rows_apart)]
+pub(crate) const fn state_from<S>() -> usize {
+    core::mem::offset_of!(ImageHead<S, ()>, state)
+}
+
 /// The last holder of an image let go: the block goes back to the memory that reserved it.
 ///
 /// # Safety
