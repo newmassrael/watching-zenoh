@@ -547,6 +547,10 @@ fn a_dial_behind_an_open_goes_on_past_the_connect_timeout() {
 #[cfg(all(feature = "push", feature = "listen"))]
 const STATED_MS: [u64; 2] = [1_000, 5_000];
 
+/// Endpoints that answer nothing.
+#[cfg(all(feature = "push", feature = "listen"))]
+const SILENT: [&str; 2] = ["udp/10.0.0.77:7447", "udp/10.0.0.78:7447"];
+
 /// Who dials: a client, a peer told to fail on its endpoints, and one that goes on without them.
 #[cfg(all(feature = "push", feature = "listen"))]
 const DIALLERS: [(wz_session_core::WhatAmI, bool); 3] = [
@@ -635,7 +639,6 @@ fn stepped_ms(
 #[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
-    const SILENT: [&str; 2] = ["udp/10.0.0.77:7447", "udp/10.0.0.78:7447"];
     let nobody: [(&[&str], u64); 3] = [
         (&SILENT[..1], 1),
         (&SILENT, 2),
@@ -699,7 +702,6 @@ fn a_session_that_needs_its_link_ends_with_its_first_walk_whoever_waits() {
 #[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn an_endpoint_that_answers_waits_out_the_stated_time_of_each_before_it_alone() {
-    const SILENT: [&str; 2] = ["udp/10.0.0.77:7447", "udp/10.0.0.78:7447"];
     let wrong = std::cell::RefCell::new(Vec::<String>::new());
     each_seed(|seed| {
         for role in DIALLERS {
@@ -748,12 +750,11 @@ fn an_endpoint_that_answers_waits_out_the_stated_time_of_each_before_it_alone() 
 /// A peer that goes on without its endpoints gives a silent one the connect timeout it states at each
 /// round of dials and not the first alone, so an endpoint that comes later is linked within one walk
 /// of the silent ones stated before it and one wait of the retry, however the open left its dials.
-/// Turned red by a round after the first whose dials have the handshake's own time
-/// (`LinkData::dial_end`).
+/// One over datagrams is silent until it comes, so the first round has its time too. Turned red by a
+/// round after the first whose dials have the handshake's own time (`LinkData::dial_end`).
 #[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn an_endpoint_that_comes_later_waits_out_the_stated_time_of_each_before_it() {
-    const SILENT: [&str; 2] = ["udp/10.0.0.77:7447", "udp/10.0.0.78:7447"];
     let longest_wait_ms = u64::from(wz_session_core::link_life::RetryPace::MOST_MS);
     let wrong = std::cell::RefCell::new(Vec::<String>::new());
     each_seed(|seed| {
@@ -779,6 +780,113 @@ fn an_endpoint_that_comes_later_waits_out_the_stated_time_of_each_before_it() {
                         "seed {seed:#x}: {stated_ms} ms, past {silent}, {until:?}: {} up at \
                          {took_ms} ms, due by {by_ms}",
                         engine.faces_up()
+                    ));
+                }
+                SessionDrive::close(&*engine);
+
+                // Over datagrams: it comes half a second before the second round dials it, a
+                // stand-in waiting no longer than two for its first message.
+                let sim = Sim::new(seed);
+                let last = format!("udp/{STAND_IN_AT}");
+                let endpoints: Vec<&str> = SILENT[..silent]
+                    .iter()
+                    .copied()
+                    .chain([last.as_str()])
+                    .collect();
+                let config = dialling_past(&sim, DIALLERS[2], stated_ms, &endpoints, false);
+                let dialled_ms = 2 * walk_ms + stated_ms;
+                let from_us = sim.clock().now_us();
+                let mut there = None;
+                let (engine, took_ms) = stepped_ms(&sim, config, until, 40_000, |engine| {
+                    let at_ms = (sim.clock().now_us() - from_us) / 1000;
+                    if there.is_none() && at_ms >= dialled_ms - 500 {
+                        assert_eq!(engine.faces_up(), 0, "CONTROL: nobody is there yet");
+                        there = Some(sim.stand_in(CatchAll::None));
+                    }
+                    engine.faces_up() == 1
+                });
+                if took_ms > dialled_ms + longest_wait_ms || engine.faces_up() != 1 {
+                    wrong.borrow_mut().push(format!(
+                        "seed {seed:#x}: {stated_ms} ms, past {silent}, {until:?}, udp: {} up at \
+                         {took_ms} ms, dialled at {dialled_ms}",
+                        engine.faces_up()
+                    ));
+                }
+                SessionDrive::close(&*engine);
+            }
+        }
+    });
+    let wrong = wrong.into_inner();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A session that lost its one link dials its endpoints again with the connect timeout it states for
+/// each, as it dialled them first: the node that is back is linked once the silent endpoints stated
+/// before it had that time, a client's as a peer's and over a stream as over datagrams. The CONTROL
+/// is the first link, up at that time. Turned red by a dial after a loss given the handshake's own
+/// time (`LinkData::dial_end`).
+#[cfg(all(feature = "push", feature = "listen"))]
+#[test]
+fn a_node_that_is_back_waits_out_the_stated_time_of_each_before_it() {
+    let wrong = std::cell::RefCell::new(Vec::<String>::new());
+    each_seed(|seed| {
+        for (stated_ms, silent) in STATED_MS.into_iter().flat_map(|ms| [(ms, 1), (ms, 2)]) {
+            let walk_ms = silent as u64 * stated_ms;
+            for (role, scheme) in [DIALLERS[0], DIALLERS[2]]
+                .into_iter()
+                .flat_map(|role| [(role, "tcp"), (role, "udp")])
+            {
+                let told = format!("seed {seed:#x}: {role:?}, {stated_ms} ms, {silent}, {scheme}");
+                let sim = Sim::new(seed);
+                let node = || match scheme {
+                    "tcp" => sim.tcp_stand_in(STAND_IN_AT, 0x0b, CatchAll::None),
+                    _ => sim.stand_in(CatchAll::None),
+                };
+                let last = format!("{scheme}/{STAND_IN_AT}");
+                let endpoints: Vec<&str> = SILENT[..silent]
+                    .iter()
+                    .copied()
+                    .chain([last.as_str()])
+                    .collect();
+                let config =
+                    dialling_past(&sim, role, stated_ms, &endpoints, false).with(|config| {
+                        CoopConfig {
+                            redial_ms: core::num::NonZeroU64::new(50),
+                            ..config
+                        }
+                    });
+                // Each comes half a second before it is dialled.
+                let comes_ms = walk_ms - 500;
+                let from_us = sim.clock().now_us();
+                let mut there = None;
+                let (engine, took_ms) = stepped_ms(&sim, config, None, 40_000, |engine| {
+                    if there.is_none() && (sim.clock().now_us() - from_us) / 1000 >= comes_ms {
+                        there = Some(node());
+                    }
+                    engine.faces_up() == 1
+                });
+                assert_eq!(engine.faces_up(), 1, "CONTROL: {told}");
+                assert!(took_ms <= walk_ms + 20, "CONTROL: {told}: {took_ms} ms");
+
+                let first = there.take().expect("the node was there");
+                first.send(crate::tests::Command::Close);
+                drop(first);
+                sim.reads_until(&engine, "the loss of the link", || engine.faces_up() == 0);
+                let lost_us = sim.clock().now_us();
+                let since_ms = || (sim.clock().now_us() - lost_us) / 1000;
+                while engine.faces_up() == 0 && since_ms() < 40_000 {
+                    let _ = SessionDrive::step_once(&*engine, 0);
+                    if there.is_none() && since_ms() >= comes_ms {
+                        there = Some(node());
+                    }
+                    sim.turn();
+                    sim.advance_ms(1);
+                }
+                if engine.faces_up() != 1 || since_ms() > walk_ms + 100 {
+                    wrong.borrow_mut().push(format!(
+                        "{told}: {} up again {} ms after the loss, due at {walk_ms}",
+                        engine.faces_up(),
+                        since_ms()
                     ));
                 }
                 SessionDrive::close(&*engine);
