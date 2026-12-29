@@ -355,6 +355,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/table_rows.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/two_ways.rs` | S7 | |
 | `crates/wz-capi-coop/src/form.rs` | S7 | |
 | `crates/wz-capi-coop/src/held_memory.rs` | S7 | |
 | `crates/wz-capi-coop/src/held_sockets.rs` | S7 | |
@@ -591,6 +592,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/step_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/sync_timeout.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/two_groups.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/two_ways.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/tls_keys.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/told_at_once.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/took_in_part.rs` | excluded: test | Test-only file by its name. |
@@ -630,6 +632,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/app_transport.rs` | S12 | |
 | `crates/wz-capi-pico/src/bytes.rs` | S7 | |
 | `crates/wz-capi-pico/src/c_enum.rs` | S7 | |
+| `crates/wz-capi-pico/src/cache_answer_world.rs` | excluded: test | The answers of the library's history caches to a peer of the simulated world that stops reading; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/callbacks.rs` | S7 | |
 | `crates/wz-capi-pico/src/cancel_inside_world.rs` | excluded: test | Gets cancelled inside the library's own calls on the thread that steps the simulated world; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/cancellation.rs` | S7 | |
@@ -1879,6 +1882,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/usrpwd_dictionary.rs` | S6 | |
 | `crates/wz-session-core/src/utf8_prefix.rs` | S3 | |
 | `crates/wz-session-core/src/vle.rs` | S3 | |
+| `crates/wz-session-core/src/way_number.rs` | S2 | |
 | `crates/wz-session-core/src/wire.rs` | S1 | |
 | `crates/wz-session-core/src/wire_bincode.rs` | S1 | |
 | `crates/wz-session-core/src/wire_dialect.rs` | S2 | |

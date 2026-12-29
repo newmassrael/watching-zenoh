@@ -197,6 +197,9 @@ wz-session-core = { path = "../wz-session-core", features = [
     # from vendor/zenoh-pico. The framing lives behind this opt-in feature, so
     # the pin is what puts it in reach.
     "transport-link-raweth",
+    # The number a Push sent both on a link and to a group carries, which `layer3_push.rs` hands
+    # pico's own reader.
+    "group-link-once",
     # R311y248 — the layer3 query VALUE byte-parity test
     # (layer3_request.rs::layer3_request_query_value_byte_equivalent) builds a
     # wz Query carrying the value ext via the production

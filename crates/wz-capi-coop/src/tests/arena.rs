@@ -1598,7 +1598,8 @@ fn a_region_is_a_sessions_only_where_both_are_laid_out_from_the_same() {
 
 /// A region of a set costs an image no more than its offsets, its counts and its shape in 32 bits
 /// each: a build carries one for each shape of session over each stack it opens. Turned red by a
-/// region that keeps a wider word, a refusal it never has, or what its set holds once.
+/// region that keeps a wider word, a refusal it never has, what its set holds once, a constant of the
+/// engine's or of the ABI's rows, or where a row lies that the row before it says.
 #[cfg(all(
     feature = "runtime-plan",
     not(wz_rows_held),
@@ -3611,7 +3612,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             // waits on too (`PlanShape::read_waits`).
             ours.count + faces + 1
         } else if theirs.part() == "unsent replies" {
-            // A store for each set of face tables.
+            // A store for each set of face tables, none of them a group's.
             faces
         } else if FACE_PARTS.contains(&theirs.part()) {
             // The gets' tables, and the ends of their legs, hold the session's own once.
@@ -3836,7 +3837,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
 /// row's cells, a Final in its query's row), so the arena lays out the rows of the groups and no
 /// span of replies beside them, however many groups the config names. The CONTROL is the rows of
 /// the groups, laid out for the groups the plan counts. Turned red by a plan that lays a span of
-/// queued replies for the groups again.
+/// queued replies for the groups again, or a link's store of unsent replies for a group's place
+/// (`LaidPlan::reply_stores`).
 #[cfg(feature = "group")]
 #[test]
 fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
@@ -3859,12 +3861,15 @@ fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
         slot: wz_session_core::link_restriction::LinkSlot::group(0),
         loopback: None,
     };
-    let mut plan = client_config()
+    // A session that takes its dialled link and no other, whatever groups it joins.
+    let mut plan = dialer_client(1)
         .joining(vec![join(7447), join(7448)])
         .plan(&SessionLimits::defaults())
         .expect("the build's limits lay an arena out");
     plan.lay_group_rows(64);
-    let parts: Vec<&str> = plan.rows().map(|row| row.part()).collect();
+    let alone = dialer_client(1)
+        .plan(&SessionLimits::defaults())
+        .expect("the build's limits lay an arena out");
     // The groups the plan counts of the two named: one where the session's transport is one.
     let groups = crate::arena::group_rows(2);
     assert_eq!(
@@ -3874,10 +3879,25 @@ fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
         Some(groups * 64),
         "CONTROL: the groups' rows are laid out"
     );
-    assert!(
-        !parts.iter().any(|part| part.contains("repl")),
-        "no span of queued replies: {parts:?}"
-    );
+    // What the groups add is their rows, their buffers and their slots, and no part beside them.
+    let own = [
+        "group rows",
+        "link group receive buffers",
+        "link group transmit slots",
+    ];
+    for row in plan.rows() {
+        assert!(
+            own.contains(&row.part()) || alone.rows().any(|other| other.name == row.name),
+            "{} is laid out for the groups",
+            row.part()
+        );
+    }
+    // The stores of the replies a link takes none of are as many as with no group.
+    let stores = |plan: &crate::arena::ArenaPlan| {
+        let rows = plan.rows().filter(|row| row.part() == "unsent replies");
+        rows.map(|row| row.count).collect::<Vec<_>>()
+    };
+    assert_eq!(stores(&plan), stores(&alone), "no store of a group's");
 }
 
 /// The allocator, counting what it gives and what it is given back. Each value of it is reserved
@@ -5482,28 +5502,30 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
 fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
     use wz_capi_port::{KindRows, PlaceRow};
     use wz_heap::late_commit::PAGE;
-    use wz_session_core::cache_arena::first_bytes;
+    use wz_session_core::cache_arena::first_bytes_borrowing;
     let rows = [PlaceRow::session_cache(
         core::alloc::Layout::new::<[u64; 3]>(),
     )];
     let limits = SessionLimits::defaults();
     let waits = |bytes: usize| {
         let mut plan = client_config().plan(&limits).expect("a plan");
-        plan.holding_places(&rows, &KindRows::NONE.holding_cache(bytes))
-            .expect("the place fits");
+        let kinds = KindRows::NONE.holding_cache(bytes);
+        plan.holding_places(&rows, &kinds).expect("the place fits");
         let at = plan.head_bytes() + plan.places().kept_places_at().offset();
-        (at, plan.waits(false).and_then(|waits| waits.cache))
+        let waits = plan.waits(false, crate::arena::PlacesWait::of(&rows, &kinds));
+        (at, waits.and_then(|waits| waits.cache))
     };
     let (at, cache) = waits(64 * PAGE);
     let bytes = 24 + 64 * PAGE;
-    let kept = 24 + first_bytes(bytes);
+    let kept = 24 + first_bytes_borrowing();
     assert_eq!(cache, Some(crate::image::CacheSpan { at, bytes, kept }));
     assert_eq!(waits(1632).1, None);
 }
 
 /// A plan leaves every place of each of the ABI's tables waiting, named by where the table's first
-/// place lies past its links, and none of a table of no place. Turned
-/// red by a table committed whole at the open, or by one said to start on its links.
+/// place lies past its links and of the bytes the ABI's row says, and none of a table of no place.
+/// Turned red by a table committed whole at the open, by one said to start on its links, or by the
+/// bytes of a place read of another row.
 #[cfg(all(feature = "advanced", wz_rows_late))]
 #[test]
 fn a_plan_leaves_the_places_of_the_abis_tables_waiting() {
@@ -5524,7 +5546,8 @@ fn a_plan_leaves_the_places_of_the_abis_tables_waiting() {
             .with(EntityKind::AdvancedSubscriber, subscribers);
         plan.holding_places(&rows, &kinds).expect("the places fit");
         let at = plan.head_bytes() + plan.places().kept_places_at().offset();
-        let waits = plan.waits(false).expect("places wait");
+        let places = crate::arena::PlacesWait::of(&rows, &kinds);
+        let waits = plan.waits(false, places).expect("places wait");
         (at, [waits.publishers, waits.subscribers])
     };
     let slots = |at: usize, stride: usize, room: usize| {

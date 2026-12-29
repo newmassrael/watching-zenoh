@@ -698,7 +698,7 @@ fn way_on(sim: &Sim, engine: &IpEngine, router: &StandIn, key: &str) -> (KeyHold
 /// Interest, and its session answers one only with `interest-answer` (`CatchAll`). Where it does,
 /// the filter opens at the first of the two declarations; the other moves what a plan stands on
 /// only at the step that reads it, so the puts made between two steps share one plan.
-fn way_sent_by(
+pub(super) fn way_sent_by(
     sim: &Sim,
     engine: &IpEngine,
     router: &StandIn,

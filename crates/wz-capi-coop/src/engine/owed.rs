@@ -50,12 +50,18 @@ use wz_session_core::unsent_replies::UnsentReplies;
 #[cfg(wz_replies_by_link)]
 pub(crate) const STORE_BYTES: usize = core::mem::size_of::<UnsentReplies>();
 
-/// The stores of a session each of whose links has its own: one for each place of the faces, side by
-/// side in the session's arena, which the open leaves as they were taken.
+/// The stores of a session each of whose links has its own: one for each place of the faces a link may
+/// take, side by side in the session's arena, which the open leaves as they were taken. A group's place
+/// has none: a group drops the reply its socket refuses.
 #[cfg(wz_replies_by_link)]
 pub(super) struct LinkStores {
     first: core::ptr::NonNull<UnsentReplies>,
-    places: usize,
+    stores: usize,
+    /// The places its groups' faces lie at, right past the dial role's.
+    groups: usize,
+    /// How far they are committed, from the first: the rest hold no reply, and are not read.
+    #[cfg(wz_rows_late)]
+    late: wz_heap::late_commit::LateRows,
 }
 
 // SAFETY: the stores are reached through this handle alone (`Self::laid`), and each is `Send`: plain
@@ -65,12 +71,14 @@ unsafe impl Send for LinkStores {}
 
 #[cfg(wz_replies_by_link)]
 impl LinkStores {
-    /// The stores of `places` places at `at` of `laid`, where the session's plan laid
-    /// [`STORE_BYTES`] out for each. None is written.
+    /// So many `stores` at `at` of `laid`, where the session's plan laid [`STORE_BYTES`] out for
+    /// each, of a session of `groups` groups, committed as far as `late` says. None is written.
     pub(super) fn laid(
         laid: &wz_session_core::bounded::Laid,
         at: wz_session_core::bounded::At,
-        places: usize,
+        stores: usize,
+        groups: usize,
+        #[cfg(wz_rows_late)] late: wz_heap::late_commit::LateRows,
     ) -> Self {
         const fn empty_at_zero<T: wz_session_core::bounded::ZeroEmpty>() {}
         const {
@@ -79,22 +87,61 @@ impl LinkStores {
                 core::mem::align_of::<UnsentReplies>() <= wz_session_core::bounded::ARENA_ALIGN
             );
         }
-        let bytes = places.saturating_mul(STORE_BYTES);
+        let bytes = stores.saturating_mul(STORE_BYTES);
         Self {
             first: laid.zeroed_span(at, bytes).cast(),
-            places,
+            stores,
+            groups,
+            #[cfg(wz_rows_late)]
+            late,
         }
     }
 
-    /// The store of the place `at` of the faces.
+    /// Which store is that of the place `at` of the faces: none for a group's.
+    fn index_of(&self, at: usize) -> Option<usize> {
+        // The groups' places lie right past the dial role's (`group::FIRST_GROUP_PLACE`), for the
+        // session's life.
+        let at = match at {
+            0 => 0,
+            past => past
+                .saturating_sub(1)
+                .checked_sub(self.groups)?
+                .saturating_add(1),
+        };
+        (at < self.stores).then_some(at)
+    }
+
+    /// The store of the place `at` of the faces, where it may hold a reply: none for a group's, and
+    /// none for one no reply was held in since the open left its pages waiting.
     fn of(&mut self, at: usize) -> Option<&mut UnsentReplies> {
-        if at >= self.places {
+        let at = self.index_of(at)?;
+        #[cfg(wz_rows_late)]
+        if at >= self.late.committed_rows(STORE_BYTES, self.stores) {
             return None;
         }
-        // SAFETY: the plan laid the span out for `places` stores on an arena's alignment, zero, which
+        // SAFETY: the plan laid the span out for so many `stores` on an arena's alignment, zero, which
         // is a store that holds none (`ZeroEmpty`); its memory is the session's block, which outlives
         // the engine, the one holder of this handle, whose borrow is the store's.
         Some(unsafe { &mut *self.first.as_ptr().add(at) })
+    }
+
+    /// [`Self::of`] of a place a reply is to be held for, its pages committed: none where the system has
+    /// no page to give, too.
+    fn to_hold(&mut self, at: usize) -> Option<&mut UnsentReplies> {
+        #[cfg(wz_rows_late)]
+        {
+            let needed = self
+                .index_of(at)?
+                .saturating_add(1)
+                .saturating_mul(STORE_BYTES);
+            // SAFETY: the stores are the column `late` was made for, in the session's block, which
+            // outlives the engine; the bytes end with one of them, and the store's lock, which the
+            // caller holds this handle through, lets nothing else grow the column.
+            if !unsafe { self.late.reach(self.first.cast(), needed) } {
+                return None;
+            }
+        }
+        self.of(at)
     }
 }
 
@@ -138,6 +185,15 @@ impl Held {
             let _ = at;
             Some(&mut self.replies)
         }
+    }
+
+    /// [`Self::replies_at`] of a place a reply is to be held for (`LinkStores::to_hold`).
+    #[inline(always)]
+    fn replies_to_hold(&mut self, at: usize) -> Option<&mut UnsentReplies> {
+        #[cfg(wz_replies_by_link)]
+        return self.replies.to_hold(at);
+        #[cfg(not(wz_replies_by_link))]
+        self.replies_at(at)
     }
 }
 
@@ -1035,7 +1091,7 @@ impl OwedAnswers {
 
     /// Hold a reply to the query `to` names, which `write` writes into the free bytes it is
     /// handed, `mark` the mark of the face of its place. Refused for room where every head of the
-    /// place's store is taken or `write` found none (the reply does not fit the bytes left there, or
+    /// place's store is taken, the system has no page to give for it, or `write` found none (the reply does not fit the bytes left there, or
     /// is not written from its parts), its maker's to wait with or to count
     /// (`Session::reply_lacks_room`); refused as `write` refused it where its own bytes cannot be
     /// written.
@@ -1046,7 +1102,7 @@ impl OwedAnswers {
         write: impl FnOnce(&mut [u8]) -> Result<WrittenReply, ReplyError>,
     ) -> Result<(), ReplyError> {
         let mut held = self.held.lock();
-        let kept = match held.replies_at(to.place()) {
+        let kept = match held.replies_to_hold(to.place()) {
             Some(replies) => replies.hold(to, write),
             None => Err(ReplyError::NoRoom),
         };
@@ -1284,8 +1340,117 @@ mod tests {
             (0..PLACES).map(|_| MaybeUninit::zeroed()).collect();
         LinkStores {
             first: core::ptr::NonNull::from(alloc::boxed::Box::leak(stores)).cast(),
-            places: PLACES,
+            stores: PLACES,
+            groups: 0,
+            #[cfg(wz_rows_late)]
+            late: wz_heap::late_commit::LateRows::WHOLE,
         }
+    }
+
+    /// Stores an open left waiting have their pages committed as a reply is first held in one, a chunk at a
+    /// time and those before it with it, and none as one is only looked at. Where the memory has no page to
+    /// give the reply finds no store, and the next one held asks again. Turned red by a look that reaches a
+    /// store of no page, by a store lent before its pages are committed, or by one the refusal leaves
+    /// counted as committed.
+    #[cfg(all(wz_replies_by_link, wz_rows_late))]
+    #[test]
+    fn a_store_is_committed_as_a_reply_is_first_held_in_it() {
+        use core::cell::RefCell;
+        use core::ptr::NonNull;
+        use wz_heap::late_commit::{LateBlock, LateRef, OpenCommit, CHUNK, PAGE};
+        /// Where the first store starts in its page.
+        const AT: usize = 64;
+        const STORES: usize = 3 * CHUNK / STORE_BYTES + 2;
+        std::thread_local! {
+            static ASKED: RefCell<(bool, alloc::vec::Vec<usize>)> =
+                const { RefCell::new((true, alloc::vec::Vec::new())) };
+        }
+        unsafe fn door(_: NonNull<u8>, bytes: usize) -> bool {
+            ASKED.with_borrow_mut(|(answers, commits)| {
+                if *answers {
+                    commits.push(bytes);
+                }
+                *answers
+            })
+        }
+        let asked = || ASKED.with_borrow_mut(|asked| core::mem::take(&mut asked.1));
+        let answer = |answers| ASKED.with_borrow_mut(|asked| asked.0 = answers);
+
+        let bytes = (AT + STORES * STORE_BYTES + PAGE).next_multiple_of(PAGE);
+        let layout = core::alloc::Layout::from_size_align(bytes, PAGE).expect("a layout");
+        // SAFETY: a layout of some bytes.
+        let base = NonNull::new(unsafe { alloc::alloc::alloc_zeroed(layout) }).expect("a block");
+        let account = LateBlock::new(door);
+        // SAFETY: the block is this test's, on a page, and the account outlives the stores, both given
+        // back or dropped at the test's end; the stores lie in it, zero.
+        let mut stores = unsafe {
+            let mut walk = OpenCommit::new(base, 0, LateRef::new(NonNull::from(&account)));
+            let late = walk.column(AT, STORE_BYTES, STORES, 0).expect("the door");
+            assert!(walk.finish(bytes));
+            LinkStores {
+                first: base.add(AT).cast(),
+                stores: STORES,
+                groups: 0,
+                late,
+            }
+        };
+        let waiting = account.waiting();
+        assert!(waiting > 2 * CHUNK, "CONTROL: the stores wait");
+        assert_eq!(asked().len(), 2, "CONTROL: what lies beside them");
+
+        let last = STORES - 1;
+        assert!(stores.of(last).is_none());
+        answer(false);
+        assert!(stores.to_hold(last).is_none() && stores.of(last).is_none());
+        answer(true);
+        assert_eq!((asked().len(), account.waiting()), (0, waiting));
+
+        // The first store past the page the open committed with what lies before them.
+        let first = (PAGE - AT) / STORE_BYTES;
+        assert!(stores.of(first).is_none());
+        assert!(stores.to_hold(first).is_some());
+        let chunk = ((first + 1) * STORE_BYTES + AT - PAGE).max(CHUNK);
+        let chunk = chunk.next_multiple_of(PAGE);
+        assert_eq!(asked(), [chunk]);
+        assert!(stores.to_hold(first).is_some() && stores.of(first).is_some());
+        assert_eq!((asked().len(), account.waiting()), (0, waiting - chunk));
+
+        assert!(stores.to_hold(last).is_some());
+        assert_eq!(
+            (asked().as_slice(), account.waiting()),
+            (&[waiting - chunk][..], 0)
+        );
+        assert!((0..STORES).all(|at| stores.of(at).is_some()));
+        assert_eq!(asked().len(), 0);
+        drop(stores);
+        // SAFETY: allocated with this layout, given back once.
+        unsafe { alloc::alloc::dealloc(base.as_ptr(), layout) };
+    }
+
+    /// The places of a session's groups, right past the dial role's, have no store, and every other has
+    /// one of its own, up to as many as the plan laid out. CONTROL: with no group every place has one.
+    /// Turned red by a store kept for a group, or by two places that share one.
+    #[cfg(wz_replies_by_link)]
+    #[test]
+    fn a_groups_place_has_no_store_and_every_other_its_own() {
+        let having = |groups: usize| {
+            let mut stores = LinkStores { groups, ..stores() };
+            let first = stores.first.as_ptr();
+            (0..8)
+                .map(|at| {
+                    let store = stores.of(at).map(core::ptr::from_mut);
+                    store.map(|store| (0..5).position(|nth| first.wrapping_add(nth) == store))
+                })
+                .collect::<alloc::vec::Vec<_>>()
+        };
+        let nth = |nth: usize| Some(Some(nth));
+        let none = [None, None, None];
+        assert_eq!(having(0)[..5], [nth(0), nth(1), nth(2), nth(3), nth(4)]);
+        assert_eq!(having(0)[5..], none, "CONTROL: past the last");
+        assert_eq!(
+            having(2),
+            [nth(0), None, None, nth(1), nth(2), nth(3), nth(4), None]
+        );
     }
 
     /// A store made as [`store`] makes one, in a place of the byte `fill`.

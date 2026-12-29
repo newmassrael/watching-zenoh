@@ -143,7 +143,7 @@ too now.
 | how the read takes the lock for its KeepAlive | the test it fails |
 |---|---|
 | waits to the end (LNK-2a as it landed) | `two_sessions_whose_puts_fill_each_others_stream_both_go_on_reading_past_a_due_keep_alive`: each put holds its session's lock for room only the other's read makes, both reads stand behind their own put, and both puts wait out their bound (2 reads stood, 10 s waited). Main before the bundle passes it: its KeepAlive took the conduit, not this lock. |
-| tries once | `sends_with_no_gap_between_them_leave_the_idle_peer_its_keep_alives` and `a_keep_alive_behind_a_stalled_send_stays_within_the_peers_lease`: a program that puts faster than one slow peer reads leaves no gap a try finds, and the idle peer ends the link at its lease. |
+| tries once | `sends_with_no_gap_between_them_leave_the_idle_peer_its_keep_alives`: a program that puts faster than one slow peer reads leaves no gap a try finds, and the idle peer ends the link at its lease. |
 
 So the read takes the lock as `pthread_mutex_timedlock` does: `RawLock::try_lock_for`, the lock's one contended
 body (`lock_contended`) given a deadline, `None` for every other take, so the uncontended take is the one exchange
@@ -194,9 +194,8 @@ What holds the order, each with a test:
 | the handshake's number and a put's are never drawn beside each other | `a_handshake_numbers_its_link_apart_from_the_puts_beside_it` |
 | the puts of several threads and the KeepAlives mix no byte | `the_puts_of_several_threads_and_the_reads_keep_alives_reach_the_peer_whole` |
 
-and the three of the line: `two_sessions_whose_puts_fill_each_others_stream_both_go_on_reading_past_a_due_keep_alive`,
-`sends_with_no_gap_between_them_leave_the_idle_peer_its_keep_alives`,
-`a_keep_alive_behind_a_stalled_send_stays_within_the_peers_lease`, and the lock's own
+and the two of the line: `two_sessions_whose_puts_fill_each_others_stream_both_go_on_reading_past_a_due_keep_alive`,
+`sends_with_no_gap_between_them_leave_the_idle_peer_its_keep_alives`, and the lock's own
 (`a_timed_take_of_a_lock_held_past_its_wait_is_refused_and_counts_itself_out`,
 `a_timed_take_is_handed_a_lock_let_go_within_its_wait`, and the model
 `a_timed_take_beside_a_holder_takes_the_lock_or_leaves_no_trace`).

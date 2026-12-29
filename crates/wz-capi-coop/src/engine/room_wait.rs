@@ -529,6 +529,22 @@ impl SendWait {
         self.drops_past_its_wait()
     }
 
+    /// Whether the time its links take to be told their declarations is none of the message's wait
+    /// (`Session::tells_on`): not of one that is dropped past its wait, which waits for the end of
+    /// them no longer than for any other room.
+    #[cfg(wz_holds_chains)]
+    fn waits_out_declarations(&self) -> bool {
+        #[cfg(wz_promises)]
+        if self.to_end.get() {
+            return true;
+        }
+        #[cfg(feature = "push")]
+        let drops = self.drops_past_its_wait();
+        #[cfg(not(feature = "push"))]
+        let drops = false;
+        !drops
+    }
+
     /// The message's one wait where it may be dropped, begun or not: asked by every walk that may find
     /// another send's wait before it, whatever lock the faces share, and by each that waits for its
     /// turn on a face's own place.
@@ -1451,7 +1467,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waited on there no longer than the peer may rest (`Self::rests_left_us`); and the send for
     /// the least left of them: the wait made, a face it is spent on goes to the second. A wait in
     /// which a link of `untold` was told its declarations on spends nothing (`Self::tells_on`): the
-    /// deadline is whole again after it.
+    /// deadline is whole again after it, but for a message dropped past its wait
+    /// (`SendWait::waits_out_declarations`).
     // Out of line: a wait takes the session before it and after it.
     #[cfg(all(wz_send_waits, not(wz_one_link)))]
     #[inline(never)]
@@ -1499,11 +1516,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *spending = None;
         }
         #[cfg(wz_holds_chains)]
-        if self.tells_on(
-            &core.0,
-            untold,
-            spending.as_ref().map(|spent| spent.from_us),
-        ) {
+        if wait.waits_out_declarations()
+            && self.tells_on(
+                &core.0,
+                untold,
+                spending.as_ref().map(|spent| spent.from_us),
+            )
+        {
             *spending = None;
         }
         // A lowlatency transport has no block-first

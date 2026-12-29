@@ -5253,6 +5253,7 @@
 "wz-capi-coop:tests::start_conditions:::32dbcbdb" = "wz-capi-coop|hook|tests::start_conditions::|"
 "wz-capi-coop:tests::start_conditions:::32dbcbdb gossip" = ""
 "wz-capi-coop:tests::start_conditions:::32dbcbdb liveliness" = ""
+"wz-capi-coop:tests::start_conditions:::32dbcbdb liveliness-get" = ""
 "wz-capi-coop:tests::start_conditions:::32dbcbdb model" = ""
 "wz-capi-coop:tests::start_conditions:::32dbcbdb open-plan" = ""
 "wz-capi-coop:tests::start_conditions:::32dbcbdb router" = ""
@@ -6450,6 +6451,40 @@
 # A payload of parts holds a copy of each (`segment-sender`).
 "wz-capi-pico:bytes::slice_from_tests:::a4953c30" = "wz-capi-pico|hook|bytes::slice_from_tests::|"
 "wz-capi-pico:bytes::slice_from_tests:::a4953c30 segment-sender" = ""
+
+# The same on a session of one thread, whose own steps alone bring the room.
+"wz-capi-pico:cache_answer_world:::15cd26a0" = "wz-capi-pico|lane|cache_answer_world::|"
+"wz-capi-pico:cache_answer_world:::15cd26a0 -default" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 advanced" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 app-transport" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 config-drive" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 config-limits" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 config-policy" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 connectivity" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 link-tcp" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 link-udp" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 os-host" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 peer" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 query" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 queryable" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 replay-cache" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 session-step" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 single-thread" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 time-base" = ""
+"wz-capi-pico:cache_answer_world:::15cd26a0 unstable-api" = ""
+
+# A history cache's answer to a peer that stops reading, over the simulated world
+# (`cache_answer_world::`): on a session of threads, whose program steps it.
+"wz-capi-pico:cache_answer_world:::b8fe49eb" = "wz-capi-pico|hook|cache_answer_world::|"
+"wz-capi-pico:cache_answer_world:::b8fe49eb advanced" = ""
+"wz-capi-pico:cache_answer_world:::b8fe49eb app-transport" = ""
+"wz-capi-pico:cache_answer_world:::b8fe49eb config-drive" = ""
+"wz-capi-pico:cache_answer_world:::b8fe49eb config-limits" = ""
+"wz-capi-pico:cache_answer_world:::b8fe49eb config-policy" = ""
+"wz-capi-pico:cache_answer_world:::b8fe49eb connectivity" = ""
+"wz-capi-pico:cache_answer_world:::b8fe49eb replay-cache" = ""
+"wz-capi-pico:cache_answer_world:::b8fe49eb session-step" = ""
+"wz-capi-pico:cache_answer_world:::b8fe49eb time-base" = ""
 
 # The gets of a build of one thread cancelled inside the library's own calls
 # (`cancel_inside_world::`), where a cancel that waits waits for the thread it is made on and
@@ -8274,11 +8309,13 @@
 "wz-capi-pico:send_failure_world:::71dc79a4 time-base" = ""
 "wz-capi-pico:send_failure_world:::71dc79a4 transfer-sender" = ""
 
-# The waits of a write to a peer that reads nothing, in a build that states both of its limits: the
-# build's where the config states none, and the document's over it.
+# The waits of a write to a peer that reads nothing, in a build that states both of its limits and
+# declares a profile that states both: the build's where the config states none, the session's limits
+# over it, and the document's wait over those.
 "wz-capi-pico:send_failure_world::stated_waits:::74acae1d" = "wz-capi-pico|hook|send_failure_world::stated_waits::|"
-"wz-capi-pico:send_failure_world::stated_waits:::74acae1d @env:WZ_LIMIT_WAIT_BEFORE_CLOSE_US=500000" = ""
-"wz-capi-pico:send_failure_world::stated_waits:::74acae1d @env:WZ_LIMIT_WAIT_BEFORE_DROP_US=10000" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d @env:WZ_LIMIT_WAIT_BEFORE_CLOSE_US=300000" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d @env:WZ_LIMIT_WAIT_BEFORE_DROP_US=50000" = ""
+"wz-capi-pico:send_failure_world::stated_waits:::74acae1d @env:WZ_SESSION_PROFILES_FILE=tests/profiles/build_profiles.toml" = ""
 "wz-capi-pico:send_failure_world::stated_waits:::74acae1d app-transport" = ""
 "wz-capi-pico:send_failure_world::stated_waits:::74acae1d config-document" = ""
 "wz-capi-pico:send_failure_world::stated_waits:::74acae1d config-drive" = ""
