@@ -76,9 +76,16 @@ pub const LEFT: u32 = 64;
 /// it writes it meanwhile, and its program may have it stand for another query by then.
 pub const AGAIN: u32 = 128;
 
+/// Set by the library in the number of a node that waits for room and is kept past the queries the table
+/// holds ([`AnswerWaits::keep_past`]), and cleared as its run for that is taken.
+const PAST: u32 = 256;
+
 /// Set in the number of a node with [`LINK`] as it is taken and never cleared by the library, so a call
 /// that names the node by itself knows the long struct it lies in, whatever its caller cleared.
 pub const HELD: u32 = 1 << 31;
+
+/// The number of a node that waits for room, kept past the table.
+const PAST_ROOM: u32 = Awaited::Room as u32 | PAST;
 
 impl Awaited {
     /// The one `number` names, an end with [`PUTS`] and the [`CUT`] of its last run added or not: a
@@ -92,7 +99,7 @@ impl Awaited {
             number
         };
         match (number, number & !(PUTS | CUT)) {
-            (1, _) => Some(Self::Room),
+            (1, _) | (PAST_ROOM, _) => Some(Self::Room),
             (_, 0) => Some(Self::Over),
             (_, 2) => Some(Self::OverShort),
             _ => None,
@@ -158,6 +165,11 @@ impl AfterAnswer {
 
     fn number(&self) -> u32 {
         self.awaited.load(Ordering::Relaxed)
+    }
+
+    /// Whether it is kept past the queries the table holds.
+    fn is_past(&self) -> bool {
+        self.number() & PAST != 0
     }
 
     /// Set `bits` in its number and clear `cleared`, whatever its program clears there meanwhile.
@@ -386,6 +398,10 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         }
         // SAFETY: the caller's.
         let kept = unsafe { node.as_ref() };
+        // The bit is this table's: a number its program gave with it names nothing.
+        if kept.is_past() && !self.nodes().any(|node| core::ptr::eq(node, kept)) {
+            return Err(AfterRefused::Waits);
+        }
         let query = WaitedQuery { generation, rid };
         let awaited = kept.awaited();
         let room = awaited == Awaited::Room;
@@ -394,16 +410,76 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         if waits & mask != 0 {
             return Err(AfterRefused::Waits);
         }
-        if waits == 0 {
-            kept.next.set(self.last);
-            self.last = node.as_ptr();
-        }
+        self.list(kept);
         kept.waits.set(waits | mask);
         self.used |= mask;
         if awaited == Awaited::OverShort {
             self.give_up(query);
         }
         Ok(())
+    }
+
+    /// Put `node` in the list where it is not: with none it waits for, and not kept past the table.
+    fn list(&mut self, node: &AfterAnswer) {
+        if node.waits.get() == 0 && !node.is_past() {
+            node.next.set(self.last);
+            self.last = core::ptr::from_ref(node);
+        }
+    }
+
+    /// Have `node`, which waits for the room of a query the table had no place for
+    /// ([`AfterRefused::Full`]), run once as there may be one: it says that room came for one of those it
+    /// waits for and not for which, so its program asks again of each. The node is the place it takes,
+    /// one however often it was refused: kept so already, it is refused ([`AfterRefused::Waits`]).
+    ///
+    /// # Safety
+    /// [`Self::keep`]'s.
+    pub unsafe fn keep_past(&mut self, node: NonNull<AfterAnswer>) -> Result<(), AfterRefused> {
+        if self.closed {
+            return Err(AfterRefused::Over);
+        }
+        // SAFETY: the caller's.
+        let kept = unsafe { node.as_ref() };
+        if kept.is_past() {
+            return Err(AfterRefused::Waits);
+        }
+        self.list(kept);
+        kept.mark(PAST, 0);
+        Ok(())
+    }
+
+    /// Every node of the list.
+    fn nodes(&self) -> impl Iterator<Item = &AfterAnswer> {
+        // SAFETY: a node in the list stands until it has run for each query it waits for and as one kept
+        // past the table (`Self::keep`, `Self::keep_past`), one that stands for a link until it leaves
+        // the list.
+        let node = |at: *const AfterAnswer| unsafe { at.as_ref() };
+        core::iter::successors(node(self.last), move |of| node(of.next.get()))
+    }
+
+    /// How many nodes kept past the table are to run ([`Self::take_past`]): each once the table has a
+    /// place, or a link was looked at (`looked`) since, which may be the one it waits for.
+    pub fn past_due(&self, looked: bool) -> u32 {
+        if !looked && self.used == u32::MAX {
+            return 0;
+        }
+        let count = self.nodes().filter(|node| node.is_past()).count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+
+    /// The run of the node kept past the table longest, which is kept so no more
+    /// ([`Self::keep_past`]): the last of them to come by again, should it be kept anew.
+    pub fn take_past(&mut self) -> Option<AfterRun> {
+        let node = self.nodes().filter(|node| node.is_past()).last()?;
+        // SAFETY: the node stands until its run, which this makes.
+        let node = unsafe { &*core::ptr::from_ref(node) };
+        self.unlink(node);
+        node.mark(0, PAST);
+        if node.waits.get() != 0 {
+            node.next.set(self.last);
+            self.last = node;
+        }
+        Some(node.taken())
     }
 
     /// Take one run of a node that waits for a query `over` answers for, asked with whether the node
@@ -472,7 +548,8 @@ impl<P: SeqsGrow> AnswerWaits<P> {
     }
 
     /// Whether a node waits for the room of the query `rid` of the link of `generation`
-    /// ([`Awaited::Room`]), or of any of that link for none: kept for it and not run since.
+    /// ([`Awaited::Room`]), or of any of that link for none: kept for it and not run since. One kept
+    /// past the table ([`Self::keep_past`]) is not among them.
     pub fn awaits_room(&self, generation: u64, rid: Option<RequestId>) -> bool {
         // A place is free once no node waits for its query (`Self::take_of`).
         let mut left = self.used & self.rooms;
@@ -495,6 +572,7 @@ impl<P: SeqsGrow> AnswerWaits<P> {
     pub fn close(&mut self) -> Option<AfterRun> {
         self.closed = true;
         self.take_over(&|_, _, _| false, &|| false, true)
+            .or_else(|| self.take_past())
     }
 
     /// Take a node's run for the query of the place `mask`: the node leaves the list with the last
@@ -515,7 +593,7 @@ impl<P: SeqsGrow> AnswerWaits<P> {
                 continue;
             }
             node.waits.set(waits & !mask);
-            if node.waits.get() == 0 {
+            if node.waits.get() == 0 && !node.is_past() {
                 match before {
                     Some(before) => before.next.set(node.next.get()),
                     None => self.last = node.next.get(),
@@ -1414,6 +1492,58 @@ mod tests {
         assert_eq!(ran[1].get(), 1);
         assert_eq!(keep(&mut waits, &one, (2, 0)), Ok(()), "room again");
         run_over(&mut waits, &|_, _| true);
+    }
+
+    /// A node that waits for the room of a query a full table has no place for is kept past it, once
+    /// however many such queries it waits for, and runs once a place is free or a link was looked at, the
+    /// node kept longest first; one that waits for a query of the table's besides stands for that one
+    /// yet, and one run and kept anew is behind the others. The close runs each once. A number its
+    /// program gave with the table's own bit is refused, as nothing would run that node. Turned red by a
+    /// node refused for want of a place, by one run before there may be any or more than once, or by one
+    /// that has its turn before another that waits longer.
+    #[test]
+    fn a_node_kept_past_the_table_runs_as_there_may_be_a_place() {
+        let ran: [Cell<u32>; 3] = Default::default();
+        let many = node(&ran[0]);
+        let [first, second] = [1, 2].map(|at: usize| {
+            let context = core::ptr::from_ref(&ran[at]).cast_mut().cast();
+            AfterAnswer::awaiting(count, context, Awaited::Room)
+        });
+        let mut waits = table();
+        // SAFETY: as `keep`'s.
+        let past = |waits: &mut AnswerWaits, node| unsafe { waits.keep_past(NonNull::from(node)) };
+        let runs = || [ran[1].get(), ran[2].get()];
+        assert_eq!(keep(&mut waits, &first, (2, 0)), Ok(()));
+        for rid in 1..MOST_QUERIES as RequestId {
+            assert_eq!(keep(&mut waits, &many, (1, rid)), Ok(()));
+        }
+        for node in [&first, &second] {
+            assert_eq!(keep(&mut waits, node, (3, 0)), Err(AfterRefused::Full));
+            assert_eq!(past(&mut waits, node), Ok(()));
+            assert_eq!(past(&mut waits, node), Err(AfterRefused::Waits));
+            assert_eq!(node.awaited(), Awaited::Room);
+        }
+        assert_eq!(waits.past_due(false), 0, "CONTROL: no place");
+        assert_eq!(waits.past_due(true), 2);
+        waits.take_past().expect("the first").run();
+        assert_eq!(runs(), [1, 0]);
+        assert_eq!(past(&mut waits, &first), Ok(()), "kept anew");
+        run_over(&mut waits, &|generation, _| generation == 2);
+        assert_eq!(runs(), [2, 0], "for the query of the table's");
+        assert_eq!(waits.past_due(false), 2, "a place is free");
+        waits.take_past().expect("the second").run();
+        assert_eq!(runs(), [2, 1]);
+        while let Some(run) = waits.close() {
+            run.run();
+        }
+        assert_eq!(runs(), [3, 1]);
+        assert!(waits.is_empty() && waits.take_past().is_none());
+        assert_eq!(past(&mut waits, &second), Err(AfterRefused::Over));
+
+        let mut waits = table();
+        second.mark(PAST, 0);
+        assert_eq!(keep(&mut waits, &second, (1, 0)), Err(AfterRefused::Waits));
+        assert!(waits.is_empty());
     }
 
     /// The close runs what waits, over or not, and keeps nothing after. Turned red by a close that

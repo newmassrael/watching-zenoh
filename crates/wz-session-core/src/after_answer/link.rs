@@ -413,7 +413,7 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         self.last = core::ptr::from_ref(node).cast();
     }
 
-    fn unlink(&mut self, of: &AfterAnswer) {
+    pub(super) fn unlink(&mut self, of: &AfterAnswer) {
         let mut before: Option<&AfterAnswer> = None;
         let mut at = self.last;
         // SAFETY: as `Self::links`.
