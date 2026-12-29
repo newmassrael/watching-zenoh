@@ -25181,7 +25181,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // after it (`Self::answer`). A form that writes no plan sends each reply at once under the
         // hold the operation takes (`Self::live_on_link`), where no wait may be made, so every
         // writer of it keeps the reply as the reader does. One past the places held is waited with
-        // in its callback, or refused to its maker (`Self::reply_lacks_room`).
+        // where it is made, or refused to its maker (`Self::reply_lacks_room`).
         // Where every send ends in its call it is sent here, the link's room waited for, and one the
         // link did not take is refused to its caller, as zenoh-pico's reply is
         // (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
@@ -25409,7 +25409,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         place: &mut QueryPlace<'_, L, C, Abi>,
     ) -> Option<bool> {
         #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
-        self.behind_waiting_sends();
+        {
+            // A reply that waits stands in its link's line itself (`Self::reply_lacks_room`).
+            #[cfg(wz_replies_wait)]
+            let in_line = matches!(own, OwnMsg::Reply(reply) if reply.waits.get());
+            #[cfg(not(wz_replies_wait))]
+            let in_line = false;
+            if !in_line {
+                self.behind_waiting_sends();
+            }
+        }
         let written = self.live_on_link(|core, tx| {
             let Some(at) = place(core) else {
                 return Ok(false);

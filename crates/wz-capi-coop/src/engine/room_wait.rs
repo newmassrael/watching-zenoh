@@ -208,9 +208,10 @@ pub(super) struct SendWait {
     /// message.
     #[cfg(wz_replies_wait)]
     reply_at: usize,
-    /// Whether the message is the session's reader's to wait with ([`Self::in_a_callback`]).
+    /// Whether the message is a reply past what the session holds for its link
+    /// ([`Self::past_the_store`]).
     #[cfg(wz_replies_wait)]
-    in_callback: bool,
+    past_store: bool,
 }
 
 /// Whether `outcome` is a link's failure to take a message, which leaves the message to the
@@ -320,7 +321,7 @@ impl SendWait {
             #[cfg(wz_replies_wait)]
             reply_at: 0,
             #[cfg(wz_replies_wait)]
-            in_callback: false,
+            past_store: false,
         }
     }
 
@@ -340,23 +341,25 @@ impl SendWait {
         }
     }
 
-    /// The wait of a reply the session's reader makes in its query's callback on the link at place
-    /// `at` ([`Self::of_a_reply`]), which the reader waits out where it waits for no other send
-    /// (`Session::reply_lacks_room`).
+    /// The wait of a reply past what the session holds for the link at place `at`
+    /// ([`Self::of_a_reply`]), which its maker makes having found that it may
+    /// (`Session::reply_lacks_room`): in its query's callback the reader waits it out where it waits
+    /// for no other send.
     #[cfg(wz_replies_wait)]
-    pub(super) fn in_a_callback(at: usize) -> Self {
+    pub(super) fn past_the_store(at: usize) -> Self {
         Self {
-            in_callback: true,
+            past_store: true,
             ..Self::of_a_reply(at)
         }
     }
 
-    /// Whether the calling thread, the session's reader, waits with the message all the same.
+    /// Whether the calling thread waits with the message, the session's reader among them, and has the
+    /// answers that would hold it up give way already.
     #[cfg(wz_send_waits)]
-    const fn waits_in_callback(&self) -> bool {
+    const fn is_past_store(&self) -> bool {
         #[cfg(wz_replies_wait)]
         {
-            self.in_callback
+            self.past_store
         }
         #[cfg(not(wz_replies_wait))]
         false
@@ -979,7 +982,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return PassesEnded::Done;
             }
         }
-        if !wait.waits_in_callback() && self.waits_for_no_room() {
+        if !wait.is_past_store() && self.waits_for_no_room() {
             #[cfg(feature = "push")]
             if wait.drops_past_its_wait() {
                 // One that comes back is dropped nowhere (`Self::count_unsent_drop`).
@@ -1005,10 +1008,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return PassesEnded::ToReader(wz_capi_port::FanoutError::NoRoom);
         }
         // No other thread makes an answer go on while this one waits, so a chain kept of one would hold
-        // the send up for its whole wait: it gives way. Those a reply of the reader's meets gave way
+        // the send up for its whole wait: it gives way. Those a reply past the store meets gave way
         // before it (`Self::reply_lacks_room`), its own kept.
         #[cfg(all(wz_answers_go_on, not(wz_behind_waiters)))]
-        if !wait.waits_in_callback() {
+        if !wait.is_past_store() {
             self.answers_give_way(&no_room);
         }
         #[cfg(all(test, feature = "std", feature = "listen", feature = "push"))]
@@ -1103,6 +1106,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_holds_chains, not(wz_behind_waiters)))]
             if !untold.is_empty() {
                 self.speak_in_wait(&mut spoke_us);
+            }
+            // A reply waits for as long as its peer reads, past the lease of the session's other
+            // links, whose KeepAlives no read of the build's one thread sends beside it.
+            #[cfg(all(wz_replies_wait, wz_keeps_between, not(feature = "threads")))]
+            if wait.reply_at != 0 {
+                self.keep_links();
             }
             let found = self.pass_over(mark, wait, (spent, spent || apart), again, &mut pass);
             if apart {
@@ -1342,17 +1351,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let (close_us, window_us) = (queue.wait_before_close_us, queue.no_progress_us);
             #[cfg(feature = "link-settings")]
             let lease_left_us = self.lease_left_on(&core.0, at);
+            #[cfg(not(feature = "threads"))]
+            let keep_us = config
+                .keep_alive
+                .interval_ms(config.lease_ms)
+                .max(1)
+                .saturating_mul(1_000);
             // What its peer acknowledged is read under the link's send place, which is taken before
             // the session's lock.
             drop(core);
-            return Some(self.reply_left_us(
+            let left_us = self.reply_left_us(
                 at,
                 spending,
                 close_us,
                 window_us,
                 #[cfg(feature = "link-settings")]
                 lease_left_us,
-            ));
+            );
+            // Between two looks the one thread of the build sends the links' KeepAlives.
+            #[cfg(not(feature = "threads"))]
+            let left_us = left_us.min(keep_us);
+            return Some(left_us);
         }
         #[cfg(feature = "link-settings")]
         if wait.waits_by_link() {
