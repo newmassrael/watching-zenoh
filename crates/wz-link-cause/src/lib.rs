@@ -444,10 +444,12 @@ mod tests {
             (libc::ECONNRESET, LinkCauseKind::Reset),
             (libc::ECONNABORTED, LinkCauseKind::Reset),
             (libc::EPIPE, LinkCauseKind::Reset),
+            (libc::ENETRESET, LinkCauseKind::Reset),
             (libc::ETIMEDOUT, LinkCauseKind::Timeout),
             (libc::ENETUNREACH, LinkCauseKind::Unreachable),
             (libc::EHOSTUNREACH, LinkCauseKind::Unreachable),
             (libc::ENETDOWN, LinkCauseKind::Unreachable),
+            (libc::EHOSTDOWN, LinkCauseKind::Unreachable),
             (libc::EBADF, LinkCauseKind::Other),
         ] {
             assert_eq!(

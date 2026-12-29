@@ -3868,8 +3868,8 @@ mod tests {
 
     /// What the platform's socket says of a refused datagram is said through a link socket of
     /// either kind (`LinkSocket`): one with no room or too long is lost alone and the next goes,
-    /// and only a failed send ends the writer. Turned red by a `LinkSocket` whose `lost_datagram`
-    /// is not its socket's.
+    /// and only a failed send ends the writer, for why the socket's own layer says. Turned red by a
+    /// `LinkSocket` whose `lost_datagram` or `unsealed_cause_of` is not its socket's.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_refused_datagram_is_lost_alone_through_a_link_socket_of_either_kind() {
@@ -3904,7 +3904,7 @@ mod tests {
                     LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
                 ]
             );
-            assert_eq!(link.lost(), Some(LostCause::OsError(0)), "the link ended");
+            assert_eq!(link.lost(), Some(SEND_ENDED), "the link ended");
         }
         fn link(
             socket: LinkSocket<Loop>,
@@ -4818,6 +4818,17 @@ mod tests {
         }
     }
 
+    /// Why a link over the test socket ends whose send failed: the number the socket's own layer
+    /// gives, in a build that holds sockets with one.
+    const SEND_ENDED: LostCause = if cfg!(feature = "dtls") {
+        LostCause::Stated(wz_session_core::link::LinkCause::new(
+            wz_session_core::link::LinkCauseKind::Secure,
+            -7,
+        ))
+    } else {
+        LostCause::OsError(0)
+    };
+
     /// Why the test socket refused a call: a send it had no room for at that moment
     /// (`Full`), a datagram longer than it sends (`TooLong`), one its host lets through no more
     /// than that once (`Filtered`), or any other call it failed.
@@ -5014,6 +5025,11 @@ mod tests {
 
         fn lost_cause_of(_: &Refused) -> Option<wz_session_core::link::LostCause> {
             None
+        }
+
+        #[cfg(feature = "dtls")]
+        fn unsealed_cause_of(_: &Refused) -> wz_session_core::link::LostCause {
+            SEND_ENDED
         }
 
         fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
@@ -5814,7 +5830,7 @@ mod tests {
         );
         assert_eq!(
             link.lost(),
-            Some(LostCause::OsError(0)),
+            Some(SEND_ENDED),
             "a link that writes nothing more has ended"
         );
         assert!(link.holds_input(), "its end is read without a wait");

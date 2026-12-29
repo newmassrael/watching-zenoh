@@ -4519,17 +4519,25 @@ mod tests {
             LinkCause::of_os_error(42)
         );
         assert_eq!(LostCause::OsError(42).link_cause().native, 42);
+        // What the peer sent that this side could not take, this side's own close, in order or given
+        // up on, and a certificate that ran out are told as such where the kinds that fit are told.
+        let (against, closed, secure) = if cfg!(feature = "call-cause") {
+            (
+                LinkCauseKind::Protocol,
+                LinkCauseKind::ClosedHere,
+                LinkCauseKind::Secure,
+            )
+        } else {
+            (
+                LinkCauseKind::Other,
+                LinkCauseKind::Other,
+                LinkCauseKind::Other,
+            )
+        };
         assert_eq!(
             LostCause::CertificateExpired.link_cause(),
-            LinkCause::new(LinkCauseKind::Other, 0)
+            LinkCause::new(secure, 0)
         );
-        // What the peer sent that this side could not take, and this side's own close, in order or
-        // given up on, are told as such where the kinds that fit are told.
-        let (against, closed) = if cfg!(feature = "call-cause") {
-            (LinkCauseKind::Protocol, LinkCauseKind::ClosedHere)
-        } else {
-            (LinkCauseKind::Other, LinkCauseKind::Other)
-        };
         for own in [
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
