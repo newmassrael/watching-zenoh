@@ -520,7 +520,7 @@ pub enum ArenaPart {
     PeerInterestPool,
     PeerRowDirectory,
     KeptRequests,
-    /// The store of the replies each place of the faces has for its link while the link takes none.
+    /// The store of the replies each place a link may take has for it while the link takes none.
     #[cfg(wz_replies_by_link)]
     UnsentReplies,
     /// What a plan leaves past the links' buffers, to say where in a page they start
@@ -961,7 +961,7 @@ const LOOKUP_ROWS: usize = cfg!(feature = "lookup-walk") as usize;
 /// (`SessionRows::kept_bytes`): none where each send waits in place and owes none
 /// (`wz_owes_answers`).
 const KEPT_REQUEST_ROWS: usize = cfg!(wz_owes_answers) as usize;
-/// The stores of the replies the links have no room for, one for each place of the faces: none where
+/// The stores of the replies the links have no room for, one for each place a link may take: none where
 /// the links share the engine's one (`wz_replies_by_link`).
 const REPLY_STORE_ROWS: usize = cfg!(wz_replies_by_link) as usize;
 /// The rows of a session's gossip where it is held in rows (`wz_gossip_rows`): its nodes, its
@@ -2260,6 +2260,16 @@ impl TransportRows {
         self.group_rx.0.get()
     }
 
+    /// The groups the plan counts, whose faces lie right past the dial role's place
+    /// ([`places_of`]): none in a build that joins none.
+    #[cfg(wz_replies_by_link)]
+    pub(crate) const fn groups_counted(&self) -> usize {
+        #[cfg(feature = "group")]
+        return self.group_rows();
+        #[cfg(not(feature = "group"))]
+        0
+    }
+
     /// The rows the plan counts for the texts of the endpoints the session dials, and of those it
     /// listens on: what the open admits the texts against before it takes anything.
     pub(crate) const fn endpoint_rows(&self) -> (usize, usize) {
@@ -2383,8 +2393,8 @@ impl SessionRows {
         self.kept_at
     }
 
-    /// Where the plan laid the stores of the unsent replies out, one for each of its sets
-    /// ([`LaidPlan::face_sets`]): right past the kept Requests' place.
+    /// Where the plan laid the stores of the unsent replies out, [`LaidPlan::reply_stores`] of them:
+    /// right past the kept Requests' place.
     #[cfg(wz_replies_by_link)]
     pub(crate) const fn reply_stores_at(&self) -> At {
         self.kept_at.past(self.kept_bytes())
@@ -3002,6 +3012,16 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         self.session.face_sets.get()
     }
 
+    /// The stores of unsent replies the arena lends, one for each set of face tables but its groups'
+    /// (`engine::owed::LinkStores`): a group drops the reply its socket refuses, and holds none.
+    #[cfg(wz_replies_by_link)]
+    pub(crate) const fn reply_stores(&self) -> usize {
+        self.session
+            .face_sets
+            .get()
+            .saturating_sub(self.transport.groups_counted())
+    }
+
     /// The length of each buffer a link stages a fragmented message's chain in, and how many
     /// buffers the session's table holds: every chain its links and groups claim at once.
     pub fn reassembly(&self) -> (usize, usize) {
@@ -3544,13 +3564,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 crate::engine::KEPT_REQUEST_BYTES,
             );
         }
-        // The replies a link has no room for, a store for each place of the faces: only their
+        // The replies a link has no room for, a store for each place a link may take: only their
         // addresses, until a link takes nothing.
         #[cfg(wz_replies_by_link)]
         {
             let stores_at = self.put(
                 ArenaPart::UnsentReplies,
-                self.laid.session.face_sets.get(),
+                self.laid.reply_stores(),
                 crate::engine::REPLY_STORE_BYTES,
             );
             if !self.laid.session.keeps_requests {

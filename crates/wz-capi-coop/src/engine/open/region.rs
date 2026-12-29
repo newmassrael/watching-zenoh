@@ -585,10 +585,14 @@ pub(in crate::engine) unsafe fn lend_session<
     let engine_rows = table_rows::EngineTableRows::laid(&laid, plan.places().engine_rows_at());
     #[cfg(all(wz_rows_handed, not(wz_rows_apart)))]
     let engine_rows = table_rows::EngineTableRows::inline();
-    // The stores of the unsent replies, one for each set of the faces' tables the plan counts.
+    // The stores of the unsent replies, one for each place a link may take of those the plan counts.
     #[cfg(wz_replies_by_link)]
-    let reply_stores =
-        owed::LinkStores::laid(&laid, plan.session().reply_stores_at(), plan.face_sets());
+    let reply_stores = owed::LinkStores::laid(
+        &laid,
+        plan.session().reply_stores_at(),
+        plan.reply_stores(),
+        plan.transport().groups_counted(),
+    );
     // The faces' plane, the queryables' plane, the declaration watches and the plain tables' rows
     // lie in the region, each in a field of it no other owner reaches.
     // SAFETY: the state was placed above, and nothing reaches its places' fields but this open,
