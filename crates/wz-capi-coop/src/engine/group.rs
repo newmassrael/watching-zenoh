@@ -5001,6 +5001,13 @@ impl<
         Some((member_tag(row)?, member_tag(table.row_beside(row, None)?)?))
     }
 
+    /// Whether the node of the member tagged `sender` stands at another address too. Under the session's
+    /// lock.
+    #[inline(always)]
+    pub(super) fn stands_beside(&self, sender: u64) -> bool {
+        self.next_beside(sender, 0).is_some()
+    }
+
     /// The tag past `after` of another address the node of the member tagged `sender` stands at
     /// (`MulticastDispatcher::row_beside`). Under the session's lock.
     #[cold]
