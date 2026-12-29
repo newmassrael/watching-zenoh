@@ -4091,7 +4091,8 @@ mod tests {
     /// walk that scans the rows for each token it reads (`near_above` left out of
     /// `RemoteTokens::next_known_token` or `RemoteTokens::unbind_lowest`), by one that passes an
     /// id over, and by one that begins again past the highest id. The tokens are as many as the
-    /// table takes where its rows are laid out in itself.
+    /// table takes where its rows are laid out in itself, and the last sixteen rows, too few for a
+    /// walk to look past the next id, are let be scanned for each of them.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_walk_of_many_tokens_reads_each_row_a_few_times() {
@@ -4158,7 +4159,7 @@ mod tests {
         );
         for apart in [1, 2] {
             let ids: Vec<u64> = (1..=tokens).map(|nth| nth * apart).collect();
-            let few = (tokens * 6) as usize;
+            let few = (tokens * 6 + 16 * 16) as usize;
             let (reads, read) = crate::slot_map::finds::of(|| history(&ids));
             assert_eq!(read, ids);
             assert!(reads < few, "{apart} apart, a history: {reads}");
