@@ -649,9 +649,10 @@ pub enum Rides {
     #[cfg(feature = "transport-batching")]
     HeldReply = 1 << 1 | 1,
     /// A body that lays out two messages of the session's, a key expression's beside the one made
-    /// on it (`SessionLinkActions::dispatch_beside`): both are lost with their frame
+    /// on it (`SessionLinkActions::dispatch_beside`), or a declaration ahead of its end
+    /// (`multicast_tx::multicast_tx_declaration_behind`): both are lost with their frame
     /// ([`LostMessages::all`]).
-    #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+    #[cfg(feature = "link-loss-count")]
     Pair = 2 << 1,
 }
 

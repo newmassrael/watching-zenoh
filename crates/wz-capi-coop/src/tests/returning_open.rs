@@ -1095,6 +1095,53 @@ fn a_get_is_told_of_the_links_ahead_only_while_one_is() {
     });
 }
 
+/// A querier's get is held back by no filter while a get of the session would be told that a node is
+/// ahead, on a session that listens too, whose transport stands with no peer in it: during the
+/// opening, and past it while a dial never up is tried again. The filter holds it back once the dial
+/// is given up. The CONTROL is a publisher's filter, which holds its puts back throughout, as nobody
+/// asked for them. Turned red by a filter with no peer to judge by that ends a querier's get with
+/// nothing said (`Session::write_filter_holds_back`).
+#[cfg(all(feature = "query", feature = "push", feature = "listen"))]
+#[test]
+fn a_filter_holds_no_queriers_get_back_while_a_node_is_ahead() {
+    use wz_capi_port::FilterPlane;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = ports_standing(&sim, unanswered(&sim, 1_000), true, false);
+        let filter = |plane| {
+            let key = WireKey::literal();
+            engine
+                .declare_write_filter(plane, "demo/g/a", &key, None, Locality::Remote, None)
+                .expect("a row is free")
+                .id
+        };
+        let puts = filter(FilterPlane::Subscribers);
+        let gets = filter(FilterPlane::Queryables {
+            complete_required: false,
+        });
+        let held = |when: &str| {
+            assert!(
+                engine.write_filter_holds_back(puts),
+                "CONTROL: seed {seed:#x}: {when}"
+            );
+            engine.write_filter_holds_back(gets)
+        };
+        assert!(!held("not begun"), "seed {seed:#x}: not begun");
+        SessionDrive::step_once(&*engine, 0).expect("the first step");
+        assert!(!held("dialling"), "seed {seed:#x}: dialling");
+        sim.steps_with_time(&engine, 10, "the first dials to be over", || {
+            !engine.opens_by_steps()
+        });
+        assert!(!held("tried again"), "seed {seed:#x}: tried again");
+        sim.steps_with_time(&engine, 10, "the dial to be given up", || {
+            asked(&engine, false) != (Ok(0), told_not_linked())
+        });
+        assert!(held("given up"), "seed {seed:#x}: given up");
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// Past the opening, a get of a session with no link, which listens and so goes on without its dial,
 /// is told that its links are still to be opened for as long as it tries a dial that never came up
 /// again: the node dialled may start any moment, and nobody was asked. It is let go alone once the dial is given up, and where the link was up and
@@ -1187,6 +1234,38 @@ fn a_get_with_no_link_is_told_while_a_dial_never_up_is_tried_again() {
     });
 }
 
+/// A peer of `sim` that dials its stand-in and an endpoint that never answers, the opening its steps
+/// made over: the stand-in linked and told to answer gets, the other endpoint dialled still.
+#[cfg(all(feature = "query", feature = "listen"))]
+fn one_endpoint_of_two_linked(sim: &Sim) -> (super::sim::StandIn, EngineHold<SimEngine>) {
+    let router = sim.stand_in(CatchAll::None);
+    let config = sim
+        .config()
+        .with(|config| CoopConfig {
+            dial_set: crate::DialSet::Every,
+            whatami: wz_session_core::WhatAmI::Peer,
+            open_timeout_ms: 300,
+            persistence: OpenPersistence {
+                connect: OpenRetry::For { ms: 60_000 },
+                connect_required: false,
+                ..config.persistence
+            },
+            ..config
+        })
+        .dial(vec![
+            format!("udp/{STAND_IN_AT}"),
+            "udp/10.0.0.77:7447".to_owned(),
+        ]);
+    let engine = returned(sim, config);
+    sim.steps_with_time(&engine, 10, "the opening to be over", || {
+        !engine.opens_by_steps()
+    });
+    assert_eq!(engine.faces_up(), 1, "one endpoint answered");
+    let answers = super::Command::Answer("demo/g/**", b"r");
+    super::get::settle(sim, &router, &engine, answers);
+    (router, engine)
+}
+
 /// Past the opening, a get asked of a link is its replies alone, though another endpoint of the
 /// session never answers and is still dialled: a program that names a spare node it leaves switched
 /// off hears no error at the end of every get. Turned red by a get that reads the dials ahead and
@@ -1198,31 +1277,7 @@ fn a_get_asked_of_a_link_is_told_of_no_dial_never_up() {
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let config = sim
-            .config()
-            .with(|config| CoopConfig {
-                dial_set: crate::DialSet::Every,
-                whatami: wz_session_core::WhatAmI::Peer,
-                open_timeout_ms: 300,
-                persistence: OpenPersistence {
-                    connect: OpenRetry::For { ms: 60_000 },
-                    connect_required: false,
-                    ..config.persistence
-                },
-                ..config
-            })
-            .dial(vec![
-                format!("udp/{STAND_IN_AT}"),
-                "udp/10.0.0.77:7447".to_owned(),
-            ]);
-        let engine = returned(&sim, config);
-        sim.steps_with_time(&engine, 10, "the opening to be over", || {
-            !engine.opens_by_steps()
-        });
-        assert_eq!(engine.faces_up(), 1, "seed {seed:#x}");
-        let answers = super::Command::Answer("demo/g/**", b"r");
-        super::get::settle(&sim, &router, &engine, answers);
+        let (_router, engine) = one_endpoint_of_two_linked(&sim);
         for _ in 0..2 {
             let opts = super::get::remote_get();
             let (answered, leg) = super::get::ask(&engine, "demo/g/a", &opts, None);
@@ -1231,6 +1286,29 @@ fn a_get_asked_of_a_link_is_told_of_no_dial_never_up() {
             assert_eq!(
                 leg.lock().unwrap().replies,
                 [(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())],
+                "seed {seed:#x}"
+            );
+        }
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// Once the one linked endpoint of a session is lost, a get asks nobody and is told that the links are
+/// still to be opened, for the other endpoint, which never answered and is dialled still. Turned red
+/// by a session that forgets the dial a link stood beside (`Session::links_ahead` clearing the hold
+/// while a dial is ahead), or by one lost link that stands for every endpoint.
+#[cfg(all(feature = "query", feature = "listen"))]
+#[test]
+fn a_get_is_told_of_a_dial_never_up_once_the_other_link_is_lost() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = one_endpoint_of_two_linked(&sim);
+        router.send(super::Command::Close);
+        sim.steps_until(&engine, 0, "the link to be lost", || engine.faces_up() == 0);
+        for _ in 0..2 {
+            assert_eq!(
+                asked(&engine, false),
+                (Ok(0), told_not_linked()),
                 "seed {seed:#x}"
             );
         }

@@ -4822,6 +4822,7 @@ pub struct EntityDeclaration<'a, Key> {
 #[derive(Debug)]
 pub struct Retracting<Key> {
     origin: Locality,
+    complete: bool,
     wire: RetractionKey,
     names: Option<RetractionKey>,
     key: Key,
@@ -4831,6 +4832,11 @@ impl<Key: KeyBacking> Retracting<Key> {
     /// The origin of the traffic it took, or answered.
     pub fn origin(&self) -> Locality {
         self.origin
+    }
+
+    /// Whether it was a queryable that answered for the whole of its key.
+    pub fn complete(&self) -> bool {
+        self.complete
     }
 
     /// Its key, whole, whatever its retraction names.
@@ -4943,6 +4949,17 @@ pub enum ReplyAdmitted<C> {
     /// Not handed on: no standing get of the handle, a key its gate does not take, a reply
     /// older than what its key holds, or one with no room to wait for the call of the get that runs.
     Dropped,
+}
+
+impl<C> ReplyAdmitted<C> {
+    /// The call begun for the reply, where one was.
+    #[inline(always)]
+    pub fn call(self) -> Option<C> {
+        match self {
+            Self::Passed(call) => call,
+            Self::Held | Self::Dropped => None,
+        }
+    }
 }
 
 /// What the tables have for an answer that is not read yet (`SessionTables::place_answer`).
@@ -7624,6 +7641,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let found = entry.get().filter(|found| found.callback.kind() == kind)?;
         let (id, links, origin) = (found.id, found.links, found.stated.origin.get());
+        let complete = found.stated.complete.get();
         let listens = listener_of::<F, P>(found).map(|on| (on.filter, on.owns_filter()));
         // Read while the row's hold stands: a declaration it holds last still names the key now. One
         // announced on another's declaration than the one it holds is read off that one besides.
@@ -7707,6 +7725,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         gone.tells = tell && origin.allows_remote();
         gone.facts = key.map(|key| Retracting {
             origin,
+            complete,
             wire,
             // A liveliness subscriber's retraction is its Interest's Final, which names no key.
             names: names.filter(|_| kind != ListenerKind::Tokens),
@@ -9091,6 +9110,45 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             crate::reply_hold::Consolidated::Held => ReplyAdmitted::Held,
             crate::reply_hold::Consolidated::Stale => ReplyAdmitted::Dropped,
+        }
+    }
+
+    /// Whether the snapshot `handle` names was handed the token `told` names, on `key`, over another
+    /// face than its own ([`Self::keep_told`]).
+    #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+    pub fn was_told(
+        &mut self,
+        handle: PendingGetHandle,
+        key: &str,
+        told: &crate::reply_hold::TokenTold<'_>,
+    ) -> bool {
+        let Some(row) = self.kept_pending_get(handle) else {
+            return false;
+        };
+        let chain = row.held.get();
+        let lend = self.held_lend();
+        self.held.lend(lend, &self.keys).told(&chain, key, told)
+    }
+
+    /// Keep that the snapshot `handle` names was handed `reply`, the token `told` names, for the
+    /// answers of the node's other links: until the get goes, or its row is wanted.
+    #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+    pub fn keep_told(
+        &mut self,
+        handle: PendingGetHandle,
+        reply: &crate::reply_sink::ReplyRef<'_>,
+        told: &crate::reply_hold::TokenTold<'_>,
+    ) {
+        let Some(row) = self.kept_pending_get(handle) else {
+            return;
+        };
+        let mut chain = row.held.get();
+        let lend = self.held_lend();
+        self.held
+            .lend(lend, &self.keys)
+            .keep_told(&mut chain, reply, told);
+        if let Some(row) = self.kept_pending_get(handle) {
+            row.held.set(chain);
         }
     }
 

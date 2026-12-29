@@ -492,7 +492,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
 
     /// Whether filter `id` holds a write back on this session: it says nothing matches, no peer is
     /// still to say it told all it holds, as one on a link that may lose a declaration unseen (udp)
-    /// always is, and the session has no group a write must reach regardless.
+    /// always is, and the session has no group a write must reach regardless. A querier's holds no
+    /// get back that a get of the session would be told of, its links being still to be opened.
     fn write_filter_holds_back(&self, id: FilterId) -> bool;
 
     /// Drop write filter `id`.
@@ -1297,6 +1298,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// life of a peer's link, a walk reads each peer that stands throughout it once; where it is a
     /// position, a peer that goes during the walk may hide the one after it from that walk.
     fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)>;
+
+    /// Whether an established link of the session reaches the node `node` names, or, for a write
+    /// that falls back to its groups (`falls_back`), a member of a group the session joined is that
+    /// node: the test a write addressed to one node is answered sent to none by, which each C ABI
+    /// makes as its write is. Asked at every such write, so it is one read of the session, not a
+    /// walk of its peers.
+    fn reaches_node(&self, node: &[u8], falls_back: bool) -> bool;
 
     /// The member with the least zid past `after`, or with the least of all for none, of the
     /// multicast groups the session joined, as its group's member table holds it, whatever role it

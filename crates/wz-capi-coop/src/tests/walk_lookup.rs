@@ -15,7 +15,7 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
 
 use super::redial_heap::counted;
-use super::sim::{SetClock, Sim, SimEngine, SimUdpSocket, STAND_IN_AT};
+use super::sim::{turn_beside, SetClock, Sim, SimEngine, SimUdpSocket, STAND_IN_AT};
 use super::{CatchAll, Command, ROUTER_ZID};
 use crate::look_up::{LookAsk, LookSockets, LookupPort, LookupSockets};
 use crate::scout_datagram::LookSocket;
@@ -320,6 +320,8 @@ fn a_walk_that_could_hear_no_node_does_not_say_that_nobody_answered() {
                 why
             )))
         );
+        // The refusal may come with no wait, in which the node would have read the Scout.
+        turn_beside();
         assert_eq!(node.scouts(), scouts, "CONTROL: {why:?}");
     }
 }

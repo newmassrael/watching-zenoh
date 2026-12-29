@@ -787,6 +787,14 @@ enum Command {
         feature = "threads"
     ))]
     AnswerBothAndPut(u64, u64, &'static str, &'static str),
+    /// Answer Interest `.0` with token `.1` on the key `.2` and no DeclFinal.
+    #[cfg(all(
+        feature = "liveliness-get",
+        feature = "listen",
+        feature = "std",
+        feature = "push"
+    ))]
+    AnswerTokenOf(u64, u64, &'static str),
     /// End the answer to Interest `.0`, as a router does once it told what it holds of it.
     #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
     EndAnswer(u64),
@@ -2526,6 +2534,16 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::AnswerToken(answered, key) => {
                 use wz_session_core::response_sink::DeclareReplySink;
                 let _ = self.actions.send_declare_token_reply(8, key, answered);
+            }
+            #[cfg(all(
+                feature = "liveliness-get",
+                feature = "listen",
+                feature = "std",
+                feature = "push"
+            ))]
+            Command::AnswerTokenOf(answered, id, key) => {
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self.actions.send_declare_token_reply(id, key, answered);
             }
             #[cfg(all(
                 feature = "liveliness-get",

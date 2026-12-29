@@ -203,6 +203,35 @@ fn a_put_behind_an_answer_waits_for_what_is_left_of_its_peers_wait() {
     });
 }
 
+/// The wait of an answer on a link that counts nothing of its peer reads the frames the link took under
+/// the send place the program's sends number them under, whichever thread makes them. The CONTROL is a
+/// put of another thread the link took. Turned red by a read of that count with the place not held
+/// (`Session::owed_until`), which the lockset of a debug build stops at.
+#[cfg(feature = "threads")]
+#[test]
+fn an_answers_wait_reads_what_the_link_took_under_its_send_place() {
+    each_seed(|seed| {
+        let (sim, peer, engine) = answering(seed, true, true);
+        std::thread::scope(|scope| {
+            let put = scope.spawn(|| {
+                engine.publish_on_wire_all(
+                    "demo/beside",
+                    &WireKey::literal(),
+                    b"put",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+            });
+            assert!(put.join().expect("the put returns").is_ok(), "CONTROL");
+        });
+        owing(&sim, &peer, &engine, 60);
+        let waited_us = until_expired(&sim, &engine, 1);
+        assert!(
+            (WAIT_US..WAIT_US + SOON_US).contains(&waited_us),
+            "{waited_us} us, seed {seed:#x}"
+        );
+    });
+}
+
 /// What became of a session whose answers' wait was found over.
 #[cfg(wz_behind_waiters)]
 #[derive(Debug, PartialEq)]
