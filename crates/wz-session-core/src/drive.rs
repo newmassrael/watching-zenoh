@@ -22,7 +22,7 @@ use crate::unicast_rx::RxReassembly;
 
 use crate::driver_loop::DriverLoopOutcome;
 use crate::lease::LeaseCheckOutcome;
-#[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
+#[cfg(feature = "transport-keepalive")]
 use crate::link::BoxedLinkDriver;
 use crate::link::{SessionRuntime, UnitFrame};
 use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_HOST_REALIZATION};
