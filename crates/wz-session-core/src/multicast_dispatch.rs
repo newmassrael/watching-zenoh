@@ -875,12 +875,50 @@ fn pause_after(now_ms: u64, config: &MulticastConfig) -> u64 {
 /// `#define Z_JOIN_INTERVAL 2500`).
 pub const JOIN_APART_MS: u64 = 100;
 
-/// The session owes no JOIN ([`MulticastDispatcher::owes_join`]).
-const OWES_NONE: u8 = 0;
-/// It owes one that leaves at once.
-const OWES_NOW: u8 = 1;
-/// It owes one that leaves once its last is [`JOIN_APART_MS`] old.
-const OWES_LATER: u8 = 2;
+/// The JOIN a session owes the members it met since its last left: one debt, however many they are.
+struct JoinDebt {
+    /// Whether it is owed, and when: a word shared for writes, as a member's return is.
+    owes: AtomicU8,
+    /// The first instant a JOIN may leave for a member met ([`JOIN_APART_MS`]).
+    from_ms: u64,
+}
+
+impl JoinDebt {
+    const NONE: u8 = 0;
+    /// It leaves at once.
+    const NOW: u8 = 1;
+    /// It leaves at [`Self::from_ms`].
+    const LATER: u8 = 2;
+
+    fn none() -> Self {
+        Self {
+            owes: AtomicU8::new(Self::NONE),
+            from_ms: 0,
+        }
+    }
+
+    /// Owe one for a member met at `now_ms`. A node drops what it is sent by one whose JOIN it has
+    /// not heard, and one that just joined heard none of the JOINs sent before it did: with no answer
+    /// to its own it would drop what this session sends until its next beacon. A member already known
+    /// is owed nothing, so two that answer each other end at one JOIN each.
+    fn owe(&mut self, now_ms: u64) {
+        let owes = self.owes.get_mut();
+        if *owes == Self::NOW {
+            return;
+        }
+        *owes = Self::LATER;
+        if now_ms >= self.from_ms {
+            *owes = Self::NOW;
+            self.from_ms = now_ms.saturating_add(JOIN_APART_MS);
+        }
+    }
+
+    /// One left at `now_ms`: every member met by then hears it.
+    fn paid(&mut self, now_ms: u64) {
+        *self.owes.get_mut() = Self::NONE;
+        self.from_ms = now_ms.saturating_add(JOIN_APART_MS);
+    }
+}
 
 /// The group was asked, and not told the end of it.
 const ASKING: u8 = 1;
@@ -1293,12 +1331,8 @@ pub struct MulticastDispatcher<
     /// The release of the link a member's JOIN ended the session for
     /// ([`Self::take_owed_duties`]): the receive that met the JOIN holds no link.
     owed_release: bool,
-    /// Whether the session owes the group a JOIN for a member met since the last left, and when
-    /// ([`OWES_NOW`], [`OWES_LATER`]): one debt, however many the members. A word shared for
-    /// writes, as a member's return is.
-    owes_join: AtomicU8,
-    /// The first instant a JOIN may leave for a member met ([`JOIN_APART_MS`]).
-    joins_from_ms: u64,
+    /// The JOIN the session owes the members it met.
+    owes_join: JoinDebt,
     /// Whether the group was asked for what its members declared in this session: 0 before it was,
     /// [`ASKING`], or [`ASK_ENDED`] once told the end of the last ask ([`Self::ends_ask`]).
     asked: AtomicU8,
@@ -1938,7 +1972,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 running: _,
                 owed_release: _,
                 owes_join: _,
-                joins_from_ms: _,
                 asked: _,
                 stood_until_ms: _,
                 asks_from_ms: _,
@@ -1983,8 +2016,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).running).write(false);
             addr_of_mut!((*at).owed_release).write(false);
-            addr_of_mut!((*at).owes_join).write(AtomicU8::new(OWES_NONE));
-            addr_of_mut!((*at).joins_from_ms).write(0);
+            addr_of_mut!((*at).owes_join).write(JoinDebt::none());
             addr_of_mut!((*at).asked).write(AtomicU8::new(0));
             addr_of_mut!((*at).stood_until_ms).write(0);
             addr_of_mut!((*at).asks_from_ms).write(0);
@@ -2698,7 +2730,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     }
                 }
                 if opened_anew {
-                    self.owe_join_to_met(now_ms);
+                    self.owes_join.owe(now_ms);
                 }
                 // Under zenoh's rule a member's JOIN of its admission's terms is a message heard
                 // from it, and seeds nothing.
@@ -2775,7 +2807,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.by_src.admitted(src, idx);
                 self.peers.relink(|peer| peer.src.map(source_hash));
                 self.members = self.members.saturating_add(1);
-                self.owe_join_to_met(now_ms);
+                self.owes_join.owe(now_ms);
                 self.hold_lapse(baseline.lease_ms, now_ms);
                 (idx, JoinOutcome::Admitted)
             }
@@ -2850,7 +2882,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             running,
             owed_release,
             owes_join,
-            joins_from_ms,
             asked,
             stood_until_ms,
             asks_from_ms,
@@ -2887,8 +2918,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         *held = config;
         *running = false;
         *owed_release = false;
-        *owes_join.get_mut() = OWES_NONE;
-        *joins_from_ms = 0;
+        *owes_join = JoinDebt::none();
         *asked.get_mut() = 0;
         *stood_until_ms = 0;
         *asks_from_ms = 0;
@@ -3010,30 +3040,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.asked.store(ASK_ENDED, Ordering::Relaxed);
     }
 
-    /// Owe the group a JOIN for a member met at `now_ms`. A node drops what it is sent by one whose
-    /// JOIN it has not heard, and one that just joined heard none of the JOINs sent before it did:
-    /// with no answer to its own it would drop what this session sends until its next beacon. A
-    /// member already known is owed nothing, so two that answer each other end at one JOIN each.
-    fn owe_join_to_met(&mut self, now_ms: u64) {
-        let owes = self.owes_join.get_mut();
-        if *owes == OWES_NOW {
-            return;
-        }
-        *owes = OWES_LATER;
-        if now_ms >= self.joins_from_ms {
-            *owes = OWES_NOW;
-            self.joins_from_ms = now_ms.saturating_add(JOIN_APART_MS);
-        }
-    }
-
     /// Whether the session owes the group a JOIN that leaves at once, which the caller sends: a
     /// member was met, and no JOIN left within [`JOIN_APART_MS`] before it, or, where `soon`, one
     /// that would wait.
     pub fn take_owed_join(&self, soon: bool) -> bool {
-        let owes = self.owes_join.load(Ordering::Relaxed);
-        let owed = owes == OWES_NOW || (soon && owes == OWES_LATER);
+        let owes = self.owes_join.owes.load(Ordering::Relaxed);
+        let owed = owes == JoinDebt::NOW || (soon && owes == JoinDebt::LATER);
         if owed {
-            self.owes_join.store(OWES_NONE, Ordering::Relaxed);
+            let owes = &self.owes_join.owes;
+            owes.store(JoinDebt::NONE, Ordering::Relaxed);
         }
         owed
     }
@@ -3041,29 +3056,29 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Whether the session owes a member met a JOIN that is yet to leave: until it does, the member
     /// takes nothing of what this session sends.
     pub fn awaits_join(&self) -> bool {
-        self.owes_join.load(Ordering::Relaxed) != OWES_NONE
+        self.owes_join.owes.load(Ordering::Relaxed) != JoinDebt::NONE
     }
 
     /// When the JOIN the session owes the group leaves, on its step's clock: 0 at once, `u64::MAX`
     /// where it owes none.
     pub fn join_due_ms(&self) -> u64 {
-        match self.owes_join.load(Ordering::Relaxed) {
-            OWES_NONE => u64::MAX,
-            OWES_NOW => 0,
-            _ => self.joins_from_ms,
+        match self.owes_join.owes.load(Ordering::Relaxed) {
+            JoinDebt::NONE => u64::MAX,
+            JoinDebt::NOW => 0,
+            _ => self.owes_join.from_ms,
         }
     }
 
     /// The session's JOIN leaves at `now_ms`: every member met by now hears it.
     pub fn note_joined(&mut self, now_ms: u64) {
-        *self.owes_join.get_mut() = OWES_NONE;
-        self.joins_from_ms = now_ms.saturating_add(JOIN_APART_MS);
+        self.owes_join.paid(now_ms);
     }
 
     /// The link had no room for the JOIN [`Self::take_owed_join`] owed: it is owed still, to the
     /// session's next step.
     pub fn owe_join(&self) {
-        self.owes_join.store(OWES_NOW, Ordering::Relaxed);
+        let owes = &self.owes_join.owes;
+        owes.store(JoinDebt::NOW, Ordering::Relaxed);
     }
 
     /// The host asked the group for what its members declared: what is lost of a member from here
