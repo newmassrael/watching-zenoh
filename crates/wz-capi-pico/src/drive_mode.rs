@@ -2032,7 +2032,11 @@ mod shared_transport_tests {
             assert_eq!(sessions.map(groups::not_made), [0, 0], "CONTROL");
             let at = Place(&puts);
             std::thread::scope(|scope| {
-                scope.spawn(move || (0..PUTS).for_each(|_| drop(put_at(at))));
+                scope.spawn(move || {
+                    for _ in 0..PUTS {
+                        assert_eq!(put_at(at), crate::result::Z_ERR_TRANSPORT_TX_FAILED);
+                    }
+                });
             });
             let told = if puts_first {
                 sessions.map(groups::not_made)
