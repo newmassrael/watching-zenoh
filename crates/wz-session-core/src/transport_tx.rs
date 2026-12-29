@@ -4669,7 +4669,6 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// (`SendPlace::keeps_chain_of`). A conduit another holds now answers for none, as for
     /// [`Self::keeps_chain_for`].
     #[cfg(all(
-        feature = "replay-cache",
         feature = "tx-kept-chain",
         feature = "storage-profile",
         feature = "session-unicast"

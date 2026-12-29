@@ -7602,7 +7602,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether a send place of this session keeps a chain under a name `of` answers for
     /// ([`Self::keeps_chain_for`]).
-    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[cfg(feature = "alloc")]
     #[inline(never)]
     pub fn keeps_chain_of(&self, of: &dyn Fn(u64) -> bool) -> bool {
         #[cfg(feature = "tx-kept-chain")]

@@ -2469,13 +2469,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(wz_send_lock)]
         let send = engine.try_send_for_read();
         #[cfg(wz_send_lock)]
-        let place = if send.is_none() {
+        let mut place = if send.is_none() {
             Lend::Held
         } else {
             face.map_or(Lend::Empty, |face| face.site.try_hold_send())
         };
         #[cfg(all(wz_place_waits, not(wz_send_lock)))]
-        let place = face.map_or(Lend::Empty, |face| face.site.try_hold_send());
+        let mut place = face.map_or(Lend::Empty, |face| face.site.try_hold_send());
         #[cfg(wz_place_waits)]
         let leave = LinkWriter::of(&place);
         // Worked where the face's records keep it, lent to the step: not taken out and written back.
@@ -2494,6 +2494,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 leave.as_ref(),
             ),
             None => *owed = super::replay::OwedAnswers::default(),
+        }
+        #[cfg(wz_place_waits)]
+        if let (true, Lend::Lent(send), Some(face)) =
+            (self.records.owed_answer.owes(), &mut place, face)
+        {
+            if let Some(RowSend {
+                part: RowTx::Link(session),
+            }) = send.tx()
+            {
+                engine.note_chain_ahead(face, &session.actions);
+            }
         }
         self.tell_answer_owed();
     }
@@ -18345,7 +18356,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_place_waits)]
         let left = DebtsLeft {
-            waits_holder: left.waits_room && self.waits_holder(face),
+            waits_holder: left.waits_room
+                && (face.site.facts().behind_chain() || self.waits_holder(face)),
             ..left
         };
         // A write of the read's own that a send kept out waits for that send, on the row whose place
@@ -18389,6 +18401,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(all(wz_send_lock, not(wz_in_place))))]
         face.site.tell_reader_if_held()
+    }
+
+    /// What the read of `face` owes its link was refused by `actions`, the link's, under the face's
+    /// place: where the link keeps the chain of a put whose thread waits for the link's room, the read
+    /// waits for the end of that chain (`FaceSite::stands_behind_chain`). A wait for room would end at
+    /// once on a link that has some, which is the chain's, and the read would turn again without
+    /// sleeping until that thread ran.
+    #[cfg(wz_place_waits)]
+    #[cold]
+    #[inline(never)]
+    fn note_chain_ahead(&self, face: &DirectFace<L, C, Abi>, actions: &LinkActions<C, SinkOf<L>>) {
+        if actions.keeps_chain_of(&super::room_wait::waits_itself) {
+            face.site.stands_behind_chain();
+        }
     }
 
     /// A face's step gave a chain buffer back: each face whose read told it waits for one is
@@ -18620,6 +18646,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let first = false;
             if first || !self.passes_over(at, None, || false) {
                 refused = self.tell_owed_on(at, actions, whole).whole_refused;
+            }
+            if face.words.owes.owes_told() {
+                self.note_chain_ahead(face, actions);
             }
         };
         let off_link = if wait {
@@ -18996,6 +19025,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && !ends_first
                     && self.declares_first(face, at, &session.actions)
                 {
+                    #[cfg(wz_place_waits)]
+                    self.note_chain_ahead(face, &session.actions);
                     return left(false);
                 }
                 Some(OwedOn::Link(&session.actions))
@@ -19019,7 +19050,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Some(face.answers_unsent(of))
         };
-        left(self.write_owed(at, on, ask, ask, true, &answers))
+        #[cfg(wz_place_waits)]
+        let link = match &on {
+            Some(OwedOn::Link(actions)) => Some(*actions),
+            _ => None,
+        };
+        let all = self.write_owed(at, on, ask, ask, true, &answers);
+        #[cfg(wz_place_waits)]
+        if let Some(actions) = link.filter(|_| !all) {
+            self.note_chain_ahead(face, actions);
+        }
+        left(all)
     }
 
     /// Whether the link of `face`, the face at place `at`, is owed changes of the declarations

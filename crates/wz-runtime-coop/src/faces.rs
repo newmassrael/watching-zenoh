@@ -202,6 +202,13 @@ pub trait FaceSession {
     /// provided form keeps nothing: a session whose sends never wait on a frame of its link.
     fn offer_kept(&self) {}
 
+    /// Whether a send place of the link keeps the chain of a sender that waits for its room itself,
+    /// behind which every other message is refused whatever room the link has: asked under the
+    /// face's place ([`FaceSite::stands_behind_chain`]). The provided form keeps none.
+    fn keeps_waiting_chain(&self) -> bool {
+        false
+    }
+
     /// The link begins to owe its stack the rest of a write, told by a holder of the face's place as
     /// the write is counted owed ([`FaceSite::tell_written`]): what has the link's next step made at
     /// once in a session read by the dues of its links alone. The provided form has none.
@@ -1058,6 +1065,9 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// [`Self::let_go`] where it is made.
     #[inline(always)]
     fn let_go_here(&self, held: PlaceHold<'_, K, InPlace<P>>) {
+        if Self::TELLS && self.facts.behind_chain() {
+            self.chain_over(&held);
+        }
         if let Err((held, left)) = PlaceHold::let_go_noted(held) {
             self.carry_left(held, left);
         }
@@ -1125,6 +1135,33 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         const { assert!(Self::TELLS) };
         Self::check_order();
         self.leave(NEXT_TELL);
+    }
+
+    /// Have the read of the face's link wait for the chain its send place keeps rather than for room
+    /// the link may have, where what the read owes was refused behind the chain of a sender that
+    /// waits itself ([`FaceSession::keeps_waiting_chain`]): said by a holder of the place that found
+    /// the link keeps one. The chain ends under a hold of the place alone, whose let go wakes the
+    /// read (`Self::chain_over`), so none ends unseen between this and the read's wait.
+    pub fn stands_behind_chain(&self) {
+        const { assert!(Self::TELLS) };
+        self.facts.set_behind_chain(true);
+    }
+
+    /// The let go of `held` finds the read behind a chain: once the link keeps it no more, the
+    /// read is left the tell this holder carries out as it lets go (`Self::carry_left`).
+    #[cold]
+    #[inline(never)]
+    fn chain_over(&self, held: &PlaceHold<'_, K, InPlace<P>>) {
+        if let InPlace::Parts(parts) = &**held {
+            if parts
+                .link()
+                .is_some_and(|link| link.session.keeps_waiting_chain())
+            {
+                return;
+            }
+        }
+        self.facts.set_behind_chain(false);
+        let _held = self.place.leave_held(NEXT_TELL);
     }
 
     /// Whether another holder has the place now, a tell then left with it
@@ -1849,6 +1886,10 @@ pub struct SiteFacts {
     /// value's index among [`CrossingLinks`]'s.
     #[cfg(all(feature = "listen", feature = "link-settings"))]
     crossing: crate::atomic::AtomicU8,
+    /// Whether what the link's read owes waits for the end of a chain the link keeps
+    /// ([`FaceSite::stands_behind_chain`]): written under the face's place, read by the read.
+    #[cfg(any(feature = "listen", feature = "std"))]
+    behind_chain: crate::atomic::AtomicBool,
     /// Whether a teller is in (`Self::one_teller`): a debug build's check of the read's rule.
     #[cfg(debug_assertions)]
     telling: crate::atomic::AtomicBool,
@@ -1886,6 +1927,8 @@ impl SiteFacts {
             joins: crate::atomic::AtomicBool::new(false),
             #[cfg(all(feature = "listen", feature = "link-settings"))]
             crossing: crate::atomic::AtomicU8::new(0),
+            #[cfg(any(feature = "listen", feature = "std"))]
+            behind_chain: crate::atomic::AtomicBool::new(false),
             #[cfg(feature = "link-times")]
             send_wait_ms: AtomicU32::new(0),
             #[cfg(feature = "link-times")]
@@ -2259,6 +2302,29 @@ impl SiteFacts {
         }
     }
 
+    /// Whether what the link's read owes waits for the end of a chain the link keeps
+    /// ([`FaceSite::stands_behind_chain`]).
+    #[inline(always)]
+    pub fn behind_chain(&self) -> bool {
+        #[cfg(any(feature = "listen", feature = "std"))]
+        {
+            self.behind_chain.load(Ordering::Relaxed)
+        }
+        #[cfg(not(any(feature = "listen", feature = "std")))]
+        {
+            false
+        }
+    }
+
+    /// Say whether [`Self::behind_chain`]: under the face's place, or as the link goes.
+    #[inline(always)]
+    fn set_behind_chain(&self, behind: bool) {
+        #[cfg(any(feature = "listen", feature = "std"))]
+        self.behind_chain.store(behind, Ordering::Relaxed);
+        #[cfg(not(any(feature = "listen", feature = "std")))]
+        let _ = behind;
+    }
+
     /// Tell how long, in milliseconds, a message that may not be dropped waits for room on the
     /// link, `None` for the session's: by the holder of the face's read alone, before it tells the
     /// link established ([`Self::tell`]), whose word a sender to the link reads first. A wait past
@@ -2383,6 +2449,7 @@ impl SiteFacts {
         self.joins.store(false, Ordering::Relaxed);
         #[cfg(all(feature = "listen", feature = "link-settings"))]
         self.crossing.store(0, Ordering::Relaxed);
+        self.set_behind_chain(false);
         #[cfg(feature = "link-times")]
         self.send_wait_ms.store(0, Ordering::Relaxed);
         #[cfg(feature = "link-times")]
