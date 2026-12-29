@@ -90,7 +90,7 @@ where
     }
 }
 
-#[cfg(wz_peer_progress)]
+#[cfg(all(wz_peer_progress, wz_owes_answers, wz_plans))]
 impl<L, C, Abi> OwnMsg<'_, L, C, Abi>
 where
     L: CoopLinks + 'static,

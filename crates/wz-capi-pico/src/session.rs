@@ -783,14 +783,29 @@ pub(crate) struct StatedWaits {
     pub(crate) before_close_us: Option<u64>,
 }
 
+/// How long a peer may take nothing of what it was sent while a message that may be dropped waits
+/// for it, in microseconds, where the config states none: long beside a round trip of a network
+/// whose peer reads, and short beside what a caller may be held for one that does not. A judgement
+/// of this library's: zenoh-pico's put stands in the socket for as long as the peer rests.
+const DROP_REST_US: u64 = 100_000;
+
 impl StatedWaits {
-    /// `queue` with each wait the document states in the place of its own.
+    /// `queue` with the waits the document states: `wait_before_close` in the place of its own, and
+    /// the whole wait of a message that may be dropped, on a peer that goes on taking what it is
+    /// sent, no shorter than either.
     fn over(self, queue: TxQueueConf) -> TxQueueConf {
+        let before_close_us = self.before_close_us.unwrap_or(queue.wait_before_close_us);
         TxQueueConf {
-            wait_before_drop_us: self.before_drop_us.unwrap_or(queue.wait_before_drop_us),
-            wait_before_close_us: self.before_close_us.unwrap_or(queue.wait_before_close_us),
+            wait_before_drop_us: queue.wait_before_drop_us.max(before_close_us),
+            wait_before_close_us: before_close_us,
             ..queue
         }
+    }
+
+    /// The rest of a peer a message that may be dropped waits through: the document's
+    /// `wait_before_drop`, or else [`DROP_REST_US`].
+    fn drop_rest(self) -> wz_capi_coop::DropRest {
+        wz_capi_coop::DropRest::of_us(self.before_drop_us.unwrap_or(DROP_REST_US))
     }
 }
 
@@ -6927,7 +6942,8 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         .kept(reading.endpoints.listen_rows.iter().copied())
         .ok_or(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID)?;
     let (tx_queue, sn_resolution) = pico_link_policy(policy, limits);
-    let tx_queue = cfg.policies.document_waits().over(tx_queue);
+    let stated_waits = cfg.policies.document_waits();
+    let tx_queue = stated_waits.over(tx_queue);
     let link_rx = pico_link_rx(policy, limits);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
     // unless it names the group the session joins.
@@ -7043,6 +7059,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             redial_ms: reconnect.map(|(wait, _)| wait),
             reconnect: reconnect.map_or(wz_capi_coop::Reconnect::AT_ONCE, |(_, pace)| pace),
             idle_wait_ms: idle_wait_ms,
+            drop_rest: stated_waits.drop_rest(),
             // The bounds of an accept are the session's limits: the faces it holds besides
             // its dial (`MAX_FACES`) and the handshakes under way (`MAX_ACCEPT_PENDING`), at
             // the pico preset pico's own, ten peers and one handshake at a time.
@@ -11353,21 +11370,34 @@ mod build_numbers {
             .over(queue)
         };
         assert_eq!(over(None, None), queue);
-        assert_eq!(
-            over(Some(500_000), None),
-            TxQueueConf {
-                wait_before_drop_us: 500_000,
-                ..queue
-            }
-        );
+        assert_eq!(over(Some(500_000), None), queue, "a rest is no whole wait");
         assert_eq!(
             over(Some(0), Some(700_000)),
             TxQueueConf {
-                wait_before_drop_us: 0,
                 wait_before_close_us: 700_000,
                 ..queue
-            }
+            },
+            "a peer that takes what it is sent is waited for as before"
         );
+        assert_eq!(
+            over(None, Some(9_000_000)),
+            TxQueueConf {
+                wait_before_drop_us: 9_000_000,
+                wait_before_close_us: 9_000_000,
+                ..queue
+            },
+            "and for no less than a message that may not be dropped"
+        );
+        let rest = |before_drop_us| {
+            StatedWaits {
+                before_drop_us,
+                before_close_us: Some(700_000),
+            }
+            .drop_rest()
+        };
+        assert_eq!(rest(None), wz_capi_coop::DropRest::of_us(DROP_REST_US));
+        assert_eq!(rest(Some(0)), wz_capi_coop::DropRest::of_us(0));
+        assert_eq!(rest(Some(500_000)), wz_capi_coop::DropRest::of_us(500_000));
     }
 
     /// Pico's group Join states the width the `sn-resolution` policy states, each value its own

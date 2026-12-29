@@ -6353,9 +6353,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             #[cfg(wz_one_lock)]
-            if behind.drops(&self.rooms, self.held_drop, at, |left_us| {
-                self.at_most_stated(Some(at), left_us)
-            }) {
+            if behind.drops(
+                &self.rooms,
+                self.held_drop,
+                at,
+                |left_us| self.at_most_stated(Some(at), left_us),
+                // The rest of a peer is read under its link's place, which goes before the session
+                // held here.
+                |_| u64::MAX,
+            ) {
+                #[cfg(feature = "link-facts")]
+                crate::engine::room_wait::count_dropped_in(core, at);
                 continue;
             }
             // A pass of a put that may not be dropped stands back from a face another's wait for

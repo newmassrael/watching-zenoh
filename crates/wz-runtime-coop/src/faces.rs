@@ -223,6 +223,11 @@ pub trait MessageCount {
     #[cfg(feature = "link-loss-count")]
     fn loss(&self) -> LinkLoss;
 
+    /// Count one message sent for the link that the session dropped before it asked the link
+    /// ([`LinkLoss::messages_this_life`]).
+    #[cfg(feature = "link-loss-count")]
+    fn count_lost(&self);
+
     /// `lifetime-counts` — the link's transport counters. Required, so no link is left out of
     /// the session's totals by a provided zero.
     #[cfg(feature = "lifetime-counts")]
@@ -319,6 +324,13 @@ pub trait LinkCounts {
     #[cfg(feature = "link-loss-count")]
     fn link_loss(&self) -> Option<LinkLoss> {
         None
+    }
+
+    /// Count one message sent for the link that the session dropped before it asked the link:
+    /// whether the record keeps such a count, provided as that it does not.
+    #[cfg(feature = "link-loss-count")]
+    fn count_lost(&self) -> bool {
+        false
     }
 
     /// `lifetime-counts` — what the link counted so far (its loss and its transport counters),
@@ -2709,6 +2721,11 @@ impl<R: SiteRow> LinkCounts for PlacedLink<R> {
     #[cfg(feature = "link-loss-count")]
     fn link_loss(&self) -> Option<LinkLoss> {
         self.count.as_ref().map(MessageCount::loss)
+    }
+
+    #[cfg(feature = "link-loss-count")]
+    fn count_lost(&self) -> bool {
+        self.count.as_ref().map(MessageCount::count_lost).is_some()
     }
 
     /// Read through the count the record keeps, with no lend of the place; `None` for a link
@@ -10082,6 +10099,11 @@ mod tests {
                 #[cfg(feature = "link-loss-detail")]
                 framed_data_this_life: counted,
             }
+        }
+
+        #[cfg(feature = "link-loss-count")]
+        fn count_lost(&self) {
+            self.fetch_add(1, Ordering::SeqCst);
         }
 
         #[cfg(feature = "lifetime-counts")]

@@ -520,7 +520,7 @@ fn a_question_over_datagrams_waits_in_its_datagram_for_the_end() {
 /// link, told long since, takes it at once, and the next put of the same key goes behind it. So it
 /// does with a question asked before it, which is answered after the end too. No link counts it lost.
 /// The CONTROL is that most of the scenes take longer to tell than the put's own wait. Turned red by
-/// a put whose wait counts the time the declarations take (`Session::tells_on`), by one answered as
+/// a put whose wait counts the time the declarations take (`Session::told_on`), by one answered as
 /// sent and lost, by one that sleeps with no one to end what it waits for
 /// (`Session::passes_until_room`), by one that waits on both links, or by a fragment before the end.
 #[test]
@@ -703,7 +703,7 @@ fn a_long_put_goes_whole_behind_the_end_of_a_link_that_came_back() {
 /// A blocking put goes whole behind the end to a peer that takes the declarations slower than they
 /// are told, a write at a time, for longer than the put's own wait in all and less between two. The
 /// CONTROL is that length. Turned red by a wait that goes on from before the last one taken
-/// (`Session::tells_on`).
+/// (`Session::told_on`).
 #[test]
 fn a_long_blocking_put_waits_for_a_peer_that_takes_the_declarations_slowly() {
     /// Four turns of the replay: three find no room.

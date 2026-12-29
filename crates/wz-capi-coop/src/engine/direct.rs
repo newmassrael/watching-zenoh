@@ -6548,6 +6548,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
         link_loss(&self.0.link.tx)
     }
 
+    #[cfg(feature = "link-facts")]
+    fn count_lost(&self) {
+        self.0.link.tx.count_lost_messages(1);
+    }
+
     // Asked where the runtime keeps each link's totals, whichever crate of the graph turned
     // the runtime's on.
     #[cfg(wz_runtime_lifetime_counts)]
@@ -21401,9 +21406,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         pass(false, None, &mut no_room);
-        #[cfg(not(wz_peer_progress))]
+        #[cfg(not(all(wz_peer_progress, wz_owes_answers, wz_plans)))]
         let wait = SendWait::of(false);
-        #[cfg(wz_peer_progress)]
+        #[cfg(all(wz_peer_progress, wz_owes_answers, wz_plans))]
         let wait = match (legs, own) {
             (PlanWrite::Answer { leg, .. }, Some(OwnMsg::Reply(_))) => SendWait::of_a_reply(leg.at),
             _ => SendWait::of(false),
@@ -21820,7 +21825,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             no_room.insert(at);
         }
         // Of a link whose stack counts nothing of its peer, a reply it took is its progress.
-        #[cfg(wz_peer_progress)]
+        #[cfg(all(wz_peer_progress, wz_owes_answers, wz_plans))]
         if face.words.progress.acked.load(Ordering::Relaxed) == PeerProgress::UNCOUNTED
             && own.is_some_and(|own| own.is_reply_sent())
         {
@@ -21839,8 +21844,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// wait `begins` and as the bound is reached alone: a wait ends between one bound and two after
     /// the last the peer took. A peer whose acknowledgements lie further apart than the bound is
     /// taken for one that rests. Asked with nothing of the session held. A link that went is none
-    /// that rests: the send's next pass finds it gone.
+    /// that rests, the send's next pass finding it gone, and neither is a group's, which has no one
+    /// peer.
     #[cfg(wz_peer_progress)]
+    #[cfg_attr(
+        not(any(wz_drop_rests, all(wz_owes_answers, wz_plans))),
+        allow(dead_code)
+    )]
     pub(super) fn progress_left_us(
         &self,
         at: usize,
@@ -21861,9 +21871,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Lend::Lent(held) = hold_written(face, true) else {
             return limit_us;
         };
-        let acked = held
-            .link()
-            .and_then(|link| link.facts.fact_peer_counts())
+        let Some(link) = held.link() else {
+            return limit_us;
+        };
+        let acked = link
+            .facts
+            .fact_peer_counts()
             .map_or(PeerProgress::UNCOUNTED, |counts| {
                 counts.acked.max(PeerProgress::UNCOUNTED)
             });
@@ -22341,12 +22354,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         #[cfg(wz_behind_waiters)]
-        if walk
-            .behind
-            .drops(&self.rooms, self.held_drop, at, |left_us| {
-                self.at_most_stated(Some(at), left_us)
-            })
-        {
+        if self.dropped_behind(&mut walk.behind, at) {
             return None;
         }
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
@@ -22358,7 +22366,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sent
             }
             Err(told) => {
-                let dropped = self.dropped_on_face(told);
+                let dropped = self.dropped_on_face(at, told);
                 if walk.whole {
                     return Some(dropped);
                 }
@@ -22485,7 +22493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if let Some((_, wait)) = again {
                         wait.settled();
                     }
-                    Some(self.dropped_on_face(told))
+                    Some(self.dropped_on_face(at, told))
                 });
             if let Some(made) = offered {
                 passes.note(made);
@@ -22672,7 +22680,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Asked with the place let go of, as the wait ahead of this leg takes it for its send.
             drop(held);
             let mut behind = BehindWaiters::new(true, wait_us);
-            return if behind.drops(&self.rooms, self.held_drop, at, |left_us| left_us) {
+            return if self.drops_behind(&mut behind, at) {
                 Err(behind.dropped().unwrap_or(false))
             } else {
                 turn()
@@ -22779,7 +22787,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(None) => return self.lost_group(row),
             Err(told) => {
                 return Some(GroupsSent::row(
-                    self.dropped_on_face(told).map_or(Ok(0), Err),
+                    self.dropped_on_face(at, told).map_or(Ok(0), Err),
                     false,
                 ))
             }
@@ -23306,9 +23314,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_behind_waiters)]
             if droppable && first_pass && <CoopForm as ThreadForm>::OTHER_THREADS {
                 let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
-                if behind.drops(&self.rooms, self.held_drop, 0, |left_us| {
-                    self.at_most_stated(Some(0), left_us)
-                }) {
+                if self.dropped_behind(&mut behind, 0) {
                     let told = behind.dropped().unwrap_or(false);
                     return dropped.take().map_or(Ok(0), |dropped| dropped(told));
                 }
@@ -23331,7 +23337,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 Ok(None) => return Ok(0),
                 Err(_) if self.is_in_program_call() => return Err(FanoutError::NoRoom),
-                Err(told) => return dropped.take().map_or(Ok(0), |dropped| dropped(told)),
+                Err(told) => {
+                    #[cfg(all(feature = "link-facts", wz_behind_waiters))]
+                    self.count_dropped_on(0);
+                    return dropped.take().map_or(Ok(0), |dropped| dropped(told));
+                }
             };
             #[cfg(wz_put_marks)]
             let _put = PutOnRow::enter(&face.words.put_holds);
@@ -23542,14 +23552,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .behind(self.held_drop.tells())
     }
 
-    /// What a droppable publish's leg answers once it is dropped on a face whose send place
-    /// another holder has, counted as the transport's drop as a drop behind the session is: a leg
-    /// the one take of the session decided, its filter asked there. The dial role's face alone is
-    /// tried before the session is taken, so its drop is answered by its caller (`Self::on_faces`).
+    /// What a droppable publish's leg answers once it is dropped on the face at place `at`, whose
+    /// send place another holder has, counted as the transport's drop as a drop behind the session
+    /// is, and on the face's link: a leg the one take of the session decided, its filter asked
+    /// there. The dial role's face alone is tried before the session is taken, so its drop is
+    /// answered by its caller (`Self::on_faces`).
     #[cfg(wz_face_writes)]
-    fn dropped_on_face(&self, told: bool) -> Option<FanoutError> {
+    fn dropped_on_face(&self, at: usize, told: bool) -> Option<FanoutError> {
         #[cfg(feature = "transport-stats")]
         self.unsent_drops.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "link-facts")]
+        self.count_dropped_on(at);
+        #[cfg(not(feature = "link-facts"))]
+        let _ = at;
         told.then_some(FanoutError::HeldConduit)
     }
 

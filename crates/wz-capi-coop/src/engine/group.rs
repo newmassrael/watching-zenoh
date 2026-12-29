@@ -2266,6 +2266,13 @@ impl<
             .saturating_add(u64::try_from(dropped).unwrap_or(u64::MAX))
     }
 
+    /// Count one message for the group that the session dropped before it reached the group's send
+    /// part, among those the group's link told it it dropped.
+    #[cfg(all(feature = "link-facts", any(wz_behind_waiters, wz_face_writes)))]
+    pub(super) fn count_dropped(&self) {
+        self.cells().count_told_drop();
+    }
+
     /// What the group's join counted (`transport-stats`): what its link sent and dropped, the
     /// replies it dropped charged to the transport's dropped as the tokio engine's group charges
     /// them, and the bytes and messages of the datagrams its session received.

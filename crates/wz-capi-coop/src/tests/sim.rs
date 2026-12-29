@@ -6015,6 +6015,16 @@ impl Sim {
         (stack.us_a_byte, stack.read_to_us) = (us_a_byte, now_us);
     }
 
+    /// The peer of the stack [`Self::fill_stack_of`] filled reads none of it for `us` from now, and
+    /// goes on after.
+    #[cfg(all(feature = "link-facts", wz_drop_rests, wz_owes_answers))]
+    pub(super) fn rest_full_stack_for(&self, us: u64) {
+        let mut state = self.net.state();
+        let now_us = state.clock.now_us();
+        let stack = state.full_stack.as_mut().expect("a stack filled before");
+        stack.read_to_us = now_us + us;
+    }
+
     /// The bytes the stack [`Self::fill_stack_of`] filled took since.
     #[cfg(wz_owes_answers)]
     pub(super) fn full_stack_took(&self) -> usize {

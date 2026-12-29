@@ -220,6 +220,7 @@ fn config() -> CoopConfig {
         reconnect: wz_capi_coop::Reconnect::AT_ONCE,
         dial_from: wz_capi_coop::DialFrom::Listed,
         idle_wait_ms: 0,
+        drop_rest: wz_capi_coop::DropRest::NONE,
         listen: Counted::default(),
         accept_pending: admitted_handshakes(&SessionLimits::defaults())
             .expect("the build admits its own value"),

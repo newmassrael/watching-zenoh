@@ -923,6 +923,8 @@ pub struct CoopConfig {
     /// (`SessionDatagramLink::input_wait`); a link whose stack does not, a datagram link's or a
     /// stream's, bounds it at a look (`session_drive::LOOK_US`), after which it is stepped again.
     pub idle_wait_ms: u32,
+    /// How long a link's peer may rest while a message that may be dropped waits for it.
+    pub drop_rest: DropRest,
     /// The endpoints to listen on (`tcp/a.b.c.d:port` or `udp/a.b.c.d:port`; port 0 has the stack
     /// choose one, read back with `Session::listening`), which the session takes inbound links
     /// from for as long as it lives, each as a face of its own. A session that lists none and
@@ -1145,6 +1147,39 @@ pub struct CoopConfig {
     /// its transports its admin space's metrics leg is written from. Always `None` in a build
     /// without `transport-stats`, whose [`SessionStats`] has no value.
     pub stats: Option<SessionStats>,
+}
+
+/// How long the peer of a link may take nothing of what it was sent while a message that may be
+/// dropped waits for the link's room, within the message's whole wait
+/// (`TxQueueConf::wait_before_drop_us`). The rest is the link's and not the message's: a peer that
+/// rested as long is waited for by no such message until it takes more, so one that stopped holds
+/// its senders once and not at each message, and one that takes what it is sent, however slowly,
+/// loses nothing of it to the bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DropRest(u32);
+
+impl DropRest {
+    /// No bound of a rest: the message's whole wait alone, as zenoh and zenoh-pico have it.
+    pub const NONE: Self = Self(u32::MAX);
+
+    /// A rest of `us` microseconds at most, and of more than an hour as one.
+    pub const fn of_us(us: u64) -> Self {
+        if us < Self::NONE.0 as u64 {
+            Self(us as u32)
+        } else {
+            Self(Self::NONE.0 - 1)
+        }
+    }
+
+    /// The bound, in microseconds, where there is one.
+    #[cfg(wz_drop_rests)]
+    pub(crate) const fn bound_us(self) -> Option<u64> {
+        if self.0 == Self::NONE.0 {
+            None
+        } else {
+            Some(self.0 as u64)
+        }
+    }
 }
 
 impl CoopConfig {
@@ -3283,6 +3318,9 @@ pub struct Session<
     #[cfg(all(test, feature = "std"))]
     sites: LockSites,
     wait_before_drop_us: u64,
+    /// [`CoopConfig::drop_rest`], read with nothing of the session held.
+    #[cfg(wz_drop_rests)]
+    drop_rest: DropRest,
     /// The pool of the links' receive buffers, which a Push read where its frame lies is found in,
     /// so a subscriber that keeps its payload takes a share of the buffer ([`RxShares::cell`]).
     /// Written by the open and read with no take of the session's lock. Held only where the session
@@ -6274,30 +6312,49 @@ impl BehindWaiters {
 
     /// Whether the send is dropped on the face at place `at`, as `held_drop` answers it there,
     /// `at_most` bounding what is left of its wait by what the face's link states
-    /// (`Session::at_most_stated`).
+    /// (`Session::at_most_stated`), and `rests_left` by the rest of the link's peer, handed whether
+    /// it is asked for the first time (`Session::rest_left_us`): while the peer takes what the send
+    /// ahead was given, this one waits.
     fn drops<W: LinkWaits>(
         &mut self,
         rooms: &LinkRooms<W>,
         held_drop: HeldDrop,
         at: usize,
         at_most: impl FnOnce(u64) -> u64,
+        rests_left: impl Fn(bool) -> u64,
     ) -> bool {
         if !self.droppable || !rooms.behind(at, None) {
             return false;
         }
         let holder = Holder::Sending(wz_session_core::face_send::mark_of_place(at));
-        let asked_us = at_most(self.left_us);
-        let dropped = match rooms.for_held(held_drop, holder, asked_us, Some(at)) {
-            Room::Held(_) => {
-                self.told = true;
-                true
+        let mut face_us = at_most(self.left_us);
+        // Pico's profile asks the link nothing, and its peer neither.
+        let mut asked_us = if held_drop.waits() {
+            face_us.min(rests_left(true))
+        } else {
+            0
+        };
+        let dropped = loop {
+            match rooms.for_held(held_drop, holder, asked_us, Some(at)) {
+                Room::Held(_) => {
+                    self.told = true;
+                    break true;
+                }
+                Room::Congested(_) => {
+                    self.left_us = self.left_us.saturating_sub(asked_us);
+                    face_us = face_us.saturating_sub(asked_us);
+                    asked_us = if face_us == 0 || asked_us == 0 {
+                        0
+                    } else {
+                        face_us.min(rests_left(false))
+                    };
+                    if asked_us == 0 {
+                        self.told |= held_drop.tells();
+                        break true;
+                    }
+                }
+                Room::Free | Room::Stepping | Room::Unasked => break false,
             }
-            Room::Congested(_) => {
-                self.left_us = self.left_us.saturating_sub(asked_us);
-                self.told |= held_drop.tells();
-                true
-            }
-            Room::Free | Room::Stepping | Room::Unasked => false,
         };
         self.dropped |= dropped;
         dropped
@@ -18264,6 +18321,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &core.engine.config.keep_alive,
             core.engine.policy.keep_alive_pace(),
         );
+        #[cfg(wz_drop_rests)]
+        let drop_rest = core.engine.config.drop_rest;
         #[cfg(wz_owes_answers)]
         let owed_wait_us = core.engine.config.tx_queue.wait_before_close_us;
         let held_drop = core.engine.config.tx_queue.held_drop;
@@ -18393,6 +18452,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).hears_own).write(AtomicBool::new(false));
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
+            #[cfg(wz_drop_rests)]
+            addr_of_mut!((*at).drop_rest).write(drop_rest);
             addr_of_mut!((*at).held_drop).write(held_drop);
             #[cfg(feature = "push")]
             addr_of_mut!((*at).droppable).write(droppable);
@@ -18624,6 +18685,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     sites: _,
                 rooms: _,
                 wait_before_drop_us: _,
+                #[cfg(wz_drop_rests)]
+                    drop_rest: _,
                 #[cfg(all(feature = "push", wz_links_lent))]
                     rx_shares: _,
                 held_drop: _,
@@ -21619,9 +21682,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while let Some(at) = to.next_from(from) {
             from = at.saturating_add(1);
             #[cfg(wz_behind_waiters)]
-            if behind.drops(&self.rooms, self.held_drop, at, |left_us| {
-                self.at_most_stated(Some(at), left_us)
-            }) {
+            if self.dropped_behind(&mut behind, at) {
                 continue;
             }
             // Found by its place once, and what it owes its link read off it from here on.
@@ -27494,6 +27555,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ),
         ]
         .into_iter();
+        #[cfg(wz_drop_rests)]
+        let copies = copies.chain([("drop_rest", self.drop_rest == state.config.drop_rest)]);
         #[cfg(wz_drops_whole)]
         let copies = copies.chain([(
             "drops_whole",

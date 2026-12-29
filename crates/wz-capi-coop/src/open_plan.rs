@@ -485,6 +485,8 @@ impl PlannedOpen {
             reconnect: reconnect.map_or(Reconnect::AT_ONCE, |(_, pace)| pace),
             dial_from,
             idle_wait_ms: choices.idle_wait_ms,
+            // zenoh bounds a droppable message's whole wait and no rest of its peer.
+            drop_rest: crate::DropRest::NONE,
             listen: engine_count(&plan.listen),
             accept_pending,
             listen_shares: Default::default(),
