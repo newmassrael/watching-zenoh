@@ -20256,8 +20256,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(face) = self.face_answered(row).filter(|face| !face.owed_spent()) else {
             return false;
         };
-        self.plane
-            .with_holds(|holds| holds.makes_again(row.generation, row.rid));
         self.answers_owed.ask_room(&face.words.owes);
         // The reader looks again by itself at the end of the pass that asked.
         if !self.waits_for_no_room() {
