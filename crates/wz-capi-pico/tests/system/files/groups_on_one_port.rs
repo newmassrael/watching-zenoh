@@ -8,7 +8,8 @@
 //! the groups' joiner through them.
 //!
 //! A session also joins two groups of one device on one port, by the address each datagram was sent
-//! to; the CONTROL is one group stated twice on one device, whose datagrams nothing tells apart.
+//! to; the CONTROL is one group on a device and on the one the host chooses, which no endpoint shows to
+//! be another.
 
 use std::collections::BTreeSet;
 use std::ffi::{c_void, CStr};
@@ -165,8 +166,8 @@ unsafe fn a_session_of_both_hears_a_member_of_each(groups: [&CStr; 2]) {
 }
 
 /// Two groups that share a port open in one session and each is heard: on a device each, one group
-/// on two devices, and two groups of one device. The CONTROL is one group stated twice on one
-/// device, refused by name. Turned red by links that answer for the ones they wrap that nothing
+/// on two devices, and two groups of one device. The CONTROL is one group on a device and on the
+/// host's choice, refused by name. Turned red by links that answer for the ones they wrap that nothing
 /// tells two groups apart (`SessionLinks::groups_apart` of `DtlsLinks`), which refuse all three.
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
@@ -191,9 +192,9 @@ fn two_groups_of_one_session_share_a_port() {
             a_session_of_both_hears_a_member_of_each([first, second]);
         }
         assert_eq!(
-            open_in(&[first, first]).err(),
+            open_in(&[first, c"udp/239.255.77.71:7447"]).err(),
             Some(ZEXT_ERR_GROUP_DESTINATION_UNKNOWN),
-            "CONTROL: one group twice on one device"
+            "CONTROL: one group, its devices not shown to be two"
         );
     }
 }
