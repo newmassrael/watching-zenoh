@@ -341,7 +341,7 @@ const PUTS: u16 = 48;
 fn over_a_network_that_repeats_every_datagram_each_put_is_heard_once() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        sim.repeat_datagrams();
+        sim.double_datagrams();
         let (listener, endpoint) = listening(&sim, "dtls");
         let at_listener = hear(&listener, "lab/**");
         let _listens = sim.beside(&listener);
@@ -421,7 +421,7 @@ fn over_a_network_that_loses_repeats_and_disorders_each_put_is_heard_at_most_onc
         let _steps = sim.beside(&client);
         sim.turns_to_rest();
 
-        sim.repeat_datagrams();
+        sim.double_datagrams();
         sim.disorder();
         for n in 0..PUTS {
             put(&client, "lab/up", &numbered(n));
