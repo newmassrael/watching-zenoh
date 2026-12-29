@@ -84,7 +84,7 @@ fn a_subscriber_that_undeclared_receives_nothing_that_is_put_afterwards() {
 }
 
 /// Puts of a node whose one client reads nothing: one that waits for its room is told that no link
-/// had any, one that may be dropped is told nothing, and the node's own subscriber hears each.
+/// had any, unless the node's own subscriber heard it, and one that may be dropped is told nothing.
 /// Turned red by `Session::routed_answer` answering either as the other, and by a put its router's
 /// links refused kept from the node's own subscribers (`Session::put_once`).
 #[cfg(all(feature = "router-node", feature = "time-base"))]
@@ -97,10 +97,12 @@ fn a_nodes_put_its_client_has_no_room_for_is_answered_as_it_rides() {
     const BYTES: usize = 60_000;
     const PUTS: usize = 6;
     let message = vec![7_u8; BYTES];
-    for (congestion, told) in [
-        (Z_CONGESTION_CONTROL_BLOCK, Z_EGENERIC),
-        (Z_CONGESTION_CONTROL_DROP, Z_OK),
+    for (congestion, own_hears, told) in [
+        (Z_CONGESTION_CONTROL_BLOCK, false, Z_EGENERIC),
+        (Z_CONGESTION_CONTROL_BLOCK, true, Z_OK),
+        (Z_CONGESTION_CONTROL_DROP, false, Z_OK),
     ] {
+        let case = format!("congestion {congestion}, own subscriber {own_hears}");
         let world = crate::sim_world::World::timed_by_looks(1);
         let endpoint = format!("[\"{}\"]", crate::sim_world::World::locator(0));
         let node = world.opened(
@@ -131,7 +133,7 @@ fn a_nodes_put_its_client_has_no_room_for_is_answered_as_it_rides() {
             (Box::leak(Box::default()), Box::leak(Box::default()));
         let subscribers = [
             subscriber_of(&client, WANTED, at_client),
-            subscriber_of(&node, WANTED, own),
+            subscriber_of(&node, if own_hears { WANTED } else { UNRELATED }, own),
         ];
         // SAFETY: a local the default assigns whole.
         let mut options = unsafe {
@@ -163,17 +165,9 @@ fn a_nodes_put_its_client_has_no_room_for_is_answered_as_it_rides() {
                 )
             }
         });
-        assert_eq!(codes[PUTS - 1], told, "{congestion}: {codes:?}");
-        assert_eq!(
-            own.samples.load(SeqCst),
-            PUTS,
-            "{congestion}: the node's own"
-        );
-        assert_eq!(
-            at_client.samples.load(SeqCst),
-            0,
-            "CONTROL: it reads nothing"
-        );
+        assert_eq!(codes[PUTS - 1], told, "{case}: {codes:?}");
+        let heard = [own, at_client].map(|heard| heard.samples.load(SeqCst));
+        assert_eq!(heard, [usize::from(own_hears) * PUTS, 0], "{case}");
         super::pair::undeclare_publisher(publisher);
         for subscriber in subscribers {
             undeclare_subscriber(subscriber);
