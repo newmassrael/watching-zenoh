@@ -50,8 +50,18 @@ fn answering_with(
 /// A session linked to the routers at `dial`, whose queryable answers each query with `replies`
 /// replies of [`LONG`] bytes, each of its own number, inside its callback.
 fn answering_to(replies: u8, sim: &Sim, dial: &[String]) -> (EngineHold<IpEngine>, Told) {
+    answering_under(replies, sim, dial, |_| ())
+}
+
+/// [`answering_to`] of a session whose policies `select` changed.
+fn answering_under(
+    replies: u8,
+    sim: &Sim,
+    dial: &[String],
+    select: impl FnOnce(&mut wz_session_core::policy::SessionPolicy),
+) -> (EngineHold<IpEngine>, Told) {
     let several = dial.len() > 1;
-    let engine = sim.open_ip(
+    let config = {
         sim.config()
             .with(|config| CoopConfig {
                 zid: config_zid(0xe1),
@@ -73,8 +83,18 @@ fn answering_to(replies: u8, sim: &Sim, dial: &[String]) -> (EngineHold<IpEngine
                 },
                 ..config
             })
-            .dial(dial.iter().cloned()),
-    );
+            .dial(dial.iter().cloned())
+    };
+    let mut policy = crate::engine::resolve_policy(&config);
+    select(&mut policy);
+    let engine = sim
+        .open_ip_keyed(
+            super::sim::SESSION_HOST,
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the session opens");
     sim.steps_until(&engine, 0, "each link to be up", || {
         engine.faces_up() == dial.len()
     });
@@ -187,6 +207,40 @@ fn a_callback_waits_once_for_a_peer_that_takes_nothing() {
         sim.rest(&engine);
         let (went, errs, finals) = heard_of(&router, RID);
         assert_eq!((went, errs, finals), (told.len() - refused.len(), 1, 1));
+    });
+}
+
+/// A session whose policy says so holds no callback up for a slow peer: the reply its link has no room
+/// for is refused at once, and each after it, no wait for room made and no time spent, and the query ends
+/// with an Err before its Final once the link has room. The CONTROL is that the session's policy is on
+/// where nothing states it, whose wait the tests beside this one hold. Turned red by a wait made whatever
+/// the policy says (`Session::reply_waits`).
+#[test]
+fn a_session_told_so_refuses_a_callbacks_reply_at_once() {
+    use wz_session_core::policy::{CallbackReplyWaits, SessionPolicy};
+    assert!(SessionPolicy::defaults().callback_reply_waits(), "CONTROL");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let dial = [format!("tcp/{STAND_IN_AT}")];
+        let (engine, told) = answering_under(REPLIES, &sim, &dial, |policy| {
+            policy
+                .select_callback_reply_waits(CallbackReplyWaits::Off)
+                .expect("the build's domain holds it");
+        });
+        let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+        let waits = waited.clone();
+        sim.beside_withheld_room(move || waits.set(true));
+        let began = asked(&sim, &engine, &router, &told);
+        assert!(!waited.get(), "no wait was made, seed {seed:#x}");
+        let told = told.lock().unwrap().clone();
+        let refused = told.iter().filter(|(came, _)| came.is_err()).count();
+        assert!(refused > 0, "seed {seed:#x}");
+        assert!(told.iter().all(|(_, at_us)| *at_us == began), "{told:?}");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        let answered = (told.len() - refused, 1, 1);
+        assert_eq!(heard_of(&router, RID), answered, "seed {seed:#x}");
     });
 }
 
@@ -486,6 +540,60 @@ fn an_end_beside_a_waiting_reply_hands_over_nothing_kept() {
             assert!(heard.lock().unwrap().is_empty(), "{of}");
         });
     }
+}
+
+/// A queryable undeclared while a reply of its own callback waits is let go of with nothing taken from
+/// under the callback: every reply is told sent and heard, the query ends once, and no query after it is
+/// answered. The CONTROL is that a wait was made. Turned red by an undeclare that ends the query the
+/// callback still answers, or that waits for the callback it is made in.
+#[cfg(all(feature = "listen", wz_reads_on))]
+#[test]
+fn a_queryable_undeclared_beside_its_own_waiting_reply_answers_to_its_end() {
+    use wz_capi_port::{ListenerAsk, QueryableSink, WireKey};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        sim.steps_until(&engine, 0, "the link to be up", || engine.faces_up() == 1);
+        let told = Told::default();
+        let (into, clock) = (told.clone(), sim.clock());
+        let session = EngineHold::downgrade(&engine);
+        let answers = QueryableSink::shared(move |query, row, _queryable| {
+            let engine = session.upgrade().expect("the session answering its query");
+            for number in 0..REPLIES {
+                let came = reply_own(&engine, query, row, &[number; LONG]);
+                into.lock().unwrap().push((came, clock.now_us()));
+            }
+        });
+        let ask = ListenerAsk::queryable(
+            wz_session_core::locality::Locality::Remote,
+            false,
+            false,
+            answers,
+        );
+        let row = engine
+            .declare_entity_on_wire("demo/long/**", WireKey::literal(), None, ask)
+            .expect("the session declares the queryable")
+            .id;
+        let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (ends, waits) = (engine.clone(), waited.clone());
+        sim.beside_withheld_room(move || {
+            waits.set(true);
+            let _ = ends.undeclare_entity(row);
+            room_again(STAND_IN_AT);
+        });
+        asked(&sim, &engine, &router, &told);
+        assert!(waited.get(), "CONTROL: a wait was made");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        let came: Vec<_> = told.lock().unwrap().iter().map(|(came, _)| *came).collect();
+        assert_eq!(came, [Ok(()); REPLIES as usize], "seed {seed:#x}");
+        assert_eq!(heard_of(&router, RID), (usize::from(REPLIES), 0, 1));
+        router.send(Command::Query(RID + 1, "demo/long/a"));
+        sim.rest(&engine);
+        assert_eq!(heard_of(&router, RID + 1), (0, 0, 1), "seed {seed:#x}");
+        assert_eq!(told.lock().unwrap().len(), usize::from(REPLIES));
+    });
 }
 
 /// Two sessions that each answer the other's get inside a callback, more than the streams between them

@@ -132,9 +132,9 @@ where
 
     /// Whether the maker of a reply of `answer` waits for its link's room: a thread of the program's
     /// outside every callback, as each send of its own waits, and the session's reader in the callback
-    /// of the query, on a link its peer still takes bytes from, where every link is read meanwhile
-    /// (`Self::leaves_reads`). The reader does not where a node of the program stands for the link, whose run comes back
-    /// with what it was refused.
+    /// of the query, unless the session's `callback-reply-waits` policy is off, on a link its peer still
+    /// takes bytes from, where every link is read meanwhile (`Self::leaves_reads`). The reader does not
+    /// where a node of the program stands for the link, whose run comes back with what it was refused.
     #[cfg(wz_replies_wait)]
     fn reply_waits(&self, answer: &Answer) -> Option<LeavesReads> {
         if self.program_drives() || self.comes_back() {
@@ -151,7 +151,7 @@ where
                 _mark: None,
             });
         }
-        if !answer.in_call {
+        if !answer.in_call || !self.live()?.0.engine.policy.callback_reply_waits() {
             return None;
         }
         #[cfg(feature = "replay-cache")]

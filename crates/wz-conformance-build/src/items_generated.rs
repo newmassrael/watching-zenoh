@@ -766,6 +766,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "on",
     ),
     (
+        "callback-reply-waits",
+        "WZ_POLICY_CALLBACK_REPLY_WAITS",
+        &["off", "on"],
+        "on",
+    ),
+    (
         "send-without-link",
         "WZ_POLICY_SEND_WITHOUT_LINK",
         &["refuse", "accept"],
