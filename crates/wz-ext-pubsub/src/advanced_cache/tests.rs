@@ -7,6 +7,9 @@ use wz_session_core::sample::SourceInfo;
 #[cfg(feature = "owed-answers")]
 mod owed;
 
+/// The caches of a session in the places of its subscribers nobody holds.
+pub(super) mod borrowed;
+
 /// A recorded source identity `(zid_prefix, eid, sn)`, or `None` when the
 /// reply carried none.
 type RecSource = Option<(Vec<u8>, u32, u32)>;
@@ -1002,36 +1005,59 @@ fn a_cache_in_the_arena_replies_its_newest_samples_oldest_first() {
     );
 }
 
-/// A cache lets go of its own samples alone: a put of a cache with nothing of its own to let go
-/// of goes on unkept when the arena is full of another cache's samples, which all stay; a put of the cache that fills the table lets its own oldest go. A cache retracted gives
-/// its blocks back to the others. Turned red by a put that takes another cache's blocks, or a
-/// retraction that leaves its samples' blocks taken.
+/// A cache declared once another has filled the arena keeps its samples: the first, which holds more
+/// than its share, lets its own oldest go for them down to that share and no further, and each is then
+/// left its newest. A cache retracted gives its blocks back to the others. Turned red by a put kept by
+/// nobody because its cache has nothing of its own to let go of, by a cache that loses a sample
+/// within its share, or by a retraction that leaves its samples' blocks taken.
 #[test]
-fn a_cache_never_loses_a_sample_to_another_caches_put() {
+fn a_cache_that_filled_the_arena_makes_room_for_a_later_one_down_to_its_share() {
     let mut span = Span::of(2 * QUEUE + 4 * PLAIN);
     let (first, second) = (declared(&mut span, 10), declared(&mut span, 10));
     for sn in 0..4 {
         assert_eq!(rows_put(&first, &mut span, sn, plain_body(sn)), Ok(()));
     }
-    assert_eq!(
-        rows_put(&second, &mut span, 10, plain_body(10)),
-        Ok(()),
-        "nothing of its own to let go of, and the put goes on"
-    );
-    assert_eq!(
-        sns(&rows_answered(&first, &mut span, None)),
-        vec![0, 1, 2, 3]
-    );
-    assert_eq!(second.live(span.table()), 0);
+    assert_eq!(first.live(span.table()), 4, "CONTROL: the arena is its own");
+    for (sn, kept) in [
+        (10, [vec![1, 2, 3], vec![10]]),
+        (11, [vec![2, 3], vec![10, 11]]),
+        (12, [vec![2, 3], vec![11, 12]]),
+    ] {
+        assert_eq!(rows_put(&second, &mut span, sn, plain_body(sn)), Ok(()));
+        let held = [&first, &second].map(|rows| sns(&rows_answered(rows, &mut span, None)));
+        assert_eq!(held, kept, "after put {sn}");
+    }
     assert_eq!(rows_put(&first, &mut span, 4, plain_body(4)), Ok(()));
     assert_eq!(
         sns(&rows_answered(&first, &mut span, None)),
-        vec![1, 2, 3, 4],
-        "its own oldest went"
+        vec![3, 4],
+        "at its share its own oldest went"
     );
-    first.retract(span.table());
-    assert_eq!(rows_put(&second, &mut span, 10, plain_body(10)), Ok(()));
-    assert_eq!(sns(&rows_answered(&second, &mut span, None)), vec![10]);
+    second.retract(span.table());
+    for sn in 5..7 {
+        assert_eq!(rows_put(&first, &mut span, sn, plain_body(sn)), Ok(()));
+    }
+    assert_eq!(
+        sns(&rows_answered(&first, &mut span, None)),
+        vec![3, 4, 5, 6],
+        "the arena is its own again"
+    );
+}
+
+/// A cache is declared in an arena another's samples fill to the last byte: the one that holds most
+/// lets its oldest go for the new one's queue. Turned red by a declaration refused there.
+#[test]
+fn a_cache_is_declared_in_an_arena_another_fills() {
+    let mut span = Span::of(QUEUE + 3 * PLAIN);
+    let first = declared(&mut span, 10);
+    for sn in 0..3 {
+        assert_eq!(rows_put(&first, &mut span, sn, plain_body(sn)), Ok(()));
+    }
+    assert_eq!(span.table().free_bytes(), 0, "CONTROL: full");
+    let second = declared(&mut span, 10);
+    assert_eq!(rows_put(&second, &mut span, 9, plain_body(9)), Ok(()));
+    assert_eq!(sns(&rows_answered(&second, &mut span, None)), vec![9]);
+    assert_eq!(sns(&rows_answered(&first, &mut span, None)), vec![2]);
 }
 
 /// A cache answers the newest samples of its own depth whatever another cache of the session
@@ -1132,8 +1158,8 @@ fn a_cache_keeps_a_sample_as_long_as_its_arena_and_none_longer() {
             rows_put(&rows, &mut span, 0, numbered_body(&bytes[..len])),
             Ok(())
         );
-        // The ask counts one more, so it is told as the first where nothing was lost before it.
-        (rows.live(span.table()), span.table().count_lost())
+        // The ask counts one more, so it is told as the first where every sample before it was kept.
+        (rows.live(span.table()), span.table().count_unkept())
     };
     let longest = (0..=ROOM)
         .rev()
@@ -1141,12 +1167,39 @@ fn a_cache_keeps_a_sample_as_long_as_its_arena_and_none_longer() {
         .expect("a short sample is kept");
     assert!(longest > ROOM - 128, "its head and stamps alone beside it");
     let told = |count| records::CacheTable::TELLS.then_some(count);
-    assert_eq!(kept(longest), (1, told(1)), "nothing was lost");
+    assert_eq!(kept(longest), (1, told(1)), "none was not");
     assert_eq!(kept(longest + 1), (0, told(2)), "one was");
 }
 
-/// A sample let go of for want of room below its cache's depth is counted lost, as one never kept is,
-/// and one let go of past the depth is not. Turned red by a cache that says nothing of what it lost,
+/// A sample longer than its cache's share, the others within theirs, is sent and not kept, and is
+/// counted apart from those let go of, which hide it from the log otherwise; no cache loses any for
+/// it. Turned red by one that goes by untold, or by a cache within its share that gives.
+#[test]
+fn a_sample_longer_than_its_caches_share_is_told() {
+    let mut span = Span::of(2 * QUEUE + 4 * PLAIN);
+    let (first, second) = (declared(&mut span, 10), declared(&mut span, 10));
+    for sn in 0..5 {
+        for rows in [&first, &second] {
+            assert_eq!(rows_put(rows, &mut span, sn, plain_body(sn)), Ok(()));
+        }
+    }
+    assert_eq!(second.queue.share(span.table()), 2 * PLAIN);
+    let long = [0; 2 * PLAIN];
+    assert_eq!(
+        rows_put(&second, &mut span, 5, numbered_body(&long)),
+        Ok(()),
+        "the put goes on"
+    );
+    for rows in [&first, &second] {
+        assert_eq!(sns(&rows_answered(rows, &mut span, None)), vec![3, 4]);
+    }
+    // The ask counts one more: the second, told as such.
+    let told = records::CacheTable::TELLS.then_some(2);
+    assert_eq!(span.table().count_unkept(), told);
+}
+
+/// A sample let go of for want of room below its cache's depth is counted lost, and one let go of past
+/// the depth is not, nor one never kept, which is counted apart. Turned red by a cache that says nothing of what it lost,
 /// or that counts what its depth lets go.
 #[test]
 fn a_sample_lost_below_its_caches_depth_is_counted() {
@@ -1178,8 +1231,8 @@ fn a_sample_lost_below_its_caches_depth_is_counted() {
     );
     // Two went below the depth: the next told is the fourth, two asks on.
     assert_eq!(losses(4, false), (vec![2, 3, 4], counted(2)));
-    // And one was never kept: the fourth is the next.
-    assert_eq!(losses(4, true), (vec![2, 3, 4], counted(1)));
+    // And one was never kept, which is none of these.
+    assert_eq!(losses(4, true), (vec![2, 3, 4], counted(2)));
 }
 
 /// A cache that is data of its publisher's row keeps its newest samples of its depth in the table
@@ -1542,7 +1595,7 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches() {
         len,
     );
     // SAFETY: the words lie on a granule and outlive the memory, which alone uses them.
-    let memory = unsafe { CacheMemory::make_in(place, CacheLate::WHOLE) };
+    let memory = unsafe { CacheMemory::make_in(place, CacheLate::WHOLE, None) };
     assert_eq!(memory.cast::<u8>(), place.cast::<u8>());
     // SAFETY: as above.
     let at = unsafe { CacheMemoryAt::new(memory) };
@@ -1578,11 +1631,81 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches() {
         head.size(),
     );
     // SAFETY: as above.
-    let bare = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place, CacheLate::WHOLE)) };
+    let bare = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place, CacheLate::WHOLE, None)) };
     assert!(bare
         .get()
         .declare(CacheConfig::default(), Overflow::EvictOldest)
         .is_none());
+}
+
+/// Caches of one memory put into from as many threads at once keep to their shares as they do in turn:
+/// those whose samples fit theirs keep every one, those put more keep their newest without a hole, and
+/// each sample is read back whole. Turned red by a cache's sample let go of, moved or linked outside
+/// the memory's lock, or by one within its share that gives.
+#[test]
+fn caches_put_into_from_several_threads_keep_to_their_shares() {
+    use wz_session_core::cache_arena::{table_bytes, CacheLate};
+    const PUTS: u32 = 400;
+    let sizes = [4_000, 4_000, 90, 10];
+    let len = CacheMemory::HEAD.size() + table_bytes(1 << 20);
+    let mut words = vec![0u128; len.div_ceil(16)];
+    let place = core::ptr::NonNull::slice_from_raw_parts(
+        core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
+        len,
+    );
+    // SAFETY: the words lie on a granule and outlive the memory, which alone uses them.
+    let at = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place, CacheLate::WHOLE, None)) };
+    let config = CacheConfig {
+        max_samples: PUTS as usize,
+        ..CacheConfig::default()
+    };
+    let caches = sizes.map(|size| {
+        let rows = at.get().declare(config, Overflow::EvictOldest);
+        (rows.expect("a block free"), size)
+    });
+    let share = at.get().free() / sizes.len();
+    let together = std::sync::Barrier::new(sizes.len());
+    std::thread::scope(|threads| {
+        for (rows, size) in caches {
+            let (cache, together) = (CacheIn::new(rows, at), &together);
+            threads.spawn(move || {
+                together.wait();
+                for sn in 0..PUTS {
+                    let payload = vec![sn as u8; size];
+                    let body = numbered_body(&payload);
+                    let room = cache.check_room(&body).expect("its put goes on");
+                    let time = TimestampHint::new(1, &[1]).expect("a short id");
+                    let source = SourceInfo::new(&[7], 9, sn);
+                    cache.keep(room, &body, Some(source.view()), &time);
+                }
+            });
+        }
+    });
+    for (rows, size) in caches {
+        let mut kept = Vec::new();
+        at.get().with_table(|table| {
+            rows.queue.each_at(table, &mut |record| {
+                // SAFETY: a record the cache keeps, read under the memory's lock.
+                let sample = unsafe { records::Record::view(record) };
+                let sn = sample.source_info.map_or(u32::MAX, |by| by.sn());
+                assert_eq!(sample.payload.len(), size);
+                assert!(sample.payload.iter().all(|&byte| byte == sn as u8));
+                kept.push(sn);
+            });
+        });
+        let newest: Vec<u32> = (PUTS - kept.len() as u32..PUTS).collect();
+        assert_eq!(kept, newest, "{size} bytes: the newest without a hole");
+        // Two puts under way at once are in no share, and each may have cost one sample more.
+        let least = (share / (size + 128)).saturating_sub(2);
+        assert!(
+            kept.len() >= least.min(PUTS as usize),
+            "{size} bytes: {}",
+            kept.len()
+        );
+    }
+    assert!(caches[2..]
+        .iter()
+        .all(|(rows, _)| CacheIn::new(*rows, at).len() == PUTS as usize));
 }
 
 /// A reading chosen for each query reads and holds a range as the reader it names does, each
