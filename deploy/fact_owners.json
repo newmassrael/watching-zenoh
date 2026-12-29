@@ -678,15 +678,6 @@
       ]
     },
     {
-      "module": "wz-capi-coop::engine::state_places",
-      "fact": "queries",
-      "to": "docs/c-abi-architecture.md section 5 step 6d",
-      "sites": [
-        "StatePlaces.held_finals",
-        "StatePlaces.refused_replies"
-      ]
-    },
-    {
       "module": "wz-capi-coop::scout_answer",
       "fact": "endpoints",
       "to": "docs/c-abi-architecture.md section 5 step 6b",
@@ -813,6 +804,7 @@
     "wz-capi-coop::engine::router_role::RoutedTokens.subscribers",
     "wz-capi-coop::engine::router_role::RoutedTokensGet.told",
     "wz-capi-coop::engine::router_role::RouterRole.advertised",
+    "wz-capi-coop::engine::state_places::StatePlaces.held_finals",
     "wz-capi-coop::region::StateRegion.keys",
     "wz-capi-pico::connectivity::Connectivity.kept",
     "wz-capi-pico::connectivity::Table.rows",

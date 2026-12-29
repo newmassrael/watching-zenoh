@@ -356,9 +356,8 @@ pub(crate) use owed::STORE_BYTES as REPLY_STORE_BYTES;
 mod parked;
 #[cfg(wz_owes_answers)]
 pub(crate) use parked::KEPT_REQUEST_BYTES;
-// Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the forms
-// a build lays out at the open.
-#[cfg(feature = "queryable")]
+// Read where the rows of the Finals and refusals lie apart (`table_rows`).
+#[cfg(all(feature = "queryable", wz_rows_apart))]
 pub(crate) use query::{FinalHold, RefusedReplies};
 
 #[cfg(feature = "group")]
