@@ -1561,14 +1561,14 @@ impl Default for DatagramReader {
 /// four bytes a session of the slot profile keeps of it: the message, as its offset in the datagram,
 /// and where in the message, zero for no stop, one for a stop before the message and else two more
 /// than the offset of the record.
-#[cfg(all(wz_requests_stay, not(feature = "alloc")))]
+#[cfg(any(all(wz_requests_stay, not(feature = "alloc")), test))]
 #[derive(Clone, Copy, Default)]
 struct RequestStay {
     unit: u16,
     record: u16,
 }
 
-#[cfg(all(wz_requests_stay, not(feature = "alloc")))]
+#[cfg(any(all(wz_requests_stay, not(feature = "alloc")), test))]
 impl RequestStay {
     /// Whether a stop anywhere in a datagram of `len` bytes has a place here. One of none is read to
     /// its end.
@@ -1599,7 +1599,7 @@ impl RequestStay {
     }
 }
 
-#[cfg(all(test, wz_requests_stay, not(feature = "alloc")))]
+#[cfg(test)]
 mod request_stay_tests {
     use super::RequestStay;
 
