@@ -4887,7 +4887,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the put's sends came to, once every link promised it room: it then goes on to the
         // end of every chain its links began.
         let mut begun: Option<Result<usize, FanoutError>> = None;
-        #[cfg(feature = "link-settings")]
+        #[cfg(any(feature = "link-settings", feature = "link-facts"))]
         wait.every_face_or_none();
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let first = begun.is_none();
@@ -5393,7 +5393,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the put's sends came to, once every link promised it room: it then goes on to the
         // end of every chain its links began.
         let mut begun: Option<Result<usize, FanoutError>> = None;
-        #[cfg(feature = "link-settings")]
+        #[cfg(any(feature = "link-settings", feature = "link-facts"))]
         wait.every_face_or_none();
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let ended = 'pass: {
@@ -7300,9 +7300,9 @@ fn leg_failure_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     if actions.sends_open() {
         return Some(FanoutError::HeldConduit);
     }
-    #[cfg(wz_in_place)]
+    #[cfg(wz_links_wait)]
     let waited = actions.ended_a_wait();
-    #[cfg(not(wz_in_place))]
+    #[cfg(not(wz_links_wait))]
     let waited = false;
     (waited || actions.fails_unlinked()).then_some(failed)
 }
