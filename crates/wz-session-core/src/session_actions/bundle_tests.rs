@@ -15135,7 +15135,7 @@ mod unicast_transport {
                 self.handed.push(record.kind());
             }
 
-            fn leaves_request(&mut self) -> bool {
+            fn leaves_request(&mut self, _wire: usize) -> bool {
                 self.leaves
             }
 
@@ -15253,7 +15253,7 @@ mod unicast_transport {
                 self.told.push(End);
             }
 
-            fn leaves_request(&mut self) -> bool {
+            fn leaves_request(&mut self, _wire: usize) -> bool {
                 self.leaves
             }
 

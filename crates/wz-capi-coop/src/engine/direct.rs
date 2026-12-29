@@ -1101,6 +1101,10 @@ struct DirectSink<
     /// (`Session::resume_answer_owed`).
     #[cfg(feature = "queryable")]
     asked: Option<&'a mut AskPlace>,
+    /// The room taken for the Request the walk was let on to, which waits for what its link owes
+    /// (`EventSink::leaves_request`): what it is kept in as it is handed (`Self::keep_request`).
+    #[cfg(wz_owes_answers)]
+    request_room: Option<super::parked::Room<'a>>,
     /// Whether the sink is handed the units of one take (`EventSink::takes_units`), within which
     /// the hold of a Declare that called nothing is kept for the record after it
     /// (`Self::end_declare`).
@@ -1189,6 +1193,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             read_us,
             #[cfg(feature = "queryable")]
             asked,
+            #[cfg(wz_owes_answers)]
+            request_room: None,
             #[cfg(feature = "threads")]
             in_take: false,
             #[cfg(all(feature = "declare", feature = "threads"))]
@@ -1290,6 +1296,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             read_us,
             #[cfg(feature = "queryable")]
             asked: Some(asked),
+            #[cfg(wz_owes_answers)]
+            request_room: None,
             #[cfg(feature = "threads")]
             in_take: false,
             #[cfg(all(feature = "declare", feature = "threads"))]
@@ -1328,12 +1336,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.engine.reads_stop_for_room(self.row.words.owes.word())
     }
 
-    /// Whether a Request of the link this sink reads waits (`Self::requests_wait`) in a session that
-    /// keeps none, its links datagrams alone (`parked::KeptRequests::keeps_none`): it is left in
-    /// its datagram. Never in a session of streams, whose Requests are kept, nor of a group's.
+    /// Whether a Request read now of the link this sink reads is kept: it waits for what the link
+    /// owes (`Self::requests_wait`), or stands behind Requests read before it and kept still.
     #[cfg(wz_owes_answers)]
-    fn owes_unkept(&self) -> bool {
-        self.engine.requests_kept.keeps_none() && self.requests_wait()
+    fn keeps_next_request(&self) -> bool {
+        self.requests_wait() || self.row.words.owes.word().keeps_requests()
     }
 
     /// Keep `to`, the Final of a Request this sink's read refused for want of a row, in the mark of
@@ -1358,15 +1365,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Keep the Request `record` lends, read under `held`, for its dispatch later, where it waits
-    /// for what the link owes (`Self::requests_wait`) or Requests read before it are kept still: its key resolved
+    /// for what the link owes or Requests read before it are kept still (`Self::keeps_next_request`): its key resolved
     /// now, so no declaration its peer makes or lets go of meanwhile names it another way
-    /// (`parked`). The read stops before the store has no room for the next
-    /// (`Self::takes_another`); one it has no room for even so, a key longer than the store is
-    /// sized for, is refused, its Err and its Final left on the reader's stack as those of one
-    /// refused for want of a row are (`RecordsLent::leave_refused`), and the read stops until it is sent. `held` handed back for a
+    /// (`parked`). It is kept in the room its walk took before it was read
+    /// (`EventSink::leaves_request`), so none is refused for want of any. `held` handed back for a
     /// Request dispatched now: one the link owes nothing before, one whose key does not
-    /// resolve, which its dispatch answers as it comes, and one of a session that keeps none, whose
-    /// walk left it where it lay if it was to wait (`Self::leaves_request`).
+    /// resolve, which its dispatch answers as it comes, and one that came to wait only since its walk
+    /// asked and that no room is left for, whose answer is owed as one owed during its dispatch is.
     // Out of line: the key's room lies in this frame alone, not in the frame of every Request's
     // hand.
     #[cfg(wz_owes_answers)]
@@ -1376,24 +1381,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         mut held: LiveCore<'a, L, C, Abi>,
         record: &InPlaceRecord<'_, '_>,
     ) -> Option<LiveCore<'a, L, C, Abi>> {
-        let engine = self.engine;
-        let at = self.row.at();
+        let taken = self.request_room.take();
         let Some(wire) = record.request_wire() else {
             return Some(held);
         };
-        let link = self.row.words.gate.link();
-        let kept = &engine.requests_kept;
-        // One too long to keep was read where the link owed nothing (`Self::leaves_long_request`):
-        // an answer owed since is one owed during its dispatch.
-        if kept.keeps_none()
-            || super::parked::too_long(wire.len())
-            || (!self.requests_wait() && !self.row.words.owes.word().keeps_requests())
-        {
+        if !self.keeps_next_request() {
             return Some(held);
         }
+        let Some(kept) = taken.or_else(|| self.engine.room_for_request(wire.len())) else {
+            return Some(held);
+        };
         let from = super::parked::Origin {
-            at,
-            link,
+            at: self.row.at(),
+            link: self.row.words.gate.link(),
             reliable: record.reliable(),
             priority: record.priority(),
         };
@@ -1401,23 +1401,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let took = {
             let mut hand = held.0.hand();
             let key = hand.request_key(self.records.face, record, &mut room);
-            key.map(|key| kept.keep(from, key, wire, |at, link| engine.holds_link(at, link)))
+            key.is_some_and(|key| kept.keep(from, key, wire))
         };
-        match took {
-            None => Some(held),
-            Some(true) => {
-                self.row.words.owes.keep_requests();
-                None
-            }
-            Some(false) => {
-                if let Some((rid, qos)) = wz_session_core::query::request_final(record) {
-                    let qos = engine.wire_dialect.final_qos(qos);
-                    self.records.leave_refused(rid, qos);
-                    self.records.refuse_with_err();
-                }
-                None
-            }
+        if !took {
+            return Some(held);
         }
+        self.row.words.owes.keep_requests();
+        None
     }
 
     /// Mark the face as owed the Finals the dispatch of its records left in their queries' rows
@@ -3541,31 +3531,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// A Request that waits for what its link owes stays where it lies in a session that keeps none:
-    /// the debt may have been made by another thread while the reader waited for the record, after
+    /// A Request that waits for what its link owes takes its room in the store before it is read, and
+    /// stays where its link holds it where there is none: in a session that keeps none, where the
+    /// Requests kept or let on to by other reads take it, and for one longer than the store. The
+    /// debt may have been made by another thread while the reader waited for the record, after
     /// the read asked whether it goes on (docs/design/reader-stops-for-room.md, section 5), and the
-    /// end of the declarations stops no read before the Request it has wait.
-    #[cfg(wz_owes_answers)]
-    fn leaves_request(&mut self) -> bool {
-        let leaves = self.owes_unkept();
-        #[cfg(wz_holds_chains)]
-        self.row.words.owes.tell_left(leaves);
-        leaves
-    }
-
-    /// The last fragment of a Request too long for the store stays in the stream while the link owes
-    /// answers or Requests read before it are kept, so it is handed in its turn and whole: refused,
-    /// its Final alone would tell its requester that nothing answers. The read stops at it
-    /// (`Session::reads_stop_for_room`), as zenoh's waits in the send of the answer before it
+    /// end of the declarations stops no read before the Request it has wait. The read stops at one
+    /// left (`Session::reads_stop_for_room`), as zenoh's waits in the send of the answer before it
     /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `callback.handle_message(msg)`).
     #[cfg(wz_owes_answers)]
-    fn leaves_long_request(&mut self, wire: usize) -> bool {
-        if !super::parked::too_long(wire) {
-            return false;
-        }
-        let owes = &self.row.words.owes;
-        let leaves = self.requests_wait() || owes.word().keeps_requests();
-        owes.tell_left(leaves);
+    fn leaves_request(&mut self, wire: usize) -> bool {
+        let row = self.row;
+        // The room of one the walk was let on to and did not hand is given back first.
+        self.request_room = None;
+        let leaves = self.keeps_next_request() && {
+            self.request_room = self.engine.room_for_request(wire);
+            self.request_room.is_none()
+        };
+        row.words.owes.tell_left(leaves);
         leaves
     }
 
@@ -19178,7 +19161,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// past a batch"): the Requests of the link wait for their dispatch (`owed::Debts::requests_wait`),
     /// and those the reader keeps while links owe take more than a batch (`parked::KeptRequests::takes_another`), the
     /// Final of a Request refused there waits in the face's mark (`owed::Debts::holds_final`), or the
-    /// Request it came to was left where the link holds it (`owed::Debts::leaves_one`). So
+    /// Request it came to was left where the link holds it (`owed::Debts::leaves_one`), the store with
+    /// no room for it (`DirectSink::leaves_request`). So
     /// no Request is refused for want of room among those kept, and a link's read keeps one
     /// refused Final at a time (`owed::REFUSED_FINALS`). The read goes on once the link owes nothing, or the kept
     /// Requests are let go of; two sessions that stop each other's read so are left to the expiry
@@ -19206,6 +19190,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         !self
             .requests_kept
             .takes_another(|at, link| self.holds_link(at, link))
+    }
+
+    /// The room of a Request of `wire` bytes at most among those kept
+    /// (`parked::KeptRequests::room_for`). Out of line: taken for a link that owes alone.
+    #[cfg(wz_owes_answers)]
+    #[inline(never)]
+    pub(super) fn room_for_request(&self, wire: usize) -> Option<super::parked::Room<'_>> {
+        self.requests_kept
+            .room_for(wire, |at, link| self.holds_link(at, link))
+    }
+
+    /// All the room left among the Requests kept, as other threads' reads hold it between their
+    /// asking for their Requests and the reading of them (`DirectSink::leaves_request`): what a
+    /// test of one thread reads beside.
+    #[cfg(all(test, feature = "std", wz_owes_answers))]
+    pub(crate) fn rooms_of_other_reads(&self) -> alloc::vec::Vec<impl Drop + '_> {
+        let mut rooms = alloc::vec::Vec::new();
+        let mut wire = super::parked::MESSAGE_MOST;
+        loop {
+            match self.room_for_request(wire) {
+                Some(room) => rooms.push(room),
+                None if wire == 0 => return rooms,
+                None => wire /= 2,
+            }
+        }
     }
 
     /// Whether place `at` holds the link whose generation is `link` (`FaceGate::link`).
