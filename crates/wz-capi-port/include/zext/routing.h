@@ -292,7 +292,8 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *                a queryable or a token of the session itself, of a member
  *                of a group, or passed on by the session as a router. A
  *                reply a link brings is not lost for want of that room (A
- *                SLOW CLOSURE).
+ *                SLOW CLOSURE). A channel of zenoh-pico's says it of its own:
+ *                see A CHANNEL OF REPLIES;
  *   "Not linked yet" the get was made while the session's links were still to
  *                be opened, as an open that returned before them leaves them
  *                (zext/session.h, link-activation): a node one of them
@@ -330,6 +331,21 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *     z_query_reply there answers the error, and the get ends short of it;
  *   - a datagram link (udp) holds nobody back: what its socket has no room for
  *     while it is not read is lost, as any datagram is.
+ *
+ * A CHANNEL OF REPLIES. zenoh-pico's channels (z_fifo_channel_reply_new,
+ * z_ring_channel_reply_new) keep the replies the program has not received yet,
+ * in the memory the library has for what a program holds at once. A reply that
+ * memory has no room for is not kept: at once in a library of one thread,
+ * where nobody could make room meanwhile, and in one of several threads after
+ * a fifo waited for the program to let some go. A program that receives is
+ * told: after the last reply the channel kept, the receive hands one error
+ * reply, "Reply lost" as above, and Z_CHANNEL_DISCONNECTED only after it. It
+ * is the channel's own word, handed once however many were lost, and beside
+ * the one the session tells of the get. A channel dropped before is not told.
+ * Not told: a reply past the capacity the program gave the channel, which a
+ * library of one thread drops in a fifo, and a ring for a newer one, as
+ * zenoh-pico does. Drop each reply before you receive the next, or give the
+ * library room for what you keep (zext_context_open), and none is lost so.
  *
  * destination (get-to-peer): the one node the get is asked of, by its zenoh
  * id: it is asked on the link that reaches that node and on no other, not of

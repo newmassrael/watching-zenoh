@@ -57,7 +57,7 @@ use crate::stated;
 const AT: &CStr = c"tcp/192.0.2.100:7447";
 
 /// The lease the far end's OpenAck announces, in milliseconds.
-pub const LEASE_MS: u64 = 10_000;
+pub const LEASE_MS: u32 = 10_000;
 
 /// Where the program's time starts, in nanoseconds: far enough from zero that no deadline
 /// computed back from it wraps.
@@ -90,11 +90,7 @@ pub fn vle(mut value: u64, out: &mut Vec<u8>) {
 /// What the far end answers a dial's handshake with: the InitAck, and an OpenAck announcing
 /// [`LEASE_MS`] and an initial sequence number of 0.
 fn handshake() -> Vec<Vec<u8>> {
-    let [init_ack, open_ack] = handshake_replies();
-    let mut ack = vec![open_ack[0]];
-    vle(LEASE_MS, &mut ack);
-    ack.push(0);
-    vec![init_ack, ack]
+    handshake_replies(LEASE_MS).into()
 }
 
 /// The far end the program's stack reaches, and what the session asked of the program.

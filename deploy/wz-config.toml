@@ -8023,6 +8023,38 @@ zenoh = "none"
 reason = "No key of upstream's configuration states it: the count serves the tx-expiry-keeps-session policy, which is wz's own."
 
 [[limit]]
+id = "LINK_TX_NO_PROGRESS_MS"
+kconfig = "WZ_LIMIT_LINK_TX_NO_PROGRESS_MS"
+kind = "parameter"
+range = [0, 4294967295]
+default = 0
+storage = "quota"
+scope = "session"
+binding_heap = "live"
+binding_fixed = "open"
+read = "snapshot"
+# Only a link that keeps what its stream did not take owes it anything between two sends.
+capability = "reader-never-waits"
+basis = "use: A deployment that would rather lose a peer that speaks and never reads than keep what it is owed states how long that peer may take nothing."
+wire = "timing"
+help = '''
+How long, in milliseconds, a stream link may owe its peer bytes of which the
+peer takes none before the link is ended, as one whose peer fell silent for a
+whole lease is. A byte taken starts the time again. The link ends no sooner
+than this and at most as long again after it. 0, the default, never ends a link
+for it: a peer that goes on speaking and reads nothing, whose program holds its
+reader for a while, keeps its link, and its lease alone ends one that is gone.
+'''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico counts no time its peer takes nothing: a send waits on its socket."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: a link of zenoh's ends for its own writes only by the wait_before_close of a message that may not be dropped."
+
+[[limit]]
 id = "DATAGRAM_FRAGMENT_BURST"
 kconfig = "WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"
 kind = "parameter"

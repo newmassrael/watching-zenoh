@@ -223,6 +223,10 @@ pub trait LinkReadiness {
     #[cfg(any(test, feature = "listen", feature = "group"))]
     fn fact_close_turn(&self, now_us: u64) -> CloseTurn;
 
+    /// [`SessionDatagramLink::read_out_turn`], beside that drain.
+    #[cfg(any(test, feature = "listen", feature = "group"))]
+    fn fact_read_out_turn(&self, now_us: u64) -> CloseTurn;
+
     /// [`SessionDatagramLink::step_due_ms`].
     #[cfg(wz_link_steps)]
     fn fact_step_due_ms(&self) -> Option<u64>;
@@ -262,6 +266,11 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     #[cfg(any(test, feature = "listen", feature = "group"))]
     fn fact_close_turn(&self, now_us: u64) -> CloseTurn {
         self.close_turn(now_us)
+    }
+
+    #[cfg(any(test, feature = "listen", feature = "group"))]
+    fn fact_read_out_turn(&self, now_us: u64) -> CloseTurn {
+        self.read_out_turn(now_us)
     }
 
     #[cfg(wz_link_steps)]
