@@ -2844,6 +2844,22 @@ pub fn read_row_ahead<R: SiteRow>(row: &R, store: &dyn InputStore) -> bool {
     !told && facts.read().holds_input
 }
 
+/// How a wait made by the one thread that reads its session's links reads them on meanwhile
+/// (`LinkSupervisor::owing_waits`).
+#[cfg(wz_link_owes)]
+pub trait ReadsOn {
+    /// The place of the link the message waits on.
+    fn own(&self) -> usize;
+
+    /// Have `read` read the link at place `at`, given the store of what the link's own buffer has no
+    /// room for: what `read` answers.
+    fn read(
+        &self,
+        at: usize,
+        read: &mut dyn FnMut(&dyn InputStore) -> Option<bool>,
+    ) -> Option<bool>;
+}
+
 /// Take what `store` keeps of the link placed from `row` back into the link, before a step of the
 /// thread that holds the face's read ([`SessionDatagramLink::take_back`]): whether the step may read
 /// the link, which it may not while another holder has the place.
@@ -6201,21 +6217,16 @@ impl<
     /// no wait is not in it. `None` where the peer of one left: it owes nothing more, and the send
     /// after finds it so.
     ///
-    /// `reads_on` names the place of the link the message waits on where nothing reads any link
-    /// beside the wait and it may last: every other link is read ahead too, and waited on for its
-    /// input while its buffer has room. The peer of such a one that leaves ends no wait but its own
-    /// link's.
+    /// `reads_on` reads the links where nothing reads any beside the wait and it may last: every other
+    /// link is read ahead too, and waited on for its input while its buffer has room, or the store that
+    /// takes what comes past it does. The peer of such a one that leaves ends no wait but its own link's.
     #[cfg(wz_link_owes)]
     pub fn owing_waits<P: FacePlaces<K, N>>(
         &self,
         faces: &P,
-        reads_on: Option<usize>,
+        reads_on: Option<&dyn ReadsOn>,
     ) -> Option<OwingWaits> {
         let mut waits = OwingWaits::new_static();
-        let by = match reads_on {
-            Some(_) => ReadBy::Reader(None),
-            None => ReadBy::Sender,
-        };
         for (at, place) in faces.placed() {
             let Some(wire) = place.link.wire() else {
                 continue;
@@ -6224,9 +6235,15 @@ impl<
             if !owes && reads_on.is_none() {
                 continue;
             }
-            let input = match wire.read_ahead(by) {
+            let ahead = match reads_on {
+                Some(reads) => reads.read(at, &mut |store| {
+                    wire.read_ahead(ReadBy::Reader(Some(store)))
+                }),
+                None => wire.read_ahead(ReadBy::Sender),
+            };
+            let input = match ahead {
                 Some(input) => input,
-                None if reads_on.is_none_or(|own| own == at) => return None,
+                None if reads_on.is_none_or(|reads| reads.own() == at) => return None,
                 None => continue,
             };
             let Some(on) = wire.input_wait() else {
@@ -15810,7 +15827,32 @@ mod tests {
             assert!(faces.place_face(at, face).is_ok(), "room for each face");
         }
         let own = LinkWait::input_or_room(WaitOn::Socket(3));
-        let gathered = |reads_on| faces.links.owing_waits(&faces.table, reads_on);
+        /// The wait of a reply on the link at place `own`, with one store for every link.
+        struct Reads {
+            own: usize,
+            store: crate::session_drive::KeptInput,
+        }
+        impl ReadsOn for Reads {
+            fn own(&self) -> usize {
+                self.own
+            }
+
+            fn read(
+                &self,
+                _: usize,
+                read: &mut dyn FnMut(&dyn InputStore) -> Option<bool>,
+            ) -> Option<bool> {
+                read(&self.store)
+            }
+        }
+        let gathered = |own: Option<usize>| {
+            let reads = own.map(|own| Reads {
+                own,
+                store: crate::session_drive::KeptInput::of(0),
+            });
+            let reads = reads.as_ref().map(|reads| reads as &dyn ReadsOn);
+            faces.links.owing_waits(&faces.table, reads)
+        };
         assert_eq!(*gathered(None).expect("no peer left"), [own], "CONTROL");
         let waits = [own, LinkWait::input(WaitOn::Socket(6))];
         assert_eq!(

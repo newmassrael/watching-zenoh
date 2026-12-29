@@ -8733,6 +8733,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// The wait of a reply on the link at place `at`, made by the session's one reader, which reads every
+/// link on into the session's store meanwhile.
+#[cfg(all(wz_reads_on, not(feature = "threads")))]
+pub(super) struct WaitReads<
+    'e,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    pub(super) engine: &'e Session<L, C, Abi>,
+    pub(super) at: usize,
+}
+
+#[cfg(all(wz_reads_on, not(feature = "threads")))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    wz_runtime_coop::faces::ReadsOn for WaitReads<'_, L, C, Abi>
+{
+    fn own(&self) -> usize {
+        self.at
+    }
+
+    fn read(
+        &self,
+        at: usize,
+        read: &mut dyn FnMut(&dyn wz_runtime_coop::session_drive::InputStore) -> Option<bool>,
+    ) -> Option<bool> {
+        let face = self.engine.direct.get(at)?;
+        let store = RowInput::of(self.engine, face);
+        let ahead = read(&store);
+        self.engine.tell_kept(face, &store);
+        ahead
+    }
+}
+
 /// What the service of a face's debts before its input (`Session::serve_debts`) leaves the step
 /// that reads it.
 struct DebtsServed {
@@ -22604,11 +22638,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let store = RowInput::of(self, face);
         let told = wz_runtime_coop::faces::read_row_ahead(face, &store);
+        self.tell_kept(face, &store) || told
+    }
+
+    /// Say the store took input of the link of `face` where a read into `store` left it some, and have
+    /// the face stepped for it: whether nothing said so before.
+    #[cfg(wz_reads_on)]
+    fn tell_kept(&self, face: &DirectFace<L, C, Abi>, store: &RowInput<'_, L, C, Abi>) -> bool {
         let kept = store.kept.get() && face.words.owes.keep_input();
         if kept {
             self.wake_face(face);
         }
-        told || kept
+        kept
     }
 
     /// Read the socket of the group of the row `face` ahead where the calling thread takes the row for
