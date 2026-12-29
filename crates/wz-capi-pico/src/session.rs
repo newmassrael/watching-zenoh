@@ -1312,8 +1312,66 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
 pub(crate) fn shut_code(engine: &Engine) -> Option<ZResult> {
     Some(match engine.shut()? {
         wz_capi_coop::Shut::Closed => Z_ERR_SESSION_CLOSED,
-        wz_capi_coop::Shut::InCall => Z_ERR_TRANSPORT_TX_FAILED,
+        wz_capi_coop::Shut::InCall => refused_in_call(),
     })
+}
+
+/// `Z_ERR_TRANSPORT_TX_FAILED`, the answer of a door on a thread inside a call the session's own
+/// transport makes into the program, told as the state the session is in.
+#[cfg(feature = "call-cause")]
+#[cold]
+#[inline(never)]
+pub(crate) fn refused_in_call() -> ZResult {
+    crate::call_cause::because(
+        Z_ERR_TRANSPORT_TX_FAILED,
+        crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::WrongState),
+    )
+}
+
+/// `Z_ERR_TRANSPORT_TX_FAILED`, the answer of a door on a thread inside a call the session's own
+/// transport makes into the program.
+#[cfg(not(feature = "call-cause"))]
+#[inline(always)]
+pub(crate) const fn refused_in_call() -> ZResult {
+    Z_ERR_TRANSPORT_TX_FAILED
+}
+
+/// `Z_ERR_TRANSPORT_TX_FAILED`, the answer of a flush whose link did not write what it was handed:
+/// told as that link ended, or as one with no room where it stands.
+#[cfg(feature = "call-cause")]
+#[cold]
+#[inline(never)]
+fn unwritten(engine: &Engine) -> ZResult {
+    use crate::call_cause::{because, Why};
+    engine.note_refusing_links();
+    let room = Why::of(wz_session_core::link::LinkCauseKind::SendRoom);
+    let why = wz_session_core::write_failure::take().map_or(room, Why::of_links);
+    because(Z_ERR_TRANSPORT_TX_FAILED, why)
+}
+
+/// `Z_ERR_TRANSPORT_TX_FAILED`, the answer of a flush whose link did not write what it was handed.
+#[cfg(not(feature = "call-cause"))]
+#[inline(always)]
+const fn unwritten(_engine: &Engine) -> ZResult {
+    Z_ERR_TRANSPORT_TX_FAILED
+}
+
+/// `code`, what the undeclaration of an entity or a key on `engine` answers. One whose retraction
+/// went on no link is told why: as [`refused_in_call`] where the thread is inside such a call, which
+/// leaves the row to the session's next step, else as its links ended.
+#[inline(always)]
+pub(crate) fn undeclared(engine: &Engine, code: ZResult) -> ZResult {
+    #[cfg(feature = "call-cause")]
+    if code == Z_ERR_TRANSPORT_TX_FAILED {
+        core::hint::cold_path();
+        if engine.is_in_program_call() {
+            return refused_in_call();
+        }
+        engine.note_refusing_links();
+    }
+    #[cfg(not(feature = "call-cause"))]
+    let _ = engine;
+    code
 }
 
 /// `code`, what the engine's refusal of a door reads as, or `Z_ERR_TRANSPORT_TX_FAILED` where the
@@ -1324,7 +1382,7 @@ pub(crate) fn shut_code(engine: &Engine) -> Option<ZResult> {
 #[inline(always)]
 pub(crate) fn shut_or(engine: &Engine, code: ZResult) -> ZResult {
     if engine.is_in_program_call() && code == Z_ERR_SESSION_CLOSED {
-        Z_ERR_TRANSPORT_TX_FAILED
+        refused_in_call()
     } else {
         code
     }
@@ -10396,7 +10454,7 @@ unsafe fn closing_handle<'a>(
     }
     // The close would wait for what the frames below this call hold.
     if engine_ref(handle).is_in_program_call() {
-        return Err(Z_ERR_TRANSPORT_TX_FAILED);
+        return Err(refused_in_call());
     }
     Ok(handle)
 }
@@ -11061,7 +11119,7 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
             match engine.batch_door(step) {
                 None => Z_ERR_TRANSPORT_NOT_AVAILABLE,
                 Some(true) => Z_OK,
-                Some(false) => Z_ERR_TRANSPORT_TX_FAILED,
+                Some(false) => unwritten(engine),
             }
         }
         None => crate::abi::vacant_code(zs, Z_ERR_SESSION_CLOSED),

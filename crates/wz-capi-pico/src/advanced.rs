@@ -1889,8 +1889,7 @@ unsafe fn release_advanced_subscriber(block: *mut u8) -> ZResult {
     };
     // SAFETY: the caller's: the engine held keeps the state's place standing.
     let found = unsafe { free_advanced_subscriber(state) };
-    drop(held);
-    crate::entity_handle::retraction_code(found)
+    crate::session::undeclared(&held, crate::entity_handle::retraction_code(found))
 }
 
 /// Retire the advanced subscriber at `state` for the engine's last holder, which found its place

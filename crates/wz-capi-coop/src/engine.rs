@@ -24334,7 +24334,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
             Some((Err(why), _)) => {
                 cold_path();
-                return Err(why);
+                return Err(match why {
+                    DeclareRefusal::Key(Declined::ExceedsCapacity)
+                    | DeclareRefusal::Entity(Declined::ExceedsCapacity) => {
+                        self.refused_by_links(why)
+                    }
+                    why => why,
+                });
             }
             None => {
                 cold_path();
@@ -24350,10 +24356,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if refused_at_write {
             cold_path();
             self.undeclare_row(row);
+            let why = self.refused_by_links(Declined::ExceedsCapacity);
             return Err(if key_first {
-                DeclareRefusal::Key(Declined::ExceedsCapacity)
+                DeclareRefusal::Key(why)
             } else {
-                DeclareRefusal::Entity(Declined::ExceedsCapacity)
+                DeclareRefusal::Entity(why)
             });
         }
         #[cfg(feature = "router")]
@@ -26433,7 +26440,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             get_outcome(issued, unsent)
         };
         self.end_gets(ended.get());
-        issued
+        match issued {
+            Err(Declined::Unavailable) => Err(self.refused_by_links(Declined::Unavailable)),
+            issued => issued,
+        }
     }
 
     /// The faces a query that states a rule of its links is asked of (`entity-link-rules`): its
@@ -28835,7 +28845,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // no history does.
             Some(_) => {
                 self.undeclare_row(DeclaredRow::of(handle));
-                Err(DeclareRefusal::Entity(Declined::ExceedsCapacity))
+                let why = self.refused_by_links(Declined::ExceedsCapacity);
+                Err(DeclareRefusal::Entity(why))
             }
             None => Err(DeclareRefusal::Entity(Declined::Closed)),
         }
@@ -30608,10 +30619,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // whole, as one refused under the lock does, its hold given back as a holder's is, which
         // retracts it where the decision told it unless another hold took it since. One that stood
         // keeps its other holders'.
-        let hold = held?;
+        let hold = match held {
+            Err(Declined::ExceedsCapacity) => {
+                return Err(self.refused_by_links(Declined::ExceedsCapacity));
+            }
+            held => held?,
+        };
         if refused_at_write || refused_again {
             hold.release(self);
-            return Err(Declined::ExceedsCapacity);
+            return Err(self.refused_by_links(Declined::ExceedsCapacity));
         }
         Ok(hold)
     }
