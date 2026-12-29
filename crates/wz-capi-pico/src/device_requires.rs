@@ -111,6 +111,10 @@ fn refused(why: OpenRefused) -> Refused {
             "whether it scouts or stamps what it puts is neither true nor false"
         }
         OpenRefused::UnreadKey => "it states a key of zext.h this build does not read",
+        OpenRefused::Unkept => {
+            "it asks for a protection no session of this library gives: a user, a password, or a \
+             member of its document"
+        }
         #[cfg(not(feature = "peer"))]
         OpenRefused::Role => {
             "a listener or the peer mode is a role this build does \
