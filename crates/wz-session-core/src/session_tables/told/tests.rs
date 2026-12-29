@@ -1841,6 +1841,41 @@ fn the_state_of_the_rows_told_keeps_no_byte_a_row() {
     assert!(size_of::<RowTold>() > 4, "CONTROL");
 }
 
+/// A state whose sets lie apart from it reads and writes them where they were laid out, and holds
+/// none of their words itself: a row told and one that went are named there and taken out again.
+/// The CONTROL is a state whose sets were laid out nowhere, which names no row. Turned red by a state
+/// that keeps a set of its own beside the handle, or by a write of one set in the other.
+#[test]
+fn sets_laid_out_apart_name_the_rows_where_they_lie() {
+    use core::mem::size_of;
+    type Apart = ToldRows<1, RowSetsApart>;
+    let place = SUBSCRIBER_ROWS - 1;
+    let mut unlaid = Apart::default();
+    unlaid.name(ToldTable::Entities, place, true);
+    assert!(unlaid.named().is_empty(), "CONTROL: no sets, no row named");
+
+    let mut sets = std::boxed::Box::new(RowSets::NONE);
+    let mut told = Apart {
+        rows: RowSetsApart(Some(NonNull::from(&mut *sets))),
+        ..Apart::default()
+    };
+    let row = RowTold::default();
+    told.name(ToldTable::Entities, place, true);
+    told.went(ToldTable::Filters, 0, &row);
+    let named: std::vec::Vec<_> = told.named().places().collect();
+    assert_eq!(named, [(ToldTable::Entities, place)]);
+    let gone: std::vec::Vec<_> = told.gone().places().collect();
+    assert_eq!(gone, [(ToldTable::Filters, 0)]);
+    assert!(told.retracts());
+    told.name(ToldTable::Entities, place, false);
+    assert!(told.paid(ToldTable::Filters, 0, &row));
+    assert!(told.named().is_empty() && !told.retracts());
+    assert!(
+        size_of::<Apart>() < size_of::<RowSets>(),
+        "the state holds a handle of the sets"
+    );
+}
+
 /// The id a key expression's retraction names is the one its slot's head keeps past the row's going:
 /// the retraction owed names it once the row left every lookup, and a slot not made owes none. The
 /// CONTROL is the declaration's own id, and the next one's, which differs. Turned red by a head that
