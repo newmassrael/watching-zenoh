@@ -372,13 +372,22 @@ impl Net {
 
     /// Let `ms` go by.
     fn run(&mut self, ms: u64) {
+        /// More polls at one time than what is due there takes.
+        const POLLS: u32 = 64;
         let end = self.now + ms;
         self.settle();
+        let mut polls = 0;
         loop {
             let due = self.members.iter().filter_map(|m| m.endpoint.next_due_ms());
             let Some(due) = due.min().filter(|due| *due <= end) else {
                 break;
             };
+            polls = if due > self.now { 0 } else { polls + 1 };
+            assert!(
+                polls < POLLS,
+                "due at {due} without end: a program that polls when it is due spins at {}",
+                self.now
+            );
             self.now = self.now.max(due);
             for member in &mut self.members {
                 member.endpoint.poll(self.now);
