@@ -264,7 +264,7 @@ impl DroppedLog {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeclKind, Dropped, DroppedLog, Undecoded};
+    use super::{DeclKind, Dropped, DroppedLog, RequestId, Undecoded};
 
     /// A declaration of each kind, refused a row.
     const REFUSED: [Dropped; 3] = [
