@@ -828,6 +828,7 @@ fn an_endpoint_that_comes_later_waits_out_the_stated_time_of_each_before_it() {
 #[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn a_node_that_is_back_waits_out_the_stated_time_of_each_before_it() {
+    const WAIT_MS: u64 = 50;
     let wrong = std::cell::RefCell::new(Vec::<String>::new());
     each_seed(|seed| {
         for (stated_ms, silent) in STATED_MS.into_iter().flat_map(|ms| [(ms, 1), (ms, 2)]) {
@@ -851,7 +852,7 @@ fn a_node_that_is_back_waits_out_the_stated_time_of_each_before_it() {
                 let config =
                     dialling_past(&sim, role, stated_ms, &endpoints, false).with(|config| {
                         CoopConfig {
-                            redial_ms: core::num::NonZeroU64::new(50),
+                            redial_ms: core::num::NonZeroU64::new(WAIT_MS),
                             ..config
                         }
                     });
@@ -882,9 +883,12 @@ fn a_node_that_is_back_waits_out_the_stated_time_of_each_before_it() {
                     sim.turn();
                     sim.advance_ms(1);
                 }
-                if engine.faces_up() != 1 || since_ms() > walk_ms + 100 {
+                // A client's walk is one round. A peer's silent endpoints have faces of their own, so
+                // it dials the node alone, once in each stated time, with a wait after each.
+                let due_ms = walk_ms + (silent as u64 + 1) * WAIT_MS + 20;
+                if engine.faces_up() != 1 || since_ms() > due_ms {
                     wrong.borrow_mut().push(format!(
-                        "{told}: {} up again {} ms after the loss, due at {walk_ms}",
+                        "{told}: {} up again {} ms after the loss, due by {due_ms}",
                         engine.faces_up(),
                         since_ms()
                     ));
