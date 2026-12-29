@@ -6154,7 +6154,14 @@ mod tests {
         let link = made(&mut slot, TIMES, 1);
         bring_up(link, 0);
         assert!(!link.is_ahead(), "up");
-        assert!(link.input(LinkInput::Ended, 1).backs_off());
+        link.input(LinkInput::Ended, 1);
+        #[cfg(feature = "face-departures")]
+        link.input(LinkInput::DepartureTold, 1);
+        assert!(
+            matches!(link.phase(), LinkPhase::Dialing { .. }),
+            "CONTROL: {:?}",
+            link.phase()
+        );
         assert!(!link.is_ahead(), "lost, and dialled again");
 
         for (role, input, ahead) in [
