@@ -344,6 +344,7 @@ fn tried_once(sim: &Sim, within_ms: u64) -> super::Stated {
 }
 
 /// A client of nobody that is given `within_ms` to connect.
+#[cfg(all(feature = "query", feature = "push", feature = "listen"))]
 fn unanswered(sim: &Sim, within_ms: u64) -> super::Stated {
     sim.config().with(|config| CoopConfig {
         open_timeout_ms: 100,
