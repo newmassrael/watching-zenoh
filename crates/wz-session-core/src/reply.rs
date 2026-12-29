@@ -1695,6 +1695,11 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         Ok(ReplyHandle(rid))
     }
 
+    /// Whether a query asked under `rid` is pending.
+    pub fn awaits(&self, rid: crate::wire_id::RequestId) -> bool {
+        self.row_of(rid).is_some()
+    }
+
     /// Drop every pending query without firing its final: what the loss of the face the queries
     /// were asked of does to them, each sink's drop being its end. The rows stay the table's.
     pub fn clear(&mut self) {
@@ -5903,9 +5908,11 @@ mod tests {
         .expect("no quota is stated on this table");
         reg.final_to_one(earlier);
         assert!(reg.is_empty(), "the earlier entry ended at its Final");
+        assert!(!reg.awaits(earlier));
         let later = request_id_at(2, reg.next_row());
         assert_eq!(request_row(earlier), request_row(later), "the same row");
         assert_ne!(earlier, later);
+        assert!(!reg.awaits(later), "before it is registered");
         let seen_later = seen.clone();
         let ended = Arc::new(AtomicUsize::new(0));
         let ended_later = ended.clone();
