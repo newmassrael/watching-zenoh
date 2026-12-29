@@ -2404,7 +2404,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     .pushes_handed
                     .fetch_add(1, Ordering::Relaxed);
                 self.engine
-                    .hand_lent_push_held(held, self.records.face, record, None);
+                    .hand_lent_push_held(held, &self.records.face, record, None);
                 false
             }
             #[cfg(feature = "queryable")]
@@ -2861,7 +2861,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
         if let Some(held) = self.for_own_link(Some(super::LiveCore::of(held))) {
             self.engine
-                .hand_lent_push_held(held, self.records.face, record, None);
+                .hand_lent_push_held(held, &self.records.face, record, None);
         }
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         {
@@ -2880,7 +2880,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let face = self.records.face;
         record.lend_publication(|push| {
             if let Some(held) = self.take_session() {
-                engine.hand_lent_push_held(held, face, push, None);
+                engine.hand_lent_push_held(held, &face, push, None);
             }
         });
     }
@@ -26573,17 +26573,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     #[inline]
     pub(super) fn hand_over_close(&self) {
+        #[cfg(all(wz_leaders, wz_close_waits_place))]
+        let ends = self.standing.stage() != Standing::OPEN;
+        #[cfg(not(all(wz_leaders, wz_close_waits_place)))]
+        let ends = self.standing.released();
+        if ends {
+            self.close_left_over();
+        }
+    }
+
+    /// [`Self::hand_over_close`] of a session that is not open.
+    // Out of line: the wait its rows are closed by would lie in the read task's frame, under every
+    // pass it reads.
+    #[cfg(feature = "threads")]
+    #[cold]
+    #[inline(never)]
+    fn close_left_over(&self) {
         // A session that is not open may have a walk asleep on the wake this reader sat on.
         #[cfg(all(wz_leaders, wz_close_waits_place))]
-        {
-            if self.standing.stage() == Standing::OPEN {
-                return;
-            }
-            cold_path();
-            self.pass_wake_on();
-        }
+        self.pass_wake_on();
         if self.standing.released() {
-            cold_path();
             #[cfg(feature = "driven-reader")]
             if self.driven_read_armed() {
                 return;

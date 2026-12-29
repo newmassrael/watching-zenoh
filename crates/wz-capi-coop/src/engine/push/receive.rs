@@ -52,10 +52,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn hand_lent_push_held(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
-        face: HeldFace,
+        // Where its caller keeps it: by value it is one argument past the registers', which each
+        // caller's frame, under every callback, holds a place for.
+        face: &HeldFace,
         record: &InPlaceRecord<'_, '_>,
         long: Option<&mut LongKeyexprRow>,
     ) {
+        let face = *face;
         // Before the sample, which may borrow the stamp it is given.
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
@@ -150,7 +153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         } else if len > KeyexprRow::CAPACITY {
             let mut room = LongKeyexprRow::new_static();
-            self.hand_lent_push_held(held, face, record, Some(&mut room));
+            self.hand_lent_push_held(held, &face, record, Some(&mut room));
         }
     }
 

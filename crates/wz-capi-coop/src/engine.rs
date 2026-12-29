@@ -25534,10 +25534,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if generation == query::LOCAL_QUERY {
             return self.reply_told(answer, parts, self.answer_own_get(parts));
         }
-        // The place the query came by, kept in its row as it arrived and read off it for the
-        // reply: a reply goes there while the place holds the session the query came on, and is
-        // refused and counted once it holds another, whose peer never asked it.
-        let at = answer.at;
         // Its link's replies are held from the first one, so the rest and the Final join its frame
         // and the answer leaves in one send. A hold another turn raised is that turn's to let go of.
         // The reply is the operation's own message: its parts are the caller's, written to the
@@ -25573,10 +25569,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_replies_wait)]
             spent: core::cell::Cell::new(false),
         };
-        let mut place = |core: &EngineState<L, C, Abi>| match Self::reply_fits(core, parts) {
-            Ok(()) => Some(at),
+        // The place the query came by, kept in its row as it arrived and read off it for the
+        // reply: a reply goes there while the place holds the session the query came on, and is
+        // refused and counted once it holds another, whose peer never asked it. All of it is read
+        // off the reply, which this frame holds under its send as it is.
+        let made = &reply;
+        let mut place = |core: &EngineState<L, C, Abi>| match Self::reply_fits(core, made.parts) {
+            Ok(()) => Some(made.answer.at),
             Err(refusal) => {
-                reply.went.set(Some(Err(refusal)));
+                made.went.set(Some(Err(refusal)));
                 None
             }
         };

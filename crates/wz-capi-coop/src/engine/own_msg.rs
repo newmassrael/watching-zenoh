@@ -239,13 +239,14 @@ where
         )
     }
 
-    /// Whether `to`, its query, fell short of a reply its program was told went.
+    /// Whether its query fell short of a reply its program was told went.
     #[cfg(wz_owes_answers)]
-    fn is_short(&self, to: &wz_session_core::query_plane::UnsentFinal) -> bool {
+    fn is_short(&self) -> bool {
         if self.first.replace(false) {
             return self.answer.short;
         }
-        self.session.plane.with_holds(|holds| holds.is_short(to))
+        let to = self.query();
+        self.session.plane.with_holds(|holds| holds.is_short(&to))
     }
 
     /// Hold it for the link of `actions`, written as `sent` says (`Session::hold_reply`).
@@ -289,10 +290,10 @@ where
     /// passed over: behind what the link is owed, as one the link had no room for is kept.
     #[cfg(all(wz_owes_answers, wz_plans))]
     fn keep(&self, actions: &LinkActions<C, SinkOf<L>>) {
-        let to = self.query();
-        let kept = if self.is_short(&to) {
+        let kept = if self.is_short() {
             Err(ReplyError::NoRoom)
         } else {
+            let to = self.query();
             let sent = wz_session_core::session_actions::SentReply::Own;
             self.hold(actions, to, sent)
         };
@@ -313,13 +314,10 @@ where
         #[cfg(all(wz_owes_answers, feature = "link-facts"))]
         self.counted.set(false);
         #[cfg(wz_owes_answers)]
-        let went = {
-            let to = self.query();
-            if self.is_short(&to) {
-                Err(ReplyError::NoRoom)
-            } else {
-                self.session.reply_behind_owed(actions, to, self)
-            }
+        let went = if self.is_short() {
+            Err(ReplyError::NoRoom)
+        } else {
+            self.session.reply_behind_owed(actions, self.query(), self)
         };
         // A reply after one told as sent was lost, or past what its program gave up, is refused, as
         // the answer is not whole any more.
