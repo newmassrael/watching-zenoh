@@ -13,8 +13,9 @@
  * exports them.
  *
  * The session is a peer that listens nowhere and dials no one, so nothing here
- * waits for a network. A message moved between two bound endpoints is the
- * crate's own test (src/transfer_endpoint/binding_tests.rs).
+ * waits for a network. A message moved between two bound endpoints, and how long
+ * an offer on a link is awaited, are the crate's own tests
+ * (src/transfer_endpoint/binding_tests.rs).
  */
 
 #include <stdbool.h>
@@ -148,8 +149,8 @@ static void check_binding(const z_loaned_session_t *session) {
     CHECK(wz_capi_c_transfer_endpoint_drive(loaned, &next_ms) == Z_OK && next_ms == UINT64_MAX,
           "an idle endpoint is driven again in %llu ms", (unsigned long long)next_ms);
 
-    /* A message sent: the drive puts its offer on the session and says how long
-     * its answer is awaited. */
+    /* A message sent on a session no link is up for: the drive ends its receiver
+     * as gone, says so, and awaits nothing. */
     static const uint8_t message[] = "a message longer than one piece";
     wz_capi_c_transfer_recipient_t recipient;
     memset(&recipient, 0, sizeof recipient);
@@ -160,8 +161,15 @@ static void check_binding(const z_loaned_session_t *session) {
     take(&refusal, why, sizeof why);
     CHECK(rc == Z_OK, "the send answered %d: %s", rc, why);
     CHECK(wz_capi_c_transfer_endpoint_drive(loaned, &next_ms) == Z_OK, "the drive");
-    CHECK(next_ms > 0 && next_ms <= made.answer_ms, "the offer's answer is awaited %llu ms",
+    CHECK(next_ms == UINT64_MAX, "an answer no node can send is awaited %llu ms",
           (unsigned long long)next_ms);
+    wz_capi_c_transfer_endpoint_event_t event;
+    memset(&event, 0, sizeof event);
+    event.struct_size = sizeof event;
+    CHECK(wz_capi_c_transfer_endpoint_next_event(loaned, &event) == Z_OK, "the end is told");
+    CHECK(event.kind == WZ_CAPI_C_TRANSFER_EVENT_RECEIVER_ENDED &&
+              event.end == WZ_CAPI_C_TRANSFER_END_GONE,
+          "the receiver ended with %u, end %u", (unsigned)event.kind, (unsigned)event.end);
 
     wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&endpoint));
     CHECK(!wz_capi_c_internal_transfer_endpoint_check(&endpoint), "dropped");

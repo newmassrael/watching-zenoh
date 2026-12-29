@@ -3103,6 +3103,37 @@ implies = ["link-tasks"]
 help = "A path's dispatch task: the samples the links of a path that asks one at zext_config_set_path (zext_path_tasks_t's dispatch_bytes, beside its receive) deliver are copied into a lane of that many bytes, and the subscribers' callbacks run, in the order the samples came, on a thread of the path's own named <path>/dispatch; once the bytes waiting reach the bound the path's read waits for the thread to catch up, so a slow callback holds back the path's peers by flow control and loses nothing. The session task doors count, name, arm, run and withdraw it after the path's other tasks."
 
 [[capability]]
+id = "link-write-filter"
+kconfig = "WZ_CAP_LINK_WRITE_FILTER"
+# Off by default: zenoh-pico decides a write filter once for the whole session
+# (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`), and zenoh routes
+# each put by one rule on every face. A build without it holds a write back on every link by the
+# session's write-filter-scope, and the door refuses a statement that names one. The cooperative
+# engine's; the zenoh-c ABI adds no door and no type.
+basis = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-settings"]
+help = "Whether a write is held back from one link by what that link's peer declared, apart from the session's write-filter-scope: the write_filter member of the statement of zext_config_set_link_settings, zext_config_set_node_settings and zext_config_set_path. A link that states none follows the session's. A build without it refuses a statement that names one."
+
+[[capability]]
+id = "link-capacity"
+kconfig = "WZ_CAP_LINK_CAPACITY"
+# Off by default: zenoh-pico bounds the links a peer takes by its whole session
+# (`Z_LISTEN_MAX_CONNECTION_NB`), and zenoh by `transport/unicast/max_sessions`. A build without it
+# takes links on every address until the session holds all it may, and the door refuses a statement
+# that names a count. The cooperative engine's; the zenoh-c ABI adds no door and no type.
+basis = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-settings"]
+help = "How many links taken on one listened endpoint a session holds at once, apart from the count of the whole session: the max_links member of the statement of zext_config_set_link_settings and zext_config_set_path. An endpoint that states none takes links until the session holds all it may. A build without it refuses a statement that names one."
+
+[[capability]]
 id = "task-attributes"
 kconfig = "WZ_CAP_TASK_ATTRIBUTES"
 # Off by default: zenoh-pico's task options carry its platform's thread attributes
@@ -9918,13 +9949,17 @@ wire = "none"
 on_node = "session"
 since = 2
 help = '''
-What a write tells its program where its link failed it: a put, a
-delete, a publisher's put or a get whose link was gone or failed the write,
-and the flush or the stop of a batch window whose link failed what it held,
-where no other link or group took it. `refuse`, as zenoh-pico's client does,
-answers that the transport did not send it, and hands the session's own
+What a write tells its program where its link failed it: a put, a delete or
+a publisher's put whose link was gone or failed the write, a get whose link
+failed it, and the flush or the stop of a batch window whose link failed what
+it held, where no other link or group took it. `refuse`, as zenoh-pico's client
+does, answers that the transport did not send it, and hands the session's own
 subscribers nothing of the put. `accept`, as zenoh does, answers it sent, and
-a get so answered reached nobody. A peer answers a put, a delete and a step
+a get so answered reached nobody. A get made with no link to ask is answered as
+sent under either value, its end told by the drop of its callback. A
+declaration a client makes once its link was lost is refused under `refuse`, as
+zenoh-pico's client refuses it, and kept for the next link under `accept`; one
+made before the first link is kept under either. A peer answers a put, a delete and a step
 of a window as a client does where a link it waited on failed and no other
 took the message; one made as its last link had ended, or with none, answers
 it sent under either value. A peer's get is answered as sent whatever
@@ -13704,9 +13739,13 @@ task is withdrawn before it runs, has no link, and its close has none to end.
 What the program declared meanwhile goes out in each link's first replay. A
 write made meanwhile is answered as on a session with no link where the session
 dials, and as on one whose listener waits for a peer where it only listens. A
-get made before the session's dials and groups have come up or been given up is
-told so by an error reply at its end (`get-tells-cut-short`), under
-`dials-at-first-run` too.
+get made before each of the session's first dials was answered or refused and its
+groups were joined is told so by an error reply at its end
+(`get-tells-cut-short`), whatever link it was asked on, and after that one that
+had no link or group to ask while an endpoint that never answered is still
+dialled, under `dials-at-first-run` too. Under `at-open` that last is told of a
+session its program drives, whose open begins its dial and returns, and nothing
+of one whose open waited for its links.
 `dials-at-first-run` has the open bind the listeners and join the groups, and
 fail where one it requires does not come up, and leaves the dials to the first
 step, as `at-first-run` leaves all three: a peer reaches the session and a write
@@ -13997,9 +14036,9 @@ id = "standard"
 help = '''
 Every policy at its default, stated explicitly, so a document that names it
 behaves as the core's default build whatever the build states as its defaults.
-A default is zenoh-pico's own value, or what the policy says of itself where it
-has another; where zenoh-pico has no such behaviour, it is the one wz had before
-the policy existed.
+A default is zenoh-pico's own value, what the policy says of itself if it states
+another, or, of a behaviour zenoh-pico lacks, the one wz had before the policy
+existed.
 '''
 
 [profile.policies]

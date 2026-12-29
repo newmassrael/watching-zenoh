@@ -36,6 +36,8 @@ use wz_session_core::bounded::{ZeroEmpty, ARENA_ALIGN};
 #[cfg(wz_rows_late)]
 use wz_session_core::{cache_arena::CacheLate, held_place::TableLate};
 
+#[cfg(wz_rows_late)]
+use crate::arena::PlacesWait;
 use crate::arena::{AnyMemory, ArenaRefused};
 use crate::open_ahead::AheadRef;
 
@@ -92,11 +94,8 @@ pub(crate) struct TailWaits {
     /// The links' stores of unsent replies, past those buffers.
     #[cfg(wz_replies_by_link)]
     pub(crate) replies: Option<WaitingSlots>,
-    /// The places of the ABI's advanced publishers, past those stores.
-    pub(crate) publishers: Option<WaitingSlots>,
-    /// Those of its advanced subscribers, past the publishers'.
-    pub(crate) subscribers: Option<WaitingSlots>,
-    pub(crate) cache: Option<CacheSpan>,
+    /// The ABI's tables of places and the caches' memory, past those stores.
+    pub(crate) places: PlacesWait,
 }
 
 /// The memory of a session's caches: `bytes` of an arena from `at` bytes into it, past everything else
@@ -154,11 +153,12 @@ impl BlockWaits {
         #[cfg(not(wz_replies_by_link))]
         let replies = None::<WaitingSlots>;
         // Where the first of the links' stores and the ABI's places that wait starts, past every slot.
+        let places = self.tail.places;
         let places_at = replies
-            .or(self.tail.publishers)
-            .or(self.tail.subscribers)
+            .or(places.publishers)
+            .or(places.subscribers)
             .map(|slots| slots.at)
-            .or(self.tail.cache.map(|cache| cache.at))
+            .or(places.cache.map(|cache| cache.at))
             .map_or(rows_at, |first| at.saturating_add(first));
         // The pages under the lowest slot, which the head's is one of.
         let lowest = match (&self.tail.apart, &self.tail.pools) {
@@ -234,8 +234,8 @@ impl BlockWaits {
                 parts.replies = late;
             }
             for (table, slots) in [
-                (&mut parts.placed.publishers, self.tail.publishers),
-                (&mut parts.placed.subscribers, self.tail.subscribers),
+                (&mut parts.placed.publishers, places.publishers),
+                (&mut parts.placed.subscribers, places.subscribers),
             ] {
                 let Some(slots) = slots else {
                     continue;
@@ -246,7 +246,7 @@ impl BlockWaits {
                 };
                 *table = TableLate::of(late);
             }
-            if let Some(cache) = self.tail.cache {
+            if let Some(cache) = places.cache {
                 let start = at.saturating_add(cache.at);
                 let Some(cached) = walk.column(start, 1, cache.bytes, cache.kept) else {
                     return false;
@@ -316,6 +316,20 @@ impl BlockAsk {
     }
 }
 
+/// Wait for the sessions whose links are still read to their peers' ends, which hold their blocks
+/// until then: whether any let one go.
+#[inline(always)]
+fn others_let_go() -> bool {
+    #[cfg(wz_reads_out_beside)]
+    {
+        wz_runtime_coop::reading_out::wait_for_all()
+    }
+    #[cfg(not(wz_reads_out_beside))]
+    {
+        false
+    }
+}
+
 /// The block `ask` asks of `memory`, reserved: its head zero, but for the count of one holder written
 /// at its start, which is the caller's to hand on. A memory that gives its blocks zero
 /// ([`ArenaMemory::reserves_zeroed`](crate::arena::ArenaMemory::reserves_zeroed)) has nothing but the count written, so its pages are written
@@ -337,23 +351,19 @@ fn reserve_block(
     let refused = ArenaRefused::NoMemory { bytes: ask.bytes };
     // The head holds the count, so the layout is never of no bytes, which the memory's contract
     // asks.
-    let reserve = || {
+    let mut asked_again = false;
+    let reserved = loop {
         #[cfg(not(wz_rows_late))]
-        {
-            memory.reserve(ask.layout)
-        }
+        let reserved = memory.reserve(ask.layout);
         #[cfg(wz_rows_late)]
-        match waits {
+        let reserved = match waits {
             Some(_) => memory.reserve_late(ask.layout),
             None => memory.reserve(ask.layout).map(|base| (base, None)),
+        };
+        if reserved.is_some() || asked_again || !others_let_go() {
+            break reserved;
         }
-    };
-    let reserved = reserve();
-    // The sessions whose links are still read to their peers' ends hold theirs until then.
-    #[cfg(wz_reads_out_beside)]
-    let reserved = match reserved {
-        None if wz_runtime_coop::reading_out::wait_for_all() => reserve(),
-        reserved => reserved,
+        asked_again = true;
     };
     #[cfg(not(wz_rows_late))]
     let base = reserved.ok_or(refused)?;
@@ -1106,9 +1116,11 @@ mod tests {
                     receive,
                     #[cfg(wz_replies_by_link)]
                     replies,
-                    publishers: Some(table(20)),
-                    subscribers: Some(table(25)),
-                    cache: Some(cache),
+                    places: PlacesWait {
+                        publishers: Some(table(20)),
+                        subscribers: Some(table(25)),
+                        cache: Some(cache),
+                    },
                 },
             };
             // SAFETY: the block is this test's, zero, on a page, as long as the head and the arena, and

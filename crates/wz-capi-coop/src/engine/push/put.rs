@@ -99,7 +99,7 @@ impl<'a> PutBy<'a> {
     }
 
     /// Whether the put states the all-or-none form, which this build carries out.
-    #[cfg(any(all(wz_face_places, feature = "group"), feature = "group-link-once"))]
+    #[cfg(any(all(wz_face_places, feature = "group"), wz_two_ways))]
     fn reaches_all_or_none(&self) -> bool {
         #[cfg(wz_atomic_tx)]
         {
@@ -113,7 +113,7 @@ impl<'a> PutBy<'a> {
 
     /// Whether the put goes to every face and group it reaches or to none: in the all-or-none form,
     /// or to every node of a set.
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     fn goes_to_all_or_none(&self) -> bool {
         #[cfg(feature = "publish-targets")]
         if matches!(self, Self::Options(opts) if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()))
@@ -1558,7 +1558,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// so a node that hears it both ways hands it to its program once (`two_ways`). A put that goes
     /// one way alone, one of every face or of none, and one of a session that keeps no numbers are
     /// written as they were decided. Read under the take that decided the put.
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     #[inline(never)]
     fn number_both_ways(
         &self,
@@ -1969,8 +1969,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // Whether the put is dropped where it would wait: judged once, by how its caller says it
-        // rides, before anything it would wait for is taken. A session that drops nothing for room
-        // sends it as one that may not be dropped (`Self::drops_for_room`). A bare put reaches here
+        // rides, before anything it would wait for is taken (`Self::drops`). A bare put reaches here
         // where no plan of its faces stood for it (`Self::publish_kept`), so this reads none.
         let droppable = self.drops_put(&put.by);
         // Each face's place is taken before the session, as every send on it takes them; one that
@@ -2561,7 +2560,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Ok(held) = self.place_for_door(self.direct.dial()) else {
             return (self.closed_answer(put), Ok(0));
         };
-        let ((answer, sent), refused) = self.on_dial(held, |tx: LinkTxOf<'_, C, L>| {
+        let ((answer, sent), refused) = self.on_dial(held, droppable, |tx: LinkTxOf<'_, C, L>| {
             let Some(fresh) = Fresh::live(self) else {
                 return (self.closed_answer(put), Ok(0));
             };
@@ -2855,9 +2854,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         let mut goes = goes;
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         if first {
             self.number_both_ways(&core.0, put, &mut goes);
         }
@@ -3602,9 +3601,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         let mut goes = goes;
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         if joins_groups && faces_awake {
             self.number_both_ways(&core.0, put, &mut goes);
         }
@@ -3896,9 +3895,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         let mut goes = goes;
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         if remote {
             self.number_both_ways(&core.0, put, &mut goes);
         }
@@ -7211,7 +7210,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let room = self
                 .rooms
                 .for_held(self.held_drop, self.holder(), wait_us, leg);
-            let dropped = match room.behind(self.held_drop.tells()) {
+            let dropped = match room.behind(self.tells_drop()) {
                 Behind::TryAgain => {
                     #[cfg(test)]
                     self.takes.spins.fetch_add(1, Ordering::Relaxed);
@@ -7275,7 +7274,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.at_most_stated(None, self.wait_before_drop_us),
                 None,
             );
-            match room.behind(self.held_drop.tells()) {
+            match room.behind(self.tells_drop()) {
                 Behind::TryAgain => {
                     #[cfg(test)]
                     self.takes.spins.fetch_add(1, Ordering::Relaxed);
