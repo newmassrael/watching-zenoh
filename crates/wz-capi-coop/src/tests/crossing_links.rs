@@ -214,7 +214,7 @@ fn a_link_kept_in_place_of_another_ends_it_without_a_wait_on_its_peer() {
 #[test]
 fn what_a_link_holds_is_handed_though_another_is_kept_in_its_place() {
     use super::CatchAll;
-    use wz_capi_port::{ListenerAsk, SessionApi, SessionDrive, SubscriberSink, WireKey};
+    use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::sink::SampleRef;
     use wz_session_core::WhatAmI;
@@ -266,7 +266,9 @@ fn what_a_link_holds_is_handed_though_another_is_kept_in_its_place() {
                 )
                 .expect("the session declares the subscriber");
             sim.rest(&engine);
-            SessionApi::attach_face(&*engine, &port_of(4)).expect("the node dials its peer");
+            engine
+                .attach_face(&port_of(4))
+                .expect("the node dials its peer");
             for value in 0..HELD {
                 old.push(KEY, &VALUES[value..=value]);
                 old.turn_alone();
