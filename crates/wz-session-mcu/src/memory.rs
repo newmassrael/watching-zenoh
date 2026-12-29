@@ -362,6 +362,11 @@ impl SessionLinks for MemoryLinks {
         }
     }
 
+    #[cfg(feature = "alloc")]
+    fn groups_apart(&self) -> wz_runtime_coop::group_transport::GroupsApart {
+        wz_runtime_coop::group_transport::GroupsApart::ByNothing
+    }
+
     fn open_acceptor_in(
         &self,
         port: u16,

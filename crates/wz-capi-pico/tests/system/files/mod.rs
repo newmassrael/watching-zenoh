@@ -24,6 +24,8 @@ mod dtls_coop_roundtrip;
     feature = "call-cause"
 ))]
 mod endpoint_door;
+#[cfg(all(feature = "session-groups", target_os = "linux"))]
+mod groups_on_one_port;
 #[cfg(all(
     target_os = "linux",
     feature = "object-pool",
