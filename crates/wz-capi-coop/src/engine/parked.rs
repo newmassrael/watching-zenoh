@@ -32,7 +32,7 @@
 //! handed to nobody and taken back into the link, in the order they came, before its next step reads it
 //! (`KeptRequests::give_input`), or, a group's, whose row takes no input back, lent from here to the
 //! walk of its next step (`KeptDatagrams`). A stream's bytes take no more than the batch the Requests kept
-//! may, so the room for one Request past that is there whatever they brought meanwhile. A datagram is
+//! may, so what is past that is there for one Request whatever they brought meanwhile. A datagram is
 //! taken off its socket whole or not at all, and how long it is no one knows before: it is let in as a
 //! Request is, while no more than a batch is kept, and may lie past that. A Request that finds no room
 //! then stays where its link holds it. Past its bound only the link that finds none is left to its
@@ -949,8 +949,8 @@ mod tests {
         assert!(!kept.any(), "every one let go of");
     }
 
-    /// A stream's input takes no more of the store than a batch, so a Request of the most bytes fits past
-    /// it; a datagram is let in while no more than that is kept, and none after it. The bytes of a link
+    /// A stream's input takes no more of the store than a batch, so a Request that takes all that is past
+    /// a batch with the longest key fits; a datagram is let in while no more than that is kept, and none after it. The bytes of a link
     /// that is gone are taken back for either. A read that finds nothing keeps nothing. Turned red by a
     /// stream's input that fills the room kept for a Request, by datagrams let in past a batch, or by a
     /// gone link's bytes that stay.
@@ -969,7 +969,11 @@ mod tests {
         }
         assert!(took >= 1, "CONTROL: some was kept");
         assert_eq!(kept.kept.lock().used, BATCH);
-        assert!(kept.room_for(MESSAGE_MOST, live).is_some(), "a Request's");
+        assert!(
+            kept.room_for(REQUEST_MOST.saturating_sub(HEAD_AND_KEY), live)
+                .is_some(),
+            "a Request that takes all past a batch"
+        );
         let other = [0x5b; SOURCE + 1];
         assert!(keep_input(&kept, (3, 1), true, &other), "past a batch");
         assert!(!keep_input(&kept, (2, 1), true, &other), "no other");
