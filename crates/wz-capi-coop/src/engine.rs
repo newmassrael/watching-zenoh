@@ -10681,9 +10681,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     }
 
     fn answers_anew(&self) -> bool {
-        self.actions
-            .handshake_loss()
-            .is_some_and(|loss| loss.answers_anew())
+        self.actions.answers_anew()
     }
 
     // Asked where the runtime asks it, whichever crate of the graph turned the runtime's on.

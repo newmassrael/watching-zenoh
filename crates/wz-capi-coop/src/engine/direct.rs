@@ -7709,7 +7709,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         told.peer_closed = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
             && loss == Some(wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer);
         told.refused_answer = loss.is_some_and(|loss| loss.is_refusal());
-        told.answers_anew = loss.is_some_and(|loss| loss.answers_anew());
+        told.answers_anew = actions.answers_anew();
         if left.waits_room {
             told.waits_for_room = true;
         }
@@ -10967,6 +10967,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_group() {
             self.end_join(state, at);
             return Refusal::GroupLinkDidNotOpen;
+        }
+        if let Some(records) = records_of(self.slot) {
+            records.actions.tell_answer_given_up();
         }
         // How the handshake ended is read off the session's one record of why its link ended,
         // which the session keeps and the face's view of the link does not; a link no session was

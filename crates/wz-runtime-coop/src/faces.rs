@@ -5816,8 +5816,9 @@ impl<
         drop(wire);
         #[cfg(feature = "listen")]
         let (id, phase) = (place.id, life.phase());
+        let anew = answers_anew && place.life.dial_anew(now_us);
         if refused
-            && !(answers_anew && place.life.dial_anew(now_us))
+            && !anew
             && (place.life.rests_when_unreached() || !place.life.end_retry())
             && matches!(role, LinkRole::Dial | LinkRole::Added { .. })
             && matches!(place.life.phase(), LinkPhase::Handshaking { .. })
