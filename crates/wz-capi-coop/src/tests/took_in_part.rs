@@ -479,6 +479,11 @@ fn answered_as_its_wait_ends(
     for n in 0..WRITES_AT_MOST {
         let (payload, answer) = make(&world, n);
         if ended.get() {
+            // A link left without room owes its bytes, and the world does not rest.
+            #[cfg(wz_write_reports)]
+            if matches!(ends, Ends::Spent { .. }) {
+                sim.give_room(full);
+            }
             sim.turns_to_rest();
             let heard = world.heard[1].lock().unwrap();
             return (
