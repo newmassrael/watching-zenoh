@@ -124,7 +124,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Hand the alive token at `keyexpr`, claimed under `held` for the pending liveliness get
+    /// Hand the alive token `said`, claimed under `held` for the pending liveliness get
     /// `get`, asked of face `face` under `interest_id`, to that get, as a peer's reply is handed
     /// (`Self::hand_reply`): admitted to the snapshot's row under the lock, and handed to its
     /// callback by the call that admission began once the lock is let go of.
@@ -140,8 +140,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_session_core::session_tables::PendingGetHandle,
         ),
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
-        keyexpr: &str,
+        said: wz_session_core::declare::liveliness_sample::LivelinessSample<'_>,
     ) {
+        let keyexpr = said.keyexpr;
         #[cfg(wz_own_snapshot)]
         if own_answered(&held.0, (interest_id, get), keyexpr) {
             return;
@@ -154,7 +155,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let call = held.0.hand().admit_token(
             get,
-            face.at(),
+            (face.at(), said.token_id),
             &reply,
             #[cfg(wz_leaves_answers)]
             taken,

@@ -1959,7 +1959,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_session_core::declare::liveliness_get::token_reply(u64::from(interest_id), keyexpr);
         let call = held.0.hand().admit_token(
             get,
-            registry::ROUTER_PLACE,
+            (registry::ROUTER_PLACE, 0),
             &reply,
             #[cfg(wz_leaves_answers)]
             &mut None,
