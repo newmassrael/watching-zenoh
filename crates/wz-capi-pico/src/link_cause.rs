@@ -65,7 +65,7 @@ pub const ZEXT_LINK_CAUSE_CLOSED_BY_PEER: zext_link_cause_kind_t =
 /// The session ended the link to tell its peer its declarations again, over the next link: a
 /// change of them the link had no room for was made by a sender that could not wait for it.
 pub const ZEXT_LINK_CAUSE_RESYNC: zext_link_cause_kind_t = LinkCauseKind::Resync as u8;
-/// The session ended the link in order: it sent its peer its Close first.
+/// The session closed the link in order, or gave up waiting for that close to end.
 pub const ZEXT_LINK_CAUSE_CLOSED_HERE: zext_link_cause_kind_t = LinkCauseKind::ClosedHere as u8;
 /// A transport the program supplies said it wrote more bytes than the place it was lent holds, or
 /// sent more than it was offered: this side ended the link.
@@ -90,6 +90,10 @@ pub const ZEXT_LINK_CAUSE_ANSWER_REFUSED: zext_cause_kind_t = LinkCauseKind::Ans
 pub const ZEXT_LINK_CAUSE_ENDPOINT: zext_cause_kind_t = LinkCauseKind::Endpoint as u8;
 /// The host gave no socket, port or memory for the link, or another socket holds its port.
 pub const ZEXT_LINK_CAUSE_NO_SOCKET: zext_cause_kind_t = LinkCauseKind::NoSocket as u8;
+/// The session ended a link that stood over what its peer sent: a message that does not read, one
+/// longer than its room, one or a priority the session did not agree to, or a missing number of the
+/// reliable channel.
+pub const ZEXT_LINK_CAUSE_PROTOCOL: zext_cause_kind_t = LinkCauseKind::Protocol as u8;
 /// The system or the memory provided had no room.
 #[cfg(feature = "call-cause")]
 pub const ZEXT_CAUSE_NO_MEMORY: zext_cause_kind_t = LinkCauseKind::NoMemory as u8;
@@ -454,6 +458,7 @@ mod tests {
             (ZEXT_LINK_CAUSE_ANSWER_REFUSED, LinkCauseKind::AnswerRefused),
             (ZEXT_LINK_CAUSE_ENDPOINT, LinkCauseKind::Endpoint),
             (ZEXT_LINK_CAUSE_NO_SOCKET, LinkCauseKind::NoSocket),
+            (ZEXT_LINK_CAUSE_PROTOCOL, LinkCauseKind::Protocol),
             (ZEXT_LINK_CAUSE_OTHER, LinkCauseKind::Other),
         ] {
             assert_eq!(kind.code(), code);

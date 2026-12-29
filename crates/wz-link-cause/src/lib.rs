@@ -45,8 +45,8 @@ pub enum LinkCauseKind {
     /// link had no room for, made by a sender that could not wait for it, is told by the replay
     /// of the next link instead.
     Resync = 6,
-    /// This side ended the link in order: its session sent the peer its Close first, for a
-    /// reason of its own, and the link's end followed.
+    /// This side's session closed the link in order, for a reason of its own, or gave up waiting
+    /// for that close to end.
     ClosedHere = 7,
     /// A transport the program supplies said it wrote more bytes than the place it was lent holds, or
     /// sent more than it was offered: this side ended the link.
@@ -71,6 +71,10 @@ pub enum LinkCauseKind {
     Endpoint = 16,
     /// The host gave no socket, port or memory for the link, or another socket holds its port.
     NoSocket = 17,
+    /// This side ended a link that stood over what its peer sent: a message that does not read, one
+    /// longer than its room, one or a priority the session did not agree to, or a number that leaves
+    /// frames of the reliable channel out.
+    Protocol = 18,
     /// A call's: the system or the memory provided had no room.
     NoMemory = 64,
     /// A call's: a link or a group that stands had no room to send within the wait.
@@ -91,7 +95,7 @@ pub enum LinkCauseKind {
 
 impl LinkCauseKind {
     /// Every kind, in the order of their numbers.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Unstated,
         Self::Refused,
         Self::Reset,
@@ -110,6 +114,7 @@ impl LinkCauseKind {
         Self::AnswerRefused,
         Self::Endpoint,
         Self::NoSocket,
+        Self::Protocol,
         Self::NoMemory,
         Self::SendRoom,
         Self::PendingLimit,
@@ -146,6 +151,7 @@ impl LinkCauseKind {
             15 => Self::AnswerRefused,
             16 => Self::Endpoint,
             17 => Self::NoSocket,
+            18 => Self::Protocol,
             64 => Self::NoMemory,
             65 => Self::SendRoom,
             66 => Self::PendingLimit,
@@ -169,7 +175,8 @@ impl LinkCauseKind {
                 | Self::PeerFull
                 | Self::PeerRefused
                 | Self::AnswerRefused
-                | Self::Endpoint,
+                | Self::Endpoint
+                | Self::Protocol,
             ) => None,
             Some(kind) if code < 64 || code == Self::Other.code() => Some(kind),
             _ => None,
@@ -197,6 +204,7 @@ impl LinkCauseKind {
             Self::AnswerRefused => "the peer's answer refused",
             Self::Endpoint => "no endpoint of this build",
             Self::NoSocket => "no socket",
+            Self::Protocol => "ended over what the peer sent",
             Self::NoMemory => "no memory",
             Self::SendRoom => "no room to send",
             Self::PendingLimit => "too many gets waiting",
@@ -355,13 +363,13 @@ mod tests {
     /// Turned red by a kind renumbered.
     #[test]
     fn each_kind_keeps_the_abis_number() {
-        let codes = (0..=17).chain(64..=70).chain([255u8]);
+        let codes = (0..=18).chain(64..=70).chain([255u8]);
         assert_eq!(codes.clone().count(), LinkCauseKind::ALL.len());
         for (kind, code) in LinkCauseKind::ALL.into_iter().zip(codes) {
             assert_eq!(kind.code(), code);
             assert_eq!(LinkCauseKind::from_code(code), Some(kind));
         }
-        for none in [18, 63, 71, 127, 128, 254] {
+        for none in [19, 63, 71, 127, 128, 254] {
             assert_eq!(LinkCauseKind::from_code(none), None, "{none}");
         }
         assert!(!LinkCause::UNSTATED.is_stated());
