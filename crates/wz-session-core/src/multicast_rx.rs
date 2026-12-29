@@ -634,6 +634,11 @@ where
                             whatami,
                         }));
                     }
+                    if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
+                        && dispatcher.get(on_event.hold()).asks_returned(src)
+                    {
+                        on_event.event(IterationEvent::MulticastPeerReturned);
+                    }
                     if crate::dropped::DroppedLog::WRITES
                         && met.outcome == JoinOutcome::Refused(JoinRefuse::PeerTableFull)
                     {

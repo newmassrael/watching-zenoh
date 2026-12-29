@@ -29,6 +29,8 @@ use super::registry::KnownTokens;
 use wz_session_core::bounded::PinRoom;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_subscriber::TokenNews;
+#[cfg(feature = "liveliness")]
+use wz_session_core::link_restriction::KeyHolders;
 #[cfg(feature = "queryable")]
 use wz_session_core::query::pinned::PinnedQuery;
 #[cfg(feature = "liveliness")]
@@ -37,10 +39,7 @@ use wz_session_core::session_tables::{PinReach, PinnedSubscribers};
 #[cfg(feature = "liveliness-to-self")]
 use wz_session_core::wire_id::EntityId;
 #[cfg(feature = "liveliness-by-key")]
-use {
-    super::registry::TokenAt,
-    wz_session_core::link_restriction::{KeyHolders, RowLinks},
-};
+use {super::registry::TokenAt, wz_session_core::link_restriction::RowLinks};
 
 /// The keys a history owes its subscriber, each once, with the id of the first token on it.
 #[cfg(feature = "liveliness-by-key")]
@@ -183,17 +182,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// Whether a token on `key` is still said to the session once one was taken out of the rows of the
-/// face at `at` because the node that declared it was lost: a face's one peer with its link
-/// (`Session::hand_lost_tokens`), a group's member with its lease or its Close
-/// (`DirectSink::retract_member`). A key is alive while one node says it, whichever it is, as
+/// The links a token on `key` is still said over once one was taken out of a face's rows because
+/// the node that declared it was lost, beside the `holders` its caller counts: a face's one peer
+/// lost with its link (`Session::hand_lost_tokens`), a group's member with its lease or its Close
+/// (`DirectSink::retract_member`), or once one was written to them as a member so lost was heard
+/// again (`DirectSink::answers_a_return`). The token `news` tells of, of the face at `at`, is none
+/// of them. A key is alive while one node says it, whichever it is, as
 /// zenoh's tables tell a key's end at a face's close only where no face holds a token on it
 /// (`zenoh/src/net/routing/dispatcher/face.rs` @
 /// `.filter(|hat| hat.remote_tokens_of(ctx.tables, &res))`). A node that starts again is another
-/// node on the same key, and its new link stands before its old one ends. Read under the hold that
-/// took the token: a row of another member of the group counts, and one whose own retraction is
-/// owed, so of nodes that all went, on whichever threads, the hold that takes the last row finds
-/// none and tells the key gone.
+/// node on the same key, and its new link stands before its old one ends, whichever of the two
+/// ends dialled either. A subscriber limited to a set of links hears the nodes behind those alone,
+/// so which of the links it hears is asked for each subscriber (`KeyHolders::reach`). Read under
+/// the hold that took the token: a row of another member of the group counts, and one whose own
+/// retraction is owed, so of nodes that all went, on whichever threads, the hold that takes the
+/// last row finds none and tells the key gone.
 // Out of line: the walk of the faces is made at a loss alone, by a body its caller's frame would
 // otherwise carry through every callback it makes.
 #[cfg(all(feature = "liveliness", wz_counts_others))]
@@ -204,25 +207,21 @@ pub(super) fn still_said<
     Abi: EngineCallbacks,
 >(
     core: &EngineState<L, C, Abi>,
+    news: &TokenNews,
     at: usize,
-    key: &str,
-) -> bool {
-    #[cfg(feature = "link-sets")]
-    let lost = core
-        .faces
-        .get(at)
-        .and_then(|place| link_sets::face_link(&place.row).slot());
-    #[cfg(not(feature = "link-sets"))]
-    let _ = at;
-    core.faces.held_places().any(|(_, place)| {
-        // A row may hear the links of one slot alone, so a link of another speaks for no row that
-        // hears this one.
-        #[cfg(feature = "link-sets")]
-        if link_sets::face_link(&place.row).slot() != lost {
-            return false;
+    mut holders: KeyHolders,
+) -> KeyHolders {
+    let (key, but) = (news.sample().keyexpr, (at, news.sample().token_id));
+    for (at, place) in core.faces.held_places() {
+        let tokens = place.row.peer.tokens();
+        if tokens
+            .iter()
+            .any(|(id, held)| held == key && but != (at, id))
+        {
+            holders.hold(link_sets::face_link(&place.row));
         }
-        place.row.peer.tokens().iter().any(|(_, held)| held == key)
-    })
+    }
+    holders
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -241,8 +240,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand the tokens a lost link's peer declared to the liveliness subscribers, a token at a
     /// time in ascending id, each taken under the session's lock and handed to each row it reaches
     /// once the lock is let go of ([`Self::hand_peer_token`]). A session the loss ended is owed
-    /// them too: they are taken whether it is open or closed. A key a token is still said on is
-    /// alive, and the row goes with nothing told (`still_said`).
+    /// them too: they are taken whether it is open or closed. A row that hears a link a token on
+    /// the key is still said over is told nothing of it (`still_said`).
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
@@ -258,18 +257,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.let_go_retracted();
                 return;
             };
-            #[cfg(wz_counts_others)]
-            if still_said(core, at, news.sample().keyexpr) {
-                continue;
-            }
             #[cfg(feature = "liveliness-by-key")]
             let holders = core.news_holders(&news, at);
             #[cfg(not(feature = "liveliness-by-key"))]
+            let holders = KeyHolders::default();
+            #[cfg(wz_counts_others)]
+            let holders = still_said(core, &news, at, holders);
+            #[cfg(not(wz_counts_others))]
             let _ = at;
+            // Every row hears every link in a build that keeps no set.
+            #[cfg(not(feature = "link-sets"))]
+            if holders.any() {
+                continue;
+            }
             self.hand_peer_token(
                 held,
                 &news,
-                #[cfg(feature = "liveliness-by-key")]
+                #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
                 holders,
                 #[cfg(feature = "advanced")]
                 false,
@@ -284,7 +288,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// row a callback declares is handed the next token and not this one. A walk that fills its
     /// room is pinned again under a hold of its own, which a closed session refuses unless
     /// `past_close`: the retractions of a link whose loss ended the session. A row that hears the key alive
-    /// through one of `holders` is passed over (`EngineState::key_holders`).
+    /// through one of `holders` is passed over (`EngineState::key_holders`, `still_said`).
     ///
     /// `missed` hands a token the face's rows refused, to the column alone of each row it reaches.
     // Out of line: the caller that reads a token (`DirectSink::declare_token`) dispatches it before
@@ -295,13 +299,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         held: LiveCore<'_, L, C, Abi>,
         news: &TokenNews,
-        #[cfg(feature = "liveliness-by-key")] holders: KeyHolders,
+        #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))] holders: KeyHolders,
         #[cfg(feature = "advanced")] missed: bool,
         past_close: bool,
     ) {
         let sample = news.sample();
         let fan = PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
-        #[cfg(feature = "liveliness-by-key")]
+        #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
         let fan = fan.beside(holders);
         let mut fan = fan;
         #[cfg(feature = "advanced")]

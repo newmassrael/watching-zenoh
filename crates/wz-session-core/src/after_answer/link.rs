@@ -445,10 +445,18 @@ impl<P: SeqsGrow> AnswerWaits<P> {
 
     /// Hand `each` the place and the generation of every link `put` passes over, one as often as nodes
     /// keep it for that link.
+    ///
+    /// The node of the run under way is read before every other: its program lets go of it with this
+    /// table not held, having had another of its link say its number first. So where the one is found let
+    /// go of, the number is found too, and a link handed from node to node is passed over all along. No
+    /// second handover falls into a walk: a node is let go of so in its run alone ([`Self::begin_link`]),
+    /// and the next begins once this one ended ([`Self::end_link`]), each with the table held.
     pub fn each_link(&self, put: LeftPut, each: &mut dyn FnMut(u32, u64)) {
-        for node in self.links() {
-            if !node.is_released() && node.keeps(put) {
-                each(node.place.get(), node.link.get());
+        for runs in [true, false] {
+            for node in self.links().filter(|node| node.is(RUNS) == runs) {
+                if !node.is_released() && node.keeps(put) {
+                    each(node.place.get(), node.link.get());
+                }
             }
         }
     }
@@ -895,6 +903,80 @@ mod tests {
             assert!(run_one(&mut waits, &[7], &[], |waits, _| judged(waits)));
             judged(&waits);
             assert_eq!(waits.let_go(NonNull::from(&node)), Ok(None));
+        }
+    }
+
+    /// A link handed from the node of a run to one kept since is passed over by a put whose walk the
+    /// handover falls into: the new one says its number, and the run lets go of the old, both between two
+    /// nodes the walk reads. The CONTROLs are the walks before and after it. Turned red by a walk that
+    /// reads the new node before that of the run, which finds no number at the one and the other let go
+    /// of, so the put goes to a link it is kept for.
+    #[test]
+    fn a_put_passes_over_a_link_that_is_handed_on_as_it_looks() {
+        let ran = Cell::new(0);
+        let [old, between, new] = [(); 3].map(|()| node(&ran, Awaited::Over));
+        new.pass_from(0);
+        let mut waits = table();
+        let put = LeftPut::of(publisher(FILTER), 5).expect("a number");
+        assert_eq!(keep(&mut waits, &old, of(3, 7)), Ok(()));
+        assert!(run_one(&mut waits, &[7], &[], |waits, _| {
+            assert_eq!(keep(waits, &between, of(4, 8)), Ok(()));
+            assert_eq!(keep(waits, &new, of(3, 9)), Ok(()));
+            assert_eq!(passed_by(waits, put), [3, 4], "CONTROL: before");
+            let mut places = Vec::new();
+            waits.each_link(put, &mut |place, _| {
+                places.push(place);
+                if place == 4 {
+                    new.pass_from(5);
+                    assert!(old.let_go_here(HERE));
+                }
+            });
+            assert!(places.contains(&3), "{places:?}");
+            assert_eq!(passed_by(waits, put), [3, 4], "CONTROL: after");
+        }));
+        for node in [&between, &new] {
+            assert_eq!(waits.let_go(NonNull::from(node)), Ok(None));
+        }
+    }
+
+    /// Of two handovers in a row no more than one falls into a walk: once the run let go of its node, the
+    /// one that has the link is let go of by no call from outside a run, and has none while that run is
+    /// under way, so the walk finds it though the third said its number meanwhile. Turned red by a node
+    /// let go of on a thread that is in no run of it, or by a run begun beside one that let go of its node.
+    #[test]
+    fn a_link_is_handed_on_once_at_most_as_a_put_looks() {
+        let ran = Cell::new(0);
+        let [first, second, between, third] = [(); 4].map(|()| node(&ran, Awaited::Over));
+        third.pass_from(0);
+        let mut waits = table();
+        let put = LeftPut::of(publisher(FILTER), 5).expect("a number");
+        assert_eq!(keep(&mut waits, &first, of(3, 7)), Ok(()));
+        assert!(run_one(&mut waits, &[7], &[], |waits, _| {
+            for (node, of) in [
+                (&second, of(3, 8)),
+                (&between, of(4, 9)),
+                (&third, of(3, 10)),
+            ] {
+                assert_eq!(keep(waits, node, of), Ok(()));
+            }
+            assert!(first.let_go_here(HERE));
+            assert!(!run_one(waits, &[8, 9, 10], &[], quiet), "one at a time");
+            let mut places = Vec::new();
+            waits.each_link(put, &mut |place, _| {
+                places.push(place);
+                if place == 4 {
+                    third.pass_from(5);
+                    assert!([HERE, ELSEWHERE].iter().all(|&on| !second.let_go_here(on)));
+                }
+            });
+            assert!(places.contains(&3), "{places:?}");
+        }));
+        assert!(run_one(&mut waits, &[8], &[], |waits, _| {
+            assert!(second.let_go_here(HERE), "CONTROL: in its run");
+            assert_eq!(passed_by(waits, put), [3, 4]);
+        }));
+        for node in [&between, &third] {
+            assert_eq!(waits.let_go(NonNull::from(node)), Ok(None));
         }
     }
 
