@@ -24,14 +24,18 @@
 //! get is asked once, when the other session's queryable is known to have reached it.
 
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use wz_capi_coop::EngineHold;
+use wz_capi_port::{EngineHolder, ListenerAsk, QueryableSink, SessionApi, WireKey};
 use wz_host_test_support::seeds::each_seed;
+use wz_session_core::locality::Locality;
+use wz_session_core::query_sink::QueryRef;
 use zenoh_core::Wait;
 
 use super::two_peers::told;
-use crate::api::sim_world::World;
+use crate::api::{session::Engine, sim_world::World};
 
 /// A queryable of `session` on `key` that answers each query with `answer`, on the query's key.
 pub(super) fn answering(
@@ -118,6 +122,73 @@ fn a_get_is_answered_by_the_queryables_of_both_sessions() {
                 assert_eq!(answers(&world, asker, key), [""; 0], "undeclared");
             }
         }
+    });
+}
+
+/// A query whose row counts no more keeps is answered in its callback, and once nothing holds it a
+/// reply through the callback's copy of it is an error to its maker, who would take it as sent.
+/// CONTROL: while the row's own keeps hold the query, that copy still answers. Turned red by a
+/// refused keep that answers nothing and says it did.
+#[test]
+fn a_query_past_the_keeps_its_row_counts_is_answered_or_its_reply_refused() {
+    /// The keeps the row of one query counts.
+    const COUNTED: usize = u8::MAX as usize;
+    let key = "lab/coop/counted";
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [listener, dialler] = world.two_peers(["", ""]);
+        let Engine::Coop(coop) = &*listener.0.engine;
+        let engine = coop.drive.engine_hold();
+        // A queryable of the engine's own, asked first, takes every keep the row counts.
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let keeping = {
+            let kept = Arc::clone(&kept);
+            let handle = EngineHolder::downgrade(engine);
+            let sink = QueryableSink::shared(move |_: &QueryRef<'_>, row, _| {
+                let engine = <EngineHold<_> as EngineHolder>::upgrade(&handle).expect("open");
+                let rows = (0..COUNTED).map(|_| SessionApi::keep_query(&*engine, row));
+                kept.lock().unwrap().extend(rows);
+            });
+            let order = ListenerAsk::queryable(Locality::Any, false, false, sink);
+            SessionApi::declare_entity_on_wire(&**engine, key, WireKey::literal(), None, order)
+                .expect("declares")
+        };
+        let held = Arc::new(Mutex::new(None));
+        let _queryable = listener
+            .declare_queryable(key)
+            .callback({
+                let held = Arc::clone(&held);
+                move |query| {
+                    let answered = query.reply(key, "now").wait();
+                    answered.expect("a reply made in the callback goes out");
+                    *held.lock().unwrap() = Some(query);
+                }
+            })
+            .wait()
+            .expect("declares");
+        world.turns_to_rest();
+        let replies = dialler
+            .get(key)
+            .target(crate::query::QueryTarget::All)
+            .consolidation(crate::query::ConsolidationMode::None)
+            .wait()
+            .expect("asks");
+        world.turns_to_rest();
+        let kept: Vec<_> = core::mem::take(&mut *kept.lock().unwrap());
+        let kept: Vec<_> = kept.into_iter().map(|row| row.expect("counted")).collect();
+        assert_eq!(kept.iter().flatten().count(), COUNTED, "CONTROL: all kept");
+        let query = held.lock().unwrap().take().expect("the query came");
+        query.reply(key, "held").wait().expect("CONTROL: held yet");
+        for row in kept.into_iter().flatten() {
+            SessionApi::release_query(&**engine, row);
+        }
+        query
+            .reply(key, "lost")
+            .wait()
+            .expect_err("a reply to a query nothing holds is refused");
+        world.turns_to_rest();
+        assert_eq!(ended(&replies), ["now", "held"]);
+        SessionApi::undeclare_entity(&**engine, keeping.id);
     });
 }
 

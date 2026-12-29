@@ -4631,9 +4631,10 @@ why = "one compound name in 3 crates, 0 member(s) in common"
 [[type_twin]]
 key = "name:z_subscriber_options_t"
 count = 3
-bytes = 883
+bytes = 1134
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
+allow = "each C library states the type of the header it exports; the ABI names it once per library"
 sites = [
   "crates/wz-capi-c/src/sub.rs:203",
   "crates/wz-capi-pico-ext/src/core_view.rs:126",
@@ -6323,6 +6324,21 @@ sites = [
 source = "crates/wz-app-frame/src/transfer_reassembly.rs"
 register = ["D7-G2"]
 why = "3 field(s) copied by ended"
+
+[[second_form]]
+key = "form:wz-app-schema::transfer_endpoint::receiving::Former~wz-app-schema::transfer_endpoint::receiving::PlaceSlot"
+count = 2
+bytes = 563
+linked = { api = 0, client = 0, peer = 0 }
+images = []
+allow = "two transfers: what a place remembers of the one before, stated there alone once its own fields are those of the transfer it was given to"
+sites = [
+  "crates/wz-app-schema/src/transfer_endpoint/receiving.rs:301",
+  "crates/wz-app-schema/src/transfer_endpoint/receiving.rs:575",
+]
+source = "crates/wz-app-schema/src/transfer_endpoint/receiving.rs"
+register = []
+why = "4 field(s) copied by remembered"
 
 [[second_form]]
 key = "form:wz-app-schema::transfer_options::Options~wz-capi-pico-ext::transfer_endpoint::body::zext_transfer_endpoint_options_t"

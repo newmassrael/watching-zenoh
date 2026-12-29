@@ -634,6 +634,11 @@ where
                             whatami,
                         }));
                     }
+                    if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
+                        && dispatcher.get(on_event.hold()).asks_returned(src)
+                    {
+                        on_event.event(IterationEvent::MulticastPeerReturned);
+                    }
                     if crate::dropped::DroppedLog::WRITES
                         && met.outcome == JoinOutcome::Refused(JoinRefuse::PeerTableFull)
                     {
@@ -4801,7 +4806,7 @@ mod apart_request_tests {
             }
         }
 
-        fn leaves_request(&mut self) -> bool {
+        fn leaves_request(&mut self, _wire: usize) -> bool {
             self.leaves
         }
 

@@ -2547,8 +2547,8 @@ struct ControlVisit<'a, 'r> {
 }
 
 #[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
-impl<'a, 'h>
-    wz_codecs::transport_message::TransportMessageVisitor<'a, crate::ext_admit::ReadHook<'h, 'a>>
+impl<'a>
+    wz_codecs::transport_message::TransportMessageVisitor<'a, crate::ext_admit::ChainAdmission<'a>>
     for ControlVisit<'a, '_>
 {
     type Out = Visited;
@@ -2558,7 +2558,7 @@ impl<'a, 'h>
     fn visit_codec_zenoh_transport_oam(
         &mut self,
         view: wz_codecs::transport_oam::TransportOamView<'a>,
-        _: &mut crate::ext_admit::ReadHook<'h, 'a>,
+        _: &mut crate::ext_admit::ChainAdmission<'a>,
     ) -> Visited {
         refuse_reserved_oam(&view)?;
         self.read.facts = ControlFacts::Unhandled;
@@ -2569,7 +2569,7 @@ impl<'a, 'h>
         fn visit_codec_zenoh_transport_init(
             &mut self,
             view: wz_codecs::transport_init::TransportInitView<'a>,
-            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
+            _: &mut crate::ext_admit::ChainAdmission<'a>,
         ) -> Visited {
             #[cfg(feature = "codec-init-body")]
             {
@@ -2587,7 +2587,7 @@ impl<'a, 'h>
         fn visit_codec_zenoh_transport_open(
             &mut self,
             view: wz_codecs::transport_open::TransportOpenView<'a>,
-            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
+            _: &mut crate::ext_admit::ChainAdmission<'a>,
         ) -> Visited {
             #[cfg(feature = "codec-open-body")]
             {
@@ -2606,7 +2606,7 @@ impl<'a, 'h>
         fn visit_codec_zenoh_transport_close(
             &mut self,
             view: wz_codecs::transport_close::TransportCloseView<'a>,
-            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
+            _: &mut crate::ext_admit::ChainAdmission<'a>,
         ) -> Visited {
             #[cfg(feature = "codec-close")]
             {
@@ -2630,7 +2630,7 @@ impl<'a, 'h>
         fn visit_codec_zenoh_transport_keep_alive(
             &mut self,
             view: wz_codecs::transport_keep_alive::TransportKeepAliveView<'a>,
-            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
+            _: &mut crate::ext_admit::ChainAdmission<'a>,
         ) -> Visited {
             let _ = view;
             #[cfg(feature = "codec-keep-alive")]
@@ -2649,7 +2649,7 @@ impl<'a, 'h>
     fn visit_codec_zenoh_transport_frame_header(
         &mut self,
         _: wz_codecs::transport_frame_header::TransportFrameHeaderView<'a>,
-        _: &mut crate::ext_admit::ReadHook<'h, 'a>,
+        _: &mut crate::ext_admit::ChainAdmission<'a>,
     ) -> Visited {
         Ok(())
     }
@@ -2658,7 +2658,7 @@ impl<'a, 'h>
         fn visit_codec_zenoh_transport_fragment_header(
             &mut self,
             _: wz_codecs::transport_fragment_header::TransportFragmentHeaderView<'a>,
-            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
+            _: &mut crate::ext_admit::ChainAdmission<'a>,
         ) -> Visited {
             Ok(())
         }
@@ -2672,7 +2672,7 @@ impl<'a, 'h>
         fn visit_codec_zenoh_transport_join(
             &mut self,
             view: wz_codecs::transport_join::TransportJoinView<'a>,
-            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
+            _: &mut crate::ext_admit::ChainAdmission<'a>,
         ) -> Visited {
             #[cfg(feature = "codec-join")]
             {
@@ -2693,7 +2693,7 @@ impl<'a, 'h>
         &mut self,
         _: wz_codecs::transport_message::TransportMessageUnknownTag,
         _: wz_codecs::transport_oam::TransportOamView<'a>,
-        _: &mut crate::ext_admit::ReadHook<'h, 'a>,
+        _: &mut crate::ext_admit::ChainAdmission<'a>,
     ) -> Visited {
         Ok(())
     }
@@ -3256,45 +3256,41 @@ mod mandatory_ext_tests {
     /// (as a unit, so the analyzer sees it) and is a framing error for a
     /// participant, as zenoh 1.10.2 refuses the message
     /// (`commons/zenoh-codec/src/common/extension.rs` @ `let body = match self.header & iext::ENC_MASK {`).
-    /// Before this rule the same frame reached the data path. The rule is one zenoh-pico's reader
-    /// does not have, so a build without `ext-body-rules` admits the frame, as zenoh-pico does.
-    /// A session judges a transport message's own chain by the rules it hands the reader, in one
-    /// build: the decoded Frame, its head read in place and a KeepAlive read in place each pass an
-    /// entry of the reserved encoding with the `M` bit clear under zenoh-pico's rules and refuse
-    /// it under C33's. Turned red by a reader that judges by `ChainRules::BUILD` and not by the
-    /// rules it is handed.
-    #[cfg(feature = "ext-body-rules")]
+    /// Every reader of a transport message's own chain refuses it, by either set of rules: the
+    /// decoded Frame, its head read in place and a KeepAlive read in place. Turned red by a set of
+    /// `ext_admit::chain::admission_set` that reads the encoding past, or by a `judge_header`
+    /// that does not ask it.
     #[test]
-    fn a_transport_chain_is_judged_by_the_rules_the_reader_is_handed() {
+    fn a_frame_carrying_a_reserved_encoding_extension_is_a_framing_error() {
         use crate::ext_admit::ChainRules;
-        let refused = ExtAdmission::ReservedEncoding { eid: 0x6F };
-        let rules = [
-            (ChainRules::PICO, ExtAdmission::Admissible),
-            (ChainRules::BODY, refused),
-        ];
+        // id 0xF, encoding 0b11, M clear, chain terminator.
         let wire = frame_with_chain(&[0x6F]);
-        let frame = parse_inbound(&wire).expect("the frame decodes");
-        for (rules, expected) in rules {
-            assert_eq!(frame.ext_admission(rules), expected, "{rules:?}");
+        let frame = parse_inbound(&wire).expect("the frame still DECODES");
+        let refused = ExtAdmission::ReservedEncoding { eid: 0x6F };
+        for rules in [ChainRules::PICO, ChainRules::BUILD] {
+            assert_eq!(frame.ext_admission(rules), refused, "{rules:?} {frame:?}");
             let head = parse_frame_in_place(rules, &wire).expect("a Frame");
-            assert_eq!(head.err(), expected.refusal(), "{rules:?}");
+            assert_eq!(head.err(), refused.refusal(), "{rules:?}");
+            #[cfg(feature = "codec-keep-alive")]
+            {
+                let keep_alive = [wire_const::T_MID_KEEP_ALIVE | wire_const::FLAG_T_Z, 0x6F];
+                let refusal = control_read_of(rules, &keep_alive).err();
+                assert_eq!(refusal, refused.refusal(), "{rules:?}");
+            }
         }
-        #[cfg(feature = "codec-keep-alive")]
-        for (rules, expected) in rules {
-            let keep_alive = [wire_const::T_MID_KEEP_ALIVE | wire_const::FLAG_T_Z, 0x6F];
-            let refusal = control_read_of(rules, &keep_alive).err();
-            assert_eq!(refusal, expected.refusal(), "{rules:?}");
-        }
+        assert!(matches!(
+            inbound_to_fsm_event(&frame),
+            Some(E::FramingError)
+        ));
     }
 
-    /// What a session's read keeps of a handshake chain is judged by the rules it reads by, so an
-    /// entry C33 refuses and zenoh-pico's reader reads past does not hide, under zenoh-pico's
-    /// rules, a later mandatory entry nothing defines; under C33's the first refusal is the
-    /// reserved encoding. The fixed profile keeps the first refused header alone, which is where a
-    /// keep judged by the build's rules (`keep_handshake_entry`) turns this red.
-    #[cfg(all(feature = "ext-body-rules", feature = "codec-keep-alive"))]
+    /// What a session's read keeps of a handshake chain is the first entry refused, the reserved
+    /// encoding before a later mandatory entry nothing defines. The fixed profile keeps the first
+    /// refused header alone (`keep_handshake_entry`), so a keep that passes the encoding by turns
+    /// this red.
+    #[cfg(feature = "codec-keep-alive")]
     #[test]
-    fn a_handshake_chain_is_kept_by_the_rules_the_session_reads_by() {
+    fn a_handshake_chain_keeps_the_reserved_encoding_as_its_first_refusal() {
         use crate::ext_admit::ChainRules;
         // The reserved encoding with Z set, then id 4 of the unit encoding with M set.
         let wire = [
@@ -3302,37 +3298,16 @@ mod mandatory_ext_tests {
             0xEF,
             0x14,
         ];
-        for (rules, expected) in [
-            (
-                ChainRules::PICO,
-                ExtAdmission::UnknownMandatory { eid: 0x14 },
-            ),
-            (
-                ChainRules::BODY,
-                ExtAdmission::ReservedEncoding { eid: 0x6F },
-            ),
-        ] {
+        for rules in [ChainRules::PICO, ChainRules::BUILD] {
             let mut read = InboundFrame::Unknown { mid: 0 };
             let used = parse_inbound_consuming_into(rules, &wire, &mut read).expect("it reads");
             assert_eq!(used, wire.len(), "{rules:?}");
-            assert_eq!(read.ext_admission(rules), expected, "{rules:?}");
+            assert_eq!(
+                read.ext_admission(rules),
+                ExtAdmission::ReservedEncoding { eid: 0x6F },
+                "{rules:?}"
+            );
         }
-    }
-
-    #[cfg(feature = "ext-body-rules")]
-    #[test]
-    fn a_frame_carrying_a_reserved_encoding_extension_is_a_framing_error() {
-        // id 0xF, encoding 0b11, M clear, chain terminator.
-        let frame = parse_inbound(&frame_with_chain(&[0x6F])).expect("the frame still DECODES");
-        assert_eq!(
-            frame.ext_admission(crate::ext_admit::ChainRules::BUILD),
-            ExtAdmission::ReservedEncoding { eid: 0x6F },
-            "{frame:?}"
-        );
-        assert!(matches!(
-            inbound_to_fsm_event(&frame),
-            Some(E::FramingError)
-        ));
     }
 
     /// The DISCRIMINATING negative arm, and it is two-sided because two

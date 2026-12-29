@@ -223,6 +223,13 @@ pub trait Storage: 'static {
     /// keeps its rows inline in the table, and the growable one's sequences move theirs as they grow.
     const ROWS_STAY_APART: bool;
 
+    /// Whether a table of what a peer writes keeps its rows in itself, a fixed count of them, so no
+    /// pool of the session's counts what all its peers hold: such tables are held to the session's
+    /// bound of a kind beside the peer's own (`PeerTables::limit_to`). The growable policy's rows
+    /// are as many as the allocator grants, and the lent one's lie in the session's pools with
+    /// `peer-row-pools`.
+    const PEER_ROWS_INLINE: bool;
+
     /// When a table of this policy takes the memory its rows lie in ([`Taken`]).
     const TAKEN: Taken;
 
@@ -1053,11 +1060,26 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     #[cfg(feature = "storage-profile")]
     unsafe fn give_apart(&self, _at: core::ptr::NonNull<u8>) {}
 
+    /// Whether a key of any length the policy keeps has room now, so that neither [`Self::key`] nor
+    /// [`Self::peer_key`] refuses one for want of it until another is made.
+    /// `false` may be said of a policy that has room still, as the room between its keys is not looked
+    /// through. Takes nothing and counts no refusal.
+    #[cfg(wz_owes_interest)]
+    fn holds_any(&self) -> bool {
+        true
+    }
+
     /// `text` as a row keeps it as a key, or why it is not kept, under the bounds
     /// [`Self::bytes`] keeps bytes under. Each policy makes its keys itself: where its keys are
     /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never
     /// made of bytes kept for something else.
     fn key(&self, text: &str) -> Result<K, KeyUnkept>;
+
+    /// [`Self::key`] of a text a peer declared under an id: where the policy keeps a key at its own
+    /// length, one of up to [`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES) is kept too.
+    fn peer_key(&self, text: &str) -> Result<K, KeyUnkept> {
+        self.key(text)
+    }
 
     /// What the policy finds of a text ([`Self::lookup`]): of its own type, so a find compares
     /// each row's key as the policy's keys are compared, and by nothing else.
@@ -1200,6 +1222,7 @@ impl Storage for Heap {
     const ENFORCES_CAPACITY: bool = false;
     const LENT_AT_OPEN: bool = false;
     const ROWS_STAY_APART: bool = false;
+    const PEER_ROWS_INLINE: bool = false;
     const TAKEN: Taken = Taken::AsItGrows;
     type Scratch = Heap;
     type Seq<T, const N: usize> = Vec<T>;
@@ -1265,6 +1288,7 @@ impl Storage for Static {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = false;
     const ROWS_STAY_APART: bool = false;
+    const PEER_ROWS_INLINE: bool = true;
     const TAKEN: Taken = Taken::AtBuild;
     type Scratch = Static;
     type Seq<T, const N: usize> = heapless::Vec<T, N>;
@@ -1331,6 +1355,7 @@ impl Storage for Lent {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = true;
     const ROWS_STAY_APART: bool = true;
+    const PEER_ROWS_INLINE: bool = !cfg!(feature = "peer-row-pools");
     const TAKEN: Taken = Taken::AtOpen;
     type Scratch = Static;
     type Seq<T, const N: usize> = LentSeq<T>;
@@ -1415,6 +1440,7 @@ impl Storage for Region {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = true;
     const ROWS_STAY_APART: bool = true;
+    const PEER_ROWS_INLINE: bool = true;
     const TAKEN: Taken = Taken::AtOpen;
     type Scratch = Static;
     type Seq<T, const N: usize> = NoRows<T>;
@@ -1500,6 +1526,7 @@ impl Storage for OnUse {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = false;
     const ROWS_STAY_APART: bool = true;
+    const PEER_ROWS_INLINE: bool = true;
     const TAKEN: Taken = Taken::AtFirstUse;
     type Scratch = Static;
     type Seq<T, const N: usize> = crate::on_use::FirstUse<T, N>;
@@ -3742,6 +3769,21 @@ impl<const BYTES: usize> LaidRows<BYTES> {
     /// The first byte of the rows at `at`, of `at`'s provenance.
     pub fn first(at: NonNull<Self>) -> NonNull<u8> {
         at.cast::<u8>()
+    }
+}
+
+/// A test's empty value in a block of its own, made where it lies: the rows of a host's bounds are
+/// more than a test thread's stack holds.
+#[cfg(test)]
+pub(crate) fn boxed_empty<T: ZeroEmpty>() -> std::boxed::Box<T> {
+    let layout = std::alloc::Layout::new::<T>();
+    assert_ne!(layout.size(), 0, "a value of some bytes");
+    // SAFETY: the layout is of some bytes; the zeroed block is a whole value of the type
+    // (`ZeroEmpty`), given back by the box as it was taken.
+    unsafe {
+        let block = std::alloc::alloc_zeroed(layout).cast::<T>();
+        assert!(!block.is_null(), "the test allocator answers");
+        std::boxed::Box::from_raw(block)
     }
 }
 

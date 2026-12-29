@@ -402,6 +402,16 @@ impl WsFraming {
         front
     }
 
+    /// The first byte of the message at `body` of `unit`, as its sender wrote it
+    /// (`crate::stream_link::StreamFraming::header`).
+    pub(crate) fn header(unit: &[u8], body: usize) -> Option<u8> {
+        let mask = match read_head(unit) {
+            HeadRead::Frame(head) => head.mask.map_or(0, |[first, ..]| first),
+            _ => 0,
+        };
+        unit.get(body).map(|&byte| byte ^ mask)
+    }
+
     pub(crate) fn passed(&self) {
         self.kept.set(None);
     }

@@ -125,7 +125,7 @@ fn a_hellos_chain_is_read_by_the_hosts_rule() {
     wire.push(0x15);
     let mut marks = HelloMarks::new();
     assert!(!marks.stage(&wire, false), "zenoh-pico's until asked");
-    marks.read_chains_by(ScoutingExtRule::ReadPast, ChainRules::BUILD);
+    marks.read_chains_by(ScoutingExtRule::ReadPast);
     assert_eq!(
         marks.stage(&wire, false),
         cfg!(feature = "scouting-ext-read-past"),
@@ -142,7 +142,7 @@ fn a_hello_taken_from_its_marks_leaves_them_none() {
     let wire = hello_wire(0, &[0x11], &["tcp/10.0.0.1:7447"]);
     let mut bytes = alloc::vec![0; wire.len() + 5];
     let mut marks = HelloMarks::new();
-    marks.read_chains_by(ScoutingExtRule::ReadPast, ChainRules::BUILD);
+    marks.read_chains_by(ScoutingExtRule::ReadPast);
     assert!(marks.take(&mut bytes).is_none(), "none to take");
     bytes[..wire.len()].copy_from_slice(&wire);
     assert!(take(&mut marks, &wire));

@@ -83,19 +83,25 @@ impl QueryableInfo {
     }
 
     /// Merge two `QueryableInfo`s into the aggregate a node advertises when it
-    /// covers a keyexpr via MORE THAN ONE queryable — zenoh's `merge_qabl_infos`
-    /// (`hat/router/queries.rs:61-65`): `complete = self.complete || other.complete`
-    /// (the aggregate can serve the whole query if ANY contributor can) and
-    /// `distance = min` (the nearest contributor). Associative + commutative, so a
-    /// fold over the contributor set is order-independent. NOTE: fold from the
-    /// FIRST contributor (`Option`-seed), NEVER from [`DEFAULT`](Self::DEFAULT) —
-    /// `DEFAULT.distance == 0` would collapse the `min` to 0 (zenoh seeds its fold
-    /// with the first element for the same reason).
+    /// covers a keyexpr via MORE THAN ONE queryable, as upstream merges two
+    /// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `pub(crate) fn merge_qabl_infos(`):
+    /// complete if either is, and at the distance of the nearest of those that make it so. A
+    /// complete contributor's distance stands beside a nearer incomplete one, since a query sent
+    /// for a complete answer goes the complete one's way; of two that are both complete, or both
+    /// not, the nearer stands. Associative + commutative, so a fold over the contributor set is
+    /// order-independent. NOTE: fold from the FIRST contributor (`Option`-seed), NEVER from
+    /// [`DEFAULT`](Self::DEFAULT): its distance 0 would stand for every incomplete contributor's
+    /// (zenoh seeds its fold with the first element for the same reason).
     #[must_use]
     pub fn merge(self, other: Self) -> Self {
+        let distance = match (self.complete, other.complete) {
+            (true, false) => self.distance,
+            (false, true) => other.distance,
+            _ => self.distance.min(other.distance),
+        };
         Self {
             complete: self.complete || other.complete,
-            distance: self.distance.min(other.distance),
+            distance,
         }
     }
 }
@@ -186,19 +192,44 @@ mod tests {
             complete: true,
             distance: 7,
         };
-        // complete = OR, distance = min; commutative.
         let ab = a.merge(b);
         assert!(ab.complete, "either-complete makes the aggregate complete");
-        assert_eq!(ab.distance, 3, "distance is the nearest contributor");
+        assert_eq!(ab.distance, 7, "at the distance of the complete one");
         assert_eq!(a.merge(b), b.merge(a), "merge is commutative");
-        // Merging with a distance-0 peer must NOT be seeded from DEFAULT (which
-        // would collapse min to 0 spuriously) — a genuine distance-0 contributor
-        // still wins the min, but a real min is preserved when no 0 is present.
+        // Of two that are both incomplete, or both complete, the nearer stands.
         let far = QueryableInfo {
             complete: false,
             distance: 100,
         };
         assert_eq!(a.merge(far).distance, 3, "min keeps the nearer 3, not 100");
+        let near = QueryableInfo {
+            complete: true,
+            distance: 2,
+        };
+        assert_eq!(b.merge(near), near);
+    }
+
+    /// What a node says of a complete queryable 257 away, a farther complete one and a nearer
+    /// incomplete one is the first of them, in whatever order they are folded. Turned red by a
+    /// `QueryableInfo::merge` that takes the least distance of all three.
+    #[test]
+    fn a_nearer_incomplete_queryable_does_not_bring_a_complete_one_nearer() {
+        let info = |complete, distance| QueryableInfo { complete, distance };
+        let (far, incomplete, near) = (info(true, 258), info(false, 3), info(true, 257));
+        for order in [
+            [far, incomplete, near],
+            [far, near, incomplete],
+            [incomplete, far, near],
+            [incomplete, near, far],
+            [near, far, incomplete],
+            [near, incomplete, far],
+        ] {
+            assert_eq!(
+                order.into_iter().reduce(QueryableInfo::merge),
+                Some(near),
+                "{order:?}"
+            );
+        }
     }
 
     #[test]

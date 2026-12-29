@@ -21,7 +21,10 @@ mod pico_close_unread_twice_and_diff;
 mod pico_closed_session_get_twice_and_diff;
 mod pico_dropped_facts_twice_and_diff;
 mod pico_encoding_values_twice_and_diff;
+mod pico_key_inclusion_twice_and_diff;
 mod pico_key_past_session_twice_and_diff;
+#[cfg(target_os = "linux")]
+mod pico_library_loaded_again;
 mod pico_link_timeout_twice_and_diff;
 #[cfg(target_os = "linux")]
 mod pico_listener_reads_no_joined_chains;
