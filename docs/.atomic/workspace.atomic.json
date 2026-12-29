@@ -5309,6 +5309,40 @@
       "carry_forward_bullets": [
         "The builds of land-compiles hold neither form: those before a landing are the shipped library, the engine's defaults and its tests by default, and the wide ones after it turn lease-beside-read on. Each form is held by a leg of Layer C1bnl and by the forms after a landing that touches its lines"
       ]
+    },
+    "Round 8532": {
+      "decision_summary": "A program that loads and unloads the Windows library kept what each load had made. Of a load's leftovers the largest was the region of the pools: 78.5 MB of addresses on x86, so the 23rd load of a 32-bit process was refused at its first config, and about 430 KB with 18 to 22 handles and one TLS slot on x64. A library unloaded with a session open took the code away from under its threads. The library now gives back what it kept as the loader tells it that a program unloads it (FreeLibrary, and not the end of the process), and each thread it starts holds the library loaded until that thread ends. Nothing of it waits, as the loader's lock is held.",
+      "changes_bullets": [
+        "crates/wz-host-sync/src/windows/image.rs: the reference of the image a thread starts with and gives back in the call that ends it (FreeLibraryAndExitThread); the pages kept for the process are linked by a note at their end and given back whole; the timers of the timed waits closed and their TLS slot freed",
+        "crates/wz-host-sync/src/pages.rs: `reserve_kept`, a block kept until the image goes; on every other host it is `reserve`, with no byte more",
+        "crates/wz-capi-pico/src/os/windows.rs: a thread of `z_task_init` holds the library too",
+        "crates/wz-msvc-runtime/src/symbols.rs: the entry hands each notice of the loader to `DllMain`, which crates/wz-cdylib-runtime/src/lib.rs `c_library_runtime!` defines: it does nothing but at an unload with the process going on",
+        "crates/wz-capi-pico/src/unload.rs: what goes and in which order: the pools' region, the owners' places and sets, the TLS library's block and roots, the owners' ports, the timers, then the pages, which stay where the system owes one a write",
+        "crates/wz-runtime-posix/src/windows/posted.rs, crates/wz-capi-coop/src/engine/reach.rs: the slots' runs and the engine table's rows lie on kept pages",
+        "scripts/lib/pico_windows_package.py: `DllMain` is a name of the C runtime the library may not export"
+      ],
+      "verification_bullets": [
+        "cargo test, by name: wz-capi-coop engine::owners, engine::reach and tls::mbedtls 79 passed; wz-host-sync pages 9 passed; wz-cdylib-runtime loader_tests 1 passed; wz-capi-pico unload 3 passed. Seven of them are new. No mutation was run",
+        "at the process's end (something reserved) nothing is done: `a_library_gives_back_as_it_is_unloaded_and_not_as_its_process_ends` holds the decision",
+        "a library loaded again while a thread of it still runs was never unloaded: the loader gives the same module with its state, its count the program's references and the threads'. Read from the source and the system's documentation, not run",
+        "a program that made one config and unloads: no session is open, so the region goes with the rest; the order is held by `a_library_with_no_session_gives_back_everything_and_the_pages_last`, the call on Windows is read and not run",
+        "cargo check of the library with the capabilities of the release profile, at the default limits: Windows x64, Windows x86, Linux, and the single-threaded profile on Linux: exit 0",
+        "cargo clippy -D warnings: wz-capi-coop, wz-capi-pico, wz-host-sync, wz-runtime-posix and wz-cdylib-runtime by default; for x86_64-pc-windows-msvc wz-runtime-posix, wz-host-sync and wz-msvc-runtime with their tests: exit 0",
+        "cargo clippy of wz-capi-pico for x86_64-pc-windows-msvc in the release profile's capabilities: exit 0 with clippy::extra_unused_type_parameters allowed; without it one error, main's own, at `rows_wait` of crates/wz-capi-coop/src/engine/open/region.rs",
+        "the static gates, pico_windows_package.py --selftest and prose_feature_gate, facade_forward_gate, deterministic_test_layer_gate, fact_owner_gate --check: exit 0",
+        "land_preflight.py --tip: rc 0",
+        "not run: a load and an unload of the DLL on Windows, the tests of the entry and of the Windows files, a link for x86"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WSAStartup is still not paired with WSACleanup: Winsock's own count stays taken by each load. The pairs are written and are the next step.",
+        "A single-threaded library unloaded with a session open gives back the timers and the TLS slot alone: the system may still write to the session's memory.",
+        "A thread the program ends by TerminateThread never gives its reference back, so the library stays loaded.",
+        "Memory a program provides functions for is not given back at an unload: they are the program's code, which is not called under the loader's lock.",
+        "On Linux a dlclose leaves the same pages behind. Read, not measured."
+      ]
     }
   },
   "inventory_entries": {
