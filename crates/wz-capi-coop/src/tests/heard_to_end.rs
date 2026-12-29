@@ -280,6 +280,72 @@ fn sources_that_fill_a_port_end_the_silent_peers_link_alone() {
     });
 }
 
+/// A session told to hold few datagrams of its `udp/` ports hears every link of them and takes a new
+/// peer beside those it has, on each port it listens on. Turned red by a port with no slot past the
+/// one it reads into (`Planner::transport`), which hears nobody, or by a source that gives way in the
+/// last room though the port may take it at once (`PortRows::give_way`).
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_port_of_few_slots_hears_its_links_and_takes_a_new_peer() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::WhatAmI;
+
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    let ports = if cfg!(feature = "listen-set") { 2 } else { 1 };
+    let listeners = [7447, 7448].map(|port| SocketAddr::new(SESSION_HOST, port));
+    for (slots, ports) in (1..=3).flat_map(|slots| (1..=ports).map(move |ports| (slots, ports))) {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let limits = super::entity_tables::lowered(|l| l.select_udp_port_slots(slots));
+            let listen = listeners.iter().take(ports);
+            let engine = sim.open_ip(
+                super::client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        ..config
+                    })
+                    .under(limits)
+                    .listen(listen.map(|at| format!("udp/{at}")).collect::<Vec<_>>()),
+            );
+            let taken: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = Arc::clone(&taken);
+            engine
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.payload[0]);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            let mut peers = Vec::new();
+            for at in 0..4_u8 {
+                let port = listeners[usize::from(at) % ports];
+                let peer =
+                    sim.udp_stand_in_dialling(host(3 + at), port, 0xc1 + at, WhatAmI::Client);
+                let what = format!("the link of peer {at} over {slots} slots and {ports} ports");
+                sim.reads_until(&engine, &what, || peer.established());
+                peers.push(peer);
+            }
+            sim.rest(&engine);
+            for (peer, value) in peers.iter().zip(&VALUES) {
+                peer.push(KEY, core::slice::from_ref(value));
+            }
+            sim.reads_until(&engine, "a value of each peer", || {
+                taken.lock().unwrap().len() == peers.len()
+            });
+            assert_eq!(engine.faces_up(), peers.len(), "seed {seed:#x}");
+        });
+    }
+}
+
 /// A callback that outlasts the lease keeps the port unread, and the read after it tells the peers
 /// that spoke meanwhile from the one that did not: the links of the first stand, the last's ends. Turned red by a link judged at its lease before the port is read
 /// (`LinkSession::hear_unread`), or put off past the read that found the port empty

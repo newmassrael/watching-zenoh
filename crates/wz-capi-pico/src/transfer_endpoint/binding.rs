@@ -17,9 +17,10 @@
 //! The binding keeps the endpoint's time on one clock, the program's time base or the host's
 //! monotonic clock from the bind: the doors that hand the endpoint samples, puts or the time to
 //! act on are refused on it, and the doors left to the program (a give-back, a cancel) act at the
-//! binding's time, whatever time they are handed. The callbacks only receive; the puts are made
-//! by the drive, on the program's thread, with no lock of the endpoint held, so a put the session
-//! answers at once (a closed transport reported, a sample of its own) finds the endpoint free.
+//! binding's time, whatever time they are handed. The callbacks receive, and put an answer only
+//! where the endpoint has no room to keep one more until the drive; every other put is made by the
+//! drive, on the program's thread. Each is made with no lock of the endpoint held, so a put the
+//! session answers at once (a closed transport reported, a sample of its own) finds it free.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -28,7 +29,7 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use wz_app_frame::transfer_endpoint::Outcome;
+use wz_app_frame::transfer_endpoint::{Outcome, ANSWER_SAMPLE_BYTES};
 use wz_app_frame::transfer_message::{Class, To};
 use wz_host_sync::ThreadsMutex;
 use wz_session_core::sentence;
@@ -158,6 +159,28 @@ impl Shared {
         // SAFETY: the session's loan and a key view of this binding's, both live for the call.
         unsafe { put(&self.session, key, bytes, node) }
     }
+
+    /// Put one answer from the callback that left no room for the next: more transfers no place
+    /// names were heard of since the last drive than the endpoint keeps answers for. One its link
+    /// has no room for either is lost, as the network loses one, and counted.
+    // Out of line: its frame is no other callback's.
+    #[inline(never)]
+    fn answer_now(&self) {
+        let mut out = [0u8; ANSWER_SAMPLE_BYTES];
+        let mut answer = None;
+        self.with_state(|state, _| {
+            answer = state.endpoint.answer_now(&mut out).map(|put| {
+                let node = put.node.filter(|_| put.to == To::Node);
+                (put.channel, put.bytes.len(), node)
+            });
+        });
+        if let Some((channel, len, node)) = answer {
+            let bytes = out.get(..len).unwrap_or_default();
+            if self.put(channel, bytes, node.map(zid_of)) == Outcome::Later {
+                self.with_state(|state, _| state.endpoint.answer_lost());
+            }
+        }
+    }
 }
 
 /// The context of one channel's subscriber.
@@ -236,11 +259,16 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
         let Some(payload) = payload(sample) else {
             return;
         };
+        let mut full = false;
         channel.shared.with_state(|state, now_ms| {
             // A sample that is no message of the channel is not the endpoint's to answer.
             let from = Some(node_of(&peer));
             let _ = state.endpoint.receive(channel.at, payload, from, now_ms);
+            full = state.endpoint.answers_full();
         });
+        if full {
+            channel.shared.answer_now();
+        }
     });
 }
 

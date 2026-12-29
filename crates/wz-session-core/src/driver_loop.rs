@@ -466,6 +466,11 @@ pub enum IterationEvent<'a, 'f> {
     /// consumer's match — stays feature-independent; only the producer (the
     /// shared RX dispatch SSOT) is `session-multicast`-gated. `Copy`.
     MulticastPeerArrived(crate::face_table::PeerFacts),
+    /// A group's member that had been let go of while it stood, and was met again, was heard by a
+    /// JOIN at which what it declared is to be asked for
+    /// (`crate::multicast_dispatch::MulticastDispatcher::asks_returned`): after its arrival is
+    /// told, and at JOINs after it until its answer was heard. Ungated, as the others. `Copy`.
+    MulticastPeerReturned,
     /// A node's JOIN was turned away for want of a row in the group's member table
     /// (`crate::multicast_dispatch::JoinRefuse::PeerTableFull`): nothing the node sends is heard
     /// until a member leaves and it announces itself again. Told only in a build whose log is
@@ -1925,9 +1930,10 @@ pub trait EventSink {
     }
 
     /// Whether the host leaves an answer to a get unread now, having no place for it till the get may
-    /// be handed it: a message of at most `wire` bytes that begins with `head`
-    /// ([`crate::network_message::answered_by`]). Asked where [`Self::leaves_request`] is, of each
-    /// Response and each Declare made for an Interest, before it is read, counted or admitted, and of
+    /// be handed it, or a Declare, having none for what it tells the program: a message of at most
+    /// `wire` bytes that begins with `head` ([`crate::network_message::answered_by`],
+    /// [`crate::network_message::declares`]). Asked where [`Self::leaves_request`] is, of each
+    /// Response and each Declare, before it is read, counted or admitted, and of
     /// one in fragments before its last; and a host that leaves one says so of [`Self::reads_on`].
     /// Defaults to `false`.
     fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
