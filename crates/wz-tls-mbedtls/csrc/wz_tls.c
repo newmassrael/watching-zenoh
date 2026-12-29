@@ -916,6 +916,8 @@ static int result(struct wz_tls_session *s, int rc)
 		return rc;
 	}
 	if (s->io_failed) {
+		/* What came before a failed write is there to be read by the next call. */
+		s->io_failed = 0;
 		return WZ_TLS_E_TRANSPORT;
 	}
 	switch (rc) {

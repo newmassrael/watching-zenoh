@@ -4161,15 +4161,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// The link is gone, for `cause`, or for the failure the stream reported first when it
-    /// reported one (a write that failed before the receive read the stream's end); the first cause
-    /// is the one kept. A datagram link has no end of its own: its loss is its socket's failure,
+    /// reported one (a write that failed before the receive read the stream's end), unless the
+    /// receive then read why its peer ended the secure channel
+    /// ([`LostCause::said_by_channel`]); the first cause is the one kept. A datagram link has no end of its own: its loss is its socket's failure,
     /// read off what it kept (`Self::lost`). `part` is what the link held of a unit whose rest its
     /// stream ended before (`LostCause::inside`).
     /// Out of line: every way a link ends comes here, one body for all of them.
     #[inline(never)]
     fn end_with(&self, cause: LostCause, part: UnitPart) {
         if let Some(state) = self.stream() {
-            let cause = self.error.get().map_or(cause, |first| first.cause());
+            let cause = match self.error.get() {
+                Some(first) if !cause.said_by_channel() => first.cause(),
+                _ => cause,
+            };
             state.lost.end(cause.inside(part));
         }
     }
@@ -4677,8 +4681,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                             if self.rx.aside.get() {
                                 break Some(unit);
                             }
+                            let cause = first.cause();
+                            #[cfg(feature = "call-cause")]
+                            let cause = read.err().map_or(cause, SocketFault::cause);
                             let part = UnitPart::held(held.wrapping_sub(start));
-                            self.end_with(first.cause(), part);
+                            self.end_with(cause, part);
                             break None;
                         }
                     }
@@ -11213,6 +11220,70 @@ mod tests {
         assert_eq!(received(&link).as_deref(), Some(&b"sent before"[..]));
         assert_eq!(received(&link), None);
         assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
+    }
+
+    /// A link that failed a write and then reads why its peer ended the secure channel is lost for
+    /// that, over a stream read into its buffer: the peer refuses this end and closes behind its
+    /// alert, which the write that finds it closed does not read. The CONTROL is a read that fails as
+    /// the stream did, whose end is the write's. Turned red by a link that keeps its first failure
+    /// over what its channel said (`StreamFlow::end_with`), or a receive that ends it for the write
+    /// whatever the read told (`StreamFlow::receive`).
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_link_that_failed_a_write_is_lost_for_what_its_channel_then_says() {
+        const ALERT: i32 = -30_592;
+
+        /// A stream whose writes fail for the peer that is gone, and whose reads fail with this.
+        struct Left(LostCause);
+
+        impl StreamSocket for Left {
+            type Error = LostCause;
+            type Carried = crate::erased_socket::Present;
+
+            fn lost_cause_of(error: &LostCause) -> LostCause {
+                *error
+            }
+
+            fn ends(&self) -> StreamEnds<'_> {
+                StreamEnds::Ip {
+                    proto: LinkProto::Tls,
+                    local: SocketAddr::from(([10, 0, 0, 2], 40_000)),
+                    peer: SocketAddr::from(([10, 0, 0, 1], 7447)),
+                }
+            }
+
+            fn write(&self, _bytes: &[u8]) -> Result<usize, LostCause> {
+                Err(LostCause::OsError(BROKEN_NUMBER))
+            }
+
+            fn wait_readable(&self, _timeout_ms: c_int) {}
+
+            fn try_read_by(
+                &self,
+                _right: crate::read_right::ReadRight<'_>,
+                _buf: &mut [u8],
+            ) -> Result<Option<usize>, LostCause> {
+                Err(self.0)
+            }
+
+            fn shutdown(&self) {}
+        }
+
+        let write = LostCause::OsError(BROKEN_NUMBER);
+        for (read, lost) in [
+            (LostCause::of_channel(ALERT), LostCause::of_channel(ALERT)),
+            (LostCause::OsError(5), write),
+        ] {
+            let link: super::StreamFlow<OneStream<Left>> =
+                link_over(Left(read), buffer(), slots()).expect("the place holds the stream");
+            assert_eq!(
+                link.send_blocking(b"ours", Reliability::Reliable),
+                LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+            );
+            assert_eq!(link.failed_for(), write.link_cause(), "the write says why");
+            assert_eq!(received(&link), None);
+            assert_eq!(link.lost(), Some(lost), "the read told {read:?}");
+        }
     }
 
     /// A stream that fails a write while its reads stand ends the link for that failure at the

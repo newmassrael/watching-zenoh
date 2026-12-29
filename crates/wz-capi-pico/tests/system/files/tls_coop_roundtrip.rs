@@ -716,6 +716,65 @@ fn a_chain_no_message_holds_refuses_the_open_of_either_end() {
 }
 
 /// The text of a value this file made.
+/// An open the listener refuses for the client's certificate, one of another authority or none, is
+/// told as the secure channel's end: the listener closes behind its alert, whichever write of the
+/// dial's finds it closed, of the TLS handshake or of the session's open behind it. Turned red by a
+/// dial that ends for that write with the alert unread (`TlsStream::told_by_peer`), and by a link
+/// lost for the write alone (`StreamFlow::end_with`).
+///
+/// Over Mbed TLS alone: a listener over rustls closes with no alert sent, so its peer is told of the
+/// close.
+#[cfg(all(feature = "call-cause", feature = "link-tcp", feature = "tls-mbedtls"))]
+#[test]
+fn an_open_refused_for_its_certificate_tells_the_channel_that_ended() {
+    use super::call_cause::{record, stand_ins};
+    use wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_SECURE;
+
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let scratch = Scratch::new("tls-refused-certificate");
+    let (server, server_key) = named_cert_key_pem(&["localhost", "127.0.0.1"]);
+    let (trusted, _) = localhost_cert_key_pem();
+    let (stranger, stranger_key) = localhost_cert_key_pem();
+    let keys = [
+        (
+            Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+            base64_of(&server),
+        ),
+        (
+            Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+            base64_of(&server_key),
+        ),
+        (Z_CONFIG_TLS_ENABLE_MTLS_KEY, c"1".to_owned()),
+        roots(&trusted),
+    ];
+    let listener = listen_by(&time, "", &keys);
+    let none = rooted(
+        &listener.at("127.0.0.1"),
+        &scratch.file("server.pem", &server),
+    );
+    let other = format!(
+        "{none};enable_mtls=1;connect_private_key={};connect_certificate={}",
+        text(&scratch.file("stranger-key.pem", &stranger_key)),
+        text(&scratch.file("stranger.pem", &stranger))
+    );
+    let mut told = Vec::new();
+    for mode in stand_ins::MODES {
+        for (presents, at) in [("none", &none), ("another's", &other)] {
+            for within in [None, Some(c"1500")] {
+                let (code, _refused) = stand_ins::open(mode, at, within);
+                told.push((mode, presents, within, code != 0, record().kind));
+            }
+        }
+    }
+    let right: Vec<_> = (told.iter())
+        .map(|&(mode, presents, within, _, _)| {
+            (mode, presents, within, true, ZEXT_LINK_CAUSE_SECURE)
+        })
+        .collect();
+    assert_eq!(told, right);
+}
+
 fn text(value: &CStr) -> &str {
     value.to_str().expect("a UTF-8 path")
 }
