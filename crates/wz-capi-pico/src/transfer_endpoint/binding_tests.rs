@@ -113,6 +113,7 @@ extern "C-unwind" {
     fn zext_internal_sim_world_listening(world: *const c_void) -> *mut z_owned_session_t;
     fn zext_internal_sim_world_dialling(world: *const c_void) -> *mut z_owned_session_t;
     fn zext_internal_sim_world_driven(world: *const c_void) -> *mut z_owned_session_t;
+    fn zext_internal_sim_world_listening_driven(world: *const c_void) -> *mut z_owned_session_t;
     fn zext_internal_sim_world_cap_sends(world: *const c_void, most: usize);
     fn zext_internal_sim_world_advance_ms(world: *const c_void, ms: u64);
     fn zext_internal_sim_world_stop_reading(
@@ -627,7 +628,12 @@ fn handed_past_a_full_link(kind: &Kind) -> [Vec<Vec<u8>>; 2] {
     let world = Sim::new();
     // SAFETY: every endpoint and session is let go of before the world ends.
     unsafe {
-        let sender = End::of(kind, &world, open(&world, true, c"on", 4), 1);
+        let sender = End::of(
+            kind,
+            &world,
+            zext_internal_sim_world_listening_driven(world.0),
+            1,
+        );
         let ends = [2, 3].map(|me| End::of(kind, &world, open(&world, false, c"on", 4), me));
         for end in &ends {
             ready(&world, &sender, end);

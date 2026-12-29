@@ -657,6 +657,19 @@ impl World {
         })
     }
 
+    /// The listening session, driven by the application (`zext_config_set_drive`): a put a link of
+    /// its has no room for waits for none.
+    #[cfg(all(
+        feature = "multi-thread",
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer"
+    ))]
+    pub(crate) fn listening_driven(self: &Arc<Self>) -> Node {
+        self.open(Z_CONFIG_LISTEN_KEY, true)
+    }
+
     /// The listening session, driven by the application, whose listener's open the program answers
     /// as under way: the open returns without it listening, and it listens from the step after
     /// [`Self::report_listen`] reports it up.

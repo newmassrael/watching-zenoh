@@ -131,6 +131,26 @@ pub unsafe extern "C-unwind" fn zext_internal_sim_world_listening(
     unsafe { world_of(world) }.listening().into_place()
 }
 
+/// [`zext_internal_sim_world_listening`]'s session, driven by the application: a put a link of its
+/// has no room for waits for none.
+///
+/// # Safety
+/// `world` is a live world of this surface.
+#[cfg(all(
+    feature = "multi-thread",
+    feature = "transfer-endpoint",
+    feature = "publication-fallback",
+    feature = "face-send-places",
+    feature = "link-peer"
+))]
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_listening_driven(
+    world: *const zext_internal_sim_world_t,
+) -> *mut z_owned_session_t {
+    // SAFETY: as the caller promises.
+    unsafe { world_of(world) }.listening_driven().into_place()
+}
+
 /// A client session dialling the listening session, handed out as
 /// `zext_internal_sim_world_listening` hands one out.
 ///
