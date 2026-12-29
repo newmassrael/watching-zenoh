@@ -3917,6 +3917,14 @@
 "wz-capi-coop:tests::listen_entries:::97b1c6db query" = ""
 "wz-capi-coop:tests::listen_entries:::97b1c6db queryable" = ""
 
+# An open that finds one of its ports held listens on the other and on that one once it is free
+# (`listen-in-background`); the open the other tests of the module see refused is this one made.
+"wz-capi-coop:tests::listen_entries::a_port_held_at_the_open_is_listened_on_beside_the_port_that_opened_once_it_is_free:f71ed719" = "wz-capi-coop|hook|tests::listen_entries::a_port_held_at_the_open_is_listened_on_beside_the_port_that_opened_once_it_is_free|"
+"wz-capi-coop:tests::listen_entries::a_port_held_at_the_open_is_listened_on_beside_the_port_that_opened_once_it_is_free:f71ed719 listen-in-background" = ""
+"wz-capi-coop:tests::listen_entries::a_port_held_at_the_open_is_listened_on_beside_the_port_that_opened_once_it_is_free:f71ed719 listen-set" = ""
+"wz-capi-coop:tests::listen_entries::a_port_held_at_the_open_is_listened_on_beside_the_port_that_opened_once_it_is_free:f71ed719 query" = ""
+"wz-capi-coop:tests::listen_entries::a_port_held_at_the_open_is_listened_on_beside_the_port_that_opened_once_it_is_free:f71ed719 queryable" = ""
+
 # The whole of `tests::listen_host` in the team's form, as it is built in the zenoh-c preset: the
 # process's pool of owners holds the faces, so a round trip costs each side one wait of the
 # face's owner, an owned face keeps its KeepAlives' due, the stop and the close give every face
@@ -6943,6 +6951,16 @@
 "wz-capi-pico:ffi::tests:::9ec8c2db supervision" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db unstable-api" = ""
 
+# Why a link of the program's transport ended, told to each session's link events listener, the ends
+# only `call-cause` tells apart among them.
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a" = "wz-capi-pico|hook|files::app_transport_doors::link_cause::|"
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a app-transport" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a app-transport-lend" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a call-cause" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a link-event-cause" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a model" = ""
+"wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a object-pool" = ""
+
 # A sample with no attachment after one with an attachment, between two sessions of the
 # simulated world of `it` (`files::attachment_absent_reads_as_empty::`): the program's
 # transport, the time base and the drive doors, beside the default build.
@@ -6952,6 +6970,10 @@
 "wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 object-pool" = ""
 "wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 session-step" = ""
 "wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 time-base" = ""
+
+# The record a thread of the host has of its last call that failed, which is its own.
+"wz-capi-pico:files::call_cause:::e7f3f7d3" = "wz-capi-pico|hook|files::call_cause::|"
+"wz-capi-pico:files::call_cause:::e7f3f7d3 call-cause" = ""
 
 # A build that is the client's (no `peer`) refuses a listener and the peer mode at the open and
 # still dials (`files::client_only_refuses_a_listener::`), the dial one of the simulated world of
@@ -11223,6 +11245,11 @@
 # rule names it by.
 "wz-session-core:link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule:0cdc68d1" = "wz-session-core|hook|link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule|"
 "wz-session-core:link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule:0cdc68d1 link-dtls" = ""
+
+# A link that ended inside a unit told apart from one that ended between two (`call-cause`).
+"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:023d4667" = "wz-session-core|hook|link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two|"
+"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:023d4667 call-cause" = ""
+"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:023d4667 storage-profile" = ""
 
 # Every kind and every protocol listed once with the DTLS link built (`link-dtls`).
 "wz-session-core:link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol:0cdc68d1" = "wz-session-core|hook|link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol|"
