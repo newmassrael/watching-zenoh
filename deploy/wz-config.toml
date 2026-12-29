@@ -11711,7 +11711,8 @@ zenoh-pico = "off"
 id = "tx-held-wait"
 kind = "bool"
 kconfig = "WZ_POLICY_TX_HELD_WAIT"
-default = "off"
+default = "on"
+owner_default = "2026-12-29: The owner approved the structure and its defaults on 2026-12-29."
 capability = "tx-held-wait"
 upstream = "zenoh-pico's dropping send tries its transmit lock and drops the message when another send holds it."
 scope = "session"
@@ -11729,6 +11730,9 @@ that only writes, it waits for its turn within wait_before_drop either way,
 where faces send from places of their own and a send that waits holds none.
 A build without the tx-held-wait capability has only off.
 '''
+
+[policy.basis]
+on = "upstream: zenoh's queue, and so zenoh-c's, holds a droppable message for its `wait_before_drop` whatever else waits there (`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`)"
 
 [policy.original_default]
 zenoh-pico = "off"
@@ -13879,7 +13883,7 @@ scout-multicast-interfaces = "off"
 scout-rx-verdicts = "off"
 scouting-ext-read-past = "off"
 tx-fragment-credit = "off"
-tx-held-wait = "off"
+tx-held-wait = "on"
 dial-address-reader = "off"
 handshake-sieve = "off"
 interest-future = "off"
