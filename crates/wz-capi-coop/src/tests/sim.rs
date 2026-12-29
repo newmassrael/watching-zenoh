@@ -3126,13 +3126,14 @@ impl SimWaits {
         panic!("a blocked wait's world neither rested nor brought it input within {STEPS} turns")
     }
 
-    /// Whether `on` is what a sender or a closing link's drain waits on: every entry a stream's
-    /// room, with its input or not, and none a face's, which a read waits on.
+    /// Whether `on` is what a sender or a closing link's drain waits on: a link's room, beside it the
+    /// input of the links the sender reads on meanwhile (`LinkSupervisor::owing_waits`), and no
+    /// entry a face's, which a read waits on.
     fn for_room(on: &[LinkWait]) -> bool {
-        !on.is_empty()
-            && on.iter().all(|wait| {
-                (wait.room || !wait.input) && wait.face == 0 && matches!(wait.on, WaitOn::Socket(_))
-            })
+        on.iter().any(|wait| wait.room || !wait.input)
+            && on
+                .iter()
+                .all(|wait| wait.face == 0 && matches!(wait.on, WaitOn::Socket(_)))
     }
 
     /// Sort the ready waits of `on` to its front: how many are ready.
