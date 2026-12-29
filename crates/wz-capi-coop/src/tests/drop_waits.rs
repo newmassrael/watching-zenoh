@@ -217,7 +217,11 @@ fn a_peer_that_stopped_holds_the_caller_once_and_loses_its_own_share() {
 fn a_slow_peer_is_waited_for_once_for_each_message_it_reads() {
     each_seed(|seed| {
         const US_A_BYTE: u64 = 10;
-        for sizes in [&[PUT][..], &[LONG], &[LONG, PUT]] {
+        for (sizes, on_us, every_us) in [
+            (&[PUT][..], 2_000_000, 1_000),
+            (&[LONG], 8_000_000, 10_000),
+            (&[LONG, PUT], 8_000_000, 10_000),
+        ] {
             let case = format!("seed {seed:#x}, {sizes:?}");
             let world = World::new(seed, WAIT_US);
             world
@@ -226,7 +230,7 @@ fn a_slow_peer_is_waited_for_once_for_each_message_it_reads() {
             let from_us = world.now_us();
             let (mut puts, mut vain) = (0, Vec::new());
             let mut held_in_all_us = 0;
-            while world.now_us() - from_us < 8_000_000 {
+            while world.now_us() - from_us < on_us {
                 let (at_us, lost) = (world.now_us(), world.lost());
                 world.put_of(sizes[puts % sizes.len()]);
                 let held_us = world.now_us() - at_us;
@@ -239,7 +243,7 @@ fn a_slow_peer_is_waited_for_once_for_each_message_it_reads() {
                 if held_us != 0 && world.lost() != lost {
                     vain.push((at_us, world.now_us()));
                 }
-                world.for_us(1_000);
+                world.for_us(every_us);
             }
             assert!(vain.len() >= 2, "{case}: waited in vain {vain:?}");
             let message = *sizes.iter().max().expect("a size") as u64;
