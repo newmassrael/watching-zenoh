@@ -5634,7 +5634,8 @@ mod alive {
 
     /// Three members of `network` that know each other, the second and the third saying
     /// [`SHARED`] and a key of its own each, and what the first's liveliness subscriber, declared
-    /// with `history`, heard once it was told of all four.
+    /// with `history`, heard once it was told of all four. A member whose link is lost joins again
+    /// 100 ms later.
     fn three_that_say(
         turns: &Turns,
         network: &Arc<Network>,
@@ -5642,7 +5643,11 @@ mod alive {
     ) -> ([crate::EngineHold<WorldMember>; 3], Heard) {
         let members = [1, 2, 3].map(|member| {
             turns
-                .open(network, member, member_config(member, GROUP))
+                .open(
+                    network,
+                    member,
+                    member_config(member, GROUP).under(crate::tests::rejoined_after(100)),
+                )
                 .expect("the member joins")
         });
         turns.until("each member to list the others", || {
@@ -5721,6 +5726,46 @@ mod alive {
                         "loss {loss}, history {history}"
                     );
                     assert_eq!(frames_of(&network, 1) - before, 1, "one ask a return");
+                }
+                for member in &members {
+                    SessionDrive::close(&**member);
+                }
+            }
+        });
+    }
+
+    /// A session whose own link to the group was lost hears its members again once it joined again,
+    /// and has each key they say told alive again, once, whether or not the subscriber asked for
+    /// history: all were told gone with the link, and no member knows of the loss. It is so for
+    /// each loss. The CONTROL is each key told gone. Turned red by a link let go of that forgets the
+    /// members it held (`MulticastDispatcher::session_duties`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_session_that_joins_its_group_again_is_told_its_members_tokens_again_once() {
+        use LivelinessSampleKind::{Delete, Put};
+        each_seed(|seed| {
+            for history in [false, true] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let (members, heard) = three_that_say(&turns, &network, history);
+                let told = |kind| {
+                    let mut taken = taken(&heard);
+                    assert!(taken.iter().all(|(of, _)| *of == kind), "{taken:?}");
+                    taken.sort_by(|(_, a), (_, b)| a.cmp(b));
+                    taken.into_iter().map(|(_, key)| key).collect::<Vec<_>>()
+                };
+                let mut every = [SHARED, OF_TWO, OF_THREE];
+                every.sort_unstable();
+                for loss in 1..=2 {
+                    network.cut(1);
+                    turns.until("CONTROL: the keys to go with the link", || {
+                        heard.lock().unwrap().len() >= every.len()
+                    });
+                    assert_eq!(told(Delete), every, "loss {loss}, history {history}");
+                    turns.until("the members to be heard again", || {
+                        members[0].group_member_zids().len() == 2
+                    });
+                    turns.for_ms(2_000);
+                    assert_eq!(told(Put), every, "loss {loss}, history {history}");
                 }
                 for member in &members {
                     SessionDrive::close(&**member);
