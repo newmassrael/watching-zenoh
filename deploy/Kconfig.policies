@@ -4986,11 +4986,12 @@ choice WZ_POLICY_GROUP_JOIN_RULE
 	  whose resolutions or batch size changed is one the group can no longer read, and
 	  the group sends a KeepAlive in each keep-alive tick it sent nothing in. `zenoh`
 	  is zenoh's: a member's JOIN seeds nothing, another id, role, lease or offer of
-	  conduits than its admission's is one the group can no longer read, another
-	  node's JOIN at a member's address replaces the member, a full table turns a new
-	  node away before its terms are read, a node that offers no per-priority
-	  conduits ignores a JOIN that does, and the group sends only its JOINs. What
-	  becomes of a member the group can no longer read is `known-peer-mismatch`.
+	  conduits than its admission's is one the group can no longer read, a full table
+	  turns a new node away before its terms are read, a node that offers no
+	  per-priority conduits ignores a JOIN that does, and the group sends only its
+	  JOINs. What becomes of a member the group can no longer read is
+	  `known-peer-mismatch`. Under either, another node's JOIN at a member's address
+	  that leaves the group running replaces the member.
 	  The library is built with one value, which no session or document chooses.
 	  Upstream: Reads a member's JOIN against the JOIN that admitted it, and another
 	  id, role, lease or offer of conduits than the admission's fails the read
