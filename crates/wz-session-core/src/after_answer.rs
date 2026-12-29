@@ -439,10 +439,8 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             if !self.closed && !over(self.rooms & mask != 0, generation, rid) {
                 continue;
             }
-            match self.take_of(mask) {
-                Taken::Run(run) => return Some(run),
-                Taken::None => self.used &= !mask,
-                Taken::Waits => {}
+            if let Some(run) = self.take_of(mask) {
+                return Some(run);
             }
         }
         None
@@ -501,21 +499,17 @@ impl<P: SeqsGrow> AnswerWaits<P> {
     }
 
     /// Take a node's run for the query of the place `mask`: the node leaves the list with the last
-    /// query it waits for. One that puts is passed over while another has the turn.
-    fn take_of(&mut self, mask: u32) -> Taken {
+    /// query it waits for, and the place is free with the query's last node. One that puts is passed
+    /// over while another has the turn.
+    fn take_of(&mut self, mask: u32) -> Option<AfterRun> {
         let turnless = self.putting || self.link_runs();
-        let mut passed = Taken::None;
         let mut before: Option<&AfterAnswer> = None;
         let mut at = self.last;
         // SAFETY: a node in the list stands until it has run for each query it waits for
         // (`Self::keep`), and it waits for one while it is there.
         while let Some(node) = unsafe { at.as_ref() } {
             let waits = node.waits.get();
-            let turnless = node.puts() && turnless;
-            if turnless && waits & mask != 0 {
-                passed = Taken::Waits;
-            }
-            if turnless || waits & mask == 0 {
+            if node.puts() && turnless || waits & mask == 0 {
                 before = Some(node);
                 at = node.next.get();
                 continue;
@@ -533,9 +527,27 @@ impl<P: SeqsGrow> AnswerWaits<P> {
                 node.awaited
                     .store(node.number() & !CUT | cut, Ordering::Relaxed);
             }
-            return Taken::Run(node.taken());
+            let run = node.taken();
+            if !self.is_waited_for(mask) {
+                self.used &= !mask;
+            }
+            return Some(run);
         }
-        passed
+        None
+    }
+
+    /// Whether a node waits for the query of the place `mask`.
+    fn is_waited_for(&self, mask: u32) -> bool {
+        let mut at = self.last;
+        // SAFETY: a node in the list stands until it has run for each query it waits for
+        // (`Self::keep`), and it waits for one while it is there.
+        while let Some(node) = unsafe { at.as_ref() } {
+            if node.waits.get() & mask != 0 {
+                return true;
+            }
+            at = node.next.get();
+        }
+        false
     }
 }
 
@@ -788,16 +800,6 @@ impl<const WORDS: usize> PutStands<WORDS> {
     pub const fn took_before(&self) -> bool {
         self.resumes && self.took
     }
-}
-
-/// What a look for a node of one query found.
-enum Taken {
-    /// A node's run.
-    Run(AfterRun),
-    /// The query's nodes that wait still all put, and another has the turn.
-    Waits,
-    /// No node waits for the query.
-    None,
 }
 
 #[cfg(test)]
