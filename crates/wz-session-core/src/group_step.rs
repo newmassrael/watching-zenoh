@@ -122,6 +122,15 @@ impl OwnDues {
 /// What the holder of a group's session sends and runs beside the session's own messages, which
 /// the step asks at its fixed points.
 pub trait GroupHost<L: GroupLink + ?Sized> {
+    /// Whether what the holder sends of its own while a JOIN waits for its time
+    /// ([`crate::multicast_dispatch::JOIN_APART_MS`]) takes one ahead of it: a member met since the
+    /// last drops all else. Under a holder that does not, the JOIN leaves at the next step.
+    const JOINS_AHEAD: bool = false;
+    /// Whether a JOIN left between two steps, ahead of a send of the holder's: whether to every
+    /// member met by now, or one was met since. Asked once for each, before the step's own sends.
+    fn joined_beside(&mut self) -> Option<bool> {
+        None
+    }
     /// Offer the socket what it refused at an earlier step: whether it still holds some back, which
     /// the beacon waits behind (it advertises the numbers those datagrams carry).
     fn offer_held<R: MulticastStatsRecorder + ?Sized>(&mut self, link: &mut L, stats: &R) -> bool;
@@ -1035,6 +1044,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         if host.spent() {
             return Some(MulticastOutcome::IterationLimit);
         }
+        if let Some(to_all) = host.joined_beside() {
+            let dispatcher = table.exclusive(held);
+            dispatcher.note_joined(now, to_all);
+            self.answer_due_ms = dispatcher.join_due_ms();
+        }
         // The held due came: the deadlines are read anew at this step, the word marked as read so
         // a wait made meanwhile ends at no due already past. Before it nothing is read.
         let due_came = self.due.held().is_none_or(|due_ms| now >= due_ms);
@@ -1073,7 +1087,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             // its transport as having transmitted.
             let join = (beacon_due || let_go).then_some(params);
             if join.is_some() {
-                table.exclusive(held).note_joined(now);
+                table.exclusive(held).note_joined(now, true);
                 self.answer_due_ms = u64::MAX;
             }
             #[cfg(feature = "transport-keepalive")]
@@ -1191,7 +1205,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
         events: &mut E,
     ) where
-        L: ?Sized,
+        L: GroupLink + ?Sized,
+        H: GroupHost<L>,
         Q: GroupChains<MAX_PEERS, G, W2, Resume = P>,
         E: EventSink + ?Sized,
         G: TableGrowth,
@@ -1204,9 +1219,13 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // due under it.
         let events = Held::of(events);
         // A member met in the reads is answered with a JOIN at the next step, one for all of them,
-        // where the hand of its arrival sent none (`MulticastDispatcher::take_owed_join`), or once
-        // the last is old enough.
-        self.answer_due_ms = table.get(events.hold()).join_due_ms();
+        // where the hand of its arrival sent none (`MulticastDispatcher::take_owed_join`): once the
+        // last is old enough, under a holder whose own sends do not lose what they say by it.
+        self.answer_due_ms = match table.get(events.hold()).join_due_ms() {
+            u64::MAX => u64::MAX,
+            due_ms if H::JOINS_AHEAD => due_ms,
+            _ => 0,
+        };
         // What the reads brought, a member's lapse or a chain's deadline, may come before what was
         // held, as may the first of those the walk left. A datagram the socket keeps is read on at
         // once.
@@ -1641,6 +1660,8 @@ mod tests {
     struct Beacon;
 
     impl GroupHost<Wire> for Beacon {
+        // It sends nothing of its own.
+        const JOINS_AHEAD: bool = true;
         fn offer_held<R: MulticastStatsRecorder + ?Sized>(&mut self, _: &mut Wire, _: &R) -> bool {
             false
         }
