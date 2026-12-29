@@ -155,6 +155,9 @@ mod stand_ins {
     use super::super::teardown_after_the_peer::{answered, batch, opened, say, CLOSE};
     use super::*;
 
+    /// pico's `Z_CONGESTION_CONTROL_BLOCK`.
+    const CONGESTION_BLOCK: wz_capi_pico::qos::z_congestion_control_t = 1;
+
     /// The slot of the one endpoint a session here dials.
     fn dialled() -> u8 {
         LinkSlot::dial(0).expect("a build dials one endpoint").get()
@@ -212,7 +215,7 @@ mod stand_ins {
                         assert_eq!(copied, Z_OK);
                         let mut options: z_put_options_t = core::mem::zeroed();
                         z_put_options_default(&mut options);
-                        options.congestion_control = wz_capi_pico::qos::Z_CONGESTION_CONTROL_BLOCK;
+                        options.congestion_control = CONGESTION_BLOCK;
                         z_put(
                             z_session_loan(&session),
                             z_view_keyexpr_loan(&view),
