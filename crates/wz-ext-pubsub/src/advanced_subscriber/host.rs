@@ -1586,7 +1586,9 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
     }
 
     /// Declare `callback` a sample-miss listener of this subscriber, in a row of the table its
-    /// part holds: its name, or why it holds none ([`MissRefused`]).
+    /// part holds: its name, or why it holds none ([`MissRefused`]). What each publisher lost while
+    /// no listener stood, as the subscriber's own declaration hands a history on before one can, is
+    /// told to it from inside this call, once a publisher.
     pub fn declare_miss_callback(
         &self,
         callback: MissCallback,
@@ -1598,7 +1600,17 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         // A turn that never runs lets go of the callback with its closure.
         in_turn(self.engine(), row, |shared| {
             // SAFETY: in the column's turn, which alone reads and writes the table.
-            declared = Some(unsafe { shared.listeners.insert(callback) });
+            let name = unsafe { shared.listeners.insert(callback) };
+            let (stands, mut from) = (name.is_ok(), 0);
+            declared = Some(name);
+            // SAFETY: in the column's turn, no borrow of the state standing.
+            while let Some(miss) = stands
+                .then(|| unsafe { decide(shared, |state| state.next_untold(&mut from)) })
+                .flatten()
+            {
+                // SAFETY: as above.
+                unsafe { tell_miss(shared, miss, false) };
+            }
         });
         match declared {
             Some(Ok(name)) => Ok(name),
@@ -3044,7 +3056,8 @@ unsafe fn hand_run<E: SubscriberHost>(
         // SAFETY: the caller's.
         let (miss, goes) = unsafe { decide(shared, |state| state.lent_goes(&run)) };
         if let Some(miss) = miss {
-            tell_miss(shared, miss);
+            // SAFETY: the caller's.
+            unsafe { tell_miss(shared, miss, true) };
         }
         if goes {
             shared.hand_sample(sample);
@@ -3088,7 +3101,8 @@ unsafe fn hand_drain<E: SubscriberHost>(shared: &Shared<E>, drain: &mut Drain) {
     // SAFETY: the caller's.
     while let Some(out) = unsafe { decide(shared, |state| state.next_out(drain)) } {
         if let Some(miss) = out.miss {
-            tell_miss(shared, miss);
+            // SAFETY: the caller's.
+            unsafe { tell_miss(shared, miss, true) };
         }
         let Some(mut held) = shared.held() else {
             return;
@@ -3127,18 +3141,26 @@ unsafe fn place_jobs<E: SubscriberHost>(at: *const (), block: usize, jobs: NonNu
 }
 
 /// Tell `miss` to the listeners of the subscription's row, the program's and its host's alike, in
-/// its host's scope.
-fn tell_miss<E: SubscriberHost>(shared: &Shared<E>, miss: Miss) {
+/// its host's scope. While none stands it is kept for the next one declared, and counted lost where it
+/// is `new` and not one kept so before.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn tell_miss<E: SubscriberHost>(shared: &Shared<E>, miss: Miss, new: bool) {
     let event = MissEvent::of(miss);
     let event = core::ptr::from_ref(&event).cast::<c_void>();
+    let mut told = false;
     let mut tell = || {
-        // SAFETY: from a walk of the column, in its turn; each listener reads the `MissEvent` it
-        // is handed for its call alone.
-        unsafe { shared.listeners.tell(event) };
+        // SAFETY: the caller's; each listener reads the `MissEvent` it is handed for its call alone.
+        told = unsafe { shared.listeners.tell(event) };
     };
     match shared.scope {
         Some(scope) => scope(wz_session_core::thin_call::Step::new(&mut tell)),
         None => tell(),
+    }
+    if !told {
+        // SAFETY: the caller's.
+        unsafe { decide(shared, |state| state.keep_untold(miss, new)) };
     }
 }
 
