@@ -306,12 +306,31 @@ fn what_leaves_between_two_callbacks_is_not_sent_again_by_the_step() {
 #[cfg(wz_keeps_between)]
 #[test]
 fn the_first_put_after_a_silence_past_the_lease_is_heard() {
-    const LEASE_MS: u64 = 1_000;
+    /// The lease, the time between two JOINs and the silence, in milliseconds: one just past a
+    /// lease shorter than that time, whose next JOIN is far, and one past a lease of several such
+    /// times, whose JOIN is due with the first put.
+    const SILENCES: [((u64, u64), u64); 2] = [((1_000, 2_500), 1_100), ((10_000, 2_500), 11_000)];
     each_seed(|seed| {
-        for steps_first in [false, true] {
+        for ((terms, silent_ms), steps_first, after_last_send) in SILENCES
+            .into_iter()
+            .flat_map(|scene| [(scene, false), (scene, true)])
+            .flat_map(|(scene, first)| [(scene, first, false), (scene, first, true)])
+        {
             let sim = Sim::new(seed);
-            let own = member(&sim, 2, OWN, (LEASE_MS, 600_000), read_alone);
-            let other = member(&sim, 4, OTHER, (LEASE_MS, 600_000), |_| {});
+            let own = member(&sim, 2, OWN, terms, |policy| {
+                read_alone(policy);
+                #[cfg(feature = "keep-alive-after-send")]
+                if after_last_send {
+                    policy
+                        .select_keep_alive_pace(
+                            wz_session_core::policy::KeepAlivePace::AfterLastSend,
+                        )
+                        .expect("a build of keep-alive-after-send holds after-last-send");
+                }
+                #[cfg(not(feature = "keep-alive-after-send"))]
+                let _ = after_last_send;
+            });
+            let other = member(&sim, 4, OTHER, terms, |_| {});
             let _handed = sim.beside(&other);
             sim.reads_until(&own, "the members to know each other", || {
                 holds_it(&other) && own.group_member_zids() == [vec![OTHER; 4]]
@@ -321,7 +340,7 @@ fn the_first_put_after_a_silence_past_the_lease_is_heard() {
             subscribe(&other, OUT, move |_| {
                 into.fetch_add(1, Ordering::SeqCst);
             });
-            sim.advance_ms(2 * LEASE_MS);
+            sim.advance_ms(silent_ms);
             turn_beside();
             assert!(!holds_it(&other), "CONTROL: the lease ran out");
             if steps_first {

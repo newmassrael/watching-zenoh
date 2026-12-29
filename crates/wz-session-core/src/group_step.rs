@@ -3500,6 +3500,42 @@ mod tests {
         assert!(!dues(u64::MAX).may_be_let_go(&mine, 0, u64::MAX - 1));
     }
 
+    /// A tick of a group that keeps one tells of the lease no later than a member may let go of the
+    /// node: a lease past the send that began the longest silence its pace allows before the tick
+    /// ends, in every number of keep-alives a lease the pace takes. The CONTROL is the millisecond
+    /// before. Turned red by a judgement that waits longer than what the lease leaves past that
+    /// silence (`OwnDues::may_be_let_go`).
+    #[test]
+    fn a_group_that_keeps_a_tick_is_judged_let_go_of_no_later_than_its_lease_ends() {
+        use crate::policy::KeepAlivePace;
+        const LEASE_MS: u64 = 12_000;
+        let mut judged = 0;
+        for (pace, per_lease, silent) in [
+            (KeepAlivePace::Tick, 3, 2),
+            (KeepAlivePace::Tick, 4, 2),
+            (KeepAlivePace::AfterLastSend, 2, 1),
+            (KeepAlivePace::AfterLastSend, 4, 1),
+        ] {
+            let mut mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+            mine.lease_ms = LEASE_MS;
+            // A pace the build leaves out is no group's.
+            if mine.policy.select_keep_alive_pace(pace).is_err() {
+                continue;
+            }
+            judged += 1;
+            let interval_ms = LEASE_MS / per_lease;
+            let spoke_ms = 7_000;
+            let dues = OwnDues {
+                join_ms: 1_000_000,
+                alive_ms: spoke_ms + silent * interval_ms,
+            };
+            let ends_ms = spoke_ms + LEASE_MS;
+            assert!(!dues.may_be_let_go(&mine, interval_ms, ends_ms - 1));
+            assert!(dues.may_be_let_go(&mine, interval_ms, ends_ms));
+        }
+        assert!(judged >= 2, "CONTROL: the build's pace was judged");
+    }
+
     /// A group whose steps come late, each by less than a tick, beacons and ends its ticks where one
     /// stepped on time does, so each of its leases holds as many KeepAlives as the lease is divided
     /// by: a member that counts whole leases finds none short. The leases are counted from the
