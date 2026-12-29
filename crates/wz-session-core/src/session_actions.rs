@@ -4455,6 +4455,43 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
     fn end_answer(&self, opened: bool) {
         ResponseSink::end_burst(self, opened)
     }
+    // The declaration a key is told by first and the reply that names it leave in the answer's
+    // frame, in that order. A key told on no link of another form: the reply's maker writes it
+    // whole.
+    #[cfg(all(
+        feature = "keyexpr-declare-on-use",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    fn send_reply_on_own_key(
+        &self,
+        kind: DeclaredKind,
+        id: u64,
+        key: crate::named_key::NamedKey<'_>,
+        complete: bool,
+        interest_id: u64,
+    ) -> Option<crate::response_sink::ReplySent> {
+        if key.wire().id() == 0 || !self.declares_on_use() {
+            return None;
+        }
+        #[cfg(feature = "reply-egress-gate")]
+        if self.answer_refused(kind.judged_arm(), Some(key.text())) {
+            return Some(Ok(()));
+        }
+        let named = self.named_on_link(key);
+        let (mapping_id, suffix) = (named.wire().id(), named.wire().suffix());
+        if mapping_id == 0 {
+            return None;
+        }
+        let reply = kind.declared(id, mapping_id, suffix, complete);
+        let written = reply
+            .written_as(self.declare_form())
+            .in_interest(Some(interest_id));
+        Some(self.dispatch_written(written, None))
+    }
     // The reply is written into the lent slot by the one writer of the declarations a link and a
     // group send (`LentDeclaration::TokenReply`), at the declare QoS.
     #[cfg(feature = "liveliness-token")]

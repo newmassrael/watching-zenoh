@@ -236,7 +236,8 @@ fn a_peer_tells_a_client_a_key_it_asked_for_just_before_its_first_put() {
 /// answers its Interest, and the put that follows names its key by the same one. CONTROL: under
 /// `zenoh-pico`'s value, whose rule the entity's own door states, the subscriber is named as its
 /// caller named it, whole. Turned red by an entity declared by its text with the policy not read
-/// (`KeyStated::ruled` in `Session::declare_entity_on_links`).
+/// (`KeyStated::ruled` in `Session::declare_entity_on_links`), or by an answer that names each
+/// entity whole (`LinkAnswer::on_own_key`).
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_client_that_asks_is_told_the_key_an_entity_was_declared_on_before_the_link() {
