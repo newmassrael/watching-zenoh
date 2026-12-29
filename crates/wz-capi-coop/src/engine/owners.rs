@@ -765,6 +765,11 @@ pub(crate) trait PooledSession: Send + Sync {
     #[cfg(any(test, feature = "callback-waits", wz_replies_wait))]
     fn shared_buffers(&self) -> Option<usize>;
 
+    /// Read on the session's links whose faces the pool holds, their input kept for the turns of
+    /// their faces and handed to nobody (`OwnerPool::read_others_on`).
+    #[cfg(wz_reads_on)]
+    fn read_on(&self);
+
     /// A wait an owner counted for the session's faces (`OwnedRun::waiting`) is over with no
     /// turn of them to count it: the owner holds none of them any more.
     #[cfg(test)]
@@ -795,6 +800,8 @@ enum PoolCall<'a> {
     NowUs(&'a mut u64),
     #[cfg(any(test, feature = "callback-waits", wz_replies_wait))]
     SharedBuffers(&'a mut Option<usize>),
+    #[cfg(wz_reads_on)]
+    ReadOn,
     #[cfg(test)]
     WaitEnded,
 }
@@ -828,6 +835,8 @@ unsafe fn calls<S: PooledSession>(session: NonNull<()>, call: PoolCall<'_>) {
         PoolCall::NowUs(now_us) => *now_us = S::now_us(session),
         #[cfg(any(test, feature = "callback-waits", wz_replies_wait))]
         PoolCall::SharedBuffers(shared) => *shared = S::shared_buffers(session),
+        #[cfg(wz_reads_on)]
+        PoolCall::ReadOn => S::read_on(session),
         #[cfg(test)]
         PoolCall::WaitEnded => S::wait_ended(session),
     }
@@ -947,6 +956,13 @@ impl Reach {
         let mut shared = None;
         self.call(PoolCall::SharedBuffers(&mut shared));
         shared
+    }
+
+    /// [`PooledSession::read_on`], in the span the session was opened in.
+    #[cfg(wz_reads_on)]
+    fn read_on(&self) {
+        let opener = &self.owners().opener;
+        opener.in_scope(|| self.call(PoolCall::ReadOn));
     }
 
     /// [`PooledSession::wait_ended`].
@@ -1710,6 +1726,27 @@ impl OwnerPool {
     #[cfg(wz_replies_wait)]
     pub(crate) fn none_left_to_read(&'static self) -> bool {
         (0..self.places().len()).all(|member| !self.alive(member) || self.blocked(member))
+    }
+
+    /// Have every session of the pool's but `session` read its links on, for a wait of `session`'s that
+    /// left no owner to read them (`Self::none_left_to_read`): each once, in the order of its number,
+    /// called with the pool's lock let go of.
+    #[cfg(wz_reads_on)]
+    pub(crate) fn read_others_on(&'static self, session: usize) {
+        let mut from = 0;
+        loop {
+            let next = self.lock().and_then(|state| {
+                let others = seated(&state)
+                    .filter(|(_, seat)| seat.session != session && seat.number >= from);
+                let first = others.min_by_key(|(_, seat)| seat.number);
+                first.map(|(reach, seat)| (reach.clone(), seat.number))
+            });
+            let Some((reach, number)) = next else {
+                return;
+            };
+            reach.read_on();
+            from = number.saturating_add(1);
+        }
     }
 
     /// [`Self::mark_here`] for a callback of the program's, a refusal named with how many may wait.
@@ -3118,6 +3155,9 @@ mod tests {
         spans: wz_host_sync::Mutex<Vec<Option<tracing::span::Id>>>,
         /// The receive buffers its links share, fewer than its faces; `0` where each has one.
         shared_buffers: AtomicUsize,
+        /// How often it was asked to read its links on (`PooledSession::read_on`).
+        #[cfg(wz_reads_on)]
+        read_on: AtomicUsize,
     }
 
     impl Fake {
@@ -3140,6 +3180,8 @@ mod tests {
                 owed_threads: Mutex::new(Vec::new()),
                 clock_us: AtomicU64::new(Self::HOST),
                 spans: wz_host_sync::Mutex::new(Vec::new()),
+                #[cfg(wz_reads_on)]
+                read_on: AtomicUsize::new(0),
                 shared_buffers: AtomicUsize::new(0),
             };
             Shared::try_boxed(fake).unwrap_or_else(|_| panic!("the heap holds a session"))
@@ -3274,6 +3316,11 @@ mod tests {
         fn shared_buffers(&self) -> Option<usize> {
             let buffers = self.shared_buffers.load(Ordering::SeqCst);
             (buffers != 0).then_some(buffers)
+        }
+
+        #[cfg(wz_reads_on)]
+        fn read_on(&self) {
+            self.read_on.fetch_add(1, Ordering::SeqCst);
         }
 
         fn wait_ended(&self) {
@@ -4083,6 +4130,45 @@ mod tests {
             drop(held.pop());
             assert!(!pool.none_left_to_read(), "{width} wide, one let go of");
         }
+    }
+
+    /// A wait that left no owner to read has each of the pool's other sessions read its links on, once
+    /// an ask, and not its own, whose links it reads itself. The CONTROL is that a session taken out of
+    /// the pool is asked no more. Turned red by a session of the pool passed over, whose links nobody
+    /// reads for as long as the wait lasts (`OwnerPool::read_others_on`).
+    #[cfg(wz_reads_on)]
+    #[test]
+    fn a_wait_that_leaves_no_owner_reads_the_other_sessions_on() {
+        use super::{seat_run, unlink_unneeded, unmarked};
+        let pool = pool(1);
+        let sessions = [(); 4].map(|()| Fake::new());
+        for session in &sessions {
+            let reach = || Some(Reach::of(session.clone()));
+            assert!(seat_run(
+                &mut pool.lay().lock(),
+                session.at(),
+                RUN,
+                HoldSession::new(&reach),
+                &session.owners
+            ));
+        }
+        let asked = || {
+            let asks = sessions.each_ref();
+            asks.map(|session| session.read_on.load(Ordering::SeqCst))
+        };
+        pool.read_others_on(sessions[1].at());
+        assert_eq!(asked(), [1, 0, 1, 1]);
+        pool.read_others_on(sessions[3].at());
+        assert_eq!(asked(), [2, 1, 2, 1]);
+        let gone = {
+            let mut state = pool.lay().lock();
+            unmarked(&mut state, |session, _| session == sessions[0].at());
+            unlink_unneeded(&mut state)
+        };
+        assert!(gone.is_some(), "CONTROL: a session left the pool");
+        drop(gone);
+        pool.read_others_on(sessions[3].at());
+        assert_eq!(asked(), [2, 2, 3, 1]);
     }
 
     /// The wait that would hold the last of the receive buffers a session's links share is refused,
@@ -4996,6 +5082,9 @@ mod tests {
             fn shared_buffers(&self) -> Option<usize> {
                 None
             }
+
+            #[cfg(wz_reads_on)]
+            fn read_on(&self) {}
 
             fn wait_ended(&self) {}
         }
