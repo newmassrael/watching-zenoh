@@ -6714,6 +6714,80 @@ mod alive_now {
         });
     }
 
+    /// A token a node holds in the group and at the end of a link answers a get once, whether the get
+    /// asks the link (a peer) or reads what the session knows of it (a client). The node is two
+    /// sessions of one zid, one in the group and one at the end of the link, whose first entity is the
+    /// token. The CONTROLs are the one id, the link's own token, and another member's token on the same
+    /// key, handed for itself. Turned red by a get that keeps nothing of what it was handed
+    /// (`Dispatch::admit_token`). Run under each seed of `SEEDS`, the clock standing still.
+    #[cfg(all(feature = "multicast-beside-unicast", feature = "listen"))]
+    #[test]
+    fn a_token_a_node_holds_in_a_group_and_at_a_link_answers_a_get_once() {
+        use crate::tests::sim::{Sim, SESSION_HOST};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{client_config, config_zid, listened};
+        use std::net::{IpAddr, Ipv4Addr};
+        use wz_session_core::WhatAmI;
+        const SHARED: &str = "demo/now/shared";
+        const OF_LINK: &str = "demo/now/link";
+        const NODE: u8 = 0xc5;
+        fn say<L: crate::CoopLinks + 'static, C: wz_runtime_coop::ClockSource + Clone + 'static>(
+            engine: &crate::Session<L, C>,
+            key: &str,
+        ) -> u32 {
+            let token = engine
+                .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+                .expect("the engine has liveliness");
+            engine.entity_id_of(token.id)
+        }
+        super::super::sim::each_seed(|seed| {
+            for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+                let sim = Sim::new(seed);
+                let session = open_member_under(
+                    &sim,
+                    SESSION_HOST,
+                    0xa1,
+                    |config| config.set_listen(vec![format!("tcp/{SESSION_HOST}:0")]),
+                    |_| {},
+                );
+                let endpoint = listened(&session).pop().expect("one port is bound");
+                let _turned = sim.beside(&session);
+                let at = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+                let member = open_member_under(&sim, at(5), NODE, |_| {}, |_| {});
+                let _member_turned = sim.beside(&member);
+                let another = open_member_under(&sim, at(7), 0xd7, |_| {}, |_| {});
+                let _another_turned = sim.beside(&another);
+                let link = sim.open_ip_on(
+                    at(6),
+                    client_config()
+                        .with(|config| crate::CoopConfig {
+                            zid: config_zid(NODE),
+                            whatami,
+                            ..config
+                        })
+                        .dial(vec![endpoint]),
+                );
+                let _link_turned = sim.beside(&link);
+                let of_member = say(&member, SHARED);
+                assert_eq!(say(&link, SHARED), of_member, "CONTROL: one id");
+                say(&link, OF_LINK);
+                say(&another, SHARED);
+                sim.turns_until("the two members and the link", || {
+                    session.group_member_zids().len() == 2 && session.faces_up() == 1
+                });
+                sim.turns_to_rest();
+                let (issued, leg) = ask(&session, "demo/now/**", 0, None);
+                assert!(issued.is_ok(), "{whatami:?}: {issued:?}");
+                sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+                assert_eq!(keys(&leg), [OF_LINK, SHARED, SHARED], "{whatami:?}");
+                SessionDrive::close(&*link);
+                SessionDrive::close(&*another);
+                SessionDrive::close(&*member);
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
     /// Members that ask at once are each answered by the others alone: every one of them hears the
     /// answers to every Interest, and each has drawn the same id for its own. Turned red by a get
     /// asked under the id as the session drew it, or an answer read by it
