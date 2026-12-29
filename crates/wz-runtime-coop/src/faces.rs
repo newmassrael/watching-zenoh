@@ -6131,6 +6131,20 @@ impl<
         }
     }
 
+    /// The node the face at `at` stands by for while another face holds it, the dial role's or one
+    /// added to an endpoint; `None` for a face that does not stand by.
+    #[cfg(feature = "listen")]
+    pub fn stands_by_for<P: FacePlaces<K, N>>(&self, faces: &P, at: usize) -> Option<SessionZid> {
+        let life = &faces.face(at)?.life;
+        if life.phase() != LinkPhase::Held {
+            None
+        } else if life.role() == LinkRole::Dial {
+            self.stood_by
+        } else {
+            life.stood_by().map(|(node, _)| node)
+        }
+    }
+
     /// The face at `at`, numbered `id`, whose link ended in `phase` at a node another face holds,
     /// stands by for that node, where it is one added to an endpoint and stays
     /// ([`UnicastLink::stays_beside`]): kept in its own life, as each such face stands by for a

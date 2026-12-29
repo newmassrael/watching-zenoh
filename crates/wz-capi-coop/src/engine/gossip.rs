@@ -288,6 +288,13 @@ impl SessionGossip {
         self.table.table().told_by(face)
     }
 
+    /// Whether a dial of this gossip to the node `who` names is under way, or is to go on at its
+    /// next locator.
+    pub(super) fn dials(&self, who: &GossipFace) -> bool {
+        who.zid()
+            .is_some_and(|zid| self.dialling.iter().any(|dial| dial.zid == *zid))
+    }
+
     /// The number of the session's own entry in its lists: the router made for the session numbers its
     /// own after it (`FaceRouter::number_lists_after`).
     #[cfg(feature = "router")]

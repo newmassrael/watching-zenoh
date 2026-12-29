@@ -10483,6 +10483,11 @@ struct UpFacts {
     /// its faces hands it the face as the link comes up, which is then.
     #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
     declared_to: bool,
+    /// Whether the session's gossip was dialling the link's peer as the link came up, whichever
+    /// end made it: an open waits for what that node tells as for one its own dial reached
+    /// (`AddedFaces::connectors_up`).
+    #[cfg(feature = "gossip")]
+    gossip_dials: bool,
     /// The link's generation, which the queries it carries are answered under: how an answer
     /// finds its link without a lend of it.
     #[cfg(feature = "queryable")]
@@ -10603,6 +10608,8 @@ impl UpFacts {
             accepted: actions.link_accepted(),
             #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             declared_to: false,
+            #[cfg(feature = "gossip")]
+            gossip_dials: false,
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(feature = "negotiated-axes")]
@@ -17895,6 +17902,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.note_besides_up(role);
         #[cfg(feature = "gossip")]
         if let (Some(id), Some(who)) = (self.faces.get(at).map(|place| place.id), gossip_identity) {
+            // Read before the gossip is told, which waits for a dial to the node no longer.
+            if self
+                .engine
+                .gossip
+                .as_ref()
+                .is_some_and(|gossip| gossip.dials(&who))
+            {
+                let place = self.engine.transport.links.face_mut(&mut self.faces, at);
+                if let Some(facts) = place.and_then(|place| place.facts.get_mut()) {
+                    facts.gossip_dials = true;
+                }
+            }
             self.engine.gossip_face_up(id, &who);
         }
         // The one link's first turn goes through its wire, which the read takes with the link's
@@ -21459,19 +21478,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a face the session dialled to its own endpoint in `row` has a link that is up, whose
-    /// handshake has completed: the dial role's, or one dialled beside it. What an open that waits
-    /// for the endpoints it connects behind it asks of each.
+    /// handshake has completed: the dial role's, or one dialled beside it. One that stands by for
+    /// its node counts as up where the link another face holds to the node is. What an open that
+    /// waits for the endpoints it connects behind it asks of each.
     pub fn endpoint_up(&self, row: usize) -> bool {
         use wz_session_core::link_life::LinkRole;
         self.live().is_some_and(|core| {
-            core.0.faces.placed().any(|(_, place)| {
+            #[cfg(feature = "listen")]
+            let held_up = |at| core.0.holder_up(at);
+            // A session that takes no link off a port has no other face to hold a node.
+            #[cfg(not(feature = "listen"))]
+            let held_up = |_: usize| false;
+            core.0.faces.placed().any(|(at, place)| {
                 let life = &place.life;
                 let dialled = match life.role() {
                     LinkRole::Dial => life.endpoint_row() == row,
                     LinkRole::Added { row: added } => usize::from(added) == row,
                     LinkRole::Taken | LinkRole::Attached => false,
                 };
-                dialled && FaceRec::facts(place).is_some()
+                dialled && (FaceRec::facts(place).is_some() || held_up(at))
             })
         })
     }
@@ -35571,6 +35596,8 @@ mod up_facts_tests {
             accepted: false,
             #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             declared_to: false,
+            #[cfg(feature = "gossip")]
+            gossip_dials: false,
             #[cfg(feature = "queryable")]
             generation: 0,
             #[cfg(feature = "negotiated-axes")]
