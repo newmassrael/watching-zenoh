@@ -722,6 +722,21 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         Err(crate::AfterRefused::Over)
     }
 
+    /// Give up the answer to the query `row` names before its end: it takes no reply from here, and its
+    /// requester is told an error before the Final. The provided answer does nothing, of an engine that
+    /// tells of no room.
+    #[cfg(feature = "replay-cache")]
+    fn give_up_answer(&self, _row: crate::QueryRow) {}
+
+    /// Call `answers`, which goes on with the answer to the query `row` names, kept by its caller, as a
+    /// queryable's callback answers one: what waits for a query ([`Self::after_answer`]) is run once
+    /// `answers` returned and not from inside a reply of it, so `answers` may hold a lock such a run
+    /// takes. The provided answer makes the call alone, of an engine that keeps nothing of the sort.
+    #[cfg(feature = "replay-cache")]
+    fn answer_kept(&self, _row: crate::QueryRow, answers: &mut dyn FnMut()) {
+        answers();
+    }
+
     /// Have `node` stand for the link the query `row` names came by
     /// ([`AfterLink`](crate::AfterLink)): while it does, the puts through the write filter `filter` left to
     /// the node (`WriteAsks::left_to_nodes`) pass that link over, and one its run makes goes there alone and answers
