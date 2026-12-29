@@ -11,7 +11,7 @@
 use core::ffi::CStr;
 use core::fmt;
 
-use crate::channel::TlsError;
+use crate::channel::{self, TlsError};
 use crate::ffi;
 
 /// A certificate of an algorithm this build does not read: which of those presented, and the
@@ -22,11 +22,7 @@ pub struct Unread(ffi::Unread);
 impl Unread {
     /// The first certificate of `pem` that is one, for a chain or roots the library refused.
     pub fn of_pem(pem: &CStr) -> Option<Self> {
-        let pem = pem.to_bytes_with_nul();
-        let mut unread = ffi::Unread::default();
-        // SAFETY: a NUL-terminated buffer read for its length, and a place for the answer.
-        unsafe { ffi::wz_tls_pem_unread(pem.as_ptr(), pem.len(), &mut unread) };
-        Self::found(unread)
+        Self::found(channel::unread_in(pem))
     }
 
     fn found(unread: ffi::Unread) -> Option<Self> {
@@ -109,18 +105,12 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// The refusal the handshake of the session `raw` ended with where it failed with `error`;
-    /// `None` for a failure of another kind: the stream's end, or memory.
-    ///
-    /// # Safety
-    /// `raw` is a live session.
-    pub(crate) unsafe fn of(raw: *const ffi::Session, error: TlsError) -> Option<Self> {
+    /// The refusal a handshake ended with that failed with `error`, its session having read
+    /// `seen` last; `None` for a failure of another kind: the stream's end, or memory.
+    pub(crate) fn of(error: TlsError, seen: &ffi::Refused) -> Option<Self> {
         let TlsError::Code(code) = error else {
             return None;
         };
-        let mut seen = ffi::Refused::default();
-        // SAFETY: a live session, and a place for the answer.
-        unsafe { ffi::wz_tls_session_refused(raw, &mut seen) };
         let unread = Unread::found(seen.unread).map(Self::Unread);
         match code {
             ffi::SSL_FATAL_ALERT_MESSAGE => u8::try_from(seen.alert).ok().map(Self::Alert),

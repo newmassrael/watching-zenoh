@@ -69,6 +69,16 @@ fn check(rc: c_int) -> Result<c_int, TlsError> {
     }
 }
 
+/// The first certificate of `pem` the library reads no algorithm of (`crate::refusal::Unread`).
+#[cfg(feature = "vendored")]
+pub(crate) fn unread_in(pem: &CStr) -> ffi::Unread {
+    let pem = pem.to_bytes_with_nul();
+    let mut unread = ffi::Unread::default();
+    // SAFETY: a NUL-terminated buffer read for its length, and a place for the answer.
+    unsafe { ffi::wz_tls_pem_unread(pem.as_ptr(), pem.len(), &mut unread) };
+    unread
+}
+
 /// Start the library: every Mbed TLS allocation from here on comes from `arena`, and PSA Crypto
 /// is initialised. Once per program; a second call is [`TlsError::State`].
 pub fn start(arena: &'static mut [u8]) -> Result<(), TlsError> {
@@ -1059,8 +1069,10 @@ impl<'id, T: Handed> Session<'id, T> {
     /// Why the handshake that just failed with `error` ended, where one end refused the other.
     #[cfg(feature = "vendored")]
     pub(crate) fn refusal(&self, error: TlsError) -> Option<crate::refusal::Refusal> {
-        // SAFETY: a live session.
-        unsafe { crate::refusal::Refusal::of(self.raw.as_ptr(), error) }
+        let mut seen = ffi::Refused::default();
+        // SAFETY: a live session, and a place for the answer.
+        unsafe { ffi::wz_tls_session_refused(self.raw.as_ptr(), &mut seen) };
+        crate::refusal::Refusal::of(error, &seen)
     }
 
     /// The zid of the key the peer's certificate carries, once the handshake is done.
