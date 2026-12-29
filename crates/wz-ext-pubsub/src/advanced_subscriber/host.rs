@@ -411,17 +411,22 @@ impl<E: SubscriberHost> Shared<E> {
         }
     }
 
-    /// Add `lost` to the count of the samples lost that no miss listener is told of, where the
-    /// host lent one; it stops at its greatest value.
-    // Out of line: every loss a walk, a keep and a recovery counts goes through this one body.
+    /// Take from the machine the samples it lost that no miss listener is told of, and add them to
+    /// the count its host lent, where it lent one; that stops at its greatest value.
+    ///
+    /// # Safety
+    /// As [`decide`]'s.
+    // Out of line: every step of the machine ends in this one body.
     #[inline(never)]
-    fn count_losses(&self, lost: u64) {
-        let Some(at) = self.losses.0 else {
-            return;
-        };
+    unsafe fn count_losses(&self) {
+        // SAFETY: the caller's: the state's one borrow, for this line alone.
+        let lost = unsafe { &mut *self.state.get() }.take_unattributed_losses();
         if lost == 0 {
             return;
         }
+        let Some(at) = self.losses.0 else {
+            return;
+        };
         // SAFETY: the host keeps the count until the part is dropped (`LentCore::new`).
         let count = unsafe { at.as_ref() };
         let _ = count.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
@@ -1828,13 +1833,14 @@ fn asked<'a, E: SubscriberHost>(
 fn issue_get<E: SubscriberHost>(
     shared: &Shared<E>,
     keyexpr: &str,
-    query: &QueryAsk<'_>,
+    query: QueryAsk<'_>,
     finish: Finish,
 ) -> Asked {
     let Some(engine) = E::upgrade(&shared.engine) else {
         return Asked::Done;
     };
     let part = shared.place();
+    let to_one = query.target_peer.is_some();
     // SAFETY: the context is the part, which the engine holds for the get, its column owning it,
     // until the get's end has run; a call reads the part through a shared borrow, which it admits
     // from any thread, and takes no lock the engine holds as it calls.
@@ -1844,7 +1850,7 @@ fn issue_get<E: SubscriberHost>(
         &wz_capi_port::GetOrder::plain(
             keyexpr,
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(*query),
+            wz_capi_port::GetOf::Query(query),
         ),
         None,
         callback,
@@ -1857,7 +1863,7 @@ fn issue_get<E: SubscriberHost>(
             Asked::Nobody
         }
         // An engine that asks no one node by its name.
-        Err(_) if query.target_peer.is_some() => Asked::Nobody,
+        Err(_) if to_one => Asked::Nobody,
         _ => Asked::Done,
     }
 }
@@ -1891,23 +1897,35 @@ type FixedKey = FixedText<{ caps::MAX_KEYEXPR_BYTES }>;
 // A key is written in `key`, where its holder keeps it, and never returned: a key's room is not
 // copied on the way (R4800).
 
-/// The key of the startup get, `<base>/@adv/**`, written in `key`.
-fn history_key(key: &mut FixedKey, base: &str) {
-    key.clear();
-    crate::advanced_ke::write_history_get_ke(key, base);
-}
-
-/// The key of a get of one source's cache, `<base>/@adv/*/<zid>/<eid>/**`, the zid in
-/// `contract`'s text, written in `key`.
-fn recovery_key(
-    key: &mut FixedKey,
+/// The key `on` names of a subscriber of `base`, its zids in `contract`'s text: written in `key`,
+/// but for a token's own, which is lent already. An error for one longer than a session stores.
+fn get_key<'k>(
+    key: &'k mut FixedKey,
     contract: AdvancedContract,
     base: &str,
-    zid: &[u8],
-    eid: Option<u32>,
-) {
-    key.clear();
-    crate::advanced_ke::write_recovery_get_ke(key, contract, base, zid, eid);
+    on: GetOn<'k>,
+) -> Result<&'k str, wz_session_core::text_out::Overflow> {
+    use crate::advanced_ke::{write_history_get_ke, write_node_get_ke, write_recovery_get_ke};
+    // The one source whose cache is asked, by its zid and its entity id where it has one.
+    let source = match on {
+        GetOn::Token(keyexpr) => return Ok(keyexpr),
+        GetOn::Again {
+            source,
+            whole: true,
+            ..
+        } => {
+            write_node_get_ke(key, contract, base, source.node());
+            return key.finish();
+        }
+        GetOn::Source(zid, eid) => Some((zid, Some(eid))),
+        GetOn::Again { source, .. } => Some((source.node(), source.eid())),
+        GetOn::History | GetOn::Peer(_) => None,
+    };
+    match source {
+        Some((zid, eid)) => write_recovery_get_ke(key, contract, base, zid, eid),
+        None => write_history_get_ke(key, base),
+    }
+    key.finish()
 }
 
 /// Where a get of the subscriber is asked, as data: the key every get's one path writes or
@@ -1921,7 +1939,7 @@ enum GetOn<'a> {
     Source(&'a [u8], u32),
     /// A late publisher's token's own key expression, the one its cache queryable is declared on.
     Token(&'a str),
-    /// The startup get's key, asked of the node a link reaches alone ([`addressed`]).
+    /// The startup get's key, asked of the node a link reaches alone.
     Peer(SessionZid),
     /// A source's history once more, its cache's alone where a get of its own ran out of time and
     /// every cache of its node, `<base>/@adv/*/<zid>/**`, where one of every publisher's did
@@ -1932,17 +1950,6 @@ enum GetOn<'a> {
         whole: bool,
         to: Option<SessionZid>,
     },
-}
-
-/// `query` addressed to `peer` alone, over the link that reaches it: a node no link reaches is
-/// asked nothing, and the get ends at once.
-fn addressed(query: QueryAsk<'_>, peer: SessionZid) -> QueryAsk<'_> {
-    QueryAsk {
-        allowed_destination: Locality::Remote,
-        target_peer: Some(peer),
-        node_fallback: NodeFallback::Nothing,
-        ..query
-    }
 }
 
 /// Ask one get of the subscriber: on the key `on` names, with `parameters`, running `finish` when
@@ -1960,40 +1967,19 @@ fn ask<E: SubscriberHost>(
 ) -> Asked {
     // Written where this call keeps it, for the two keys the subscriber derives.
     let mut key = FixedKey::new();
-    let keyexpr = match on {
-        GetOn::History | GetOn::Peer(_) => {
-            history_key(&mut key, shared.base());
-            key.finish()
-        }
-        GetOn::Source(zid, eid) => {
-            recovery_key(&mut key, shared.contract, shared.base(), zid, Some(eid));
-            key.finish()
-        }
-        GetOn::Again { source, whole, .. } => {
-            let (contract, base, zid) = (shared.contract, shared.base(), source.node());
-            if whole {
-                crate::advanced_ke::write_node_get_ke(&mut key, contract, base, zid);
-            } else {
-                recovery_key(&mut key, contract, base, zid, source.eid());
-            }
-            key.finish()
-        }
-        GetOn::Token(keyexpr) => Ok(keyexpr),
+    let Ok(keyexpr) = get_key(&mut key, shared.contract, shared.base(), on) else {
+        finish_get(shared, finish);
+        return Asked::Done;
     };
-    match keyexpr {
-        Ok(keyexpr) => {
-            let query = asked(shared, parameters, timeout_ms);
-            let query = match on {
-                GetOn::Peer(peer) | GetOn::Again { to: Some(peer), .. } => addressed(query, peer),
-                _ => query,
-            };
-            issue_get(shared, keyexpr, &query, finish)
-        }
-        Err(_) => {
-            finish_get(shared, finish);
-            Asked::Done
-        }
+    let mut query = asked(shared, parameters, timeout_ms);
+    if let GetOn::Peer(peer) | GetOn::Again { to: Some(peer), .. } = on {
+        // Of that node alone, over the link that reaches it: a node no link reaches is asked nothing,
+        // and the get ends at once.
+        query.allowed_destination = Locality::Remote;
+        query.target_peer = Some(peer);
+        query.node_fallback = NodeFallback::Nothing;
     }
+    issue_get(shared, keyexpr, query, finish)
 }
 
 /// Ask for a history on the key `on` names, under the bounds of the subscriber's history. It is
@@ -2526,32 +2512,18 @@ unsafe fn ask_recovery<E: SubscriberHost>(
                 }
             }
         }
+        // The count of its asking is given back, and what the source holds back goes on where no
+        // other get of it is out.
         // SAFETY: the caller's.
-        match unsafe { end_recovery(shared, tag) } {
+        let next = unsafe {
+            let mut run = decide(shared, |state| state.recovery_ended(tag));
+            hand_rest(shared, &mut run)
+        };
+        match next {
             Some(next) => (request, timeout_ms) = (next, shared.timeout_ms),
             None => return refused,
         }
     }
-}
-
-/// Give back one count of the gets of the source `tag` names, and hand on what it holds back where
-/// none is left. The recovery its first hole nobody asked for is owed is the answer.
-///
-/// # Safety
-/// As [`decide`]'s.
-unsafe fn end_recovery<E: SubscriberHost>(
-    shared: &Shared<E>,
-    tag: SourceTag,
-) -> Option<RecoveryRequest> {
-    // SAFETY: the caller's.
-    let mut run = unsafe { decide(shared, |state| state.recovery_ended(tag)) };
-    if let Some(mut drain) = run.then() {
-        // SAFETY: the caller's.
-        unsafe { hand_drain(shared, &mut drain) };
-    }
-    let tag = run.ask_after()?;
-    // SAFETY: the caller's.
-    unsafe { decide(shared, |state| state.recovery_after(tag)) }
 }
 
 /// Whether the engine tells the column of a node it comes to reach.
@@ -2621,13 +2593,6 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
                     room = RoomWord::None;
                 }
             }
-            // SAFETY: the caller's.
-            Owed::Over(tag) => {
-                if let Some(request) = unsafe { end_recovery(shared, tag) } {
-                    // SAFETY: the caller's.
-                    unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
-                }
-            }
             Owed::Node(tag, nodes, left) => {
                 let by = now.saturating_add(u64::from(left));
                 let waits = E::upgrade(&shared.engine)
@@ -2637,9 +2602,18 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
                     room = RoomWord::None;
                 }
             }
-            Owed::Unanswered(tag) => {
+            Owed::Over(tag) | Owed::Unanswered(tag) => {
+                let told = matches!(owed, Owed::Unanswered(_));
                 // SAFETY: the caller's.
-                let run = unsafe { decide(shared, |state| state.unanswered(tag)) };
+                let run = unsafe {
+                    decide(shared, |state| {
+                        if told {
+                            state.unanswered(tag)
+                        } else {
+                            state.recovery_ended(tag)
+                        }
+                    })
+                };
                 // SAFETY: the caller's.
                 unsafe { hand_run(shared, run, None, now) };
             }
@@ -2847,10 +2821,9 @@ unsafe fn decide<E: SubscriberHost, R>(
     step: impl FnOnce(&mut State) -> R,
 ) -> R {
     // SAFETY: the caller's: this is the state's one borrow, for the step alone.
-    let state = unsafe { &mut *shared.state.get() };
-    let decided = step(state);
-    let lost = state.take_unattributed_losses();
-    shared.count_losses(lost);
+    let decided = step(unsafe { &mut *shared.state.get() });
+    // SAFETY: the caller's; the step's borrow ended with it.
+    unsafe { shared.count_losses() };
     decided
 }
 
@@ -2882,17 +2855,30 @@ unsafe fn hand_run<E: SubscriberHost>(
             shared.hand_sample(sample);
         }
     }
+    // SAFETY: the caller's.
+    if let Some(request) = unsafe { hand_rest(shared, &mut run) } {
+        // SAFETY: the caller's.
+        unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
+    }
+}
+
+/// Hand on the records `run` lets go last, and answer the recovery its source is owed then.
+///
+/// # Safety
+/// As [`decide`]'s.
+// Out of line: a step's hand-on and a recovery that ended as it was asked end by this one body.
+#[inline(never)]
+unsafe fn hand_rest<E: SubscriberHost>(
+    shared: &Shared<E>,
+    run: &mut Run,
+) -> Option<RecoveryRequest> {
     if let Some(mut drain) = run.then() {
         // SAFETY: the caller's.
         unsafe { hand_drain(shared, &mut drain) };
     }
-    if let Some(tag) = run.ask_after() {
-        // SAFETY: the caller's.
-        if let Some(request) = unsafe { decide(shared, |state| state.recovery_after(tag)) } {
-            // SAFETY: the caller's.
-            unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
-        }
-    }
+    let tag = run.ask_after()?;
+    // SAFETY: the caller's.
+    unsafe { decide(shared, |state| state.recovery_after(tag)) }
 }
 
 /// Hand on each record `drain` takes out of its source's chain, the hole before it told first:
