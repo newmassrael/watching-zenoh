@@ -36,6 +36,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         (tx.region().owes() && !tx.region().parked()) || self.framing().owes_control()
     }
 
+    /// No rest is told apart from what else the ring owes ([`Self::owes_held`]), which every step
+    /// of the link writes.
+    pub(super) fn leaves_rest(&self) -> bool {
+        false
+    }
+
     /// Whether a write to the stream returns without waiting for it: always for a stream that
     /// writes without waiting ([`StreamSocket::WRITES_NOW`]), and for one that does not only while
     /// it says it has room now. A write is made under the holds a send is made under, so one that
@@ -312,8 +318,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // failed.
     //
     // A datagram socket takes each datagram whole at its send, so a datagram link's ring owes
-    // nothing.
+    // nothing. One that keeps a datagram for its socket's room owes that.
     pub(crate) fn owes_write(&self) -> bool {
+        #[cfg(feature = "app-link")]
+        if self.tx.keeps_for_room() {
+            return true;
+        }
         self.owes_its_end() || (!self.framing().opening() && self.owes())
     }
 
@@ -325,6 +335,25 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
         self.stream()?;
         self.stream_socket().peer_counts()
+    }
+
+    // The peer's end, read here, is read again by the close's turns; what the stack counts of it is
+    // read once, so its first turn tells what moved since and not that it was first asked.
+    pub(crate) fn silent_for(&self, silent_us: u64) {
+        let Some(state) = self.stream() else {
+            return;
+        };
+        let Some(mut reading) = self.free_reading() else {
+            return;
+        };
+        let tx = self.tx.hold();
+        if self.read_peer(reading.right.lend()) != PeerRead::Quiet {
+            return;
+        }
+        if let Some(counts) = self.stream_socket().peer_counts() {
+            state.counted(&tx, counts);
+            state.silent_for(&tx, silent_us);
+        }
     }
 
     // A send half another holder has is that holder's to tell of as it lets go. One that is free

@@ -135,15 +135,29 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
         id: EntityId,
         names: Option<(ExprId, &'t str)>,
         key: Option<&'t str>,
+        wire: Option<(ExprId, &'t str)>,
     ) -> Self {
-        #[cfg(not(any(feature = "interest-answer", feature = "key-wire-forms")))]
+        #[cfg(not(any(
+            feature = "group",
+            feature = "interest-answer",
+            feature = "key-wire-forms"
+        )))]
         let _ = key;
+        #[cfg(not(feature = "group"))]
+        let _ = wire;
         Self::EntityGone {
             kind,
             id,
             names,
+            // A row a group was told takes what a peer sends.
             #[cfg(feature = "group")]
-            groups: None,
+            groups: key
+                .zip(wire)
+                .map(|(key, (mapping, suffix))| crate::change::GroupGone {
+                    origin: Locality::Remote,
+                    key,
+                    wire: crate::change::Wire { mapping, suffix },
+                }),
             #[cfg(feature = "interest-answer")]
             key,
             #[cfg(feature = "key-wire-forms")]
