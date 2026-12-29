@@ -82,8 +82,9 @@ use wz_session_core::link::records::TxLane;
 #[cfg(wz_room_promises)]
 use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
-    Carried, CloseWait, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer,
-    RoomWait, TxLent, TxSlot, DEFAULT_LINK_MTU, STREAM_BATCH_LENGTH_BYTES, UDP_LINK_MTU,
+    Carried, CloseWait, LinkCauseKind, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome,
+    LostCause, RoomAnswer, RoomWait, TxLent, TxSlot, UnitPart, DEFAULT_LINK_MTU,
+    STREAM_BATCH_LENGTH_BYTES, UDP_LINK_MTU,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -4153,15 +4154,21 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The link is gone, for `cause`, or for the failure the stream reported first when it
     /// reported one (a write that failed before the receive read the stream's end); the first cause
     /// is the one kept. A datagram link has no end of its own: its loss is its socket's failure,
-    /// read off what it kept (`Self::lost`).
+    /// read off what it kept (`Self::lost`). `part` is what the link held of a unit whose rest its
+    /// stream ended before (`LostCause::inside`).
     /// Out of line: every way a link ends comes here, one body for all of them.
     #[inline(never)]
-    fn end(&self, cause: LostCause) {
+    fn end_with(&self, cause: LostCause, part: UnitPart) {
         if let Some(state) = self.stream() {
-            state
-                .lost
-                .end(self.error.get().map_or(cause, |first| first.cause()));
+            let cause = self.error.get().map_or(cause, |first| first.cause());
+            state.lost.end(cause.inside(part));
         }
+    }
+
+    /// [`Self::end_with`] of a link that ends between two units, or not at its stream's end.
+    #[inline(always)]
+    fn end(&self, cause: LostCause) {
+        self.end_with(cause, UnitPart::NONE);
     }
 
     /// Whether the link is gone: a stream's link once it ended. A datagram link is never gone of
@@ -4195,7 +4202,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             && self
                 .stream()
                 .and_then(|state| state.lost.get())
-                .is_some_and(|cause| matches!(cause, LostCause::Unreadable | LostCause::PeerClosed))
+                .is_some_and(LostCause::ended_by_reading)
     }
 
     /// Whether the next receive takes input without a wait for the stream: a whole batch in the
@@ -4482,6 +4489,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             0 => Front::Skip(0),
             need => Front::Partial { need },
         };
+        // What a unit refused below ends the link for.
+        let mut refusal = LostCause::Unreadable;
         // The loop ends with the front it read last, or none where the next receive reads it again.
         let last = loop {
             match unit {
@@ -4549,7 +4558,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 Front::Refused => {
                     cold_path();
                     self.write_rest_last();
-                    self.end(LostCause::Unreadable);
+                    self.end(refusal);
                     break None;
                 }
                 Front::Partial { need } => {
@@ -4601,6 +4610,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     // wrong: that is this end's failure to read, and told as one.
                     if asked == 0 {
                         cold_path();
+                        refusal = LostCause::found(LinkCauseKind::BrokenState, refusal);
                         unit = Front::Refused;
                         continue;
                     }
@@ -4616,7 +4626,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                                 "closed-by-peer decided at the receive's read: 0 bytes into a room \
                                  of {asked}, {held} held of a part that needs {need}"
                             );
-                            self.end(LostCause::PeerClosed);
+                            let part = UnitPart::held(held.wrapping_sub(start));
+                            self.end_with(LostCause::PeerClosed, part);
                             break None;
                         }
                         // A read fills at most the room after `held`.
@@ -4648,7 +4659,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                             if self.rx.aside.get() {
                                 break Some(unit);
                             }
-                            self.end(first.cause());
+                            let part = UnitPart::held(held.wrapping_sub(start));
+                            self.end_with(first.cause(), part);
                             break None;
                         }
                     }
@@ -5005,10 +5017,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Read the answer to the opening request the framing awaits into `bytes`, the receive buffer,
     /// behind the `held` bytes read before, without waiting: `true` once it upgraded the
     /// connection, what followed its head moved to the front and counted in `held`, and what the
-    /// link owes written behind it. An answer that refuses the upgrade, and a stream that ended or
-    /// failed, end the link as the peer's end; one that does not fit the buffer, as this end's
-    /// refusal (`LostCause::Unreadable`). Nothing was spent before the answer, so it
-    /// lies at the front, and a read posted into the room behind it is handed the same room again;
+    /// link owes written behind it. A stream that ended or failed ends the link as the peer's end, and
+    /// an answer that is not the upgrade asked for as an answer refused, where the build names one
+    /// (`LinkCauseKind::AnswerRefused`), and as the peer's end else; one that does not fit the
+    /// buffer, as this end's refusal (`LostCause::Unreadable`). Nothing was spent before the answer,
+    /// so it lies at the front, and a read posted into the room behind it is handed the same room
+    /// again;
     /// a buffer of a pool (`pooled`) is read in the call, as the rest of a batch is
     /// (`Self::read_room`).
     #[cfg(feature = "ws")]
@@ -5037,9 +5051,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 Some(Err(())) => {
                     wz_session_core::diag_debug!(
                         target: wz_session_core::diag::LINK_TARGET,
-                        "closed-by-peer decided at the opening: its answer refused"
+                        "the opening's end: its answer refused"
                     );
-                    self.end(LostCause::PeerClosed);
+                    self.end(LostCause::found(
+                        LinkCauseKind::AnswerRefused,
+                        LostCause::PeerClosed,
+                    ));
                     return false;
                 }
                 None => {}
@@ -5057,14 +5074,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         target: wz_session_core::diag::LINK_TARGET,
                         "closed-by-peer decided at the opening's read: 0 bytes into a room of {asked}"
                     );
-                    self.end(LostCause::PeerClosed);
+                    self.end_with(LostCause::PeerClosed, UnitPart::held(*held));
                     return false;
                 }
                 Ok(Some(n)) => *held = held.saturating_add(n),
                 Ok(None) => return false,
                 Err(e) => {
                     self.error.set(e);
-                    self.end(e.cause());
+                    self.end_with(e.cause(), UnitPart::held(*held));
                     return false;
                 }
             }
@@ -11231,7 +11248,66 @@ mod tests {
         let len = link.rx.len();
         link.rx.held.set(len + 1);
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::Unreadable));
+        assert_eq!(
+            link.lost(),
+            Some(LostCause::found(
+                LinkCauseKind::BrokenState,
+                LostCause::Unreadable
+            ))
+        );
+    }
+
+    /// A stream that ends with part of a unit read ends its link as an end inside the unit, by the
+    /// peer's end read here and by one its stack states alike, whether the part lay in the buffer
+    /// before the end or came with it; one that ends between two units as the peer's end. The link
+    /// takes its Close either way where the end was read. Turned red by a receive that hands
+    /// `UnitPart::NONE` to `StreamFlow::end_with` where it holds a part, or the part's bytes where it
+    /// holds none.
+    #[test]
+    fn an_end_inside_a_unit_is_not_an_end_between_two() {
+        let whole = batch(b"whole");
+        let close = [0x03, 0x05];
+        for part in [0, 1, 2, whole.len() - 1] {
+            for apart in [false, true] {
+                let link = link();
+                queue(&link, &whole);
+                if apart {
+                    assert_eq!(received(&link).as_deref(), Some(&b"whole"[..]));
+                }
+                if part > 0 {
+                    queue(&link, &whole[..part]);
+                }
+                if apart {
+                    assert_eq!(received(&link), None);
+                    assert_eq!(link.lost(), None, "CONTROL: the link stands");
+                }
+                link.pipe().ends.set(true);
+                if !apart {
+                    assert_eq!(received(&link).as_deref(), Some(&b"whole"[..]));
+                }
+                assert_eq!(received(&link), None);
+                let end = LostCause::PeerClosed.inside(UnitPart::held(part));
+                assert_eq!(link.lost(), Some(end), "{part} bytes, apart {apart}");
+                assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent, "{part}");
+            }
+        }
+        for part in [0, 3] {
+            let link = link();
+            if part > 0 {
+                queue(&link, &whole[..part]);
+            }
+            assert_eq!(received(&link), None);
+            let stated = LostCause::Stated(wz_session_core::link::LinkCause::new(
+                LinkCauseKind::ClosedByPeer,
+                0,
+            ));
+            link.error.set(SocketFault {
+                lost: Some(stated),
+                lost_datagram: None,
+            });
+            assert_eq!(received(&link), None);
+            assert_eq!(link.lost(), Some(stated.inside(UnitPart::held(part))));
+        }
     }
 
     /// A link ended on a unit it cannot read, or at the end of what its peer sends, takes its Close

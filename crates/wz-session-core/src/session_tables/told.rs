@@ -1011,12 +1011,16 @@ impl RowPlaces {
     /// write filters'.
     pub fn places(&self) -> impl Iterator<Item = (ToldTable, usize)> + '_ {
         let mut from = 0usize;
-        core::iter::from_fn(move || {
-            let at = first_bit_from(&self.0, from)?;
-            from = at.checked_add(1)?;
-            let table = ToldTable::of_word(at / 64);
-            Some((table, at.checked_sub(table.first_word().checked_mul(64)?)?))
-        })
+        core::iter::from_fn(move || self.next_from(&mut from))
+    }
+
+    /// The first table and place of the set from `from` on, which is moved past it: a walk whose
+    /// body takes places out of the set asks it anew for each, and keeps no copy of it.
+    fn next_from(&self, from: &mut usize) -> Option<(ToldTable, usize)> {
+        let at = first_bit_from(&self.0, *from)?;
+        *from = at.checked_add(1)?;
+        let table = ToldTable::of_word(at / 64);
+        Some((table, at.checked_sub(table.first_word().checked_mul(64)?)?))
     }
 }
 
@@ -2286,9 +2290,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         // One walk of the rows told: a slot is let go of as its row is found told to no face,
         // which reads no other row's told set.
-        // A copy: each face taken out of a told set may take the row out of the rows named.
-        let named = *self.told.named();
-        for (table, place) in named.places() {
+        // The set is asked anew for each row: a face taken out of a told set may take the row out of
+        // the rows named.
+        let mut from = 0usize;
+        while let Some((table, place)) = self.told.named().next_from(&mut from) {
             let held = self
                 .told_at(table, place)
                 .filter(|(_, told)| told.has(at))
