@@ -7645,7 +7645,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// says of a link whose stack counts nothing of its peer that the peer still reads.
     #[inline(never)]
     pub fn frames_numbered(&self) -> u32 {
-        self.tx.conduits.numbered() as u32
+        // By way of the wire's word, one width in every build, as the count is of the build's.
+        crate::sn::to_wire(self.tx.conduits.numbered()) as u32
     }
 
     /// How many fragments left of the chain a send place of this session keeps for `sender`
