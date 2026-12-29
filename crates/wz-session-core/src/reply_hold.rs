@@ -1297,6 +1297,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
 
     /// A row for a new key: the first free row, else a row made now; `None` for a full hold. A
     /// row is made once, and from then on filled where it lies.
+    #[inline(always)]
     fn take_free(&mut self) -> Option<u16> {
         let free = self
             .rows
@@ -1324,6 +1325,15 @@ impl<'h, P: Storage> HeldView<'h, P> {
         }
         self.rows.push(HeldReply::empty()).ok()?;
         Some(made)
+    }
+
+    /// [`Self::take_free`] for what no get's rule holds.
+    // Out of line: a reply that waits, a place taken for one and a token told take theirs by this one
+    // body, and a reply its get's rule holds in line.
+    #[cold]
+    #[inline(never)]
+    fn take_beside(&mut self) -> Option<u16> {
+        self.take_free()
     }
 
     /// [`Self::take_free`] of a hold whose table is full: a free row past it, else one made there
@@ -1482,13 +1492,29 @@ impl<'h, P: Storage> HeldView<'h, P> {
         filled
     }
 
+    /// [`Self::fill`] of a row in no chain, which is free again where it is refused.
+    #[cold]
+    #[inline(never)]
+    fn fill_or_free(
+        &mut self,
+        at: u16,
+        reply: &ReplyRef<'_>,
+        kept: Kept,
+    ) -> Result<(), HoldRefused> {
+        let filled = self.fill(at, reply, kept);
+        if filled.is_err() {
+            self.free_row(at);
+        }
+        filled
+    }
+
     /// Take a place for a reply that is not read yet, whose runs are of at most `bytes` bytes, to be
     /// kept in it by [`Self::queue`] or let go of ([`Self::let_go_place`]). `None` where the hold has
     /// no room for one.
     #[cold]
     #[inline(never)]
     pub(crate) fn take_place(&mut self, bytes: usize) -> Option<ReplyPlace> {
-        let at = self.take_free()?;
+        let at = self.take_beside()?;
         let keys = self.keys;
         if let Some(row) = self.row_mut(at).filter(|row| row.holds_room()) {
             Self::give_room(keys, row);
@@ -1551,7 +1577,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
         if self.len() >= MOST_ROWS.saturating_sub(fewer) / 2 {
             return;
         }
-        let Some(at) = self.take_free() else {
+        let Some(at) = self.take_beside() else {
             return;
         };
         let token = ReplyRef {
@@ -1562,8 +1588,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
             responder: Some((&[], told.at)),
             ..*reply
         };
-        if self.fill(at, &token, Kept::Told).is_err() {
-            self.free_row(at);
+        if self.fill_or_free(at, &token, Kept::Told).is_err() {
             return;
         }
         self.link_after(chain, chain.last, at);
@@ -1614,7 +1639,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
     ) -> Result<(), HoldRefused> {
         const LOST: &str = "let go of: no room for it to wait for its get's running call";
         let placed = place.take().map(|place| place.0);
-        let free = placed.or_else(|| self.take_free());
+        let free = placed.or_else(|| self.take_beside());
         #[cfg(feature = "liveliness-get")]
         let free = free.or_else(|| self.take_told(chain));
         let Some(at) = free else {
@@ -1626,8 +1651,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
                 .row_mut(at)
                 .is_some_and(|row| row.fill(reply, Kept::Waiting).is_ok());
         if !in_place {
-            if let Err(why) = self.fill(at, reply, Kept::Waiting) {
-                self.free_row(at);
+            if let Err(why) = self.fill_or_free(at, reply, Kept::Waiting) {
                 return Err(self.refuse(why, LOST));
             }
         }

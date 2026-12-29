@@ -426,7 +426,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             unsafe {
                 let had = self.granules_of(at);
                 if self.is_free(at) && had >= granules {
-                    return Some(self.cut_free(at, granules, 0));
+                    return Some(self.cut_part(at, at, at + granules));
                 }
                 at += had;
             }
