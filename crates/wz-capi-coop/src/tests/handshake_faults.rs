@@ -673,6 +673,7 @@ const UNSUPPORTED: u8 = 1;
 const INVALID: u8 = 2;
 const MAX_SESSIONS: u8 = 3;
 const MAX_LINKS: u8 = 4;
+const EXPIRED: u8 = 5;
 
 /// The times, in milliseconds since, at which the dialler began a handshake.
 type Tries = Arc<Mutex<Vec<u64>>>;
@@ -721,17 +722,21 @@ const TURNS_MS: [u64; 3] = [0, 1_000, 3_000];
 /// How long an open that meets nothing but Closes is given: the third try's turn is its last.
 const REFUSED_MS: u64 = 5_000;
 
-/// A peer that closes a try of an open over `udp/` as invalid, at its Init or at its Open, was sent a
-/// message it did not wait for then, by a network that brings one twice or late: the open goes on, and
-/// dials again when that try's turn is over, until the time it was given is.
+/// A peer that closes a try of an open over `udp/`, at its Init or at its Open, as invalid was sent a
+/// message it did not wait for then, by a network that brings one twice or late, and as expired let go of
+/// a place whose time ran out: the open goes on, and dials again when that try's turn is over, until the
+/// time it was given is.
 #[test]
-fn an_invalid_close_over_udp_ends_one_try_of_the_open() {
+fn a_close_of_one_try_over_udp_leaves_the_open_its_time() {
     let red = Mutex::new(Vec::new());
     for policy in policies() {
         for (relayed, of) in relays()
             .flat_map(|relayed| [Message::InitSyn, Message::OpenSyn].map(|of| (relayed, of)))
         {
-            for times in [1, 2, usize::MAX] {
+            for (reason, times) in [INVALID, EXPIRED]
+                .into_iter()
+                .flat_map(|reason| [1, 2, usize::MAX].map(|times| (reason, times)))
+            {
                 each_seed(|seed| {
                     let run = || {
                         let sim = Sim::new(seed);
@@ -739,7 +744,7 @@ fn an_invalid_close_over_udp_ends_one_try_of_the_open() {
                         if relayed {
                             sim.relay(DIALLER, RELAY);
                         }
-                        let tries = close_on(&sim, of, times, INVALID, udp_message);
+                        let tries = close_on(&sim, of, times, reason, udp_message);
                         if times == usize::MAX {
                             let _steps = sim.beside(&listener);
                             sim.spend_idle_waits();
@@ -760,7 +765,7 @@ fn an_invalid_close_over_udp_ends_one_try_of_the_open() {
                     };
                     if let Err(why) = run() {
                         red.lock().unwrap().push(format!(
-                            "seed {seed:#x}, {}, relayed {relayed}, {of:?} times {times}: {why}",
+                            "seed {seed:#x}, {}, relayed {relayed}, reason {reason}, {of:?} times {times}: {why}",
                             named(&policy)
                         ));
                     }
@@ -772,15 +777,14 @@ fn an_invalid_close_over_udp_ends_one_try_of_the_open() {
     assert!(red.is_empty(), "{}", red.join("\n"));
 }
 
-/// The same over `dtls/`, whose peer closes each try as invalid: the dialler states batches that hold
-/// no message of a session, which a listener answers so under `handshake-stray-message = fail` alone.
+/// The same over `dtls/`, whose peer closes each try: the dialler states batches that hold no message of a
+/// session, which a listener answers as invalid under `handshake-stray-message = fail`, and else passes
+/// over, its place expiring a second later.
 #[cfg(feature = "link-dtls")]
 #[test]
-fn an_invalid_close_over_dtls_ends_one_try_of_the_open() {
+fn a_close_of_one_try_over_dtls_leaves_the_open_its_time() {
     use super::psk_sessions::{dialling_in_batches_of, listening_under};
-    let fails =
-        |policy: &SessionPolicy| policy.handshake_stray_message() == HandshakeStrayMessage::Fail;
-    for policy in policies().into_iter().filter(fails) {
+    for policy in policies() {
         each_seed(|seed| {
             let cell = format!("seed {seed:#x}, {}", named(&policy));
             let sim = Sim::new(seed);

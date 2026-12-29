@@ -2210,9 +2210,9 @@ impl UnicastLink {
     /// dial otherwise (`HandshakeLoss::answers_anew`): its OpenAck was lost, or it held a session with
     /// this end's address, which the Close of the handshake ended. At once the first time, and after
     /// a wait that grows each time after ([`Anew::wait_us`]), as often as that time holds. But a node
-    /// that refused a message (`in_turn`) is dialled when the turn under way is over
+    /// whose Close ended this try alone (`in_turn`) is dialled when the turn under way is over
     /// ([`Self::ask_in_turns`]), as one that answered nothing is, while a turn comes after it: it may
-    /// refuse the next as well. Told by the
+    /// close the next as well. Told by the
     /// engine that kept the refusal, before the end is told. Whether it does at `now_us`: of a link that
     /// was never up, and not of one no open waits for, which its retry dials again
     /// ([`Self::dial_behind`]).

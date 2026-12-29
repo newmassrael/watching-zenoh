@@ -5840,7 +5840,7 @@ impl<
         // (`UnicastLink::dial_behind`). One whose node would answer a second dial otherwise is
         // dialled anew ahead of that (`UnicastLink::dial_anew`).
         let answers_anew = read.over && wire.answers_anew();
-        // Such a node's Close refused a message this end sent; where none came, one was lost.
+        // Such a node's Close ended this try alone; where none came, a message was lost.
         let in_turn = answers_anew && wire.closed_by_peer();
         let refused = read.over
             && (wire.refused_answer()
