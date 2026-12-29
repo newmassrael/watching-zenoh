@@ -267,10 +267,10 @@ fn unsent(sim: &Sim, limits: SessionLimits) -> usize {
 /// The build guarantees every row of the application's tables, so its open leaves nothing waiting
 /// but the keys past those an arena walks, the rows the peers share, the receive buffers past two its
 /// links share and the stores of its links' unsent replies, and commits no more than the rest; and one
-/// with none of them asks
-/// its memory for one block whole and for no commit. Turned red by rows left waiting under that
-/// default, by an open that commits the keys', the shared rows' or the stores' addresses, or by one that
-/// asks a door with nothing to leave.
+/// that lacks all but the stores leaves them alone waiting, and where they take no page asks its
+/// memory for one block whole and for no commit. Turned red by rows left waiting under that default,
+/// by an open that commits the keys', the shared rows' or the stores' addresses, or by one that asks a
+/// door with nothing to leave.
 #[test]
 fn the_builds_default_leaves_no_row_waiting() {
     use wz_session_core::key_arena::KeySpace;
@@ -309,11 +309,20 @@ fn the_builds_default_leaves_no_row_waiting() {
         l.select_rx_pool_buffers(2)
     });
     assert_eq!(shared(&sim, limits), 0, "CONTROL: every row is kept");
-    assert_eq!(unsent(&sim, limits), 0, "CONTROL: the stores take no page");
+    let stores = unsent(&sim, limits);
     let engine = open(&sim, limits).expect("the session opens");
-    assert_eq!(engine.waiting_bytes(), 0);
+    let waiting = engine.waiting_bytes();
+    assert!(
+        waiting <= stores && waiting + 2 * PAGE > stores,
+        "{waiting} waiting of {stores}"
+    );
     ASKED.with_borrow(|asked| {
-        assert_eq!((asked.whole, asked.late, asked.commits.len()), (1, 0, 0));
+        let commits = !asked.commits.is_empty();
+        let late = usize::from(stores > 0);
+        assert_eq!(
+            (asked.whole, asked.late, commits),
+            (1 - late, late, late > 0)
+        );
     });
 }
 
@@ -431,12 +440,13 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
 }
 
 /// A receive buffer the links share past the first two has its pages committed as a link first holds it:
-/// each of several connections that sent part of a batch holds one. Where the memory has no page for the
-/// next, that connection's input waits in its stream and the others go on, and it is read once the memory
-/// answers. Turned red by a buffer lent before its pages are committed (the test ends), by an open that
-/// commits them all, or by a connection the refusal ends.
+/// each of several links that took part of a batch holds one. Where the memory has no page for the next,
+/// that link's input waits in its stream and the others go on, and it is read once the memory answers.
+/// Run over as many links as the build holds, up to a few. Turned red by a buffer lent before its pages
+/// are committed (the test ends), by an open that commits them all, or by a link the refusal ends.
 #[cfg(all(
     feature = "listen",
+    feature = "link-admission",
     feature = "query",
     feature = "queryable",
     feature = "threads",
@@ -444,21 +454,27 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
 ))]
 #[test]
 fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
-    use super::listen::{closed_by_peer, init_syn, raw_dial, waiting};
+    use super::listen::{answer_init_ack, closed_by_peer, init_acked, raw_dial};
     use wz_runtime_coop::stream_link::StreamSocket;
-    const HOLD: u8 = 6;
+    /// The Close of a session, behind the stream's two bytes of length: its header and its reason.
+    const CLOSE: [u8; 4] = [2, 0, 0x23, 0];
+    /// Its bytes a link sends first.
+    const PART: usize = 3;
+    /// The links that hold a buffer, and those that then find none, at most.
+    const HOLD: usize = 6;
+    let links = caps::MAX_FACES.min(2 * HOLD);
     let sim = Sim::new(0x5eed_c0e7);
     let limits = lowered(|l| {
-        l.select_max_faces(Quota::at_most(16))?;
-        l.select_rx_pool_buffers(16)
+        l.select_max_faces(Quota::at_most(links))?;
+        l.select_rx_pool_buffers(links)
     });
     let config = || {
         super::client_config()
             .under(limits)
             .with(|config| CoopConfig {
                 whatami: wz_session_core::WhatAmI::Peer,
-                max_faces: 16,
-                accept_pending: 16,
+                max_faces: links,
+                accept_pending: 1,
                 ..config
             })
             .listen(vec![format!("tcp/{SESSION_HOST}:0")])
@@ -467,18 +483,31 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
     let engine = open_as(&sim, limits, policy, config).expect("the session opens");
     let endpoint = super::listened(&engine).pop().expect("one port is bound");
     let engine = sim.hand(engine);
-    let _ = committed();
-    let opened = engine.waiting_bytes();
-    let speaks = |last: u8| {
-        let stream = raw_dial(&endpoint, last);
-        assert!(matches!(stream.write(&init_syn(last)[..4]), Ok(4)));
-        stream
-    };
     let read = || {
         sim.turns_to_rest();
         committed().into_iter().sum::<usize>()
     };
-    let held: Vec<_> = (0..HOLD).map(|at| speaks(3 + at)).collect();
+    // One handshake after the other, each batch read whole, so they hold no buffer between them.
+    let streams: Vec<_> = (3..)
+        .take(links)
+        .map(|last| {
+            let mut stream = raw_dial(&endpoint, last);
+            let ack = init_acked(&sim, &mut stream, last);
+            answer_init_ack(&mut stream, &ack);
+            sim.turns_to_rest();
+            stream
+        })
+        .collect();
+    assert_eq!(engine.faces_up(), links);
+    let _ = committed();
+    let opened = engine.waiting_bytes();
+    let (held, refused) = streams.split_at(links / 2);
+    let speak = |streams: &[super::sim::SimStream], bytes: &[u8]| {
+        for stream in streams {
+            assert!(matches!(StreamSocket::write(stream, bytes), Ok(n) if n == bytes.len()));
+        }
+    };
+    speak(held, &CLOSE[..PART]);
     let grown = read();
     if !ROWS_BESIDE {
         assert_eq!(
@@ -495,34 +524,26 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
 
     // Past what the chunks committed hold.
     answer(Some(0));
-    let refused: Vec<_> = (0..HOLD).map(|at| speaks(30 + at)).collect();
+    speak(refused, &CLOSE[..PART]);
     assert_eq!(read(), 0);
-    for (stream, zid) in held.iter().zip(3..) {
-        assert!(matches!(stream.write(&init_syn(zid)[4..]), Ok(5)));
-    }
+    speak(&held[..1], &CLOSE[PART..]);
     assert_eq!(read(), 0);
-    for stream in &held {
-        assert!(
-            waiting(stream) > 0,
-            "a connection that held a buffer is answered"
-        );
+    assert!(
+        closed_by_peer(&held[0]),
+        "a link that held a buffer goes on"
+    );
+    for stream in &streams[1..] {
+        assert!(!closed_by_peer(stream), "a link that found none stands");
     }
 
     answer(None);
-    for (stream, zid) in refused.iter().zip(30..) {
-        assert!(
-            !closed_by_peer(stream),
-            "a connection that found none stands"
-        );
-        assert!(matches!(stream.write(&init_syn(zid)[4..]), Ok(5)));
-    }
+    assert!(read() > 0, "a link that found none takes one");
+    speak(&streams[1..], &CLOSE[PART..]);
     let _ = read();
-    for stream in &refused {
-        assert!(
-            waiting(stream) > 0,
-            "a connection that found none is answered"
-        );
+    for stream in &streams {
+        assert!(closed_by_peer(stream), "what each sent is read");
     }
+    assert_eq!(engine.faces_up(), 0);
 }
 
 /// The Interests a client asks past the rows kept for each peer take rows whose pages are committed
