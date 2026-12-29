@@ -321,7 +321,7 @@ unsafe impl RawMutex for Flag {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConstRawMutex, Flag, NotedRawMutex, RawMutex};
+    use super::{ConstRawMutex, Flag, NotedRawMutex, RawMutex, NOTE_BITS};
     use crate::in_place::Mutex;
 
     /// A note left to a held flag is kept in its byte and handed to the holder's let go, which then
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(flag.noted(), 0, "and keeps no note");
         assert!(!flag.leave(0b010), "a held one keeps the note");
         assert!(
-            flag.leave_held(0b100 | 0b1000),
+            flag.leave_held(0b100 | 1 << NOTE_BITS.count_ones()),
             "past the note's bits nothing is kept"
         );
         assert_eq!(flag.noted(), 0b110, "both notes kept");
