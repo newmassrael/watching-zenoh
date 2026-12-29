@@ -21444,7 +21444,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return true;
                 }
                 Turn::Unmark => {
-                    row.peer.remote_mut().mark_unheard(false);
+                    row.peer.remote_mut().mark_unheard(&mut |_, _| false);
                     false
                 }
                 Turn::Ask => {
@@ -21453,7 +21453,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         break;
                     };
                     if ask(id, false) == Wrote::Took {
-                        row.peer.remote_mut().mark_unheard(true);
+                        row.peer.remote_mut().mark_unheard(&mut |_, _| true);
                         reask.asked(id, now_us, &pace);
                         false
                     } else {

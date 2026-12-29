@@ -2154,7 +2154,7 @@ fn hear_answer(set: &mut FaceRow, record: wz_session_core::driver_loop::LentDecl
     let ends = wz_session_core::declare::remote::ended_interest(declare).is_some();
     let unnumbered = wz_session_core::declare::remote::declared_id(declare) == Some(0);
     if reask.hears(named, ends, unnumbered) {
-        set.peer.remote_mut().mark_unheard(false);
+        set.peer.remote_mut().mark_unheard(&mut |_, _| false);
     }
 }
 
@@ -2181,7 +2181,7 @@ fn miss_number(
         .first_mut()
         .is_some_and(|reask| reask.unknown_number(named))
     {
-        set.peer.remote_mut().mark_unheard(false);
+        set.peer.remote_mut().mark_unheard(&mut |_, _| false);
     }
 }
 
@@ -2874,7 +2874,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                     app.miss_declarations_among(&mut set.peer, &others);
                     // The answer of an ask under way may be what was lost: it lets go of nothing.
                     if set.reask.first_mut().is_some_and(|reask| reask.gap()) {
-                        set.peer.remote_mut().mark_unheard(false);
+                        set.peer.remote_mut().mark_unheard(&mut |_, _| false);
                     }
                 });
         }
