@@ -152,7 +152,10 @@ pub use scout_ask::ScoutAsk;
 // Whether a thread delivers for an engine is the session core's question; the port's engines and
 // its doors name it here as they did before it moved.
 #[cfg(feature = "replay-cache")]
-pub use wz_session_core::after_answer::{AfterAnswer, AfterRefused, AfterRun, Awaited, PUTS};
+pub use wz_session_core::after_answer::{
+    AfterAnswer, AfterLink, AfterRefused, AfterRun, Awaited, LeftPut, LinkAsk, LinkOf, AGAIN, CUT,
+    ENDED, HELD, LEFT, LINK, PUTS,
+};
 pub use wz_session_core::callbacks::EngineDeliveries;
 // Why a declaration was refused is the core's, whose tables refuse it.
 pub use wz_session_core::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
@@ -1179,9 +1182,9 @@ pub enum FanoutError {
     /// The publish stated something the engine does not honour ([`StatementNotHonoured`] names
     /// which): nothing was sent, to a link or to a subscriber of the session.
     NotHonoured(StatementNotHonoured),
-    /// The publish may be dropped, and was: another sender held the conduit (or the session) it
-    /// would have been sent on, or the link had no room for it within its wait, and the session's
-    /// queue profile tells its caller of a drop (`HeldDrop::tells`, the pico profile), as
+    /// The publish may be dropped, and was: another sender waited for room on the conduit (or the
+    /// session) it would have been sent on, or held it for the whole of the publish's own wait, or
+    /// the link had no room for it within that wait, and the session's queue profile tells its caller of a drop (`HeldDrop::tells`, the pico profile), as
     /// zenoh-pico's put fails. That face's peer is handed nothing of it. Under zenoh's profile a
     /// congestion drop is the publish's success, and this is never answered of one. Answered too
     /// of a publish, whether or not it may be dropped, whose datagram the stack of a link that
@@ -1224,8 +1227,15 @@ pub enum FanoutError {
     /// of this publish or one before it), or its session ended on such a loss and the group is
     /// not joined again. Nothing of the publish left on that group, and nothing will until it
     /// is joined again, so a caller told it sent is told what is not so. Where another face or
-    /// group took the publish it is answered as sent, as a held conduit's drop is.
+    /// group took the publish it is answered as sent, as a held conduit's drop is, but for one that
+    /// waited for a link that was lost ([`Self::TookInPart`]).
     LinkLost,
+    /// A link took the publish and another it was made for did not: one that still stands, with no
+    /// room for a publish that may not be dropped within its wait, or its send refused there; or
+    /// one that was lost, or whose session closed, as any publish waited for it. Its caller is
+    /// told, though what took it keeps it: one that is made again is sent to those a second time. The session is kept, and its own subscribers are handed the
+    /// publish as they are one every link took.
+    TookInPart,
     /// The publish was made by a run that puts what waited for an answer
     /// (`AfterAnswer::putting`, of `replay-cache` builds), and a link had no room for it, or for the
     /// one the run made before it: the run comes again once that link has, and makes the publish
@@ -2561,7 +2571,7 @@ mod tests {
             }),
             Err(StatementNotHonoured::TargetPeer)
         );
-        let every = GetOf::tokens(0, wz_session_core::reply_sink::DeadlineTold::Reply);
+        let every = GetOf::tokens(0);
         assert_eq!(StatementNotHonoured::of_tokens(every.tokens_node()), Ok(()));
         assert_eq!(
             StatementNotHonoured::of_tokens(Some(&node)),

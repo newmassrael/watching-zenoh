@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-BATCH-5", words = ["A sender sends ... its peer stated:", "A peer that stated none stated the default of its transport (B-INIT-2, B-JOIN-2)."] },
+    { of = "B-JOIN-2", words = ["A Join without S states the defaults:", "and a batch size of 8192 bytes."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "The implementation is a member of the group, and a sample has shown that it took the LT as one, whose Join leaves S clear."
+when = "The UT puts a payload of 4096 bytes with an attachment of 4096 bytes on c with congestion control block."
+then = "No batch the implementation sends on the group is larger than 8192 bytes, and the put reaches the LT in Fragments."

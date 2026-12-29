@@ -235,8 +235,11 @@ impl<'a> ResponseWriter<'a> {
                         .timestamp()
                         .filter(|_| cfg!(feature = "pubsub-timestamp")),
                     // An encoding is a Put's only: a Del has no slot for it.
-                    encoding: encoding
-                        .filter(|_| cfg!(feature = "pubsub-encoding") && payload.is_some()),
+                    encoding: encoding.filter(|encoding| {
+                        cfg!(feature = "pubsub-encoding")
+                            && payload.is_some()
+                            && !encoding.is_default()
+                    }),
                     source_info: source_info.filter(|_| cfg!(feature = "reply-source-info")),
                     attachment: attachment.filter(|_| cfg!(feature = "pubsub-attachment")),
                 }
@@ -249,10 +252,12 @@ impl<'a> ResponseWriter<'a> {
                 payload: Some(ReplyRun::of(payload)),
                 timestamp: None,
                 // Its id packed with the schema bit as `ResponseErrBuilder::encoding` packs it.
-                encoding: encoding.map(|(id, schema)| crate::reply_stage::ReplyEncoding {
-                    packed_id: id.wrapping_shl(1),
-                    schema: schema.map(ReplyRun::of),
-                }),
+                encoding: encoding
+                    .map(|(id, schema)| crate::reply_stage::ReplyEncoding {
+                        packed_id: id.wrapping_shl(1),
+                        schema: schema.map(ReplyRun::of),
+                    })
+                    .filter(|encoding| !encoding.is_default()),
                 source_info: None,
                 attachment: None,
             },
@@ -1206,6 +1211,59 @@ mod tests {
             }
         }
         assert_eq!(compared, 2 * 2 * 2 * kinds.len(), "the matrix ran whole");
+    }
+
+    /// A reply that states the default encoding, id 0 with no schema, is the bytes of one that states
+    /// none, a Put's and an Err's, by the writer and by the owned path; one whose id or schema is
+    /// another than the default's is not (CONTROL). Turned red by a field written for the default,
+    /// which zenoh and zenoh-pico leave out of a message.
+    #[test]
+    fn a_reply_of_the_default_encoding_is_the_reply_that_states_none() {
+        let bytes = |kind: PartsKind<'_>| {
+            let parts = ReplyParts {
+                rid: 7,
+                keyexpr: "demo/a",
+                responder: None,
+                qos: QosLevel::DEFAULT,
+                #[cfg(feature = "pubsub-ts-stack")]
+                ts_stack: None,
+                kind,
+            };
+            (lent_bytes(parts), owned_bytes(&parts))
+        };
+        let put = |encoding: Option<EncodingParts<'_>>| {
+            bytes(PartsKind::Reply {
+                answer: &AnswerParts::stated(
+                    PartsBody::Put(crate::byte_run::ReplyRun::of(b"hello")),
+                    encoding.map(crate::reply_stage::ReplyEncoding::of),
+                    None,
+                    None,
+                    None,
+                ),
+                stamp: None,
+            })
+        };
+        let typed = |packed_id, schema| Some(EncodingParts { packed_id, schema });
+        assert_eq!(put(typed(0, None)), put(None), "a Put");
+        for other in [typed(1 << 1, None), typed(1, Some(&b"s"[..]))] {
+            let differs = cfg!(feature = "pubsub-encoding");
+            assert_eq!(put(other) != put(None), differs, "CONTROL: {other:?}");
+        }
+        #[cfg(feature = "query-reply-err")]
+        {
+            let err = |encoding: ErrEncoding<'_>| {
+                bytes(PartsKind::Err {
+                    error: &ErrParts {
+                        encoding,
+                        payload: b"boom",
+                    },
+                })
+            };
+            assert_eq!(err(Some((0, None))), err(None), "an Err");
+            for other in [Some((1, None)), Some((0, Some(&b"s"[..])))] {
+                assert_ne!(err(other), err(None), "CONTROL: {other:?}");
+            }
+        }
     }
 
     #[cfg(feature = "query-reply-err")]

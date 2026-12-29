@@ -380,13 +380,13 @@ const fn bit_of_code(code: u8) -> u64 {
 }
 
 /// The links that hold a token on one key beside the token a piece of news tells of: what a row
-/// told of keys judges the news by, a `Put` that is no key's first and a `Delete` that is not its
-/// last telling it nothing.
+/// that hears the key alive through another of its links judges the news by. A row told of keys
+/// is told neither a `Put` that is no key's first nor a `Delete` that is not its last; every row
+/// is told no `Delete` of a lost node's token on a key another node it hears still says.
 ///
 /// Every holder's slots are kept in one set, since a row reads a link by either of its names
 /// ([`RowLinks::admits`]). A row that reads its set by a rule (`LinkRule`) is read here by either
-/// name too: no preset that is told of keys states one.
-#[cfg(feature = "liveliness-by-key")]
+/// name too, so a rule of two conditions may be met by two holders, one each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KeyHolders {
     /// Whether anything holds the key.
@@ -399,8 +399,12 @@ pub struct KeyHolders {
     slots: u64,
 }
 
-#[cfg(feature = "liveliness-by-key")]
 impl KeyHolders {
+    /// Whether anything holds the key: whether it reaches a row of no set.
+    pub const fn any(self) -> bool {
+        self.any
+    }
+
     /// The link of `face` holds the key.
     pub fn hold(&mut self, face: FaceLink) {
         self.any = true;
@@ -1071,13 +1075,15 @@ mod tests {
     /// A row of no set hears any holder, a row of a set the holders its set names by either slot
     /// and the session's own, and no holder reaches none. Turned red by `KeyHolders::hold`
     /// leaving out a slot, or `KeyHolders::reach` reading `any` for a set.
-    #[cfg(all(feature = "liveliness-by-key", feature = "link-sets"))]
+    #[cfg(feature = "link-sets")]
     #[test]
     fn the_holders_of_a_key_reach_the_rows_whose_links_name_one_of_them() {
         let of = |n: u8| RowLinks::of(LinkRestriction::only([n]).unwrap());
         let mut holders = KeyHolders::default();
         assert!(!holders.reach(RowLinks::ANY), "nobody holds the key");
+        assert!(!holders.any(), "nobody holds the key");
         holders.hold(FaceLink::of(slot(1)).with_peer(slot(9)));
+        assert!(holders.any());
         assert!(holders.reach(RowLinks::ANY));
         assert!(holders.reach(of(1)), "by the link's slot");
         assert!(holders.reach(of(9)), "by its peer's");

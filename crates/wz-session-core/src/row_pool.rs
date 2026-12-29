@@ -55,7 +55,7 @@
 //!
 //! # A table of many rows
 //!
-//! A build that lets a peer hold more rows than a walk is cheap over ([`INDEXES`]) hangs a keyed
+//! A build that lets a peer hold more rows than a walk is cheap over (`INDEXES`) hangs a keyed
 //! table's rows in a tree once more than that many lie past the run, and leaves them so until one row
 //! is left. An id is then found by a digital search tree (Knuth, volume 3, section 6.3, algorithm D)
 //! in place of the walk: each row holds its own id and hangs under another by the next bit of it, the
@@ -70,7 +70,7 @@
 //!
 //! # Rows kept and rows shared
 //!
-//! A pool keeps [`OWN_ROWS`] rows for each keyed table its owner counts, and a table takes any past
+//! A pool keeps [`OWN_ROWS`] rows for each table its owner counts, and a table takes any past
 //! them of the rows all the tables share, first come first served
 //! ([`ChainSlots::take`](crate::slot_map::ChainSlots)): what one peer declares past its own
 //! takes nothing another peer was kept. Tables of several kinds whose rows are laid out alike lie in
@@ -117,7 +117,7 @@ use crate::slot_map::{ChainCounts, ChainSlots, Side};
 /// tree: a walk of this many costs what hanging a row does.
 const WALKED_ROWS: u16 = 16;
 
-/// The rows a pool keeps for each keyed table: one past them comes of the rows the tables share
+/// The rows a pool keeps for each table: one past them comes of the rows the tables share
 /// ([`ChainSlots::take`]), so no peer that declares much takes what another was kept.
 pub const OWN_ROWS: usize = WALKED_ROWS as usize;
 
@@ -126,6 +126,10 @@ pub const OWN_ROWS: usize = WALKED_ROWS as usize;
 const INDEXES: bool = cfg!(test)
     || crate::caps::MAX_REMOTE_DECLS > WALKED_ROWS as usize
     || crate::caps::MAX_PEER_KEYEXPR_ALIASES > WALKED_ROWS as usize;
+
+/// Whether a peer may hold more rows in one table of this build, keyed or a sequence, than the pool
+/// keeps for it.
+const SHARES: bool = INDEXES || crate::caps::MAX_INBOUND_SUB_INTERESTS > OWN_ROWS;
 
 /// The `first` of a table that holds no row. A head names its first row by the row's index plus
 /// one, so a table of no rows is all zero bytes.
@@ -299,6 +303,14 @@ impl RawRows {
         self.first == NO_ROW
     }
 
+    /// Whether the table, of `bound` rows at most, finds a row of `space` for one more item.
+    fn has_room(&self, space: RawSpace, bound: usize) -> bool {
+        self.len() < bound
+            && space
+                .0
+                .is_some_and(|pool| pool.has_room(SHARES && self.len() >= OWN_ROWS))
+    }
+
     /// The first row, `None` while the table holds none.
     fn first_row(&self) -> Option<u16> {
         self.first.checked_sub(1)
@@ -362,7 +374,7 @@ impl RawRows {
             return None;
         }
         // Past those the pool keeps for the table, one of those its tables share.
-        let shared = INDEXES && shape.keyed && self.len() >= OWN_ROWS;
+        let shared = SHARES && self.len() >= OWN_ROWS;
         // Whether the row's id is the next of the last run's, told before the slot is taken, beside
         // what the find of the row's place read of that run.
         let follows = match last {
@@ -672,7 +684,7 @@ impl RawRows {
         let (pool, first) = (space.0?, self.first_row()?);
         // SAFETY: the caller's; the table's first row.
         let (place, head) = unsafe { Self::locate(pool, shape, first, id) }.ok()?;
-        let shared = self.takes_shared(shape);
+        let shared = self.takes_shared();
         // SAFETY: the place is one of this table's, whose first row is `first`.
         unsafe { self.unlink(pool, first, place, Some(head)) };
         let row = pool.row(place.at, shape.slot_bytes);
@@ -714,8 +726,8 @@ impl RawRows {
     /// Whether a row the table gives back is one of those its pool's tables share: it holds more
     /// than the pool keeps for it.
     #[inline(always)]
-    fn takes_shared(&self, shape: &RowShape) -> bool {
-        INDEXES && shape.keyed && self.len() > OWN_ROWS
+    fn takes_shared(&self) -> bool {
+        SHARES && self.len() > OWN_ROWS
     }
 
     /// Take the item at `place` out of the table and give its row back, the rest where they lie and
@@ -737,7 +749,7 @@ impl RawRows {
     ) -> Option<u16> {
         // The place is one of this table's, which holds a row then.
         let (pool, first) = (space.0?, self.first_row()?);
-        let shared = self.takes_shared(shape);
+        let shared = self.takes_shared();
         // SAFETY: the caller's; `first` is the table's first row.
         let heir = unsafe { self.unlink(pool, first, place, None) };
         if let Some(drop) = drop {
@@ -988,7 +1000,7 @@ impl RawRows {
             }
             // Nothing is read past the last row, whose link may name one of another table.
             let next = if left.len > 1 { pool.next(at) } else { None };
-            let shared = left.takes_shared(shape);
+            let shared = left.takes_shared();
             if let Some(drop) = drop {
                 // SAFETY: the row holds an item of the kind `drop` was made for, dropped once: the
                 // table names no row while it runs.
@@ -1978,6 +1990,9 @@ pub trait RowList<T> {
         self.len() == 0
     }
 
+    /// Whether the table has a place for one more value now.
+    fn has_room(&self) -> bool;
+
     /// Append `value`, or hand it back when the table or its space has no room.
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>>;
 
@@ -2012,6 +2027,10 @@ pub trait RowList<T> {
 impl<T, const N: usize, P: SeqsGrow> RowList<T> for BoundedVec<T, N, P> {
     fn len(&self) -> usize {
         <[T]>::len(self)
+    }
+
+    fn has_room(&self) -> bool {
+        <[T]>::len(self) < N
     }
 
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
@@ -2049,6 +2068,10 @@ impl<T, const N: usize, P: SeqsGrow> RowList<T> for BoundedVec<T, N, P> {
 impl<T, L: RowList<T> + ?Sized> RowList<T> for &mut L {
     fn len(&self) -> usize {
         L::len(self)
+    }
+
+    fn has_room(&self) -> bool {
+        L::has_room(self)
     }
 
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
@@ -2104,6 +2127,9 @@ pub trait RowRead<'a, T: 'a>: Copy {
         self.len() == 0
     }
 
+    /// Whether the table has a place for one more value now ([`RowList::has_room`]).
+    fn has_room(&self) -> bool;
+
     /// The values, in order, for as long as `'a`.
     fn into_rows(self) -> impl Iterator<Item = &'a T> + 'a;
 }
@@ -2111,6 +2137,10 @@ pub trait RowRead<'a, T: 'a>: Copy {
 impl<'a, T: 'a, L: RowList<T> + ?Sized> RowRead<'a, T> for &'a L {
     fn len(&self) -> usize {
         L::len(*self)
+    }
+
+    fn has_room(&self) -> bool {
+        L::has_room(*self)
     }
 
     fn into_rows(self) -> impl Iterator<Item = &'a T> + 'a {
@@ -2121,6 +2151,10 @@ impl<'a, T: 'a, L: RowList<T> + ?Sized> RowRead<'a, T> for &'a L {
 impl<'a, T: 'a, const N: usize> RowRead<'a, T> for LentRowsRef<'a, Seq<T>, N> {
     fn len(&self) -> usize {
         LentRowsRef::len(self)
+    }
+
+    fn has_room(&self) -> bool {
+        self.raw.has_room(self.space, N)
     }
 
     fn into_rows(self) -> impl Iterator<Item = &'a T> + 'a {
@@ -2245,6 +2279,10 @@ impl<T, const N: usize> PeerSeq<T, crate::key_arena::LentKeys> for PooledRows<Se
 impl<T, const N: usize> RowList<T> for LentRows<'_, Seq<T>, N> {
     fn len(&self) -> usize {
         LentRows::len(self)
+    }
+
+    fn has_room(&self) -> bool {
+        self.raw.has_room(self.space, N)
     }
 
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
@@ -2421,7 +2459,7 @@ impl SlotSpace {
     /// ([`OWN_ROWS`]).
     pub(crate) fn share(&self, shared: usize) {
         // A build whose tables hold no more than their own rows takes none of the shared.
-        if let Some(pool) = self.raw.0.filter(|_| INDEXES) {
+        if let Some(pool) = self.raw.0.filter(|_| SHARES) {
             pool.share(shared);
         }
     }

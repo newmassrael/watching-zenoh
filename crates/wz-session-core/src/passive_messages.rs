@@ -63,7 +63,7 @@
 //! into, and nothing else moves one: a bound that drops a message and does not say
 //! so is the defect `DissectionDrops` exists to prevent, and there is no call that
 //! does the one without the other. [`MessageList::release_while`] is for messages
-//! that are no loss. Both are one body, [`MessageList::let_go_rows`].
+//! that are no loss. Both are one body, `MessageList::let_go_rows`.
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;

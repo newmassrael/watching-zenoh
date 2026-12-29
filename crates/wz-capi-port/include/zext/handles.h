@@ -56,6 +56,16 @@ extern "C" {
  * then its drop runs, and z_undeclare_subscriber returns after it, as
  * zenoh-pico's undeclare does.
  *
+ * z_cancellation_token_cancel ends the gets its token was handed to
+ * (z_get, z_querier_get, z_liveliness_get), which hand out nothing more. Called
+ * from outside every callback it returns once each of those gets has let go of
+ * its callback, so it waits for one that runs on another thread. Called from
+ * inside a callback of the library, whichever get's, subscriber's or
+ * session's, or inside a get's drop, it waits for none and answers 0 at once,
+ * so a get may be cancelled from inside its own callback, and two callbacks may
+ * cancel each other's gets, on one thread or on two: a get whose callback runs
+ * lets go of it once, after that call has returned.
+ *
  * A library built without std has no thread-local storage to mark a thread
  * inside a callback with.
  * @arm(multi-threaded)

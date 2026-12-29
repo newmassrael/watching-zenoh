@@ -830,7 +830,10 @@ void wz_capi_c_segment_put_options_default(
  * was refused before any piece (`refusal` says why, no number used); the
  * failing put's code, after `result->sent` pieces, when one failed (the
  * number is used); Z_ENULL for a null sender, publisher, or message with
- * a length. */
+ * a length. A piece one peer took and another missed does not stop the
+ * message, which the peers that took it join from every piece: the code
+ * of the first such piece is answered once every piece was put, with
+ * `result->sent` equal to `result->pieces`. */
 z_result_t wz_capi_c_segment_sender_put(
     const wz_capi_c_loaned_segment_sender_t *this_,
     const z_loaned_publisher_t *publisher, const uint8_t *message,
@@ -1587,9 +1590,9 @@ typedef struct wz_capi_c_entity_ext_t {
  * publish begins once every link it may use, a multicast group among them, has
  * room for it, or for as much of it as the link's queue holds, and is dropped on all of them while one has
  * not. Once begun it goes on to its end on every link, however long that takes.
- * A link lost on the way is a lost link as any other, as one lost with a short
- * publish still in its stack is: the code does not count it, and the node at
- * its end may have received none of the publish. */
+ * Where a link it waits for is lost on the way, the others have the publish
+ * whole and the node at that link's end may have received none of it: the code
+ * is Z_EGENERIC. One lost with a short publish still in its stack is not told. */
 typedef struct wz_capi_c_publish_ext_t {
   uint64_t link_mask;
   uint32_t attempts;

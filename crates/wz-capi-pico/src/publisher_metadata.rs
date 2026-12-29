@@ -881,13 +881,15 @@ mod sessions {
     /// A publisher whose metadata is changed sends its puts from a plan again, with the metadata it
     /// was given and without it once it carries none: the first after each change plans the way.
     /// A put the plan sends copies the body the change laid, where the build's links read none of its
-    /// fields. Turned red by a plan of puts that carry none standing past a change that gives it
-    /// metadata, or one of puts that carry some once that is taken away (`WriteFilter::follow_plain`),
-    /// and by a put that makes its body anew (`WriteFilter::send_laid`).
+    /// fields. A build whose writes state no levels of their own sends one that carries metadata with
+    /// options, from no plan (`OwnLevels::by`). Turned red by a plan of puts that carry none standing
+    /// past a change that gives it metadata, or one of puts that carry some once that is taken away
+    /// (`WriteFilter::follow_plain`), and by a put that makes its body anew (`WriteFilter::send_laid`).
     #[test]
     fn a_publisher_whose_metadata_is_changed_is_planned_again() {
         use crate::pubsub::send_rows::{kept, laid};
         use wz_session_core::lent_push::SENDS_LAID_BODIES;
+        use wz_session_core::qos::OwnLevels;
         let world = World::new();
         let heard = List::default();
         let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
@@ -947,8 +949,9 @@ mod sessions {
                     .count();
                 (planned, copied, carried)
             };
-            let copies = usize::from(SENDS_LAID_BODIES);
-            assert_eq!(two_after(&attaching(b"sealed")), ([0, 1], copies, 2));
+            let plans = usize::from(OwnLevels::by(0).is_some());
+            let copies = plans * usize::from(SENDS_LAID_BODIES);
+            assert_eq!(two_after(&attaching(b"sealed")), ([0, plans], copies, 2));
             assert_eq!(
                 two_after(&stating(ZEXT_METADATA_ATTACHMENT)),
                 ([0, 1], 0, 0),

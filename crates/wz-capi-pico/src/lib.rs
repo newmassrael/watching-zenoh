@@ -138,7 +138,7 @@ pub use wz_cdylib_runtime as c_runtime;
 #[macro_export]
 macro_rules! c_library_runtime {
     () => {
-        $crate::c_runtime::c_library_runtime!();
+        $crate::c_runtime::c_library_runtime!(at_unload = $crate::unload::let_go_at_unload);
     };
 }
 
@@ -922,6 +922,15 @@ mod link_stability_tests;
     )
 ))]
 mod refusal_slot;
+// The puts of a message sent in pieces, for the doors that cut one.
+#[cfg(any(
+    feature = "segment-sender",
+    all(
+        any(feature = "replay-cache", feature = "transfer-sender"),
+        not(wz_additional_apart)
+    )
+))]
+mod piece_put;
 #[cfg(feature = "replay-cache")]
 #[cfg(not(wz_additional_apart))]
 pub mod replay_publisher;
@@ -1020,15 +1029,25 @@ mod sim_world;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base",
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer",
     feature = "config-policy",
-    feature = "config-limits"
+    feature = "config-limits",
+    any(
+        all(
+            feature = "multi-thread",
+            feature = "transfer-endpoint",
+            feature = "publication-fallback",
+            feature = "face-send-places",
+            feature = "link-peer"
+        ),
+        all(
+            feature = "segment-sender",
+            feature = "transfer-sender",
+            feature = "replay-cache",
+            feature = "link-facts"
+        )
+    )
 ))]
 mod sim_world_surface;
 // A scouting group of a test's own, which a window and an open's lookup ask in place of the host's
@@ -1094,6 +1113,21 @@ mod send_failure_world;
     feature = "query"
 ))]
 mod program_call_world;
+// Gets cancelled from inside their session's own calls, every call on the thread that steps the
+// world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness-get"
+))]
+mod cancel_inside_world;
 // A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a
 // session's judge gave a received sample, the core's.
 #[cfg(any(
@@ -1218,6 +1252,10 @@ pub mod transfer_sender;
     feature = "device-requires"
 ))]
 mod tls_config;
+// What the library gives back as a program unloads it on Windows (`c_library_runtime!`).
+#[cfg(all(any(windows, test), feature = "os-host"))]
+#[doc(hidden)]
+pub mod unload;
 pub mod whatami;
 mod write_filter;
 pub mod zid;

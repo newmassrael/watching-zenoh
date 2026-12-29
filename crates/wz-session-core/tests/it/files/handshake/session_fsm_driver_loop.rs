@@ -2531,8 +2531,8 @@ fn a_link_the_node_holds_the_peer_by_another_for_is_refused_max_links() {
         );
         assert_eq!(
             state,
-            S::SentInitSyn,
-            "the refusal leaves the FSM where it was"
+            S::Closed,
+            "this side ends a link whose peer reads no end of it: the recorder names no kind"
         );
         assert_eq!(
             reason,

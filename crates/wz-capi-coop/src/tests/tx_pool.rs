@@ -15,7 +15,7 @@
 //! hold, never a while of the wall clock: the slow link owes once it owes a frame with nothing
 //! left to write it (the publisher's read task stopped), a publish waits once the engine
 //! counts its wait (`Takes::slot_waits_begun`), and the good peer heard a publish while the slow
-//! peer still read nothing. [`STALL`] only names a wait for the host that never ends.
+//! peer still read nothing.
 
 use crate::EngineHold;
 use core::ffi::c_int;
@@ -23,9 +23,9 @@ use std::net::SocketAddr;
 #[cfg(any(not(feature = "threads"), wz_send_waits))]
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_host_test_support::stall::until;
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::{NoDial, StreamDial};
@@ -58,9 +58,6 @@ const FILL_AT_MOST: usize = 4_096;
 /// ends early only when the kernel gave the slow stream room while the publish waited.
 #[cfg(feature = "threads")]
 const TRIES: usize = 32;
-/// How long a wait for an event of the host may run before the test names it stalled: a guard
-/// against a hang, never a verdict.
-const STALL: Duration = Duration::from_secs(10);
 /// How long a droppable publish waits for a stream that takes nothing: zenoh's default
 /// `wait_before_drop`, where the pico profile's waits as long as a blocking one.
 const DROP_WAIT_US: u64 = 1_000;
@@ -115,15 +112,6 @@ fn publish(congestion: CongestionControl) -> PublishOptions<'static> {
     PublishOptions::put()
         .with_locality(Locality::Remote)
         .with_congestion_control(congestion)
-}
-
-/// Wait until `done`, named stalled past [`STALL`].
-fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + STALL;
-    while !done() {
-        assert!(Instant::now() < deadline, "stalled waiting for {what}");
-        std::thread::sleep(Duration::from_millis(2));
-    }
 }
 
 /// Whether `heard` holds `payload`.
@@ -222,10 +210,10 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
         ),
     )
     .expect("the good peer declares its subscriber");
-    eventually("the good peer's face", || publisher.faces_up() == 1);
+    until("the good peer's face", || publisher.faces_up() == 1);
     let slow = open_slow(endpoint);
     SessionDrive::start_read_task(&*slow).expect("the slow peer's read task starts");
-    eventually("the slow peer's face", || publisher.faces_up() == 2);
+    until("the slow peer's face", || publisher.faces_up() == 2);
     SessionDrive::stop_read_task(&*slow).expect("the slow peer's read task stops");
 
     #[cfg(wz_send_waits)]
@@ -348,7 +336,7 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
         };
         #[cfg(wz_send_waits)]
         {
-            eventually("the blocking publish to wait for a slot, or to end", || {
+            until("the blocking publish to wait for a slot, or to end", || {
                 takes.slot_waits_made.load(Ordering::Acquire) > made || blocking.is_finished()
             });
             assert!(
@@ -387,7 +375,7 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
         // the stack reports room: a send whose frame fits in the ring behind the rest is answered
         // while the link still owes, and the stream is filled again.
         #[cfg(not(wz_send_waits))]
-        eventually(
+        until(
             "the good peer to hear the blocking publish, or it to end",
             || holds(&heard, &kept) || blocking.is_finished(),
         );
@@ -427,11 +415,11 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
 
     // The slow peer has read nothing since the blocking publish was made, so the good peer hears
     // it, and every one made before it, through the good link's own ring.
-    eventually("the good peer to hear the blocking publish", || {
+    until("the good peer to hear the blocking publish", || {
         holds(&heard, &kept)
     });
     for earlier in &sent {
-        eventually("the good peer to hear a publish made before it", || {
+        until("the good peer to hear a publish made before it", || {
             holds(&heard, earlier)
         });
     }
@@ -517,9 +505,9 @@ fn a_droppable_publish_of_one_thread_reaches_the_good_peer_while_a_slow_link_owe
             .expect("the good peer declares its subscriber");
     });
     let faces_up = || publisher.call(|engine| engine.faces_up());
-    eventually("the good peer's face", || faces_up() == 1);
+    until("the good peer's face", || faces_up() == 1);
     let slow = OwnThread::open(move || open_slow(endpoint));
-    eventually("the slow peer's face", || faces_up() == 2);
+    until("the slow peer's face", || faces_up() == 2);
     // The slow peer's thread waits in a call, reading nothing but the one message it is told to.
     enum SlowStep {
         ReadOne,
@@ -611,7 +599,7 @@ fn a_droppable_publish_of_one_thread_reaches_the_good_peer_while_a_slow_link_owe
         "a droppable publish returns with its wait ended"
     );
     // The slow peer's thread still waits in its call, reading nothing.
-    eventually("the good peer to hear the droppable publish", || {
+    until("the good peer to hear the droppable publish", || {
         holds(&heard, b"dropped")
     });
 
@@ -619,7 +607,7 @@ fn a_droppable_publish_of_one_thread_reaches_the_good_peer_while_a_slow_link_owe
         .send(SlowStep::Resume)
         .expect("the slow peer's thread waits to read again");
     paused.recv().expect("the slow peer's thread reads again");
-    eventually("the slow link to finish its frame", || {
+    until("the slow link to finish its frame", || {
         publisher.call(|engine| engine.links_owing()) == 0
     });
     // A good face lost by now would leave the blocking publish nothing to reach but the slow one,
@@ -638,7 +626,7 @@ fn a_droppable_publish_of_one_thread_reaches_the_good_peer_while_a_slow_link_owe
         )
     });
     assert_eq!(sent, Ok(0), "the blocking publish is sent");
-    eventually("the good peer to hear the blocking publish", || {
+    until("the good peer to hear the blocking publish", || {
         holds(&heard, b"kept")
     });
 }

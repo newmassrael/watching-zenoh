@@ -45,8 +45,39 @@ fn programs() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
 }
 
-/// The counts of `programs` programs, each holding what the build reserves for one: its
-/// `HELD_*` values, and `HELD_SESSIONS` sessions each holding the build's value of every
+/// What one test's program holds of its samples, its replies or its queries at most: the channel of
+/// sixteen the largest of them fills, the one handed to it while it is full and the one it took. The
+/// share is memory taken whole, so it is not the build's count, which a host's pages alone hold.
+const HELD_BY_A_PROGRAM: usize = 18;
+
+/// The payload bytes one test's program holds at most, which an open that states none asks: 256 blocks
+/// of 64 bytes, 32 of 1,040 and 20 of the largest message with its key and its head.
+const PAYLOAD_BY_A_PROGRAM: usize = {
+    let batches = if caps::PICO_UNICAST_BATCH_BYTES < caps::PICO_MULTICAST_BATCH_BYTES {
+        caps::PICO_MULTICAST_BATCH_BYTES
+    } else {
+        caps::PICO_UNICAST_BATCH_BYTES
+    };
+    let message = if caps::PICO_FRAG_MAX_BYTES < batches {
+        batches
+    } else {
+        caps::PICO_FRAG_MAX_BYTES
+    };
+    256 * 64 + 32 * 1_040 + 20 * (message + caps::MAX_KEYEXPR_BYTES + 16).next_multiple_of(16)
+};
+
+/// What a program holds of a value whose count in the build is `build`: `whole` where that is the
+/// default `host`, which a host's pages alone hold, and else the count the build states.
+const fn of_a_program(build: usize, host: usize, whole: usize) -> usize {
+    if build == host {
+        whole
+    } else {
+        build
+    }
+}
+
+/// The counts of `programs` programs, each holding what a program of the build is given where its
+/// memory is taken whole: its `HELD_*` values ([`of_a_program`]), and `HELD_SESSIONS` sessions each holding the build's value of every
 /// entity's limit, which the limits a session opens under hold it to.
 fn share(programs: usize) -> zext_object_pool_counts_t {
     let each = |count: usize| count.saturating_mul(programs);
@@ -57,9 +88,9 @@ fn share(programs: usize) -> zext_object_pool_counts_t {
         queryables: caps::MAX_QUERYABLES,
         liveliness_tokens: caps::MAX_LOCAL_TOKENS,
         liveliness_subscribers: caps::MAX_LIVELINESS_SUBSCRIPTIONS,
-        samples: each(caps::HELD_SAMPLES),
-        replies: each(caps::HELD_REPLIES),
-        queries: each(caps::HELD_QUERIES),
+        samples: each(of_a_program(caps::HELD_SAMPLES, 16_384, HELD_BY_A_PROGRAM)),
+        replies: each(of_a_program(caps::HELD_REPLIES, 16_384, HELD_BY_A_PROGRAM)),
+        queries: each(of_a_program(caps::HELD_QUERIES, 16_384, HELD_BY_A_PROGRAM)),
         configs: each(caps::HELD_CONFIGS),
         hellos: each(caps::HELD_HELLOS),
         queriers: caps::MAX_QUERIERS,
@@ -70,7 +101,11 @@ fn share(programs: usize) -> zext_object_pool_counts_t {
         decl_watches: caps::MAX_DECL_WATCHES,
         transport_events_listeners: caps::MAX_TRANSPORT_EVENTS_LISTENERS,
         link_events_listeners: caps::MAX_LINK_EVENTS_LISTENERS,
-        payload_bytes: each(caps::HELD_PAYLOAD_BYTES),
+        payload_bytes: each(of_a_program(
+            caps::HELD_PAYLOAD_BYTES,
+            64 << 20,
+            PAYLOAD_BY_A_PROGRAM,
+        )),
         // A token for each get the sessions hold pending, as the build's pools hold.
         cancellation_tokens: each(caps::HELD_SESSIONS.saturating_mul(caps::MAX_PENDING_QUERIES)),
         ..zext_object_pool_counts_t::default()
@@ -239,7 +274,13 @@ fn admit_programs(these: usize) -> Permit<'static> {
         programs > 0,
         "the share of the programs was not reserved before main"
     );
-    let permit = GATE.admit(programs, these);
+    // A library of one thread is entered by one program at a time.
+    let at_once = if cfg!(feature = "single-thread") {
+        1
+    } else {
+        programs
+    };
+    let permit = GATE.admit(at_once, these);
     if let Some(told) = GATE.told() {
         eprintln!("{told}");
     }
@@ -292,8 +333,15 @@ fn the_share_is_one_programs_held_values_times_the_programs() {
     let one = share(1);
     assert_eq!(one.sessions, caps::HELD_SESSIONS);
     assert_eq!(one.configs, caps::HELD_CONFIGS);
-    assert_eq!(one.samples, caps::HELD_SAMPLES);
-    assert_eq!(one.payload_bytes, caps::HELD_PAYLOAD_BYTES);
+    assert_eq!(
+        one.samples,
+        of_a_program(caps::HELD_SAMPLES, 16_384, HELD_BY_A_PROGRAM)
+    );
+    assert_eq!(
+        one.payload_bytes,
+        of_a_program(caps::HELD_PAYLOAD_BYTES, 64 << 20, PAYLOAD_BY_A_PROGRAM)
+    );
+    assert_eq!(of_a_program(800, 16_384, 18), 800, "a build's own count");
     assert_eq!(one.publishers, caps::MAX_PUBLISHERS);
     assert_eq!(one.subscribers, caps::MAX_SUBSCRIPTIONS);
     let three = share(3);

@@ -1,7 +1,0 @@
-[[unasked]]
-text = "that fits in 32 bits"
-because = "unwritten"
-why = '''
-It needs a message a case gives as octets: the codec the lower tester writes with has no form
-for it.
-'''

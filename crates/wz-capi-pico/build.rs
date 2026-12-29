@@ -145,6 +145,15 @@ fn main() {
     if pages_in {
         println!("cargo:rustc-cfg=wz_open_ahead");
     }
+    // Whether the process pools commit their pages in parts (`src/process_pool.rs`,
+    // `Reserved::lay_late`): as asked (`commit-rows`), and on Windows, whose commit limit a page is
+    // charged to as it is committed, where a POSIX host's is as it is written.
+    println!("cargo:rustc-check-cfg=cfg(wz_pools_late)");
+    if std::env::var_os("CARGO_FEATURE_COMMIT_ROWS").is_some()
+        || std::env::var_os("CARGO_CFG_WINDOWS").is_some()
+    {
+        println!("cargo:rustc-cfg=wz_pools_late");
+    }
     // Whether the objects of the target are ELF's, which alone have the section the build states
     // its plan in (`src/config_plan/record.rs`); nothing reads the record of any other target's.
     println!("cargo:rustc-check-cfg=cfg(wz_plan_record)");

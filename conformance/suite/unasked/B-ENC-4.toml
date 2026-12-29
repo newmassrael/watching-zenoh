@@ -1,6 +1,7 @@
 [[unasked]]
 text = "It is written as its significant bytes in little-endian order"
-because = "unwritten"
+because = "waits"
 why = '''
-The case judges how many bytes an id has, and not that the last of them is other than zero.
+It waits for an expression or a matcher of the test profile that reads one byte of a byte string: a
+case judges how many bytes an id has, and not that the last of them is other than zero.
 '''

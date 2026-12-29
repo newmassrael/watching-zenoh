@@ -7,15 +7,13 @@
 //! past its reading its last arm answers it `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`
 //! (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_listen_link(`), and its open, told to
 //! fail on a listener it cannot open, returns that code
-//! (`vendor/zenoh-pico/src/net/session.c` @ `if (listen_exit_on_failure) {`). Told to go on,
-//! it passes the listener over, and with nothing to dial opens no transport
-//! (`vendor/zenoh-pico/src/net/session.c` @
-//! `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`).
+//! (`vendor/zenoh-pico/src/net/session.c` @ `if (listen_exit_on_failure) {`). wz
+//! answers it so told to go on past a listener too, which zenoh-pico passes over there: the cell
+//! `z_open 0 scene-an-endpoint-no-link-opens-told-to-go-on`.
 //!
 //! RED reproduction: judge a `udp/` listen as listened on in every build (`listens_on_udp` in
 //! `src/session.rs` answering `true`), and the open hands it to the host's links, which refuse
-//! it as a link they could not open, `_Z_ERR_TRANSPORT_OPEN_FAILED` where the open was told to
-//! fail on it.
+//! it as a link they could not open, `_Z_ERR_TRANSPORT_OPEN_FAILED`.
 
 use std::ffi::CStr;
 
@@ -57,13 +55,13 @@ fn a_udp_endpoint_to_listen_on_is_refused_as_pico_refuses_it() {
     }
 }
 
-/// An open told to go on past a listener it cannot open passes the same listen over and, with
-/// nothing to dial, opens no transport, as pico's does. Turned red by a refusal of the listen that
-/// ignores what the open was told, or by a listen handed to the host's links all the same.
+/// An open told to go on past a listener it cannot open refuses the same listen by the same code:
+/// going on is past a link that did not open, and no link of this build opens this one. Turned red
+/// by a listen passed over, or handed to the host's links, each answered as a transport that did
+/// not open.
 #[cfg(feature = "unstable-api")]
 #[test]
-fn an_open_told_to_go_on_passes_a_udp_listen_over() {
-    use wz_capi_pico::result::Z_ERR_TRANSPORT_OPEN_FAILED;
+fn an_open_told_to_go_on_refuses_a_udp_listen_by_its_code() {
     use wz_capi_pico::Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
 
     let _program = crate::programs::admit();
@@ -72,6 +70,6 @@ fn an_open_told_to_go_on_passes_a_udp_listen_over() {
             (Z_CONFIG_LISTEN_KEY, c"udp/127.0.0.1:7447"),
             (Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, c"false"),
         ]),
-        Z_ERR_TRANSPORT_OPEN_FAILED
+        Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
     );
 }

@@ -375,11 +375,15 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
             1,
         );
         let heard = Heard::by(&dialler);
+        sim.turns_until("the listener reached", || first.faces_up() == 1);
+        // The seat gives a face to an owner in the first pass that finds something to read, and a
+        // listener tells a link it took nothing of its own accord before its keep-alive is due.
+        put(&first, KEY, &[REDIALS, 0]);
+        let mut sent = vec![vec![REDIALS, 0]];
         sim.turns_until("CONTROL: the client's face owned", || {
-            owned(&dialler) == 1 && first.faces_up() == 1
+            owned(&dialler) == 1 && heard.count() == sent.len()
         });
         let mut peer = first;
-        let mut sent = Vec::new();
         for round in 0..REDIALS {
             let given = dialler.takes.faces_owned.load(Ordering::SeqCst);
             drop(peer);

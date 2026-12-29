@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-ROUTE-3", words = ["A router declares to a face the", ", queryables and tokens", "of its other faces ... by B-INT-2", "It says of a queryable what its face said: whether it is complete, and its distance."] },
+    { of = "B-DECL-4", words = ["A queryable declaration may carry ... its distance."] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a queryable on b/x, complete, at the distance 258."
+when = "lt1 sends an Interest of mode current and future for the queryables that match b/**."
+then = "lt1 reads one declaration of a queryable on b/x with the id of its Interest, which says that it is complete and at the distance 258, before the final declaration of that id."
