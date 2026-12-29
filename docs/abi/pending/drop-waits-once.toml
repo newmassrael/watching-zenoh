@@ -1,0 +1,21 @@
+summary = '''
+A put that may be dropped waits for its peers once in all, for the session's `wait_before_drop` (100 ms
+where nothing states another), and loses its share on a peer that had no room by then: that link counts
+it in `messages_lost_this_life`, as it counts one dropped behind another put that waits for the same
+room. The puts after it are dropped there at once while that link has no room, until the peer took all
+it was behind with, and reach every other peer; before, each put waited anew for each such peer, and a
+share dropped before its link was asked was counted on no link. Where neither the build nor the program
+states `held-publish-drop` it is `held-faces`: a put that finds a link waited for by another put is
+dropped on that link alone, and answers as sent where another took it, where it was dropped on every
+link and answered `_Z_ERR_TRANSPORT_TX_FAILED` (`every-face`). `tx-held-wait`, in a library that carries
+the capability of the name, is `on` where nothing states it: such a put waits behind the other within
+its one wait. A library built from the zenoh-pico preset, and a session that names the profile
+`zenoh-pico`, keep `every-face` and `off`.
+'''
+change = "meaning"
+reason = '''
+A peer that stopped reading held every put to every other peer for as long as its lease, and a program
+could not tell which peer missed a message its call answered as sent. The owner approved the structure
+and its defaults on 2026-12-29; the numbers are the judgment of the owner's delegate.
+'''
+approved_by = "the owner, 2026-12-29"
