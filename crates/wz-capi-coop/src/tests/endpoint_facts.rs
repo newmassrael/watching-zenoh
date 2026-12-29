@@ -213,7 +213,7 @@ fn a_port_held_elsewhere_is_told_beside_the_one_that_listens() {
 /// A node that closes the handshake for want of a face is told as full, with the reason its Close
 /// named. Turned red by a Close whose reason is let go of as the machine is told of it
 /// (`SessionLinkActions::note_peer_close`), or read after the link went.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "query", feature = "queryable"))]
 #[test]
 fn a_node_with_no_face_left_is_told_as_full() {
     use wz_session_core::close_reason::CloseReason;
