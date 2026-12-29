@@ -356,7 +356,12 @@ impl<'a, D: BoxedLinkDriver + ?Sized> TxLease<'a, D> {
 
     /// The frame carries `carried`, which the link counts where it answers the frame sent and
     /// drops it unwritten ([`BoxedLinkDriver::take_unwritten`]).
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(all(
+        feature = "link-loss-count",
+        feature = "transport-tx-lend",
+        wz_data_send,
+        not(wz_ring_place)
+    ))]
     pub(crate) fn carries(&mut self, carried: Carried) {
         self.carried = carried;
     }

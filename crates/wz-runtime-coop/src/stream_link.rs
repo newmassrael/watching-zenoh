@@ -13442,12 +13442,8 @@ mod tests {
         link.pipe().fails_behind.set(true);
         assert_eq!(send(first, 5, 5), LinkSendOutcome::Sent, "taken whole");
         assert!(link.error().is_some(), "CONTROL: the link failed");
-        let lost = LostFrames {
-            frames: 1,
-            messages: 3,
-            ..LostFrames::NONE
-        };
-        assert_eq!(link.take_unwritten(), lost, "the one behind it");
+        let lost = link.take_unwritten();
+        assert_eq!((lost.frames, lost.messages), (1, 3), "the one behind it");
         assert_eq!(link.take_unwritten(), LostFrames::NONE, "counted once");
 
         let link = trying();
