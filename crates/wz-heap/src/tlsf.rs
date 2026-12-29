@@ -516,6 +516,31 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         (place.as_ptr() as usize).wrapping_sub(self.area.as_ptr() as usize) < self.area_bytes()
     }
 
+    /// Give back what the held block at `place` has past its first `bytes`; whether that was a block's
+    /// length, which it keeps else.
+    ///
+    /// # Safety
+    /// `place` is the start of a block [`Self::take`] handed out, nothing of it read past `bytes` after.
+    pub unsafe fn trim(&mut self, place: NonNull<u8>, bytes: usize) -> bool {
+        let block = self.index_of(place);
+        let keep = (bytes.div_ceil(GRANULE) as u32).max(LEAST);
+        // SAFETY: the caller's; what is past the granules kept is a held block of its own from the write
+        // of its head, given back at once.
+        unsafe {
+            let past = self.granules_of(block).saturating_sub(keep);
+            if past < LEAST {
+                return false;
+            }
+            let word = self.size_word(block);
+            let marks = word.load(Ordering::Relaxed) & !SIZE_MASK;
+            word.store(marks | room_of(keep), Ordering::Relaxed);
+            self.size_word(block + keep)
+                .store(room_of(past), Ordering::Relaxed);
+            let _ = self.give(self.place(block + keep));
+        }
+        true
+    }
+
     /// Give back a block [`Self::take`] handed out, joined with the free blocks beside it, and the
     /// bytes it had; `None`, and nothing changed, for a place that is no granule of the area or a
     /// block free already.
@@ -886,13 +911,25 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     }
 }
 
+/// The bytes of the block whose size word is `word`, its head among them: what a holder that keeps the
+/// block's place alone reads its length by.
+pub const fn bytes_in(word: usize) -> usize {
+    granules_in(word) as usize * GRANULE
+}
+
+/// The size word of a held block of `bytes` bytes, whole granules of them: what a holder that lays a
+/// block's contents in a place of no area writes there, for them to be read as a block's are.
+pub const fn word_of(bytes: usize) -> usize {
+    (bytes / GRANULE).saturating_sub(1) * GRANULE
+}
+
 /// The size word of a block of `granules` granules: its bytes less the head.
 fn room_of(granules: u32) -> usize {
     (granules as usize - 1) * GRANULE
 }
 
 /// The granules of the block whose size word is `word`.
-fn granules_in(word: usize) -> u32 {
+const fn granules_in(word: usize) -> u32 {
     ((word & SIZE_MASK) / GRANULE) as u32 + 1
 }
 
