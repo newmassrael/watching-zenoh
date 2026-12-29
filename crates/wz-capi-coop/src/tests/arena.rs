@@ -3612,7 +3612,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             // waits on too (`PlanShape::read_waits`).
             ours.count + faces + 1
         } else if theirs.part() == "unsent replies" {
-            // A store for each set of face tables.
+            // A store for each set of face tables, none of them a group's.
             faces
         } else if FACE_PARTS.contains(&theirs.part()) {
             // The gets' tables, and the ends of their legs, hold the session's own once.
@@ -3837,7 +3837,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
 /// row's cells, a Final in its query's row), so the arena lays out the rows of the groups and no
 /// span of replies beside them, however many groups the config names. The CONTROL is the rows of
 /// the groups, laid out for the groups the plan counts. Turned red by a plan that lays a span of
-/// queued replies for the groups again.
+/// queued replies for the groups again, or a link's store of unsent replies for a group's place
+/// (`LaidPlan::reply_stores`).
 #[cfg(feature = "group")]
 #[test]
 fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
@@ -3860,12 +3861,15 @@ fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
         slot: wz_session_core::link_restriction::LinkSlot::group(0),
         loopback: None,
     };
-    let mut plan = client_config()
+    // A session that takes its dialled link and no other, whatever groups it joins.
+    let mut plan = dialer_client(1)
         .joining(vec![join(7447), join(7448)])
         .plan(&SessionLimits::defaults())
         .expect("the build's limits lay an arena out");
     plan.lay_group_rows(64);
-    let parts: Vec<&str> = plan.rows().map(|row| row.part()).collect();
+    let alone = dialer_client(1)
+        .plan(&SessionLimits::defaults())
+        .expect("the build's limits lay an arena out");
     // The groups the plan counts of the two named: one where the session's transport is one.
     let groups = crate::arena::group_rows(2);
     assert_eq!(
@@ -3875,10 +3879,25 @@ fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
         Some(groups * 64),
         "CONTROL: the groups' rows are laid out"
     );
-    assert!(
-        !parts.iter().any(|part| part.contains("repl")),
-        "no span of queued replies: {parts:?}"
-    );
+    // What the groups add is their rows, their buffers and their slots, and no part beside them.
+    let own = [
+        "group rows",
+        "link group receive buffers",
+        "link group transmit slots",
+    ];
+    for row in plan.rows() {
+        assert!(
+            own.contains(&row.part()) || alone.rows().any(|other| other.name == row.name),
+            "{} is laid out for the groups",
+            row.part()
+        );
+    }
+    // The stores of the replies a link takes none of are as many as with no group.
+    let stores = |plan: &crate::arena::ArenaPlan| {
+        let rows = plan.rows().filter(|row| row.part() == "unsent replies");
+        rows.map(|row| row.count).collect::<Vec<_>>()
+    };
+    assert_eq!(stores(&plan), stores(&alone), "no store of a group's");
 }
 
 /// The allocator, counting what it gives and what it is given back. Each value of it is reserved
