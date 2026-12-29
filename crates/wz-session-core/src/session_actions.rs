@@ -20328,13 +20328,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// body silently no-ops (the FSM cannot enter the keepalive cadence
     /// there, per the `start_keepalive_worker` gate).
     ///
+    /// It waits for its link's room as the session's other sends do, which the owed one does not
+    /// ([`Self::send_owed_keep_alive`]).
+    pub fn send_keep_alive(
+        &self,
+        sink: &mut dyn crate::driver_loop::EventSink,
+    ) -> Result<(), SendWireError> {
+        self.write_keep_alive(sink, true)
+    }
+
+    /// [`Self::send_keep_alive`], waiting for the link's room where `waits`: without, one whose link
+    /// is full as it is asked is not written, nor what lies in the open batches before it.
+    ///
     /// Out of line: the tick's judge, the owed KeepAlive's retry and the control plane's write
     /// each send through it, and a copy of the flush and the write inlined into each cost more
     /// than the call.
     #[inline(never)]
-    pub fn send_keep_alive(
+    fn write_keep_alive(
         &self,
         sink: &mut dyn crate::driver_loop::EventSink,
+        waits: bool,
     ) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-keepalive")]
         {
@@ -20344,6 +20357,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             sink.sends(
                 false,
                 crate::thin_call::Step::new(&mut || {
+                    if !waits && !self.link_has_room_now() {
+                        sent = Err(SendWireError::NoRoom);
+                        return;
+                    }
                     #[cfg(feature = "transport-batching")]
                     self.flush_open_batch();
                     sent = self.send_keep_alive_apart(crate::reliability::Reliability::Reliable);
@@ -20353,9 +20370,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "transport-keepalive"))]
         {
-            let _ = sink;
+            let _ = (sink, waits);
             Ok(())
         }
+    }
+
+    /// Whether the link takes a frame now, asked under the hold its sends are made under. Asked of
+    /// no link but one whose sends end in their call: elsewhere no send waits.
+    #[cfg(feature = "transport-keepalive")]
+    #[inline(always)]
+    fn link_has_room_now(&self) -> bool {
+        use crate::link::{LinkRoom, RoomWait};
+        !R::SENDS_END_IN_CALL
+            || self.link.tx.hold().is_none_or(|link| {
+                let now = RoomWait::Drop { wait_us: 0 };
+                let (class, priority) = (
+                    crate::reliability::Reliability::Reliable,
+                    crate::qos::Priority::Control,
+                );
+                link.wait_for_room_for(class, priority, now).room != LinkRoom::Congested
+            })
     }
 
     /// Whether a KeepAlive whose tick ended while the link had no room for it, or was held, is owed
@@ -20372,7 +20406,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// and sent otherwise, upstream's KeepAlive being awaited on its link until it is written,
     /// never dropped (same file, @ `let n = link.send(&message, Some(Priority::Control)).await?;`).
     /// What became of it: `None` where none was owed or the line spoke since; one the link has
-    /// no room for, or that another send's hold kept out, stays owed. The debt is taken before it is
+    /// no room for, or that another send's hold kept out, stays owed. No room is waited for: the
+    /// read that sends it reads the session's other links behind it. The debt is taken before it is
     /// paid, so of two judges that find it (a pacer beside the drive loop) one sends.
     #[cfg(feature = "transport-keepalive")]
     pub fn send_owed_keep_alive(
@@ -20388,7 +20423,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if line.spoke() {
             return None;
         }
-        let sent = self.send_keep_alive(sink);
+        let sent = self.write_keep_alive(sink, false);
         // The KeepAlive's own hand-over is no speech in the next tick (zenoh-pico clears its flag
         // after its keep-alive).
         line.clear();

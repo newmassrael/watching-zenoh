@@ -12018,6 +12018,30 @@ mod tests {
             assert_eq!(*link.pipe().room_waits.borrow(), given_back);
         }
 
+        /// A question of room that waits for nothing is answered by the stream itself, though no frame
+        /// found it full yet, so a sender that may not wait is told before it writes. CONTROL: a send
+        /// that lends its room asks nothing, and the link stands after either answer. Turned red by a
+        /// question answered by the last frame alone (`StreamFlow::room_for`).
+        #[test]
+        fn a_question_that_waits_for_nothing_asks_a_stream_no_frame_found_full() {
+            let link = shaped(WAIT_US);
+            let now = RoomWait::Drop { wait_us: 0 };
+            let ask = |room| {
+                assert_eq!(
+                    link.wait_for_room(Priority::Control, now),
+                    RoomAnswer::at_once(room)
+                );
+            };
+            link.pipe().full.set(true);
+            ask(LinkRoom::Congested);
+            assert_eq!(*link.pipe().room_waits.borrow(), [0], "asked for no wait");
+            link.pipe().full.set(false);
+            ask(LinkRoom::Free);
+            assert_eq!(*link.pipe().room_waits.borrow(), [0, 0]);
+            assert_eq!(send_lent(&link, b"first", None), LinkSendOutcome::Sent);
+            assert_eq!(*link.pipe().room_waits.borrow(), [0, 0], "CONTROL");
+        }
+
         /// A send that waits for its stream's room when the link's peer is told gone ends there, its
         /// stream's sending half ended: the send answers the writer gone. CONTROL: one wait was made,
         /// of the whole wait. A peer told gone with no send waiting leaves the stream its sending
@@ -12143,9 +12167,12 @@ mod tests {
             let lane = TxLane::of(Priority::DEFAULT);
             let no_wait = RoomWait::Drop { wait_us: 0 };
             let link = shaped(WAIT_US);
-            let (answer, lent) = link.room_for(false, lane, no_wait);
-            assert_eq!(answer.room, LinkRoom::Free);
-            assert!(lent.is_none(), "asked for no record");
+            let free = |link: &StreamFlow| {
+                let (answer, lent) = link.room_for(true, lane, no_wait);
+                assert_eq!(answer.room, LinkRoom::Free);
+                link.tx_slot_abort(lent.expect("a record").grant.slot);
+            };
+            free(&link);
             assert!(link.pipe().room_waits.borrow().is_empty(), "CONTROL");
             link.pipe().room_after_wait.set(Some(4));
             assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
@@ -12162,7 +12189,7 @@ mod tests {
             assert_eq!(link.pipe().room_waits.borrow().len(), 1, "unasked");
             link.pipe().takes.set(None);
             for _ in 0..2 {
-                assert_eq!(link.room_for(false, lane, no_wait).0.room, LinkRoom::Free);
+                free(&link);
             }
             assert_eq!(*link.pipe().room_waits.borrow(), [0, 0], "asked once more");
         }
