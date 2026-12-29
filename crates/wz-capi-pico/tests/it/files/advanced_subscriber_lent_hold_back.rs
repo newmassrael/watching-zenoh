@@ -410,6 +410,8 @@ fn four_histories_of_one_session_longer_than_the_lent_bytes_are_delivered_whole(
                 for (nth, publisher) in publishers.iter().enumerate() {
                     put(publisher, &format!("{nth} {word}"));
                 }
+                // The transport takes each round before the next.
+                world.for_ms(CACHE_DECLARED_MS);
             }
             let mut key: z_view_keyexpr_t = std::mem::zeroed();
             assert_eq!(
