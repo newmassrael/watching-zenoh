@@ -2435,7 +2435,7 @@ fn client_open<'cfg>(open: &OpenConfig<'cfg>) -> Result<OpenConfig<'cfg>, OpenRe
 }
 
 /// What a config tells pico's open, read once by [`open_config`] and lent to every step that asks it:
-/// the guess of the session's block ([`seeming_kind`]) and the open's reading ([`read_open`]), which
+/// the count of the session's links ([`CountedOpen`]) and the open's reading ([`read_open`]), which
 /// [`z_open`] and the door that describes the open (`zext_config_get_device_requires`) share, so no
 /// two read a config differently: the locators it dials, the one it listens on, and the
 /// role it dials as. The texts are the config's own, read where it holds them.
@@ -5652,7 +5652,8 @@ const fn preset_shapes(
 /// policy does or as the other value of `multicast-declarations` does; a listener, on `udp/` or a
 /// stream, dialling or not; a peer that dials several endpoints each a peer of its own, where the
 /// build holds their shape; else the dial role's, looking its node up or not.
-// Asked by the guess of the block and by the open's own naming of its region, one body for both.
+// Asked by the count of the block's session and by the open's own naming of its region, one body for
+// both.
 #[cfg(wz_preset_regions)]
 #[cfg_attr(all(wz_open_ahead, feature = "peer"), inline(never))]
 fn region_kind(
@@ -5958,6 +5959,35 @@ impl PresetOpen {
         wz_capi_coop::arena::OpenStorage {
             memory: SESSION_MEMORY,
             plan: self.both,
+        }
+    }
+
+    /// The storage of an open of `cfg`, read as `open`, that joins `group` by its keys, over the
+    /// stacks its links ride.
+    #[cfg(all(wz_open_ahead, feature = "app-transport"))]
+    fn over_stacks_of(
+        &self,
+        cfg: &ConfigState,
+        open: &OpenConfig<'_>,
+        group: Option<&str>,
+    ) -> wz_capi_coop::arena::OpenStorage<OpenBy> {
+        #[cfg(feature = "link-settings")]
+        {
+            use crate::link_settings::SessionStacks;
+            match crate::link_settings::session_stacks(cfg, open, group) {
+                SessionStacks::System => self.over_host(),
+                SessionStacks::Program => self.over_app(),
+                SessionStacks::Both => self.over_both(),
+            }
+        }
+        #[cfg(not(feature = "link-settings"))]
+        {
+            let _ = (open, group);
+            if cfg.transport.is_some() {
+                self.over_app()
+            } else {
+                self.over_host()
+            }
         }
     }
 }
@@ -6823,17 +6853,22 @@ mod config_region_tests {
             Ok(input) => input,
             Err(code) => panic!("{entries:?}: refused with {code}"),
         };
-        let kind = config_kind(reading.group.is_some(), &input.config, reading.policy.get());
-        // An open that takes its block before it reads the config takes it for that kind.
-        #[cfg(wz_open_ahead)]
-        assert_eq!(
-            seeming_kind(&cfg, reading.open, &opening_policy()),
-            kind,
-            "{entries:?}"
-        );
+        let policy = reading.policy.get();
+        let kind = config_kind(reading.group.is_some(), &input.config, policy);
         let shape = PlanShape::of(&input.config, input.endpoints.groups)
-            .under_held_publish_drop(reading.policy.get().held_publish_drop())
+            .under_held_publish_drop(policy.held_publish_drop())
             .over::<PicoLinks>();
+        // An open that takes its block before it reads the config takes it for that kind and shape.
+        #[cfg(wz_open_ahead)]
+        {
+            let counted = CountedOpen::of(&cfg, reading.open, policy);
+            assert_eq!(counted.kind(policy), kind, "{entries:?}");
+            assert_eq!(
+                counted.shape(&cfg, policy, &stated.limits),
+                Some(shape),
+                "{entries:?}"
+            );
+        }
         (kind, shape)
     }
 
@@ -7520,13 +7555,13 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
 const AHEAD_ROWS: Option<wz_capi_coop::open_ahead::AheadRows> =
     Engine::ahead_rows(&opening_limits());
 
-/// The session's block, taken before `cfg` is read, of the kind of session it seems to open
-/// ([`seeming_kind`]) over the stack of links it seems to choose: the reading then writes what it
-/// reads where the session keeps it. A guess that decides nothing: the engine asks for the block the
-/// config came to, and a config the reading refuses is refused by it. None for a plan, which asks
-/// its memory once and counts it, for a session of a region of the program's, whose block is the
-/// region's, for a mode the reading refuses, and where the memory gives none so
-/// (`ArenaMemory::takes_ahead`). Never inlined: its frame has returned before the config is read.
+/// The session's block, taken before `cfg` is read, of the session its links and limits are counted to
+/// ([`CountedOpen`]) over the stacks they ride: the reading then writes what it reads where the
+/// session keeps it, and refuses what it refuses. None for a session of another shape than its kind's
+/// region, whose open asks for its block once the config is read; for a plan, which asks its memory
+/// once and counts it; for a session of a region of the program's, whose block is the region's; for a
+/// mode the reading refuses; and where the memory gives none so (`ArenaMemory::takes_ahead`). Never
+/// inlined: its frame has returned before the config is read.
 #[cfg(wz_open_ahead)]
 #[inline(never)]
 fn ahead_of(
@@ -7534,8 +7569,6 @@ fn ahead_of(
     open: &OpenConfig<'_>,
     purpose: crate::open_purpose::OpenPurpose,
 ) -> Option<wz_capi_coop::open_ahead::OpenAhead<OpenRoom>> {
-    /// The policy the build's regions are laid out under.
-    const LAID_UNDER: SessionPolicy = opening_policy();
     let rows = AHEAD_ROWS?;
     if !purpose.opens() {
         return None;
@@ -7544,46 +7577,163 @@ fn ahead_of(
     if cfg.region.is_some() {
         return None;
     }
-    let kind = seeming_kind(cfg, open, &LAID_UNDER);
+    let policy = cfg.policies.policy();
+    let policy = policy.get();
+    let counted = CountedOpen::of(cfg, open, policy);
     #[cfg(feature = "app-transport")]
-    let storage = if cfg.transport.is_some() {
-        PRESET_OPEN.over_app()
-    } else {
-        PRESET_OPEN.over_host()
-    };
+    let storage = PRESET_OPEN.over_stacks_of(cfg, open, counted.group);
     #[cfg(not(feature = "app-transport"))]
     let storage = PRESET_OPEN.over_host();
     Engine::take_ahead(
         &wz_capi_coop::arena::OpenStorage {
             memory: storage.memory,
-            plan: storage.plan.at(region_place(kind, &LAID_UNDER)),
+            plan: storage.plan.at(region_place(counted.kind(policy), policy)),
         },
         rows,
+        |limits| {
+            resolve_limits(
+                cfg,
+                crate::config_limits::StatedAt {
+                    limits,
+                    #[cfg(feature = "config-limits")]
+                    held: &mut crate::process_pool::Held::LEAST,
+                },
+            )
+            .ok()?;
+            counted.shape(cfg, policy, limits)
+        },
     )
 }
 
-/// The kind of session `cfg`, read as `open`, seems to open under `policy`, by its locators alone:
-/// the kind the open names once it has read the config ([`config_kind`]) for one whose every locator
-/// the reading takes and whose document states no policy a kind is told by.
+/// What a config states of the links its session opens, counted off the texts of its endpoints before
+/// any is judged: what the session's kind and its shape are told by before the config is read, each by
+/// the body the open tells it by once it is ([`config_kind`], [`PlanShape::of`]). Of a config the
+/// reading refuses it says nothing that holds.
+///
+/// [`PlanShape::of`]: wz_capi_coop::arena::PlanShape::of
 #[cfg(wz_open_ahead)]
-fn seeming_kind(cfg: &ConfigState, open: &OpenConfig<'_>, policy: &SessionPolicy) -> RegionKind {
-    let joined = open.joins_group();
-    // A client build refuses a listener, whose session would be of no kind it lays out.
-    let listen = open.listen.filter(|_| cfg!(feature = "peer") && !joined);
-    let dials = if joined || !cfg!(feature = "peer") {
-        0
-    } else {
-        open.dials()
-    };
-    region_kind(
-        joined,
-        usize::from(listen.is_some()),
-        usize::from(listen.is_some_and(wz_capi_coop::open_source::binds_datagram_port)),
-        dials,
-        dial_set(open.dial_whatami, dials != 0),
-        names_no_link(cfg, open),
-        policy,
-    )
+struct CountedOpen<'cfg> {
+    /// The group the session joins by its keys ([`group_opened`]).
+    group: Option<&'cfg str>,
+    dials: wz_capi_coop::open_source::Counted,
+    listens: wz_capi_coop::open_source::Counted,
+    whatami: WhatAmI,
+    /// Whether the session looks its node up, naming no link.
+    looks_up: bool,
+}
+
+#[cfg(wz_open_ahead)]
+impl<'cfg> CountedOpen<'cfg> {
+    fn of(cfg: &ConfigState, open: &OpenConfig<'cfg>, policy: &SessionPolicy) -> Self {
+        use wz_capi_coop::open_source::Counted;
+        let group = group_opened(open.listen, open.joins_group(), open.connect, policy);
+        let whatami = open.dial_whatami;
+        // A client that joins a group opens none of its other alternatives.
+        let opens = |_: &&str| group.is_none() || whatami != WhatAmI::Client;
+        let dialled = open.connect.iter().filter(|dial| group != Some(*dial));
+        #[cfg(feature = "listen-set")]
+        let listed = open.listen_each();
+        #[cfg(not(feature = "listen-set"))]
+        let listed = open.listen.into_iter();
+        // The first alone names a group; a client build is refused a listener.
+        let listed = listed
+            .skip(usize::from(open.joins_group()))
+            .filter(|_| cfg!(feature = "peer"));
+        Self {
+            group,
+            dials: Counted::of(dialled.filter(opens)),
+            listens: Counted::of(listed.filter(opens)),
+            whatami,
+            looks_up: names_no_link(cfg, open)
+                && SessionFlags::of(cfg).is_ok_and(|flags| flags.scouting),
+        }
+    }
+
+    /// Which endpoints the session's dials reach ([`dial_set`]).
+    fn dial_set(&self) -> wz_capi_coop::DialSet {
+        dial_set(self.whatami, self.dials.count != 0)
+    }
+
+    /// The kind of the session under `policy` ([`region_kind`]).
+    fn kind(&self, policy: &SessionPolicy) -> RegionKind {
+        region_kind(
+            self.group.is_some(),
+            self.listens.count,
+            self.listens.udp,
+            self.dials.count,
+            self.dial_set(),
+            self.looks_up,
+            policy,
+        )
+    }
+
+    /// The shape the engine lays the session of `cfg` out in under `policy` and `limits`, the
+    /// config's: none where the limits admit none, and for one that joins the groups of its rows
+    /// (`crate::session_groups`), which no region of the build is laid out for.
+    fn shape(
+        &self,
+        cfg: &ConfigState,
+        policy: &SessionPolicy,
+        limits: &SessionLimits,
+    ) -> Option<wz_capi_coop::arena::PlanShape> {
+        use wz_capi_coop::arena::{admitted_handshakes, PlanShape};
+        #[cfg(feature = "session-groups")]
+        if crate::session_groups::states_groups(cfg) {
+            return None;
+        }
+        // A test that stands up a scouting group of its own looks there, by a place no region holds.
+        #[cfg(all(test, any(feature = "scout", feature = "scout-mcu")))]
+        if self.looks_up && crate::scout_world::lookup().is_some() {
+            return None;
+        }
+        #[cfg(not(any(feature = "gossip", feature = "session-groups")))]
+        let _ = cfg;
+        let batch = pico_unicast_batch(limits);
+        let shape = PlanShape::dial_only(self.dials.count, batch, policy);
+        #[cfg(feature = "multicast-transport")]
+        let shape = if self.group.is_some() {
+            let group = pico_multicast_batch(limits) as usize;
+            PlanShape {
+                dials: shape.dials,
+                ..PlanShape::joining(batch, group, group_declarations(policy), policy)
+            }
+        } else {
+            shape
+        };
+        #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+        let shape = if self.looks_up {
+            PlanShape {
+                dials: LOOKED_UP_DIALS,
+                ..shape.looking_up()
+            }
+        } else {
+            shape
+        };
+        #[cfg(feature = "gossip")]
+        let shape = if self.whatami != WhatAmI::Client
+            && crate::gossip::policy_at_open(&cfg.policies.document_gossip(), self.whatami)
+                .is_ok_and(|gossip| gossip.is_some())
+        {
+            shape.gossiping()
+        } else {
+            shape
+        };
+        let (listens, dials) = (self.listens, self.dials);
+        let shape = PlanShape {
+            listens: listens.count,
+            #[cfg(feature = "udp-listen")]
+            udp_listens: listens.udp,
+            max_faces: faces_beside_dial_role(listens.count, dials.count, self.dial_set(), limits)
+                .ok()?,
+            accept_pending: if listens.count == 0 {
+                0
+            } else {
+                admitted_handshakes(limits).ok()?
+            },
+            ..shape
+        };
+        Some(shape.opening(dials, listens).over::<PicoLinks>())
+    }
 }
 
 /// What the first step of an open ([`place_in`]) holds of its config while the session is assembled,
@@ -7618,8 +7768,7 @@ struct AssembledOpen<'a> {
 }
 
 /// The first step of the open ([`place_in`]), its config read into the session's block where the
-/// build takes one before it reads ([`ahead_of`]), and into a frame apart elsewhere, the config of a
-/// session that asks another block read again there once the first has gone back
+/// build takes one before it reads ([`ahead_of`]), and into a frame apart elsewhere
 /// (`wz_capi_coop::open_ahead::read_into`).
 ///
 /// # Safety
@@ -7736,9 +7885,9 @@ pub(crate) mod open_ahead_tests {
     /// dials, one that listens, one that does both, over a stream and over `udp/`, a group's member and
     /// one that looks its node up. A group's first buffer holds one datagram, so where the open holds more
     /// beside its config than that its member is given no block ahead and reads its config once, apart
-    /// (`Session::take_ahead`). Turned red by a guess that names another kind than the open does, by
-    /// rows counted under other limits than the open's, or by a count of the links' queues that is not
-    /// the open's: each reads every config twice.
+    /// (`Session::take_ahead`). Turned red by a count that names another kind or shape than the
+    /// open does, by rows counted under other limits than the open's, or by a count of the links' queues
+    /// that is not the open's: each session then asks for its block while another is taken for it.
     #[cfg(feature = "link-tcp")]
     #[test]
     fn an_open_lies_in_the_block_it_took_before_it_read_its_config() {
@@ -7780,44 +7929,68 @@ pub(crate) mod open_ahead_tests {
         }
     }
 
-    /// A session that dials two places asks another block than the one taken for its kind, and is
-    /// opened of its config read again apart, where the build lays a session out from its config; a
-    /// build whose regions are every session's has one block for both. Turned red by an open that
-    /// refuses it, or by one that takes its block beside the first.
+    /// The config of a session is read once, whatever it dials: none, one, and as many as a session of
+    /// the build dials, by a client and by a peer that listens or not. Where the build lays a session
+    /// out from its config, one that dials more than its kind's region does is read apart, with no
+    /// block asked for before it. Turned red by a count of the endpoints that is not the reading's:
+    /// the session then asks for its block while another is taken for it.
     #[cfg(feature = "link-tcp")]
     #[test]
-    fn a_session_of_another_block_is_read_again_apart() {
-        let two = [
-            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
-            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7448"),
-        ];
-        let reads: &[bool] = if cfg!(wz_config_lays_out) {
-            &[true, false]
-        } else {
-            &[true]
+    fn a_config_is_read_once_however_many_places_it_dials() {
+        const CLIENT: (u8, &str) = (Z_CONFIG_MODE_KEY, "client");
+        #[cfg(feature = "peer")]
+        const PEER: (u8, &str) = (Z_CONFIG_MODE_KEY, "peer");
+        #[cfg(feature = "peer")]
+        const LISTENS: (u8, &str) = (Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7446");
+        let places: Vec<_> = (0..OPEN_DIALS)
+            .map(|at| alloc::format!("tcp/127.0.0.1:{}", 7447 + at))
+            .collect();
+        let read = |states: &[(u8, &str)], dials: usize, ahead: bool| {
+            let dialled = places.iter().take(dials);
+            let entries: Vec<_> = (states.iter().copied())
+                .chain(dialled.map(|place| (Z_CONFIG_CONNECT_KEY, place.as_str())))
+                .collect();
+            assert_eq!(placed(&entries), (None, vec![ahead]), "{entries:?}");
         };
-        let (refused, seen) = placed(&two);
-        assert_eq!((refused, seen.as_slice()), (None, reads));
+        // The dial role's region is a client's, which does not gossip ([`as_built`]).
+        #[cfg(feature = "peer")]
+        let gossips_apart = {
+            let dials = dial_role_shape(&opening_limits(), &opening_policy());
+            let dials = dials.expect("a session that dials has a shape");
+            cfg!(feature = "gossip") && !EVERY_OPEN_BY_REGION && dials.gossiping() != dials
+        };
+        for dials in 1..=OPEN_DIALS {
+            let ahead = dials <= REGION_DIALS;
+            read(&[CLIENT], dials, ahead);
+            #[cfg(feature = "peer")]
+            read(&[PEER], dials, ahead && !gossips_apart);
+            #[cfg(feature = "peer")]
+            read(&[PEER, LISTENS], dials, ahead);
+        }
+        #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+        read(&[CLIENT], 0, true);
+        #[cfg(feature = "peer")]
+        read(&[PEER, LISTENS], 0, true);
     }
 
-    /// A session of limits of its own is read again apart where they size its block, and once where
-    /// they only bound what its tables admit or size nothing. Turned red by an open that refuses the
-    /// first, or by a limit that sizes no table and moves the block.
+    /// A session of limits of its own is read apart where they size its block, and into the block
+    /// taken ahead where they only bound what its tables admit or size nothing. Turned red by an open
+    /// that refuses the first or reads it twice, or by a limit that sizes no table and moves the block.
     #[cfg(all(feature = "link-tcp", feature = "config-limits"))]
     #[test]
-    fn a_session_of_limits_of_its_own_is_read_again_where_they_size_its_block() {
+    fn a_session_of_limits_of_its_own_is_read_apart_where_they_size_its_block() {
         use crate::config_limits::ZEXT_CONFIG_LIMITS_KEY as LIMITS;
         const DIALS: (u8, &str) = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
         let of_limits = |limits| placed(&[DIALS, (LIMITS, limits)]);
         assert_eq!(of_limits("PICO_SOCKET_TIMEOUT_MS=0"), (None, vec![true]));
         assert_eq!(of_limits("MAX_SUBSCRIPTIONS=1"), (None, vec![true]));
         let keys = alloc::format!("KEY_ARENA_BYTES={}", opening_limits().key_arena_bytes() / 2);
-        assert_eq!(of_limits(&keys), (None, vec![true, false]), "{keys}");
+        assert_eq!(of_limits(&keys), (None, vec![false]), "{keys}");
     }
 
     /// A config refused as it is read is refused with a block taken and read once, and one whose mode
-    /// is none before any is taken. Turned red by a refusal read again apart, or by a guess made of
-    /// a mode no session opens in.
+    /// is none before any is taken. Turned red by a refusal read again apart, or by a count made
+    /// of a mode no session opens in.
     #[test]
     fn a_config_refused_as_it_is_read_is_read_once() {
         let (refused, reads) = placed(&[(Z_CONFIG_CONNECT_KEY, "no locator")]);

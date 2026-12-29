@@ -420,8 +420,6 @@ pub(crate) struct AheadBlock {
     hold: KeptHold,
     #[cfg(wz_rows_late)]
     waits: Option<BlockWaits>,
-    /// Whether an image was refused the block for asking another.
-    another: core::cell::Cell<bool>,
 }
 
 #[cfg(wz_open_ahead)]
@@ -457,7 +455,6 @@ impl AheadBlock {
             hold: unsafe { KeptHold::of(kept.cast()) },
             #[cfg(wz_rows_late)]
             waits,
-            another: core::cell::Cell::new(false),
         })
     }
 
@@ -471,11 +468,6 @@ impl AheadBlock {
             return false;
         }
         layout == ask.layout
-    }
-
-    /// Whether an image was refused the block for asking another.
-    pub(crate) fn asked_another(&self) -> bool {
-        self.another.get()
     }
 
     /// The byte `at` bytes into the block.
@@ -507,10 +499,9 @@ impl AheadBlock {
 /// starts ([`reserve_block`]). Refused, having taken nothing, when the block is past the address
 /// space too.
 ///
-/// With `ahead`, a block taken before the open knew what it asks, that block is the image's where it
-/// is what is asked here, whatever the open wrote at the places of its engine standing. Where it is
-/// not, the image is refused with nothing asked of `memory`, which has the block out: its owner is
-/// told ([`AheadBlock::asked_another`]), gives it back and opens again without one.
+/// With `ahead`, a block taken before the config was read, of the size its count of the config came
+/// to, that block is the image's, whatever the open wrote at the places of its engine standing. An
+/// image that asks another all the same was counted wrong, not refused by `memory`: it takes its own.
 #[inline(always)]
 fn take_block(
     head: Layout,
@@ -524,15 +515,17 @@ fn take_block(
     let _ = ahead;
     #[cfg(wz_open_ahead)]
     if let Some(AheadRef(block)) = ahead {
-        if !block.is_of(
+        if block.is_of(
             &ask,
             #[cfg(wz_rows_late)]
             waits,
         ) {
-            block.another.set(true);
-            return Err(ArenaRefused::NoMemory { bytes: ask.bytes });
+            return Ok((block.hold.clone().into_raw().cast(), ask.at));
         }
-        return Ok((block.hold.clone().into_raw().cast(), ask.at));
+        debug_assert!(
+            cfg!(test),
+            "a session asks another block than its config was counted to"
+        );
     }
     let kept = reserve_block(
         &ask,
@@ -1234,7 +1227,6 @@ mod tests {
         )
         .expect("the block taken ahead is its own");
         assert_eq!(PAGES.counts(), (1, 0), "no other block was asked for");
-        assert!(!ahead.asked_another());
         assert_eq!(engine.value(), engine_at);
         assert_eq!(read_ahead(), 0x0123_4567_89ab_cdef);
         let _ = rows;
@@ -1266,38 +1258,45 @@ mod tests {
         assert_eq!(PAGES.counts(), (1, 1));
     }
 
-    /// An image of another size, or one whose rows are committed another way, is refused the block
-    /// taken ahead and asks its memory for none beside it, and the block goes back alone. Turned red by
-    /// an image laid in a block of another size, or in one whose rows were committed as another open
-    /// asked, by one that takes a second block, or by a refusal its owner is not told.
+    /// An image of another size, or one whose rows are committed another way, takes a block of its own,
+    /// each going back once, and is refused for want of memory only by a memory that has none. Turned
+    /// red by an image laid in a block of another size, or in one whose rows were committed as another
+    /// open asked, or by one that is refused for it.
     #[cfg(wz_open_ahead)]
     #[test]
-    fn an_image_of_another_ask_is_refused_the_block_taken_ahead() {
-        static PAGES: Marking = Marking::new(true);
-        let refused = |bytes, #[cfg(wz_rows_late)] waits| {
-            let before = PAGES.counts();
-            let ahead = ahead_of(256, AnyMemory::of(&PAGES)).expect("a memory of pages gives one");
-            assert!(!ahead.asked_another(), "CONTROL: nothing asked yet");
-            let image = over_ahead(
-                bytes,
-                #[cfg(wz_rows_late)]
-                waits,
-                &ahead,
-                AnyMemory::of(&PAGES),
-            );
-            assert!(matches!(image, Err(ArenaRefused::NoMemory { .. })));
-            assert!(ahead.asked_another());
-            assert_eq!(PAGES.counts(), (before.0 + 1, before.1), "the one block");
+    fn an_image_of_another_ask_takes_a_block_of_its_own() {
+        static AHEAD: Marking = Marking::new(true);
+        static OWN: Marking = Marking::new(true);
+        let own = |bytes, #[cfg(wz_rows_late)] waits: Option<TailWaits>| {
+            let (first, before) = (AHEAD.counts(), OWN.counts());
+            let ahead = ahead_of(256, AnyMemory::of(&AHEAD)).expect("a memory of pages gives one");
+            let taken = |memory| {
+                over_ahead(
+                    bytes,
+                    #[cfg(wz_rows_late)]
+                    waits,
+                    &ahead,
+                    memory,
+                )
+            };
+            let image = taken(AnyMemory::of(&OWN)).expect("the memory has room for its own");
+            assert_eq!(OWN.counts(), (before.0 + 1, before.1));
+            drop(image);
+            assert_eq!(OWN.counts(), (before.0 + 1, before.1 + 1));
+            let refused = taken(AnyMemory::of(&NoMemory));
+            assert!(matches!(refused, Err(ArenaRefused::NoMemory { .. })));
+            drop(refused);
+            assert_eq!(AHEAD.counts(), (first.0 + 1, first.1), "held to the end");
             drop(ahead);
-            assert_eq!(PAGES.counts(), (before.0 + 1, before.1 + 1));
+            assert_eq!(AHEAD.counts(), (first.0 + 1, first.1 + 1));
         };
-        refused(
+        own(
             512,
             #[cfg(wz_rows_late)]
             None,
         );
         #[cfg(wz_rows_late)]
-        refused(256, Some(TailWaits::default()));
+        own(256, Some(TailWaits::default()));
     }
 
     /// A memory that is no pages' is asked for nothing ahead, nor is one that has none to give an
