@@ -1406,7 +1406,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
                 return Err(refused);
             }
         };
-        rows.gets = Some(wz_capi_port::GetsOwner::of_place(shared.place()));
+        rows.gets = Some(wz_capi_port::GetsOwner::of_column(shared.place()));
         // SAFETY: the field is inside the place and is written once, the rows having been above.
         unsafe { addr_of_mut!((*at).id).write(id) };
         // Every field is named here, so a field added to the subscriber and not written above fails
@@ -1834,7 +1834,7 @@ fn asked<'a, E: SubscriberHost>(
         }
         .composed(),
         // The subscriber's part owns each of its gets, which its teardown ends by it.
-        owner: Some(wz_capi_port::GetsOwner::of_place(shared.place())),
+        owner: Some(wz_capi_port::GetsOwner::of_column(shared.place())),
         ..QueryAsk::PLAIN
     }
 }
@@ -2734,6 +2734,64 @@ unsafe fn ask_silent<E: SubscriberHost>(shared: &Shared<E>, tag: SourceTag, now:
     }
 }
 
+/// The get of `finish` ended with a node its link took no request for, one that has room now
+/// ([`GetOutcome::Unasked`]): what it was asked for is asked once more, so nothing it held back goes
+/// on before that is answered. Of a history every publisher was to give, each node that came since
+/// alone, an answer of the others being in; with none, it waits for the next as one whose node went
+/// does. Whether the get's own count is the new one's, so its step is not made.
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn ask_unasked<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now: u64) -> bool {
+    if let Finish::Source(tag) = finish {
+        // SAFETY: the caller's.
+        return match unsafe { decide(shared, |state| state.asks_unasked(tag)) } {
+            Some(AskedMore::Hole(request)) => {
+                // SAFETY: the caller's.
+                unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
+                true
+            }
+            Some(AskedMore::History(source)) => {
+                // SAFETY: the caller's.
+                unsafe { ask_begun(shared, &source, finish) };
+                false
+            }
+            None => false,
+        };
+    }
+    let engine = E::upgrade(&shared.engine);
+    let mut came = false;
+    loop {
+        // SAFETY: the caller's.
+        let since = unsafe { decide(shared, |state| state.nodes_at_ask()) };
+        let next = engine.as_ref().map(|engine| engine.node_after(since, true));
+        let Some(NextNode::Came { count, node }) = next else {
+            break;
+        };
+        came = true;
+        // SAFETY: the caller's.
+        unsafe {
+            decide(shared, |state| {
+                state.note_nodes(count);
+                state.open_global_history_slot();
+            });
+            ask_history(
+                shared,
+                node.map_or(GetOn::History, GetOn::Peer),
+                Finish::History,
+                false,
+            );
+        }
+    }
+    if !came {
+        // SAFETY: the caller's.
+        unsafe { await_next_node(shared, matches!(finish, Finish::History)) };
+    }
+    false
+}
+
 /// A get of `finish` ended as `end` says: its step, what it hands on, and what is asked next.
 /// Whether it is owed to the next node, below where one came.
 ///
@@ -2751,6 +2809,12 @@ unsafe fn get_ended<E: SubscriberHost>(
     if of_every && matches!(end, GetOutcome::Cut) {
         // SAFETY: the caller's.
         unsafe { await_next_node(shared, matches!(finish, Finish::History)) };
+    }
+    if matches!(end, GetOutcome::Unasked) {
+        // SAFETY: the caller's.
+        if unsafe { ask_unasked(shared, finish, now) } {
+            return false;
+        }
     }
     if matches!(end, GetOutcome::TimedOut) {
         // SAFETY: the caller's.

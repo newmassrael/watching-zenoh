@@ -618,6 +618,15 @@ pub trait SessionDatagramLink: LinkReadiness {
         false
     }
 
+    /// Whether the link put an end to another its peer had at the same address, which is not gone
+    /// yet, as a `udp/` port's link of a peer that restarted there does: its session is not told
+    /// established before, so the owner hears the old link's end first. The provided form answers
+    /// `false`, for a link that shares its address with none.
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
+        false
+    }
+
     /// Whether the link owes its stack bytes of a frame it was already handed, which its next
     /// step writes as far as the stack takes them ([`Self::service`]). While it does, a wait its
     /// owner makes for the link's input must end on room as well (`LinkWait::input_or_room`),
@@ -1587,6 +1596,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).may_hold_unread()
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
+        (**self).behind_another()
+    }
+
     #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         (**self).owes_write()
@@ -1732,6 +1746,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).may_hold_unread()
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
+        (**self).behind_another()
+    }
+
     #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         (**self).owes_write()
@@ -1875,6 +1894,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(feature = "session-unicast-accept")]
     fn may_hold_unread(&self) -> bool {
         (**self).may_hold_unread()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
+        (**self).behind_another()
     }
 
     #[cfg(wz_link_owes)]
@@ -6824,6 +6848,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(feature = "session-unicast-accept")]
     fn may_hold_unread(&self) -> bool {
         self.0.may_hold_unread()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn behind_another(&self) -> bool {
+        self.0.behind_another()
     }
 
     #[cfg(wz_link_owes)]
