@@ -1783,17 +1783,21 @@ fn a_session_whose_first_handshake_goes_unanswered_dials_again() {
     }
 }
 
-/// An open that waits for its link and whose handshake loses its OpenAck dials the node once more
+/// An open that waits for its link and whose handshake loses its OpenAck dials the node again
 /// when it reads, where that OpenAck was due, what only a standing session sends, and answers with
-/// its link up at both ends: a client as a peer, over a stream and over datagrams. A second OpenAck
-/// lost is answered as the message zenoh-pico's open does not expect
+/// its link up at both ends however many OpenAcks are lost in a row: a client as a peer, over a stream
+/// and over datagrams. Where every one is lost it goes on within its open timeout, less often than it
+/// did at first, and is answered near its end as the message zenoh-pico's open does not expect
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`), with no third dial. The CONTROL is the open that
-/// loses nothing, which dials once. Turned red by an open that ends at the first
-/// (`UnicastLink::dial_once_more`), and by one that dials for as long as OpenAcks are lost.
+/// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`). The CONTROL is the open that loses nothing, which
+/// dials once. Turned red by an open that ends at the first or the second (`UnicastLink::dial_anew`).
 #[cfg(feature = "config-policy")]
 #[test]
-fn an_open_that_waits_dials_once_more_where_its_open_ack_was_lost() {
+fn an_open_that_waits_dials_until_an_open_ack_comes_within_its_time() {
+    /// The open timeout of a config that states none.
+    const OPEN_MS: u64 = 10_000;
+    /// More OpenAcks than an open dials for.
+    const EVERY: usize = 1_000;
     type Carries = fn() -> std::sync::Arc<World>;
     let worlds: &[(&str, Carries)] = &[
         ("streams", World::new),
@@ -1801,14 +1805,10 @@ fn an_open_that_waits_dials_once_more_where_its_open_ack_was_lost() {
         ("datagrams", World::datagram),
     ];
     for (carried, world_of) in worlds {
-        for (peer, lost) in [
-            (false, 0),
-            (false, 1),
-            (false, 2),
-            (true, 0),
-            (true, 1),
-            (true, 2),
-        ] {
+        for (peer, lost) in [false, true]
+            .into_iter()
+            .flat_map(|peer| [0, 1, 2, 3, 5, EVERY].map(|lost| (peer, lost)))
+        {
             let cell = format!("{carried}, peer {peer}, {lost} lost");
             let world = world_of();
             let listening = world.listening();
@@ -1816,14 +1816,15 @@ fn an_open_that_waits_dials_once_more_where_its_open_ack_was_lost() {
                 world.peer_next_open();
             }
             world.lose_open_acks(lost);
+            let from_ms = world.now_ms();
             let opened = world.try_dialling_by(|session, config, options| {
                 // SAFETY: the open's own arguments, handed on whole.
                 unsafe { crate::z_open(session, config, options) }
             });
-            assert_eq!(world.dials(), if lost == 0 { 1 } else { 2 }, "{cell}");
+            let (took_ms, dials) = (world.now_ms() - from_ms, world.dials());
             match opened {
                 Ok(dialling) => {
-                    assert!(lost < 2, "{cell}: opened");
+                    assert_eq!(dials, lost + 1, "{cell}");
                     world.turns_until(&format!("the link: {cell}"), || {
                         faces_up(&dialling) == 1 && faces_up(&listening) == 1
                     });
@@ -1832,9 +1833,14 @@ fn an_open_that_waits_dials_once_more_where_its_open_ack_was_lost() {
                 Err(code) => {
                     assert_eq!(
                         (lost, code),
-                        (2, crate::result::Z_ERR_MESSAGE_UNEXPECTED),
+                        (EVERY, crate::result::Z_ERR_MESSAGE_UNEXPECTED),
                         "{cell}"
                     );
+                    assert!(
+                        (OPEN_MS - 2_000..=OPEN_MS + 100).contains(&took_ms),
+                        "{cell}: ended after {took_ms} ms"
+                    );
+                    assert!((8..=20).contains(&dials), "{cell}: {dials} dials");
                     world.end([listening]);
                 }
             }
