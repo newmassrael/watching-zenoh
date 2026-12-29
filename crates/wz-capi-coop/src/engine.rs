@@ -25272,9 +25272,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the caller's.
         let awaited = unsafe { node.as_ref() }.awaited();
         if awaited == Awaited::OverShort {
-            self.tell_own_cut(row);
-            self.plane
-                .with_holds(|holds| holds.give_up(row.generation, row.rid));
+            self.give_up_answer(row);
         }
         #[cfg(wz_owes_answers)]
         let waits = |row| self.answers(row) && (awaited != Awaited::Room || self.ask_room(row));
@@ -25372,6 +25370,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.puts_lost(place, generation, lost);
         }
         Ok(())
+    }
+
+    /// The session's [`SessionApi::give_up_answer`].
+    #[cfg(feature = "replay-cache")]
+    pub fn give_up_answer(&self, row: wz_capi_port::QueryRow) {
+        self.tell_own_cut(row);
+        self.plane
+            .with_holds(|holds| holds.give_up(row.generation, row.rid));
+    }
+
+    /// The session's [`SessionApi::answer_kept`]: one hold more of the query and the mark of a call, as a
+    /// callback's, so its replies join the call and its end alone lets go of what they raised.
+    #[cfg(feature = "replay-cache")]
+    pub fn answer_kept(&self, row: wz_capi_port::QueryRow, answers: &mut dyn FnMut()) {
+        let (generation, rid) = (row.generation, row.rid);
+        let holds = self.plane.with_holds(|holds| {
+            let held = holds.admit(generation, rid);
+            if held {
+                holds.calling(generation, rid);
+            }
+            held
+        });
+        answers();
+        if holds {
+            let raised = self
+                .plane
+                .with_holds(|holds| holds.take_raised(generation, rid));
+            self.answer(generation, rid, query::Release::Hold, raised);
+        }
     }
 
     /// Tell the requester of the query `row` names that its answer is given up, where no link of the
@@ -25482,7 +25509,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keep: bool,
     ) -> wz_session_core::query_plane::FinalTurn {
         let kept = match release {
-            #[cfg(feature = "router")]
+            #[cfg(any(feature = "router", feature = "replay-cache"))]
             query::Release::Hold => Some(false),
             query::Release::Kept => Some(true),
             query::Release::Turn => None,
@@ -30627,6 +30654,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), wz_capi_port::AfterRefused> {
         // SAFETY: the caller's.
         unsafe { Session::after_answer(self, row, node) }
+    }
+
+    #[cfg(feature = "replay-cache")]
+    fn give_up_answer(&self, row: wz_capi_port::QueryRow) {
+        Session::give_up_answer(self, row)
+    }
+
+    #[cfg(feature = "replay-cache")]
+    fn answer_kept(&self, row: wz_capi_port::QueryRow, answers: &mut dyn FnMut()) {
+        Session::answer_kept(self, row, answers)
     }
 
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]

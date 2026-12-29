@@ -430,9 +430,27 @@ pub(crate) unsafe fn free_advanced_publisher(state: *mut AdvPubState) {
     // SAFETY: the caller's: the block and the publisher are fields of their own, apart from the
     // engine's count.
     unsafe {
+        #[cfg(feature = "replay-cache")]
+        end_answers(state, engine);
         (*core::ptr::addr_of_mut!((*state).block))
             .retract(&*core::ptr::addr_of!((*state).publisher), engine);
         crate::object_slot::retire_entity::<AdvPubState, AdvPubKept>(state);
+    }
+}
+
+/// End what the cache of the advanced publisher at `state` owes the queries of `engine`, its session
+/// (`Block::end_answers`).
+///
+/// # Safety
+/// `state` is a live state handle, about to be retracted by this caller.
+#[cfg(feature = "replay-cache")]
+unsafe fn end_answers(state: *mut AdvPubState, engine: &crate::session::Engine) {
+    // SAFETY: the caller's: the block and the kept part are read through shared borrows.
+    unsafe {
+        (*core::ptr::addr_of!((*state).block)).end_answers(
+            &*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(state),
+            engine,
+        );
     }
 }
 
@@ -782,6 +800,8 @@ pub(crate) unsafe fn retire_orphan_publisher(state: *mut AdvPubState) {
     unsafe {
         if crate::object_slot::owner_holds::<AdvPubState, AdvPubKept>(state) {
             let engine = crate::object_slot::entity_engine(state);
+            #[cfg(feature = "replay-cache")]
+            end_answers(state, engine);
             (*core::ptr::addr_of_mut!((*state).block))
                 .retract(&*core::ptr::addr_of!((*state).publisher), engine);
             crate::object_slot::drop_entity(state);

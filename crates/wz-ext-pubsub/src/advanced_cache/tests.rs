@@ -4,6 +4,9 @@ use wz_session_core::reply_pass::ReplyPass;
 use wz_session_core::reply_stage::{ReplyBounds, ReplyParts};
 use wz_session_core::sample::SourceInfo;
 
+#[cfg(feature = "owed-answers")]
+mod owed;
+
 /// A recorded source identity `(zid_prefix, eid, sn)`, or `None` when the
 /// reply carried none.
 type RecSource = Option<(Vec<u8>, u32, u32)>;
