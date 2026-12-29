@@ -577,6 +577,13 @@ impl AppTransport {
         self.thread.is_some() && self.with(|table| table.is_driven(link))
     }
 
+    /// Whether what the calling thread sends on `link` waits for a step of the program's
+    /// ([`HeldTable::left_to_step`]). A transport given no reader carries no such link.
+    pub fn left_to_step(&self, link: LinkHandle) -> Option<bool> {
+        let thread = self.thread?();
+        self.with(|table| table.left_to_step(link, thread))
+    }
+
     /// Count a datagram lost because the calling thread may not call the program for its link, which
     /// does not keep it for the thread that may.
     pub fn count_send_not_made(&self) {

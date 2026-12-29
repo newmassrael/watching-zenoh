@@ -462,6 +462,13 @@ pub trait DatagramSocket: Sized {
         None
     }
 
+    /// Whether what the calling thread sends waits for a step of the program's
+    /// (`StreamSocket::left_to_step`): `None`, the provided answer, for a socket any thread sends on.
+    #[cfg(feature = "app-link")]
+    fn left_to_step(&self) -> Option<bool> {
+        None
+    }
+
     /// Whether `error`, from a receive, says the link over the socket ended, and why: what
     /// [`SessionDatagramLink::lost`] tells the session. A socket of the platform's has no
     /// connection to lose, so it answers no and its peer's silence is the lease's to judge; a

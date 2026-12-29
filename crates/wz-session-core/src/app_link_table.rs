@@ -2487,6 +2487,14 @@ impl AppLinkTable {
         self.link(handle).is_some_and(|link| link.driven)
     }
 
+    /// Whether what the thread whose word is `thread` sends on `handle` waits for a step of the
+    /// program's, which drives the link's session on another; `None` of a link any thread calls the
+    /// program for.
+    pub fn left_to_step(&self, handle: LinkHandle, thread: usize) -> Option<bool> {
+        let link = self.link(handle).filter(|link| link.driven)?;
+        Some(!link.may_be_called_on(thread))
+    }
+
     /// The sessions the thread whose word is `thread` drove are over with that thread gone: any
     /// thread may make what the program is still owed for the links they let go of.
     pub(crate) fn end_drive(&mut self, thread: usize) {
