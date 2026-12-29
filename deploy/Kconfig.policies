@@ -2644,7 +2644,10 @@ config WZ_POLICY_TX_HELD_WAIT
 	  where faces send from places of their own and a send that waits holds none.
 	  A build without the tx-held-wait capability has only off.
 	  Upstream: zenoh-pico's dropping send tries its transmit lock and drops the
-	  message when another send holds it.
+	  message when another send holds it, in a client and on a group. A peer's put
+	  takes the lock of its peers first and waits for that with no bound
+	  (`vendor/zenoh-pico/src/transport/common/tx.c` @
+	  `_z_transport_peer_mutex_lock(ztc);`), so there it waits for the put ahead.
 
 config WZ_POLICY_TX_HELD_WAIT_ALLOWS_OFF
 	bool "tx-held-wait allows off" if WZ_POLICY_TX_HELD_WAIT
