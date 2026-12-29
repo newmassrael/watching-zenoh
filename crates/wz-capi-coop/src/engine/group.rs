@@ -4709,9 +4709,25 @@ impl<
     /// Lend `f` the group's send part, waiting for whatever holds its row's send place now:
     /// whether it was lent, which it is not before the group's first join was seated.
     pub(super) fn hold_row(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool {
+        self.lend_row(PlaceTake::Hold, key, f)
+    }
+
+    /// [`Self::hold_row`], the row's send place taken as `take` says.
+    pub(super) fn lend_row(&self, take: PlaceTake, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool {
         self.slot
             .row_place()
-            .is_some_and(|row| row.call(PlaceTake::Hold, key, f))
+            .is_some_and(|row| row.call(take, key, f))
+    }
+
+    /// How the row's send place is taken for what a JOIN has the group told of its asks: waited for
+    /// to ask, and tried to end the last ask alone, which each JOIN after it tries again
+    /// (`MulticastDispatcher::ends_ask`), so no step waits behind a sender for it.
+    pub(super) fn ask_take(&self) -> PlaceTake {
+        if self.member_table().is_some_and(MemberTable::asks_returned) {
+            PlaceTake::Hold
+        } else {
+            PlaceTake::Try
+        }
     }
 
     /// Answer `ask`, a member's Interest the group's read hands out, from `tables` through `tx`,
