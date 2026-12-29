@@ -1188,7 +1188,8 @@ fn a_callbacks_reply_waits_behind_the_one_already_in_the_line() {
         declare(&engine, "demo/held/**", move |engine, _, row| {
             *into.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         });
-        let told: Arc<Mutex<Option<(Result<(), ReplyError>, u64)>>> = Arc::default();
+        type Told = (Result<(), ReplyError>, u64);
+        let told: Arc<Mutex<Option<Told>>> = Arc::default();
         let (into, clock) = (told.clone(), sim.clock());
         declare(&engine, "demo/behind/**", move |engine, query, row| {
             room_again(STAND_IN_AT);

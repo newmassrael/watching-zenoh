@@ -3006,15 +3006,23 @@ pub enum PacingRefused {
     Unstated(wz_session_core::fragment_pacing::PacingUnstated),
 }
 
+/// Whether a sender that waits in place for room is held by the datagram sockets of the stack `L`,
+/// where the build's senders wait so, and by the transport of its groups.
+#[cfg(feature = "fragment-pacing")]
+pub(crate) const fn stack_holds<L: SessionLinks<LinkCount>>() -> bool {
+    (!cfg!(wz_links_wait) || L::DATAGRAMS_HOLD) && L::GROUPS_HOLD
+}
+
 /// Whether a session under `policy` and `limits` may pace the fragments of the datagram links
-/// and groups of the stack `L` in this build: refused where no link of the build paces, where the
+/// and groups of a stack that `holds` its senders (`stack_holds`) in this build: refused where no link of the build paces, where the
 /// build sends only from lent slots, in a build of `fragment-pacing` where its senders wait in place
 /// over a datagram socket that cannot hold them or the stack joins groups whose transport cannot
 /// hold a sender, which a group's sends wait in to the gap, and, where the build and the stack can
 /// pace, where `limits` leave the burst or the gap unstated
 /// ([`wz_session_core::fragment_pacing::admit`]). A build of `multicast-send-hold` alone paces by the
 /// links' own hold and tells its stacks nothing of it, so there it asks nothing of the stack.
-pub(crate) fn admit_fragment_pacing<L: SessionLinks<LinkCount>>(
+pub(crate) fn admit_fragment_pacing(
+    #[cfg(feature = "fragment-pacing")] holds: bool,
     policy: &SessionPolicy,
     limits: &SessionLimits,
 ) -> Result<(), OpenError> {
@@ -3031,7 +3039,7 @@ pub(crate) fn admit_fragment_pacing<L: SessionLinks<LinkCount>>(
         return Err(OpenError::FragmentPacing(PacingRefused::LendOnly));
     }
     #[cfg(feature = "fragment-pacing")]
-    if (cfg!(wz_links_wait) && !L::DATAGRAMS_HOLD) || !L::GROUPS_HOLD {
+    if !holds {
         return Err(OpenError::FragmentPacing(PacingRefused::NoHold));
     }
     wz_session_core::fragment_pacing::admit(policy, limits)
@@ -18086,7 +18094,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         owners::PROCESS
             .configure_from_environment()
             .map_err(OpenError::RuntimeVariable)?;
-        admit_fragment_pacing::<L>(policy, limits)?;
+        admit_fragment_pacing(
+            #[cfg(feature = "fragment-pacing")]
+            stack_holds::<L>(),
+            policy,
+            limits,
+        )?;
         // What the config states of its links, each bound to where the config lists its endpoint:
         // nothing reads a statement by its endpoint's text from here on, as a row's text may leave a
         // part of the endpoint out.
