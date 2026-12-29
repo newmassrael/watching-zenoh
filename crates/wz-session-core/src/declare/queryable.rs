@@ -1156,6 +1156,21 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         self.0.let_go_unheard(KIND, &mut peer.0, lent.keys(), local);
     }
 
+    /// Let go of what the peer declared of the kind in answer to an Interest alone and none left
+    /// `asks` for (`RemoteDeclTable::let_go_answers`), with the session's own half of every kind's
+    /// verdict, as [`Self::dispatch_record_of_kind`] takes it. Whether anything went.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn let_go_answers_of_kind<Q: Storage>(
+        &mut self,
+        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
+        local: super::remote::LocalMatch<'_>,
+        asks: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        let (peer, lent) = peer.into_lent();
+        self.0
+            .let_go_answers(KIND, &mut peer.0, lent.keys(), local, asks)
+    }
+
     /// One Declare lent where its frame lies, through this kind's table with the session's own half
     /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
     /// Whether it moved what the session reads the peer's declarations for, its rows read against

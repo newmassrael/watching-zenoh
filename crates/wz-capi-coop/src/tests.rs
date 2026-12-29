@@ -824,6 +824,11 @@ enum Command {
     /// End the answer to Interest `.0`, as a router does once it told what it holds of it.
     #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
     EndAnswer(u64),
+    /// Send the message as it is given, for what no command says: a declaration under an id of the
+    /// test's own in answer to an Interest, a retraction naming its id alone. Sent only by the tests
+    /// of what an Interest's end takes with it (`tests::answers_end`), and compiled where they are.
+    #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
+    Tell(wz_session_core::network_message::NetworkMessage),
     /// Hold token `.0` on the key and announce it.
     #[cfg(feature = "liveliness")]
     DeclareToken(wz_session_core::wire_id::EntityId, &'static str),
@@ -2815,6 +2820,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::EndAnswer(id) => {
                 use wz_session_core::response_sink::DeclareReplySink;
                 let _ = self.actions.send_declare_final_reply(id);
+            }
+            #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
+            Command::Tell(message) => {
+                let _ = self.actions.send_network_message(message, true, false);
             }
             #[cfg(feature = "liveliness")]
             Command::DeclareToken(id, key) => {
@@ -9627,6 +9636,9 @@ mod let_go;
 // What a write filter lets through before its peers have told all they hold.
 #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
 mod untold;
+// What a peer declared in answer to an Interest once that Interest ended.
+#[cfg(all(feature = "std", feature = "push", feature = "declare"))]
+mod answers_end;
 // What a publisher of a client that asks its peer one Interest at a time puts before each answer.
 #[cfg(all(
     feature = "std",
