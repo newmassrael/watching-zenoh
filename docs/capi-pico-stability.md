@@ -171,7 +171,9 @@ go of or made before is not, and one moved by a reallocation is counted where it
 
 ## 6. Reading a red
 
-- The seed is the first line of each test's output; set `WZ_STABILITY_SEED` to it to run the same
+- A storm and the sequence each run in a process of their own, so what they count is theirs alone,
+  and what one printed is shown where it fails. The seed is its first line there, and the lane
+  prints it at its start; set `WZ_STABILITY_SEED` to it to run the same
   mix again. The seed fixes the calls and the faults, not how the threads interleave, so a red that
   depends on an interleaving may need a few runs to come back.
 - A watchdog abort ends the run with a signal and a report headed `stability watchdog:`. The thread
