@@ -112,7 +112,7 @@ document that is wrong. What asks, and what states zenoh's own nothing and opens
 | `low_pass_filter` | a list that holds a filter | `null`, `[]` |
 | `transport/auth` | any value in it | `null` and objects of `null` |
 | `transport/link/tls` | any value in it | `null`, `false`; `verify_name_on_connect`, `so_sndbuf` and `so_rcvbuf` whatever they state |
-| `transport/link/protocols` | a list without the link of an endpoint the config names | `null`, `[]`, a list that has it |
+| `transport/link/protocols` | a list without the link of an endpoint the config names, so `[]` and a list of names no link has too | `null`, a list that has it |
 
 The keys `Z_CONFIG_USER_KEY` and `Z_CONFIG_PASSWORD_KEY`, which no link of zenoh-pico's reads either, are
 refused the same way unless their value is empty. No value of any of them is written in the log.
