@@ -7674,6 +7674,11 @@ impl<'cfg> CountedOpen<'cfg> {
         if crate::session_groups::states_groups(cfg) {
             return None;
         }
+        // A test that stands up a scouting group of its own looks there, by a place no region holds.
+        #[cfg(all(test, any(feature = "scout", feature = "scout-mcu")))]
+        if self.looks_up && crate::scout_world::lookup().is_some() {
+            return None;
+        }
         #[cfg(not(any(feature = "gossip", feature = "session-groups")))]
         let _ = cfg;
         let batch = pico_unicast_batch(limits);
