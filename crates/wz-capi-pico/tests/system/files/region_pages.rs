@@ -1655,6 +1655,85 @@ fn undeclaring_publishers_that_never_put_writes_no_page() {
     );
 }
 
+/// Every open of a session that opens says nothing of the memory it was given: whether the session
+/// dials nothing, one place, or each count up to the most the build dials, as a client and as a peer
+/// that listens. Turned red by an open that asks for a block of another size than its session's
+/// before it knows that size, which its log then tells as a memory with none to give.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "log-sink"
+))]
+#[test]
+fn a_session_that_opens_tells_no_want_of_memory() {
+    let _program = crate::programs::admit();
+    // A process of the test's own, whose log holds these opens' lines alone.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_session_that_opens_tells_no_want_of_memory),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let _alone = alone();
+    tell_log();
+    const HEARD: u16 = 7450;
+    let (opened, heard) = open_listener(HEARD);
+    assert_eq!(opened, Z_OK, "a session that dials nothing");
+    // The first place is the listener's and answers; nothing listens at the rest.
+    let opens = |peer: bool, dials: u16| {
+        // SAFETY: the config and the session are this frame's, the config consumed by the open and
+        // the session closed once.
+        unsafe {
+            let mut cfg = if peer {
+                config(c"peer", Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7449")
+            } else {
+                config(
+                    c"client",
+                    Z_CONFIG_CONNECT_KEY,
+                    &format!("tcp/127.0.0.1:{HEARD}"),
+                )
+            };
+            for at in u16::from(!peer)..dials {
+                let place = CString::new(format!("tcp/127.0.0.1:{}", HEARD + at)).expect("no NUL");
+                let cfg = z_config_loan_mut(&mut cfg);
+                assert_eq!(
+                    zp_config_insert(cfg, Z_CONFIG_CONNECT_KEY, place.as_ptr()),
+                    Z_OK
+                );
+            }
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            let opened = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+            if opened == Z_OK {
+                close(session);
+            }
+            opened
+        }
+    };
+    let mut most = 0;
+    for dials in 1..=u16::MAX {
+        let answers = [false, true].map(|peer| opens(peer, dials));
+        if answers == [wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE; 2] {
+            break;
+        }
+        assert_eq!(answers, [Z_OK; 2], "a session that dials {dials} places");
+        most = dials;
+    }
+    println!("region-pages: a session dials {most} places at most");
+    assert!(most > 0, "CONTROL: a session that dials opens");
+    // SAFETY: the session is this test's, open, and closed once.
+    unsafe { close(heard) };
+    let told = TOLD.lock().expect("no sink panics with it held");
+    assert!(
+        !told.iter().any(|line| line.contains("the system gave no")),
+        "{told:?}"
+    );
+}
+
 /// What the library's log told the sink of the process ([`tell_log`]).
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "log-sink"))]
 static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
