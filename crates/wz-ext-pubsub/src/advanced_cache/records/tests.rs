@@ -8,6 +8,11 @@ use wz_session_core::session_zid::SessionZid;
 
 use super::*;
 
+thread_local! {
+    /// How many times a block's words were read or written on this thread, a [`recount`]'s left out.
+    pub(crate) static TOUCHED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// The block a sample of one byte under [`stamps`] is admitted to: the head past the arena's word,
 /// the stamps a put may come to have, the time's id and the byte.
 const BLOCK: usize = block_of(2 + 1);
@@ -710,21 +715,22 @@ fn a_record_is_read_back_as_its_sample() {
                                 }
                                 .stating_link_peer(link_peer);
                                 let bytes = Record::bytes(&sample, 0).expect("a short sample");
-                                let mut at = vec![0xEEEE_EEEE_EEEE_EEEEu64; bytes.div_ceil(8) + 1];
+                                let block = bytes.next_multiple_of(GRANULE);
+                                let mut at = vec![0xEEEE_EEEE_EEEE_EEEEu64; block / 8 + 1];
                                 let record = NonNull::new(at.as_mut_ptr().cast::<Record>())
                                     .expect("a vector's buffer");
                                 // SAFETY: the vector is as long as the record and on its alignment.
                                 let read = unsafe {
+                                    Record::lay_apart(record, block);
                                     assert!(!Record::write(record, bytes - 1, &sample, 0));
                                     assert_eq!(shape_at(record.cast()).read(), 0xEEEE_EEEE);
                                     assert!(Record::write(record, bytes, &sample, 0));
                                     Parts::of(&Record::view(record))
                                 };
                                 assert_eq!(read, Parts::of(&sample));
-                                assert_eq!(
-                                    at[1], 0xEEEE_EEEE_EEEE_EEEE,
-                                    "the arena's word is left as it lies"
-                                );
+                                // SAFETY: as above.
+                                let word = unsafe { Record::block(record) };
+                                assert_eq!(word, block, "the arena's word is left as it lies");
                                 let spare =
                                     at.iter().flat_map(|word| word.to_ne_bytes()).skip(bytes);
                                 assert!(
@@ -782,15 +788,44 @@ fn a_record_lays_a_source_in_the_bytes_its_numbers_need() {
                 let bytes = Record::bytes(&sample, 0).expect("a short sample");
                 assert!(bytes - head <= SOURCE_BYTES);
                 assert!(bytes - head < 1 + 1 + zid.len() + vle(eid) + vle(sn));
-                let mut at = vec![0u64; bytes.div_ceil(8)];
+                let block = bytes.next_multiple_of(GRANULE);
+                let mut at = vec![0u64; block / 8];
                 let record =
                     NonNull::new(at.as_mut_ptr().cast::<Record>()).expect("a vector's buffer");
                 // SAFETY: the vector is as long as the record and on its alignment.
                 let read = unsafe {
+                    Record::lay_apart(record, block);
                     assert!(Record::write(record, bytes, &sample, 0));
                     Record::view(record).source_info.map(SourceRef::to_info)
                 };
                 assert_eq!(read, Some(source));
+            }
+        }
+    }
+}
+
+/// A record says how long its payload is whatever its block has past it: nothing, as much as its head's
+/// word counts, and more, on both sides of that. Turned red by a length read of the block alone, or a
+/// count past the word's that is not laid or not looked for.
+#[test]
+fn a_record_reads_its_payload_whatever_its_block_leaves() {
+    for len in 0..=2 * GRANULE {
+        let payload = vec![0x5A; len];
+        let sample = SampleRef {
+            attachment: Some(b"beside"),
+            ..SampleRef::new("k", &payload, SampleKind::Put, Reliability::Reliable)
+        };
+        let bytes = Record::bytes(&sample, 0).expect("a short sample");
+        for more in 0..6 {
+            let block = bytes.next_multiple_of(GRANULE) + more * GRANULE;
+            let mut at = vec![0xEEEE_EEEE_EEEE_EEEEu64; block / 8];
+            let record = NonNull::new(at.as_mut_ptr().cast::<Record>()).expect("a buffer");
+            // SAFETY: the vector is as long as the block and on its alignment.
+            unsafe {
+                Record::lay_apart(record, block);
+                assert!(Record::write(record, block, &sample, 0));
+                assert_eq!(Record::left(record, block) as usize, block - bytes);
+                assert_eq!(Parts::of(&Record::view(record)), Parts::of(&sample));
             }
         }
     }
