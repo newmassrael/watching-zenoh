@@ -3377,6 +3377,19 @@
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a queryable" = ""
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a transport-stats" = ""
 
+# What a full group had no room for, told it again, in a build of one thread, whose calls tell the
+# group themselves: the crate's other forms write it from a plan's leg.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738" = "wz-capi-coop|hook|tests::group_congested::untold::|"
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 -default" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 app-transport" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 group" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 liveliness" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 multicast-send-hold" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 push" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 std" = ""
+
 # The endpoint a session reads its group by, as its admin space reads it, over a group transport
 # the program supplies, in a build of one thread that reads its faces' changes
 # (`tests::group_held::`, 1).
