@@ -3468,7 +3468,9 @@ config WZ_POLICY_GROUP_LINK_ONCE
 	  node the session hears both ways it hands on the copy that comes first and
 	  passes over the other, known by its number. Nothing is passed over on a guess: a
 	  copy whose other never came, whatever kept it, is handed on, and so is one more
-	  than 64 numbers behind the other way, which is then handed on twice. The number
+	  than 64 numbers behind the other way, which is then handed on twice. A value that
+	  came while a callback of the other way's still ran, on another thread, may be
+	  heard once more: the value heard last is the one put last. The number
 	  is left out where it would cost a message another fragment. Both sessions have it
 	  on, and a session of links alone or of groups alone sends and hears as with it
 	  off. A get that reaches a node both ways is still answered by it twice, and its
