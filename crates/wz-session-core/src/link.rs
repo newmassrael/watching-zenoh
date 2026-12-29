@@ -4016,10 +4016,10 @@ pub enum LostCause {
     ClosedHere,
     /// THIS side ended the link on a unit of its framing it cannot read: a length past its receive
     /// buffer, as zenoh-pico's stream read refuses one
-    /// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_NO_SPACE;`), or a
-    /// frame its framing refuses. Not [`Self::PeerClosed`]: the peer ended nothing, and its link
-    /// still takes bytes, so the session's `loss-close` policy decides whether a Close tells it,
-    /// as for a read that failed.
+    /// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_NO_SPACE;`), a
+    /// frame its framing refuses, or one its buffer's count leaves no room for the rest of. Not
+    /// [`Self::PeerClosed`]: the peer ended nothing, and its link still takes bytes, so the
+    /// session's `loss-close` policy decides whether a Close tells it, as for a read that failed.
     Unreadable,
     /// The stack that carries the link said why it went: a transport the program supplies, which
     /// names the kind and its own number (`zext_transport_failed`), or which says the link closed
