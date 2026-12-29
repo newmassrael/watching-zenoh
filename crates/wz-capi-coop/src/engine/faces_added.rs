@@ -14,7 +14,7 @@ use wz_runtime_coop::session_drive::InPlace;
 use wz_session_core::credential_identity::canonical_zid;
 // The work form's engine names these for every build; a read that steps each face where it lies
 // names them here.
-use wz_session_core::link_life::{LinkInput, LinkPhase};
+use wz_session_core::link_life::{LinkInput, LinkPhase, OpenLeft};
 use wz_session_core::locator_directory::LocatorText;
 
 /// Where the endpoints a session dials stand besides the one its dial role's face settled on
@@ -253,13 +253,13 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn besides_short(&self) -> bool;
 
     /// The row of the next endpoint besides the one the dial role's face settled on to be given a
-    /// face, and what is left of the dial role's retry, which it is dialled again while it lasts,
-    /// as zenoh-pico's peer adds every connect locator still pending with what its first walk left
+    /// face, and what the dial role's open leaves it: a dial of its own, and tries after it while
+    /// that open's retry lasts, as zenoh-pico's peer adds every connect locator still pending with what its first walk left
     /// of its timeout (`vendor/zenoh-pico/src/net/session.c` @
     /// `pending_peers._timeout_ms = remaining_timeout_ms;`). They are dialled from the first call
     /// that finds them owed their faces (`Besides::owes_at`). `None` where they are not owed now,
     /// and once each was given its face.
-    fn next_beside(&mut self) -> Option<(u8, OpenRetry)>;
+    fn next_beside(&mut self) -> Option<(u8, OpenLeft)>;
 
     /// Dial the endpoint `named`, named apart from the config (`Session::attach_face`, the gossip),
     /// as a face of its own beside the dial role's at the free place `given` names, its link made in
@@ -510,7 +510,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine.config.persistence.connect_required && self.engine.besides.short()
     }
 
-    fn next_beside(&mut self) -> Option<(u8, OpenRetry)> {
+    fn next_beside(&mut self) -> Option<(u8, OpenLeft)> {
         let life = &self.faces.get(0)?.life;
         let dials = self.engine.transport.endpoints.dials();
         if self.engine.besides.owes_at(life.phase()) {
@@ -536,7 +536,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.engine.besides.seated(spent);
         }
         let row = self.engine.besides.next_row(dials)?;
-        Some((row, life.retry_left(self.now_us())))
+        Some((row, life.open_left()))
     }
 
     fn dial_named(
@@ -963,32 +963,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // this frame, and not under the dial and the replay of the look that asks.
     #[inline(never)]
     pub(super) fn seat_besides(&self, core: &mut EngineState<L, C, Abi>) {
-        while let Some((row, retry)) = core.next_beside() {
+        while let Some((row, left)) = core.next_beside() {
             let Some((held, _)) = self.free_place(core) else {
                 return;
             };
             core.engine.besides.seated(row);
             let at = held.at();
             let life = (
-                LinkTimes {
-                    open_retry: retry,
-                    ..core.link_times()
-                },
+                core.link_times(),
                 LinkRole::Added {
                     row: u16::from(row),
                 },
                 core.engine.transport.endpoints.dials(),
             );
-            // An endpoint dialled besides the first is dialled as the open dials that one.
-            let behind = core
-                .faces
-                .get(0)
-                .is_some_and(|dial| dial.life.dials_behind());
+            // An endpoint past the places is dialled once a face that gave up leaves it one.
+            let goes_on = !core.engine.config.persistence.connect_required
+                && core.engine.transport.endpoints.dials()
+                    <= core.engine.config.max_faces.saturating_add(1);
             if core.push_face(held, life, super::link_sets::attached()) {
-                if behind {
-                    if let Some(place) = core.faces.get_mut(at) {
-                        place.life.dial_behind();
-                    }
+                // An endpoint dialled besides the first is dialled as the open dials that one.
+                if let Some(place) = core.faces.get_mut(at) {
+                    place.life.open_within(left, goes_on);
                 }
                 self.hold_dialled(at);
             }
