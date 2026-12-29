@@ -272,6 +272,10 @@ fn open_refused(error: PosixSerialError) -> LinkOpenError {
         PosixSerialError::Open(libc::EMFILE | libc::ENFILE) => LinkOpenError::Exhausted,
         _ => LinkOpenError::Refused,
     }
+    .told_by(|| match error {
+        PosixSerialError::Open(errno) => wz_session_core::link::LinkCause::of_os_error(errno),
+        _ => wz_session_core::link::LinkCause::UNSTATED,
+    })
 }
 
 impl SerialOpen for PosixSerialOpen {

@@ -28,6 +28,7 @@ use core::fmt::Debug;
 use core::net::{IpAddr, SocketAddr};
 
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
+use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::read_right::ReadRight;
@@ -104,6 +105,12 @@ pub trait ChannelError: Copy + Debug {
     /// table is, a policy that cannot make a session is permanent, anything else is the other end
     /// not taking the link.
     fn link_open(self) -> LinkOpenError;
+
+    /// The channel's own number for the failure, told beside its kind; 0 where it has none, the
+    /// provided answer.
+    fn code(self) -> i32 {
+        0
+    }
 }
 
 /// One session of a secure channel, which moves its records through the stream below: each call
@@ -435,13 +442,12 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     type Error = TlsStreamError<S::Error, C::Error>;
     type Carried = crate::erased_socket::Present;
 
-    /// The stream under the channel tells its own number; the channel's failure has none.
+    /// The stream under the channel tells its own number, and the channel its own.
     fn lost_cause_of(error: &Self::Error) -> wz_session_core::link::LostCause {
         match error {
             TlsStreamError::Transport(below) => S::lost_cause_of(below),
-            TlsStreamError::Tls(_) | TlsStreamError::Overlong => {
-                wz_session_core::link::LostCause::OsError(0)
-            }
+            TlsStreamError::Tls(why) => wz_session_core::link::LostCause::of_channel(why.code()),
+            TlsStreamError::Overlong => wz_session_core::link::LostCause::OsError(0),
         }
     }
 
@@ -568,9 +574,16 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     }
 
     // The channel's own reason where it has one: a memory with no room is worth a later try, a
-    // policy that makes no session is not.
+    // policy that makes no session is not. A connection the stream below did not make is told as
+    // that stream tells it.
     fn open_refused(why: Self::Error) -> LinkOpenError {
-        tls_error(why).link_open()
+        match why {
+            TlsStreamError::Transport(below) => S::open_refused(below),
+            TlsStreamError::Tls(why) => why
+                .link_open()
+                .told_by(|| LinkCause::new(LinkCauseKind::Secure, why.code())),
+            TlsStreamError::Overlong => tls_error(why).link_open(),
+        }
     }
 
     // A wait for the peer's records tells no time, so it is counted whole.

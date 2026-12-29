@@ -321,7 +321,8 @@ fn a_tls_link_of_a_pre_shared_key_carries_a_put() {
 }
 
 /// A dial of the listener's own key completes its handshake, and one of another key is refused.
-/// Turned red by a dial that completes without proving the listener's key.
+/// Turned red by a dial that completes without proving the listener's key, or by one whose refusal
+/// tells the stream's word and not the channel's (`TlsStream`'s `open_refused`).
 #[cfg(feature = "link-tls-psk")]
 #[test]
 fn a_dial_of_another_pre_shared_key_is_refused() {
@@ -355,7 +356,16 @@ fn a_dial_of_another_pre_shared_key_is_refused() {
     };
     assert_eq!(dial_of(&own), Ok(()), "CONTROL: the listener's own key");
     let other = psk_material(b"fedcba9876543210fedcba9876543210");
-    assert!(dial_of(&other).is_err(), "another key");
+    let refused = dial_of(&other).expect_err("another key");
+    // Told as the channel's failure, with its own number, not as a node that does not listen.
+    #[cfg(all(feature = "call-cause", feature = "tls-mbedtls"))]
+    {
+        let cause = refused.link_cause();
+        assert_eq!(cause.kind, wz_session_core::link::LinkCauseKind::Secure);
+        assert_ne!(cause.native, 0, "the channel's own number");
+    }
+    #[cfg(not(all(feature = "call-cause", feature = "tls-mbedtls")))]
+    let _ = refused;
 }
 
 /// A channel written where its maker keeps it (`HostTls::from_session_in`) is the one made by

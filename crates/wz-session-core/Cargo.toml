@@ -2097,6 +2097,12 @@ row-said-at = []
 # named by the engine whose watchers are told snapshots.
 told-link-facts = []
 
+# `call-cause`: why an endpoint came to no link is kept with the number its stack gave, a row for each
+# endpoint of the session (`endpoint_tries`), and carried there whole: a dial's refusal holds the
+# host's number, a secure channel's failure its own, and a peer's Close its reason. Off by default:
+# a build that asks for none keeps no byte of it.
+call-cause = []
+
 # `told-rows`: the rows of the session's tables keep which faces their peers were told each
 # declaration, in bytes their other fields leave, and a row that went stays in its slot until every
 # one of them took its retraction (`session_tables::told::ToldRows`). An engine whose every send ends
