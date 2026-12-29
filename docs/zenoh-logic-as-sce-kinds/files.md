@@ -774,6 +774,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/sized_in.rs` | S7 | |
 | `crates/wz-capi-pico/src/sized_options.rs` | S7 | |
 | `crates/wz-capi-pico/src/snapshot.rs` | S7 | |
+| `crates/wz-capi-pico/src/stamped_writes.rs` | excluded: test | Tests of what a session told to stamp its writes is heard with, in the simulated world; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/stream_supervision.rs` | S12 | |
 | `crates/wz-capi-pico/src/string_array.rs` | S7 | |
 | `crates/wz-capi-pico/src/supervision.rs` | S7 | |

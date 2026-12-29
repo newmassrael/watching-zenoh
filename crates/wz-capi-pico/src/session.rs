@@ -1787,6 +1787,9 @@ pub(crate) enum OpenRefused {
     NoLocator,
     /// A flag of the session's the open cannot read ([`SessionFlags::of`]).
     Flags(ZResult),
+    /// A key of wz's this library does not read ([`ConfigState::unread_key`]), which a library
+    /// that went on would hold in silence.
+    UnreadKey,
     /// A listener or the peer mode in a client build.
     #[cfg(not(feature = "peer"))]
     Role,
@@ -1859,6 +1862,7 @@ impl OpenRefused {
             Self::NoOwnedAddress => crate::result::ZEXT_ERR_NO_OWNED_ADDRESS,
             Self::NoLocator => crate::result::Z_ERR_SCOUT_NO_RESULTS,
             Self::Flags(code) => code,
+            Self::UnreadKey => crate::result::ZEXT_ERR_UNSUPPORTED,
             #[cfg(not(feature = "peer"))]
             Self::Role => crate::result::Z_EINVAL,
             #[cfg(not(feature = "multicast-transport"))]
@@ -2219,6 +2223,13 @@ fn judge_open<'cfg>(
     resolved: Result<(), ZResult>,
     limits: &SessionLimits,
 ) -> Result<(), OpenRefused> {
+    if let Some(key) = cfg.unread_key() {
+        cold_path();
+        wz_session_core::diag_warn!(
+            "z_open: this library does not read {key}, which its config states"
+        );
+        return Err(OpenRefused::UnreadKey);
+    }
     let flags = or_refuse!(SessionFlags::of(cfg), OpenRefused::Flags);
     reading.stamps = flags.stamps;
     // A config that states nothing the open would have to judge past its role's gossip and its key
@@ -3981,6 +3992,65 @@ mod read_open_tests {
         );
     }
 
+    /// A config that turns multicast scouting off (`Z_CONFIG_MULTICAST_SCOUTING_KEY`) is one the
+    /// open scouts for no node for: a client that names no locator has nowhere to go and is refused,
+    /// as is a peer, unless its policy starts it before what it could open; one that names a locator
+    /// opens to it as it did. The CONTROL is the key stated as zenoh-pico defaults it. Turned red by
+    /// an open that reads past the key, and by one that refuses a config with a locator for it.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_config_that_turns_scouting_off_scouts_for_no_node() {
+        use crate::config::MULTICAST_SCOUTING_KEY as SCOUTING;
+        const NAMED: (u8, &str) = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        let off = (SCOUTING, "false");
+        assert_eq!(read(&[off]), Err(OpenRefused::NoLocator), "no mode");
+        assert_eq!(
+            read(&[(Z_CONFIG_MODE_KEY, "client"), off]),
+            Err(OpenRefused::NoLocator)
+        );
+        #[cfg(feature = "peer")]
+        {
+            let starts = crate::session::opening_policy().listen_in_background();
+            assert_eq!(
+                read(&[(Z_CONFIG_MODE_KEY, "peer"), off]),
+                if starts {
+                    Ok(())
+                } else {
+                    Err(OpenRefused::NoLocator)
+                }
+            );
+            let listens = (crate::config::Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0");
+            assert_eq!(read(&[listens, off]), Ok(()), "a peer that listens");
+        }
+        assert_eq!(read(&[NAMED, off]), Ok(()), "a locator to dial");
+        assert_eq!(read(&[NAMED, (SCOUTING, "true")]), Ok(()), "CONTROL");
+        #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+        assert_eq!(read(&[(SCOUTING, "true")]), Ok(()), "CONTROL: it scouts");
+    }
+
+    /// Each of the session's two flags is `true` or `false` as zenoh-pico writes one, and an open
+    /// refuses any other text by the code of a value it cannot read. Turned red by a flag read as
+    /// its default where the text is neither.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_flag_of_the_session_is_a_boolean_or_the_open_is_refused() {
+        use crate::config::{ADD_TIMESTAMP_KEY, MULTICAST_SCOUTING_KEY};
+        use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
+        const NAMED: (u8, &str) = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        for key in [MULTICAST_SCOUTING_KEY, ADD_TIMESTAMP_KEY] {
+            for text in ["", "1", "True", "true ", "yes"] {
+                assert_eq!(
+                    read(&[NAMED, (key, text)]),
+                    Err(OpenRefused::Flags(Z_ERR_CONFIG_INVALID_VALUE)),
+                    "{key:#x}={text:?}"
+                );
+            }
+            for text in ["true", "false"] {
+                assert_eq!(read(&[NAMED, (key, text)]), Ok(()), "{key:#x}={text}");
+            }
+        }
+    }
+
     /// The reading of the endpoints says that every one is a `tcp/` one it takes, which an open over
     /// the program's transport asks no more of, only where that is so: not for a config that names
     /// none, nor where one of them, dialled or listened on, is of another scheme or is refused.
@@ -4036,7 +4106,7 @@ mod read_open_tests {
         let (mut asked_of, mut plain_of) = (read(), read());
         let asks = super::asks_at_open(cfg, &open, &asked_of, policy);
         let mut answer = super::OpenReading::unasked(&open, &mut asked_of, zid, composed());
-        let answered = super::read_asked(cfg, &mut answer, Ok(()), stated.at().limits);
+        let answered = super::read_asked(cfg, &mut answer, Ok(()), stated.at().limits, true);
         if asks {
             return (true, answered);
         }

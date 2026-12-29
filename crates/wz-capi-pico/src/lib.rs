@@ -1070,6 +1070,24 @@ mod world_time;
     feature = "time-base"
 ))]
 mod redial_world;
+// What a session told to stamp its writes is heard with, in the simulated world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread",
+    feature = "connectivity",
+    feature = "time-base",
+    any(
+        feature = "config-limits",
+        feature = "config-policy",
+        feature = "entropy-source",
+        feature = "link-tasks"
+    )
+))]
+mod stamped_writes;
 // A session of the simulated world whose own lease is shorter than its peer's keep-alive period,
 // held for the peer's lease.
 #[cfg(all(

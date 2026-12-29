@@ -110,6 +110,7 @@ fn refused(why: OpenRefused) -> Refused {
         OpenRefused::Flags(_) => {
             "whether it scouts or stamps what it puts is neither true nor false"
         }
+        OpenRefused::UnreadKey => "it states a key of zext.h this build does not read",
         #[cfg(not(feature = "peer"))]
         OpenRefused::Role => {
             "a listener or the peer mode is a role this build does \

@@ -1519,7 +1519,26 @@ pub(crate) struct ConfigState {
     pub(crate) entries: ConfigEntries,
 }
 
+/// wz's own numbered keys (`zext/config.h`), each with the name a program writes it by and whether
+/// this library's open reads it. A config that holds one it does not is refused by the open
+/// ([`ConfigState::unread_key`]): zenoh-pico's own keys and numbers nobody names are held as
+/// zenoh-pico holds them.
+const WZ_KEYS: [(u8, &str, bool); 1] = [(
+    crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+    "ZEXT_CONFIG_LIMITS_KEY",
+    cfg!(feature = "config-limits"),
+)];
+
 impl ConfigState {
+    /// The name of the first of wz's own keys ([`WZ_KEYS`]) the config holds and this library does
+    /// not read.
+    pub(crate) fn unread_key(&self) -> Option<&'static str> {
+        WZ_KEYS
+            .iter()
+            .find(|(key, _, read)| !read && self.get(*key).is_some())
+            .map(|(_, name, _)| *name)
+    }
+
     /// Whether the config states, beside its keys' values, anything the open has a question about
     /// (`crate::session::read_asked`): a group, a set, a catalogue, a TLS key, or a row of its
     /// document that is one of these. What it states of its transport, its time, its entropy and
@@ -1598,8 +1617,8 @@ impl ConfigState {
     /// key (`config-limits`) a value of it is judged as the open will compose it, so a count the
     /// build refuses is refused here, with `Z_ERR_CONFIG_INVALID_VALUE`, and the config keeps its
     /// earlier value: the one place a value enters a config, so no door records one unjudged. A
-    /// build without it records the key as any other, as zenoh-pico's config holds a key its open
-    /// does not read.
+    /// build without it records the key as any other, and its open refuses the config
+    /// ([`Self::unread_key`]).
     // Out of line: the door inserts into the config it is handed or into the one it makes of a null
     // one, and each inlined carried the walk of the rows.
     #[inline(never)]
@@ -2207,15 +2226,64 @@ mod tests {
         assert_eq!(stated, expected);
     }
 
+    /// Each `ZEXT_CONFIG_*_KEY` of the header a program reads is a key the open knows by that name
+    /// and number, and no other. Turned red by a key added to the header alone, which a library
+    /// that does not read it would hold in silence.
+    #[test]
+    fn every_key_of_wzs_the_header_names_is_one_the_open_knows() {
+        const HEADER: &str = include_str!("../../wz-capi-port/include/zext/config.h");
+        let named: Vec<(String, u8)> = HEADER
+            .lines()
+            .filter_map(|line| line.strip_prefix("#define ZEXT_CONFIG_"))
+            .filter_map(|line| line.split_once("_KEY "))
+            .map(|(name, value)| {
+                let digits = value
+                    .trim()
+                    .trim_start_matches("((uint8_t)0x")
+                    .trim_end_matches(')');
+                (
+                    format!("ZEXT_CONFIG_{name}_KEY"),
+                    u8::from_str_radix(digits, 16).expect("a key's number"),
+                )
+            })
+            .collect();
+        let known = super::WZ_KEYS.map(|(key, name, _)| (name.to_owned(), key));
+        assert_eq!(named, known);
+    }
+
+    /// A key of wz's the library reads, zenoh-pico's own, and one nobody names are none the open
+    /// refuses a config for.
+    #[test]
+    fn a_config_is_refused_for_no_key_the_library_reads_or_no_header_names() {
+        use crate::config_limits::ZEXT_CONFIG_LIMITS_KEY as LIMITS;
+        let mut config = Config::new();
+        for (key, value) in [(Z_CONFIG_MODE_KEY, "client"), (0x62, "x"), (0xC1, "x")] {
+            assert_eq!(config.insert(key, value), Z_OK, "{key:#x}");
+        }
+        // SAFETY: the config is live and holds a `ConfigState`.
+        let unread =
+            |config: &Config| unsafe { (*(config.0.handle as *const ConfigState)).unread_key() };
+        assert_eq!(unread(&config), None);
+        assert_eq!(config.insert(LIMITS, "MAX_SUBSCRIPTIONS=1"), Z_OK);
+        assert_eq!(
+            unread(&config),
+            (!cfg!(feature = "config-limits")).then_some("ZEXT_CONFIG_LIMITS_KEY")
+        );
+    }
+
     /// A library without the limits key (`config-limits`, off in the zenoh-pico preset) records a
-    /// value of it as any other key, one that names no limit included, and its open reads none of
-    /// it: the statement the open composes is the one it was handed. Turned red by the judgement
-    /// of the insert or the read of the open compiled without the capability.
+    /// value of it as any other key, one that names no limit included, composes no limit from it,
+    /// and refuses the open of the config, which would otherwise go on under limits the program
+    /// did not state. Turned red by an open that reads past the key.
     #[cfg(not(feature = "config-limits"))]
     #[test]
-    fn a_build_without_the_limits_key_records_it_unread() {
+    fn a_build_without_the_limits_key_records_it_and_refuses_its_open() {
         use crate::config_limits::{Stated, ZEXT_CONFIG_LIMITS_KEY as LIMITS};
         let mut config = Config::new();
+        assert_eq!(
+            config.insert(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+            Z_OK
+        );
         for text in [
             "NO_SUCH_LIMIT=1",
             "MAX_SUBSCRIPTIONS=1",
@@ -2232,6 +2300,14 @@ mod tests {
                 "{text}"
             );
             assert_eq!(stated, Stated::OPENING, "{text}");
+            let open = crate::session::open_config(state);
+            let mut endpoints = crate::session::ReadEndpoints::unread();
+            let refused = crate::session::read_open(state, &open, &mut endpoints, stated.at());
+            assert_eq!(
+                refused.err().map(crate::session::OpenRefused::code),
+                Some(crate::result::ZEXT_ERR_UNSUPPORTED),
+                "{text}"
+            );
         }
     }
 
