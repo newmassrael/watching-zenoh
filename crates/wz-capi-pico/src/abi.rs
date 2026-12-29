@@ -815,7 +815,7 @@ pub(crate) unsafe fn closure_check(obj: *const u8) -> bool {
 /// `obj` is null or points at an owned closure whose `drop`, if any, takes its context.
 #[inline(never)]
 pub(crate) unsafe fn closure_drop(obj: *mut u8) -> crate::result::ZResult {
-    crate::ffi::guarded(|| {
+    crate::ffi::guard_val(|| {
         if obj.is_null() {
             return crate::result::Z_OK;
         }
@@ -915,6 +915,7 @@ macro_rules! impl_closure_doors {
             drop: $crate::pubsub::z_closure_drop_callback_t,
             context: *mut ::core::ffi::c_void,
         ) -> $crate::result::ZResult {
+$crate::ffi::guarded(|| {
             $crate::abi::closure_make(
                 closure.cast(),
                 call.map_or(::core::ptr::null(), |call| {
@@ -923,7 +924,8 @@ macro_rules! impl_closure_doors {
                 drop,
                 context,
             )
-        }
+})
+}
 
         /// Call a closure with its argument (pico `z_closure_*_call`).
         #[no_mangle]
@@ -1264,24 +1266,28 @@ macro_rules! retire_doors {
         #[no_mangle]
         pub unsafe extern "C" fn $door(obj: *mut $Moved) -> $ret {
             $crate::abi::owned_row!(drop $Owned, $door);
+$crate::ffi::guarded(|| {
             $crate::abi::obj_retire(
                 obj.cast(),
                 $crate::result::Z_ERR_ENTITY_UNKNOWN,
                 <$Owned>::facts(),
             )
-        }
+})
+}
     };
     (@door [$($attr:tt)*] $door:ident($Moved:ty => $Owned:ty) [$ret:ty] [$vacant:expr]) => {
         $($attr)*
         #[no_mangle]
         pub unsafe extern "C" fn $door(obj: *mut $Moved) -> $ret {
             $crate::abi::owned_row!(drop $Owned, $door);
+$crate::ffi::guarded(|| {
             $crate::abi::obj_retire(
                 obj.cast(),
                 $crate::abi::vacant_code(obj, $vacant),
                 <$Owned>::facts(),
             )
-        }
+})
+}
     };
     ($(
         $(#[$attr:meta])* $door:ident($Moved:ty => $Owned:ty)
@@ -1310,12 +1316,14 @@ pub(crate) unsafe fn take_loaned(
     src: *mut u8,
     size: usize,
 ) -> crate::result::ZResult {
-    if dst.is_null() || src.is_null() {
-        null_block(dst, size);
-        return crate::result::Z_ERR_NULL;
-    }
-    take_block(dst, src, size);
-    crate::result::Z_OK
+    crate::ffi::guarded(|| {
+        if dst.is_null() || src.is_null() {
+            null_block(dst, size);
+            return crate::result::Z_ERR_NULL;
+        }
+        take_block(dst, src, size);
+        crate::result::Z_OK
+    })
 }
 
 /// The full-DEF value-type family: the 7-function core plus
@@ -1508,8 +1516,10 @@ macro_rules! impl_boxed_element {
             dst: *mut $Owned,
             src: *mut $Loaned,
         ) -> $crate::result::ZResult {
+$crate::ffi::guarded(|| {
             $crate::abi::element_take_into(dst.cast(), src.cast(), &<$Owned>::TAKE)
-        }
+})
+}
     };
 }
 

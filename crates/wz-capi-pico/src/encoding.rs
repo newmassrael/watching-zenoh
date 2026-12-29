@@ -977,11 +977,13 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_str(
     encoding: *mut z_loaned_encoding_t,
     schema: *const c_char,
 ) -> ZResult {
-    if schema.is_null() {
-        return Z_ERR_NULL;
-    }
-    let len = crate::abi::c_str_len(schema);
-    z_encoding_set_schema_from_substr(encoding, schema, len)
+    guarded(|| {
+        if schema.is_null() {
+            return Z_ERR_NULL;
+        }
+        let len = crate::abi::c_str_len(schema);
+        crate::ffi::step(|| z_encoding_set_schema_from_substr(encoding, schema, len))
+    })
 }
 
 /// Replace an encoding's schema from an explicitly-sized substring (pico

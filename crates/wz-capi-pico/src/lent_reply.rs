@@ -298,12 +298,14 @@ pub unsafe extern "C" fn z_reply_err_clone(
     dst: *mut z_owned_reply_err_t,
     src: *const z_loaned_reply_err_t,
 ) -> ZResult {
-    // The WHOLE marshal, not just the error blob: the owned value answers `z_reply_err_payload`
-    // AND `z_reply_err_encoding` after the callback frame is gone, and both read the marshal.
-    // The reply's cells and an owned error's name the one marshal, so the reply's keep keeps
-    // either. A copy of an empty error is a null one, as zenoh-pico's copy of an empty value is
-    // empty.
-    copy_reply_err(dst, src)
+    crate::ffi::guarded(|| {
+        // The WHOLE marshal, not just the error blob: the owned value answers `z_reply_err_payload`
+        // AND `z_reply_err_encoding` after the callback frame is gone, and both read the marshal.
+        // The reply's cells and an owned error's name the one marshal, so the reply's keep keeps
+        // either. A copy of an empty error is a null one, as zenoh-pico's copy of an empty value is
+        // empty.
+        copy_reply_err(dst, src)
+    })
 }
 
 /// Borrow an owned reply error (pico `z_reply_err_loan`): its own cell, as the loans of a sample
@@ -395,10 +397,12 @@ pub unsafe extern "C" fn z_reply_err_take_from_loaned(
     dst: *mut z_owned_reply_err_t,
     src: *mut z_loaned_reply_err_t,
 ) -> ZResult {
-    #[cfg(feature = "query")]
-    return crate::abi::element_take_into(dst.cast(), src.cast(), &TAKE);
-    #[cfg(not(feature = "query"))]
-    return copy_reply_err(dst, src.cast_const());
+    crate::ffi::guarded(|| {
+        #[cfg(feature = "query")]
+        return crate::abi::element_take_into(dst.cast(), src.cast(), &TAKE);
+        #[cfg(not(feature = "query"))]
+        return copy_reply_err(dst, src.cast_const());
+    })
 }
 
 /// Zero an owned reply error (pico `z_internal_reply_err_null`).

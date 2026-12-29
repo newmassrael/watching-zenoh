@@ -495,23 +495,25 @@ pub unsafe extern "C" fn z_whatami_to_view_string(
     whatami: z_whatami_t,
     str_out: *mut z_view_string_t,
 ) -> ZResult {
-    if str_out.is_null() {
-        return crate::result::Z_ERR_NULL;
-    }
-    // zenoh-pico's index is the value's low byte (`api.c` @ `uint8_t idx = (uint8_t)whatami;`).
-    let idx = usize::from(whatami as u8);
-    let (text, res) = match WHATAMI_STRINGS.get(idx) {
-        Some(text) if idx != 0 => (*text, crate::result::Z_OK),
-        _ => (WHATAMI_STRINGS[0], crate::result::Z_EINVAL),
-    };
-    // The rendered strings are `'static`, so the view aliases program storage
-    // that outlives any caller — the same lifetime pico's own map has.
-    *str_out = z_view_string_t {
-        _start: text.as_ptr(),
-        _len: text.len(),
-        _pad: [0usize; 2],
-    };
-    res
+    crate::ffi::guarded(|| {
+        if str_out.is_null() {
+            return crate::result::Z_ERR_NULL;
+        }
+        // zenoh-pico's index is the value's low byte (`api.c` @ `uint8_t idx = (uint8_t)whatami;`).
+        let idx = usize::from(whatami as u8);
+        let (text, res) = match WHATAMI_STRINGS.get(idx) {
+            Some(text) if idx != 0 => (*text, crate::result::Z_OK),
+            _ => (WHATAMI_STRINGS[0], crate::result::Z_EINVAL),
+        };
+        // The rendered strings are `'static`, so the view aliases program storage
+        // that outlives any caller — the same lifetime pico's own map has.
+        *str_out = z_view_string_t {
+            _start: text.as_ptr(),
+            _len: text.len(),
+            _pad: [0usize; 2],
+        };
+        res
+    })
 }
 
 /// The peer's advertised locators (pico `zp_hello_locators`).
@@ -959,9 +961,11 @@ pub unsafe extern "C" fn z_scout(
     callback: *mut z_moved_closure_hello_t,
     options: *const z_scout_options_t,
 ) -> ZResult {
-    let mut frame = WindowFrame([core::mem::MaybeUninit::uninit(); window::storage::BYTES]);
-    // SAFETY: the caller's; the frame outlives the call it is lent for.
-    unsafe { scout_lent(config, callback, options, Some(Lent::over(&mut frame.0))) }
+    crate::ffi::guarded(|| {
+        let mut frame = WindowFrame([core::mem::MaybeUninit::uninit(); window::storage::BYTES]);
+        // SAFETY: the caller's; the frame outlives the call it is lent for.
+        unsafe { scout_lent(config, callback, options, Some(Lent::over(&mut frame.0))) }
+    })
 }
 
 /// The storage `z_scout` lends its window for the call, in its own frame: the library keeps no
@@ -1022,8 +1026,10 @@ pub unsafe extern "C" fn zext_scout_in(
     storage: *mut c_void,
     len: usize,
 ) -> ZResult {
-    // SAFETY: the caller's.
-    unsafe { scout_lent(config, callback, options, Lent::new(storage, len)) }
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        unsafe { scout_lent(config, callback, options, Lent::new(storage, len)) }
+    })
 }
 
 /// The body of `z_scout` and `zext_scout_in`: the scout over the window laid in `storage`,
