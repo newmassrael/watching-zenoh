@@ -417,7 +417,15 @@ where
         let key =
             wz_session_core::wire_key::WireKey::literal(request.keyexpr).ok_or(GetError::NoKey)?;
         let actions = &*self.handle;
-        let rid = actions.alloc_next_request_id();
+        // An id comes round again while a query still waits under it only where the link agreed on
+        // ids of eight bits, of which there are as many as this asks for.
+        let replies = &self.requesters.replies;
+        let rid = (0..=u8::MAX)
+            .map(|_| actions.alloc_next_request_id())
+            .find(|rid| !replies.awaits(*rid))
+            .ok_or(GetError::Register(
+                wz_session_core::registry_error::RegisterError::TableFull,
+            ))?;
         let timeout_ms = match request.timeout_ms {
             0 => DEFAULT_GET_TIMEOUT_MS,
             asked => asked,

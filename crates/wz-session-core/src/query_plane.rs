@@ -51,7 +51,6 @@ use core::sync::atomic::AtomicU64;
 
 use crate::plane_lock::LockFamily;
 use crate::round::PlaneCalls;
-use crate::sample::QosLevel;
 use crate::wire_id::RequestId;
 
 pub use crate::query_rows::{
@@ -91,10 +90,12 @@ impl<'a, C: PlaneCalls> OwnFinalHold<'a, C> {
         self.rid
     }
 
-    /// Let go of the row's hold: the Final's QoS when it was owed and no queryable asked holds it.
-    pub fn release(mut self) -> Option<QosLevel> {
-        let plane = self.plane.take()?;
-        plane.with_holds(|holds| holds.release(LOCAL_QUERY, self.rid))
+    /// Let go of the row's hold: the Final's QoS when it was owed and no queryable asked holds it, and
+    /// whether a reply of the get did not go ([`FinalHolds::end_turn`]).
+    pub fn release(mut self) -> FinalTurn {
+        self.plane.take().map_or_else(FinalTurn::default, |plane| {
+            plane.with_holds(|holds| holds.end_turn(LOCAL_QUERY, self.rid, Some(false), false))
+        })
     }
 }
 

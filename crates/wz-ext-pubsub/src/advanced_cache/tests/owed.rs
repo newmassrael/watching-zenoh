@@ -22,6 +22,10 @@ struct Narrow {
     room: usize,
     unwritable: Option<u32>,
     refused: usize,
+    /// Whether the answer says it goes on from the replies refused for want of room, now and as each of
+    /// those was.
+    goes_on: bool,
+    promised: Vec<bool>,
 }
 
 impl ReplyOut for Narrow {
@@ -33,6 +37,7 @@ impl ReplyOut for Narrow {
         }
         if self.room == 0 {
             self.refused += 1;
+            self.promised.push(self.goes_on);
             return Err(ReplyError::NoRoom);
         }
         self.room -= 1;
@@ -40,6 +45,9 @@ impl ReplyOut for Narrow {
     }
     fn send_err(&mut self, _: ErrParts<'_>) -> Result<(), ReplyError> {
         Ok(())
+    }
+    fn goes_on(&mut self, on: bool) {
+        self.goes_on = on;
     }
     fn with_responder(&mut self, _: &[u8], _: u32) {}
     fn clear_responder(&mut self) {}
@@ -272,7 +280,9 @@ fn a_cache_owes_each_query_its_own_rest() {
 }
 
 /// Without a stop, for a query nothing tells the room of, an answer goes on to its end past each sample
-/// refused and owes nothing after.
+/// refused and owes nothing after. It says that it goes on from the reply it stopped at, and of none it
+/// passes over. Turned red by a promise that outlasts the stop (`ReplyOut::goes_on`), whose requester
+/// would be told of no sample passed over.
 #[test]
 fn an_answer_nothing_tells_the_room_of_ends_where_it_goes_on() {
     let mut span = Span::of(1024);
@@ -294,6 +304,12 @@ fn an_answer_nothing_tells_the_room_of_ends_where_it_goes_on() {
         Some(Owes::Nothing)
     );
     assert_eq!((sns(&out.took), out.refused), (vec![0, 1], 2));
+    assert_eq!(
+        out.promised,
+        [true, false, false],
+        "it goes on from the first alone"
+    );
+    assert!(!out.goes_on, "nor from what is answered after it");
     assert_eq!(go_on(&rows, &mut span, 1, &mut out, false), None);
 }
 

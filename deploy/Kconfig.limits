@@ -875,9 +875,10 @@ config WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES
 	  before them is on its way (a recovery or history get): the end of the place
 	  its session keeps the subscriber in, an arena in which each held sample is a
 	  block as long as its header, key, encoding schema, payload and attachment. The rows of the publishers past the sixteenth
-	  (MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room is not held:
-	  what its publisher holds goes on first, in order, with a miss reported for each
-	  hole given up, and then it. An open reserves the addresses of as many as the
+	  (MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room has the
+	  oldest wait given up for it: the hole that the publisher holding the most waits on
+	  is reported as a miss and what follows it goes on, in order, until there is room.
+	  An open reserves the addresses of as many as the
 	  session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
 	  and a declaration writes the first page alone: the others are taken as samples
 	  reach them, and stay the place's for its next subscriber. On Windows, which
@@ -1569,7 +1570,9 @@ config WZ_LIMIT_DECLARATION_SYNC_FINAL_TIMEOUT_MS
 	  How long, in milliseconds, a node waits for the peer's answer to an interest it
 	  sent before it counts the interest as unanswered and goes on. It bounds the
 	  wait of declarations_synced: a peer that never
-	  answers an interest does not hold a node unsynced for ever. Under the lose-link
+	  answers an interest does not hold a node unsynced for ever. It is also how long
+	  the peer's initial declarations may go with none before they are taken to be
+	  over, where the reliable-gap-reconnect policy waits for them. Under the lose-link
 	  value of declaration-sync-timeout it is also how long a peer's first sync may
 	  go with no declaration before its link is taken as lost. It is read whether or
 	  not the declaration-sync-pacing policy is on, and must be at least 1. A build
@@ -1787,7 +1790,10 @@ config WZ_LIMIT_PICO_KEEPALIVES_PER_LEASE
 	help
 	  How many keepalives a session of the zenoh-pico interface sends in one lease,
 	  as zenoh-pico's Z_TRANSPORT_LEASE_EXPIRE_FACTOR: whenever the line has been
-	  idle for the adopted lease divided by this, the session sends one. At least 1.
+	  idle for the adopted lease divided by this, the session sends one. At least 1,
+	  and at least 3 where keep-alive-pace is tick: a line sends none in an interval
+	  it spoke in, so 1 or 2 may leave it silent for its whole lease, and the open
+	  refuses them.
 	  The lease is the smaller of the two the peers advertised.
 
 config WZ_LIMIT_QUIC_SENT_ROWS

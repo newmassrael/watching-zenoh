@@ -383,7 +383,8 @@ impl QueryMarshal {
     ///
     /// # Safety
     /// `handle` is a kept query's.
-    #[cfg(feature = "replay-cache")]
+    // Of the doors compiled into this library alone: one beside it reads no field of a kept query.
+    #[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
     pub(crate) unsafe fn next_in_line(
         handle: *mut c_void,
     ) -> *mut Option<core::ptr::NonNull<c_void>> {
@@ -926,6 +927,7 @@ crate::abi::impl_boxed_element!(
     free_query_marshal,
     keep_query,
     query_holding,
+    crate::handlers::ChannelElement::Query,
     z_internal_query_null,
     z_internal_query_check,
     z_query_loan,

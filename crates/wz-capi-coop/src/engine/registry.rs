@@ -2183,6 +2183,10 @@ fn lend_token<Abi: EngineCallbacks>(
             room.lent = TokenLent::Token { interest_id, get };
             return false;
         }
+        // An alive token whose key cannot be read is an answer lost.
+        if record.of_alive_token() {
+            super::tables_mut(app).lose_reply(get, GetKind::Snapshot, at, None);
+        }
         asks.claimed = named;
         return false;
     }
@@ -2457,13 +2461,15 @@ fn rule_at(at: usize, rule: KeyRule, equals: FaceMarks) -> KeyRule {
 /// Whether the peer of the face at place `at`, whose row is `face`, told all it holds, as `told_all`
 /// tells it: what makes a match it did not declare one it does not have. A peer that ended its
 /// initial declarations told all it held and tells each later one as it makes it, so a filter that
-/// asked it an Interest waits for no answer of it: zenoh-pico's unicast peer sends none.
+/// asked it an Interest waits for no answer of it: zenoh-pico's unicast peer sends none. A peer
+/// whose link may lose a declaration unseen never told all: one it made since is not known of, so it
+/// is sent what it may have declared.
 pub(super) fn face_told_all(face: &FaceRow, at: usize, told_all: ToldAll) -> bool {
     let answered = match told_all {
         ToldAll::Answered(faces) => faces.has(at),
         ToldAll::Initial => false,
     };
-    answered || face.peer.remote_subscribers().initial_declarations_final()
+    !face.loses_unseen && (answered || face.peer.remote_subscribers().initial_declarations_final())
 }
 
 /// Whether the peer of the face whose row is `face` declared a queryable whose key includes
@@ -2759,7 +2765,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
 
     /// One iteration's event of face `face` that is no record: no plane reads one, since every
     /// record is lent and handed by its kind (`Self::dispatch_record`), so the declaration
-    /// watches are told what the face's last records declared and nothing else is done.
+    /// watches are told what the face's last records declared, and what the peer declared is read
+    /// as missing one where the link may have lost it.
     pub(super) fn dispatch_event(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
         // A record is no event: every sink hands it by its kind (`Self::dispatch_record`).
         debug_assert!(
@@ -2768,6 +2775,14 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         );
         #[cfg(feature = "declarations-synced-event")]
         let was_final = declarations_final(&self.state.faces, face);
+        if wz_session_core::sn::GAPS_ARE_REACTED_TO
+            && matches!(event, IterationEvent::DeclarationsMissed)
+        {
+            self.control()
+                .with_face(face, true, |app, _, set, _, others| {
+                    app.miss_declarations_among(&mut set.peer, &others);
+                });
+        }
         self.control().tell_watches_after(
             face,
             #[cfg(feature = "declarations-synced-event")]
