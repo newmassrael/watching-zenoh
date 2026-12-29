@@ -130,6 +130,13 @@ milliseconds, so a cookie lives 60 s whatever the hello rate (step 3), and the p
 hellos of one address by it: a hello whose cookie is no newer than those the sessions of its
 address began by, open or under way, is a copy, and is dropped.
 
+Two cases that rule leaves. A copy of an address's old hello, less than 60 s old, that the port reads
+once that address holds no session any more and before the hello a new dial of it answers its cookie
+request with, begins a handshake whose flight the dial reads as the answer to its own hello, and that
+one dial fails: nothing in a DTLS 1.2 ServerHello says which hello it answers, so neither end can tell.
+The next dial has a newer cookie and is met. And a peer that restarts within the millisecond its last
+cookie was made in is read as a copy of itself until it asks for another cookie.
+
 ### 2.4 Close
 
 Today neither end sends close_notify when its link closes, and a port keeps an Open peer whose
