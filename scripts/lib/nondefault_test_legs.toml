@@ -2732,6 +2732,11 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
 
+# Why an endpoint of a session is no link, and how often it was tried (`call-cause`).
+"wz-capi-coop:tests::endpoint_facts:::8b122974" = "wz-capi-coop|hook|tests::endpoint_facts::|"
+"wz-capi-coop:tests::endpoint_facts:::8b122974 call-cause" = ""
+"wz-capi-coop:tests::endpoint_facts:::8b122974 listen-host-names" = ""
+
 # The sends of a build without `reader-never-waits`, each of which ends in the call that makes it
 # (docs/design/reader-stops-for-room.md, section 7): beside a read task, the faces under the
 # session's send lock, as zenoh-pico's locks.
@@ -7112,6 +7117,15 @@
 "wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 session-step" = ""
 "wz-capi-pico:files::encoding_absent_reads_as_default:::5a1be054 time-base" = ""
 
+# The door of what came of an endpoint of a session (`zext_session_get_endpoint`).
+"wz-capi-pico:files::endpoint_door:::8c942636" = "wz-capi-pico|hook|files::endpoint_door::|"
+"wz-capi-pico:files::endpoint_door:::8c942636 app-transport" = ""
+"wz-capi-pico:files::endpoint_door:::8c942636 call-cause" = ""
+"wz-capi-pico:files::endpoint_door:::8c942636 config-drive" = ""
+"wz-capi-pico:files::endpoint_door:::8c942636 object-pool" = ""
+"wz-capi-pico:files::endpoint_door:::8c942636 session-step" = ""
+"wz-capi-pico:files::endpoint_door:::8c942636 time-base" = ""
+
 # The same handles in a build of one thread (`single-thread`), whose own locks are flags: a handle's
 # lock keeps the program's threads out there too, and no call of one reaches the pools, whose lock
 # keeps none out. With the model checker (`model`), so
@@ -10934,6 +10948,14 @@
 "wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:df2f579f" = "wz-session-core|hook|endpoint::tests::a_scheme_is_read_to_its_tag|"
 "wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:df2f579f link-quic-datagram" = ""
 
+# What came of each endpoint of a session (`call-cause`): its table, and below, in the same build,
+# the notes of a link's life in it, the causes a refused transport and a failed channel are told
+# by, and an end inside a unit told apart from one between two.
+"wz-session-core:endpoint_tries::tests:::22e0a49b" = "wz-session-core|hook|endpoint_tries::tests::|"
+"wz-session-core:endpoint_tries::tests:::22e0a49b call-cause" = ""
+"wz-session-core:endpoint_tries::tests:::22e0a49b session-unicast" = ""
+"wz-session-core:endpoint_tries::tests:::22e0a49b storage-profile" = ""
+
 # The rules of an extension chain zenoh-pico's reader does not have left out (`ext-body-rules`,
 # contract switch C33, a default of the crate), as the zenoh-pico preset builds the session
 # core: the rows' features above. The chain is read as zenoh-pico's reader reads it, and the
@@ -11261,15 +11283,22 @@
 "wz-session-core:link::lanes:::ea847d1b" = "wz-session-core|hook|link::lanes::|"
 "wz-session-core:link::lanes:::ea847d1b link-pipeline" = ""
 
+# As `endpoint_tries::tests::` (`call-cause`).
+"wz-session-core:link::tests::a_channels_failure_is_told_with_its_own_number:22e0a49b" = "wz-session-core|hook|link::tests::a_channels_failure_is_told_with_its_own_number|"
+"wz-session-core:link::tests::a_channels_failure_is_told_with_its_own_number:22e0a49b call-cause" = ""
+"wz-session-core:link::tests::a_channels_failure_is_told_with_its_own_number:22e0a49b session-unicast" = ""
+"wz-session-core:link::tests::a_channels_failure_is_told_with_its_own_number:22e0a49b storage-profile" = ""
+
 # The kind of wz's own DTLS link (`link-dtls`): its row of the kind table and the protocol a
 # rule names it by.
 "wz-session-core:link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule:0cdc68d1" = "wz-session-core|hook|link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule|"
 "wz-session-core:link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule:0cdc68d1 link-dtls" = ""
 
-# A link that ended inside a unit told apart from one that ended between two (`call-cause`).
-"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:023d4667" = "wz-session-core|hook|link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two|"
-"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:023d4667 call-cause" = ""
-"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:023d4667 storage-profile" = ""
+# As `endpoint_tries::tests::` (`call-cause`).
+"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:22e0a49b" = "wz-session-core|hook|link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two|"
+"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:22e0a49b call-cause" = ""
+"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:22e0a49b session-unicast" = ""
+"wz-session-core:link::tests::an_end_inside_a_unit_is_told_apart_from_one_between_two:22e0a49b storage-profile" = ""
 
 # Every kind and every protocol listed once with the DTLS link built (`link-dtls`).
 "wz-session-core:link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol:0cdc68d1" = "wz-session-core|hook|link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol|"
@@ -11309,6 +11338,12 @@
 "wz-session-core:link_life:::ee56a85f face-departures" = ""
 "wz-session-core:link_life:::ee56a85f session-unicast" = ""
 "wz-session-core:link_life:::ee56a85f session-unicast-accept" = ""
+
+# As `endpoint_tries::tests::` (`call-cause`).
+"wz-session-core:link_life::state_look_tests::each_try_of_an_endpoint:22e0a49b" = "wz-session-core|hook|link_life::state_look_tests::each_try_of_an_endpoint|"
+"wz-session-core:link_life::state_look_tests::each_try_of_an_endpoint:22e0a49b call-cause" = ""
+"wz-session-core:link_life::state_look_tests::each_try_of_an_endpoint:22e0a49b session-unicast" = ""
+"wz-session-core:link_life::state_look_tests::each_try_of_an_endpoint:22e0a49b storage-profile" = ""
 
 # The node at the far end of a message's link, carried by the views (`link-peer`): each view's
 # module of its tests (`link_peer_tests::`, in the sample, query and reply records and the held
@@ -12821,6 +12856,12 @@
 "wz-session-core:tests:::6836c700 tx-lend-only" = ""
 "wz-session-core:text_out::tests:::912fb12d" = "wz-session-core|hook|text_out::tests::|"
 "wz-session-core:text_out::tests:::912fb12d host-address-text" = ""
+
+# As `endpoint_tries::tests::` (`call-cause`).
+"wz-session-core:transport_refusal::tests:::22e0a49b" = "wz-session-core|hook|transport_refusal::tests::|"
+"wz-session-core:transport_refusal::tests:::22e0a49b call-cause" = ""
+"wz-session-core:transport_refusal::tests:::22e0a49b session-unicast" = ""
+"wz-session-core:transport_refusal::tests:::22e0a49b storage-profile" = ""
 
 # A group's batching send with no unicast session: the batch flush and the open batch's close
 # are `transport_tx`'s, which a group sends through too, so the frame reliability they read
