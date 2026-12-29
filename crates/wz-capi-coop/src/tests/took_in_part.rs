@@ -100,6 +100,9 @@ struct World {
     /// dropped.
     publisher: FilterId,
     _key: KeyHold,
+    /// The links the last write was not taken by.
+    #[cfg(feature = "call-cause")]
+    noted: Cell<Option<wz_session_core::write_failure::WriteFailure>>,
 }
 
 /// A write to every link and to the session's own subscribers.
@@ -196,6 +199,8 @@ impl World {
             reads_at,
             publisher,
             _key: key,
+            #[cfg(feature = "call-cause")]
+            noted: Cell::new(None),
         }
     }
 
@@ -209,8 +214,29 @@ impl World {
         self.write_stating(write, options(congestion), n)
     }
 
-    /// [`Self::write`], the write stating `opts`.
+    /// [`Self::write`], the write stating `opts`. With `call-cause` a write that failed notes the
+    /// links that did not take it, and one answered as sent notes none, whichever of its links
+    /// failed.
     fn write_stating(
+        &self,
+        write: Write,
+        opts: PublishOptions<'_>,
+        n: usize,
+    ) -> (Vec<u8>, Result<usize, FanoutError>) {
+        #[cfg(feature = "call-cause")]
+        wz_session_core::write_failure::forget();
+        let made = self.make(write, opts, n);
+        #[cfg(feature = "call-cause")]
+        {
+            let noted = wz_session_core::write_failure::take();
+            assert_eq!(noted.is_some(), made.1.is_err(), "{:?}: {noted:?}", made.1);
+            self.noted.set(noted);
+        }
+        made
+    }
+
+    /// The write [`Self::write_stating`] makes.
+    fn make(
         &self,
         write: Write,
         mut opts: PublishOptions<'_>,
@@ -307,6 +333,12 @@ fn a_write_that_may_not_be_dropped_is_told_that_a_standing_link_missed_it() {
             assert_eq!(told, FanoutError::TookInPart, "{at}");
             assert!(took_us >= WAIT_US, "{at}: told after {took_us} us");
             assert_eq!(world.listener.faces_up(), 2, "{at}: both links stand");
+            #[cfg(feature = "call-cause")]
+            assert_eq!(
+                world.noted.get(),
+                Some(super::listen::full(1)),
+                "{at}: told of the full link alone"
+            );
             #[cfg(feature = "link-facts")]
             assert_eq!(world.lost(), 1, "{at}: lost on the full link alone");
             let mut every = sent.clone();

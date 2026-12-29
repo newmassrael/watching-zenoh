@@ -145,8 +145,9 @@ fn two_entries_that_state_a_budget_count_apart() {
 
 /// The two addresses of one entry share its budget: with a budget of one, a connection on the
 /// entry's second address waits there while a handshake on its first runs, though the session's
-/// `accept_pending` would admit it. Turned red by an entry's rows counted each on its own, or
-/// by the session's budget read for a row whose entry states one.
+/// `accept_pending` would admit it where the build admits more than one handshake at once. Turned
+/// red by an entry's rows counted each on its own, or, in such a build, by the session's budget
+/// read for a row whose entry states one.
 #[test]
 fn the_addresses_of_one_entry_share_its_budget() {
     each_seed(|seed| {
@@ -154,7 +155,7 @@ fn the_addresses_of_one_entry_share_its_budget() {
         let (_listener, [first, second]) = two_ports(
             &sim,
             &[share(0, 1), share(0, 1)],
-            4,
+            wz_session_core::caps::MAX_ACCEPT_PENDING.min(4),
             crate::engine::resolve_policy,
         );
         let pending = raw_dial(&first, 3);
