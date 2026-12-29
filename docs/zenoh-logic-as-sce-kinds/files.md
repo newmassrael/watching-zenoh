@@ -406,6 +406,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/heard_to_end.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/heard_to_end/after_a_loss/asked_again.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/heard_to_end/after_a_loss/last_word.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/keeps_between.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_dtls.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/key_at_first_match.rs` | excluded: test | Test-only file by its name. |
@@ -509,6 +510,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_members.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_said.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_stack.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_start.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_wire.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/held_close.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/held_keys.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/held_puts.rs` | excluded: test | Test-only file by its name. |
@@ -570,6 +573,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/plain_put.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/program_clock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/program_order.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/psk_sessions.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/push_runs.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/publish_fallback.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/put_targets.rs` | excluded: test | Test-only file by its name. |
@@ -1903,6 +1907,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/wireexpr_build.rs` | S1, S2 | |
 | `crates/wz-session-core/src/wireexpr_resolve.rs` | S1, S2 | |
 | `crates/wz-session-core/src/wrapping_ticks.rs` | S1 | |
+| `crates/wz-session-core/src/write_failure.rs` | S1 | |
 | `crates/wz-session-core/src/write_fields.rs` | S3 | |
 | `crates/wz-session-core/src/ws_link.rs` | S1 | |
 | `crates/wz-session-core/src/ws_link/tests.rs` | excluded: test | Test-only file by its name. |

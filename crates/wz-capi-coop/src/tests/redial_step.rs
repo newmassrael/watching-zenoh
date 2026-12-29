@@ -26,6 +26,8 @@ use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{NoDial, NoListen, StreamDial, StreamEnds, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::host;
+#[cfg(target_os = "linux")]
+use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::transport_refusal::LinkOpenError;
 #[cfg(target_os = "linux")]
@@ -297,8 +299,9 @@ fn an_open_of_a_silent_port_sleeps_for_the_time_the_session_gives_it() {
 }
 
 /// An open of a port nothing listens on fails with the refusal the other end sent, as it comes:
-/// the session's time for an endpoint is an hour, which no run waits out. Turned red by a refused
-/// connect read as one still under way.
+/// the session's time for an endpoint is an hour, which no run waits out. In a build that tells why
+/// (`call-cause`) it carries the number the host gives any program that dials that port. Turned red
+/// by a refused connect read as one still under way, or by a number left out or another's.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_open_of_a_refused_port_is_told_the_refusal_as_it_comes() {
@@ -318,5 +321,11 @@ fn an_open_of_a_refused_port_is_told_the_refusal_as_it_comes() {
     let Err(OpenError::Unreachable(refusal)) = came else {
         panic!("the open came to {came:?}");
     };
-    assert_eq!(refusal.why, Refusal::Link(LinkOpenError::Refused));
+    let told = TcpStream::connect(near.local_addr().expect("its address"))
+        .expect_err("nothing listens there")
+        .raw_os_error()
+        .expect("the host's own number");
+    let as_it_came =
+        LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::Refused, told));
+    assert_eq!(refusal.why, Refusal::Link(as_it_came));
 }

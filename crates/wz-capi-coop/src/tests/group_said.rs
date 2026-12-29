@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What the tests of a group play by hand and read back: a member's beacon and what it asks
-//! handed to a session as its stack would, and what the session sent on the group, as it reads.
+//! What the tests of a group ask a session as the member they play (`super::group_wire`), and
+//! what the session said on the group, as it reads.
 
 use std::sync::{Arc, Mutex};
 
@@ -10,23 +10,14 @@ use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_codecs::declare::DeclareVariantIn;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::frame_encode::encode_frame_with_interest;
-use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
 use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
-use wz_session_core::join_decode::read_join;
-use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
-use wz_session_core::multicast_join::encode_join;
-use wz_session_core::multicast_params::MulticastParams;
-use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
-use wz_session_core::policy::SessionPolicy;
-use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
+use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::sink::SampleRef;
-use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 use wz_session_core::transport_profile::owned::InterestOwned;
-use wz_session_core::wire_const::T_MID_JOIN;
-use wz_session_core::WhatAmI;
 
-use super::group_stack::{source, Engine, Network};
+use super::group_stack::{Engine, Network};
+use super::group_wire::{beacon, hand_in, walk_datagram};
 use crate::{CoopLinks, Session};
 
 /// Declare a subscriber on `keyexpr` of `engine`, a member on the host's clock or on the world's,
@@ -51,60 +42,6 @@ pub(super) fn subscribe<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
         )
         .expect("a session with ids left declares");
     heard
-}
-
-/// The terms member `member` beacons, the group's (`super::group_stack::profile`).
-pub(super) fn params(member: u8) -> MulticastParams {
-    let policy = SessionPolicy::defaults();
-    MulticastParams {
-        whatami: WhatAmI::Peer,
-        zid: wz_session_core::session_zid::SessionZid::from_array([member; 4]),
-        lease_ms: 10_000,
-        join_interval_ms: 100,
-        seq_num_res: 0x02,
-        req_id_res: 0x02,
-        batch_size: 2_048,
-        is_qos: false,
-        compression: false,
-        tx_queue: TxQueueConf::of_snapshot(&policy, &SessionLimits::BUILD),
-        link_rx: LinkRxConf::default(),
-        max_sessions: None,
-        policy,
-        limits: SessionLimits::BUILD,
-    }
-}
-
-/// Member `member`'s beacon, which says its first frame is numbered 0.
-pub(super) fn beacon(member: u8) -> Vec<u8> {
-    let params = params(member);
-    encode_join(
-        &params,
-        &MulticastTxConduits::new(mask_from_res(params.seq_num_res)),
-    )
-}
-
-/// Hand `datagram` to `to`'s session as its stack hands in what the group carries, from
-/// `from`'s address.
-pub(super) fn hand_in(network: &Network, to: u8, from: u8, datagram: &[u8]) {
-    hand_in_from(network, to, &source(from), datagram);
-}
-
-/// [`hand_in`] from the address `from`.
-pub(super) fn hand_in_from(network: &Network, to: u8, from: &str, datagram: &[u8]) {
-    let (link, transport) = {
-        let joined = network.joined.lock().unwrap();
-        let to = joined
-            .iter()
-            .find(|joined| joined.member == to)
-            .expect("the member joined");
-        // SAFETY: a row names a transport whose storage stands (`Joined::transport`), and it is
-        // held before the lock that keeps the row is let go.
-        let held = unsafe { to.transport.hold() };
-        (to.link, held.expect("its transport"))
-    };
-    transport
-        .received(link, datagram, Some(from))
-        .expect("the stack takes the datagram");
 }
 
 /// The member that asks, known to the session by its beacon alone.
@@ -137,31 +74,6 @@ pub(super) fn read_until(session: &Engine, what: &str, mut done: impl FnMut() ->
         SessionDrive::read(session, false).expect("the session reads");
     }
     assert!(done(), "{what}");
-}
-
-/// Hand `each` what `datagram` carries: `None` for a JOIN, and each network message of its
-/// frame.
-pub(super) fn walk_datagram(datagram: &[u8], mut each: impl FnMut(Option<NetworkMessage>)) {
-    let mut rest = datagram;
-    while let Some(head) = rest.first() {
-        if head & 0x1f == T_MID_JOIN {
-            each(None);
-            let Some((_, len)) = read_join(rest) else {
-                break;
-            };
-            rest = &rest[len..];
-            continue;
-        }
-        let Ok((InboundFrame::Frame { payload, .. }, _)) = parse_inbound_consuming(rest) else {
-            break;
-        };
-        let messages = parse_frame_payload(&payload).expect("a frame the session wrote");
-        for message in messages {
-            each(Some(message));
-        }
-        // A frame's records run to the end of its datagram.
-        break;
-    }
 }
 
 /// What `datagram` says, into `said`: each JOIN, and each declaration whose interest id is

@@ -44,7 +44,7 @@ use wz_runtime_coop::group_transport::GroupInterface;
 use wz_runtime_coop::group_transport::{GroupRx, GroupSend, GroupTransport, ReadyRead, RxBytes};
 use wz_runtime_coop::udp_link::unspecified_like;
 #[cfg(feature = "host-multicast")]
-use wz_runtime_coop::udp_link::Received;
+use wz_runtime_coop::udp_link::{Destination, Received};
 #[cfg(feature = "interface-by-address")]
 use wz_session_core::address_text::read_ip_addr;
 #[cfg(feature = "host-multicast")]
@@ -227,6 +227,17 @@ pub enum PlanError {
     NoHolder(Ipv6Addr),
     /// The interface of the IPv6 address a link sends from could not be resolved.
     Holder(Ipv6Addr, IfaceResolveError),
+}
+
+impl PlanError {
+    /// Whether the locator is refused so whatever the host becomes: by what its keys state alone,
+    /// where the other refusals are of an interface or an address, which may come.
+    pub const fn lasts(&self) -> bool {
+        matches!(
+            self,
+            Self::IfaceFamily | Self::Join | Self::Bind | Self::Ttl(_) | Self::NoInterfaceChosen
+        )
+    }
 }
 
 impl fmt::Display for PlanError {
@@ -823,6 +834,7 @@ impl Destinations {
             len: arrival.len,
             from: arrival.from,
             cut: arrival.cut,
+            to: Destination::told(arrival.to),
         })
     }
 }
@@ -900,6 +912,7 @@ impl Keeping {
             len: arrival.len,
             from: arrival.from,
             cut: arrival.cut,
+            to: Destination::told(arrival.to),
         }
     }
 
@@ -952,6 +965,14 @@ impl Keeping {
 #[cfg(feature = "host-multicast")]
 const fn links_read_arrivals<S: MulticastSocket>() -> bool {
     (cfg!(feature = "group-destinations") && S::GIVES_DESTINATION) || S::OWN_GROUPS_BY_ARRIVAL
+}
+
+/// Whether a group link of this build over sockets `S` reads the datagrams of its group on its
+/// interface alone, whatever other group is joined on its port: by each datagram's arrival, or
+/// because the host hands it no other.
+#[cfg(feature = "host-multicast")]
+pub const fn links_read_their_own<S: MulticastSocket>() -> bool {
+    links_read_arrivals::<S>() || S::HANDS_OWN_GROUPS
 }
 
 /// The destinations a link of `plan` keeps: its group, its `#join=` groups and, for a link whose
@@ -2964,6 +2985,32 @@ mod tests {
         assert_eq!(hop_limit(&ttl(Some(256))), Err(PlanError::Ttl(256)));
         assert_eq!(hop_limit(&ttl(Some(4))), Ok(Some(4)));
         assert_eq!(hop_limit(&ttl(None)), Ok(None));
+    }
+
+    /// A plan refused for what its keys state is refused for good, and one refused for an interface
+    /// or an address the host has not is not: the host may have it later. Turned red by a refusal of
+    /// the other kind.
+    #[test]
+    fn a_plan_is_refused_for_good_by_its_keys_alone() {
+        let absent = IfaceResolveError::NotFound;
+        for lasts in [
+            PlanError::IfaceFamily,
+            PlanError::Join,
+            PlanError::Bind,
+            PlanError::Ttl(256),
+            PlanError::NoInterfaceChosen,
+        ] {
+            assert!(lasts.lasts(), "{lasts}");
+        }
+        for passes in [
+            PlanError::Iface(absent),
+            PlanError::IfaceHoldsNoAddress,
+            PlanError::IfaceHolders(2),
+            PlanError::NoHolder(GROUP_V6),
+            PlanError::Holder(GROUP_V6, absent),
+        ] {
+            assert!(!passes.lasts(), "{passes}");
+        }
     }
 
     /// The host's answer to a link's plan: the interface `address` lies on, of index `index`, asked
