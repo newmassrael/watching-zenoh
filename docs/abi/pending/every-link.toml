@@ -1,0 +1,10 @@
+summary = '''
+`ZEXT_LINK_RULE_EVERY_LINK` is a value of the `link_rule` member of the options that declare a
+subscriber, a queryable, a querier, a publisher or a liveliness token: the entity is on every link,
+those that come up later among them, whatever set the config's key set names for it. Before, an entity
+whose row of the key set names a set could state another set and not every link.
+`zext_liveliness_token_options_t` takes the `link_rule` member the other options have; a program built
+before it hands the size it was built with and states no rule. In builds with the entity-link-rules
+capability, off unless named; one without it answers a rule with `ZEXT_ERR_UNSUPPORTED`.
+'''
+change = "addition"

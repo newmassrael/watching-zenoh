@@ -106,8 +106,8 @@ typedef uint8_t zext_transfer_rollover_t;
  * states, carried as SEGMENTS: each segment is the payload of one frame that
  * an end-to-end protection profile protects (zext/e2e.h), and is itself a
  * header a segment profile describes (where the chunk sits, how large the
- * whole is, which transfer it belongs to) and the chunk. Part of the unstable
- * surface, and present only in a build with the transfer-receiver capability.
+ * whole is, which transfer it belongs to) and the chunk.
+ * Requires: transfer-receiver. Stable.
  *
  * THE RECEIVER judges each frame with the e2e receiver it was handed, reads
  * an intact frame's payload as a segment of the segment profile, and joins
@@ -342,8 +342,8 @@ ZEXT_API bool ZEXT_CALL zext_internal_transfer_receiver_check(
  * THE SENDER cuts one message into the segments a segment profile describes
  * (segment_bytes each, the last the rest), protects each on one stream of the
  * e2e sender it was handed (zext/e2e.h), and puts each frame on a publisher or
- * hands it to the program's visitor, in order. Part of the unstable surface,
- * and present only in a build with the transfer-sender capability.
+ * hands it to the program's visitor, in order.
+ * Requires: transfer-sender. Stable.
  *
  * A message either part would refuse (empty, longer than the profile's
  * total_max, more segments than the protection's counter has frames left, a

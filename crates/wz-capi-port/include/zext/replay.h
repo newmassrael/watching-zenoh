@@ -71,8 +71,7 @@ typedef uint8_t zext_replay_live_t;
 /* ================================================ the replay cache
  *
  * What each publisher of a message last sent, for a subscriber that arrives
- * later. Part of the unstable surface, and present only in a build with the
- * replay-cache capability.
+ * later. Requires: replay-cache. Stable.
  *
  * THE PUBLISHER keeps a ring of depth frames per instance of the message, in
  * the program's storage, each frame exactly as it was sent (a protection

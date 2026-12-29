@@ -559,8 +559,13 @@ one link and one thread, or one whose sends end in their call, has none of this 
 - It holds neither the session's lock nor the face's send place between its tries, and its chain of
   fragments goes on from the last one the link took.
 - Its bound is the link's want of progress and not the clock: it goes on for as long as the peer
-  acknowledges what it is sent, and ends once none was for `wait_before_close`, by the one judge of
-  every send that waits (`Session::progress_left_us`). On a link whose stack says nothing of its peer (the last row of the
+  acknowledges more of what it is sent within each wait, and ends once none was for `wait_before_close`,
+  by the one judge of every send that waits (`Session::progress_left_us`). A reply made outside every
+  callback waits 5 s where its link states no wait (`LATE_ANSWER_US`), and not what the session states
+  for a put: the host of a peer whose receive buffer filled tells of room again only when about all of it
+  was read, so the acknowledgements of one that reads slowly lie as far apart as that buffer divided by
+  the rate it reads at. No bound tells such a peer from one that stopped, so a program that sends to a
+  slower one states a longer wait (`send_ms` in `crates/wz-capi-port/include/zext/links.h`). On a link whose stack says nothing of its peer (the last row of the
   table in section 4, lwIP among them) the bytes the link takes are its progress alone, so a peer that
   leaves it no room for a whole wait is taken as one that stands still, however it reads. The link is
   then known to stand still, and the replies after it are refused at once until its peer takes

@@ -477,6 +477,14 @@ impl CacheTable {
         }
         let reached = places.bytes().saturating_add(self.blocks.area_bytes());
         if reached > Self::BORROWS_UP_TO {
+            crate::diag_warn!(
+                "advanced cache: the places of the session's subscribers and its caches' own bytes \
+                 are {} bytes together, past the {} a cache borrows of: they keep their samples in \
+                 their own alone; lower MAX_ADVANCED_SUBSCRIBERS, ADVANCED_SUBSCRIBER_PENDING_BYTES \
+                 or ADVANCED_CACHE_BYTES",
+                reached,
+                Self::BORROWS_UP_TO
+            );
             return;
         }
         // Past them the page the next place starts on may wait for it to be opened.
@@ -727,6 +735,37 @@ mod tests {
         }
     }
 
+    /// An arena borrows places as long as a record of it can name every block of both, and none, saying
+    /// so, once they are more. Turned red by a place joined past what a name reaches, or by one refused
+    /// under it. The memory is reserved alone: no page of the places is written.
+    #[cfg(all(unix, target_pointer_width = "64", not(miri)))]
+    #[test]
+    fn an_arena_borrows_no_more_than_a_record_can_name() {
+        const PLACE: &HoldBackPlace = &HoldBackPlace::past(Layout::new::<[u64; 40]>());
+        const OWN: usize = 64 * 1024;
+        const MOST: usize = CacheTable::BORROWS_UP_TO;
+        let stride = PLACE.layout().size();
+        let past = MOST / stride + 1;
+        for (count, borrows) in [(past - 2, true), (past, false)] {
+            let layout = Layout::from_size_align(count * stride + OWN, 64).expect("a layout");
+            // SAFETY: a layout of some bytes; the places and the arena past them lie in the block, which
+            // outlives both and these alone reach.
+            unsafe {
+                let block = NonNull::new(std::alloc::alloc_zeroed(layout)).expect("addresses");
+                let mut spare = SparePlaces::new(block, count, PLACE, TableLate::WHOLE);
+                let own = block.add(count * stride);
+                let lent = spare.bytes();
+                let arena = CacheTable::over_late(own, OWN, 0, CacheLate::WHOLE, lent);
+                let mut arena = arena.expect("an arena");
+                arena.borrow_from(NonNull::from(&mut spare));
+                let own = arena.free_bytes();
+                assert_eq!(arena.take(own + 1).is_some(), borrows, "{count}");
+                assert_eq!(arena.is_borrowing(), borrows, "{count}");
+                std::alloc::dealloc(block.as_ptr(), layout);
+            }
+        }
+    }
+
     /// Places an arena borrows are committed whole as it runs out, from the last on, and one a subscriber
     /// is declared in first as far as one that holds nothing back writes; no page is committed twice
     /// whichever comes first, a refused page leaves the place to be asked for again, and the bytes free
@@ -810,8 +849,7 @@ mod tests {
         assert!(committed
             .windows(2)
             .all(|pair| pair[0].0 + pair[0].1 <= pair[1].0));
-        drop(arena);
-        // SAFETY: the box made above, which nothing reaches now.
+        // SAFETY: the box made above, which the arena alone reached, and it no more.
         drop(unsafe { std::boxed::Box::from_raw(spare) });
     }
 
@@ -907,8 +945,7 @@ mod tests {
         assert!(committed
             .windows(2)
             .all(|pair| pair[0].0 + pair[0].1 <= pair[1].0));
-        drop(arena);
-        // SAFETY: the box made above, which nothing reaches now.
+        // SAFETY: the box made above, which the arena alone reached, and it no more.
         drop(unsafe { std::boxed::Box::from_raw(spare) });
     }
 

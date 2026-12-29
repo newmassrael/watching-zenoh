@@ -122,9 +122,23 @@ pub struct MemberRows {
     /// The ids of the walk: from this one to [`Self::end`].
     start: u64,
     end: u64,
+    /// Whether the walk takes the rows the member did not say again alone
+    /// ([`Self::unheard_of`]).
+    unheard: bool,
 }
 
 impl MemberRows {
+    /// The rows of the member tagged `sender` that were marked unheard as the group was asked for
+    /// what its members declared, and which its answer did not say again: what it undeclared where
+    /// this node did not hear. The keyexprs are none of them, being marked by no ask.
+    #[cold]
+    pub const fn unheard_of(sender: u64) -> Self {
+        Self {
+            unheard: true,
+            ..Self::of(sender)
+        }
+    }
+
     /// The rows of the member tagged `sender` (`MulticastPeerLost::sender`): none for 0, the tag
     /// of a group that keeps no member apart.
     pub const fn of(sender: u64) -> Self {
@@ -138,6 +152,7 @@ impl MemberRows {
             from: start,
             start,
             end: start | u32::MAX as u64,
+            unheard: false,
         }
     }
 
@@ -149,6 +164,7 @@ impl MemberRows {
             from: start,
             start,
             end: MEMBER_IDS_END - 1,
+            unheard: false,
         }
     }
 
@@ -168,7 +184,9 @@ impl MemberRows {
             };
             let ids = self.from..=self.end;
             let next = match table {
+                Some(table) if self.unheard => tables.least_unheard(table, ids),
                 Some(table) => tables.least_declared(table, ids),
+                None if self.unheard => None,
                 None => tables.least_alias(ids),
             };
             if let Some(id) = next {

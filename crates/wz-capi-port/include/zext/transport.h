@@ -21,7 +21,8 @@ extern "C" {
 
 /* ================================================ constants */
 
-/* The kind of link the session asks the program's open for. */
+/* The kind of link the session asks the program's open for. A later library may
+ * ask for a kind this header does not name: answer it ZEXT_LINK_FAILED. */
 typedef uint8_t zext_link_kind_t;
 #define ZEXT_LINK_STREAM_DIAL ((zext_link_kind_t)0)
 #define ZEXT_LINK_STREAM_LISTEN ((zext_link_kind_t)1)
@@ -65,7 +66,9 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     link: a change of them found no room it could wait for */
 #define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_link_cause_kind_t)7) /* the session
                     ended it in order: it sent its peer its Close first */
-/* 8 to 17 and 64 to 70, since revision @abi-revision(call-cause). */
+/* 8 to 17 and 64 to 70, since revision @abi-revision(call-cause). Told in
+ * builds with call-cause: without it a link's end is told as _CLOSED_BY_PEER
+ * or _OTHER, as before. */
 #define ZEXT_LINK_CAUSE_OVERREAD ((zext_cause_kind_t)8) /* the program's
                     transport said it wrote more bytes than the place it was
                     lent holds, or sent more than it was offered: the session
@@ -96,7 +99,7 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_ANSWER_REFUSED ((zext_cause_kind_t)15) /* this end
                     refused what the peer answered the handshake with: sizes
                     past those offered, a newer patch, a message out of its
-                    step */
+                    step, a WebSocket answer that is no upgrade */
 #define ZEXT_LINK_CAUSE_ENDPOINT ((zext_cause_kind_t)16) /* the endpoint is
                     none this build dials, listens on or joins: its protocol,
                     its address or a key it states. It is not tried again */
@@ -363,9 +366,13 @@ typedef struct zext_transport_t {
 
 /* Where a transport lies: storage of the program's, which it gives
  * zext_transport_new and keeps until the transport's drop(context) ran
- * (WHERE IT LIES). Its bytes are the library's to write; it needs no
- * initial value. The same size on every target. */
-#define ZEXT_TRANSPORT_STORAGE_SIZE 200
+ * (WHERE IT LIES). Its bytes are the library's to write, those this library
+ * leaves unused too; it needs no initial value. The same size on every target,
+ * and it stays this size: a transport takes less, so one may grow in it. Since
+ * revision @abi-revision(transport-storage-256), before which it was 200
+ * bytes: zext_transport_new is not told the size, so it refuses no storage for
+ * it, and a program compiled with 200 is to be compiled again. */
+#define ZEXT_TRANSPORT_STORAGE_SIZE 256
 typedef struct zext_transport_storage_t {
   uint64_t _opaque[ZEXT_TRANSPORT_STORAGE_SIZE / 8];
 } zext_transport_storage_t;
@@ -412,7 +419,7 @@ typedef struct zext_datagram_meta_t {
  * library's table is zero: a call the program sets and the library does not
  * have is refused rather than left uncalled.
  * Requires: app-transport (every function of the program's transport).
- * Experimental. */
+ * Stable. */
 #if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_transport_new(zext_owned_transport_t *this_,
@@ -423,7 +430,7 @@ zext_transport_new(zext_owned_transport_t *this_,
  * and listen locators name; a second call replaces the first. The config
  * holds a reference of its own. Z_OK; ZEXT_ERR_NULL for a NULL config, a NULL
  * transport or the null state.
- * Requires: app-transport. Experimental. */
+ * Requires: app-transport. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_transport(z_loaned_config_t *config,
                           const zext_loaned_transport_t *transport);

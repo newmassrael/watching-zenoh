@@ -1077,6 +1077,12 @@ mod once;
 pub mod file;
 #[cfg(any(unix, windows))]
 pub mod pages;
+// The words a thread has of its own: the host's places, or in a build of one thread, with a host
+// or none, the words themselves.
+#[cfg(all(target_has_atomic = "ptr", any(unix, windows, feature = "one-thread")))]
+mod thread_words;
+#[cfg(all(target_has_atomic = "ptr", any(unix, windows, feature = "one-thread")))]
+pub use thread_words::ThreadWords;
 #[cfg(target_has_atomic = "ptr")]
 pub mod turn;
 mod wipe;

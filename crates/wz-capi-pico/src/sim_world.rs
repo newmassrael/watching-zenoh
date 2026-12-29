@@ -573,11 +573,7 @@ impl World {
                 feature = "link-facts",
                 feature = "config-limits"
             ),
-            all(
-                feature = "replay-cache",
-                feature = "advanced",
-                feature = "config-limits"
-            ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -705,11 +701,11 @@ impl World {
                 feature = "transfer-endpoint",
                 feature = "publication-fallback",
                 feature = "face-send-places",
-                feature = "link-peer"
+                feature = "link-peer",
+                feature = "config-limits"
             )
         ),
-        feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-policy"
     ))]
     pub(crate) fn listening_driven(self: &Arc<Self>) -> Node {
         self.open(Z_CONFIG_LISTEN_KEY, true)
@@ -927,11 +923,7 @@ impl World {
                 feature = "link-facts",
                 feature = "config-limits"
             ),
-            all(
-                feature = "replay-cache",
-                feature = "advanced",
-                feature = "config-limits"
-            ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -964,11 +956,7 @@ impl World {
                 feature = "link-facts",
                 feature = "config-limits"
             ),
-            all(
-                feature = "replay-cache",
-                feature = "advanced",
-                feature = "config-limits"
-            ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",

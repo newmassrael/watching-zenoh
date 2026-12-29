@@ -49,7 +49,7 @@ use wz_session_core::group_step::ChosenChains;
 use wz_session_core::group_step::OwnDues;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{
-    interest_exact, interest_final, LentDeclaration, NamedKeyexpr,
+    interest_exact, interest_final, LentDeclaration, NamedKeyexpr, WrittenDeclaration,
 };
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
@@ -364,6 +364,12 @@ impl NthGroup {
             Some(row) => Some(Self(row)),
             None => None,
         }
+    }
+
+    /// The place of the face table its face lies at; `None` past the address space.
+    #[cfg(feature = "call-cause")]
+    pub(super) const fn place(self) -> Option<usize> {
+        FIRST_GROUP_PLACE.checked_add(self.0)
     }
 
     /// Its row of the config's groups.
@@ -1109,8 +1115,8 @@ pub(super) struct RowCells {
     /// nothing that stands (`GroupFace::owe_ends`). Written under the row's send place or the
     /// session's lock, let go of under both, and read without either as the row's due is made.
     untold: crate::atomic::AtomicUsize,
-    /// The id of the last Interest in what the members declared, asked as a member that was lost
-    /// returned (`GroupNotes::note_asked`): `0`, which no Interest has, before the first.
+    /// The id of the last Interest in what the members declared, asked as the session joined and as
+    /// what a member declared is owed (`GroupFace::ask_returned`): `0`, which no Interest has, before the first.
     asked_returned: Cell<wz_session_core::wire_id::InterestId>,
     /// Whether the frame the group's read reads put off an answer its end writes
     /// (`GroupNotes::put_off_member`).
@@ -2784,20 +2790,55 @@ impl<
     /// (`vendor/zenoh-pico/src/session/interest.c` @
     /// `z_result_t _z_interest_pull_resource_from_peers(_z_session_t *zn) {`).
     pub(super) fn ask_keyexprs(&self, push: &GroupTx<K, C>, interest_id: u64) {
-        self.ask_held(push, interest_id, InterestKinds::KEYEXPRS);
+        self.ask_held(push, interest_id, InterestKinds::KEYEXPRS, false);
     }
 
-    /// Ask the group by `interest_id` for all its members declared and hold now, as a member that
-    /// was lost returned: every kind a loss takes back, the keyexprs where the members declare
-    /// them, which they answer ahead of what is named by them. One Interest, so one datagram.
-    /// Whether it was asked: not where the session's egress rules refuse it.
-    pub(super) fn ask_returned(&self, push: &GroupTx<K, C>, interest_id: u64) -> bool {
+    /// End the last ask of what the members declared (`Self::ask_returned`), where it is not ended:
+    /// whether nothing is to be asked after it, no member owing an answer
+    /// (`MulticastDispatcher::ends_ask`). Under the row's send place and the session's lock.
+    pub(super) fn end_ask(&self, push: &GroupTx<K, C>) -> bool {
+        let Some(table) = self.table().filter(|table| table.asking()) else {
+            return false;
+        };
+        let over = table.ends_ask();
+        table.note_ask_ended();
+        #[cfg(feature = "access-acl-multicast")]
+        if told_refused(
+            push,
+            JudgedKind::Interest {
+                current: false,
+                future: false,
+                tokens: false,
+            },
+            None,
+        ) {
+            return over;
+        }
+        let id = u64::from(self.cells().asked_returned.get());
+        multicast_tx_interest(&interest_final(id), |message| push.push(message));
+        over
+    }
+
+    /// Ask the group by `interest_id` for all its members declared and hold, as what one of them
+    /// declared is owed (`MulticastDispatcher::asks_returned`) and as this session joins: every
+    /// kind a loss takes back, the keyexprs where the members declare them, which they answer ahead
+    /// of what is named by them. One Interest, so one datagram. The declarations to come are asked
+    /// for with those held: a node of zenoh's rules takes no ask of the subscribers and queryables
+    /// held alone (`zenoh/src/net/routing/dispatcher/interests.rs` @
+    /// `Current interests may only refer to tokens (illegal)`), and a member says them anyway;
+    /// `Self::end_ask` ends it. Whether it was asked: not where the session's egress rules refuse
+    /// it. Under the row's send place and the session's lock.
+    pub(super) fn ask_returned(
+        &self,
+        push: &GroupTx<K, C>,
+        interest_id: wz_session_core::wire_id::InterestId,
+    ) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         if told_refused(
             push,
             JudgedKind::Interest {
                 current: true,
-                future: false,
+                future: true,
                 tokens: true,
             },
             None,
@@ -2811,20 +2852,20 @@ impl<
         } else {
             entities
         };
-        self.ask_held(push, interest_id, kinds);
+        self.ask_held(push, u64::from(interest_id), kinds, true);
+        self.cells().asked_returned.set(interest_id);
+        if let Some(table) = self.table() {
+            table.note_asked();
+        }
         true
     }
 
     /// Ask the group by `interest_id` for its members' declarations of `kinds` on any key, the
-    /// ones held now.
-    fn ask_held(&self, push: &GroupTx<K, C>, interest_id: u64, kinds: InterestKinds) {
-        if let Ok(interest) = interest_exact(
-            interest_id,
-            kinds,
-            /*current=*/ true,
-            /*future=*/ false,
-            None,
-        ) {
+    /// ones held now, and with `future` the ones to come.
+    fn ask_held(&self, push: &GroupTx<K, C>, interest_id: u64, kinds: InterestKinds, future: bool) {
+        if let Ok(interest) =
+            interest_exact(interest_id, kinds, /*current=*/ true, future, None)
+        {
             multicast_tx_interest(&interest, |message| push.push(message));
         }
     }
@@ -4686,25 +4727,33 @@ impl<
         }
     }
 
-    /// The group was asked by `id` for what its members declared, as one that was lost returned
-    /// (`GroupFace::ask_returned`). Under the session's lock.
-    pub(super) fn note_asked(&self, id: wz_session_core::wire_id::InterestId) {
-        self.cells().asked_returned.set(id);
-        if let Some(table) = self.member_table() {
-            table.note_asked();
+    /// The member whose records are handed under the tag `sender` ended its answer to the Interest
+    /// `id`: the last ask of `GroupFace::ask_returned`, or another's, which ends nothing. Whether
+    /// it so said again all it declares (`MulticastDispatcher::note_answered`). Under the session's
+    /// lock.
+    pub(super) fn note_answered(&self, sender: u64, id: u64) -> bool {
+        id == u64::from(self.cells().asked_returned.get())
+            && member_row(sender)
+                .zip(self.member_table())
+                .is_some_and(|(row, table)| table.note_answered(row))
+    }
+
+    /// The member whose records are handed under the tag `sender` declared something by the number of
+    /// a key it was not heard to say (`MulticastDispatcher::note_unread`). Under the session's lock.
+    #[cold]
+    pub(super) fn note_unread(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_unread(row);
         }
     }
 
-    /// The member whose records are handed under the tag `sender` ended its answer to the Interest
-    /// `id`: the last ask of `Self::note_asked`, or another's, which ends nothing. Under the
-    /// session's lock.
-    pub(super) fn note_answered(&self, sender: u64, id: u64) {
-        if id != u64::from(self.cells().asked_returned.get()) {
-            return;
-        }
-        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
-            table.note_answered(row);
-        }
+    /// Whether what the member whose records are handed under the tag `sender` says in answer to an
+    /// Interest is news (`MulticastDispatcher::news_at`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn owes_news(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_some_and(|(row, table)| table.news_at(row))
     }
 
     /// The group's member table, where a join seated one.
@@ -4744,9 +4793,25 @@ impl<
     /// Lend `f` the group's send part, waiting for whatever holds its row's send place now:
     /// whether it was lent, which it is not before the group's first join was seated.
     pub(super) fn hold_row(&self, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool {
+        self.lend_row(PlaceTake::Hold, key, f)
+    }
+
+    /// [`Self::hold_row`], the row's send place taken as `take` says.
+    pub(super) fn lend_row(&self, take: PlaceTake, key: PlaceKey<'_>, f: LendTx<'_, K, C>) -> bool {
         self.slot
             .row_place()
-            .is_some_and(|row| row.call(PlaceTake::Hold, key, f))
+            .is_some_and(|row| row.call(take, key, f))
+    }
+
+    /// How the row's send place is taken for what a JOIN has the group told of its asks: waited for
+    /// to ask, and tried to end the last ask alone, which each JOIN after it tries again
+    /// (`MulticastDispatcher::ends_ask`), so no step waits behind a sender for it.
+    pub(super) fn ask_take(&self) -> PlaceTake {
+        if self.member_table().is_some_and(MemberTable::asks_returned) {
+            PlaceTake::Hold
+        } else {
+            PlaceTake::Try
+        }
     }
 
     /// Answer `ask`, a member's Interest the group's read hands out, from `tables` through `tx`,
@@ -5939,7 +6004,8 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
         // (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`), so the
         // declaration goes ahead of it, which a member that holds the entity takes as the one it
         // holds. It names the key whole: such a member may not know the session's declaration of it
-        // either.
+        // either. It answers an Interest nobody asked, so it is no news of an entity come alive
+        // (`UNASKED_INTEREST_ID`).
         Delta::EntityGone {
             kind,
             id,
@@ -5988,24 +6054,22 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
         _ => return true,
     };
     // One the wire cannot carry is not sent.
-    let tell = |ahead: Option<&LentDeclaration<'_>>, declaration: &LentDeclaration<'_>| {
-        let form = push.declare_form();
-        found_room(multicast_tx_declaration_behind(
-            form,
-            ahead,
-            declaration,
-            send,
-        ))
+    let tell = |ahead: Option<WrittenDeclaration<'_, '_>>, written: WrittenDeclaration<'_, '_>| {
+        found_room(multicast_tx_declaration_behind(ahead, written, send))
     };
-    let mut ahead = ahead.as_ref();
+    let form = push.declare_form();
+    let mut said = ahead.as_ref().map(|(whole, text)| {
+        let unasked = wz_session_core::extbound::UNASKED_INTEREST_ID;
+        (whole.written_as(form).in_interest(Some(unasked)), *text)
+    });
     // Two that share no frame go one behind the other, the end once the declaration found room.
-    if let Some((whole, _)) = ahead.filter(|(_, text)| !push.holds_together(*text)) {
+    if let Some((whole, _)) = said.filter(|(_, text)| !push.holds_together(*text)) {
         if !tell(None, whole) {
             return false;
         }
-        ahead = None;
+        said = None;
     }
-    tell(ahead.map(|(whole, _)| whole), &declaration)
+    tell(said.map(|(whole, _)| whole), declaration.written_as(form))
 }
 
 /// Tell the group whose face lies at `at` of `tables` and whose declarations are `told`, through
@@ -6067,17 +6131,6 @@ pub(super) struct GroupMessage {
     pub(super) priority: Priority,
     /// Whether it may be dropped for want of room (`TxQueueConf::drops`).
     pub(super) droppable: bool,
-}
-
-#[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters, wz_plans))]
-impl GroupMessage {
-    /// What a plan's leg tells a group: declarations, retractions and Interests, on the Control
-    /// band. None of them is told again once lost, so the leg waits as one that may not be dropped.
-    pub(super) const TOLD: Self = Self {
-        reliable: true,
-        priority: Priority::Control,
-        droppable: false,
-    };
 }
 
 /// One publication the session puts on its groups.
