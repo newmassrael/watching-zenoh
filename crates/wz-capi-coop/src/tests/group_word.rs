@@ -82,8 +82,8 @@ struct Node {
     loses: bool,
     /// Whether its address ended while it stood, and nothing of it was heard since.
     unheard: bool,
-    /// Whether the session heard a JOIN of it once.
-    met: bool,
+    /// The ids of the tokens it holds the session heard.
+    heard: Vec<u64>,
     /// Whether it opened where it stood, by a JOIN the session did not hear, and none was since: the
     /// session reads each number it says again as one more copy of the datagram that bore it.
     hidden: bool,
@@ -171,9 +171,19 @@ impl Group {
             self.whose[self.nodes[node].at.expect("it stands")] = Some(node);
             self.nodes[node].unheard = false;
             self.nodes[node].hidden = false;
-            self.nodes[node].met = true;
         }
         self.sends(node, &join);
+    }
+
+    fn says(&mut self, node: usize, id: u64, key: usize, asked: Option<u64>) {
+        let at = self.nodes[node].at.expect("it stands");
+        let heard = !self.nodes[node].loses
+            && self.whose[at] == Some(node)
+            && u64::from(self.nodes[node].next) >= self.waits_for(at);
+        if heard {
+            self.nodes[node].heard.push(id);
+        }
+        self.declares(node, token(id, key, asked));
     }
 
     fn declares(
@@ -195,14 +205,20 @@ impl Group {
         rows.iter().find(|row| port(&row.0)).map_or(0, |row| row.6)
     }
 
-    /// Whether the session cannot tell a node that opens at `at` anew, silent of what it holds, from
-    /// one that joins or beats: its JOIN of the number 0 is the first heard of it, or is what the
-    /// last said there.
+    /// Whether a node that opens at `at` anew says nothing of a token the session never heard, while
+    /// the session owes no ask for what it holds: all it hears of the node is what it would of one
+    /// that holds none.
     fn opens_untold(&self, node: usize, at: usize) -> bool {
         let opens = &self.nodes[node];
+        let (rows, _, _) = self.session.group_print();
+        let owed = rows.iter().any(|row| {
+            let step = row.2 & 0b111;
+            row.1 == Some(11 + node as u8) && matches!(step, 1 | 2 | 4)
+        });
         !self.replays
-            && !opens.tokens.is_empty()
-            && (!opens.met || self.whose[at] == Some(node) && self.waits_for(at) == 0)
+            && opens.tokens.iter().any(|t| !opens.heard.contains(&t.0))
+            && !owed
+            && !(self.whose[at] == Some(node) && self.waits_for(at) != 0)
     }
 
     /// Whether a JOIN of `node` lost as it opens at `at` leaves the session with the numbers it said
@@ -269,12 +285,13 @@ impl Group {
                 opened.asked.clear();
                 if again {
                     opened.tokens.clear();
+                    opened.heard.clear();
                     opened.ids = 0;
                 }
                 self.joins(node, 0);
                 if self.replays {
                     for (id, key) in self.nodes[node].tokens.clone() {
-                        self.declares(node, token(id, key, None));
+                        self.says(node, id, key, None);
                     }
                 }
             }
@@ -294,7 +311,7 @@ impl Group {
                 let id = self.nodes[node].ids;
                 self.nodes[node].tokens.push((id, key));
                 self.puts[key] += 1;
-                self.declares(node, token(id, key, None));
+                self.says(node, id, key, None);
             }
             Does::Unsays(node, key) => {
                 let at = self.nodes[node]
@@ -378,7 +395,7 @@ impl Group {
             for (id, key) in self.nodes[node].tokens.clone() {
                 let meets = |asked: &String| keyexpr_intersects(asked, KEYS[key]);
                 if ask.tokens && ask.key.as_ref().is_none_or(meets) {
-                    self.declares(node, token(id, key, Some(ask.id)));
+                    self.says(node, id, key, Some(ask.id));
                 }
             }
             self.declares(node, fx::declare_envelope_decl_final_with_interest(ask.id));
@@ -409,7 +426,9 @@ impl Group {
                     node.at.is_some_and(|here| self.whose[here] == Some(at)) && holds(node)
                 };
                 if own[key] != 0 {
+                    // A token its node takes back is told gone whoever else says its key.
                     own[key] -= 1;
+                    self.alive[key] = (0..NODES).any(heard);
                 } else if (0..NODES).any(heard) {
                     return Err("gone while a node that stands holds it".to_owned());
                 }
@@ -500,7 +519,10 @@ impl Group {
                 asked,
                 node.loses,
                 node.unheard,
-                node.met,
+                node.tokens
+                    .iter()
+                    .map(|t| node.heard.contains(&t.0))
+                    .collect::<Vec<_>>(),
                 node.hidden,
             )
                 .hash(&mut into);
