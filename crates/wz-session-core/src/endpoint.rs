@@ -559,7 +559,8 @@ impl core::fmt::Debug for ShownEndpoint<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, Scheme, ShownEndpoint,
+        key_of, read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, Scheme,
+        ShownEndpoint,
     };
     use crate::locator_grammar::split_locator_parts;
     use crate::locator_grammar::{read_link_config, LinkConfigRead, LinkKey, LinkKeys, PairRule};

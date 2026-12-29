@@ -222,6 +222,7 @@ impl<'a> LocatorTls<'a> {
     /// Whether the session's keys fill those the locator leaves out: not of a link of a pre-shared
     /// key, whose locator's keys make the whole of it, nor of a `dtls/` one, which is of one or
     /// refused.
+    #[cfg(any(feature = "log-sink", feature = "device-requires"))]
     fn merges(&self) -> bool {
         #[cfg(feature = "link-tls-psk")]
         if self.states_psk() {
