@@ -2327,7 +2327,7 @@ static RESERVED: Lock<Reserved> = Lock::new(Reserved::NONE);
 ///
 /// # Safety
 /// The image is being unloaded and no session is open: nothing reaches the context after.
-#[cfg(all(windows, feature = "os-host", not(feature = "host-std")))]
+#[cfg(all(windows, feature = "os-host"))]
 pub(crate) unsafe fn let_go_at_unload() {
     #[cfg(feature = "memory-provider")]
     if crate::memory_provider::OBJECT_POOLS.is_provided() {
