@@ -4137,14 +4137,18 @@ impl State {
     /// The recovery get of the source `tag` names found no row in the engine's table of gets: it is
     /// owed until there is one or `by_ms` is come, the count of its asking ([`Self::count_asking`])
     /// kept, so what the source holds back waits for it as for one that is out. Not owed, which the
-    /// answer says, for a source nothing of which was handed on while a get of every publisher's
+    /// answer says, for a source a get is owed for already, which asks for all this one would and is
+    /// paid once, and for one nothing of which was handed on while a get of every publisher's
     /// history is out or owed: that get brings what this one asked for.
     #[cfg(feature = "engine-host")]
     pub(super) fn owe_recovery(&mut self, tag: SourceTag, by_ms: u64) -> bool {
         let by = by_ms as u32;
         let history = self.global_pending_queries != 0;
         let owes = match self.sources.tagged_mut(tag) {
-            Some((_, state)) if !history || state.last_sn().is_some() => {
+            Some((_, state))
+                if matches!(state.owed, Owes::Nothing | Owes::Answer)
+                    && (!history || state.last_sn().is_some()) =>
+            {
                 (state.owed, state.owed_by) = (Owes::Room, by);
                 true
             }
