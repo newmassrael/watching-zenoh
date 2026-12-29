@@ -19216,10 +19216,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         wz_owes_answers,
-        any(
-            all(feature = "grow-with-peers", not(wz_one_lock)),
-            all(feature = "push", wz_behind_waiters)
-        )
+        any(all(feature = "grow-with-peers", not(wz_one_lock)), feature = "push")
     ))]
     pub(crate) fn owes_answers_room(&self) -> bool {
         self.next_owed_place(0).is_some()
