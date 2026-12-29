@@ -4209,6 +4209,40 @@ pub(super) fn leaves_unsaid<Rec: RowParts>(faces: &FaceTable<Rec>, at: usize, se
     unsaid
 }
 
+/// The token its node says by the id `declare` takes back, at another address it stands at than that
+/// of the member tagged `sender` of the group whose face is at place `at`, where that member did not
+/// say one by it since it was asked or began again: what the node took back. `Some(None)` where the
+/// node says two keys by it, or that key by another id too, so which it took back no order says.
+#[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
+#[cold]
+#[inline(never)]
+pub(super) fn undeclared_beside<Rec: RowParts>(
+    faces: &FaceTable<Rec>,
+    at: usize,
+    sender: u64,
+    id: u64,
+) -> Option<Option<u64>> {
+    use wz_session_core::wire_id::{entity_sender, sender_entity_id};
+    let place = faces.get(at)?;
+    let tokens = place.row.peer.tokens();
+    let own = sender_entity_id(sender, id);
+    if tokens.stands_heard(own) {
+        return None;
+    }
+    let node = Rec::node_at(faces, at, sender)?;
+    let says = |held: u64| {
+        let member = entity_sender(held);
+        Rec::node_at(faces, at, member).is_some_and(|said| said == node)
+    };
+    let named = |held: u64| held == sender_entity_id(entity_sender(held), id);
+    let beside = |&(held, _): &(u64, &str)| named(held) && tokens.stands_heard(held) && says(held);
+    let (taken, key) = tokens.iter().find(beside)?;
+    let doubt = tokens.iter().any(|(held, other)| {
+        held != own && named(held) != (other == key) && !tokens.taken_back(held) && says(held)
+    });
+    Some((!doubt).then_some(taken))
+}
+
 /// The id and the key of the next of the session's own tokens, from the row `row` of `app`'s tables
 /// on, that meets `pattern` and whose id is none past `given`, `row` moved past it. The ids are
 /// handed out in order, so a token declared since the reader took the id after `given` is not read,
