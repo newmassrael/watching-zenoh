@@ -1099,7 +1099,7 @@ fn an_open_that_fails_beside_a_link_waits_for_no_end_of_its_node() {
             .with(|config| CoopConfig {
                 dial_set: DialSet::Every,
                 whatami: WhatAmI::Peer,
-                open_timeout_ms: OPEN_MS as u32,
+                open_timeout_ms: OPEN_MS,
                 persistence: OpenPersistence {
                     connect: OpenRetry::Once,
                     connect_required: true,
