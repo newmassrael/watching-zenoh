@@ -207,6 +207,9 @@ mod port {
         crate::bytes::bytes_slice(crate::sample::z_sample_payload(sample))
     }
 
+    /// Whether a put to a node the endpoint chose itself asks no policy ([`put`]).
+    pub(super) const ALONE_ASKS_NO_POLICY: bool = true;
+
     /// How many links a put's report names apart: as many as a session has slots for.
     const LINKS_NAMED: usize = 64;
 
@@ -239,7 +242,7 @@ mod port {
         }
 
         /// Whether a link was there for the put: a send past those told apart counts as one's.
-        fn linked(&self) -> bool {
+        pub(super) fn linked(&self) -> bool {
             let noted = self.0.lock();
             let mut named = noted.named.iter();
             noted.past > 0 || named.any(|(_, outcome)| *outcome != LinkOutcome::NoRoute)
@@ -295,10 +298,10 @@ mod port {
         }
     }
 
-    /// What came of a put the session's fan-out answered `sent` of ([`Outcome::of_put`]), made for
-    /// `links`: short of room where a link that is up had none, whether the put was dropped, waited
+    /// What came of a put the session's fan-out answered `sent` of ([`Outcome::of_put`]), a link
+    /// there for it where `linked`: short of room where a link that is up had none, whether the put was dropped, waited
     /// its time out, was not let wait, spent its retry or is to come again.
-    pub(super) fn outcome_of(sent: Result<usize, FanoutError>, links: &PutLinks) -> Outcome {
+    pub(super) fn outcome_of(sent: Result<usize, FanoutError>, linked: bool) -> Outcome {
         let (took, no_room) = match sent {
             // `PutLinks::each` says which of the links did not take it.
             Ok(_) | Err(FanoutError::TookInPart) => (true, false),
@@ -317,13 +320,16 @@ mod port {
                 | FanoutError::LinkLost,
             ) => (false, false),
         };
-        Outcome::of_put(took, links.linked(), no_room)
+        Outcome::of_put(took, linked, no_room)
     }
 
     /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it: a put
     /// addressed to a node no established link of the session reaches, or that the session's
     /// `targeted-publication` refuses, is sent nothing and is unreachable; any other is as
-    /// [`outcome_of`] reads the session's answer. `links` says what came of it on each link.
+    /// [`outcome_of`] reads the session's answer. `links`, where the caller asks it, says what came
+    /// of it on each link; without it a put the session took counts as one a link was there for.
+    /// `targeted-publication` says whether a program may name a node, and is not asked of one the
+    /// endpoint chose itself, where `alone`.
     ///
     /// # Safety
     /// `session` is a loaned session; `key` a view of a live key.
@@ -332,10 +338,13 @@ mod port {
         key: &z_view_keyexpr_t,
         bytes: &[u8],
         node: Option<z_id_t>,
-        links: &mut PutLinks,
+        alone: bool,
+        links: Option<&mut PutLinks>,
     ) -> Outcome {
-        links.clear();
-        let links = &*links;
+        let links = links.map(|links| {
+            links.clear();
+            &*links
+        });
         let Some(held) = crate::session::session_handle(session) else {
             return Outcome::Unreachable;
         };
@@ -344,11 +353,13 @@ mod port {
                 let Ok(zid) = SessionZid::new(&id.id) else {
                     return Outcome::Unreachable;
                 };
-                let admitted = wz_session_core::peer_target::admit_publication_by(
-                    Some(zid.as_slice()),
-                    held.session_policy(),
-                );
-                if admitted.is_err()
+                let admitted = alone
+                    || wz_session_core::peer_target::admit_publication_by(
+                        Some(zid.as_slice()),
+                        held.session_policy(),
+                    )
+                    .is_ok();
+                if !admitted
                     || !wz_capi_port::reaches_node(held.engine_ref(), zid.as_slice(), false)
                 {
                     return Outcome::Unreachable;
@@ -363,7 +374,10 @@ mod port {
         {
             return Outcome::Unreachable;
         }
-        let statement = PublishOptions::default().with_link_report(links);
+        let statement = match links {
+            Some(links) => PublishOptions::default().with_link_report(links),
+            None => PublishOptions::default(),
+        };
         let statement = match target_peer {
             Some(zid) => statement.with_target_peer(zid),
             None => statement,
@@ -380,7 +394,7 @@ mod port {
             &mut options,
             Ok(statement),
         ) {
-            Ok(sent) => outcome_of(sent, links),
+            Ok(sent) => outcome_of(sent, links.is_none_or(PutLinks::linked)),
             Err(_) => Outcome::Unreachable,
         }
     }

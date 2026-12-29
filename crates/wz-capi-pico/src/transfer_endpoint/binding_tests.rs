@@ -875,44 +875,36 @@ fn a_message_put_to_the_key_reaches_both_receivers() {
 }
 
 /// A piece put to the key that one of two links had no room for is put again to the node that
-/// missed it: both receivers have the message, whether its pieces say their place or not. Turned
-/// red by a put some links took read as one all of them did.
+/// missed it: both receivers have the message, whether its pieces say their place or not, and
+/// whether a program of the session may name a node or not. Turned red by a put some links took read
+/// as one all of them did, or, with the policy off, by `put_alone` asking it.
 #[test]
 fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
     for kind in [&STREAMED, &ARRIVED] {
-        let whole = message(LONG);
-        let (came, told) = moved_over_two_links(kind, &whole, c"on", Unread::Turns(8));
-        let each = [vec![whole.len()], vec![whole.len()]];
-        assert_eq!(lengths(&came, &whole), each);
-        assert_eq!(told, [ZEXT_TRANSFER_END_SENT]);
+        for targeted in [c"on", c"off"] {
+            let whole = message(LONG);
+            let (came, told) = moved_over_two_links(kind, &whole, targeted, Unread::Turns(8));
+            let each = [vec![whole.len()], vec![whole.len()]];
+            assert_eq!(lengths(&came, &whole), each, "{targeted:?}");
+            assert_eq!(told, [ZEXT_TRANSFER_END_SENT]);
+        }
     }
 }
 
 /// A node whose link has no room for a piece for the stall time is given up: it is handed nothing,
-/// though it reads again after, the other has the message, and the sender is told. Turned red by
-/// the pieces that follow put to it.
+/// though it reads again after, the other has the message, and the sender is told, whether a program
+/// of the session may name a node or not. Turned red by the pieces that follow put to it, or, with
+/// the policy off, by `put_alone` asking it.
 #[test]
 fn a_node_that_reads_nothing_is_handed_nothing_and_is_told_of() {
     for kind in [&STREAMED, &ARRIVED] {
-        let whole = message(LONG);
-        let (came, told) = moved_over_two_links(kind, &whole, c"on", Unread::Told);
-        assert_eq!(lengths(&came, &whole), [vec![whole.len()], vec![]]);
-        assert_eq!(told, [ZEXT_TRANSFER_END_STALLED]);
-    }
-}
-
-/// On a session that puts to no one node, pieces that say no place end for both receivers where one
-/// missed a piece, and neither is handed the rest as the message; pieces that say theirs go on to
-/// the other. The sender is told in either case. Turned red by `Shared::addresses` said of every
-/// session.
-#[test]
-fn a_session_that_puts_to_no_one_node_hands_on_nothing_with_a_piece_missing() {
-    for (kind, goes_on) in [(&STREAMED, true), (&ARRIVED, false)] {
-        let whole = message(LONG);
-        let (came, told) = moved_over_two_links(kind, &whole, c"off", Unread::Told);
-        let first: Vec<usize> = goes_on.then_some(whole.len()).into_iter().collect();
-        assert_eq!(lengths(&came, &whole), [first, vec![]]);
-        assert_eq!(told, [ZEXT_TRANSFER_END_STALLED]);
+        for targeted in [c"on", c"off"] {
+            let whole = message(LONG);
+            let (came, told) = moved_over_two_links(kind, &whole, targeted, Unread::Told);
+            let first = [vec![whole.len()], vec![]];
+            assert_eq!(lengths(&came, &whole), first, "{targeted:?}");
+            assert_eq!(told, [ZEXT_TRANSFER_END_STALLED]);
+        }
     }
 }
 

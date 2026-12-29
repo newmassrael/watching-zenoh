@@ -184,6 +184,9 @@ pub struct Put<'b> {
     pub to: To,
     /// The node, where it is one.
     pub node: Option<Node>,
+    /// Whether the protocol puts it to the key and the endpoint puts it to this node alone, which no
+    /// caller named: the others have it, or are not to ([`Endpoint::settle_links`]).
+    pub alone: bool,
     /// Its payload.
     pub bytes: &'b [u8],
 }
@@ -810,21 +813,19 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             match (written, row) {
                 // What goes to a node is put to one the program knows.
                 (Some(written), Some(row)) if row.to == To::Key || written.1.is_some() => {
-                    let to = match owed {
-                        Owed::Rest(..) => To::Node,
-                        _ => row.to,
-                    };
-                    break (owed, written, usize::from(row.channel), to);
+                    break (owed, written, usize::from(row.channel), row.to);
                 }
                 _ => self.give_up_on(owed),
             }
         };
         self.written = Some(owed);
+        let alone = matches!(owed, Owed::Rest(..));
         Some(Put {
             class,
             channel,
-            to,
+            to: if alone { To::Node } else { to },
             node,
+            alone,
             bytes: out.get(..len)?,
         })
     }

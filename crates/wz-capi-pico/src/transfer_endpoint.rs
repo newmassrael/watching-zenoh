@@ -145,9 +145,11 @@ mod port {
     use crate::keyexpr::z_view_keyexpr_loan;
     use crate::link_peer::zext_sample_get_link_peer;
     use crate::link_report::{zext_link_outcome_t, zext_link_report_t};
+    pub(super) use crate::publication::ALONE_ASKS_NO_POLICY;
     use crate::publication::{
-        zext_put, zext_put_options_t, zext_send_outcome_t, zext_send_report_t, ZEXT_SEND_DROPPED,
-        ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_PARTIAL, ZEXT_SEND_SENT,
+        put_alone, zext_put, zext_put_options_t, zext_send_outcome_t, zext_send_report_t,
+        ZEXT_SEND_DROPPED, ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_PARTIAL,
+        ZEXT_SEND_SENT,
     };
     use crate::pubsub::{
         z_closure_sample_move, z_declare_subscriber, z_sample_payload, z_subscriber_move,
@@ -272,6 +274,10 @@ mod port {
     /// How many links a put's report names apart: as many as a session has slots for.
     const LINKS_NAMED: usize = 64;
 
+    /// How many the report of a put nobody asks the links of names apart: an answer goes to one node,
+    /// or to the key, where a link past these is counted alone.
+    const LINKS_OF_ANSWER: usize = 4;
+
     /// The links the last put went on, as its report names them. Made once, when the binding is.
     pub(super) struct PutLinks {
         entries: Vec<zext_link_outcome_t>,
@@ -334,7 +340,8 @@ mod port {
     }
 
     /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it
-    /// ([`came_of`]), and in `put_on` what came of it on each link.
+    /// ([`came_of`]), and in `put_on`, where the caller asks it, what came of it on each link. The
+    /// node is the endpoint's own choice where `alone`, and no program named it.
     ///
     /// # Safety
     /// `session` is a loaned session; `key` a view of a live key.
@@ -343,9 +350,21 @@ mod port {
         key: &z_view_keyexpr_t,
         bytes: &[u8],
         node: Option<z_id_t>,
-        put_on: &mut PutLinks,
+        alone: bool,
+        put_on: Option<&mut PutLinks>,
     ) -> Outcome {
-        (put_on.count, put_on.past) = (0, 0);
+        let mut few: [zext_link_outcome_t; LINKS_OF_ANSWER] = core::mem::zeroed();
+        let (entries, counts) = match put_on {
+            Some(PutLinks {
+                entries,
+                count,
+                past,
+            }) => {
+                (*count, *past) = (0, 0);
+                (entries.as_mut_slice(), Some((count, past)))
+            }
+            None => (few.as_mut_slice(), None),
+        };
         let mut report = zext_send_report_t {
             struct_size: core::mem::size_of::<zext_send_report_t>(),
             outcome: ZEXT_SEND_NO_ROUTE,
@@ -360,8 +379,8 @@ mod port {
         // entries are asked for once, which is their zero.
         let mut links: zext_link_report_t = core::mem::zeroed();
         links.struct_size = core::mem::size_of::<zext_link_report_t>();
-        links.entries = put_on.entries.as_mut_ptr();
-        links.capacity = put_on.entries.len();
+        links.entries = entries.as_mut_ptr();
+        links.capacity = entries.len();
         let ext = zext_put_options_t {
             destination: node.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
             report: &mut report,
@@ -383,7 +402,8 @@ mod port {
         #[cfg(not(feature = "locality-options-sub"))]
         let stated = core::ptr::null();
         // What the put answers is the outcome it writes in `report`, a refusal's code said again.
-        let _ = zext_put(
+        let door = if alone { put_alone } else { zext_put };
+        let _ = door(
             session,
             z_view_keyexpr_loan(key),
             crate::bytes::z_bytes_move(&mut payload),
@@ -392,13 +412,13 @@ mod port {
         );
         // A link past the named ones may be one that had no room: the next drive puts again, and a
         // receiver that takes none for its `stall_ms` is given up.
-        (put_on.count, put_on.past) = (links.count, links.past_capacity);
-        let no_room =
-            put_on.past > 0 || put_on.named().any(|link| link.outcome == ZEXT_SEND_DROPPED);
-        let linked = put_on.past > 0
-            || put_on
-                .named()
-                .any(|link| link.outcome != ZEXT_SEND_NO_ROUTE);
+        if let Some((count, past)) = counts {
+            (*count, *past) = (links.count, links.past_capacity);
+        }
+        let named = entries.get(..links.count).unwrap_or_default();
+        let past = links.past_capacity > 0;
+        let no_room = past || named.iter().any(|link| link.outcome == ZEXT_SEND_DROPPED);
+        let linked = past || named.iter().any(|link| link.outcome != ZEXT_SEND_NO_ROUTE);
         came_of(report.outcome, linked, no_room)
     }
 }

@@ -610,18 +610,18 @@ fn a_put_is_settled_by_what_the_fan_out_answered() {
         }
         links
     };
-    let of = |noted: &[LinkOutcome], own| outcome_of(Ok(own), &links(noted));
+    let of = |noted: &[LinkOutcome], own| outcome_of(Ok(own), links(noted).linked());
     use LinkOutcome::{NoRoute, Sent};
     assert_eq!(of(&[], 0), Outcome::Unreachable);
     assert_eq!(of(&[], 2), Outcome::Unreachable, "its own took it alone");
     assert_eq!(of(&[Sent], 0), Outcome::Sent);
     assert_eq!(of(&[NoRoute], 0), Outcome::Unreachable);
     assert_eq!(of(&[NoRoute, Sent], 0), Outcome::Sent);
-    let mut past = [NoRoute; 33];
-    assert_eq!(of(&past[..32], 0), Outcome::Unreachable);
-    past[32] = Sent;
+    let mut past = [NoRoute; 65];
+    assert_eq!(of(&past[..64], 0), Outcome::Unreachable);
+    past[64] = Sent;
     assert_eq!(of(&past, 0), Outcome::Sent, "one past those told apart");
-    let outcome_of = |sent| outcome_of(sent, &links(&[Sent]));
+    let outcome_of = |sent| outcome_of(sent, links(&[Sent]).linked());
     for full in [
         FanoutError::HeldConduit,
         FanoutError::RetrySpent,

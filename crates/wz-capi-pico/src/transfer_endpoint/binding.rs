@@ -39,7 +39,7 @@ use super::port::{
     catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, watch_closed,
     z_closure_sample, z_loaned_sample_t, z_loaned_session_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, z_view_keyexpr_from_substr, z_view_keyexpr_t, Clock, ClosedWatch,
-    PutLinks, TimeBaseLoan, POLICY_OFF,
+    PutLinks, TimeBaseLoan, ALONE_ASKS_NO_POLICY, POLICY_OFF,
 };
 use super::{
     behind, clear_refusal, guarded, locked, node_of, read_in, tell_refusal, utf8_arg,
@@ -127,8 +127,8 @@ struct Shared {
     endpoint: ThreadsMutex<*const ThreadsMutex<State>>,
     /// What the drive puts with, and the lock that makes one drive at a time.
     out: ThreadsMutex<Out>,
-    /// Whether the session puts to one node (its `targeted-publication`): a piece put to the key
-    /// that some of its links had no room for can be put to their nodes alone.
+    /// Whether a piece put to the key that some of its links had no room for can be put to their
+    /// nodes alone.
     addresses: bool,
     times: Times,
     /// The session's loan, as a C program copies the struct its header declares.
@@ -162,19 +162,20 @@ impl Shared {
     /// it: unreachable for a put no link took to its node, later for one dropped for congestion,
     /// which is put again, and sent for any other the session took, or lost as the network loses
     /// one, which the protocol's answers and times recover. `links` says what came of it on each
-    /// link.
+    /// link. `alone` where the endpoint chose the node itself (`Put::alone`).
     fn put(
         &self,
         channel: usize,
         bytes: &[u8],
         node: Option<super::z_id_t>,
-        links: &mut PutLinks,
+        alone: bool,
+        links: Option<&mut PutLinks>,
     ) -> Outcome {
         let Some(key) = self.keys.get(channel) else {
             return Outcome::Unreachable;
         };
         // SAFETY: the session's loan and a key view of this binding's, both live for the call.
-        unsafe { put(&self.session, key, bytes, node, links) }
+        unsafe { put(&self.session, key, bytes, node, alone, links) }
     }
 
     /// Put one answer from the callback that left no room for the next: more transfers no place
@@ -193,7 +194,7 @@ impl Shared {
         });
         if let Some((channel, len, node)) = answer {
             let bytes = out.get(..len).unwrap_or_default();
-            if self.put(channel, bytes, node.map(zid_of)) == Outcome::Later {
+            if self.put(channel, bytes, node.map(zid_of), false, None) == Outcome::Later {
                 self.with_state(|state, _| state.endpoint.answer_lost());
             }
         }
@@ -432,7 +433,7 @@ pub(super) unsafe fn bind(
                 bytes: vec![0; sample_bytes],
                 links: PutLinks::default(),
             }),
-            addresses: facts.targeted_publication,
+            addresses: ALONE_ASKS_NO_POLICY || facts.targeted_publication,
             times: Times::of(clock),
             session: core::ptr::read(session),
             keys: views,
@@ -512,14 +513,14 @@ pub(super) unsafe fn drive(this_: *const *mut c_void, next_ms: *mut u64) -> ZRes
                         To::Node => put.node.map(zid_of),
                         To::Key => None,
                     };
-                    (put.channel, put.bytes.len(), node)
+                    (put.channel, put.bytes.len(), node, put.alone)
                 })
             };
-            let Some((channel, len, node)) = owed else {
+            let Some((channel, len, node, alone)) = owed else {
                 break;
             };
             let sample = bytes.get(..len).unwrap_or_default();
-            let outcome = shared.put(channel, sample, node, links);
+            let outcome = shared.put(channel, sample, node, alone, Some(&mut *links));
             let mut each = links
                 .each()
                 .map(|(node, outcome)| (node.as_ref().map(node_of), outcome));
