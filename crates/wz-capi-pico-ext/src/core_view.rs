@@ -852,11 +852,11 @@ pub mod query {
         _opaque: [u8; 0],
     }
 
-    /// An owned query (pico `z_owned_query_t`): two words of the core's on a 64-bit target, one on any
-    /// other.
+    /// An owned query (pico `z_owned_query_t`): two words of the core's on a target of any width, both
+    /// of which the core writes.
     #[repr(C)]
     pub struct z_owned_query_t {
-        _opaque: [*mut core::ffi::c_void; (core::mem::size_of::<usize>() == 8) as usize + 1],
+        _opaque: [*mut core::ffi::c_void; 2],
     }
 
     /// A moved query (pico `z_moved_query_t`), only pointed at.
