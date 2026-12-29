@@ -3447,7 +3447,10 @@ mod link_keys_tests {
             (Some(dictionary()), KeyWireForm::Literal, KeyWire::Literal),
         ];
         for (ids, form, wire) in unmoved {
-            for (keys, router) in [(of(ids, form), false), (of(ids, form).agreed(), true)] {
+            for (keys, router) in [
+                (of(ids.clone(), form), false),
+                (of(ids, form).agreed(), true),
+            ] {
                 assert_eq!(keys.form(), form, "CONTROL");
                 assert_eq!(keys.keys_told(router), KeysTold::Every, "CONTROL: {form:?}");
                 let by = named.map(|(key, named)| keys.key_wire_under(key, named, router));
