@@ -48,7 +48,7 @@
 //! that is the environment rather than this code.
 //!
 //! Each arm owns DISTINCT ports. The scouting port is inherently multi-listener
-//! (`bind_multicast` sets `SO_REUSEPORT`), so two arms sharing one would each
+//! (`bind_scouting_group` sets `SO_REUSEPORT`), so two arms sharing one would each
 //! be asserting about the other's datagrams.
 #![cfg(all(feature = "scouting-active", feature = "scouting-responder"))]
 
@@ -76,6 +76,16 @@ fn loopback_on() -> McastSocketConfig<'static> {
     McastSocketConfig {
         loopback: MulticastLoopback::On,
         ..McastSocketConfig::of_policy(&wz_runtime_tokio::policy::SessionPolicy::defaults())
+    }
+}
+
+/// What a test that is about a multicast LINK's socket, the wildcard-bound one, opens it with: the
+/// groups here are reached on the kernel's choice of interface, so the policy that refuses a link
+/// whose locator named none is off.
+fn unpinned_link() -> McastSocketConfig<'static> {
+    McastSocketConfig {
+        link_requires_iface: false,
+        ..loopback_on()
     }
 }
 use wz_session_core::scout_params::ScoutParams;
@@ -167,7 +177,7 @@ async fn foreign_scouter() -> UdpSocket {
 /// precondition of a leak through `IP_MULTICAST_ALL`. The returned driver must stay
 /// ALIVE — dropping it drops the membership, and with it what the arms rule out.
 async fn co_joiner(group: Ipv4Addr, port: u16) -> UdpDriver {
-    UdpDriver::bind_multicast(group, port, loopback_on())
+    UdpDriver::bind_scouting_group(group, port, loopback_on())
         .await
         .expect("bind + join as the co-joiner")
 }
@@ -299,7 +309,9 @@ async fn a_socket_hears_its_own_group_and_not_another_on_a_shared_port() {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         const B_LINK_PORT: u16 = 17485;
-        let link = co_joiner(HOME_GROUP, B_LINK_PORT).await;
+        let link = UdpDriver::bind_multicast(HOME_GROUP, B_LINK_PORT, unpinned_link())
+            .await
+            .expect("bind + join the link's socket");
         hears_only_its_own_group(link, B_LINK_PORT, "link socket").await;
     }
 
@@ -476,7 +488,7 @@ async fn a_responder_answers_on_an_extra_joined_group_and_only_because_it_joined
             port,
             McastSocketConfig {
                 extra_joins: joins,
-                ..loopback_on()
+                ..unpinned_link()
             },
         )
         .await

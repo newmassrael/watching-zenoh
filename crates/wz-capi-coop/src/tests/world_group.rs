@@ -29,6 +29,15 @@ use super::sim::{SeededEntropy, SetClock, Sim, SimTcpDial, SimUdpSocket};
 use super::{client_config, config_zid};
 use crate::{CoopConfig, EngineHold, Session};
 
+#[cfg(all(
+    feature = "filter-listeners",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "udp-listen"
+))]
+mod last_word;
+
 /// The group every member of the world joins.
 const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
 

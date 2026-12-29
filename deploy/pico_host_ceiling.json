@@ -319,6 +319,11 @@
         "commit": "d15c50cbd2e886511f509172819c8d19cc5e000b"
       }
     },
+    "pico-api-windows-x64-with-call-cause": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-capability-query": {
       "target": "budget",
       "budget": null,
@@ -450,6 +455,15 @@
         "commit": "d15c50cbd2e886511f509172819c8d19cc5e000b"
       }
     },
+    "pico-api-windows-x64-with-entity-link-rules": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-group-link-once": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-instance-key": {
       "target": "budget",
       "verdict": "budget",
@@ -463,6 +477,41 @@
         "door_bytes": 83724,
         "commit": "d15c50cbd2e886511f509172819c8d19cc5e000b"
       }
+    },
+    "pico-api-windows-x64-with-link-capacity": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-link-dtls": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-link-times": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-link-tls-psk": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-link-tls-psk-legacy-suite": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-link-write-filter": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-listen-set": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
     },
     "pico-api-windows-x64-with-message-catalog": {
       "target": "budget",
@@ -660,6 +709,11 @@
         "commit": "f1692ff68a9247258cebdd3a0893b8c1f6a396f0"
       }
     },
+    "pico-api-windows-x86-with-call-cause": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x86-with-capability-query": {
       "target": "budget",
       "budget": null,
@@ -791,6 +845,15 @@
         "commit": "f1692ff68a9247258cebdd3a0893b8c1f6a396f0"
       }
     },
+    "pico-api-windows-x86-with-entity-link-rules": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-group-link-once": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-api-windows-x86-with-instance-key": {
       "target": "budget",
       "verdict": "budget",
@@ -804,6 +867,41 @@
         "door_bytes": 94868,
         "commit": "88c2ab6ef53bf4d666d699717715906de74c2202"
       }
+    },
+    "pico-api-windows-x86-with-link-capacity": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-link-dtls": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-link-times": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-link-tls-psk": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-link-tls-psk-legacy-suite": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-link-write-filter": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-listen-set": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
     },
     "pico-api-windows-x86-with-message-catalog": {
       "target": "budget",

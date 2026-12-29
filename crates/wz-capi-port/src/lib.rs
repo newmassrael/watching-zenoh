@@ -1247,6 +1247,9 @@ pub enum FanoutError {
     /// again then, which goes to the links that did not take it. Nothing of it was handed to a
     /// subscriber of the session.
     ComesBack,
+    /// The publish is of an entity the session holds no more: undeclared, its caller kept a handle of
+    /// it. Nothing was sent, and nothing tells its key.
+    EntityGone,
 }
 
 impl From<StatementNotHonoured> for FanoutError {
@@ -1369,7 +1372,8 @@ pub enum FilteredWrite<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilteredPut {
     /// The write filter said nothing matches: nothing was sent, and the put is answered as a
-    /// success, as pico's is.
+    /// success, as pico's is. A put of an entity the session holds no more is none of these: it is
+    /// refused ([`FanoutError::EntityGone`]).
     Suppressed,
     /// The put was sent, with the answer a plain declared put gives.
     Sent(Result<usize, FanoutError>),

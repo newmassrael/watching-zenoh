@@ -1140,8 +1140,11 @@ const SCOUT_CYCLE_MS: u64 = 1000;
 const SCOUT_TICK_MS: u64 = 50;
 
 /// R311y428 — resolve an Initiator's session locator by ACTIVE multicast
-/// scouting: join `224.0.0.224:7446`, emit a Scout, and return the first
-/// locator a peer's Hello advertises. The active-mode counterpart of the static
+/// scouting: send a Scout to `224.0.0.224:7446` and return the first
+/// locator a peer's Hello advertises. The socket asks from a port of its own and
+/// joins nothing, as both references' scouts do: a responder answers the address
+/// the Scout came from, and a socket on the group's port would share it with every
+/// scouting node of the host. The active-mode counterpart of the static
 /// bypass (`scout_static::synth_static_locators`, which returns the configured
 /// `--connect` locators verbatim, docs/scouting-fsm.md §2.4.3) — both are
 /// pre-session locator resolution, and everything downstream of the returned
@@ -1192,12 +1195,14 @@ pub(crate) async fn scout_for_peer_locator(
     // say otherwise. `--multicast-locator` still narrows the DATA-plane group;
     // this narrows the DISCOVERY one.
     let mut driver =
-        UdpDriver::bind_multicast(group.ip(), group.port(), socket.as_socket_config(policy))
+        UdpDriver::bind_multicast_tx(group.ip(), group.port(), socket.as_socket_config(policy))
             .await
             .map_err(|e| {
                 io::Error::new(
                     e.kind(),
-                    format!("wz-ap-demo: --scout could not join the scouting group {group}: {e}"),
+                    format!(
+                        "wz-ap-demo: --scout could not open a scouting sender for {group}: {e}"
+                    ),
                 )
             })?;
     // The Scout announces the identity this node will open its session with, so
@@ -1218,7 +1223,7 @@ pub(crate) async fn scout_for_peer_locator(
     let started_ms = clock.now_monotonic_ms();
 
     log::info!(
-        // R311y845 — the socket ACTUALLY joined, not the compiled-in default.
+        // R311y845 — the group ACTUALLY asked, not the compiled-in default.
         // A banner naming a group the node is not on is the same defect this
         // round exists to remove, one level down: the operator checks this line
         // to see where their config landed.
@@ -1345,7 +1350,7 @@ pub(crate) async fn spawn_scouting_responder(
 
     let group = socket.socket();
     let driver =
-        UdpDriver::bind_multicast(group.ip(), group.port(), socket.as_socket_config(policy))
+        UdpDriver::bind_scouting_group(group.ip(), group.port(), socket.as_socket_config(policy))
             .await
             .map_err(|e| {
                 io::Error::new(
@@ -3107,12 +3112,12 @@ async fn supervise_reconnect(
 /// R2376 (open-debt item 15, `session-reconnect`) — give a supervised client
 /// the RE-SCOUTING reopen plan when its endpoint was discovered.
 ///
-/// The socket is joined HERE rather than reused from
+/// The socket is opened HERE rather than reused from
 /// [`scout_for_peer_locator`], and that is a deliberate cost: the discovery
 /// socket is bound, used and dropped before `run_demo` is entered, so
 /// threading it through would make the one-shot `--scout` path carry a handle
-/// only the supervised path can use. Joining once more at the point of need
-/// keeps the two paths independent, and a join that fails here is reported as
+/// only the supervised path can use. Opening one more at the point of need
+/// keeps the two paths independent, and an open that fails here is reported as
 /// what it is — the plan cannot be installed — rather than silently leaving the
 /// client on the re-dial branch it was meant to leave.
 ///
@@ -3131,7 +3136,7 @@ async fn install_rescout_plan(
         return Ok(());
     };
     let group = plan.socket.socket();
-    let driver = wz::runtime_tokio::UdpDriver::bind_multicast(
+    let driver = wz::runtime_tokio::UdpDriver::bind_multicast_tx(
         group.ip(),
         group.port(),
         plan.socket.as_socket_config(policy),
@@ -3141,8 +3146,8 @@ async fn install_rescout_plan(
         io::Error::new(
             e.kind(),
             format!(
-                "wz-ap-demo: --scout --reconnect could not hold the scouting \
-                 group {group} for re-scouting: {e}"
+                "wz-ap-demo: --scout --reconnect could not hold a scouting sender \
+                 for {group} to scout it again by: {e}"
             ),
         )
     })?;

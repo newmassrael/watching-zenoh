@@ -399,16 +399,17 @@ impl PolicyStatements {
         self.document.said.unread
     }
 
-    /// The ids of the policies the config states, by its document or a door of the caller.
+    /// The places in `POLICIES` of the policies the config states, by its document or a door of the
+    /// caller, a bit each.
     #[cfg(feature = "log-sink")]
-    pub(crate) fn stated_policies(&self) -> impl Iterator<Item = &'static str> + Clone + use<> {
-        self.stated.stated_ids()
+    pub(crate) fn stated_policies(&self) -> u128 {
+        self.stated.stated_places()
     }
 
-    /// The ids of the limits its document states.
+    /// The places in `SESSION_LIMITS` of the limits its document states, a bit each.
     #[cfg(all(feature = "config-document", feature = "log-sink"))]
-    pub(crate) fn stated_limits(&self) -> impl Iterator<Item = &'static str> + Clone + use<> {
-        self.document.limits.stated_ids()
+    pub(crate) fn stated_limits(&self) -> u128 {
+        self.document.limits.stated_places()
     }
 
     /// The document let go, what the caller's own doors state staying.
