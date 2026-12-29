@@ -468,7 +468,7 @@ resource-snapshot = ["dep:wz-session-core", "wz-session-core/resource-snapshot"]
 # (`faces::FaceSession::link_loss`), and a handle on the place of a link's parts reads them through
 # the count it keeps, with no lend of the place (`faces::FaceAt::counted_by`). Without it no face
 # says, and a handle keeps no count for it.
-link-loss-count = []
+link-loss-count = ["wz-session-core?/link-loss-count"]
 # What each link of a session counted over its life, kept past it (`faces::LinkTotals`): its loss
 # (`link-loss-count`) and its transport counters (`wz-session-core`'s `transport-stats`), read
 # through the count its record keeps and retired into the supervisor's totals when the link is let
@@ -546,6 +546,10 @@ handshake-sieve = []
 # whose one thread reads every session, and `ws`, whose client's frames wait for the answer to its
 # opening request.
 keeps-rest = []
+# `reader-never-waits`: such a link says how long its stream took none of what it is owed
+# (`stream_link::rest`), which the session bounds where `LINK_TX_NO_PROGRESS_MS` is stated. Named by
+# the pico ABI's capability of the same name.
+reader-never-waits = ["keeps-rest", "session-unicast", "wz-session-core/reader-never-waits"]
 # No `session-close-ingress` here: the lifecycle verbs compile only beside a
 # secure channel (decision D2 of docs/session-lifecycle-intent.md), and this
 # runtime cannot promise one, so a feature naming the verbs here would name a
@@ -867,6 +871,7 @@ app-link-lend = "use: A program whose stack receives into a buffer handed to it 
 link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: An address whose handshakes are as many as it admits takes no further link while the other addresses of the node go on taking theirs."
 placed-reads = "use: A stream that holds what it received in memory of its own has its link read it there, and only a batch split between two pieces is copied."
+reader-never-waits = "use: A link that keeps what its peer has not taken says how long that peer has taken nothing, so its session can bound it."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made

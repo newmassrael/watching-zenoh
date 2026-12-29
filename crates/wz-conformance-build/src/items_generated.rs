@@ -475,12 +475,23 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES",
         0,
     ),
+    ("WAIT_BEFORE_DROP_US", "WZ_LIMIT_WAIT_BEFORE_DROP_US", 1000),
+    (
+        "WAIT_BEFORE_CLOSE_US",
+        "WZ_LIMIT_WAIT_BEFORE_CLOSE_US",
+        5000000,
+    ),
     (
         "TX_NO_PROGRESS_WINDOW_US",
         "WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US",
         5000000,
     ),
     ("TX_EXPIRY_CLOSE_AFTER", "WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER", 0),
+    (
+        "LINK_TX_NO_PROGRESS_MS",
+        "WZ_LIMIT_LINK_TX_NO_PROGRESS_MS",
+        0,
+    ),
     (
         "DATAGRAM_FRAGMENT_BURST",
         "WZ_LIMIT_DATAGRAM_FRAGMENT_BURST",
@@ -674,6 +685,7 @@ pub const PICO_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_MAX_TASKS", 11),
     ("WZ_LIMIT_MAX_FACES", 10),
     ("WZ_LIMIT_MAX_ACCEPT_PENDING", 1),
+    ("WZ_LIMIT_WAIT_BEFORE_DROP_US", 100000),
     ("WZ_LIMIT_APP_LINK_QUEUE_BYTES", 2050),
     ("WZ_LIMIT_UDP_PORT_SLOTS", 10),
 ];
@@ -1008,7 +1020,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "held-publish-drop",
         "WZ_POLICY_HELD_PUBLISH_DROP",
         &["held-faces", "every-face"],
-        "every-face",
+        "held-faces",
     ),
     (
         "write-filter-scope",
@@ -1104,7 +1116,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "tx-held-wait",
         "WZ_POLICY_TX_HELD_WAIT",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "dial-address-reader",
@@ -1568,8 +1580,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
         "zenoh",
         "south-on-interest",
     ),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-c", "held-faces"),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh", "held-faces"),
     ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh-c", "peer-told"),
     ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh", "peer-told"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),

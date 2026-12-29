@@ -1299,7 +1299,12 @@ where
         DtlsSocket::begin_dial(socket, at, self.psk, self.clock.clone())
     }
 
-    fn listen(&self, _at: SocketAddr) -> Result<Self::Port, LinkOpenError> {
+    fn listen(
+        &self,
+        _at: SocketAddr,
+        _endpoint: &str,
+        _row: Option<usize>,
+    ) -> Result<Self::Port, LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 }
@@ -1944,7 +1949,7 @@ mod tests {
             "the network has no socket left"
         );
         assert!(matches!(
-            dials.listen(SERVER),
+            dials.listen(SERVER, "", None),
             Err(LinkOpenError::Unsupported)
         ));
         assert_eq!(

@@ -127,6 +127,7 @@ extern "C-unwind" {
         takes: usize,
     );
     fn zext_internal_sim_world_read_again(world: *const c_void);
+    fn zext_internal_sim_world_now_ms(world: *const c_void) -> u64;
     fn zext_internal_sim_world_turns_to_rest(world: *const c_void);
     fn zext_internal_sim_world_end(
         world: *const c_void,
@@ -330,14 +331,23 @@ unsafe fn lost(session: *const z_owned_session_t) -> u64 {
     links.counts.messages_lost_this_life
 }
 
-/// What a message put through `door` came to while the first of two peers read nothing after `takes`
-/// sends made to it: what the door answered, the pieces it says went out, the pieces each peer heard once both read again, and the
-/// messages the sender's links count lost.
-unsafe fn put_past_a_peer_that_reads_nothing(
-    door: Door,
-    takes: usize,
-    message: &[u8],
-) -> (ZResult, Option<usize>, [Vec<Vec<u8>>; 2], u64) {
+/// What a message put in pieces came to.
+struct Told {
+    /// What the door answered.
+    code: ZResult,
+    /// The pieces it says went out, where it says so.
+    sent: Option<usize>,
+    /// The pieces each peer heard, once both read again.
+    heard: [Vec<Vec<u8>>; 2],
+    /// The messages the sender's links count lost.
+    lost: u64,
+    /// How long the door stood, in milliseconds.
+    stood_ms: u64,
+}
+
+/// A message put through `door` while the first of two peers read nothing after `takes` sends made
+/// to it.
+unsafe fn put_past_a_peer_that_reads_nothing(door: Door, takes: usize, message: &[u8]) -> Told {
     let world = zext_internal_sim_world_moving(4);
     zext_internal_sim_world_configure_next_open(world, segmented, core::ptr::null_mut());
     let sending = zext_internal_sim_world_listening(world);
@@ -381,7 +391,9 @@ unsafe fn put_past_a_peer_that_reads_nothing(
     zext_internal_sim_world_turns_to_rest(world);
 
     zext_internal_sim_world_stop_reading(world, peers[0], takes);
+    let from = zext_internal_sim_world_now_ms(world);
     let (code, sent) = door.put(sending, z_publisher_loan(&publisher), message);
+    let stood_ms = zext_internal_sim_world_now_ms(world) - from;
     zext_internal_sim_world_read_again(world);
     zext_internal_sim_world_turns_to_rest(world);
     let lost = lost(sending);
@@ -394,42 +406,95 @@ unsafe fn put_past_a_peer_that_reads_nothing(
     let sessions = [peers[0], peers[1], sending];
     zext_internal_sim_world_end(world, sessions.as_ptr(), sessions.len());
     zext_internal_sim_world_drop(world);
-    (code, sent, heard, lost)
+    Told {
+        code,
+        sent,
+        heard,
+        lost,
+        stood_ms,
+    }
+}
+
+/// A message `door` puts in `cut` pieces past `takes` sends to a peer that reads nothing: the other
+/// hears every piece in order, the door says every piece went out and answers, once, that a peer
+/// missed some, and the link of the peer that reads nothing counts each piece it did not take once.
+/// How many it missed, and how long the door stood.
+fn joined_beside_one_that_reads_nothing(door: Door, cut: usize, takes: usize) -> (usize, u64) {
+    let message: Vec<u8> = (0..cut * CHUNK)
+        .map(|at| (at % 251).to_le_bytes()[0])
+        .collect();
+    // SAFETY: every handle and buffer of the calls is a local of theirs that outlives them.
+    let (pieces, told) = unsafe {
+        (
+            door.pieces(&message),
+            put_past_a_peer_that_reads_nothing(door, takes, &message),
+        )
+    };
+    let [unread, read] = told.heard;
+    let what = format!("{door:?}, {cut} pieces past {takes} sends");
+    assert_eq!(pieces.len(), cut, "CONTROL: {what}");
+    let missed = cut - unread.len();
+    assert_eq!(unread, pieces[..unread.len()], "CONTROL: {what}");
+    assert_eq!(read, pieces, "{what}: the peer that reads joins it");
+    assert_eq!(told.code, Z_ERR_TRANSPORT_TX_FAILED, "{what}");
+    assert!(
+        told.sent.is_none_or(|sent| sent == cut),
+        "{what}: {:?}",
+        told.sent
+    );
+    let stood_ms = told.stood_ms;
+    assert_eq!(
+        told.lost, missed as u64,
+        "{what}: each missed one once, in {stood_ms} ms"
+    );
+    (missed, told.stood_ms)
+}
+
+impl Door {
+    /// The pieces to cut so that the peer that reads nothing misses as many through every door: the
+    /// replay publisher announces its queryable as it is made, which that link keeps.
+    const fn cut(self, pieces: usize) -> usize {
+        match self {
+            Self::Replay => pieces - 1,
+            Self::Segments | Self::Transfer => pieces,
+        }
+    }
 }
 
 /// A message put in pieces while one of two peers reads nothing, from its first piece or from one in
-/// its middle: the other hears every piece in order, the door says every piece went out and answers,
-/// once, that a peer missed some, and the link of the peer that reads nothing counts each piece it
-/// did not take once.
+/// its middle, is joined by the other (`joined_beside_one_that_reads_nothing`).
 #[test]
 fn a_peer_that_reads_has_every_piece_beside_one_that_does_not() {
     for door in [Door::Segments, Door::Transfer, Door::Replay] {
         for (cut, takes) in MESSAGES {
-            // The replay publisher announces its queryable as it is made, which that link keeps.
-            let cut = if matches!(door, Door::Replay) {
-                cut - 1
-            } else {
-                cut
-            };
-            let message: Vec<u8> = (0..cut * CHUNK)
-                .map(|at| (at % 251).to_le_bytes()[0])
-                .collect();
-            // SAFETY: every handle and buffer of the calls is a local of theirs that outlives them.
-            let (pieces, (code, sent, [unread, read], lost)) = unsafe {
-                (
-                    door.pieces(&message),
-                    put_past_a_peer_that_reads_nothing(door, takes, &message),
-                )
-            };
-            let what = format!("{door:?}, {cut} pieces past {takes} sends");
-            assert_eq!(pieces.len(), cut, "CONTROL: {what}");
-            let missed = cut - unread.len();
-            assert_eq!(unread, pieces[..unread.len()], "CONTROL: {what}");
-            assert!(missed > 1, "CONTROL: {what}: the peer missed {missed}");
-            assert_eq!(read, pieces, "{what}: the peer that reads joins it");
-            assert_eq!(code, Z_ERR_TRANSPORT_TX_FAILED, "{what}");
-            assert!(sent.is_none_or(|sent| sent == cut), "{what}: {sent:?}");
-            assert_eq!(lost, missed as u64, "{what}: each missed one once");
+            let (missed, _) = joined_beside_one_that_reads_nothing(door, door.cut(cut), takes);
+            assert!(missed > 1, "CONTROL: {door:?}: the peer missed {missed}");
+        }
+    }
+}
+
+/// A peer that reads nothing is waited for once in a message, whichever piece it stopped at and
+/// however many are left: a message of many pieces stands about as long as one whose last piece alone
+/// it misses. A build whose threads take turns at one lock to send waits for the peer again at each
+/// piece: its wait is one of the lock, not of the peer.
+#[cfg(any(feature = "face-send-places", feature = "single-thread"))]
+#[test]
+fn a_peer_that_reads_nothing_is_waited_for_once_in_a_message() {
+    // As many as the stream of the peer that reads holds with no turn in the put.
+    const MANY: usize = 4;
+    for door in [Door::Segments, Door::Transfer, Door::Replay] {
+        for takes in [0, 1] {
+            // The link keeps one piece past those its stream takes.
+            let short = door.cut(takes + 2);
+            let (missed, wait) = joined_beside_one_that_reads_nothing(door, short, takes);
+            assert_eq!(missed, 1, "CONTROL: {door:?} past {takes} sends");
+            let long = short + MANY - 1;
+            let (missed, stood) = joined_beside_one_that_reads_nothing(door, long, takes);
+            assert_eq!(missed, MANY, "CONTROL: {door:?} past {takes} sends");
+            assert!(
+                stood < wait + wait / 2,
+                "{door:?} past {takes} sends: {MANY} missed pieces stood {stood} ms, one {wait} ms"
+            );
         }
     }
 }

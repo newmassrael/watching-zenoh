@@ -101,7 +101,7 @@ the statement is the residue of this change.
 | memory | 124 | `wire = "none"`: a bound of memory a peer sees nothing of |
 | two layers | 2 | an opening under the build's bound |
 | session value | 18 | sizes nothing, read from the snapshot: the build's value is only the default |
-| owed | 7 | a peer sees it and the build's value is still every session's |
+| owed | 9 | a peer sees it and the build's value is still every session's |
 
 ### Two layers
 
@@ -117,6 +117,7 @@ the statement is the residue of this change.
 | `GROUP_READS_PER_MOVE` | timing | session | 16 |
 | `TX_NO_PROGRESS_WINDOW_US` | timing | session | 5000000 |
 | `TX_EXPIRY_CLOSE_AFTER` | timing | session | 0 |
+| `LINK_TX_NO_PROGRESS_MS` | timing | session | 0 (never: a program states it) |
 | `DATAGRAM_FRAGMENT_BURST` | timing | link | 0 (none: a program states it) |
 | `DATAGRAM_FRAGMENT_GAP_US` | timing | link | 0 (none: a program states it) |
 | `PICO_TX_QUEUE_SIZE` | timing | session | 8 |
@@ -140,6 +141,7 @@ the statement is the residue of this change.
 | `APP_LINK_QUEUE_BYTES` | timing | a bound, and an opening is a parameter's: what a link of a program-supplied transport is lent is also what it queues before it refuses | an opening of a bound, at the preset's floor |
 | `SNAPSHOT_HISTOGRAM_BUCKETS` | visible | the counters' buckets are also the count every snapshot record states | an opening at the declared 24 |
 | `LINK_CLOSE_LINGER_US` | timing | a constant of the build no session reads apart | a session's value at zenoh-pico's ten seconds |
+| `WAIT_BEFORE_DROP_US`, `WAIT_BEFORE_CLOSE_US` | timing | the default of a wait a session's document states under zenoh's key, `transport/link/tx/queue/congestion_control` | the same wait stated by the limit's own name in a document's limits |
 | `QUIC_SENT_ROWS` | timing | a capacity of the fixed-memory quic/ link only the build decides | a value a connection is told at its open |
 | `QUIC_RANGE_ROWS` | timing | as above | as above |
 | `QUIC_SEND_RING_BYTES` | timing | as above | as above |

@@ -27,6 +27,15 @@ use super::sim::{each_seed, SetClock, Sim, STAND_IN_AT};
 use super::{config_zid, CatchAll, Command, ROUTER_ZID};
 use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
 
+// The one wait a peer that takes nothing costs the answers it is owed and the puts made to it.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    wz_owes_answers,
+    wz_peer_progress
+))]
+mod stopped_peer;
+
 /// Declare a queryable on `keyexpr` whose callback is `answer`, handed the session, which the
 /// queryable reaches without holding it, the query and its row.
 pub(super) fn declare<L: CoopLinks + 'static>(
@@ -3737,6 +3746,12 @@ fn a_refused_reply_made_again_once_there_is_room_leaves_the_answer_whole() {
                 (went + 1, refusals - 1, 1),
                 "{refusals} refused, one made again (seed {seed:#x})"
             );
+            #[cfg(feature = "link-facts")]
+            assert_eq!(
+                lost_on_links(&engine),
+                refusals as u64 - 1,
+                "the one not made again (seed {seed:#x})"
+            );
         });
     }
 }
@@ -5216,7 +5231,11 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
                 2,
                 "the kept query reaches the callback"
             );
-            assert_eq!(engine.answers_expired(), 1, "only the first query's Final");
+            assert_eq!(
+                engine.answers_expired(),
+                2,
+                "each query's Final: the peer took nothing between their waits, so the next one's was over"
+            );
             assert_eq!(
                 router.seen(|s| (s.answers.clone(), s.answer_ids.clone())),
                 (
@@ -5306,17 +5325,27 @@ fn owing_a_full_stack(
     seed: u64,
     us_a_byte: Option<u64>,
 ) -> (Sim, super::sim::StandIn, EngineHold<super::sim::IpEngine>) {
-    let (sim, router, _, engine) = owing_a_full_stack_beside(seed, us_a_byte, None);
+    let (sim, router, _, engine) = owing_a_full_stack_beside(seed, us_a_byte, None, None);
     (sim, router, engine)
 }
 
+/// How long a message waits for a peer that takes nothing in the tests of one spent behind an answer
+/// (`TxQueueConf::no_progress_us`): well inside the wait of what the link is owed, which stays owed.
+#[cfg(all(
+    wz_owes_answers,
+    any(feature = "push", all(feature = "query", feature = "listen"))
+))]
+const BEFORE_THE_ANSWER_US: u64 = 500_000;
+
 /// [`owing_a_full_stack`] of a session also linked to a peer at `beside`, where one is named, whose
-/// stack has room: that peer after the first.
+/// stack has room: that peer after the first. A message waits for a peer that takes nothing for
+/// `window_us` alone, where it is stated.
 #[cfg(wz_owes_answers)]
 fn owing_a_full_stack_beside(
     seed: u64,
     us_a_byte: Option<u64>,
     beside: Option<std::net::SocketAddr>,
+    window_us: Option<u64>,
 ) -> (
     Sim,
     super::sim::StandIn,
@@ -5351,6 +5380,7 @@ fn owing_a_full_stack_beside(
                 lease_ms: 1_000,
                 tx_queue: TxQueueConf {
                     sizes: [1; wz_session_core::qos::Priority::NUM],
+                    no_progress_us: window_us,
                     expiry_keeps_session: true,
                     ..config.tx_queue
                 },
@@ -5434,7 +5464,11 @@ impl BesideAnAnswer {
 }
 
 /// How many messages the links of `engine` lost.
-#[cfg(all(wz_owes_answers, feature = "push", feature = "link-facts"))]
+#[cfg(all(
+    wz_owes_answers,
+    any(feature = "push", feature = "replay-cache"),
+    feature = "link-facts"
+))]
 fn lost_on_links(engine: &super::sim::IpEngine) -> u64 {
     wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life
 }
@@ -5450,7 +5484,8 @@ fn lost_on_links(engine: &super::sim::IpEngine) -> u64 {
 fn each_message_spent_behind_an_answer_owed_is_refused_and_counted() {
     for message in BesideAnAnswer::BLOCKING {
         each_seed(|seed| {
-            let (sim, router, engine) = owing_a_full_stack(seed, None);
+            let (sim, router, _, engine) =
+                owing_a_full_stack_beside(seed, None, None, Some(BEFORE_THE_ANSWER_US));
             router.freeze();
             for made in 1..=3 {
                 let from_us = sim.clock().now_us();
@@ -5481,7 +5516,8 @@ fn each_message_spent_behind_an_answer_owed_is_refused_and_counted() {
 #[test]
 fn puts_that_wait_at_once_behind_an_answer_owed_are_each_refused_and_counted() {
     each_seed(|seed| {
-        let (sim, router, engine) = owing_a_full_stack(seed, None);
+        let (sim, router, _, engine) =
+            owing_a_full_stack_beside(seed, None, None, Some(BEFORE_THE_ANSWER_US));
         router.freeze();
         let told = std::rc::Rc::<std::cell::RefCell<Vec<_>>>::default();
         let (session, into) = (EngineHold::clone(&engine), std::rc::Rc::clone(&told));
@@ -5530,7 +5566,7 @@ fn a_message_one_link_took_and_one_that_owes_an_answer_did_not_is_taken_in_part(
     for message in BesideAnAnswer::BLOCKING {
         each_seed(|seed| {
             let (_sim, router, _beside, engine) =
-                owing_a_full_stack_beside(seed, None, Some(beside_at));
+                owing_a_full_stack_beside(seed, None, Some(beside_at), Some(BEFORE_THE_ANSWER_US));
             router.freeze();
             for made in 1..=3 {
                 let at = format!("{message:?} {made}, seed {seed:#x}");
@@ -5562,7 +5598,7 @@ fn a_put_spent_behind_an_answer_owed_is_reported_dropped_there() {
     let beside_at = std::net::SocketAddr::from(([10, 0, 0, 3], 7447));
     each_seed(|seed| {
         let (_sim, router, _beside, engine) =
-            owing_a_full_stack_beside(seed, None, Some(beside_at));
+            owing_a_full_stack_beside(seed, None, Some(beside_at), Some(BEFORE_THE_ANSWER_US));
         router.freeze();
         let report = super::get::Reported::with_room(2);
         let _ = engine.publish_on_wire_all(
@@ -5600,7 +5636,8 @@ fn a_get_spent_behind_an_answer_owed_says_that_a_peer_was_not_asked() {
     let beside_at = std::net::SocketAddr::from(([10, 0, 0, 3], 7447));
     for beside_at in [None, Some(beside_at)] {
         each_seed(|seed| {
-            let (sim, router, _beside, engine) = owing_a_full_stack_beside(seed, None, beside_at);
+            let (sim, router, _beside, engine) =
+                owing_a_full_stack_beside(seed, None, beside_at, Some(BEFORE_THE_ANSWER_US));
             router.freeze();
             let mut options = wz_session_core::query_options::QueryOptions::get();
             options.timeout_ms = 60_000;

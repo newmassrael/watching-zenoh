@@ -13,6 +13,7 @@
 use alloc::vec::Vec;
 
 use wz_session_core::session_zid::SessionZid;
+use wz_session_core::WhatAmI;
 
 use crate::SessionApi;
 
@@ -78,23 +79,55 @@ pub enum KnownNode {
 }
 
 /// Hand `each` every established peer of `engine`'s session, then every member of the groups it
-/// joined, with nothing of the session held while it runs: one walk, so a door that lists both
-/// hands each to its callback from one place.
+/// joined that was not handed as a peer that announced itself one, with nothing of the session held
+/// while it runs: one walk, so a door that lists both hands each to its callback from one place, and
+/// a node both linked and in a group once.
 pub fn each_known_node<E: SessionApi + ?Sized>(engine: &E, each: impl FnMut(KnownNode)) {
+    // The first key past the peers handed: a link that comes up behind the walk of the peers was
+    // handed as none, so its node is still handed as the member it is.
+    let mut past = 0;
     walk_peers_then_members(
         |peers, from| {
             if peers {
-                engine
-                    .next_peer(from)
-                    .map(|(key, peer)| (key, KnownNode::Peer(peer)))
+                let (key, peer) = engine.next_peer(from)?;
+                past = key.saturating_add(1);
+                Some((key, KnownNode::Peer(peer)))
             } else {
-                engine
-                    .next_group_member(from)
-                    .map(|(key, zid)| (key, KnownNode::GroupMember(zid)))
+                let (key, zid) = next_member_unlinked(
+                    from,
+                    past,
+                    |from| engine.next_group_member(from),
+                    |from| engine.next_peer(from),
+                )?;
+                Some((key, KnownNode::GroupMember(zid)))
             }
         },
         each,
     );
+}
+
+/// The member with the least key at or past `from`, as `member` answers them, whose node no link
+/// of a key below `past`, as `peer` answers them, reaches as a peer.
+fn next_member_unlinked(
+    mut from: u64,
+    past: u64,
+    member: impl Fn(u64) -> Option<(u64, SessionZid)>,
+    peer: impl Fn(u64) -> Option<(u64, PeerIdentity)>,
+) -> Option<(u64, SessionZid)> {
+    loop {
+        let (key, zid) = member(from)?;
+        let mut linked = false;
+        let mut at = 0;
+        while let Some((link, peer)) = peer(at).filter(|(link, _)| *link < past) {
+            linked |= peer.whatami == WhatAmI::Peer.to_wire()
+                && wz_session_core::peer_target::names_node(zid.as_slice(), peer.zid.as_slice());
+            at = link.saturating_add(1);
+        }
+        if !linked {
+            return Some((key, zid));
+        }
+        from = key.checked_add(1)?;
+    }
 }
 
 /// The walk of [`each_known_node`]: every item `next(true, ..)` answers, then every item
@@ -147,8 +180,56 @@ impl<E: SessionApi + ?Sized> PeerLists for E {
 
 #[cfg(test)]
 mod tests {
-    use super::{walk, walk_peers_then_members};
+    use super::{next_member_unlinked, walk, walk_peers_then_members, PeerIdentity};
     use alloc::vec::Vec;
+    use wz_session_core::session_zid::SessionZid;
+    use wz_session_core::WhatAmI;
+
+    /// A member is passed over where a link the walk handed reaches its node as a peer, however the
+    /// two spell the node, and where that alone: a link of another role, of another node, or of a
+    /// key the walk of the peers did not reach leaves it. Turned red by a member read with no look at
+    /// the links, by one passed over for any link to its node, or by one passed over for a link that
+    /// was handed as none.
+    #[test]
+    fn a_member_is_passed_over_for_a_link_handed_as_a_peer_alone() {
+        let zid = |bytes: &[u8]| SessionZid::new(bytes).expect("a zid");
+        let members = [(1u64, zid(&[0xa1, 0xb2])), (4, zid(&[0xc3]))];
+        let read = |link: &[u8], role: WhatAmI, at: u64, past: u64| {
+            let link = PeerIdentity {
+                zid: zid(link),
+                whatami: role.to_wire(),
+            };
+            let mut read = Vec::new();
+            walk(
+                |from| {
+                    next_member_unlinked(
+                        from,
+                        past,
+                        |from| members.iter().copied().find(|(key, _)| *key >= from),
+                        |from| (from <= at).then_some((at, link)),
+                    )
+                },
+                |member: SessionZid| read.push(member.as_slice()[0]),
+            );
+            read
+        };
+        assert_eq!(read(&[0xa1, 0xb2], WhatAmI::Peer, 7, 8), [0xc3]);
+        assert_eq!(read(&[0xa1, 0xb2, 0], WhatAmI::Peer, 7, 8), [0xc3]);
+        assert_eq!(read(&[0xc3], WhatAmI::Peer, 7, 8), [0xa1]);
+        let both = [0xa1, 0xc3];
+        assert_eq!(read(&[0xa1, 0xb2], WhatAmI::Router, 7, 8), both, "a router");
+        assert_eq!(read(&[0xa1, 0xb2], WhatAmI::Client, 7, 8), both, "a client");
+        assert_eq!(
+            read(&[0xa1, 0xb9], WhatAmI::Peer, 7, 8),
+            both,
+            "another node"
+        );
+        assert_eq!(
+            read(&[0xa1, 0xb2], WhatAmI::Peer, 7, 7),
+            both,
+            "handed as none"
+        );
+    }
 
     /// The peers are walked first, then the members, each run of keys asked from `0`, a peer at the
     /// last key ending its run alone. Turned red by a walk that carries the last key of the peers

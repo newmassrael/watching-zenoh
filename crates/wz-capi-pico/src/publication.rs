@@ -486,21 +486,54 @@ impl QosBytes {
 #[cfg(feature = "publication-options")]
 struct Stated {
     qos: StatedLevels,
-    /// The node the write goes to alone.
-    destination: Option<SessionZid>,
-    /// The nodes the write goes to, all of them or none, or those reached.
+    to: Reach,
+}
+
+/// The nodes a write's options send it to.
+#[cfg(feature = "publication-options")]
+#[derive(Clone, Copy)]
+enum Reach {
+    /// Every node.
+    Everyone,
+    /// One node alone.
+    Node(StatedNode),
+    /// The nodes of a set, all of them or none, or those reached.
     #[cfg(feature = "publication-targets")]
-    targets: Option<Targets>,
-    /// Where a write to one node goes when no established link reaches that node.
+    Set(Targets),
+}
+
+/// The one node a write goes to, and what is said of a write to one node alone.
+#[cfg(feature = "publication-options")]
+#[derive(Clone, Copy)]
+struct StatedNode {
+    zid: SessionZid,
+    /// Where the write goes when no established link reaches the node.
     #[cfg(feature = "publication-fallback")]
     fallback: NodeFallback,
-    /// Whether the library chose that one node itself (`ZEXT_DESTINATION_BY_LIBRARY`).
+    /// Whether the library chose the node itself (`ZEXT_DESTINATION_BY_LIBRARY`).
     #[cfg(feature = "publication-fallback")]
     by_library: bool,
 }
 
 #[cfg(feature = "publication-options")]
 impl Stated {
+    /// The one node the write goes to alone.
+    fn node(&self) -> Option<&StatedNode> {
+        match &self.to {
+            Reach::Node(node) => Some(node),
+            _ => None,
+        }
+    }
+
+    /// The set of nodes the write goes to.
+    #[cfg(feature = "publication-targets")]
+    fn targets(&self) -> Option<Targets> {
+        match self.to {
+            Reach::Set(targets) => Some(targets),
+            _ => None,
+        }
+    }
+
     /// What `members`, options this build reads whole, state: `ZEXT_ERR_UNSUPPORTED` for a QoS
     /// bit, a fallback or a way to send to a set this build does not know, `Z_EINVAL` for a value
     /// out of its range and for a node stated beside a set of them.
@@ -540,9 +573,13 @@ impl Stated {
         }?;
         // One node and a set of them name the write's reach twice.
         #[cfg(feature = "publication-targets")]
-        if destination.is_some() && targets.is_some() {
-            return Err(Z_EINVAL);
-        }
+        let everyone = match targets {
+            Some(_) if destination.is_some() => return Err(Z_EINVAL),
+            Some(targets) => Reach::Set(targets),
+            None => Reach::Everyone,
+        };
+        #[cfg(not(feature = "publication-targets"))]
+        let everyone = Reach::Everyone;
         // A fallback falls back from the one node a write is addressed to: another value, or one
         // with no node, states nothing this build sends.
         #[cfg(feature = "publication-fallback")]
@@ -558,16 +595,16 @@ impl Stated {
             ZEXT_DESTINATION_BY_LIBRARY if destination.is_some() => true,
             _ => return Err(ZEXT_ERR_UNSUPPORTED),
         };
-        Ok(Self {
-            qos,
-            destination,
-            #[cfg(feature = "publication-targets")]
-            targets,
-            #[cfg(feature = "publication-fallback")]
-            fallback,
-            #[cfg(feature = "publication-fallback")]
-            by_library,
-        })
+        let to = destination.map_or(everyone, |zid| {
+            Reach::Node(StatedNode {
+                zid,
+                #[cfg(feature = "publication-fallback")]
+                fallback,
+                #[cfg(feature = "publication-fallback")]
+                by_library,
+            })
+        });
+        Ok(Self { qos, to })
     }
 }
 
@@ -1028,13 +1065,7 @@ impl WriteStatements {
             #[cfg(feature = "publication-options")]
             stated: Ok(Stated {
                 qos: StatedLevels::NONE,
-                destination: None,
-                #[cfg(feature = "publication-targets")]
-                targets: None,
-                #[cfg(feature = "publication-fallback")]
-                fallback: NodeFallback::Nothing,
-                #[cfg(feature = "publication-fallback")]
-                by_library: false,
+                to: Reach::Everyone,
             }),
             #[cfg(feature = "publication-options")]
             attachment: None,
@@ -1278,15 +1309,18 @@ impl WriteStatements {
             if self.attachment.is_some() && attaches {
                 return Err(Z_EINVAL);
             }
-            if let Some(node) = &stated.destination {
+            if let Some(node) = stated.node() {
                 let policy = policy.ok_or(ZEXT_ERR_UNSUPPORTED)?;
                 // The policy says what a program may name, and none named this one.
                 #[cfg(feature = "publication-fallback")]
-                if stated.by_library {
+                if node.by_library {
                     return Ok(());
                 }
-                wz_session_core::peer_target::admit_publication_by(Some(node.as_slice()), policy)
-                    .map_err(target_refusal)?;
+                wz_session_core::peer_target::admit_publication_by(
+                    Some(node.zid.as_slice()),
+                    policy,
+                )
+                .map_err(target_refusal)?;
             }
             Ok(())
         }
@@ -1323,7 +1357,7 @@ impl WriteStatements {
         addressed: impl FnOnce() -> bool,
     ) -> Result<(), ZResult> {
         let Ok(Stated {
-            targets: Some(_), ..
+            to: Reach::Set(_), ..
         }) = &self.stated
         else {
             return Ok(());
@@ -1348,14 +1382,15 @@ impl WriteStatements {
         {
             if let Ok(stated) = &self.stated {
                 stated.qos.apply(opts);
-                opts.target_peer = stated.destination;
+                let node = stated.node();
+                opts.target_peer = node.map(|node| node.zid);
                 #[cfg(feature = "publication-fallback")]
                 {
-                    opts.node_fallback = stated.fallback;
+                    opts.node_fallback = node.map_or(NodeFallback::Nothing, |node| node.fallback);
                 }
                 #[cfg(feature = "publication-targets")]
                 {
-                    opts.target_nodes = stated.targets.and_then(|targets| {
+                    opts.target_nodes = stated.targets().and_then(|targets| {
                         // SAFETY: the program's ids stand for the call, which `self` is made for.
                         unsafe { targets.nodes() }.ok()
                     });
@@ -1401,15 +1436,15 @@ impl WriteStatements {
         {
             self.stated.as_ref().is_ok_and(|stated| {
                 #[cfg(feature = "publication-reached-targets")]
-                let set = stated.targets.is_some_and(|targets| !targets.reached);
+                let set = stated.targets().is_some_and(|targets| !targets.reached);
                 #[cfg(all(
                     feature = "publication-targets",
                     not(feature = "publication-reached-targets")
                 ))]
-                let set = stated.targets.is_some();
+                let set = stated.targets().is_some();
                 #[cfg(not(feature = "publication-targets"))]
                 let set = false;
-                stated.destination.is_none() && !set
+                stated.node().is_none() && !set
             })
         }
         #[cfg(all(
@@ -1468,7 +1503,7 @@ impl WriteStatements {
         #[cfg(feature = "publication-fallback")]
         {
             let nodes = (self.stated.as_ref().ok())
-                .and_then(|stated| stated.targets)
+                .and_then(Stated::targets)
                 // SAFETY: the program's ids stand for the call, which `self` is made for.
                 .and_then(|targets| unsafe { targets.nodes() }.ok());
             let report = self.link_report.as_ref();
@@ -1504,8 +1539,8 @@ impl WriteStatements {
         self.stated
             .as_ref()
             .ok()
-            .and_then(|stated| stated.destination.as_ref())
-            .map(SessionZid::as_slice)
+            .and_then(Stated::node)
+            .map(|node| node.zid.as_slice())
     }
 
     /// Whether a write to one node no established link reaches goes to the group that holds it:
@@ -1514,9 +1549,11 @@ impl WriteStatements {
     pub(crate) fn falls_back(&self) -> bool {
         #[cfg(feature = "publication-fallback")]
         {
-            self.stated
-                .as_ref()
-                .is_ok_and(|stated| stated.fallback == NodeFallback::Groups)
+            self.stated.as_ref().is_ok_and(|stated| {
+                stated
+                    .node()
+                    .is_some_and(|node| node.fallback == NodeFallback::Groups)
+            })
         }
         #[cfg(not(feature = "publication-fallback"))]
         {
@@ -1547,7 +1584,7 @@ impl WriteStatements {
         &self,
         sent: &Result<usize, wz_capi_port::FanoutError>,
     ) -> Option<zext_send_outcome_t> {
-        let listed = |stated: &Stated| stated.targets.is_some_and(|targets| targets.reached);
+        let listed = |stated: &Stated| stated.targets().is_some_and(|targets| targets.reached);
         self.stated.as_ref().ok().filter(|stated| listed(stated))?;
         let (made, took) = self.link_report.as_ref()?.sends();
         if took == made {

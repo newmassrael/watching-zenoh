@@ -309,6 +309,12 @@ pub(super) const SESSION_MAX_INBOUND_SUB_INTERESTS: usize = limit(
 );
 pub(super) const QUERIER_MAX_PENDING_QUERIES: usize =
     limit(option_env!("WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES"), 0);
+pub(super) const WAIT_BEFORE_DROP_US: usize = limit(
+    option_env!("WZ_LIMIT_WAIT_BEFORE_DROP_US"),
+    pico_or(100000, 1000),
+);
+pub(super) const WAIT_BEFORE_CLOSE_US: usize =
+    limit(option_env!("WZ_LIMIT_WAIT_BEFORE_CLOSE_US"), 5000000);
 pub(super) const TX_NO_PROGRESS_WINDOW_US: usize =
     limit(option_env!("WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US"), 5000000);
 #[cfg(feature = "tx-expiry-run")]
@@ -319,6 +325,15 @@ pub(super) const TX_EXPIRY_CLOSE_AFTER: usize =
 const _: () = assert!(
     option_env!("WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER").is_none(),
     "TX_EXPIRY_CLOSE_AFTER is stated for a build without tx-expiry-run, which has no such limit"
+);
+#[cfg(feature = "reader-never-waits")]
+pub(super) const LINK_TX_NO_PROGRESS_MS: usize =
+    limit(option_env!("WZ_LIMIT_LINK_TX_NO_PROGRESS_MS"), 0);
+// Only a build with reader-never-waits has it: one without it states none.
+#[cfg(not(feature = "reader-never-waits"))]
+const _: () = assert!(
+    option_env!("WZ_LIMIT_LINK_TX_NO_PROGRESS_MS").is_none(),
+    "LINK_TX_NO_PROGRESS_MS is stated for a build without reader-never-waits, which has no such limit"
 );
 pub(super) const DATAGRAM_FRAGMENT_BURST: usize =
     limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"), 0);
