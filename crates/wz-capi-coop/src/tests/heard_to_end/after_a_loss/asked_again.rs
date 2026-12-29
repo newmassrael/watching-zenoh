@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A peer whose link may have lost a declaration is asked again for what it declares
+//! (`wz_session_core::reask`), and is read by what it declares once it answered whole.
+
+use wz_capi_port::{ListenerAsk, LivelinessSink};
+use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+
+use super::*;
+
+/// How long the clock moves between two looks at the world.
+const STEP_MS: u64 = 500;
+
+/// Longer than every wait before an ask and the wait for its answer.
+const LONG_MS: u64 = 3 * ROUTER_LEASE_MS;
+
+/// What a matching listener was told, in order.
+type Matches = Arc<Mutex<Vec<bool>>>;
+
+/// The clock moves by `ms`, the world resting after each step of it.
+fn passes(sim: &Sim, engine: &IpEngine, ms: u64) {
+    for _ in 0..ms / STEP_MS {
+        sim.advance_ms(STEP_MS);
+        sim.rest(engine);
+    }
+}
+
+/// How many Interests and ends of one `peer` read.
+fn asks(peer: &StandIn) -> usize {
+    peer.seen(|seen| seen.interest_ids.len())
+}
+
+/// The id `peer` is next asked under, past the first `before` Interests it read, and how long the
+/// ask took to come.
+fn next_ask(sim: &Sim, engine: &IpEngine, peer: &StandIn, before: usize) -> (u64, u64) {
+    let mut waited = 0;
+    while asks(peer) == before {
+        assert!(waited < LONG_MS, "the peer was not asked");
+        passes(sim, engine, STEP_MS);
+        waited += STEP_MS;
+    }
+    let (ids, shapes) = peer.seen(|seen| {
+        (
+            seen.interest_ids[before..].to_vec(),
+            seen.interest_shapes[before..].to_vec(),
+        )
+    });
+    assert_eq!(ids.len(), 1, "one ask");
+    assert!(shapes[0].is_some(), "an ask, and no end of one");
+    (ids[0], waited)
+}
+
+/// A write filter on [`KEY`] over the links of `engine`, and what its matching listener is told.
+fn filtered(engine: &IpEngine) -> (wz_capi_port::FilterId, Matches) {
+    let filter = engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            KEY,
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(KEY),
+                aggregate: false,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let told = Matches::default();
+    let into = Arc::clone(&told);
+    engine
+        .declare_filter_matching_listener(
+            filter,
+            MatchingSink::shared(move |matching: bool| into.lock().unwrap().push(matching)),
+        )
+        .expect("a row is free");
+    (filter, told)
+}
+
+/// The peer of `peer` declares `subscribers` and ends its initial declarations, answering no Interest
+/// of itself.
+fn declares(sim: &Sim, engine: &IpEngine, peer: &StandIn, subscribers: &[(u32, &'static str)]) {
+    peer.send(Command::MuteInterests);
+    for &(id, key) in subscribers {
+        peer.send(Command::DeclareSubscriber(id, key));
+    }
+    peer.send(Command::FinishInitial);
+    sim.rest(engine);
+}
+
+/// A frame of `peer` is lost, and the next, a declaration of no one's key, shows it.
+fn loses_a_frame(sim: &Sim, engine: &IpEngine, peer: &StandIn) {
+    peer.send(Command::SkipReliable);
+    peer.send(Command::DeclareSubscriber(3, "demo/another"));
+    sim.rest(engine);
+}
+
+/// Whether a put through `filter` was sent to `peer`.
+fn put_goes(sim: &Sim, engine: &IpEngine, peer: &StandIn, filter: wz_capi_port::FilterId) -> bool {
+    let before = peer.seen(|seen| seen.pushes);
+    let _ = engine.publish_filtered(filter, b"x", FilteredWrite::Options(&PublishOptions::put()));
+    sim.rest(engine);
+    peer.seen(|seen| seen.pushes) > before
+}
+
+/// A subscriber whose undeclaration the link lost is let go of once the peer, asked again, does not
+/// say it: the matching listener is told so and the puts on its key stay here. What the peer does
+/// say again, or declares while it answers, stands, and the ask is ended and not made again.
+/// CONTROL: until the answer is whole the subscriber is read as it was. Turned red by an answer that
+/// lets go of nothing (`SlotObserverOf::let_go_unheard_among`), and by one whose declarations clear
+/// no mark (`RemoteDeclPeer::heard`).
+#[test]
+fn what_a_peer_does_not_say_again_is_let_go_of() {
+    each_seed(|seed| {
+        for stays in [false, true] {
+            let what = format!("stays: {stays} (seed {seed:#x})");
+            let (sim, engine, peer) = dialled_by(seed, "udp", WhatAmI::Peer);
+            let (filter, told) = filtered(&engine);
+            declares(&sim, &engine, &peer, &[(1, KEY), (2, "demo/kept")]);
+            assert_eq!(*told.lock().unwrap(), [true], "CONTROL: it matches, {what}");
+            let before = asks(&peer);
+            loses_a_frame(&sim, &engine, &peer);
+            assert_eq!(asks(&peer), before, "not at once, {what}");
+            let (ask, waited) = next_ask(&sim, &engine, &peer, before);
+            assert!(waited >= 2 * STEP_MS, "after {waited} ms, {what}");
+            if stays {
+                peer.send(Command::DeclareSubscriber(4, KEY));
+            }
+            peer.send(Command::SayAgain {
+                ask,
+                subscribers: &[(2, "demo/kept")],
+                tokens: &[],
+                whole: false,
+            });
+            sim.rest(&engine);
+            assert_eq!(*told.lock().unwrap(), [true], "the answer comes, {what}");
+            peer.send(Command::SayAgain {
+                ask,
+                subscribers: &[(3, "demo/another")],
+                tokens: &[],
+                whole: true,
+            });
+            sim.rest(&engine);
+            let expected: &[bool] = if stays { &[true] } else { &[true, false] };
+            assert_eq!(*told.lock().unwrap(), expected, "the answer came, {what}");
+            assert_eq!(put_goes(&sim, &engine, &peer, filter), stays, "{what}");
+            passes(&sim, &engine, LONG_MS);
+            peer.seen(|seen| {
+                assert_eq!(seen.interest_ids[before..], [ask, ask], "{what}");
+                assert!(seen.interest_shapes[before + 1].is_none(), "{what}");
+            });
+            assert_eq!(engine.faces_up(), 1, "{what}");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// The liveliness subscribers are told once each of a token the link lost the declaration of and
+/// of one it lost the undeclaration of, and nothing more of the one that stood. Turned red by an
+/// answer read as a history's (`Reask::names`), which is told to no one, and by unheard tokens
+/// handed to no one (`Session::hand_unheard_tokens`).
+#[test]
+fn a_token_the_link_lost_is_told_once_the_peer_says_it_again() {
+    use LivelinessSampleKind::{Delete, Put};
+    each_seed(|seed| {
+        let (sim, engine, peer) = dialled_by(seed, "udp", WhatAmI::Peer);
+        let told: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> = Arc::default();
+        let into = Arc::clone(&told);
+        engine
+            .declare_entity_on_wire(
+                "demo/t/*",
+                WireKey::literal(),
+                None,
+                ListenerAsk::liveliness_subscriber(
+                    false,
+                    LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        into.lock()
+                            .unwrap()
+                            .push((sample.kind, sample.keyexpr.to_owned()));
+                    }),
+                ),
+            )
+            .expect("a row is free");
+        peer.send(Command::DeclareToken(1, "demo/t/gone"));
+        peer.send(Command::DeclareToken(2, "demo/t/kept"));
+        declares(&sim, &engine, &peer, &[]);
+        assert_eq!(
+            std::mem::take(&mut *told.lock().unwrap()),
+            [
+                (Put, "demo/t/gone".to_owned()),
+                (Put, "demo/t/kept".to_owned())
+            ],
+            "CONTROL: the tokens are told (seed {seed:#x})"
+        );
+        let before = asks(&peer);
+        loses_a_frame(&sim, &engine, &peer);
+        let (ask, _) = next_ask(&sim, &engine, &peer, before);
+        peer.send(Command::SayAgain {
+            ask,
+            subscribers: &[(3, "demo/another")],
+            tokens: &[(2, "demo/t/kept"), (5, "demo/t/new")],
+            whole: true,
+        });
+        sim.rest(&engine);
+        passes(&sim, &engine, LONG_MS);
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                (Put, "demo/t/new".to_owned()),
+                (Delete, "demo/t/gone".to_owned())
+            ],
+            "(seed {seed:#x})"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// An answer the link lost a frame of lets go of nothing: the ask is ended, and the next, answered
+/// whole, does. Turned red by a loss that leaves the marks of an ask under way (`Reask::gap`).
+#[test]
+fn an_answer_with_a_loss_in_it_is_asked_for_again() {
+    each_seed(|seed| {
+        let (sim, engine, peer) = dialled_by(seed, "udp", WhatAmI::Peer);
+        let (_, told) = filtered(&engine);
+        declares(&sim, &engine, &peer, &[(1, KEY)]);
+        let before = asks(&peer);
+        loses_a_frame(&sim, &engine, &peer);
+        let (first, _) = next_ask(&sim, &engine, &peer, before);
+        peer.send(Command::SkipReliable);
+        peer.send(Command::SayAgain {
+            ask: first,
+            subscribers: &[],
+            tokens: &[],
+            whole: true,
+        });
+        sim.rest(&engine);
+        assert_eq!(*told.lock().unwrap(), [true], "(seed {seed:#x})");
+        peer.seen(|seen| {
+            assert_eq!(
+                seen.interest_ids[before..],
+                [first, first],
+                "(seed {seed:#x})"
+            );
+        });
+        let (second, _) = next_ask(&sim, &engine, &peer, before + 2);
+        assert_ne!(second, first, "an ask of its own (seed {seed:#x})");
+        peer.send(Command::SayAgain {
+            ask: second,
+            subscribers: &[(3, "demo/another")],
+            tokens: &[],
+            whole: true,
+        });
+        sim.rest(&engine);
+        assert_eq!(*told.lock().unwrap(), [true, false], "(seed {seed:#x})");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A peer that answers no ask is asked six times at the link's defaults, each ended, and then no
+/// more; what it declared stands, a key it may have declared matches, and its link is kept. Turned
+/// red by waits with no last one (`Pace::spent`), and by an unanswered ask that lets go of what is
+/// marked.
+#[test]
+fn a_peer_that_answers_nothing_is_asked_no_more_after_a_while() {
+    each_seed(|seed| {
+        let (sim, engine, peer) = dialled_by(seed, "udp", WhatAmI::Peer);
+        let (filter, told) = filtered(&engine);
+        declares(&sim, &engine, &peer, &[(1, "demo/other")]);
+        let before = asks(&peer);
+        loses_a_frame(&sim, &engine, &peer);
+        assert_eq!(
+            *told.lock().unwrap(),
+            [true],
+            "a match may be (seed {seed:#x})"
+        );
+        passes(&sim, &engine, 16 * ROUTER_LEASE_MS);
+        let read = asks(&peer);
+        let shapes: Vec<bool> = peer.seen(|seen| {
+            seen.interest_shapes[before..]
+                .iter()
+                .map(Option::is_some)
+                .collect()
+        });
+        assert_eq!(shapes, [true, false].repeat(6), "(seed {seed:#x})");
+        passes(&sim, &engine, 4 * ROUTER_LEASE_MS);
+        assert_eq!(asks(&peer), read, "asked no more (seed {seed:#x})");
+        assert_eq!(*told.lock().unwrap(), [true], "(seed {seed:#x})");
+        assert!(put_goes(&sim, &engine, &peer, filter), "(seed {seed:#x})");
+        assert_eq!(engine.faces_up(), 1, "(seed {seed:#x})");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// No client and no router is asked, nor a peer where the session reacts to no loss: each keeps the
+/// view it had. Turned red by an ask made whoever the two meet as
+/// (`SessionLinkActions::declarations_pace`).
+#[test]
+fn a_peer_alone_is_asked_again() {
+    each_seed(|seed| {
+        let synced = ReliableGapReconnect::UntilDeclarationsSynced;
+        for (gap, whatami) in [
+            (synced, WhatAmI::Client),
+            (synced, WhatAmI::Router),
+            (ReliableGapReconnect::Off, WhatAmI::Peer),
+        ] {
+            let (sim, engine, peer) = dialled_by_under(gap, seed, "udp", whatami);
+            declares(&sim, &engine, &peer, &[(1, "demo/other")]);
+            let before = asks(&peer);
+            loses_a_frame(&sim, &engine, &peer);
+            passes(&sim, &engine, LONG_MS);
+            assert_eq!(asks(&peer), before, "{gap:?} {whatami:?} (seed {seed:#x})");
+            assert_eq!(engine.faces_up(), 1, "{gap:?} {whatami:?} (seed {seed:#x})");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
