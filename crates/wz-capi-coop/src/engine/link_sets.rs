@@ -76,9 +76,27 @@ pub(super) fn group(nth: NthGroup) -> FaceLink {
 
 /// The link of the group whose face lies at place `at` of the face table, for a report that has the
 /// place alone: none for a place that is no group's.
-#[cfg(all(feature = "group", feature = "link-report"))]
+#[cfg(all(
+    feature = "group",
+    any(feature = "link-report", feature = "call-cause")
+))]
 pub(super) fn group_at(at: usize) -> FaceLink {
     NthGroup::at_place(at).map_or(FaceLink::UNNAMED, group)
+}
+
+/// The slot `link` is numbered by, as a write the link did not take names it
+/// (`SessionLinkActions::name_link_slot`): none in a build that numbers no link.
+#[cfg(feature = "call-cause")]
+pub(super) fn slot_of(link: FaceLink) -> Option<u8> {
+    #[cfg(feature = "link-sets")]
+    {
+        link.slot().map(LinkSlot::get)
+    }
+    #[cfg(not(feature = "link-sets"))]
+    {
+        let _ = link;
+        None
+    }
 }
 
 /// The link of a face the program attaches to an endpoint of no row of the session's: none, so
@@ -207,15 +225,16 @@ pub(super) fn face_link(row: &FaceRow) -> FaceLink {
 
 /// The slot of a face's link where a put with nothing of the session held reads it (`face_link` is
 /// read under the session's lock): told as the link comes up, and read beside the node the face's
-/// facts tell (`Session::narrow_kept`). Holds nothing in a build that numbers no link.
-#[cfg(wz_kept_reports)]
+/// facts tell (`Session::narrow_kept`), as by a write the link did not take
+/// (`Session::note_unsent_at`). Holds nothing in a build that numbers no link.
+#[cfg(any(wz_kept_reports, feature = "call-cause"))]
 pub(super) struct SlotWord {
     /// `0` for a link of no slot, else the slot's number and one.
     #[cfg(feature = "link-sets")]
     code: crate::atomic::AtomicU8,
 }
 
-#[cfg(wz_kept_reports)]
+#[cfg(any(wz_kept_reports, feature = "call-cause"))]
 impl SlotWord {
     /// Of no link yet.
     pub(super) const fn new() -> Self {
