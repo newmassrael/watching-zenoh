@@ -1265,7 +1265,7 @@ fn a_long_put_to_a_set_is_sent_once_a_link_took_it_whichever_others_were_reset()
                 "CONTROL: the links were lost inside the put"
             );
             if left == 0 {
-                assert_eq!(sent, unreached(), "no link took it");
+                assert_eq!(sent, Err(FanoutError::LinkLost), "no link took it");
             } else {
                 assert_eq!(sent, Err(FanoutError::TookInPart), "one link took it");
                 sim.turns_until("the client left to hear the put", || {
@@ -1284,10 +1284,11 @@ fn a_long_put_to_a_set_is_sent_once_a_link_took_it_whichever_others_were_reset()
 }
 
 /// A blocking put to both clients waits for the first client's link's room, and while it waits
-/// the second client's connection is lost and the first client reads again: the put is answered
-/// unreached and heard by neither, the first client, whose link has room now, among them. Turned
+/// the second client's connection is lost and the first client reads again: the put is answered the
+/// loss and heard by neither, the first client, whose link has room now, among them. Turned
 /// red by a pass that sends to the faces left of the set once one was lost
-/// (`SetVerdict::Missing` read as a commit, or `decide_set` reading only the faces asked).
+/// (`SetVerdict::Missing` read as a commit, or `decide_set` reading only the faces asked), or by a
+/// loss in the wait answered as a set no link reached.
 #[test]
 fn a_blocking_put_to_a_set_one_link_of_which_is_lost_in_its_wait_is_heard_by_none() {
     each_seed(|seed| {
@@ -1317,7 +1318,12 @@ fn a_blocking_put_to_a_set_one_link_of_which_is_lost_in_its_wait_is_heard_by_non
             1,
             "CONTROL: the link was lost inside a wait for room"
         );
-        assert_eq!(Err(refusal), unreached());
+        assert_eq!(refusal, FanoutError::LinkLost);
+        assert_eq!(
+            world.put_to_both("demo/set/after", CongestionControl::Block),
+            unreached(),
+            "CONTROL: the set of a put made after the loss is not reached"
+        );
         assert!(
             !answered.is_empty(),
             "CONTROL: a put was sent before the link filled"
