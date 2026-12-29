@@ -3536,14 +3536,14 @@ kconfig = "WZ_CAP_CONFIG_LIMITS"
 default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's config is a map of
 # numbered keys that holds a key it does not know and whose open reads none, and its tables grow on
-# the heap, so no program of it states its counts. A library without it holds the key unread and
-# opens each table of every session at the build's value. Read by the pico ABI's own crate on either
+# the heap, so no program of it states its counts. A library without it opens each table of every
+# session at the build's value and refuses the open of a config that states the key. Read by the pico ABI's own crate on either
 # engine, not a door: the key's number is in zext.h whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, the key is held unread as zenoh-pico's config holds a key it does not know, and every session opens each table at the build's value, which a statement could only have lowered."
+help = "ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, every session opens each table at the build's value, which a statement could only have lowered, and the open of a config that states the key is refused as unsupported."
 
 [[capability]]
 id = "interest-future"
@@ -3758,10 +3758,12 @@ help = "A group's join the stack has not answered by the open's timeout is given
 
 # A member's answer the group's socket refused part of, kept in the group's row and gone on with
 # from the refused reply (wz-capi-coop's feature of the same name). Off in a build that names
-# nothing, as in the zenoh-pico preset: zenoh-pico's answer on its multicast transport stops at the
-# send that failed (`vendor/zenoh-pico/src/session/interest.c` @
-# `if (ret == _Z_RES_OK && _Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_SUBSCRIBERS)) {`), with no Final. A
-# behaviour of a group's answers, not a door.
+# nothing, as in the zenoh-pico preset, whose group send waits on a full socket
+# (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+# `return (size_t)sendto(sock._fd, ptr, len, 0, rep._iptcp->ai_addr, rep._iptcp->ai_addrlen);`), so a
+# full socket cuts no answer of its own: one is cut where a group keeps what its socket refuses
+# (multicast-send-hold) or the program's transport refuses it. What a cut answer left out is then
+# declared to the group again, with no Final. A behaviour of a group's answers, not a door.
 [[capability]]
 id = "group-answer-resume"
 kconfig = "WZ_CAP_GROUP_ANSWER_RESUME"
@@ -3770,7 +3772,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = []
-help = "A member's answer to an Interest that stopped at the reply the group's socket refused, its Final not sent, is kept in the group's row and gone on with from that reply by the row's walks until it is written whole (wz-own). Off, the answer stops at the refused reply, as zenoh-pico's answer on its multicast transport stops at the send that failed: what was written stays written, no Final follows and nothing of the answer is kept."
+help = "A member's answer to an Interest that stopped at the reply the group's socket refused, its Final not sent, is kept in the group's row and gone on with from that reply by the row's walks until it is written whole (wz-own). Off, the answer stops at the refused reply: what was written stays written, no Final follows, and what the answer left out is declared to the group again, answering no Interest, once the socket has room. A group whose send waits on its full socket, as zenoh-pico's does, has no reply refused for room, and is answered whole either way."
 
 # The multicast-loopback policy's on and off, set on a group's sockets (wz-runtime-posix's and
 # wz-capi-coop's feature of the same name). Off in a build that names nothing, as in the zenoh-pico
@@ -3793,7 +3795,8 @@ default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's session holds one
 # transport, a unicast one or a group (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h`
 # @ `} _z_transport_t;`). A behaviour of the cooperative engine (wz-capi-coop's feature of the same
-# name), not a door; the pico door never asks for a group beside unicast links. The tokio engine
+# name), not a door; the pico door asks for a group beside the links its config dials where the
+# build holds the two, and refuses that config where it does not. The tokio engine
 # holds its groups beside its links whatever is named, which is core with the capability on
 # (docs/design/multicast-one-transport.md).
 os_needs = []
@@ -6835,15 +6838,32 @@ binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
-The bytes the caches of a session's advanced publishers keep their samples in
-together, reserved when the session opens: one arena, each cache a queue in a
-block of its own and each sample a block as long as what it has: its header,
-encoding schema, payload and attachment. A cache keeps at most its own
-max_samples samples; a sample that finds no block free lets that cache's own
-oldest samples go, never another cache's. A put its cache cannot hold even with
-all of its own let go is sent all the same and not kept, as zenoh-pico's is. A
-sample a cache loses either way below its max_samples is told to the log, at the
-first and at each doubling of their count. A cache a program lent bytes of its
+The bytes the caches of a session's advanced publishers always have to keep their
+samples in together, reserved when the session opens: one arena, each cache a
+queue in a block of its own and each sample a block as long as what it has: its
+header, encoding schema, payload and attachment. Once they are full the caches
+borrow the bytes of each place the session has for an advanced subscriber while
+none is declared in it, so with no subscriber they keep up to
+ADVANCED_CACHE_BYTES + MAX_ADVANCED_SUBSCRIBERS * ADVANCED_SUBSCRIBER_PENDING_BYTES
+together, as their max_samples ask for. A subscriber's declaration takes its
+place's bytes back, and the samples in them move to the bytes left; the pages
+samples have reached stay the session's until it closes. No sample longer than
+ADVANCED_SUBSCRIBER_PENDING_BYTES is kept in a place, and a value below that many
+bytes borrows no more of each place than itself. A cache keeps at most its own
+max_samples samples, and the caches share the bytes there are evenly: a cache may
+keep more than its share, the bytes over as many caches as are declared, while a
+block is free, and where none is, for a put or for a sample moved out of a place,
+the cache furthest past its share lets its oldest samples go. A cache within its
+share loses no sample to another's put or to a declaration; one that has let
+its own go to keep to its share, and holds more than seven eighths of it, may let
+one more of its own go for its own put where the free bytes lie in pieces, and
+the cache that keeps the most, where it holds as much of its share, for a
+declaration. A put
+its cache cannot hold even so, longer than its share while the others are within
+theirs, is sent all the same and not kept, as zenoh-pico's is. A sample a cache
+loses below its max_samples, and one never kept, are told to the log, each at the
+first and at each doubling of its count. The bytes of a put still under way are
+counted in no share until it ends. A cache a program lent bytes of its
 own with the choice to refuse what it has no room for refuses the put instead,
 before it is sent. An open reserves the arena's addresses and writes none of
 it: a page is taken as samples first reach it. On Windows, which charges memory
@@ -6857,7 +6877,7 @@ reason = "zenoh-pico keeps each sample its caches keep on its heap, bounded by n
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in one arena of the session's memory, each cache a queue of its own, so a put allocates nothing and a cache lets go of its own oldest samples alone, as upstream's does past a cache's max_samples. The bytes a depth of samples takes are known only as they are put, so the arena is a budget, as zenoh-pico's heap is: the default, KEY_ARENA_BYTES's, holds about 2,000 samples of 2 KB, and an open writes none of it."
+reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in one arena of the session's memory, each cache a queue of its own, so a put allocates nothing, and a cache lets go of its own oldest past its max_samples, as upstream's does. Where the arena is full the caches hold an even share of it each, for no cache of upstream's is in another's way. The bytes a depth of samples takes are known only as they are put, so the arena is a budget, as zenoh-pico's heap is: the default, KEY_ARENA_BYTES's, holds about 2,000 samples of 2 KB, and an open writes none of it."
 
 [limit.no_os]
 value = 1632
@@ -7030,7 +7050,10 @@ is reported as a miss and what follows it goes on, in order, until there is room
 An open reserves the addresses of as many as the
 session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
 and a declaration writes the first page alone: the others are taken as samples
-reach them, and stay the place's for its next subscriber. On Windows, which
+reach them, and stay the place's for its next subscriber. While no subscriber is
+declared in a place, the caches of the session's advanced publishers may keep
+samples in its bytes once theirs are full (ADVANCED_CACHE_BYTES); a declaration
+moves them out. On Windows, which
 charges memory as it is committed, they are committed so too. A subscriber the
 program lends bytes of its own (zext_declare_advanced_subscriber) holds its
 samples there instead, sized for it.
@@ -7998,6 +8021,38 @@ reason = "zenoh-pico has no count of writes that found no room: none of them clo
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the count serves the tx-expiry-keeps-session policy, which is wz's own."
+
+[[limit]]
+id = "LINK_TX_NO_PROGRESS_MS"
+kconfig = "WZ_LIMIT_LINK_TX_NO_PROGRESS_MS"
+kind = "parameter"
+range = [0, 4294967295]
+default = 0
+storage = "quota"
+scope = "session"
+binding_heap = "live"
+binding_fixed = "open"
+read = "snapshot"
+# Only a link that keeps what its stream did not take owes it anything between two sends.
+capability = "reader-never-waits"
+basis = "use: A deployment that would rather lose a peer that speaks and never reads than keep what it is owed states how long that peer may take nothing."
+wire = "timing"
+help = '''
+How long, in milliseconds, a stream link may owe its peer bytes of which the
+peer takes none before the link is ended, as one whose peer fell silent for a
+whole lease is. A byte taken starts the time again. The link ends no sooner
+than this and at most as long again after it. 0, the default, never ends a link
+for it: a peer that goes on speaking and reads nothing, whose program holds its
+reader for a while, keeps its link, and its lease alone ends one that is gone.
+'''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico counts no time its peer takes nothing: a send waits on its socket."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: a link of zenoh's ends for its own writes only by the wait_before_close of a message that may not be dropped."
 
 [[limit]]
 id = "DATAGRAM_FRAGMENT_BURST"
@@ -11201,7 +11256,8 @@ id = "held-publish-drop"
 kind = "choice"
 kconfig = "WZ_POLICY_HELD_PUBLISH_DROP"
 choices = ["held-faces", "every-face"]
-default = "every-face"
+default = "held-faces"
+owner_default = "2026-12-29: The owner approved the structure and its defaults on 2026-12-29. A peer that takes nothing then costs a droppable put its own share alone, and every other peer is sent it."
 upstream = "zenoh gives each transport a transmission queue of its own, so a droppable message that one transport's full queue drops is still queued on the session's other transports: `held-faces`. zenoh-pico's peers of one unicast transport share one transmit lock, and a droppable message that finds it held is dropped for all of them (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`): `every-face`."
 scope = "session"
 binding = "open"
@@ -11222,14 +11278,15 @@ once and reserves no room, as zenoh-pico, whose peers share one transmit lock,
 does.
 '''
 
+[policy.basis]
+held-faces = "upstream: zenoh's transports, and so zenoh-c's, each queue what they are sent on a pipeline of their own and drop a droppable message on that one alone (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`)"
+
 [policy.original_default]
 # zenoh-pico's send takes its transport's one transmit lock, and a droppable message waits for
 # none (`vendor/zenoh-pico/src/transport/common/tx.c` @
 # `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`), so a
 # message that finds it held is dropped for every peer of that transport.
 zenoh-pico = "every-face"
-zenoh-c = "held-faces"
-zenoh = "held-faces"
 
 [[policy]]
 id = "write-filter-scope"
@@ -11251,16 +11308,16 @@ help = '''
 Which links a put, a delete or a get is sent on, of those its entity may use.
 `session` is zenoh-pico's: one answer for the whole session, so once a
 peer of any link or group declared a match the write goes to every link and
-every group, and a multicast group whose members declare nothing to the
-session sends every write to every link. A peer that has not said it told all
+every group, and a session that joined a multicast group sends every write
+to every link: what no member declared may have been lost with nobody told. A peer that has not said it told all
 it holds of what the filter asks may have a match on its way, so until its
 answer ended the write is sent, and it is held back for want of a match from
-then on; a matching status counts what was declared alone. `link` adds an
+then on; a matching status counts what was declared alone. A peer on a link
+that may lose a declaration with neither end told, as a `udp` one, never
+counts as having told all it holds, so no write is held back from it. `link` adds an
 answer per link: a unicast link is sent the write only when its peer declared
 a matching subscriber (for a querier, a matching queryable) or has not ended
-its answer, and a group whose members
-are told the session's declarations only when a member of that group did; a
-group whose members declare nothing is always sent the write, and it alone.
+its answer, and a multicast group is always sent the write, and it alone.
 The filter's answer for the whole session, which a matching status reports,
 is the same under every value. `off` asks no peer what it declared and holds
 no write back: every write goes to every link its entity may use, for a
@@ -11381,8 +11438,10 @@ declarations switch does. Off, as zenoh-pico's default build, a group's members
 are asked nothing and told no keyexpr declaration, and a publisher's or
 querier's write filter holds no write back for want of a member's declaration.
 On, the session asks a group's members for their declarations with an
-Interest, declares its keyexprs on the group, and a write filter holds back a
-write no member of the group declared a match for. A build without the
+Interest, declares its keyexprs on the group, and a matching status counts
+what the members declared. A write filter holds no write back from a group
+either way, where zenoh-pico's switch does: a member's declaration may be lost
+with nobody told, so none is no proof that no member wants the write. A build without the
 multicast-declarations capability has only off.
 '''
 
@@ -11709,7 +11768,8 @@ zenoh-pico = "off"
 id = "tx-held-wait"
 kind = "bool"
 kconfig = "WZ_POLICY_TX_HELD_WAIT"
-default = "off"
+default = "on"
+owner_default = "2026-12-29: The owner approved the structure and its defaults on 2026-12-29."
 capability = "tx-held-wait"
 upstream = "zenoh-pico's dropping send tries its transmit lock and drops the message when another send holds it."
 scope = "session"
@@ -11727,6 +11787,9 @@ that only writes, it waits for its turn within wait_before_drop either way,
 where faces send from places of their own and a send that waits holds none.
 A build without the tx-held-wait capability has only off.
 '''
+
+[policy.basis]
+on = "upstream: zenoh's queue, and so zenoh-c's, holds a droppable message for its `wait_before_drop` whatever else waits there (`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`)"
 
 [policy.original_default]
 zenoh-pico = "off"
@@ -13863,7 +13926,7 @@ handshake-cookie = "drawn"
 key-wire-form = "declared"
 key-declaration-demand = "every-link"
 declaration-sync-timeout = "give-up-interest"
-held-publish-drop = "every-face"
+held-publish-drop = "held-faces"
 write-filter-scope = "session"
 querier-matching-includes = "off"
 aggregate-filter-match = "equals"
@@ -13879,7 +13942,7 @@ scout-multicast-interfaces = "off"
 scout-rx-verdicts = "off"
 scouting-ext-read-past = "off"
 tx-fragment-credit = "off"
-tx-held-wait = "off"
+tx-held-wait = "on"
 dial-address-reader = "off"
 handshake-sieve = "off"
 interest-future = "off"
@@ -13989,7 +14052,7 @@ handshake-cookie = "drawn"
 key-wire-form = "declared"
 key-declaration-demand = "every-link"
 declaration-sync-timeout = "give-up-interest"
-held-publish-drop = "every-face"
+held-publish-drop = "held-faces"
 write-filter-scope = "session"
 querier-matching-includes = "off"
 aggregate-filter-match = "equals"

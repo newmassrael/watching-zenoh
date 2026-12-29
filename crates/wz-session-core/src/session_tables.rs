@@ -2891,9 +2891,9 @@ pub struct FilterJudging {
     /// Whether the peers' declarations judge a write at all: not where a router speaks for the
     /// session, nor where its `write-filter-scope` is `off`.
     pub judged: bool,
-    /// Whether a filter of the session was left unasked, so one addressed to no node holds no
-    /// write back.
-    pub unasked: bool,
+    /// Whether the session holds a multicast group, none of whose members speaks for all, so a
+    /// filter addressed to no node holds no write back.
+    pub grouped: bool,
     /// Whether the session delivers to its own subscribers and to its own queryables.
     pub own_subscribers: bool,
     pub own_queryables: bool,
@@ -3664,11 +3664,11 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
             .filter(|row| row.callback.kind() == ListenerKind::Token)
     }
 
-    /// The tokens standing, read with no walk of the table's rows (`SessionTables::count_kind`).
+    /// The tokens standing, read with no walk of the table's rows (`KindCounts::count`).
     #[inline(always)]
     pub fn len(&self) -> usize {
         #[cfg(any(test, feature = "liveliness-token"))]
-        let held = usize::from(self.0.own_tokens);
+        let held = usize::from(self.0.kinds.own_tokens);
         #[cfg(not(any(test, feature = "liveliness-token")))]
         let held = 0;
         held
@@ -5158,6 +5158,39 @@ impl<F: RowCallbacks, P: Storage, R: Fn(ExprId) -> bool> KeyIdRule<F, P> for R {
     }
 }
 
+/// How many rows of the kinds a session asks after with no walk of the table of entities stand in
+/// it. Neither is wider than the count of the table's rows is.
+#[derive(Default)]
+struct KindCounts {
+    /// The session's own tokens, so a session that holds none reads no row to find it so
+    /// ([`OwnTokens::len`]).
+    #[cfg(any(test, feature = "liveliness-token"))]
+    own_tokens: u16,
+    /// The liveliness subscribers, so a peer's token none can hear costs no walk of the table's rows
+    /// ([`SessionTables::hears_tokens`]).
+    #[cfg(any(test, feature = "liveliness-subscriber"))]
+    token_hearers: u16,
+}
+
+impl KindCounts {
+    /// Count a row of `kind`, in tables that hand their rows to `F`, written (`by` 1) or gone (-1),
+    /// where it is of one of the kinds counted: the one write of a row and the one end of it alone
+    /// do.
+    #[inline(always)]
+    fn count<F: RowCallbacks>(&mut self, kind: ListenerKind, by: i16) {
+        #[cfg(any(test, feature = "liveliness-token"))]
+        if <F::LivelinessPresence as Presence>::KEPT && kind == ListenerKind::Token {
+            self.own_tokens = self.own_tokens.wrapping_add_signed(by);
+        }
+        #[cfg(any(test, feature = "liveliness-subscriber"))]
+        if <F::LivelinessPresence as Presence>::KEPT && kind == ListenerKind::Tokens {
+            self.token_hearers = self.token_hearers.wrapping_add_signed(by);
+        }
+        #[cfg(not(any(test, feature = "liveliness-token", feature = "liveliness-subscriber")))]
+        let _ = (kind, by);
+    }
+}
+
 /// The session's one table set. See the module.
 pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What is kept over every row of what each face's peer was told of the declarations, and of the
@@ -5224,14 +5257,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// The one table of entities: the subscribers, the liveliness subscribers, the tokens, the
     /// queryables and the matching listeners, one table of rows of any of those kinds.
     subscribers: Subscribers<F, P>,
-    /// The tokens standing in the table of entities, so a session that holds none reads no row to
-    /// find it so ([`Self::count_kind`]). No wider than the count of the table's rows is.
-    #[cfg(any(test, feature = "liveliness-token"))]
-    own_tokens: u16,
-    /// The liveliness subscribers standing there, so a peer's token none can hear costs no walk of
-    /// the table's rows ([`Self::hears_tokens`]).
-    #[cfg(any(test, feature = "liveliness-subscriber"))]
-    token_hearers: u16,
+    /// How many rows of the kinds read with no walk stand in the table of entities.
+    kinds: KindCounts,
     /// What holds each kind of row of the table of entities to its own bound.
     subscriber_bounds: SubscriberBounds,
     write_filters: WriteFiltersKept<F, P>,
@@ -5727,10 +5754,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             drops_interests: false,
             keyexprs: SlotMap::new(),
             subscribers: SlotMap::new(),
-            #[cfg(any(test, feature = "liveliness-token"))]
-            own_tokens: 0,
-            #[cfg(any(test, feature = "liveliness-subscriber"))]
-            token_hearers: 0,
+            kinds: KindCounts::default(),
             subscriber_bounds: SubscriberBounds::UNBOUND,
             write_filters: <F::FilterPresence as Presence>::empty::<WriteFilters<P>>(),
             plane_bounds: PlaneBounds::UNBOUND,
@@ -5762,12 +5786,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// A row of a kind a verdict reads, as `judged` says, came, went or changed: the declared epoch
-    /// moves where a write filter stands to be judged by it. Where none does there is no verdict to
-    /// take again, and the filter declared next has none either until one is asked for.
+    /// moves ([`Self::declared_after`]).
     #[inline(always)]
     fn count_declared(&mut self, judged: bool) {
+        self.declared_epoch = self.declared_after(judged);
+    }
+
+    /// The declared epoch once a row of a kind a verdict reads, as `judged` says, came, went or
+    /// changed: past what it is where a write filter stands to be judged by it. Where none does
+    /// there is no verdict to take again, and the filter declared next has none either until one is
+    /// asked for.
+    #[inline(always)]
+    fn declared_after(&self, judged: bool) -> u64 {
         let moved = judged && !self.keeps_no_write_filter();
-        self.declared_epoch = self.declared_epoch.wrapping_add(u64::from(moved));
+        self.declared_epoch.wrapping_add(u64::from(moved))
     }
 
     // ---- delivery plans --------------------------------------------------------------------
@@ -7046,8 +7078,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         self.published.written(handle.place(), row);
                     }
                 }
-                self.count_declared(kind.judges_writes());
-                self.count_kind(kind, 1);
+                // Each count is written in its own field: a borrow of all of the tables to change
+                // them would end the loan where the row lies in them, as a fixed table's does.
+                self.declared_epoch = self.declared_after(kind.judges_writes());
+                self.kinds.count::<F>(kind, 1);
                 Ok(Declared { handle, id, loan }.retag())
             }
             RowWrite::Filter(ask, links) => {
@@ -7689,7 +7723,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .subscriber_epoch
             .wrapping_add(u64::from(kind == ListenerKind::Samples));
         self.count_declared(kind.judges_writes());
-        self.count_kind(kind, -1);
+        self.kinds.count::<F>(kind, -1);
         move_plans::<P>(&mut self.plan_epoch);
         // A listener is counted on its filter's row.
         if let Some(row) = listens.and_then(|(filter, _)| self.kept_write_filter_mut(filter)) {
@@ -7702,29 +7736,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(())
     }
 
-    /// Count a row of `kind` written (`by` 1) or gone (-1) among the session's own tokens
-    /// ([`OwnTokens::len`]) or its liveliness subscribers ([`Self::hears_tokens`]), where it is one:
-    /// the one write of a row and the one end of it alone do.
-    #[inline(always)]
-    fn count_kind(&mut self, kind: ListenerKind, by: i16) {
-        #[cfg(any(test, feature = "liveliness-token"))]
-        if Self::TOKEN_ROWS && kind == ListenerKind::Token {
-            self.own_tokens = self.own_tokens.wrapping_add_signed(by);
-        }
-        #[cfg(any(test, feature = "liveliness-subscriber"))]
-        if Self::LIVELINESS_ROWS && kind == ListenerKind::Tokens {
-            self.token_hearers = self.token_hearers.wrapping_add_signed(by);
-        }
-        #[cfg(not(any(test, feature = "liveliness-token", feature = "liveliness-subscriber")))]
-        let _ = (kind, by);
-    }
-
     /// Whether a liveliness subscriber stands, read with no walk of the table's rows: a peer's token
     /// taken while none does is told to nobody.
     #[inline(always)]
     pub fn hears_tokens(&self) -> bool {
         #[cfg(any(test, feature = "liveliness-subscriber"))]
-        let hears = self.token_hearers != 0;
+        let hears = self.kinds.token_hearers != 0;
         #[cfg(not(any(test, feature = "liveliness-subscriber")))]
         let hears = false;
         hears
@@ -8376,7 +8393,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// `peers`: whether it holds a write back, by the reach its row keeps and by each half of a
     /// reach ([`Self::write_filter_row_answer`]), and whether one of the session's own subscribers
     /// wants what its key carries, which none is asked of a filter addressed to one node. A filter no peer's declarations judge holds nothing back, nor
-    /// does one addressed to no node while a filter of the session was left unasked.
+    /// does one addressed to no node while the session holds a multicast group.
     ///
     /// `stood` is the verdict last written of the row where nothing but the peers' declarations moved
     /// since it was judged so: what the session's own entities answered then they answer now, and none
@@ -8402,7 +8419,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         };
         let answer =
-            (judging.judged && row.holds_writes() && (row.node().is_some() || !judging.unasked))
+            (judging.judged && row.holds_writes() && (row.node().is_some() || !judging.grouped))
                 .then(|| self.write_filter_row_answer(row, peers, own));
         crate::filter_verdicts::RowVerdict {
             holds_back: answer.is_some_and(|answer| !answer.by_row),

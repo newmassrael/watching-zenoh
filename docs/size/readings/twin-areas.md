@@ -666,7 +666,7 @@ stays the owner's.
 | C2 | `tx-expiry-run` | 34 | a kept expiry never closes the session, and a statement of `TX_EXPIRY_CLOSE_AFTER` is refused | on in the package, off in the preset; the row's "to measure" reads 34 in the driver area |
 | C3 | `tx-fragment-credit` | 26 | a chain cut after some fragments left sends no stop fragment, and no budget bounds a session's fragments | on in the package, off in the preset; 26 in the driver area, its share of the row's 1,302 lies in transport |
 | C14 | `query-replies-with-final` | 9 | each reply leaves as made and the Final after the callbacks, perhaps in a later frame; no wire contract broken | on in the package, off in the preset; its bytes are not the driver's |
-| C9 | `config-limits` | -12 | `ZEXT_CONFIG_LIMITS_KEY` held unread, each session opened at the preset's bound | on in the package, off in the preset; -12 is the layout's noise, its bytes are the doors' (`docs/c-abi-migration/base-doors.md` W1) |
+| C9 | `config-limits` | -12 | a config that states `ZEXT_CONFIG_LIMITS_KEY` is refused at its open, each session opened at the preset's bound | on in the package, off in the preset; -12 is the layout's noise, its bytes are the doors' (`docs/c-abi-migration/base-doors.md` W1) |
 
 None of the sixteen reads as form on the twin: each figure is the behaviour's own work as the
 switch gates it, so no step of this note moves them, and the like-for-like reading stays on the

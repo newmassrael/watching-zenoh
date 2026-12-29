@@ -316,6 +316,15 @@ const _: () = assert!(
     option_env!("WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER").is_none(),
     "TX_EXPIRY_CLOSE_AFTER is stated for a build without tx-expiry-run, which has no such limit"
 );
+#[cfg(feature = "reader-never-waits")]
+pub(super) const LINK_TX_NO_PROGRESS_MS: usize =
+    limit(option_env!("WZ_LIMIT_LINK_TX_NO_PROGRESS_MS"), 0);
+// Only a build with reader-never-waits has it: one without it states none.
+#[cfg(not(feature = "reader-never-waits"))]
+const _: () = assert!(
+    option_env!("WZ_LIMIT_LINK_TX_NO_PROGRESS_MS").is_none(),
+    "LINK_TX_NO_PROGRESS_MS is stated for a build without reader-never-waits, which has no such limit"
+);
 pub(super) const DATAGRAM_FRAGMENT_BURST: usize =
     limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"), 0);
 pub(super) const DATAGRAM_FRAGMENT_GAP_US: usize =

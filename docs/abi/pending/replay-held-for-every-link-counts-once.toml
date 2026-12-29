@@ -1,0 +1,14 @@
+summary = '''
+zext_replay_publisher_get_counts: deferred_overwritten and periodic_replaced count a frame a cache held
+for every link, and gave up, once, however many links the session has. They did so before; the header
+said one for each link, which is what they count of a frame held for the links that are answered. A
+frame is held for every link under replay-serve-holds-sends on alone, while an answer goes on whose
+link the session cannot tell apart.
+'''
+change = "meaning"
+reason = '''
+Which links such a frame goes to is decided as it is put, so of one that was never put a number of links
+would be a guess at the moment it was given up. No ruling of the owner speaks of this count: that the
+text follows it, and not it the text, is the judgment of the owner's delegate.
+'''
+approved_by = "the owner's delegate, 2026-12-29"
