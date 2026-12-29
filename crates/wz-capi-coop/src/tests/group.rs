@@ -6586,8 +6586,8 @@ mod alive {
     /// says on the same key, under the same id or its own, is told for that member. The same id said
     /// on another key is a token of its own, of a member that started again: it is told, and the one
     /// the id named is told gone where no other says its key, at once, or, said in an answer, once
-    /// the answer ends without it. The CONTROL is that key said
-    /// under an id of its own. Turned red by a repeat of an id bound anew, or by the first key kept
+    /// the answer ends without it: said again by another id before, it stood all along and is told
+    /// of to nobody. The CONTROL is that key said by an id of its own once it was told gone. Turned red by a repeat of an id bound anew, or by the first key kept
     /// (`RemoteTokens::told_declared`). Run under each seed of `SEEDS`.
     #[test]
     fn a_token_a_member_says_again_with_each_join_is_told_once() {
@@ -6668,7 +6668,8 @@ mod alive {
                 says(MEMBER, 7, 4, OF_THREE);
                 turns.for_ms(50);
                 let mut told = vec![(Delete, OTHER.to_owned()), (Put, OF_THREE.to_owned())];
-                if matches!(answers, Answers::Ask | Answers::Subscriber) {
+                let ends_later = matches!(answers, Answers::Ask | Answers::Subscriber);
+                if ends_later {
                     told.remove(0);
                 }
                 assert_eq!(taken(&heard), told, "{answers:?}");
@@ -6677,7 +6678,8 @@ mod alive {
                 assert_eq!(kept.len(), 0, "{kept:?}");
                 says(MEMBER, 8, 6, OTHER);
                 turns.for_ms(50);
-                assert_eq!(taken(&heard), [other], "CONTROL");
+                let anew = if ends_later { vec![] } else { vec![other] };
+                assert_eq!(taken(&heard), anew, "{answers:?}");
                 SessionDrive::close(&*session);
             }
         });
