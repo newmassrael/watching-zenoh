@@ -331,12 +331,24 @@ fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
     });
 }
 
-/// A client of nobody that is given `within_ms` to connect, in one try.
-fn unanswered(sim: &Sim, within_ms: u64) -> super::Stated {
+/// A client of nobody that tries it once, given `within_ms` to answer.
+fn tried_once(sim: &Sim, within_ms: u64) -> super::Stated {
     sim.config().with(|config| CoopConfig {
         open_timeout_ms: within_ms,
         persistence: OpenPersistence {
             connect: OpenRetry::Once,
+            ..config.persistence
+        },
+        ..config
+    })
+}
+
+/// A client of nobody that is given `within_ms` to connect.
+fn unanswered(sim: &Sim, within_ms: u64) -> super::Stated {
+    sim.config().with(|config| CoopConfig {
+        open_timeout_ms: 100,
+        persistence: OpenPersistence {
+            connect: OpenRetry::For { ms: within_ms },
             ..config.persistence
         },
         ..config
@@ -353,7 +365,7 @@ fn the_time_of_the_connection_counts_from_the_first_step() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         sim.spend_idle_waits();
-        let engine = sim.assembled(unanswered(&sim, 100));
+        let engine = sim.assembled(tried_once(&sim, 100));
         let from_us = sim.clock().now_us();
         let waited = engine.open_links_until(OpenUntil::LinkUp);
         let given_us = sim.clock().now_us() - from_us;
@@ -366,11 +378,11 @@ fn the_time_of_the_connection_counts_from_the_first_step() {
             let sim = Sim::new(seed);
             sim.spend_idle_waits();
             let engine = if ports_stand {
-                let engine = sim.assembled(unanswered(&sim, 100));
+                let engine = sim.assembled(tried_once(&sim, 100));
                 assert_eq!(engine.open_links_until(OpenUntil::PortsStand), Ok(()));
                 engine
             } else {
-                returned(&sim, unanswered(&sim, 100))
+                returned(&sim, tried_once(&sim, 100))
             };
             sim.advance_ms(600_000);
             let from_us = sim.clock().now_us();
@@ -400,7 +412,7 @@ fn the_time_of_the_connection_counts_from_the_first_step() {
 fn links_that_do_not_come_up_end_the_session_and_say_why() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let engine = returned(&sim, unanswered(&sim, 200));
+        let engine = returned(&sim, tried_once(&sim, 200));
         assert_eq!(
             engine.opening_failed(),
             None,
@@ -890,7 +902,7 @@ fn a_get_before_the_links_are_up_asks_nobody() {
         }
 
         let sim = Sim::new(seed);
-        let engine = returned(&sim, unanswered(&sim, 200), true);
+        let engine = returned(&sim, tried_once(&sim, 200), true);
         while SessionDrive::step_once(&*engine, 0).is_ok() {
             sim.advance_ms(10);
         }
@@ -1252,7 +1264,7 @@ fn a_driven_sessions_get_is_told_while_its_dial_was_never_up() {
 
         // A dial given up, of a session that goes on by its port.
         let sim = Sim::new(seed);
-        let config = unanswered(&sim, 100)
+        let config = unanswered(&sim, 1_000)
             .with(|config| CoopConfig {
                 whatami: wz_session_core::WhatAmI::Peer,
                 zid: super::config_zid(0xa1),
@@ -1284,7 +1296,7 @@ fn a_filter_holds_no_queriers_get_back_while_a_node_is_ahead() {
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let engine = ports_standing(&sim, unanswered(&sim, 100), true, false);
+        let engine = ports_standing(&sim, unanswered(&sim, 1_000), true, false);
         let filter = |plane| {
             let key = WireKey::literal();
             engine
@@ -1346,7 +1358,7 @@ fn a_get_with_no_link_is_told_while_a_dial_never_up_is_tried_again() {
         for started in [false, true] {
             let case = format!("seed {seed:#x}: started {started}");
             let sim = Sim::new(seed);
-            let engine = ports_standing(&sim, unanswered(&sim, 100), true, started);
+            let engine = ports_standing(&sim, unanswered(&sim, 1_000), true, started);
             past_the_opening(&sim, &engine);
             for tokens in TOKENS {
                 for _ in 0..2 {
