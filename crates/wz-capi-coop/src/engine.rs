@@ -15945,12 +15945,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // What the lost link's peer was told went with it: the next link's peer holds nothing.
         tables_mut(&mut self.app).forget_told(at);
-        // The node the lost link reached named the face; the next link's names its own.
-        #[cfg(feature = "link-sets")]
-        if let Some(place) = self.faces.get_mut(at) {
-            let unnamed = link_sets::face_link(&place.row).with_peer(None);
-            link_sets::set_face_link(&mut place.row, unnamed);
-        }
+        // The face keeps the slot of the node the lost link reached: the tokens it left are told
+        // gone after this to the rows that hear that slot, and the next link's node names it anew.
         self.engine.rooms.forget(at);
         #[cfg(feature = "gossip")]
         self.engine.gossip_face_down(id);
