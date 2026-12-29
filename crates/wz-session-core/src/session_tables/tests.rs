@@ -5311,9 +5311,31 @@ fn a_narrow_sessions_queries_are_asked_under_ids_of_the_agreed_size() {
     );
 }
 
-/// Bytes of a key arena with room beside its keys for what a session keeps of its narrow ids.
+/// A leaked key arena past its near blocks, which has the room beside its keys that a session
+/// counts its abandoned narrow ids in.
 #[cfg(feature = "storage-profile")]
-const ROOMY_KEY_BYTES: usize = 128 * 1024;
+fn roomy_keys() -> crate::key_arena::LentKeys {
+    const BYTES: usize = 1 << 20;
+    type Keys = crate::key_arena::KeyArena<BYTES>;
+    // SAFETY: the layout is of a type of some bytes; the arena is zero bytes, as one not yet opened
+    // is, and leaked, so it stands where it is, reached by the space alone.
+    unsafe {
+        let arena = std::alloc::alloc_zeroed(std::alloc::Layout::new::<Keys>()).cast::<Keys>();
+        crate::key_arena::LentKeys::from(Keys::space_at(
+            NonNull::new(arena).expect("the test allocator answers"),
+            BYTES,
+            SessionLimits::defaults().max_keyexpr_bytes_held(),
+        ))
+    }
+}
+
+/// [`latched_tables`] whose keys lie in [`roomy_keys`].
+#[cfg(feature = "storage-profile")]
+fn roomy_tables() -> LatchedTables {
+    let mut tables = latched_tables();
+    tables.keep_keys_in(roomy_keys());
+    tables
+}
 
 /// A query of narrow tables, asked of the link at `at`.
 #[cfg(feature = "storage-profile")]
@@ -5369,7 +5391,7 @@ fn answered_ids(tables: &mut LatchedTables, at: usize, many: usize) -> Vec<u32> 
 #[test]
 fn a_narrow_id_whose_final_never_came_is_asked_under_no_later_query() {
     use crate::wire_id::RequestIdBits;
-    let mut tables = placed::<Latched>(&rows(), ROOMY_KEY_BYTES).0;
+    let mut tables = roomy_tables();
     tables.keep_requests_to(RequestIdBits::Eight);
     let round = usize::from(u8::MAX);
     let first = narrow_query(&mut tables, 3).expect("the first");
@@ -5402,7 +5424,7 @@ fn a_narrow_id_whose_final_never_came_is_asked_under_no_later_query() {
 #[test]
 fn a_final_that_comes_as_its_query_ends_leaves_the_narrow_id_free() {
     use crate::wire_id::RequestIdBits;
-    let mut tables = placed::<Latched>(&rows(), ROOMY_KEY_BYTES).0;
+    let mut tables = roomy_tables();
     tables.keep_requests_to(RequestIdBits::Eight);
     let get = narrow_query(&mut tables, 3).expect("the first");
     assert!(tables.time_out_get(get.handle));
@@ -5423,7 +5445,7 @@ fn a_final_that_comes_as_its_query_ends_leaves_the_narrow_id_free() {
 #[test]
 fn a_query_is_refused_while_an_answer_may_come_under_every_narrow_id() {
     use crate::wire_id::RequestIdBits;
-    let mut tables = placed::<Latched>(&rows(), ROOMY_KEY_BYTES).0;
+    let mut tables = roomy_tables();
     tables.keep_requests_to(RequestIdBits::Eight);
     for asked in 1..=u32::from(u8::MAX) {
         let get = narrow_query(&mut tables, 0).expect("an id is free");
@@ -5442,7 +5464,7 @@ fn a_query_is_refused_while_an_answer_may_come_under_every_narrow_id() {
 fn a_sixteen_bit_id_whose_final_never_came_is_asked_under_no_later_query() {
     use crate::wire_id::RequestIdBits;
     const ROUND: usize = 0xFF00;
-    let mut tables = placed::<Latched>(&rows(), ROOMY_KEY_BYTES).0;
+    let mut tables = roomy_tables();
     tables.keep_requests_to(RequestIdBits::Sixteen);
     let _ = answered_ids(&mut tables, 0, 0x3FF);
     let first = narrow_query(&mut tables, 3).expect("the first");
@@ -5454,6 +5476,96 @@ fn a_sixteen_bit_id_whose_final_never_came_is_asked_under_no_later_query() {
         answered_ids(&mut tables, 3, ROUND).contains(&first),
         "its Final came"
     );
+}
+
+/// A query that ended while its issue ran leaves no id kept back for a link that took no request,
+/// where its row went before the issue told of that link as where it stands still. The CONTROL is the link
+/// that took it. Turned red by an id held for a Final no peer owes (`SessionTables::never_asked`,
+/// `SessionTables::settle_leg`).
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_link_never_asked_keeps_no_narrow_id_back() {
+    use crate::wire_id::RequestIdBits;
+    let round = usize::from(u8::MAX);
+    for row_goes_first in [true, false] {
+        let mut tables = roomy_tables();
+        tables.keep_requests_to(RequestIdBits::Eight);
+        let get = narrow_query(&mut tables, 3).expect("the first");
+        assert!(tables.owe_leg(get.handle, 5, crate::get_legs::LegOwes::Final));
+        assert!(tables.time_out_get(get.handle));
+        let goes = |tables: &mut LatchedTables| {
+            assert!(tables.cancel_get(get.handle, |_| {}).is_some());
+        };
+        if row_goes_first {
+            goes(&mut tables);
+        }
+        assert_eq!(tables.settle_get_issue(get.handle, &[1 << 5], None), None);
+        tables.never_asked(get, &[1 << 5]);
+        if !row_goes_first {
+            goes(&mut tables);
+        }
+        assert!(
+            !answered_ids(&mut tables, 5, round).contains(&get.asked),
+            "CONTROL: the other took it"
+        );
+        tables.lose_face_legs(3);
+        assert!(
+            answered_ids(&mut tables, 5, round).contains(&get.asked),
+            "the row went first: {row_goes_first}"
+        );
+    }
+}
+
+/// A session whose arena has no room beside its keys to count abandoned ids in refuses a query a
+/// link keeps to a narrow id, as a full table does, and takes the snapshots, and every query while its
+/// links are wide. Turned red by a query asked under an id nothing keeps back.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_narrow_query_is_refused_where_its_id_could_not_be_kept_back() {
+    use crate::wire_id::RequestIdBits;
+    let mut tables = placed::<Latched>(&rows(), PLACED_KEY_BYTES).0;
+    let wide = narrow_query(&mut tables, 0).expect("CONTROL: under its row's id");
+    assert_eq!(
+        final_comes(&mut tables, wide.asked, 0),
+        Some(LegEnded::Over)
+    );
+    tables.keep_requests_to(RequestIdBits::Eight);
+    assert_eq!(narrow_query(&mut tables, 0), Err(RegisterError::TableFull));
+}
+
+/// A count at its end stays there whatever Finals come, as those past it were not counted, and goes
+/// with its link; one below it is counted down. Turned red by a count that wraps, or one counted
+/// down from its end while an answer may still come.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_count_of_abandoned_ids_at_its_end_goes_with_its_link_alone() {
+    use crate::get_legs::{LegColumn, LegOwes, OwedLegs};
+    const LINKS: usize = 9;
+    let keys = roomy_keys();
+    let mut abandoned = abandoned::Abandoned::default();
+    assert!(abandoned.lay::<Region>(&keys, LINKS));
+    let mut owed = OwedLegs::<1, 0>::default();
+    assert_eq!(owed.owe(8, LegOwes::Final), Some(1));
+    // The block 0x07xx, counted with the id 7.
+    let ids = || (0x0701..=0x07FF).chain([7]);
+    for id in ids().take(0xFE) {
+        abandoned.count(LINKS, id, &owed);
+    }
+    for id in ids().take(0xFE) {
+        assert!(abandoned.holds(LINKS, id.into()), "{id:#x}");
+        abandoned.answered(LINKS, id.into(), 8);
+    }
+    assert!(!abandoned.holds(LINKS, 7), "CONTROL: counted down to none");
+    for id in ids() {
+        abandoned.count(LINKS, id, &owed);
+    }
+    for id in ids() {
+        abandoned.answered(LINKS, id.into(), 8);
+    }
+    assert!(abandoned.holds(LINKS, 7), "one more than the count tells");
+    assert!(!abandoned.holds(LINKS, 6), "the block beside it");
+    abandoned.link_ended(LINKS, 8);
+    assert!(!abandoned.holds(LINKS, 7));
 }
 
 /// The narrowest link sizes the ids, and a wider one that comes up after it changes nothing.
@@ -5529,7 +5641,7 @@ fn a_narrow_request_id_is_none_an_earlier_gets_row_makes() {
 #[test]
 fn a_reply_reaches_the_query_asked_under_its_narrow_id() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
-    let mut tables = keys_open(latched_tables());
+    let mut tables = keys_open(roomy_tables());
     tables.keep_requests_to(crate::wire_id::RequestIdBits::Eight);
     let begun: Vec<_> = [4, 5]
         .into_iter()
@@ -6498,7 +6610,7 @@ fn a_reply_with_no_room_to_wait_is_told_of_at_the_gets_end() {
 #[test]
 fn a_get_is_told_of_a_reply_lost_by_a_face_that_owes_it() {
     let told = |narrow, answers, at| {
-        let mut tables = keys_open(latched_tables());
+        let mut tables = keys_open(roomy_tables());
         if narrow {
             tables.keep_requests_to(crate::wire_id::RequestIdBits::Eight);
         }
