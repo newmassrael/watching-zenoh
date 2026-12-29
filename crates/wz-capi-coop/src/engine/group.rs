@@ -570,21 +570,14 @@ impl<'a> JoinsToRead<'a> {
         #[cfg(not(feature = "link-settings"))]
         let _ = row;
         join.with_endpoint(|endpoint| {
-            let read = GroupPlan::read(
+            GroupPlan::read(
                 endpoint,
                 wz_runtime_coop::group_transport::GroupOptions {
                     loopback: join.loopback,
                 },
                 #[cfg(feature = "link-settings")]
                 self.statements.of(Some(super::EndpointAt::Group(row))),
-            );
-            // Told here, as no row keeps the text of an endpoint that names no group.
-            if wz_session_core::diag::Doublings::TELLS {
-                if let Err(why) = &read {
-                    tell_not_joined(endpoint, *why);
-                }
-            }
-            read
+            )
         })
     }
 
@@ -596,8 +589,19 @@ impl<'a> JoinsToRead<'a> {
     /// `place` is valid for a write of one join, which nothing reads before it.
     #[inline(never)]
     unsafe fn read_into(self, join: (usize, &GroupJoin<&str>), place: *mut ReadJoin) {
-        // SAFETY: the caller's contract.
-        unsafe { place.write(self.read(join)) }
+        let (_, stated) = join;
+        // SAFETY: the caller's contract, which has the place hold the join written into it here.
+        let read = unsafe {
+            place.write(self.read(join));
+            &(*place).endpoint
+        };
+        // Told here, as no row keeps the text of an endpoint that names no group, and of the row's
+        // own plan: one kept to be asked is a second of them on this frame.
+        if wz_session_core::diag::Doublings::TELLS {
+            if let Err(why) = read {
+                tell_not_joined(stated.endpoint, *why);
+            }
+        }
     }
 }
 
