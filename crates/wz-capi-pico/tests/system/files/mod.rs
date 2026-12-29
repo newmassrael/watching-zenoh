@@ -4,6 +4,8 @@
 //! The test files of the host itself, one module each, in order. Those that open sessions on its
 //! links need what `links` shares.
 
+#[cfg(feature = "call-cause")]
+mod call_cause;
 #[cfg(all(feature = "multicast-transport", target_os = "linux"))]
 mod connect_group_roundtrip;
 #[cfg(all(
@@ -13,6 +15,15 @@ mod connect_group_roundtrip;
     feature = "link-dtls"
 ))]
 mod dtls_coop_roundtrip;
+#[cfg(all(
+    target_os = "linux",
+    feature = "object-pool",
+    feature = "time-base",
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "call-cause"
+))]
+mod endpoint_door;
 #[cfg(all(
     target_os = "linux",
     feature = "object-pool",

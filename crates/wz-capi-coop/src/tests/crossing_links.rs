@@ -16,8 +16,7 @@ use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::policy::{CrossingLinks, LinkAdmission, SessionPolicy};
 
 use super::config_zid;
-use super::listen::{host, world_listener_under};
-use super::sim::{each_seed, HandedSession, Sim};
+use super::sim::{each_seed, host, world_listener_under, HandedSession, Sim};
 
 /// How long the nodes are watched to keep their links, or to dial none, on the session's clock.
 const KEPT_US: u64 = 1_000_000;

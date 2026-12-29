@@ -253,27 +253,23 @@ mod tests {
             assert_eq!(last().result, code);
             last().why.kind
         };
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                #[cfg(feature = "query")]
-                assert_eq!(
-                    told(Refusal::TableFull, Door::Get),
-                    LinkCauseKind::PendingLimit
-                );
-                for door in [Door::Entity, Door::Keyexpr, Door::MatchingListener] {
-                    assert_eq!(told(Refusal::TableFull, door), LinkCauseKind::EntityLimit);
-                    assert_eq!(told(Refusal::NoRoom, door), LinkCauseKind::NoMemory);
-                    assert_eq!(told(Refusal::Closed, door), LinkCauseKind::WrongState);
-                    assert_eq!(told(Refusal::KeyTooLong, door), LinkCauseKind::Other);
-                    assert_eq!(told(Refusal::KeyHoldsFull, door), LinkCauseKind::Unstated);
-                }
-                let code = guarded(|| {
-                    declare_refusal_code(DeclareRefusal::Id, Door::WriteFilter, || Z_ERR_GENERIC)
-                });
-                assert_eq!(code, Z_ERR_GENERIC);
-                assert_eq!(last().why.kind, LinkCauseKind::EntityLimit);
-            });
+        #[cfg(feature = "query")]
+        assert_eq!(
+            told(Refusal::TableFull, Door::Get),
+            LinkCauseKind::PendingLimit
+        );
+        for door in [Door::Entity, Door::Keyexpr, Door::MatchingListener] {
+            assert_eq!(told(Refusal::TableFull, door), LinkCauseKind::EntityLimit);
+            assert_eq!(told(Refusal::NoRoom, door), LinkCauseKind::NoMemory);
+            assert_eq!(told(Refusal::Closed, door), LinkCauseKind::WrongState);
+            assert_eq!(told(Refusal::KeyTooLong, door), LinkCauseKind::Other);
+            assert_eq!(told(Refusal::KeyHoldsFull, door), LinkCauseKind::Unstated);
+        }
+        let code = guarded(|| {
+            declare_refusal_code(DeclareRefusal::Id, Door::WriteFilter, || Z_ERR_GENERIC)
         });
+        assert_eq!(code, Z_ERR_GENERIC);
+        assert_eq!(last().why.kind, LinkCauseKind::EntityLimit);
     }
 
     /// A refused declaration of an entity's own key answers the key's door's code whatever door

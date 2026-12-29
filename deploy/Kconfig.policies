@@ -11,10 +11,10 @@ comment "Each policy is behaviour beyond upstream; its default is zenoh-pico's o
 config WZ_POLICIES_ZENOH_PICO
 	bool "Every policy at zenoh-pico's own value"
 	help
-	  The default of held-publish-drop and tx-held-wait and keep-alive-pace is not
-	  zenoh-pico's own value. With this on it is, as that of every other policy is
-	  either way. The zenoh-pico defconfig turns it on, so a build based on it
-	  behaves as zenoh-pico until it states another value.
+	  The default of held-publish-drop and tx-held-wait and keep-alive-pace and
+	  lease-beside-read is not zenoh-pico's own value. With this on it is, as that
+	  of every other policy is either way. The zenoh-pico defconfig turns it on, so
+	  a build based on it behaves as zenoh-pico until it states another value.
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -3468,7 +3468,9 @@ config WZ_POLICY_GROUP_LINK_ONCE
 	  node the session hears both ways it hands on the copy that comes first and
 	  passes over the other, known by its number. Nothing is passed over on a guess: a
 	  copy whose other never came, whatever kept it, is handed on, and so is one more
-	  than 64 numbers behind the other way, which is then handed on twice. The number
+	  than 64 numbers behind the other way, which is then handed on twice. A value that
+	  came while a callback of the other way's still ran, on another thread, may be
+	  heard once more: the value heard last is the one put last. The number
 	  is left out where it would cost a message another fragment. Both sessions have it
 	  on, and a session of links alone or of groups alone sends and hears as with it
 	  off. A get that reaches a node both ways is still answered by it twice, and its
@@ -4529,8 +4531,10 @@ config WZ_POLICY_GET_TELLS_CUT_SHORT
 	  the get was made while the session's links were still to be opened, as an open
 	  that returned before them leaves them (`link-activation`): until its first dials
 	  were answered or refused, and after that where no link or group was there to ask
-	  and an endpoint that never answered is still dialled. One is told: the
-	  deadline's where it ended the get, else the first of the other four that came.
+	  and an endpoint that never answered is still dialled, and in each case only of a
+	  get nobody answered, the session's own queryables and tokens among them. One is
+	  told: the deadline's where it ended the get, else the first of "Link lost", "Link
+	  full" and "Reply lost" that came, else "Not linked yet".
 	  A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 	  alone and a program that counts what came cannot tell a cut answer from a
 	  whole one. A get the program ended itself, by its cancellation token, its
@@ -5108,6 +5112,7 @@ config WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND
 
 config WZ_POLICY_LEASE_BESIDE_READ
 	bool "lease-beside-read"
+	default y if !WZ_POLICIES_ZENOH_PICO
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_LEASE_BESIDE_READ
 	help
@@ -5124,7 +5129,8 @@ config WZ_POLICY_LEASE_BESIDE_READ
 	  of the library's or the program's making, one the application drives
 	  (zext_config_set_drive) and one of a single-threaded build among them, has no
 	  such thread whatever this says. A build without the lease-beside-read capability
-	  has only off.
+	  has only off. On is the default, so a session that states nothing keeps its
+	  links through a callback of any length; off gives back the thread.
 	  Upstream: zenoh-pico's read, lease and keep-alive are futures of one executor,
 	  whose one thread runs the callbacks too (`vendor/zenoh-pico/src/api/api.c` @
 	  `z_result_t zp_start_lease_task(z_loaned_session_t *zs, const zp_task_lease_options_t *options) {`,
