@@ -15,6 +15,8 @@ use crate::group_locator::GroupLocatorError;
 use crate::link::LinkCause;
 #[cfg(feature = "call-cause")]
 use crate::link::LinkCauseKind;
+#[cfg(feature = "call-cause")]
+use crate::link_restriction::LinkSlot;
 
 /// An endpoint a session could not use, at its open or at a later dial: which endpoint, by its
 /// row of the config, and why.
@@ -30,12 +32,34 @@ pub struct EndpointRefusal {
     pub endpoint: EndpointAt,
     /// Why it could not be used.
     pub why: Refusal,
+    /// Why, as a program is told it: `why`'s own cause ([`Refusal::link_cause`]), or what the
+    /// endpoint's link was told of its handshake's end ([`Refusal::handshake_cause`]).
+    #[cfg(feature = "call-cause")]
+    pub cause: LinkCause,
 }
 
 impl EndpointRefusal {
     /// The refusal of the endpoint `endpoint` names, for `why`.
     pub const fn new(endpoint: EndpointAt, why: Refusal) -> Self {
-        Self { endpoint, why }
+        Self {
+            endpoint,
+            why,
+            #[cfg(feature = "call-cause")]
+            cause: why.link_cause(),
+        }
+    }
+
+    /// The refusal, told as `cause`, which its link was told and `why` does not hold.
+    #[cfg(feature = "call-cause")]
+    pub const fn told_as(mut self, cause: LinkCause) -> Self {
+        self.cause = cause;
+        self
+    }
+
+    /// The refusal, of the endpoint `endpoint` names.
+    pub const fn named(mut self, endpoint: EndpointAt) -> Self {
+        self.endpoint = endpoint;
+        self
     }
 
     /// The refusal as a program prints it, `text` being its endpoint's: the text of the row the
@@ -68,6 +92,18 @@ pub enum EndpointAt {
 }
 
 impl EndpointAt {
+    /// The slot the links of the endpoint are numbered by; none for an endpoint of no row, or of a
+    /// row past those the build numbers.
+    #[cfg(feature = "call-cause")]
+    pub const fn slot(self) -> Option<LinkSlot> {
+        match self {
+            EndpointAt::Dial(row) => LinkSlot::dial(row),
+            EndpointAt::Listen(row) => LinkSlot::listener(row),
+            EndpointAt::Group(row) => LinkSlot::group(row),
+            EndpointAt::Unnamed | EndpointAt::Named => None,
+        }
+    }
+
     /// The list of the config the endpoint is a row of, in the word a log names it with, and the
     /// row: `("dial", 2)`; an endpoint of no row is `("named", 0)`, and none `("none", 0)`.
     pub const fn row(self) -> (&'static str, usize) {
@@ -480,7 +516,7 @@ impl TransportRefusal {
     pub const fn link_cause(&self) -> LinkCause {
         match self {
             Self::Listen(refused) | Self::Group(refused) | Self::Unreachable(refused) => {
-                refused.why.link_cause()
+                refused.cause
             }
             Self::NoEndpoint => LinkCause::new(LinkCauseKind::Endpoint, 0),
             Self::EntropyUnavailable => LinkCause::new(LinkCauseKind::Other, 0),

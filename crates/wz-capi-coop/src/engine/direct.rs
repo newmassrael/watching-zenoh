@@ -9768,9 +9768,9 @@ fn end_join_retry<
 #[cfg(feature = "group")]
 fn group_refusal(at: usize, why: TransportRefusal) -> TransportRefusal {
     match (why, super::group::NthGroup::at_place(at)) {
-        (TransportRefusal::Unreachable(refused), Some(nth)) => TransportRefusal::Group(
-            EndpointRefusal::new(EndpointAt::Group(nth.row()), refused.why),
-        ),
+        (TransportRefusal::Unreachable(refused), Some(nth)) => {
+            TransportRefusal::Group(refused.named(EndpointAt::Group(nth.row())))
+        }
         (why, _) => why,
     }
 }
