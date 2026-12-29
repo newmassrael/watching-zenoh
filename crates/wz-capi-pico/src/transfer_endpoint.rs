@@ -120,6 +120,8 @@ mod port {
 
     use wz_app_frame::transfer_endpoint::Outcome;
 
+    use super::binding::LINKS_NAMED;
+
     pub(super) use crate::abi::z_view_keyexpr_t;
     pub(super) use crate::door_reads::{Clock, TimeBaseLoan};
     // A core of an earlier minor version leaves both facts as the zeroed struct had them: off,
@@ -271,15 +273,12 @@ mod port {
         Some(super::bytes_arg(data, len))
     }
 
-    /// How many links a put's report names apart: as many as a session has slots for.
-    const LINKS_NAMED: usize = 64;
-
     /// How many the report of a put nobody asks the links of names apart: an answer goes to one node,
     /// or to the key, where a link past these is counted alone.
     const LINKS_OF_ANSWER: usize = 4;
 
     /// The links the last put went on, as its report names them. Made once, when the binding is.
-    pub(super) struct PutLinks {
+    pub(super) struct ReportedLinks {
         entries: Vec<zext_link_outcome_t>,
         /// The entries the last put wrote.
         count: usize,
@@ -287,7 +286,9 @@ mod port {
         past: usize,
     }
 
-    impl Default for PutLinks {
+    pub(super) use ReportedLinks as PutLinks;
+
+    impl Default for ReportedLinks {
         fn default() -> Self {
             // SAFETY: all-zero bytes are a valid entry, as a program lays one out.
             let entry: zext_link_outcome_t = unsafe { core::mem::zeroed() };
@@ -299,7 +300,7 @@ mod port {
         }
     }
 
-    impl PutLinks {
+    impl ReportedLinks {
         fn named(&self) -> impl Iterator<Item = &zext_link_outcome_t> + '_ {
             self.entries.iter().take(self.count)
         }
@@ -321,7 +322,7 @@ mod port {
 
     /// What a put reported `outcome` came to ([`Outcome::of_put`]), `linked` where its links'
     /// report names one that was there and `no_room` where it names one with no room for it: one some
-    /// links took is taken, and [`PutLinks::each`] says which did not; the
+    /// links took is taken, and [`ReportedLinks::each`] says which did not; the
     /// code of a refused put tells no lack of room from no link, nor that of one taken whether a
     /// link was there or a subscriber of the session's own alone.
     pub(super) const fn came_of(
@@ -351,11 +352,11 @@ mod port {
         bytes: &[u8],
         node: Option<z_id_t>,
         alone: bool,
-        put_on: Option<&mut PutLinks>,
+        put_on: Option<&mut ReportedLinks>,
     ) -> Outcome {
         let mut few: [zext_link_outcome_t; LINKS_OF_ANSWER] = core::mem::zeroed();
         let (entries, counts) = match put_on {
-            Some(PutLinks {
+            Some(ReportedLinks {
                 entries,
                 count,
                 past,

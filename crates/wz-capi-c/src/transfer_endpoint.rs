@@ -68,6 +68,7 @@ type Bound = Option<binding::Bound>;
 mod port {
     use alloc::sync::Arc;
 
+    use super::binding::LINKS_NAMED;
     use wz_app_frame::transfer_endpoint::Outcome;
     use wz_capi_port::FanoutError;
     use wz_host_sync::ThreadsMutex;
@@ -209,9 +210,6 @@ mod port {
 
     /// Whether a put to a node the endpoint chose itself asks no policy ([`put`]).
     pub(super) const ALONE_ASKS_NO_POLICY: bool = true;
-
-    /// How many links a put's report names apart: as many as a session has slots for.
-    const LINKS_NAMED: usize = 64;
 
     /// The links the last put was made for, as the engine reports each. Made once, when the binding
     /// is.
