@@ -629,21 +629,11 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         table.iter(keys)
     }
 
-    /// Whether the token `id` is held as one its peer took back over another link (`take_back`).
+    /// Whether a row is held under `id`, whatever it says.
     #[cfg(feature = "storage-profile")]
-    pub fn taken_back(self, id: u64) -> bool {
+    pub fn names(self, id: u64) -> bool {
         let (table, keys) = self.parts();
-        let row = table.tokens(keys).find(id);
-        row.is_some_and(|row| row.said.taken_back())
-    }
-
-    /// Whether the token `id` is held as its peer said it last: neither taken back over another link
-    /// (`take_back`) nor waiting to be said again.
-    #[cfg(feature = "storage-profile")]
-    pub fn stands_heard(self, id: u64) -> bool {
-        let (table, keys) = self.parts();
-        let row = table.tokens(keys).find(id);
-        row.is_some_and(|row| !row.said.taken_back() && !row.said.unheard())
+        table.tokens(keys).find(id).is_some()
     }
 
     /// Whether the peer holds the token `id`, on `key`, bound after no entity id past `given`, and
@@ -752,7 +742,17 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn set_aside(&mut self, id: u64) {
         let (table, keys) = self.parts();
-        table.0.set_aside(keys, TOKEN, id);
+        table
+            .0
+            .set_aside(keys, TOKEN, id, crate::wire_id::entity_sender(id));
+    }
+
+    /// Hold the token `id` of a group's member under `now`, the name its node gives it now, which no row
+    /// is held under.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn rename(&mut self, id: u64, now: u64) {
+        let (table, keys) = self.parts();
+        table.0.rename(keys, TOKEN, id, now, false);
     }
 
     /// `dispatch_declare_view_historical` for a caller that hands the token to the
@@ -2400,16 +2400,6 @@ impl<P: Storage> RemoteTokens<P> {
         // The first declaration of an id wins and a repeat is silent: firing again would tell an
         // application that counts presence that the same token appeared twice, and the bind kept
         // the row the retraction will name, said again where the peer is asked for all it declares.
-        #[cfg(feature = "session-multicast")]
-        if bound.held && crate::wire_id::entity_sender(id) != 0 {
-            // A member sends from one address at a time, so one that says here what it took back at
-            // another came here after, and holds it anew.
-            let row = bound.row.filter(|row| row.said.taken_back());
-            if row.is_some_and(|row| row.keyexpr.as_ref() == resolved) {
-                self.0.say(keys, TOKEN, id, said);
-                return DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, None, id));
-            }
-        }
         if bound.held {
             // Another key under it is refused as the repeat of an id zenoh-pico refuses is
             // (`vendor/zenoh-pico/src/session/liveliness.c` @
