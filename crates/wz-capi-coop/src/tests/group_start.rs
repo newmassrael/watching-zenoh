@@ -494,8 +494,10 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
 /// each, and each ask is answered whole behind it: the three ask under one id for different keys. A
 /// member that says its JOIN again without opening anew is answered by none, and one that opens once
 /// the storm is over is answered as the first was. So it is beside a program that puts all the
-/// while, whose puts take the JOIN ahead, and of nodes that have another id each time. The CONTROL
-/// is one that opens alone, long after the last JOIN, met with one at once. Turned red by a debt
+/// while, whose puts take the JOIN ahead, and of nodes that have another id each time. A build that
+/// keeps no ask to answer later (no `interest-answer`) says a JOIN ahead of each answer, and no more
+/// of them than there are asks. The CONTROL is one that opens alone, long after the last JOIN, met
+/// with one at once. Turned red by a debt
 /// whose interval does not widen (`multicast_dispatch::JoinDebt::widen`) or never narrows again
 /// (`JoinDebt::rest`), by a node of another id at a known address held for one never met
 /// (`MulticastDispatcher::meet_join_seated`), by one for each put (`GroupTx::join_met`), by an
@@ -577,16 +579,26 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 turns.for_ms(TURN_MS);
                 left_ms.extend((before..joins()).map(|_| now_ms));
             }
-            let apart: Vec<u64> = left_ms.windows(2).map(|two| two[1] - two[0]).collect();
-            // The interval doubles from the shortest to the widest.
-            let widens = (JOIN_APART_MS / JOIN_AGAIN_MS).ilog2() as usize + 2;
-            assert!(
-                apart
-                    .iter()
-                    .skip(widens)
-                    .all(|apart| *apart >= JOIN_APART_MS),
-                "JOINs at {left_ms:?}"
-            );
+            if cfg!(feature = "interest-answer") {
+                let apart: Vec<u64> = left_ms.windows(2).map(|two| two[1] - two[0]).collect();
+                // The interval doubles from the shortest to the widest.
+                let widens = (JOIN_APART_MS / JOIN_AGAIN_MS).ilog2() as usize + 2;
+                assert!(
+                    apart
+                        .iter()
+                        .skip(widens)
+                        .all(|apart| *apart >= JOIN_APART_MS),
+                    "JOINs at {left_ms:?}"
+                );
+            } else {
+                // No more in one turn than there were asks in it.
+                assert!(
+                    left_ms
+                        .windows(STOCKS.len() + 1)
+                        .all(|joins| joins[0] < joins[STOCKS.len()]),
+                    "JOINs at {left_ms:?}"
+                );
+            }
             assert!(
                 left_ms.len() as u64 >= lasts_ms / (JOIN_APART_MS + 2 * TURN_MS),
                 "CONTROL: each interval has its JOIN, at {left_ms:?}"

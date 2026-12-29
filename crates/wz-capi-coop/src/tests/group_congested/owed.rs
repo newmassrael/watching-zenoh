@@ -544,8 +544,9 @@ fn what_a_cut_answer_left_out_is_declared_again_once_the_socket_has_room() {
 /// Without `group-answer-resume`, a session whose answer to a member was cut asks the members
 /// nothing again as it declares what the answer left out: a member answers each Interest it reads,
 /// and two whose answers are cut would keep each other answering. The CONTROL is the Interest the
-/// liveliness subscriber asked as it was declared. Turned red by a walk that tells what the
-/// session asks for a cut answer too (`replay::tell_group_again`).
+/// liveliness subscriber asked as it was declared, past the one the session asked as it joined.
+/// Turned red by a walk that tells what the session asks for a cut answer too
+/// (`replay::tell_group_again`).
 #[cfg(all(feature = "liveliness", not(feature = "group-answer-resume")))]
 #[test]
 fn a_cut_answer_has_the_session_ask_the_members_nothing_again() {
@@ -572,6 +573,7 @@ fn a_cut_answer_has_the_session_ask_the_members_nothing_again() {
         }
         asked
     };
+    let joined = network.datagrams.lock().unwrap().len();
     session
         .declare_entity_on_wire(
             "demo/alive/**",
@@ -580,7 +582,7 @@ fn a_cut_answer_has_the_session_ask_the_members_nothing_again() {
             ListenerAsk::liveliness_subscriber(true, LivelinessSink::shared(|_| {})),
         )
         .expect("the subscriber is declared");
-    assert_eq!(asked(0), 1, "CONTROL: asked as it was declared");
+    assert_eq!(asked(joined), 1, "CONTROL: asked as it was declared");
     let _heard = KEYS.map(|key| subscribe(&session, key));
     let since = network.datagrams.lock().unwrap().len();
     ask(&network, subscribers_on(INTEREST, "demo/again/**"));
