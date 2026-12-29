@@ -120,14 +120,30 @@ pub fn refusal() -> Option<LinkCause> {
     LinkCause::from_bits(take_from(&REFUSED))
 }
 
-/// A send of the calling thread found no room on its link: what [`refusal`] tells it by, with the
-/// number its stack said so by where it was asked. What a stack refused another send for is no
-/// longer told.
+/// Set in [`REFUSED`] beside the cause of a datagram its place gives up as one there was no room for,
+/// though its stack refused it for a reason of its own: a bit no cause's word holds.
+const GIVEN_UP: u64 = 1 << 62;
+
+/// The place of the calling thread's send gives up, as it does one for want of room, the datagram a
+/// stack just refused: [`no_room`] keeps what the stack said.
 #[cold]
 #[inline(never)]
-pub fn no_room() {
-    let told = LinkCause::from_bits(bits_of(REFUSED.read()));
-    if !told.is_some_and(|told| told.kind == LinkCauseKind::SendRoom) {
+pub fn gave_up() {
+    let refused = bits_of(REFUSED.read());
+    if refused != 0 {
+        keep(&REFUSED, refused | GIVEN_UP);
+    }
+}
+
+/// A send of the calling thread found no room on its link: what [`refusal`] tells it by, with what
+/// its stack said where it was `asked`. What a stack refused another send for is no longer told.
+#[cold]
+#[inline(never)]
+pub fn no_room(asked: bool) {
+    let refused = bits_of(REFUSED.read());
+    let full = LinkCause::from_bits(refused)
+        .is_some_and(|cause| matches!(cause.kind, LinkCauseKind::SendRoom));
+    if !(asked && (full || refused & GIVEN_UP != 0)) {
         send_refused(LinkCause::new(LinkCauseKind::SendRoom, 0));
     }
 }
@@ -262,12 +278,22 @@ mod tests {
         assert_eq!(refusal(), None, "told once");
 
         let full = LinkCause::new(LinkCauseKind::SendRoom, 11);
-        for (said, told) in [(None, ROOM), (Some(RESET), ROOM), (Some(full), full)] {
+        for (said, given_up, asked, told) in [
+            (None, true, true, ROOM),
+            (Some(RESET), false, true, ROOM),
+            (Some(RESET), true, true, RESET),
+            (Some(RESET), true, false, ROOM),
+            (Some(full), false, true, full),
+            (Some(full), true, false, ROOM),
+        ] {
             if let Some(said) = said {
                 send_refused(said);
             }
-            no_room();
-            assert_eq!(refusal(), Some(told), "{said:?} before");
+            if given_up {
+                gave_up();
+            }
+            no_room(asked);
+            assert_eq!(refusal(), Some(told), "{said:?}, {given_up}, {asked}");
         }
     }
 

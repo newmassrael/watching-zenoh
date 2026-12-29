@@ -594,6 +594,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         }
         #[cfg(feature = "session-multicast")]
         if given_up {
+            #[cfg(feature = "call-cause")]
+            crate::write_failure::gave_up();
             return Took::GivenUp;
         }
         Took::Lost
