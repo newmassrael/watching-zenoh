@@ -2189,6 +2189,19 @@ pub(crate) fn passes_in_the_world(us: u64) -> bool {
     live
 }
 
+/// Step `engine` once, waiting at most `most_ms`, or read it as its own reader does where the test asked
+/// for that (`Sim::reads_for_itself`).
+fn step<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
+    most_ms: u32,
+) -> Result<(), StepRefused> {
+    if WORLD.with(|world| world.own_reads.get()) {
+        engine.read_as_its_own(most_ms)
+    } else {
+        SessionDrive::step_once(engine, most_ms)
+    }
+}
+
 /// Step `engine` once, bounded at nothing, inside a wait of another session's
 /// (`Sim::beside_withheld_room`), as a thread of its own would: with none of the marks of the locks the
 /// waiting call holds (`step_turned`), of which none is `engine`'s. A session in a step already is left
@@ -2196,7 +2209,7 @@ pub(crate) fn passes_in_the_world(us: u64) -> bool {
 #[cfg(all(wz_reads_on, feature = "listen", feature = "push", feature = "query"))]
 pub(super) fn step_beside(engine: &IpEngine) {
     let step = || {
-        let _ = SessionDrive::step_once(engine, 0);
+        let _ = step(engine, 0);
     };
     #[cfg(debug_assertions)]
     wz_runtime_coop::sync::RankHeld::on_another_thread(step);
@@ -4292,6 +4305,8 @@ pub(super) type IpEngine = Session<SimIpLinks, SetClock>;
 #[derive(Default)]
 struct World {
     live: Cell<bool>,
+    /// Whether each step of a session is a read of its own (`Sim::reads_for_itself`).
+    own_reads: Cell<bool>,
     /// The network of the simulation on this thread, which a socket bound here reaches.
     net: RefCell<Option<Net>>,
     stand_ins: RefCell<Vec<Weak<StandInInner>>>,
@@ -4833,6 +4848,7 @@ impl Sim {
     pub(super) fn new(seed: u64) -> Self {
         let handed = WORLD.with(|world| {
             world.live.set(true);
+            world.own_reads.set(false);
             world.stand_ins.borrow_mut().clear();
             world.session_zids.borrow_mut().clear();
             world.stand_in_zids.borrow_mut().clear();
@@ -5540,7 +5556,7 @@ impl Sim {
     ) -> Beside {
         let held = engine.clone();
         let step: Rc<dyn Fn()> = Rc::new(move || {
-            if let Err(refused) = SessionDrive::step_once(&*held, 0) {
+            if let Err(refused) = step(&held, 0) {
                 assert_eq!(
                     refused,
                     StepRefused::Closed,
@@ -7742,6 +7758,15 @@ impl Sim {
         WORLD.with(|world| core::mem::take(&mut *world.waits.borrow_mut()))
     }
 
+    /// Whether from here on each step the test or the world makes of a session is a read of the session's own
+    /// (`Session::read_as_its_own`), as its read task makes it, or, in a build of one thread, a spin: a
+    /// callback's reply waits for room there, and in no step of the program's
+    /// (`Session::steps_for_program`).
+    #[cfg(wz_replies_wait)]
+    pub(super) fn reads_for_itself(&self, itself: bool) {
+        WORLD.with(|world| world.own_reads.set(itself));
+    }
+
     /// Step `engine` with the bound `most_ms` and turn the world after each step, until
     /// `done`, the clock standing still.
     pub(super) fn steps_until<L: CoopLinks + 'static>(
@@ -7781,7 +7806,7 @@ impl Sim {
     pub(super) fn rest<L: CoopLinks + 'static>(&self, engine: &Session<L, SetClock>) {
         for _ in 0..STEPS {
             let at_rest = self.rests(engine);
-            SessionDrive::step_once(engine, 0).expect("a session without its read task steps");
+            step(engine, 0).expect("a session without its read task steps");
             self.turn();
             if at_rest && self.rests(engine) {
                 return;
@@ -7811,7 +7836,7 @@ impl Sim {
             if SessionDrive::is_closed(engine) {
                 return;
             }
-            match SessionDrive::step_once(engine, 0) {
+            match step(engine, 0) {
                 Ok(()) | Err(StepRefused::Closed) => {}
                 Err(refused) => panic!("a session without its read task steps: {refused:?}"),
             }
@@ -7862,7 +7887,7 @@ impl Sim {
             if done() {
                 return;
             }
-            match SessionDrive::step_once(engine, most_ms) {
+            match step(engine, most_ms) {
                 Ok(()) => {}
                 // What the test waits for came with the session's end, in this step.
                 Err(StepRefused::Closed) if done() => return,

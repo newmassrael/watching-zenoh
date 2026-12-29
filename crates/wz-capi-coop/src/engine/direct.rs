@@ -20823,13 +20823,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owes = words.map(|words| &words.owes);
         // How its link is asked: past its wait where that is spent, on a session such an expiry
         // closes. One it keeps refuses this reply alone, so none its maker was told went is lost with
-        // it, held or in the batch the link has not taken.
+        // it, held or in the batch the link has not taken; and so is one that may be dropped, whose
+        // short wait says nothing of theirs.
         #[cfg(wz_replies_wait)]
         let (way, refused_alone) = {
             use wz_session_core::tx_deadline::TxExpiry;
             let before = actions.room_ask();
             let spent = reply.spent.get() || before == RoomAsk::Spent;
-            let kept = TxExpiry::of(&actions.params.tx_queue) == TxExpiry::Kept;
+            let kept = TxExpiry::of(&actions.params.tx_queue) == TxExpiry::Kept
+                || super::reply_lacks_room::may_be_dropped(reply.answer);
             (if spent { RoomAsk::Spent } else { before }, spent && kept)
         };
         // One made while an answer stands in the link's line leaves after it, held here meanwhile: but
@@ -20872,7 +20874,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if owes.holds_replies() && self.answers_owed.holds_for(&to) {
                 #[cfg(wz_replies_wait)]
                 if refused_alone {
-                    self.reply_spent(actions, &to, reply);
+                    self.reply_spent(actions, reply);
                 }
                 if reply.reads {
                     return reply.hold(actions, to, SentReply::Own);
@@ -20917,7 +20919,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_replies_wait)]
         if refused_alone {
-            self.reply_spent(actions, &to, reply);
+            self.reply_spent(actions, reply);
         }
         if reply.reads {
             return reply.hold(actions, to, sent);
@@ -20926,20 +20928,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Err(ReplyError::NoRoom)
     }
 
-    /// `reply`, one to the query `to` names, spent its wait for the room of the link of `actions` on a
-    /// session that keeps itself past it: settled as every blocking message's expiry is, and counted,
-    /// once its maker is refused it, with the replies the session had no place for
-    /// (`Self::reply_lacks_room` counts one made on the reader).
+    /// `reply` spent its wait for the room of the link of `actions` and is refused alone: one that may not
+    /// be dropped is settled as every blocking message's expiry is, and either is counted, once its maker is
+    /// refused it, with the replies the session had no place for (`Self::reply_lacks_room` counts one made
+    /// on the reader).
     #[cfg(wz_replies_wait)]
     #[cold]
     #[inline(never)]
     fn reply_spent(
         &self,
         actions: &LinkActions<C, SinkOf<L>>,
-        to: &wz_session_core::query_plane::UnsentFinal,
         reply: &super::own_msg::AnswerReply<'_, L, C, Abi>,
     ) {
-        if to.qos().congestion() != wz_session_core::qos::CongestionControl::Drop {
+        if !super::reply_lacks_room::may_be_dropped(reply.answer) {
             let _ = actions.settle_blocking_expiry();
         }
         if !reply.reads {

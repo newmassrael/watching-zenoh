@@ -104,10 +104,10 @@ fn answering_under(
                 } else {
                     config.dial_set
                 },
-                tx_queue: TxQueueConf {
+                tx_queue: waits(TxQueueConf {
                     expiry_keeps_session: true,
-                    ..waits(config.tx_queue)
-                },
+                    ..config.tx_queue
+                }),
                 ..config
             })
             .dial(dial.iter().cloned())
@@ -125,6 +125,8 @@ fn answering_under(
     sim.steps_until(&engine, 0, "each link to be up", || {
         engine.faces_up() == dial.len()
     });
+    // A callback's reply waits for nothing in a step of the program's.
+    sim.reads_for_itself(true);
     let told = Told::default();
     let (into, clock) = (told.clone(), sim.clock());
     declare(&engine, "demo/long/**", move |engine, query, row| {
@@ -236,6 +238,110 @@ fn a_callback_waits_once_for_a_peer_that_takes_nothing() {
         assert_eq!((went, errs, finals), (told.len() - refused.len(), 1, 1));
         #[cfg(feature = "session-counts")]
         assert_eq!(lost(&engine), refused.len() as u64, "each, seed {seed:#x}");
+    });
+}
+
+/// In a step of the program's a callback's reply waits for nothing, whichever its query asks for: the one
+/// its link has no room for is refused at once and each after it, no time spent, and the query ends with
+/// an Err before its Final once the link has room. The CONTROL is the same callback in a read of the
+/// session's own, which waits. Turned red by a step whose callback waits as a read's does
+/// (`Session::steps_for_program`).
+#[test]
+fn a_callback_in_a_step_of_the_programs_waits_for_nothing() {
+    use wz_session_core::qos::{CongestionControl, Priority};
+    use wz_session_core::sample::QosLevel;
+    each_seed(|seed| {
+        for asks in [CongestionControl::Block, CongestionControl::Drop] {
+            for steps in [true, false] {
+                let of = format!("{asks:?}, steps {steps}, seed {seed:#x}");
+                let sim = Sim::new(seed);
+                let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+                let (engine, told) = answering(&sim, &[STAND_IN_AT]);
+                sim.reads_for_itself(!steps);
+                sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                    router.seen(|s| s.declares) >= 1
+                });
+                sim.rest(&engine);
+                sim.withhold_room(STAND_IN_AT);
+                let began = sim.clock().now_us();
+                let qos = QosLevel::from_parts(Priority::Data, asks, false);
+                router.send(Command::QueryOf(RID, "demo/long/a", qos));
+                sim.steps_until(&engine, 0, "the callback to return", || {
+                    told.lock().unwrap().len() == usize::from(REPLIES)
+                });
+                let told = told.lock().unwrap().clone();
+                let refused = told.iter().filter(|(came, _)| came.is_err()).count();
+                assert!(refused > 0, "{of}");
+                let at_once = told.iter().all(|(_, at_us)| *at_us == began);
+                assert_eq!(at_once, steps, "{told:?}, {of}");
+                sim.give_room(STAND_IN_AT);
+                sim.rest(&engine);
+                assert_eq!(heard_of(&router, RID), (told.len() - refused, 1, 1), "{of}");
+                #[cfg(feature = "session-counts")]
+                assert_eq!(lost(&engine), refused as u64, "{of}");
+            }
+        }
+    });
+}
+
+/// A reply its query lets be dropped waits in its callback for as long as a put that may be, and not for as
+/// long as the link's peer may rest: it is refused then, and the next at once, as the peer is behind. The
+/// session stays, on one an expiry closes too, and every reply told sent reaches the peer that asked before
+/// the Err and the Final. The CONTROL is that a reply was refused. Turned red by a reply that waits as a
+/// blocking one does (`reply_lacks_room::may_be_dropped`), or by one whose spent wait spends that of those
+/// held (`Session::reply_behind_owed`).
+#[cfg(all(wz_drop_marks, feature = "link-facts"))]
+#[test]
+fn a_reply_that_may_be_dropped_waits_as_long_as_such_a_put() {
+    use wz_session_core::qos::{CongestionControl, Priority};
+    use wz_session_core::sample::QosLevel;
+    each_seed(|seed| {
+        for keeps in [true, false] {
+            let of = format!("keeps {keeps}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let waits = |tx_queue| TxQueueConf {
+                wait_before_close_us: WAIT_US,
+                wait_before_drop_us: DROP_US,
+                expiry_keeps_session: keeps,
+                ..tx_queue
+            };
+            let (engine, told) = answering_by(&waits, REPLIES, &sim, &[STAND_IN_AT]);
+            sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            sim.rest(&engine);
+            sim.fill_stack_of(STAND_IN_AT, None);
+            let began = sim.clock().now_us();
+            let qos = QosLevel::from_parts(Priority::Data, CongestionControl::Drop, false);
+            router.send(Command::QueryOf(RID, "demo/long/a", qos));
+            sim.steps_until(&engine, 0, "the callback to return", || {
+                told.lock().unwrap().len() == usize::from(REPLIES)
+            });
+            let told = told.lock().unwrap().clone();
+            let refused: Vec<_> = told.iter().filter(|(came, _)| came.is_err()).collect();
+            let first = refused.first().expect("CONTROL: a reply was refused");
+            assert_eq!(first.0, Err(ReplyError::NoRoom), "{of}");
+            let waited = first.1 - began;
+            assert!(
+                (DROP_US..2 * DROP_US).contains(&waited),
+                "{waited} us, {of}"
+            );
+            assert!(
+                refused.iter().all(|(_, at)| *at == first.1),
+                "{told:?}, {of}"
+            );
+            sim.read_full_stack_at(Some(1));
+            sim.steps_with_time(&engine, 1, "the answer to be read", || {
+                assert_eq!(engine.faces_up(), 1, "the link stays, {of}");
+                heard_of(&router, RID).2 == 1
+            });
+            assert_eq!(
+                heard_of(&router, RID),
+                (told.len() - refused.len(), 1, 1),
+                "{of}"
+            );
+        }
     });
 }
 
@@ -1209,6 +1315,7 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
     let answers = |replies: u8, far_first: bool| {
         move |seed: u64| {
             let sim = Sim::new(seed);
+            sim.reads_for_itself(true);
             let at = std::net::SocketAddr::new(super::sim::SESSION_HOST, 7447);
             let of = |zid, whatami| {
                 super::client_config().with(|config| CoopConfig {
@@ -1322,8 +1429,6 @@ fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
     /// and what the callback answers in more than its lease.
     const US_A_BYTE: u64 = 100;
     const REPLIES: u8 = 32;
-    use wz_session_core::qos::{CongestionControl, Priority};
-    use wz_session_core::sample::QosLevel;
     let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
     let dial: &[_] = if cfg!(all(feature = "listen", wz_reads_on)) {
         &[STAND_IN_AT, beside]
@@ -1331,48 +1436,45 @@ fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
         &[STAND_IN_AT]
     };
     each_seed(|seed| {
-        for asked in [CongestionControl::Block, CongestionControl::Drop] {
-            let sim = Sim::new(seed);
-            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-            let _other = sim.tcp_stand_in(beside, 0xc9, CatchAll::None);
-            let (engine, told) = answering_with(REPLIES, &sim, dial);
-            sim.steps_until(&engine, 0, "the router to see the queryable", || {
-                router.seen(|s| s.declares) >= 1
-            });
-            sim.rest(&engine);
-            #[cfg(all(feature = "listen", wz_reads_on))]
-            sim.record_writes_from(super::sim::SESSION_HOST);
-            sim.fill_stack_of(STAND_IN_AT, Some(US_A_BYTE));
-            let began = sim.clock().now_us();
-            let qos = QosLevel::from_parts(Priority::Data, asked, false);
-            router.send(Command::QueryOf(RID, "demo/long/a", qos));
-            sim.steps_until(&engine, 0, "the callback to return", || {
-                told.lock().unwrap().len() == usize::from(REPLIES)
-            });
-            let took_ms = (sim.clock().now_us() - began) / 1_000;
-            assert!(took_ms > super::ROUTER_LEASE_MS, "CONTROL: {took_ms} ms");
-            let came: Vec<_> = told.lock().unwrap().iter().map(|(came, _)| *came).collect();
-            assert_eq!(came, [Ok(()); REPLIES as usize], "seed {seed:#x}");
-            #[cfg(all(feature = "listen", wz_reads_on))]
-            {
-                let streams = sim.recorded_writes().len();
-                assert!(streams > 0, "the other link heard nothing, seed {seed:#x}");
-                sim.keeps_alive(streams - 1, began, super::client_config().lease_ms);
-            }
-            sim.read_full_stack_at(Some(1));
-            sim.steps_with_time(&engine, 1, "the answer to be read", || {
-                assert_eq!(engine.faces_up(), dial.len(), "each stays, seed {seed:#x}");
-                heard_of(&router, RID).2 == 1
-            });
-            let came: Vec<_> = heard(&router)
-                .iter()
-                .map(|payload| (payload[0], payload.len()))
-                .collect();
-            let sent: Vec<_> = (0..REPLIES).map(|number| (number, LONG)).collect();
-            let lost = (engine.answers_expired(), engine.replies_unheld());
-            assert_eq!((came, lost), (sent, (0, 0)), "{asked:?}, seed {seed:#x}");
-            assert_eq!(heard_of(&router, RID), (usize::from(REPLIES), 0, 1));
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let _other = sim.tcp_stand_in(beside, 0xc9, CatchAll::None);
+        let (engine, told) = answering_with(REPLIES, &sim, dial);
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        #[cfg(all(feature = "listen", wz_reads_on))]
+        sim.record_writes_from(super::sim::SESSION_HOST);
+        sim.fill_stack_of(STAND_IN_AT, Some(US_A_BYTE));
+        let began = sim.clock().now_us();
+        router.send(Command::Query(RID, "demo/long/a"));
+        sim.steps_until(&engine, 0, "the callback to return", || {
+            told.lock().unwrap().len() == usize::from(REPLIES)
+        });
+        let took_ms = (sim.clock().now_us() - began) / 1_000;
+        assert!(took_ms > super::ROUTER_LEASE_MS, "CONTROL: {took_ms} ms");
+        let came: Vec<_> = told.lock().unwrap().iter().map(|(came, _)| *came).collect();
+        assert_eq!(came, [Ok(()); REPLIES as usize], "seed {seed:#x}");
+        #[cfg(all(feature = "listen", wz_reads_on))]
+        {
+            let streams = sim.recorded_writes().len();
+            assert!(streams > 0, "the other link heard nothing, seed {seed:#x}");
+            sim.keeps_alive(streams - 1, began, super::client_config().lease_ms);
         }
+        sim.read_full_stack_at(Some(1));
+        sim.steps_with_time(&engine, 1, "the answer to be read", || {
+            assert_eq!(engine.faces_up(), dial.len(), "each stays, seed {seed:#x}");
+            heard_of(&router, RID).2 == 1
+        });
+        let came: Vec<_> = heard(&router)
+            .iter()
+            .map(|payload| (payload[0], payload.len()))
+            .collect();
+        let sent: Vec<_> = (0..REPLIES).map(|number| (number, LONG)).collect();
+        let lost = (engine.answers_expired(), engine.replies_unheld());
+        assert_eq!((came, lost), (sent, (0, 0)), "seed {seed:#x}");
+        assert_eq!(heard_of(&router, RID), (usize::from(REPLIES), 0, 1));
     });
 }
 

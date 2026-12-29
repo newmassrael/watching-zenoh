@@ -27438,6 +27438,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         *start == StartState::Stands
     }
 
+    /// Read once, waiting at most `most_ms`, as the session's own reader reads and not as a step of the
+    /// program's: a build of threads stands in for the read task's thread, which a send that waits
+    /// finds running, and one of one thread spins.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn read_as_its_own(&self, most_ms: u32) -> Result<(), StepRefused> {
+        #[cfg(feature = "threads")]
+        let ran = self.reader_run.fetch_or(TASK_RUNS, Ordering::AcqRel) & TASK_RUNS;
+        let mut at = direct::StepRead::default();
+        let read = self.read_for_program(step_bound_us(most_ms), &mut at);
+        // One made inside another leaves the run to it.
+        #[cfg(feature = "threads")]
+        self.reader_run
+            .fetch_and(!TASK_RUNS | ran, Ordering::AcqRel);
+        read.map(|_| ())
+    }
+
     /// The run of read tasks now (`Self::reader_run`).
     #[cfg(feature = "threads")]
     #[inline(always)]
@@ -30527,7 +30543,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        self.read_direct(most_us, at, by).map(|_| ())
+        // A build of threads knows a step by the read task that does not run
+        // (`Session::steps_for_program`).
+        #[cfg(all(not(feature = "threads"), wz_replies_wait))]
+        let read = self
+            .deliveries
+            .stepping(|| self.read_direct(most_us, at, by));
+        #[cfg(not(all(not(feature = "threads"), wz_replies_wait)))]
+        let read = self.read_direct(most_us, at, by);
+        read.map(|_| ())
     }
 
     /// The session's [`SessionDrive::hold_transmit`].
