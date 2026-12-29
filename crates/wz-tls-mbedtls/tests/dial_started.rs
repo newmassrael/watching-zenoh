@@ -31,7 +31,7 @@ use wz_tls_mbedtls::channel::{TlsError, Trust};
 use wz_tls_mbedtls::stream::{ChainTrust, HandshakeBudget, TlsDial, TlsStreamError};
 
 /// The stream below failed: its peer is gone.
-const GONE: TlsStreamError<ConnectRefused, TlsError> = TlsStreamError::Transport(ConnectRefused);
+const GONE: TlsStreamError<ConnectRefused> = TlsStreamError::Transport(ConnectRefused);
 
 /// Whether this build tells a program why a link ended (`call-cause`).
 fn tells_why() -> bool {
