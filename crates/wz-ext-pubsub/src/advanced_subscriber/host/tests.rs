@@ -6486,7 +6486,7 @@ fn a_history_that_goes_on_whole_is_asked_for_once() {
         let lent = lent_core_over(
             &mut core,
             &mut words,
-            bytes_of_records(4, &sample(0, 0).record()),
+            bytes_of_records(16, &sample(0, 0).record()),
             crate::advanced_cache::Overflow::EvictOldest,
             &given,
         );
