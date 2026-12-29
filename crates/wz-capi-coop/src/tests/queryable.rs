@@ -5434,8 +5434,10 @@ fn short_of_a_reply_its_wait_let_go_of(seed: u64, keeps_query: bool) {
 /// A query's replies go out as its callback makes them, more of them than a session has rows for
 /// those a link had no room for (`UNSENT_ROWS`), as nothing stages them; one whose payload is past the session's
 /// `MAX_REPLY_PAYLOAD_BYTES` is refused to the callback and not sent, and the Final follows the
-/// last reply sent. A kept query's late reply goes out the same way. The CONTROL is the replies
-/// under the bound, each reaching the router.
+/// last reply sent, behind an Err that says the answer was cut. A kept query's late reply goes out
+/// the same way. The CONTROLS are the replies under the bound, each reaching the router, and the
+/// query after it, answered whole, whose Final alone is sent. Turned red by a reply refused for its
+/// size with nothing said to whoever asked (`Session::send_reply`).
 #[test]
 fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
     each_seed(|seed| {
@@ -5449,6 +5451,10 @@ fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
         let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let (refusal, slot) = (refused.clone(), kept.clone());
         declare(&engine, "demo/r/**", move |engine, query, row| {
+            if query.keyexpr.ends_with("whole") {
+                reply_own(engine, query, row, b"small").expect("a reply under the bound");
+                return;
+            }
             for _ in 0..many {
                 reply_own(engine, query, row, b"small").expect("a reply under the bound");
             }
@@ -5470,16 +5476,25 @@ fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
         let held = kept.lock().unwrap().take().expect("the kept query");
         reply_kept(&engine, held, "demo/r/a", b"later").expect("a reply on the query's own key");
         engine.release_query(held);
-        sim.steps_until(&engine, 0, "the late reply and the final", || {
-            router.seen(|s| s.answers.len()) >= many + 2
+        sim.steps_until(&engine, 0, "the late reply, the Err and the final", || {
+            router.seen(|s| s.answers.len()) >= many + 3
         });
-        let mut expected = vec!["reply"; many + 1];
+        let mut expected = vec!["reply"; many + 2];
         expected.push("final");
         assert_eq!(
             router.seen(|s| s.answers.clone()),
             expected,
-            "every reply under the bound, none past it, then the final"
+            "every reply under the bound, none past it, an Err, then the final"
         );
+        let last = router.seen(|s| s.responses.last().cloned().flatten());
+        let cut = wz_session_core::reply_stage::ReplyParts::CUT_PAYLOAD;
+        assert_eq!(last.as_deref(), Some(cut), "the Err last");
+        router.send(Command::Query(2, "demo/r/whole"));
+        sim.steps_until(&engine, 0, "the whole answer's final", || {
+            router.seen(|s| s.answers.len()) >= many + 5
+        });
+        expected.extend(["reply", "final"]);
+        assert_eq!(router.seen(|s| s.answers.clone()), expected, "CONTROL");
     });
 }
 
