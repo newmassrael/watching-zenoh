@@ -741,9 +741,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
     /// ([`crate::wire_id::entity_sender`]): each row under its id of `to`, or, where `to` declared
     /// another key by that id, one of the two under an id it declares nothing by, both marked as not said
-    /// again. The rows of a key `to` declared by that id itself, of a token its node took back, and,
-    /// where the node said all it declares since (`whole`), of what it did not say in that, stay. Whether any
-    /// went over, which is then to be asked for. No key's reach changes, so nothing is told.
+    /// again. The rows of a key `to` declared by that id itself, and
+    /// of a token its node took back, stay. Whether any went over, which is then to be asked for. No key's reach changes, so nothing is told.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -754,7 +753,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         feature = "storage-profile"
     ))]
     #[cold]
-    fn hand_over(&mut self, keys: &P::Keys, from: u64, to: u64, whole: bool) -> bool {
+    fn hand_over(&mut self, keys: &P::Keys, from: u64, to: u64) -> bool {
         use crate::id_map::IdMap;
         use crate::wire_id::sender_entity_id;
         let mut handed = false;
@@ -775,7 +774,6 @@ impl<P: Storage> RemoteDeclPeer<P> {
                     .filter(|(_, said)| kind != DeclKind::Token || !said.taken_back());
                 let unsaid = row.said.unheard();
                 if kind == DeclKind::Token && row.said.taken_back()
-                    || whole && unsaid
                     || own.is_some_and(|(alike, _)| alike)
                 {
                     continue;
@@ -1593,9 +1591,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     }
 
     /// Hold what a group's member tagged `from` declared as the one tagged `to` did from here on, as
-    /// a node that stood at the address of each stands at the second alone, and said all it declares
-    /// there or at another since where `whole`. Whether anything went over: it is held till the node
-    /// is asked.
+    /// a node that stood at the address of each stands at the second alone, and is asked
+    /// for what went over. Whether anything did.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -1606,9 +1603,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
         feature = "storage-profile"
     ))]
     #[cold]
-    pub fn hand_over(&mut self, from: u64, to: u64, whole: bool) -> bool {
+    pub fn hand_over(&mut self, from: u64, to: u64) -> bool {
         let (peer, keys) = self.parts();
-        peer.hand_over(keys, from, to, whole)
+        peer.hand_over(keys, from, to)
     }
 
     /// The view of the kind `K` names, for a shorter lend.
@@ -3242,7 +3239,7 @@ mod tests {
             let id = sender_entity_id(sender, id);
             assert!(peer.bind(&keys, kind, id, key, said).is_some(), "{key}");
         }
-        assert!(peer.hand_over(&keys, 1, 2, false));
+        assert!(peer.hand_over(&keys, 1, 2));
         let held = |kind| {
             let mut held: Vec<_> = peer
                 .iter_declared(&keys, kind)
@@ -3262,10 +3259,7 @@ mod tests {
             ]
         );
         assert_eq!(held(token), [of(1, 6, "one/back"), of(2, 4, "one/token")]);
-        assert!(
-            !peer.hand_over(&keys, 1, 2, true),
-            "CONTROL: nothing goes twice"
-        );
+        assert!(!peer.hand_over(&keys, 1, 2), "CONTROL: nothing goes twice");
     }
 
     /// The mark of a row unheard changes nothing the row states, of either kind at the ends of its
