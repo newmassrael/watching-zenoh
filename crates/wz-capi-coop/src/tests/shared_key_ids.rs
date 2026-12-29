@@ -1489,17 +1489,20 @@ fn a_dictionary_over_the_configs_limit_is_refused_at_the_open() {
     });
 }
 
-/// The ids of the key expressions a stand-in that announces itself a peer and holds the dictionary
-/// too, where `held` says so, is declared, then told went, by a session opened under `form` holding [`dictionary`] that holds a key of the
-/// dictionary and then one outside it, and lets go of them in the same order. Answers the ids the
-/// two holds were given and what the stand-in recorded, declared and retracted.
+/// The ids of the key expressions a stand-in met over a stream, which announces itself a peer and
+/// holds the dictionary too where `held` says so, is declared, then told went, by a session opened
+/// under `form` holding [`dictionary`] that holds a key of the dictionary and then one outside it,
+/// and lets go of them in the same order. Answers the ids the two holds were given and what the
+/// stand-in recorded, declared and retracted.
 fn keyexprs_told_under(sim: &Sim, form: KeyWireForm, held: bool) -> ([u64; 2], Vec<u64>, Vec<u64>) {
     if held {
         sim.stand_ins_hold(dictionary());
     }
-    let router = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
-    let engine = open_keyed(sim, sim.config(), Some(dictionary()), policy_of(form))
-        .expect("the session opens");
+    let router =
+        sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+    let config = sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]);
+    let engine =
+        open_keyed(sim, config, Some(dictionary()), policy_of(form)).expect("the session opens");
     let held = engine
         .acquire_keyexpr("lab/rig/alpha")
         .expect("a session with ids left declares");
@@ -1525,11 +1528,11 @@ fn keyexprs_told_under(sim: &Sim, form: KeyWireForm, held: bool) -> ([u64; 2], V
     (ids, declared, retracted)
 }
 
-/// Under `shared`, to a peer that announced the dictionary, a key of it is named by its id alone and
-/// its declaration and retraction are not sent; a key outside it is declared and retracted as
-/// upstream does (a peer that announced none is told neither, `tests::vouched_peer`). The CONTROL is
-/// the declared form, under which both are. Turned red by a session that tells such a peer a key of the dictionary, or that it went
-/// (`ToldFace::hears`).
+/// Under `shared`, over a stream to a peer that announced the dictionary, a key of it is named by its
+/// id alone and its declaration and retraction are not sent; a key outside it is declared and
+/// retracted as upstream does (a peer that announced none, and any over datagrams, is told neither,
+/// `tests::vouched_peer`). The CONTROL is the declared form, under which both are. Turned red by a
+/// session that tells such a peer a key of the dictionary, or that it went (`ToldFace::hears`).
 #[test]
 fn a_shared_link_declares_and_retracts_only_the_keys_outside_the_dictionary() {
     each_seed(|seed| {
