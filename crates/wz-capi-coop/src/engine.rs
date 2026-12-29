@@ -10637,6 +10637,17 @@ fn names_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     own
 }
 
+/// Forget that the link of `actions` ended as a send waited in it, where the send just made was no
+/// put: only a put reads it (`push::put::leg_failure_on`), and would take this send's wait for its
+/// own, answering a put made after the link's end as one the end failed.
+#[cfg(all(feature = "push", wz_links_wait))]
+#[inline(always)]
+fn forget_ended_wait<C: ClockSource + 'static, D: ?Sized + DynSink>(actions: &LinkActions<C, D>) {
+    if !actions.sends_open() {
+        let _ = actions.ended_a_wait();
+    }
+}
+
 /// Hand `send` the link of the face whose record holds `wire`: through the held face's wire
 /// in `tx` where `wire` lies in the face whose place the caller holds, taken before the
 /// session's lock (`Session::live_on_link`), and otherwise by a try of the place that holds the
@@ -10653,6 +10664,12 @@ fn with_link<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     tx: LinkTxOf<'_, C, L>,
     send: impl FnOnce(&LinkActions<C, SinkOf<L>>) -> U,
 ) -> Option<U> {
+    #[cfg(all(feature = "push", wz_links_wait))]
+    let send = |actions: &LinkActions<C, SinkOf<L>>| {
+        let made = send(actions);
+        forget_ended_wait(actions);
+        made
+    };
     if let Some(held) = tx.held_wire(wire) {
         return held.map(|held| send(&held.actions));
     }

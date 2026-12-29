@@ -172,12 +172,16 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         RoomAsk::Tries
     };
     let mut ended = false;
-    match super::send_change(change, push_id, Some(ask), &mut ended, &wire.actions) {
+    let wrote = super::send_change(change, push_id, Some(ask), &mut ended, &wire.actions);
+    #[cfg(feature = "push")]
+    super::super::forget_ended_wait(&wire.actions);
+    match wrote {
         Wrote::Took => Sent::Took,
         // The tables of a build that tells at once hold no key back, so no send answers `Held`.
         Wrote::Untold | Wrote::Held => Sent::Untold,
         Wrote::Refused if ended => Sent::SendsEnded,
-        Wrote::NoRoom if !may_wait => {
+        // A session whose expiry closes it is ended by that close, for its own cause.
+        Wrote::NoRoom if !may_wait && !wire.actions.congestion_close_ordered() => {
             resynced(core, at, wire);
             Sent::Took
         }

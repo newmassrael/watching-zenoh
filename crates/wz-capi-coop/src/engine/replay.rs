@@ -2991,7 +2991,7 @@ fn key_beside<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// What `send`, made over `actions` with room asked for as `ask` says, as the link's other sends ask
 /// for it where it says nothing, came to. One the link had no room for stays owed, for the
 /// session's reader or the next operation to write once it has room (`Replays::tell_owed`), or is
-/// sent again by who sent it (`at_once::send`). `ended` is set as [`ended_stream`] says.
+/// given up on where each change is told as it is made (`at_once::send`). `ended` is set as [`ended_stream`] says.
 #[inline(always)]
 fn tried<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
@@ -3008,13 +3008,11 @@ fn tried<C: ClockSource + 'static, D: ?Sized + DynSink>(
     let took = send();
     // A wait spent in the send is told as no room too, and where the session's expiry ends the
     // link for it, by that end's order.
-    let no_room =
-        actions.take_room_refused() || (cfg!(wz_in_place) && actions.congestion_close_ordered());
+    let no_room = actions.take_room_refused()
+        || (cfg!(wz_told_at_once) && actions.congestion_close_ordered());
     actions.set_room_ask(before);
     *ended |= !took && !no_room && ended_stream(actions);
     match took {
-        // A change its sender waits for room for itself was taken, whatever a send in it met.
-        true if cfg!(all(wz_told_at_once, not(wz_in_place))) => Wrote::Took,
         _ if no_room => Wrote::NoRoom,
         true => Wrote::Took,
         false => Wrote::Refused,
