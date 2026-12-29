@@ -7793,6 +7793,14 @@ fn decided_apart<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     decide(core, legs)
 }
 
+/// What `f` comes to, run in a frame of its own that has returned before its caller goes on: what an
+/// operation is worked out in then lies under none of the sends it makes after.
+#[cfg(any(wz_request_after_take, wz_face_places))]
+#[inline(never)]
+fn in_its_own_frame<U>(f: impl FnOnce() -> U) -> U {
+    f()
+}
+
 /// Run `step` on the session's tables with what their one declaration reads of the session beside
 /// them ([`TakeSide`]).
 fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks, R>(
@@ -25024,7 +25032,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Decided under the session's lock alone where the request is written after the take: each
             // face is written what it is owed of the declarations before it (`Self::legs_after_take`).
             #[cfg(wz_request_after_take)]
-            let decided = self.decided(decide);
+            let decided = self.decided(|core| in_its_own_frame(|| decide(core)));
             #[cfg(not(wz_request_after_take))]
             let decided = self.planned_with(Some(&message), decide);
             // The own tokens of a session told each token answer a snapshot before its links are asked,

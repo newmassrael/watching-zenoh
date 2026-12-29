@@ -3528,26 +3528,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        let goes = fresh.decide(|state| {
-            #[cfg(any(test, feature = "filter-room"))]
-            if self.rides_anew(put, droppable) {
-                return PutGoes::Unsent(Answer::NotPlain);
-            }
-            #[cfg(feature = "router")]
-            if !routed && self.router().is_some() {
-                return PutGoes::Unsent(Answer::Again);
-            }
-            #[cfg(feature = "router")]
-            let to_links = !routed;
-            #[cfg(not(feature = "router"))]
-            let to_links = true;
-            Self::decide_put(
-                state,
-                put,
-                to_links,
-                #[cfg(feature = "publish-targets")]
-                self.own_node(),
-            )
+        // Its record alone lies under the legs, not what it was worked out in.
+        let goes = crate::engine::in_its_own_frame(|| {
+            fresh.decide(|state| {
+                #[cfg(any(test, feature = "filter-room"))]
+                if self.rides_anew(put, droppable) {
+                    return PutGoes::Unsent(Answer::NotPlain);
+                }
+                #[cfg(feature = "router")]
+                if !routed && self.router().is_some() {
+                    return PutGoes::Unsent(Answer::Again);
+                }
+                #[cfg(feature = "router")]
+                let to_links = !routed;
+                #[cfg(not(feature = "router"))]
+                let to_links = true;
+                Self::decide_put(
+                    state,
+                    put,
+                    to_links,
+                    #[cfg(feature = "publish-targets")]
+                    self.own_node(),
+                )
+            })
         });
         let core = fresh.taken();
         let decided = match &goes {
@@ -5762,6 +5765,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `record`'s, which the take that decided the put read off the row, and it rides as the
     /// record says, or as the entity's puts do (`Self::entity_way`) where `put` states levels
     /// of its own, which are that put's alone.
+    // Out of line: asking the links of its key is in no frame the put's own legs are sent under.
+    #[inline(never)]
     pub(in crate::engine) fn keep_plan(
         &self,
         core: &EngineState<L, C, Abi>,
