@@ -17849,8 +17849,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (two_ways, entropy) = {
             let mut entropy = entropy;
             let groups = endpoints.groups.len();
-            let places = plan.face_sets();
-            let ways = if policy.group_link_once() && groups > 0 && places > groups {
+            // A session of groups alone has a place no face takes (`arena::places_of`): the faces
+            // it may hold are asked, not the places.
+            let faces = crate::arena::PlanShape::of(config, endpoints.groups).faces();
+            let links = faces.is_some_and(|faces| faces > groups);
+            let ways = if policy.group_link_once() && groups > 0 && links {
+                let places = plan.face_sets();
                 let first = entropy
                     .try_next_u64()
                     .map_err(|_| OpenError::EntropyUnavailable)?;
