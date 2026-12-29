@@ -331,6 +331,16 @@ typedef uint8_t zext_send_outcome_t;
 #define ZEXT_WRITE_FALLBACK_NONE ((uint8_t)0)
 #define ZEXT_WRITE_FALLBACK_GROUP ((uint8_t)1)
 
+/* Who chose the one node a put's destination names (the destination_by member
+ * of zext_put_options_t, publication-fallback): the program (0), which the
+ * session's targeted-publication policy lets name one, or a library that puts
+ * again, to the one node whose link had no room for it, what it put to the key,
+ * as a transfer endpoint does (zext/transfer_endpoint.h): no program named that
+ * node, and the policy is not asked. Since revision
+ * @abi-revision(put-destination-by). */
+#define ZEXT_DESTINATION_BY_PROGRAM ((uint8_t)0)
+#define ZEXT_DESTINATION_BY_LIBRARY ((uint8_t)1)
+
 /* How a write goes to the nodes targets names (the targets_mode member of a
  * write's options, publication-reached-targets): to every one or to none (0),
  * or to each an established link reaches as the write is made, passing over
@@ -510,7 +520,9 @@ typedef struct zext_put_options_t {
   size_t target_count;   /* zero with a NULL targets */
   /* Past the set, since revision @abi-revision(publication-fallback): */
   uint8_t fallback;                /* ZEXT_WRITE_FALLBACK_*, with a destination */
-  uint8_t reserved_fallback[7];    /* zero */
+  uint8_t destination_by;          /* ZEXT_DESTINATION_BY_*; zero from a
+                                    * program */
+  uint8_t reserved_fallback[6];    /* zero */
   zext_link_report_t *link_report; /* NULL for none */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
@@ -649,7 +661,9 @@ typedef struct zext_publisher_options_t {
  * reaches to the one group that holds it, as above; with no group holding it
  * the write is sent nothing, ZEXT_SEND_NO_ROUTE and Z_OK; a fallback with no
  * destination, or another value, is ZEXT_ERR_UNSUPPORTED, and so is one on a
- * publisher's write, which states no destination. link_report
+ * publisher's write, which states no destination. destination_by (a put's): a
+ * value other than ZEXT_DESTINATION_BY_PROGRAM with no destination, or one not
+ * named above, is ZEXT_ERR_UNSUPPORTED. link_report
  * (publication-fallback): what became of each send of the write, link by
  * link, in the get's report (zext_link_report_t): one entry for the link that
  * took a write to one node, or for the group it fell back to, by its slot and
