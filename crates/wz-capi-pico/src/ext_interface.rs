@@ -536,9 +536,11 @@ const _: () = {
 /// run after it, which is sent nowhere. The run then returns, `after` stands, and it runs again once
 /// the session looked at that link again, or it is gone, first making the same put again, which goes
 /// to the links alone that did not take it and answers `ZEXT_ERR_BUSY` again where there is no room
-/// yet. Every other answer is that of a put made outside a run, and ends the put. One such
-/// `after` of a session is run at a time until it is through, and one the session's close runs is not
-/// run again.
+/// yet. Every other answer is that of a put made outside a run, and ends the put. A put past the 16th
+/// of a run answers `ZEXT_ERR_BUSY` too, though every link has room, so that a run with ever more to put
+/// holds up nothing the session reads: it runs again once the session looked at one of its links, and
+/// that put then goes as any other. One such `after` of a session is run at a time until it is
+/// through, and one the session's close runs is not run again.
 ///
 /// Since minor version 14 the run of an end is told how the answer went: `awaits` has
 /// `ZEXT_AFTER_ANSWER_CUT` set as `run` is called where no final left behind the whole answer (it was

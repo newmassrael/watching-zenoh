@@ -336,8 +336,9 @@ enum State {
     Live,
     /// A row removed while pinned, kept until its last pin is given back.
     Retired,
-    /// No row, and off the free list for good: freed at the last generation its session's tables
-    /// name it by apart from every other of its own ([`Core::next_generation`]).
+    /// No row, and off the free list until the table has no other slot to give: freed at the last
+    /// generation a handle's half names apart from those the slot served since it was put there
+    /// ([`Core::next_generation`], [`Core::revive`]).
     Spent,
 }
 
@@ -356,7 +357,8 @@ impl State {
 #[derive(Clone, Copy, Debug)]
 struct Meta {
     /// Counted in 32 bits from its table's floor; a handle names the low half ([`Self::named`]),
-    /// so the slot serves no more of them than that half tells apart ([`Core::next_generation`]).
+    /// so the slot serves no more of them than that half tells apart before every other slot of
+    /// the table did ([`Core::next_generation`]).
     /// The table of a [`ChainSlots`] counts none: there it is the floor, zero, of a free slot, and
     /// of a held one the word [`ChainedMark`] reads and writes, which nothing else does.
     generation: u32,
@@ -667,7 +669,7 @@ struct Core {
     unlimit: u16,
     /// The generation every slot is added at ([`SlotMap::seed_generations`]): a table seeded at
     /// the floor its session's place left numbers every row past those of the sessions before it
-    /// there, and a slot serves the generations from it that a handle's half names apart.
+    /// there, and a slot is spent each time a handle's half comes round to it.
     floor: u32,
     /// The highest generation any slot reached, from which the next session's floor is read
     /// ([`SlotMap::generation_high`]).
@@ -770,8 +772,8 @@ impl Core {
     }
 
     /// Put the slot at `at` back on the free list, last, at its next generation; where it has
-    /// none ([`Self::next_generation`]) the slot is spent instead, and a table that adds slots
-    /// adds another.
+    /// none ([`Self::next_generation`]) the slot is spent instead, and the table gives its others,
+    /// and those it may add, before it ([`Self::revive`]).
     ///
     /// Out of line: a slot taken and let go of unwritten ([`Vacant`]) frees it at each insert's
     /// caller, which carried this body again where one call does.
@@ -816,13 +818,44 @@ impl Core {
     }
 
     /// The generation a slot freed at `generation` is taken at next: `None` where a handle's half
-    /// of it would name a generation the slot served since the table's floor, so a handle kept
-    /// past its row, by its 16 bits alone, never names a later row of the slot; and where the 32
-    /// bits are spent.
+    /// of it comes round to the table's floor, so a handle kept past its row, by its 16 bits
+    /// alone, names no later row of the slot while the table has another slot to give; and where
+    /// the 32 bits are spent.
     fn next_generation(&self, generation: u32) -> Option<u32> {
         generation
             .checked_add(1)
-            .filter(|next| next.wrapping_sub(self.floor) <= u32::from(u16::MAX))
+            .filter(|next| next.wrapping_sub(self.floor) as u16 != 0)
+    }
+
+    /// Put every slot spent back on the free list, each at its next generation, for a table under
+    /// its bound that has no slot free and none to add: whether one is free now.
+    ///
+    /// A table that left them off for good refused every insert once each of its slots had served
+    /// 65536 rows, a row gone by each time, for as long as its session stood. A handle kept past
+    /// its row is told from every row after it until then, and from then on through the 65535 the
+    /// slot takes next; a word of the whole generation names one row throughout. A slot at the end
+    /// of its 32 bits stays spent.
+    #[cold]
+    #[inline(never)]
+    fn revive(&mut self, mut meta: MarksMut<'_>) -> bool {
+        // With none free, the slots made that hold no row are the ones spent.
+        if self.held >= self.limit() || usize::from(self.held) >= meta.at.len() {
+            return false;
+        }
+        for at in 0..meta.at.len() {
+            let Some(slot) = meta.get_mut(at).filter(|slot| slot.state == State::Spent) else {
+                continue;
+            };
+            let Some(next) = slot.generation.checked_add(1) else {
+                continue;
+            };
+            slot.generation = next;
+            slot.state = State::Free;
+            slot.link = NIL;
+            self.high = self.high.max(next);
+            self.link_free(meta.reborrow(), at);
+        }
+        self.free != NIL
     }
 
     /// Remove the live row at `at`, found already: freed now, or retired while pinned.
@@ -2786,9 +2819,10 @@ unsafe fn take_at<'a, L: RowLayout>(
 }
 
 /// Take a free slot for a row of a table whose set lends it its rows, one added first where none is
-/// free ([`add_span_slot`]): the one body every such table takes a slot for an insert by,
+/// free ([`add_span_slot`]), or the spent ones put back where none is left to add
+/// ([`Core::revive`]): the one body every such table takes a slot for an insert by,
 /// whatever its rows' type and bound. `None`, nothing taken, when the table is at its bound or has
-/// no slot to add.
+/// no slot of any of these.
 ///
 /// # Safety
 /// As [`add_span_slot`]'s, its rows those `row` describes.
@@ -2800,8 +2834,15 @@ unsafe fn take_span_slot<'a>(
     row: &NoneRow,
 ) -> Option<RawVacant<'a>> {
     if core.free == NIL {
-        // SAFETY: the caller's contract.
-        return unsafe { add_span_slot(core, cols, handle, row.write_none) };
+        let revived = cols.slots >= cols.room && {
+            // SAFETY: the metadata of the slots made, which the table's mutable borrow reaches alone.
+            let marks = unsafe { MarksMut::over(cols.place(handle).marks) };
+            core.revive(marks)
+        };
+        if !revived {
+            // SAFETY: the caller's contract.
+            return unsafe { add_span_slot(core, cols, handle, row.write_none) };
+        }
     }
     // SAFETY: the columns the set lends from `handle`, of rows of `row.size` bytes, which the
     // table's mutable borrow reaches alone.
@@ -2911,10 +2952,12 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
         self.core.held == 0
     }
 
-    /// Whether an insert would be refused for want of a slot: at its bound, or with no slot free
-    /// and none to add in either column.
+    /// Whether an insert would be refused for want of a slot: at its bound, or with a row in every
+    /// slot made and none to add in either column. A slot spent is one an insert may take
+    /// ([`Core::revive`]).
     pub fn is_full(&self) -> bool {
-        self.core.held >= self.core.limit() || (self.core.free == NIL && !self.cols.has_room())
+        self.core.held >= self.core.limit()
+            || (self.len() >= self.cols.slots() && !self.cols.has_room())
     }
 
     /// The table's slots and rows to read, `lend` what its set lends it ([`SlotsRef`]). One body
@@ -3130,19 +3173,25 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
     }
 
     /// Add a slot after every slot there is, on the free list, when the table is under its bound
-    /// and both columns, which it keeps itself, have a place for it. Out of line, so an insert reaches it by one call.
+    /// and both columns, which it keeps itself, have a place for it; where they have none, the spent
+    /// ones are put back there ([`Core::revive`]). Out of line, so an insert reaches it by one call.
     #[inline(never)]
     fn add_free_slot(&mut self, lend: SlotsLend<T, N, P, H>) {
         let at = self.cols.slots();
         // A slot's index is a `u16` counted from one: the place past the last has none.
-        if self.core.held >= self.core.limit() || at >= MAX_SLOTS || !self.cols.grow(lend) {
+        if self.core.held >= self.core.limit() {
             return;
         }
+        let added = at < MAX_SLOTS && self.cols.grow(lend);
         let made = self.cols.at_mut(lend);
-        // SAFETY: the metadata of the slots made, the one just added among them, reached through
-        // the table's mutable borrow alone.
+        // SAFETY: the metadata of the slots made, one just added among them, reached through the
+        // table's mutable borrow alone.
         let marks = unsafe { MarksMut::over(made.marks) };
-        self.core.adopt(marks, at);
+        if added {
+            self.core.adopt(marks, at);
+        } else {
+            self.core.revive(marks);
+        }
     }
 
     /// Drop every row the table made where it lies, for a table whose own drop does not reach

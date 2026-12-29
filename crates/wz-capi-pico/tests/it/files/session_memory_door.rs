@@ -441,11 +441,11 @@ fn an_advanced_subscribers_declaration_commits_the_few_pages_it_writes() {
         z_closure_sample, z_closure_sample_move, z_loaned_sample_t, z_view_keyexpr_from_str,
         z_view_keyexpr_loan,
     };
+    let _program = crate::programs::admit();
     /// More than one declaration writes, and far less than the bytes it holds samples back in.
     const MOST: usize = 64 * 1024;
     const { assert!(caps::ADVANCED_SUBSCRIBER_PENDING_BYTES >= 4 * MOST) };
     unsafe extern "C" fn unheard(_: *const z_loaned_sample_t, _: *mut std::ffi::c_void) {}
-    let _program = crate::programs::admit();
     with_two_sessions(|_, session| {
         // SAFETY: the session is open for the closure's length, and each handle is this frame's.
         let committed = || unsafe { report(session) }.0.committed_bytes;

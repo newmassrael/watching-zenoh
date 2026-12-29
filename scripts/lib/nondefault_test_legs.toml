@@ -2501,6 +2501,15 @@
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 queryable" = ""
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 time-base" = ""
 
+# The walks that let the rows of a closed session go, two at once, which only a build whose tests
+# sit as the session's reader (`connectivity`) compiles. Scope `lane`.
+"wz-capi-coop:tests::close_told::walks:::2991febb" = "wz-capi-coop|lane|tests::close_told::walks::|"
+"wz-capi-coop:tests::close_told::walks:::2991febb connectivity" = ""
+"wz-capi-coop:tests::close_told::walks:::2991febb listen" = ""
+"wz-capi-coop:tests::close_told::walks:::2991febb model" = ""
+"wz-capi-coop:tests::close_told::walks:::2991febb query" = ""
+"wz-capi-coop:tests::close_told::walks:::2991febb queryable" = ""
+
 # A close beside the drop of a declaration watch another thread undeclares, which only a build that
 # hears its peers' declarations (`remote-declaration-watch`) compiles.
 "wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580" = "wz-capi-coop|hook|tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch|"
@@ -2581,6 +2590,15 @@
 # The same as the pipeline's leg above on the dial role's one face.
 "wz-capi-coop:tests::congestion::stalled_link:::ea847d1b" = "wz-capi-coop|hook|tests::congestion::stalled_link::|"
 "wz-capi-coop:tests::congestion::stalled_link:::ea847d1b link-pipeline" = ""
+
+# A session at its bound of a kind changes the whole set beside a peer that reads nothing: the
+# queryables and the tokens, whose changes the stand-in keeps where a listening session answers
+# Interests. NOT YET MEASURED.
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332" = "wz-capi-coop|hook|tests::congestion::stalled_link::a_full_set_of|"
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332 interest-answer" = ""
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332 listen" = ""
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332 liveliness" = ""
+"wz-capi-coop:tests::congestion::stalled_link::a_full_set_of:d6e66332 queryable" = ""
 
 # A publish that states a bounded retry (`admission-retry`), carried out where each face's legs
 # are sent apart (`listen` beside the default `threads`, `wz_face_places`): the retried
@@ -3379,8 +3397,8 @@
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 std" = ""
 
 # A member's answer the group's socket refused part of, without `group-answer-resume` (a default
-# of the crate) and with the send socket's hold, as the zenoh-pico preset answers: the answer stops
-# at the refused reply with no Final (`tests::group_congested::owed::`). The crate's other
+# of the crate) and with the send socket's hold, as the zenoh-pico preset builds it: the answer stops
+# at the refused reply with no Final, and what it left out is declared to the group again (`tests::group_congested::owed::`). The crate's other
 # defaults the module reads are named, so the resume is the one switch the row leaves out.
 # NOT YET MEASURED.
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb" = "wz-capi-coop|hook|tests::group_congested::owed::|"
@@ -3597,9 +3615,7 @@
 
 # Two sessions over the host's `tls/` link (`tests::host_tls`, which `tls-rustls` builds,
 # `quic` taking it): the listener's read waits on its kept set between puts, and on the socket
-# of a handshake under way, not looking again each millisecond. `link-expiry` joins: a dial
-# told to close at its peer's expiry ends its link when the listener's certificate does, which
-# waits out that certificate's five seconds, and a dial not told keeps its link.
+# of a handshake under way, not looking again each millisecond.
 "wz-capi-coop:tests::host_tls:::b127c5cb" = "wz-capi-coop|hook|tests::host_tls::|"
 "wz-capi-coop:tests::host_tls:::b127c5cb link-expiry" = ""
 "wz-capi-coop:tests::host_tls:::b127c5cb listen" = ""
@@ -3754,6 +3770,11 @@
 "wz-capi-coop:tests::link_facts_host:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts_host::|"
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 listen" = ""
+
+# What a full link held as it ended is counted lost by its session (`session-counts`).
+"wz-capi-coop:tests::link_faults:::21c3a5c7" = "wz-capi-coop|hook|tests::link_faults::|"
+"wz-capi-coop:tests::link_faults:::21c3a5c7 listen" = ""
+"wz-capi-coop:tests::link_faults:::21c3a5c7 session-counts" = ""
 
 # A client's many publishers against a listener whose block is the host's pages (`host-pages`), as
 # the C library's is: only there does a session keep more of a peer's Interests than the sixteen
@@ -5250,6 +5271,13 @@
 # session's role and handed as it came where it does not (`stamp-received`).
 "wz-capi-coop:tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps:9015caf0" = "wz-capi-coop|hook|tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps|"
 "wz-capi-coop:tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps:9015caf0 stamp-received" = ""
+
+# The `tls/` links of sessions of the simulated world (`tests::tls_keys`): two listeners asked
+# for at port 0 each present the certificate of their own endpoint, and a dial told to close at
+# its peer's expiry (`link-expiry`) ends its link when the listener's chain does.
+"wz-capi-coop:tests::tls_keys:::7d70f63d" = "wz-capi-coop|hook|tests::tls_keys::|"
+"wz-capi-coop:tests::tls_keys:::7d70f63d link-expiry" = ""
+"wz-capi-coop:tests::tls_keys:::7d70f63d listen" = ""
 
 # A change of the declarations told as it is made, with nothing kept of what a peer was told
 # (docs/design/kept-room-and-owed-retractions.md, section 6): to each face of a listener, under
@@ -7550,6 +7578,25 @@
 "wz-capi-pico:gossip:::6a346b52 config-document" = ""
 "wz-capi-pico:gossip:::6a346b52 gossip" = ""
 "wz-capi-pico:gossip:::6a346b52 tls-mbedtls" = ""
+
+# What a channel of that arm does with an element there is no memory for, in the row's own build: a
+# fifo gives it up at once, and a program that pulls is told of the replies it lost.
+"wz-capi-pico:handlers::refused_take_tests:::015a9756" = "wz-capi-pico|lane|handlers::refused_take_tests::|"
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 -default" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 app-transport" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 config-drive" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 connectivity" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 link-tcp" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 link-udp" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 object-pool" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 os-host" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 peer" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 query" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 session-step" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 time-base" = ""
+"wz-capi-pico:handlers::refused_take_tests:::015a9756 udp-listen" = ""
+
+# The channels' own tests in it.
 "wz-capi-pico:handlers::tests:::015a9756" = "wz-capi-pico|lane|handlers::tests::|"
 "wz-capi-pico:handlers::tests:::015a9756 -default" = ""
 "wz-capi-pico:handlers::tests:::015a9756 app-transport" = ""
@@ -7893,6 +7940,27 @@
 "wz-capi-pico:peer_slots:::8f3529c2 session-step" = ""
 "wz-capi-pico:peer_slots:::8f3529c2 time-base" = ""
 
+# The same in a build of one thread, whose program's own step is all that reads and writes.
+"wz-capi-pico:piece_put:c1307801" = "wz-capi-pico|hook|piece_put|"
+"wz-capi-pico:piece_put:c1307801 -default" = ""
+"wz-capi-pico:piece_put:c1307801 app-transport" = ""
+"wz-capi-pico:piece_put:c1307801 config-drive" = ""
+"wz-capi-pico:piece_put:c1307801 config-limits" = ""
+"wz-capi-pico:piece_put:c1307801 config-policy" = ""
+"wz-capi-pico:piece_put:c1307801 connectivity" = ""
+"wz-capi-pico:piece_put:c1307801 link-facts" = ""
+"wz-capi-pico:piece_put:c1307801 link-tcp" = ""
+"wz-capi-pico:piece_put:c1307801 link-udp" = ""
+"wz-capi-pico:piece_put:c1307801 os-host" = ""
+"wz-capi-pico:piece_put:c1307801 peer" = ""
+"wz-capi-pico:piece_put:c1307801 publication-reached-targets" = ""
+"wz-capi-pico:piece_put:c1307801 replay-cache" = ""
+"wz-capi-pico:piece_put:c1307801 segment-sender" = ""
+"wz-capi-pico:piece_put:c1307801 session-step" = ""
+"wz-capi-pico:piece_put:c1307801 single-thread" = ""
+"wz-capi-pico:piece_put:c1307801 time-base" = ""
+"wz-capi-pico:piece_put:c1307801 transfer-sender" = ""
+
 # A message put in pieces to two peers of the simulated world, one of which reads nothing, through
 # each door that cuts one, and what one piece's put leaves the message to do.
 "wz-capi-pico:piece_put:e0f8645d" = "wz-capi-pico|hook|piece_put|"
@@ -7901,8 +7969,10 @@
 "wz-capi-pico:piece_put:e0f8645d config-limits" = ""
 "wz-capi-pico:piece_put:e0f8645d config-policy" = ""
 "wz-capi-pico:piece_put:e0f8645d connectivity" = ""
+"wz-capi-pico:piece_put:e0f8645d face-send-places" = ""
 "wz-capi-pico:piece_put:e0f8645d link-facts" = ""
 "wz-capi-pico:piece_put:e0f8645d peer" = ""
+"wz-capi-pico:piece_put:e0f8645d publication-reached-targets" = ""
 "wz-capi-pico:piece_put:e0f8645d replay-cache" = ""
 "wz-capi-pico:piece_put:e0f8645d segment-sender" = ""
 "wz-capi-pico:piece_put:e0f8645d session-step" = ""
@@ -9643,6 +9713,18 @@
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast-accept" = ""
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast-open" = ""
+
+# How long a stream took nothing of what its link owes it (`reader-never-waits`): the look of a
+# session that bounds it.
+"wz-runtime-coop:stream_link::tests::a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed:ca162a3a" = "wz-runtime-coop|hook|stream_link::tests::a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed|"
+"wz-runtime-coop:stream_link::tests::a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed:ca162a3a alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_link_says_how_long_its_stream_took_nothing_of_what_it_is_owed:ca162a3a reader-never-waits" = ""
+
+# What a link answered sent and dropped unwritten as its stream failed (`link-loss-count`).
+"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c" = "wz-runtime-coop|hook|stream_link::tests::a_link_that_failed_|"
+"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c link-loss-count" = ""
+"wz-runtime-coop:stream_link::tests::a_link_that_failed_:1db12e8c session-unicast" = ""
 
 # The window a session's own senders write for a link with no writer (`paced-window`): a burst
 # leaves in two writes, a one-way stream's put at the quiet floor is held to the batching time
@@ -11890,6 +11972,13 @@
 "wz-session-core:session_actions::bundle_tests::link_stamps::a_build_without_the_declaration_watch_wakes_for_the_lease_alone:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::a_build_without_the_declaration_watch_wakes_for_the_lease_alone:c2f259c3 tx-lend-only" = ""
 
+# The bound on how long a peer may take nothing of what it is owed (`reader-never-waits`), judged
+# beside the lease.
+"wz-session-core:session_actions::bundle_tests::link_stamps::a_link_that_takes_nothing_is_ended_at_the_stated_bound_and_asked_nothing_without_one:3856732c" = "wz-session-core|hook|session_actions::bundle_tests::link_stamps::a_link_that_takes_nothing_is_ended_at_the_stated_bound_and_asked_nothing_without_one|"
+"wz-session-core:session_actions::bundle_tests::link_stamps::a_link_that_takes_nothing_is_ended_at_the_stated_bound_and_asked_nothing_without_one:3856732c codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::link_stamps::a_link_that_takes_nothing_is_ended_at_the_stated_bound_and_asked_nothing_without_one:3856732c reader-never-waits" = ""
+"wz-session-core:session_actions::bundle_tests::link_stamps::a_link_that_takes_nothing_is_ended_at_the_stated_bound_and_asked_nothing_without_one:3856732c session-unicast" = ""
+
 # The same build has no `link-wire-reports` (a default left out with the four: no driver of
 # the cooperative engine queues its writes or carries a class apart), so the line mark and the
 # keepalive's deadline are the inline driver's alone, which this filter holds. NOT YET
@@ -12489,6 +12578,12 @@
 "wz-session-core:tx_deadline:::5eb124a4" = "wz-session-core|hook|tx_deadline::|"
 "wz-session-core:tx_deadline:::5eb124a4 -default" = ""
 "wz-session-core:tx_deadline:::5eb124a4 session-slot" = ""
+
+# What a record of a link's ring carried, counted as it is dropped (`link-loss-count`).
+"wz-session-core:tx_ring::book::tests:::82dc1ec4" = "wz-session-core|hook|tx_ring::book::tests::|"
+"wz-session-core:tx_ring::book::tests:::82dc1ec4 link-loss-count" = ""
+"wz-session-core:tx_ring::book::tests:::82dc1ec4 session-unicast" = ""
+"wz-session-core:tx_ring::book::tests:::82dc1ec4 storage-profile" = ""
 
 # The unicast receive's per-path counts (`rx-path-counts`, over `rx-in-place`, which the
 # cooperative runtime forwards): a receive built in place starts with none, and each path is

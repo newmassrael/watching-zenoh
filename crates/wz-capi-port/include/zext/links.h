@@ -193,7 +193,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * is up while the filter's one answer is open or the peer of one of those
  * links is still to say it told all it holds, and none otherwise; under link
  * the links of matching within its set, those of its set whose peer is still
- * to say so and each group of the set the filters do not ask; under off every
+ * to say so and each group of the set; under off every
  * link of its set that is up. The peer of a link that may lose a declaration
  * without either end told (udp) is always still to say so. The *_unnamed
  * flags say the same of the links no slot names. The session's own
@@ -904,7 +904,11 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * cause on its own side and whatever the calls that sent them answered: every
  * message of a frame the link did not write or of a batch given up, one
  * dropped for want of room, one sent in fragments once, and each piece of a
- * message put in pieces, a network message of its own. A link that comes
+ * message put in pieces, a network message of its own. A reply refused for
+ * want of room is counted as its answer ends, and not at all where the program
+ * made it again, the same in all it states, and it went; one past those of a
+ * query the library knows at once (zext_link_settings_t) is counted as it is
+ * refused. A link that comes
  * back is a new link and starts at 0, and messages_lost_every_life goes on
  * across the links one dial brought up; a group's member reports its group's
  * link. */

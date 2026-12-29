@@ -2479,18 +2479,22 @@ unsafe fn ask_recovery<E: SubscriberHost>(
         let by = now.saturating_add(u64::from(timeout_ms));
         let nodes = engine.as_ref().map_or(0, |engine| engine.nodes_came());
         // SAFETY: the caller's.
-        unsafe {
+        let by = unsafe {
             decide(shared, |state| {
+                let by = state.first_by(tag, by);
                 state.count_asking(tag);
                 state.note_asking(tag, by, nodes);
+                by
             })
         };
+        // No later than `now + timeout_ms`, and never the zero that names the session's own time.
+        let left = by.saturating_sub(now).max(1) as u32;
         let asked = ask(
             shared,
             GetOn::Source(request.source.zid(), request.source.eid()),
             &parameters,
             Finish::Source(tag),
-            timeout_ms,
+            left,
         );
         let refused = asked == Asked::NoRow;
         // The refused get's end ran within the ask, and this walk holds the column's turn, so

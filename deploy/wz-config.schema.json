@@ -586,7 +586,7 @@
                 "held-faces",
                 "every-face"
               ],
-              "default": "every-face",
+              "default": "held-faces",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -780,7 +780,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -2406,6 +2406,19 @@
               ],
               "x-zext-kind": "bound",
               "x-zext-driven": "remote",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "live",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "timing"
+            },
+            "LINK_TX_NO_PROGRESS_MS": {
+              "description": "How long, in milliseconds, a stream link may owe its peer bytes of which the peer takes none before the link is ended, as one whose peer fell silent for a whole lease is.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295,
+              "default": 0,
+              "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "session",
               "x-zext-binding-heap": "live",

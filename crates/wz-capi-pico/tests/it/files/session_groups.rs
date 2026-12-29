@@ -529,6 +529,25 @@ fn a_session_holds_the_links_it_dials_beside_the_groups_of_its_rows() {
     }
 }
 
+/// A session that listens on a group and states a locator to dial holds the two, with a row's group
+/// beside them or none: the values of the session and of each end cross both. Turned red by an open
+/// that joins the group its listen key names and dials nothing.
+#[test]
+#[cfg(all(feature = "link-udp", feature = "link-tcp"))]
+fn a_session_holds_the_link_it_dials_beside_the_group_it_listens_on() {
+    let _program = crate::programs::admit_sessions(4);
+    let stated = [
+        (Z_CONFIG_MODE_KEY, c"peer"),
+        (Z_CONFIG_LISTEN_KEY, KEY_GROUP),
+        (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
+    ];
+    let ends = [Streams::LOCATOR, KEY_GROUP, ROW_GROUP].map(|at| (Z_CONFIG_LISTEN_KEY, at));
+    for rows in [&[][..], &[ROW_GROUP]] {
+        // SAFETY: each handle is made and let go of once in the call.
+        unsafe { heard_by_every_end(&stated, rows, &ends[..2 + rows.len()]) };
+    }
+}
+
 /// What a dialler of [`dialled_in_turn`] ended with: what its last step answered, and its put
 /// after it.
 type Answered = (ZResult, ZResult);

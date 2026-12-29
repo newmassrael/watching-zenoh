@@ -2808,3 +2808,124 @@ mod searches {
         );
     }
 }
+
+/// A peer that asks for what the session declared and then says nothing is told all of it, and the
+/// Final of its Interest, by a program that only spins its session, in no more spins and no more
+/// sleep however many are owed: the turn the end of a paced transfer may wait for is all the
+/// session waits for, and no spin sleeps for each declaration. Asked of a session that paces its
+/// transfer, once the first is told, and of one that told it whole. The CONTROL is what the peer
+/// was told before the question. Turned red by a step that writes one declaration and then
+/// waits for input, which such a peer never sends.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn a_silent_peer_is_answered_in_as_many_spins_however_much_it_is_owed() {
+    use wz_session_core::policy::{
+        DeclarationSyncFinalInBurst, DeclarationSyncPacing, InterestAnswer,
+    };
+
+    const ASKED: u64 = 7;
+    let most = caps::MAX_LOCAL_TOKENS.min(200);
+    let kind = AskedKind::Token;
+    each_seed(|seed| {
+        let mut late = Vec::new();
+        for owed in [most.min(40), most] {
+            for (pacing, final_in_burst) in [
+                (DeclarationSyncPacing::Off, DeclarationSyncFinalInBurst::Off),
+                (DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off),
+                (DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::On),
+            ] {
+                if pacing == DeclarationSyncPacing::On
+                    && !wz_session_core::replay_pacing::ReplayPacing::REACHABLE
+                {
+                    continue;
+                }
+                for future in [false, true] {
+                    let case = format!(
+                        "{owed} owed, pacing {pacing:?}, final in burst {final_in_burst:?}, \
+                         future {future}"
+                    );
+                    let sim = Sim::new(seed);
+                    let (mut policy, limits) =
+                        super::declaration_pace::snapshots(pacing, final_in_burst);
+                    policy
+                        .select_interest_answer(InterestAnswer::On)
+                        .expect("a build carrying interest-answer admits it on");
+                    let listener = sim
+                        .open_ip_keyed(
+                            SESSION_HOST,
+                            client_config()
+                                .with(|config| CoopConfig {
+                                    whatami: WhatAmI::Peer,
+                                    zid: config_zid(0xa1),
+                                    initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                                    ..config
+                                })
+                                .listen(vec![format!("tcp/{LISTENER_AT}")])
+                                .under(limits),
+                            policy,
+                            crate::OpenKeyIds::none(),
+                        )
+                        .expect("the session opens");
+                    for n in 0..owed {
+                        let _ = kind.declare(&listener, &format!("live/{n}"));
+                    }
+                    let peer =
+                        sim.tcp_stand_in_dialling(PEER_HOST, LISTENER_AT, 0xc5, WhatAmI::Peer);
+                    let ask = InterestAsk {
+                        future,
+                        ..kind.ask()
+                    };
+                    // Spun alone from the link's coming up, as the program does all along.
+                    while kind.told(&peer).is_empty() {
+                        assert!(wz_capi_port::SessionDrive::spin_once(&*listener), "{case}");
+                        sim.turn();
+                    }
+                    let paced = pacing == DeclarationSyncPacing::On;
+                    assert_eq!(
+                        kind.told(&peer).len(),
+                        if paced { 1 } else { owed },
+                        "CONTROL: {case}: one a turn, or all at once"
+                    );
+                    peer.send(Command::Ask(ASKED, ask, "live/*"));
+                    let answered = || peer.seen(|s| s.interest_finals.contains(&ASKED));
+                    let _ = sim.take_waits();
+                    let mut spins = 0;
+                    let mut slept_us = 0;
+                    while !answered() && spins < 2 * owed + 20 {
+                        assert!(wz_capi_port::SessionDrive::spin_once(&*listener), "{case}");
+                        sim.turn();
+                        let waited_us: u64 = sim.take_waits().into_iter().sum();
+                        // The question ends the first spin's wait; nothing ends a later one's.
+                        if spins > 0 {
+                            slept_us += waited_us;
+                            sim.advance_ms(waited_us / 1_000);
+                        }
+                        spins += 1;
+                    }
+                    let ids: std::collections::BTreeSet<u64> = kind
+                        .told(&peer)
+                        .iter()
+                        .filter(|(asked, _)| *asked != Some(ASKED))
+                        .map(|(_, id)| *id)
+                        .collect();
+                    assert_eq!(
+                        ids.len(),
+                        owed,
+                        "{case}: each is declared apart from the answer that names it"
+                    );
+                    if !answered()
+                        || spins > 3
+                        || slept_us > 2_000 * super::declaration_pace::INTERVAL_MS
+                    {
+                        late.push(format!("{case}: {spins} spins, slept {slept_us} us"));
+                    }
+                }
+            }
+        }
+        assert!(late.is_empty(), "late answers:\n{}", late.join("\n"));
+    });
+}

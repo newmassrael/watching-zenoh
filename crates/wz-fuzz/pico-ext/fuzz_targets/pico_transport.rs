@@ -204,6 +204,10 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
     far(context).samples.fetch_add(1, Ordering::SeqCst);
 }
 
+/// The lease the far end states, in milliseconds: past any run of an input, as the session reads the
+/// host's clock and the far end never speaks after what the input holds.
+const LEASE_MS: u32 = u32::MAX;
+
 fuzz_target!(|data: &[u8]| {
     let (args, input) = match data.split_first() {
         Some((args, input)) => (*args, input),
@@ -216,7 +220,7 @@ fuzz_target!(|data: &[u8]| {
         stream,
         transport: AtomicUsize::new(0),
         link: AtomicU64::new(0),
-        replies: Mutex::new(handshake_replies().to_vec()),
+        replies: Mutex::new(handshake_replies(LEASE_MS).to_vec()),
         opens: AtomicUsize::new(0),
         closes: AtomicUsize::new(0),
         closed_links: Mutex::new(HashSet::new()),

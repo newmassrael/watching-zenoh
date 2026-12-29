@@ -658,7 +658,8 @@ impl TimeFilter for ChosenTime {
 /// It holds no reach of the table ([`CacheIn`] adds it): each call is handed the table, under the
 /// one take of its lock the caller makes, so the cache is data of its publisher's row, which the
 /// publisher's put and its queryable's answer read alike, as zenoh-pico's cache is read under its
-/// one mutex. Its samples are the cache's alone: a put of another cache never lets one go.
+/// one mutex. A put of another cache lets one of its samples go only where it keeps more than its share
+/// of a full table.
 #[derive(Clone, Copy, Debug)]
 pub struct CacheRows {
     queue: RecordQueue,
@@ -684,7 +685,7 @@ impl CacheRows {
 
     /// Admit `body` to the cache in `table` ([`CacheIn::check_room`], `RecordQueue::admit`). Under
     /// [`Overflow::EvictOldest`] a sample the cache has no room for even with its own samples let go
-    /// of is admitted with no room, so its put goes out and nothing is kept, as zenoh-pico's put
+    /// of is admitted with no room, so its put goes out, nothing is kept and the log is told, as zenoh-pico's put
     /// goes on when its cache cannot keep the sample (`vendor/zenoh-pico/src/api/api.c` @
     /// `_Z_ERROR("Failed to add sample to advanced publisher cache: %i", res);`).
     pub(crate) fn check_room(
@@ -695,7 +696,7 @@ impl CacheRows {
         match self.queue.admit(table, body, self.overflow) {
             Ok(reserved) => Ok(CacheRoom(Some(reserved))),
             Err(_) if self.overflow == Overflow::EvictOldest => {
-                records::tell_lost(table);
+                records::tell_unkept(table, &self.queue, body.payload.len());
                 Ok(CacheRoom::unreserved())
             }
             Err(refused) => Err(refused),
