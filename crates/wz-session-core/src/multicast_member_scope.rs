@@ -209,7 +209,6 @@ pub struct Retraction {
 
 impl Retraction {
     /// Of the token the rows hold under `id`, which its member declares another by now.
-    #[cfg(feature = "liveliness")]
     pub const fn of_token(id: u64) -> Self {
         Self {
             kind: DeclKind::Token,
