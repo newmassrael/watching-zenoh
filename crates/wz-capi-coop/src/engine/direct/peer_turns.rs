@@ -34,6 +34,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether `older`'s link is one of the same peer as `face`'s and was made before it. Two links
     /// that ran the multilink extension are of one session, whose sequence numbers order them.
+    // Out of line: a link that came up and one that waits both ask it of every other.
+    #[inline(never)]
     fn made_before(older: &DirectFace<L, C, Abi>, face: &DirectFace<L, C, Abi>) -> bool {
         let (its, own) = (older.site.facts(), face.site.facts());
         if older.at() == face.at() || !own.node().is_some_and(|node| its.reaches(node.as_slice())) {

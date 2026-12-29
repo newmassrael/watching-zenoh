@@ -2071,7 +2071,6 @@
 "policy targeted-publication on" = "use"
 "policy targeted-query on" = "use"
 "policy tx-fragment-credit on" = "use"
-"policy tx-held-wait on" = "upstream"
 "policy tx-no-progress-deadline on" = "use"
 "policy write-filter-scope link" = "use"
 "policy write-filter-scope off" = "use"

@@ -460,7 +460,6 @@ impl Node {
     #[cfg(all(
         not(wz_additional_apart),
         feature = "config-policy",
-        feature = "config-limits",
         any(
             all(
                 feature = "transfer-endpoint",
@@ -472,7 +471,8 @@ impl Node {
                 feature = "segment-sender",
                 feature = "transfer-sender",
                 feature = "replay-cache",
-                feature = "link-facts"
+                feature = "link-facts",
+                feature = "config-limits"
             )
         )
     ))]
@@ -490,7 +490,6 @@ impl Node {
     #[cfg(all(
         not(wz_additional_apart),
         feature = "config-policy",
-        feature = "config-limits",
         any(
             all(
                 feature = "transfer-endpoint",
@@ -502,7 +501,8 @@ impl Node {
                 feature = "segment-sender",
                 feature = "transfer-sender",
                 feature = "replay-cache",
-                feature = "link-facts"
+                feature = "link-facts",
+                feature = "config-limits"
             )
         )
     ))]
@@ -570,7 +570,13 @@ impl World {
                 feature = "segment-sender",
                 feature = "transfer-sender",
                 feature = "replay-cache",
-                feature = "link-facts"
+                feature = "link-facts",
+                feature = "config-limits"
+            ),
+            all(
+                feature = "replay-cache",
+                feature = "advanced",
+                feature = "config-limits"
             ),
             all(
                 feature = "multi-thread",
@@ -580,8 +586,7 @@ impl World {
                 feature = "link-peer"
             )
         ),
-        feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-policy"
     ))]
     pub(crate) fn moving(step_ms: u64) -> Arc<Self> {
         Self::carrying_on(STREAMS, StillClock::of_this_thread(LOOKS, step_ms))
@@ -615,8 +620,7 @@ impl World {
         feature = "publication-fallback",
         feature = "face-send-places",
         feature = "link-peer",
-        feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-policy"
     ))]
     pub(crate) fn time_base(&self) -> *const crate::time_base::zext_loaned_time_base_t {
         self.time.loan()
@@ -692,12 +696,20 @@ impl World {
 
     /// The listening session, driven by the application (`zext_config_set_drive`): a put a link of
     /// its has no room for waits for none.
-    #[cfg(all(
-        feature = "multi-thread",
-        feature = "transfer-endpoint",
-        feature = "publication-fallback",
-        feature = "face-send-places",
-        feature = "link-peer"
+    #[cfg(any(
+        all(
+            feature = "replay-cache",
+            feature = "advanced",
+            feature = "config-policy",
+            feature = "config-limits"
+        ),
+        all(
+            feature = "multi-thread",
+            feature = "transfer-endpoint",
+            feature = "publication-fallback",
+            feature = "face-send-places",
+            feature = "link-peer"
+        )
     ))]
     pub(crate) fn listening_driven(self: &Arc<Self>) -> Node {
         self.open(Z_CONFIG_LISTEN_KEY, true)
@@ -912,7 +924,13 @@ impl World {
                 feature = "segment-sender",
                 feature = "transfer-sender",
                 feature = "replay-cache",
-                feature = "link-facts"
+                feature = "link-facts",
+                feature = "config-limits"
+            ),
+            all(
+                feature = "replay-cache",
+                feature = "advanced",
+                feature = "config-limits"
             ),
             all(
                 feature = "multi-thread",
@@ -922,8 +940,7 @@ impl World {
                 feature = "link-peer"
             )
         ),
-        feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-policy"
     ))]
     pub(crate) fn stop_reading(&self, node: &Node, takes: usize) {
         let mut state = self.state();
@@ -944,7 +961,13 @@ impl World {
                 feature = "segment-sender",
                 feature = "transfer-sender",
                 feature = "replay-cache",
-                feature = "link-facts"
+                feature = "link-facts",
+                feature = "config-limits"
+            ),
+            all(
+                feature = "replay-cache",
+                feature = "advanced",
+                feature = "config-limits"
             ),
             all(
                 feature = "multi-thread",
@@ -954,8 +977,7 @@ impl World {
                 feature = "link-peer"
             )
         ),
-        feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-policy"
     ))]
     pub(crate) fn read_again(&self) {
         let mut state = self.state();

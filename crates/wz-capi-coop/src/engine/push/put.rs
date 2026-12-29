@@ -99,7 +99,7 @@ impl<'a> PutBy<'a> {
     }
 
     /// Whether the put states the all-or-none form, which this build carries out.
-    #[cfg(all(wz_face_places, feature = "group"))]
+    #[cfg(any(all(wz_face_places, feature = "group"), wz_two_ways))]
     fn reaches_all_or_none(&self) -> bool {
         #[cfg(wz_atomic_tx)]
         {
@@ -109,6 +109,18 @@ impl<'a> PutBy<'a> {
         {
             false
         }
+    }
+
+    /// Whether the put goes to every face and group it reaches or to none: in the all-or-none form,
+    /// or to every node of a set.
+    #[cfg(wz_two_ways)]
+    fn goes_to_all_or_none(&self) -> bool {
+        #[cfg(feature = "publish-targets")]
+        if matches!(self, Self::Options(opts) if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()))
+        {
+            return true;
+        }
+        self.reaches_all_or_none()
     }
 
     /// How the put rides, which decides whether it may be dropped on a link with no room
@@ -1542,6 +1554,40 @@ pub(in crate::engine) fn publish_on<C: ClockSource + 'static, D: ?Sized + DynSin
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
+    /// Give the put `goes` decided a number where it goes both on a link that is up and to a group,
+    /// so a node that hears it both ways hands it to its program once (`two_ways`). A put that goes
+    /// one way alone, one of every face or of none, and one of a session that keeps no numbers are
+    /// written as they were decided. Read under the take that decided the put.
+    #[cfg(wz_two_ways)]
+    #[inline(never)]
+    fn number_both_ways(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        put: &PutOn<'_>,
+        goes: &mut PutGoes<'_>,
+    ) {
+        let Some(ways) = core.engine.two_ways.as_deref() else {
+            return;
+        };
+        let PutGoes::Sent(decided) = goes else {
+            return;
+        };
+        if put.by.goes_to_all_or_none() {
+            return;
+        }
+        #[cfg(wz_face_places)]
+        let reach = decided.reach;
+        #[cfg(not(wz_face_places))]
+        let reach = decided.put.body.reach;
+        if core
+            .groups_reached(reach)
+            .is_none_or(|groups| !groups.is_empty())
+            && core.up_wires_on(reach).next().is_some()
+        {
+            decided.put.body.meta.way_number = Some(ways.number());
+        }
+    }
+
     /// Whether a put sent `by` is dropped on a link with no room for it ([`Self::drops`]).
     fn drops_put(&self, by: &PutBy<'_>) -> bool {
         let (reliable, congestion) = by.rides();
@@ -1923,8 +1969,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // Whether the put is dropped where it would wait: judged once, by how its caller says it
-        // rides, before anything it would wait for is taken. A session that drops nothing for room
-        // sends it as one that may not be dropped (`Self::drops_for_room`). A bare put reaches here
+        // rides, before anything it would wait for is taken (`Self::drops`). A bare put reaches here
         // where no plan of its faces stood for it (`Self::publish_kept`), so this reads none.
         let droppable = self.drops_put(&put.by);
         // Each face's place is taken before the session, as every send on it takes them; one that
@@ -2515,7 +2560,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Ok(held) = self.place_for_door(self.direct.dial()) else {
             return (self.closed_answer(put), Ok(0));
         };
-        let ((answer, sent), refused) = self.on_dial(held, |tx: LinkTxOf<'_, C, L>| {
+        let ((answer, sent), refused) = self.on_dial(held, droppable, |tx: LinkTxOf<'_, C, L>| {
             let Some(fresh) = Fresh::live(self) else {
                 return (self.closed_answer(put), Ok(0));
             };
@@ -2809,6 +2854,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
+        #[cfg(wz_two_ways)]
+        let mut goes = goes;
+        #[cfg(wz_two_ways)]
+        if first {
+            self.number_both_ways(&core.0, put, &mut goes);
+        }
         let decided = match &goes {
             PutGoes::Unsent(answer) => {
                 // The one leg of the dial role's one face is decided anew on each pass, and one whose
@@ -3550,6 +3601,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
+        #[cfg(wz_two_ways)]
+        let mut goes = goes;
+        #[cfg(wz_two_ways)]
+        if joins_groups && faces_awake {
+            self.number_both_ways(&core.0, put, &mut goes);
+        }
         let decided = match &goes {
             PutGoes::Unsent(answer) => return (Some(*answer), Ok(0)),
             PutGoes::Sent(decided) => decided,
@@ -3838,6 +3895,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
+        #[cfg(wz_two_ways)]
+        let mut goes = goes;
+        #[cfg(wz_two_ways)]
+        if remote {
+            self.number_both_ways(&core.0, put, &mut goes);
+        }
         let decided = match &goes {
             PutGoes::Unsent(answer) => return (Some(*answer), Ok(0)),
             PutGoes::Sent(decided) => decided,
@@ -7147,7 +7210,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let room = self
                 .rooms
                 .for_held(self.held_drop, self.holder(), wait_us, leg);
-            let dropped = match room.behind(self.held_drop.tells()) {
+            let dropped = match room.behind(self.tells_drop()) {
                 Behind::TryAgain => {
                     #[cfg(test)]
                     self.takes.spins.fetch_add(1, Ordering::Relaxed);
@@ -7211,7 +7274,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.at_most_stated(None, self.wait_before_drop_us),
                 None,
             );
-            match room.behind(self.held_drop.tells()) {
+            match room.behind(self.tells_drop()) {
                 Behind::TryAgain => {
                     #[cfg(test)]
                     self.takes.spins.fetch_add(1, Ordering::Relaxed);

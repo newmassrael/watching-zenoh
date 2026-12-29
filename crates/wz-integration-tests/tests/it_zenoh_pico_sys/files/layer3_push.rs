@@ -37,8 +37,9 @@
 
 use wz_codecs::lent::Push;
 use zenoh_pico_sys::{
-    _z_bytes_from_buf, _z_bytes_t, _z_id_t, _z_n_msg_push_t, _z_push_encode, _z_slice_t,
-    _z_timestamp_t, _z_wbuf_clear, _z_wbuf_make, _z_wbuf_to_zbuf, _z_zbuf_clear,
+    _z_arc_slice_t, _z_bytes_from_buf, _z_bytes_t, _z_id_t, _z_n_msg_push_t, _z_push_decode,
+    _z_push_encode, _z_slice_t, _z_timestamp_t, _z_wbuf_clear, _z_wbuf_make, _z_wbuf_to_zbuf,
+    _z_wbuf_write_bytes, _z_zbuf_clear,
 };
 
 fn zenoh_pico_encode_push_default() -> Vec<u8> {
@@ -226,4 +227,76 @@ fn layer3_push_with_timestamp_and_attachment_byte_equivalent() {
         "a Push carrying a body timestamp + attachment must match zenoh-pico \
          byte-for-byte; wz={wz:02x?} pico={pico:02x?}"
     );
+}
+
+/// What pico's reader made of one Push: the key it names, its QoS byte, its payload and how many
+/// of its bytes were left unread; `None` where it refused it.
+fn zenoh_pico_reads_push(wire: &[u8]) -> Option<(Vec<u8>, u8, Vec<u8>, usize)> {
+    let (&header, rest) = wire.split_first().expect("a Push has a header");
+    // SAFETY: the wbuf holds `rest` whole and the zbuf made of it outlives the message, whose
+    // key and payload lie in it. `_z_push_decode` fills the zeroed message and the one arc slice
+    // it is lent, and what they hold is read before the buffers are cleared. The references the
+    // message keeps on them are left to the test's process, as this file's other messages are.
+    unsafe {
+        let mut wbf = _z_wbuf_make(256, false);
+        let filled = _z_wbuf_write_bytes(&mut wbf, rest.as_ptr(), 0, rest.len());
+        assert_eq!(filled, 0, "the buffer takes the Push");
+        let mut zbf = _z_wbuf_to_zbuf(&wbf);
+        let mut msg = _z_n_msg_push_t::default();
+        let mut arcs: _z_arc_slice_t = core::mem::zeroed();
+        let read = _z_push_decode(&mut msg, &mut zbf, header, &mut arcs, 0);
+        let made = (read == 0).then(|| {
+            assert!(msg._body._is_put, "a Put was sent");
+            let key = msg._key._suffix._slice;
+            let key = std::slice::from_raw_parts(key.start, key.len).to_vec();
+            // The payload ends the message, so it is the bytes before where the reader stands.
+            let ends = zbf._ios._r_pos;
+            let payload = std::slice::from_raw_parts(zbf._ios._buf.add(ends - arcs.len), arcs.len);
+            (key, msg._qos._val, payload.to_vec(), zbf._ios._w_pos - ends)
+        });
+        _z_zbuf_clear(&mut zbf);
+        _z_wbuf_clear(&mut wbf);
+        made
+    }
+}
+
+/// zenoh-pico reads a Push that carries the number of a message sent both on a link and to a group
+/// as the same Push without it: the key, the QoS and the payload, and nothing left over. The
+/// CONTROL is the same entry marked mandatory, which it refuses, so it did read the entry. Turned
+/// red by a number written as an extension a reader must know, or one whose length a reader that
+/// passes it over reads otherwise.
+#[test]
+fn a_numbered_push_is_read_by_zenoh_pico_as_one_with_no_number() {
+    use wz_session_core::metadata::PushMetadata;
+    use wz_session_core::push_build::build_push_literal_with_meta;
+    use wz_session_core::sample::QosLevel;
+    use wz_session_core::way_number::WAY_NUMBER_EXT_HEADER;
+
+    const KEYEXPR: &str = "demo/ways";
+    const PAYLOAD: &[u8] = b"said both ways";
+    const MANDATORY: u8 = 0x10;
+    let sent = |qos, way_number| {
+        let meta = PushMetadata {
+            qos,
+            way_number,
+            ..Default::default()
+        };
+        build_push_literal_with_meta(KEYEXPR, PAYLOAD, &meta)
+            .expect("wz builds the Push")
+            .encode_to_vec()
+    };
+    for (qos, byte) in [(None, 5), (Some(QosLevel::from_raw(0x1a)), 0x1a)] {
+        let read = Some((KEYEXPR.as_bytes().to_vec(), byte, PAYLOAD.to_vec(), 0));
+        assert_eq!(zenoh_pico_reads_push(&sent(qos, None)), read, "no number");
+        for number in [0, 127, 128, u32::MAX] {
+            let mut wire = sent(qos, Some(number));
+            assert_eq!(zenoh_pico_reads_push(&wire), read, "{number}: {wire:02x?}");
+            let at = wire
+                .iter()
+                .position(|&byte| byte == WAY_NUMBER_EXT_HEADER)
+                .expect("the number is on the chain");
+            wire[at] |= MANDATORY;
+            assert_eq!(zenoh_pico_reads_push(&wire), None, "CONTROL: {number}");
+        }
+    }
 }
