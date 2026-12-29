@@ -2234,7 +2234,7 @@ impl SiteFacts {
     /// The link is told its end ([`FaceSession::told_end`]) and its peer nothing: the peer left it for
     /// another it opened from the same address, where a Close of this one would be read as that
     /// one's. Under the session's lock, as [`FaceSession::tell_end`].
-    #[cfg(feature = "udp-listen")]
+    #[cfg(all(feature = "listen", feature = "udp-listen"))]
     pub fn tell_left(&self) {
         self.told_end.store(true, Ordering::Relaxed);
     }
@@ -5156,8 +5156,14 @@ impl<
     }
 
     /// What wakes the reader of the link that the one whose reader `opening` wakes puts an end to by
-    /// its OpenAck, of whichever port the session holds (`LinkListener::link_beside`).
-    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    /// its OpenAck, of whichever port the session holds (`LinkListener::link_beside`). A build whose
+    /// sessions hold no port (`listen`) has no such link: a port its host reads by itself ends the
+    /// old one as it writes that OpenAck.
+    #[cfg(all(
+        feature = "listen",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
     pub fn link_beside(&self, opening: &core::task::Waker) -> Option<core::task::Waker> {
         self.held_ports()
             .filter_map(|listening| listening.listener.as_ref())
