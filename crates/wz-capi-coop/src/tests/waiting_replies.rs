@@ -40,7 +40,7 @@ fn answering(sim: &Sim, dial: &[std::net::SocketAddr]) -> (EngineHold<IpEngine>,
     answering_with(REPLIES, sim, dial)
 }
 
-/// [`answering_to`] of the routers at `dial`, over TCP.
+/// [`answering`] of `replies` replies to each query.
 fn answering_with(
     replies: u8,
     sim: &Sim,
@@ -75,29 +75,13 @@ fn answering_by(
     dial: &[std::net::SocketAddr],
 ) -> (EngineHold<IpEngine>, Told) {
     let endpoints: Vec<_> = dial.iter().map(|at| format!("tcp/{at}")).collect();
-    answering_in(waits, replies, sim, &endpoints, |_| ())
-}
-
-/// A session linked to the routers at `dial`, whose queryable answers each query with `replies`
-/// replies of [`LONG`] bytes, each of its own number, inside its callback.
-fn answering_to(replies: u8, sim: &Sim, dial: &[String]) -> (EngineHold<IpEngine>, Told) {
-    answering_under(replies, sim, dial, |_| ())
-}
-
-/// [`answering_to`] of a session whose policies `select` changed.
-fn answering_under(
-    replies: u8,
-    sim: &Sim,
-    dial: &[String],
-    select: impl FnOnce(&mut wz_session_core::policy::SessionPolicy),
-) -> (EngineHold<IpEngine>, Told) {
-    answering_in(&waits_of(WAIT_US), replies, sim, dial, select)
+    answering_under(waits, replies, sim, &endpoints, |_| ())
 }
 
 /// A session linked to the routers at `dial`, whose sends wait for room as `waits` makes of what its
 /// config says and whose policies `select` changed: its queryable answers each query with `replies`
 /// replies of [`LONG`] bytes, each of its own number, inside its callback.
-fn answering_in(
+fn answering_under(
     waits: &dyn Fn(TxQueueConf) -> TxQueueConf,
     replies: u8,
     sim: &Sim,
@@ -669,7 +653,7 @@ fn a_session_told_so_refuses_a_callbacks_reply_at_once() {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let dial = [format!("tcp/{STAND_IN_AT}")];
-        let (engine, told) = answering_under(REPLIES, &sim, &dial, |policy| {
+        let (engine, told) = answering_under(&waits_of(WAIT_US), REPLIES, &sim, &dial, |policy| {
             policy
                 .select_callback_reply_waits(CallbackReplyWaits::Off)
                 .expect("the build's domain holds it");
@@ -978,7 +962,7 @@ fn what_another_link_brings_beside_a_waiting_reply_is_kept_in_order() {
             };
             let scheme = if stream { "tcp" } else { "udp" };
             let dial = [format!("tcp/{STAND_IN_AT}"), format!("{scheme}/{beside}")];
-            let (engine, told) = answering_to(REPLIES, &sim, &dial);
+            let (engine, told) = answering_under(&waits_of(WAIT_US), REPLIES, &sim, &dial, |_| ());
             let puts = Puts {
                 by: std::rc::Rc::new(other),
                 at: beside,
@@ -1575,6 +1559,24 @@ fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
     });
 }
 
+/// A session linked to the router at [`STAND_IN_AT`] whose callbacks wait for no room: what its link
+/// takes no more of their `replies` replies is held.
+#[cfg(all(
+    wz_behind_waiters,
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
+fn holding(replies: u8, sim: &Sim) -> (EngineHold<IpEngine>, Told) {
+    use wz_session_core::policy::CallbackReplyWaits;
+    let dial = [format!("tcp/{STAND_IN_AT}")];
+    answering_under(&waits_of(WAIT_US), replies, sim, &dial, |policy| {
+        policy
+            .select_callback_reply_waits(CallbackReplyWaits::Off)
+            .expect("the build's domain holds it");
+    })
+}
+
 /// A reply the program makes outside a callback, on a link its session's callbacks keep full with their
 /// own, takes its turn at the room the link's peer makes: it leaves after a few of the writes the peer
 /// takes, and not once the callbacks have nothing more to say. The CONTROLS are that the link owed
@@ -1605,12 +1607,9 @@ fn a_reply_that_waits_takes_its_turn_beside_the_callbacks_answers() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = Rc::new(sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None));
-        // Another link has the callbacks wait for no room (`Session::leaves_reads`): what they answer is
-        // held. The world turns the reader inside the reply's wait, so a callback that waited behind that
-        // reply in the line would stand on the thread it waits for.
-        let beside_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
-        let _other = sim.tcp_stand_in(beside_at, 0xc9, CatchAll::None);
-        let (engine, told) = answering_with(1, &sim, &[STAND_IN_AT, beside_at]);
+        // The world turns the reader inside the reply's wait, so a callback that waited behind that reply in
+        // the line would stand on the thread it waits for.
+        let (engine, told) = holding(1, &sim);
         let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let into = kept.clone();
         declare(&engine, "demo/held/**", move |engine, _, row| {
@@ -1694,10 +1693,7 @@ fn the_replies_of_a_query_keep_their_order_beside_a_links_line() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = std::rc::Rc::new(sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None));
-        // Another link has the callbacks hold what they answer.
-        let beside_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
-        let _other = sim.tcp_stand_in(beside_at, 0xc9, CatchAll::None);
-        let (engine, _) = answering_with(1, &sim, &[STAND_IN_AT, beside_at]);
+        let (engine, _) = holding(1, &sim);
         let kept: Arc<Mutex<Option<(QueryRow, usize)>>> = Arc::default();
         let into = kept.clone();
         declare(&engine, "demo/held/**", move |engine, query, row| {
