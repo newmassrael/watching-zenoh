@@ -44,6 +44,8 @@ enum Does {
         again: bool,
     },
     Joins(usize),
+    /// Its JOIN of so many reliable messages ago arrives now.
+    JoinsLate(usize, u8),
     Answers(usize),
     /// What it was asked did not reach it.
     Ignores(usize),
@@ -70,6 +72,8 @@ struct Asked {
 struct Node {
     at: Option<usize>,
     next: u8,
+    /// The next number its JOIN heard last stated.
+    stated: u8,
     /// The id and the key of each token it holds.
     tokens: Vec<(u64, usize)>,
     ids: u64,
@@ -147,7 +151,7 @@ impl Group {
         self.turns.for_ms(5);
     }
 
-    fn joins(&mut self, node: usize) {
+    fn joins(&mut self, node: usize, ago: u8) {
         let mut stated = params(11 + node as u8);
         stated.lease_ms = LEASE_MS;
         let conduits = wz_session_core::sn::MulticastTxConduits::new(
@@ -156,7 +160,8 @@ impl Group {
         let mut join = wz_session_core::multicast_join::encode_join(&stated, &conduits);
         let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
         let end = join.len() - if join.ends_with(&level) { 2 } else { 0 };
-        join[end - 2..end].fill(self.nodes[node].next);
+        join[end - 2..end].fill(self.nodes[node].next - ago);
+        self.nodes[node].stated = self.nodes[node].next - ago;
         if !self.nodes[node].loses {
             self.whose[self.nodes[node].at.expect("it stands")] = Some(node);
             self.nodes[node].unheard = false;
@@ -191,6 +196,10 @@ impl Group {
                         || (0..at).all(|before| self.whose[before].is_some()))
             }
             Does::Joins(node) => up(node),
+            Does::JoinsLate(node, ago) => {
+                let node = &self.nodes[node];
+                node.at.is_some() && !node.loses && node.next >= node.stated + ago
+            }
             Does::Loses(node) => !self.nodes[node].loses,
             Does::Goes(node) => up(node),
             Does::Answers(node) => up(node) && !self.nodes[node].asked.is_empty(),
@@ -222,7 +231,7 @@ impl Group {
                     opened.tokens.clear();
                     opened.ids = 0;
                 }
-                self.joins(node);
+                self.joins(node, 0);
                 if self.replays {
                     for (id, key) in self.nodes[node].tokens.clone() {
                         self.declares(node, token(id, key, None));
@@ -232,7 +241,11 @@ impl Group {
             Does::Joins(node) => {
                 // The session's own beacon came meanwhile.
                 self.nodes[node].knows = true;
-                self.joins(node);
+                self.joins(node, 0);
+            }
+            Does::JoinsLate(node, ago) => {
+                self.nodes[node].knows = true;
+                self.joins(node, ago);
             }
             Does::Answers(node) => self.answers(node),
             Does::Ignores(node) => self.nodes[node].asked.clear(),
@@ -341,10 +354,11 @@ impl Group {
             let key = KEYS.iter().position(|held| *held == key).unwrap();
             self.alive[key] = alive;
             if alive {
-                if self.puts[key] == 0 {
+                let says = |node: &&Node| node.tokens.iter().any(|t| t.1 == key);
+                if self.puts[key] == 0 && self.nodes.iter().filter(says).count() < 2 {
                     return Err("alive again and not gone between".to_owned());
                 }
-                self.puts[key] -= 1;
+                self.puts[key] = self.puts[key].saturating_sub(1);
             } else {
                 self.puts[key] += 1;
                 let holds = |node: &Node| {
@@ -441,6 +455,7 @@ impl Group {
                 node.next != 0,
                 &node.tokens,
                 node.ids,
+                node.next - node.stated,
                 node.knows,
                 asked,
                 node.loses,
@@ -469,6 +484,8 @@ fn every() -> Vec<Does> {
     for node in 0..NODES {
         every.extend([
             Does::Joins(node),
+            Does::JoinsLate(node, 1),
+            Does::JoinsLate(node, 2),
             Does::Answers(node),
             Does::Ignores(node),
             Does::Goes(node),
