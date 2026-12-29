@@ -699,11 +699,13 @@ impl NodeDebt {
     const PAUSE_OF_LEASE: u64 = 2 * Self::LEASE_JOINS as u64;
 
     /// The debt of no node.
-    const FREE: Self = Self {
-        state: AtomicU8::new(Self::NONE),
-        joins: AtomicU8::new(0),
-        tokens: AtomicU8::new(0),
-    };
+    const fn free() -> Self {
+        Self {
+            state: AtomicU8::new(Self::NONE),
+            joins: AtomicU8::new(0),
+            tokens: AtomicU8::new(0),
+        }
+    }
 
     /// The debt of a node met at its first address.
     const fn new(why: Owes) -> Self {
@@ -1322,7 +1324,7 @@ impl<W: MemberRow> PeerSlot<W> {
             crate::peer_row::PeerCommon::write_at(addr_of_mut!((*at).rx), 0);
             addr_of_mut!((*at).chains).write(MemberColumn::EMPTY);
             addr_of_mut!((*at).told).write(MemberTold::EMPTY);
-            addr_of_mut!((*at).debt).write(NodeDebt::FREE);
+            addr_of_mut!((*at).debt).write(NodeDebt::free());
             addr_of_mut!((*at).node).write(0);
             addr_of_mut!((*at).stated).write(0);
             #[cfg(feature = "transport-qos")]
@@ -2808,7 +2810,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
             }
             for peer in self.peers.iter_mut() {
-                peer.debt = NodeDebt::FREE;
+                peer.debt = NodeDebt::free();
             }
         }
         MulticastLinkDuties {
@@ -3767,7 +3769,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let gone = zid.filter(|zid| self.addresses_of(zid).next().is_none());
         if let Some(zid) = gone {
             if let Some(owner) = self.peers.get_mut(node.into()) {
-                owner.debt = NodeDebt::FREE;
+                owner.debt = NodeDebt::free();
             }
             // One that did not say it goes may still stand: a stretch of its datagrams was lost, its
             // terms changed, or another node took the address it left.

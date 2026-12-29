@@ -928,7 +928,15 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Mark each subscriber and queryable of the member `sender` unheard, as it began again, and hold
     /// each of its tokens under no name, as it numbers them anew.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     fn mark_member_unheard(&mut self, keys: &P::Keys, sender: u64) {
         use crate::id_map::IdMap;
         use crate::wire_id::sender_entity_id;
@@ -1672,7 +1680,11 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     /// began again and says anew what it declares.
     #[cfg(all(
         feature = "session-multicast",
+        feature = "alloc",
         feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
         feature = "storage-profile"
     ))]
     #[cold]
