@@ -696,10 +696,10 @@ struct NetState {
     #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     loses: Option<usize>,
     /// What the network does with each datagram ([`Sim::carry_by`]).
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(all(feature = "push", feature = "udp-listen", feature = "connectivity"))]
     carrier: Option<Carrier>,
     /// The one address a host's datagrams come from ([`Sim::relay`]).
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(all(feature = "push", feature = "udp-listen", feature = "connectivity"))]
     relay: Option<Relay>,
     /// How many datagrams were sent, lost ones among them, and the bytes of them all
     /// ([`Sim::datagrams_sent`]).
@@ -793,7 +793,7 @@ pub(super) struct KeptDatagram {
 }
 
 /// How often a datagram arrives ([`Sim::carry_by`]).
-#[cfg(all(feature = "push", feature = "udp-listen"))]
+#[cfg(all(feature = "push", feature = "udp-listen", feature = "connectivity"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Carried {
     /// Never.
@@ -809,11 +809,11 @@ pub(super) enum Carried {
 }
 
 /// What a network does with each datagram, by the end that sent it and its bytes.
-#[cfg(all(feature = "push", feature = "udp-listen"))]
+#[cfg(all(feature = "push", feature = "udp-listen", feature = "connectivity"))]
 type Carrier = Box<dyn FnMut(SocketAddr, &[u8]) -> Carried + Send>;
 
 /// The one address a host's datagrams come from ([`Sim::relay`]).
-#[cfg(all(feature = "push", feature = "udp-listen"))]
+#[cfg(all(feature = "push", feature = "udp-listen", feature = "connectivity"))]
 struct Relay {
     host: IpAddr,
     seen: SocketAddr,
@@ -821,7 +821,7 @@ struct Relay {
     behind: Option<SocketAddr>,
 }
 
-#[cfg(all(feature = "push", feature = "udp-listen"))]
+#[cfg(all(feature = "push", feature = "udp-listen", feature = "connectivity"))]
 impl Relay {
     /// The two ends of a datagram `from` sent `to`, as they are past the relay.
     fn carry(&mut self, from: SocketAddr, to: SocketAddr) -> (SocketAddr, SocketAddr) {
@@ -1884,25 +1884,25 @@ impl Net {
         if state.faulted(from, to, bytes) {
             return;
         }
-        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        #[cfg(all(feature = "push", feature = "udp-listen", feature = "connectivity"))]
         let carried = match state.carrier.as_mut() {
             Some(carrier) => carrier(from, bytes),
             None => Carried::Once,
         };
-        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        #[cfg(all(feature = "push", feature = "udp-listen", feature = "connectivity"))]
         match carried {
             Carried::Lost => return,
             Carried::Answered(answer) => return state.arrive(to, from, &answer, 0),
             Carried::Behind(answer) => state.arrive(to, from, &answer, 0),
             Carried::Once | Carried::Twice => {}
         }
-        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        #[cfg(all(feature = "push", feature = "udp-listen", feature = "connectivity"))]
         let (from, to) = match state.relay.as_mut() {
             Some(relay) => relay.carry(from, to),
             None => (from, to),
         };
         state.arrive(from, to, bytes, ahead);
-        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        #[cfg(all(feature = "push", feature = "udp-listen", feature = "connectivity"))]
         if carried == Carried::Twice {
             state.arrive(from, to, bytes, 0);
         }
@@ -6634,7 +6634,7 @@ impl Sim {
 
     /// From now on the network does with each datagram what `carrier` answers to the end that sent
     /// it and its bytes.
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(all(feature = "push", feature = "udp-listen", feature = "connectivity"))]
     pub(super) fn carry_by(
         &self,
         carrier: impl FnMut(SocketAddr, &[u8]) -> Carried + Send + 'static,
@@ -6645,7 +6645,7 @@ impl Sim {
     /// From now on what `host` sends comes from `seen`, whichever of its ports it left, and what is
     /// sent to `seen` goes to the port that sent last, as through a relay with one socket on its far
     /// side.
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(all(feature = "push", feature = "udp-listen", feature = "connectivity"))]
     pub(super) fn relay(&self, host: IpAddr, seen: SocketAddr) {
         self.net.state().relay = Some(Relay {
             host,
