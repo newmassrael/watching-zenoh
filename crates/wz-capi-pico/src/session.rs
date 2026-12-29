@@ -1878,6 +1878,10 @@ pub(crate) enum OpenRefused {
     /// An endpoint the reading refuses (`crate::endpoint::checked`), or more to dial than the
     /// region holds rows for ([`judged_endpoints`]).
     Endpoint(ZResult),
+    /// An endpoint whose link would be opened out of an interface of a name none may have
+    /// ([`judged_interfaces`]), with the slot its links would have.
+    #[cfg(all(unix, feature = "link-udp"))]
+    NoInterface(Option<wz_session_core::link_restriction::LinkSlot>),
     /// More listen locators than the open takes ([`OpenConfig::listens`]): a second, or in a build
     /// with `listen-set` more than the build's `MAX_LISTENS`.
     Listens,
@@ -1949,6 +1953,8 @@ impl OpenRefused {
             #[cfg(not(feature = "multicast-transport"))]
             Self::Group => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             Self::Endpoint(code) => code,
+            #[cfg(all(unix, feature = "link-udp"))]
+            Self::NoInterface(_) => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
             #[cfg(feature = "entity-link-table")]
             Self::LinkSets => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
             #[cfg(feature = "peer-slots")]
@@ -1958,6 +1964,21 @@ impl OpenRefused {
             #[cfg(feature = "gossip")]
             Self::GossipTarget => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         }
+    }
+
+    /// [`Self::code`] as `z_open` answers it, the endpoint that names no interface told beside it:
+    /// its code says a link did not open, and the open leaves no session to ask which.
+    fn answered(self) -> ZResult {
+        #[cfg(all(unix, feature = "link-udp", feature = "call-cause"))]
+        if let Self::NoInterface(slot) = self {
+            use crate::call_cause::{because, Why};
+            use wz_session_core::link::LinkCauseKind;
+            use wz_session_core::link_restriction::LinkSlot;
+            let mut why = Why::of(LinkCauseKind::Endpoint);
+            why.slot = slot.map(LinkSlot::get);
+            return because(self.code(), why);
+        }
+        self.code()
     }
 }
 
@@ -2346,70 +2367,73 @@ fn judge_open<'cfg>(
         |refused| refused
     );
     #[cfg(all(unix, feature = "link-udp"))]
-    if left_to_no_interface(cfg, reading) {
-        cold_path();
-        wz_session_core::diag_warn!("z_open: no interface may have the name its endpoint gives");
-        return Err(OpenRefused::Endpoint(
-            crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
-        ));
-    }
+    or_refuse!(judged_interfaces(cfg, reading), |refused| refused);
     Ok(())
 }
 
-/// Whether a link the session cannot do without is to be opened out of an interface (`#iface=`)
-/// whose name none may have ([`wz_session_core::address_text::may_be_an_interface`]): the group it
-/// joins, or every endpoint it dials where it has nothing else to open. zenoh-pico's open fails as
-/// it binds the socket (`vendor/zenoh-pico/src/link/link.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_FAILED;`), and an open that returns before its links would leave
-/// that to the first step. A link the program's transport carries is named one of the program's
-/// interfaces, which have names of its own.
+/// Refuse the open for an endpoint, whichever the config lists beside it, whose link is to be opened
+/// out of an interface (`#iface=`) of a name none may have
+/// ([`wz_session_core::address_text::may_be_an_interface`]), an empty one among them: no later try
+/// finds such an interface, so neither whether the open goes on past an endpoint it could not open
+/// nor another endpoint of the config changes the answer, as for an endpoint whose text is none
+/// ([`judged_endpoints`]). The code is the one zenoh-pico's open answers as it binds the socket
+/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_TRANSPORT_OPEN_FAILED;`). A name no interface
+/// has now is the link's to wait for. A link the program's transport carries is named one of the
+/// program's interfaces, which have names of its own.
 #[cfg(all(unix, feature = "link-udp"))]
 #[inline(never)]
-fn left_to_no_interface(cfg: &ConfigState, reading: &OpenReading<'_, '_>) -> bool {
-    use wz_session_core::address_text::may_be_an_interface;
-    use wz_session_core::endpoint::Scheme;
+fn judged_interfaces(cfg: &ConfigState, reading: &OpenReading<'_, '_>) -> Result<(), OpenRefused> {
+    use wz_session_core::address_text::{may_be_an_interface, read_ip_addr};
+    use wz_session_core::endpoint::{Scheme, ShownEndpoint};
     use wz_session_core::group_locator::IFACE_KEY;
-    use wz_session_core::locator_grammar::{config_value, endpoint_config};
+    use wz_session_core::link_restriction::LinkSlot;
+    use wz_session_core::locator_grammar::{config_value, endpoint_config, last_config_value};
     let _ = cfg;
     let on_sockets = |endpoint: &str| {
         #[cfg(feature = "app-transport")]
         let programs = cfg.transport.is_some() && rides_transport(cfg, endpoint);
         #[cfg(not(feature = "app-transport"))]
         let programs = false;
-        !programs && read_endpoint(endpoint).scheme == Scheme::Udp
+        !programs && matches!(read_endpoint(endpoint).scheme, Scheme::Udp | Scheme::Reth)
     };
-    let stated = |endpoint| config_value(endpoint_config(endpoint), IFACE_KEY);
-    #[cfg(feature = "multicast-transport")]
-    if let Some(group) = reading.group {
-        use wz_session_core::address_text::read_ip_addr;
-        use wz_session_core::group_locator::read_udp_endpoint;
-        let Ok(read) = read_udp_endpoint(group, PairRule::OF_THE_BUILD) else {
-            return false;
+    let of_none = |endpoint: &str, group: bool| {
+        let config = endpoint_config(endpoint);
+        let stated = if PairRule::OF_THE_BUILD.is_pico() {
+            last_config_value(config, IFACE_KEY)
+        } else {
+            config_value(config, IFACE_KEY)
         };
-        let unnamed = match read.iface() {
+        stated.is_some_and(|name| {
+            let name = name.as_bytes();
             // A group's interface may be named by an address of its own.
-            Some(name) => {
-                read_ip_addr(name.as_bytes()).is_none() && !may_be_an_interface(name.as_bytes())
-            }
-            // An empty name is none, which refuses a group that must name one.
-            None => stated(group).is_some() && reading.policy.get().multicast_link_requires_iface(),
-        };
-        let needed =
-            reading.persistence.listen_exit_on_failure || reading.endpoints.dials.is_empty();
-        return unnamed && needed && on_sockets(group);
+            !may_be_an_interface(name) && !(group && read_ip_addr(name).is_some())
+        }) && on_sockets(endpoint)
+    };
+    let refuse = |slot: Option<LinkSlot>, endpoint: &str| {
+        cold_path();
+        let shown = ShownEndpoint(endpoint);
+        wz_session_core::diag_warn!(
+            "z_open: the endpoint {shown} is refused: no interface may have the name it gives"
+        );
+        Err(OpenRefused::NoInterface(slot))
+    };
+    let endpoints = &*reading.endpoints;
+    for (row, dial) in endpoints.dials.iter().enumerate() {
+        if of_none(dial.written(), false) {
+            return refuse(LinkSlot::dial(row), dial.written());
+        }
+    }
+    if let Some(group) = reading.group.filter(|group| of_none(group, true)) {
+        return refuse(LinkSlot::group(0), group);
     }
     #[cfg(feature = "session-groups")]
-    if crate::session_groups::states_groups(cfg) {
-        return false;
+    for (at, row) in reading.groups().iter().enumerate() {
+        if of_none(&row.endpoint, true) {
+            let slot = crate::session_groups::slot_of(reading.group.is_some(), at);
+            return refuse(slot, &row.endpoint);
+        }
     }
-    let dials = &reading.endpoints.dials;
-    reading.open.listen.is_none()
-        && !dials.is_empty()
-        && dials.iter().all(|row| {
-            let endpoint = row.written();
-            stated(endpoint).is_some_and(|name| !may_be_an_interface(name.as_bytes()))
-                && on_sockets(endpoint)
-        })
+    Ok(())
 }
 
 /// The open's reading of `cfg`: everything `z_open` refuses a config for, judged in the order
@@ -8123,7 +8147,7 @@ unsafe fn place_in<'a>(
         },
         ValuePlace::new(place_within(&mut room.reading)),
     );
-    let mut reading = or_refuse!(read, OpenRefused::code);
+    let mut reading = or_refuse!(read, OpenRefused::answered);
     #[cfg(feature = "log-sink")]
     crate::unread_settings::tell(placed, &reading);
     #[cfg(all(feature = "log-sink", feature = "multi-thread"))]
@@ -12539,11 +12563,72 @@ mod endpoint_refusal_order_tests {
         assert!(apart.is_empty(), "{}", apart.join("\n"));
     }
 
+    /// A group of a name no interface may have is refused by the open beside a listener that opens
+    /// and with no listener the open requires, by its own slot and for its endpoint, as it is alone;
+    /// one of a name an interface may yet have opens beside that listener and waits. Turned red by a
+    /// name judged only where the session has no other link or requires the group, or by an open that
+    /// does not say which endpoint it refused.
+    #[cfg(all(
+        unix,
+        feature = "link-udp",
+        feature = "config-document",
+        feature = "session-groups",
+        feature = "listen-set"
+    ))]
+    #[test]
+    fn an_interface_no_host_may_have_is_refused_beside_a_listener_that_opens() {
+        const GROUP: &str = "udp/224.0.0.224:7447#iface=";
+        let opened = |list: &str| {
+            let text = std::ffi::CString::new(format!(
+                r#"{{ mode: "peer", listen: {{ endpoints: [{list}], exit_on_failure: false }} }}"#
+            ))
+            .expect("the document holds no NUL");
+            answered_by(&[], |config| {
+                // SAFETY: the config the open is about to consume, loaned, and a C string.
+                let told = unsafe {
+                    crate::config_policy::zext_config_apply_document(config, text.as_ptr())
+                };
+                assert_eq!(told, Z_OK, "{text:?}");
+            })
+        };
+        let long = "a".repeat(16);
+        for name in ["", ".", "..", "/", "a/b", " ", "a b", long.as_str()] {
+            for beside in [true, false] {
+                let answer = on_a_kept_port(|port| {
+                    if beside {
+                        opened(&format!(r#""{port}", "{GROUP}{name}""#))
+                    } else {
+                        opened(&format!(r#""{GROUP}{name}""#))
+                    }
+                });
+                let case = format!("{name:?}, beside a listener: {beside}");
+                assert_eq!(answer, Z_ERR_TRANSPORT_OPEN_FAILED, "{case}");
+                #[cfg(feature = "call-cause")]
+                {
+                    use wz_session_core::link::LinkCauseKind;
+                    use wz_session_core::link_restriction::LinkSlot;
+                    let told = crate::call_cause::last();
+                    assert_eq!(told.result, answer, "{case}");
+                    assert_eq!(told.why.kind, LinkCauseKind::Endpoint, "{case}");
+                    assert_eq!(
+                        told.why.slot,
+                        LinkSlot::group(0).map(LinkSlot::get),
+                        "{case}"
+                    );
+                }
+            }
+        }
+        for name in ["fifteen-bytes-0", "veh:icle"] {
+            let answer = on_a_kept_port(|port| opened(&format!(r#""{port}", "{GROUP}{name}""#)));
+            assert_eq!(answer, Z_OK, "CONTROL: {name}");
+        }
+    }
+
     /// The open's reading refuses only what no try could open: a name no interface has now is left
-    /// to the dial and to the join, an address names a group's interface, and a session goes on
-    /// without one endpoint of several, or without a group it was told not to end for. Nothing here
-    /// is opened. Turned red by a name judged where the session has another link, by a length that
-    /// refuses an address, or by a name looked up as the config is read.
+    /// to the dial and to the join, and an address names a group's interface. An endpoint no try
+    /// could open is refused whichever other the session has, by the slot of its row. Nothing here
+    /// is opened. Turned red by a name judged only where the session has no other link, by a length
+    /// that refuses an address, or by a name looked up as the config is read.
     #[cfg(all(unix, feature = "link-udp"))]
     #[test]
     fn a_name_an_interface_may_yet_have_is_left_to_its_link() {
@@ -12565,7 +12650,8 @@ mod endpoint_refusal_order_tests {
         assert_eq!(read(&[dial(NEVER), dial(NEVER)]), REFUSED, "CONTROL: each");
         assert_eq!(read(&[dial("udp/127.0.0.1:7447#iface=absent0")]), None);
         assert_eq!(read(&[dial("udp/127.0.0.1:7447")]), None);
-        assert_eq!(read(&[dial(NEVER), dial(TAKEN)]), None, "one of two");
+        assert_eq!(read(&[dial(NEVER), dial(TAKEN)]), REFUSED, "one of two");
+        assert_eq!(read(&[dial(TAKEN), dial(NEVER)]), REFUSED, "the other");
 
         #[cfg(all(feature = "multicast-transport", feature = "peer"))]
         {
@@ -12589,7 +12675,7 @@ mod endpoint_refusal_order_tests {
                     ])
                 };
                 assert_eq!(beside("true"), REFUSED, "a group the session needs");
-                assert_eq!(beside("false"), None, "one it was told to go on without");
+                assert_eq!(beside("false"), REFUSED, "one it was told to go on without");
             }
         }
     }

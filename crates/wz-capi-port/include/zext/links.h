@@ -868,7 +868,8 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * datagrams the links cannot tell apart (errors.h states which are told
  * apart); with ZEXT_ERR_UNSUPPORTED a loopback stated
  * for a group that rides the program's transport, whose sockets are the
- * program's.
+ * program's; and with ZEXT_ERR_TRANSPORT_OPEN_FAILED a "#iface=" no host may
+ * have (config.h), the group's slot in zext_call_get_cause.
  * Requires: session-groups. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_group(z_loaned_config_t *config, const char *id,
