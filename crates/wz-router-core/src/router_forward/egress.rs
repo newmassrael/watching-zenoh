@@ -1246,9 +1246,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         };
         // A control message gates no face. What it holds back is topology, which every face
         // needs to keep flowing, and two routers that each stopped reading the other because
-        // the other's control lane was full would wait on each other for ever; the age of its
-        // oldest message closes a destination that does not take it (see
-        // [`Self::sweep_egress`]), which is what bounds it.
+        // the other's control lane was full would wait on each other for ever; a
+        // destination whose peer takes nothing is closed (see [`Self::sweep_egress`]), which is
+        // what bounds it.
         if lane == Lane::Control {
             return false;
         }
