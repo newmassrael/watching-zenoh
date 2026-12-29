@@ -19620,7 +19620,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
             addr_of_mut!((*at).program_drive).write(ProgramDrive::new(program_drives));
             #[cfg(feature = "call-cause")]
-            addr_of_mut!((*at).last_end).write(wz_session_core::write_failure::LastEnd::NONE);
+            addr_of_mut!((*at).last_end).write(wz_session_core::write_failure::LastEnd::none());
             seat::ReaderSeat::init_at(NonNull::new_unchecked(addr_of_mut!((*at).seat)), reader_own);
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).sole_reader).write(sole_reader);
@@ -27122,11 +27122,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             },
             #[cfg(wz_owes_answers)]
-            &|faces| self.puts_looked(faces),
-            #[cfg(wz_owes_answers)]
-            &|faces, at_once| self.ask_puts(faces, at_once),
-            #[cfg(wz_owes_answers)]
-            &|faces, sender| self.leave_puts(faces, sender),
+            answered::FacesAsked {
+                looked: &|faces| self.puts_looked(faces),
+                ask: &|faces, at_once| self.ask_puts(faces, at_once),
+                leave: &|faces, sender| self.leave_puts(faces, sender),
+            },
             #[cfg(wz_owes_answers)]
             &wz_capi_port::LinkAsk {
                 over: &|generation, rid| !self.answers(wz_capi_port::QueryRow { generation, rid }),

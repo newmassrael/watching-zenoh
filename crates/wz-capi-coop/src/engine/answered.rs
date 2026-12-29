@@ -61,6 +61,18 @@ pub(super) type WaitedRows =
 #[cfg(wz_owes_answers)]
 type PutStands = wz_session_core::after_answer::PutStands<{ crate::arena::FACE_SLOT_WORDS }>;
 
+/// What a run asks of the faces its puts stand on.
+#[cfg(wz_owes_answers)]
+#[derive(Clone, Copy)]
+pub(super) struct FacesAsked<'a> {
+    /// Whether each was looked at since `ask` named it.
+    pub(super) looked: &'a dyn Fn(&PutFaces) -> bool,
+    /// Bring a look at each: at once, whatever room its link has, or as it has room.
+    pub(super) ask: &'a dyn Fn(&PutFaces, bool),
+    /// Give up the chain each may keep of a put that is not made again, its sender the number.
+    pub(super) leave: &'a dyn Fn(&PutFaces, u64),
+}
+
 /// The faces a put waits for to come again, the set a write names of them.
 #[cfg(wz_owes_answers)]
 pub(super) type PutFaces = wz_session_core::handed::FaceSlots<{ crate::arena::FACE_SLOT_WORDS }>;
@@ -289,12 +301,12 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         &self,
         over: &dyn Fn(bool, QueryRow) -> bool,
         call: &dyn Fn(AfterRun),
-        #[cfg(wz_owes_answers)] looked: &dyn Fn(&PutFaces) -> bool,
-        #[cfg(wz_owes_answers)] ask: &dyn Fn(&PutFaces, bool),
-        #[cfg(wz_owes_answers)] leave: &dyn Fn(&PutFaces, u64),
+        #[cfg(wz_owes_answers)] asks: FacesAsked<'_>,
         #[cfg(wz_owes_answers)] link: &LinkAsk<'_>,
         quiet: bool,
     ) {
+        #[cfg(wz_owes_answers)]
+        let FacesAsked { looked, ask, leave } = asks;
         #[cfg(wz_owes_answers)]
         let (mut left, mut rests) = (MOST_PUTS, false);
         #[cfg(wz_owes_answers)]
@@ -329,7 +341,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             let links = taken.is_none() && nodes.stands_for_links();
             drop(nodes);
             #[cfg(wz_owes_answers)]
-            if links && self.run_a_link(link, call, ask, leave, &mut left) {
+            if links && self.run_a_link(link, call, asks, &mut left) {
                 continue;
             }
             let Some(after) = taken else {
@@ -396,8 +408,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         &self,
         link: &LinkAsk<'_>,
         call: &dyn Fn(AfterRun),
-        ask: &dyn Fn(&PutFaces, bool),
-        leave: &dyn Fn(&PutFaces, u64),
+        FacesAsked { ask, leave, .. }: FacesAsked<'_>,
         left: &mut u32,
     ) -> bool {
         let mut nodes = self.nodes.lock();
@@ -846,8 +857,11 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                         lost: &|_, _, _| {},
                     },
                     &Abi::run_after,
-                    &|_, _| {},
-                    &|_, _| {},
+                    FacesAsked {
+                        looked: &|_| true,
+                        ask: &|_, _| {},
+                        leave: &|_, _| {},
+                    },
                     &mut 0,
                 ) {
                     continue;
@@ -915,11 +929,11 @@ mod tests {
                 over,
                 &PortCallbacks::run_after,
                 #[cfg(wz_owes_answers)]
-                &|_| true,
-                #[cfg(wz_owes_answers)]
-                &|_, _| unreachable!("no run of the table puts"),
-                #[cfg(wz_owes_answers)]
-                &|_, _| unreachable!("no run of the table puts"),
+                FacesAsked {
+                    looked: &|_| true,
+                    ask: &|_, _| unreachable!("no run of the table puts"),
+                    leave: &|_, _| unreachable!("no run of the table puts"),
+                },
                 #[cfg(wz_owes_answers)]
                 &LinkAsk {
                     over: &|_, _| unreachable!("no node stands for a link"),
@@ -993,11 +1007,11 @@ mod tests {
                 &|room, _| room && came,
                 &PortCallbacks::run_after,
                 #[cfg(wz_owes_answers)]
-                &|_| true,
-                #[cfg(wz_owes_answers)]
-                &|_, _| unreachable!("no run of the table puts"),
-                #[cfg(wz_owes_answers)]
-                &|_, _| unreachable!("no run of the table puts"),
+                FacesAsked {
+                    looked: &|_| true,
+                    ask: &|_, _| unreachable!("no run of the table puts"),
+                    leave: &|_, _| unreachable!("no run of the table puts"),
+                },
                 #[cfg(wz_owes_answers)]
                 &LinkAsk {
                     over: &|_, _| unreachable!("no node stands for a link"),
@@ -1085,15 +1099,17 @@ mod tests {
             table.run(
                 &|_, _| false,
                 &PortCallbacks::run_after,
-                &|_| true,
-                &|faces, at_once| {
-                    assert!(at_once, "no put waits for room");
-                    let both = faces.contains(3) && faces.contains(4);
-                    assert!(both && faces.len() == 2, "a look for each that is due");
-                    assert!(!table.nodes.lock().puts_now(), "the run is over");
-                    asked.set(asked.get() + 1);
+                FacesAsked {
+                    looked: &|_| true,
+                    ask: &|faces, at_once| {
+                        assert!(at_once, "no put waits for room");
+                        let both = faces.contains(3) && faces.contains(4);
+                        assert!(both && faces.len() == 2, "a look for each that is due");
+                        assert!(!table.nodes.lock().puts_now(), "the run is over");
+                        asked.set(asked.get() + 1);
+                    },
+                    leave: &|_, _| unreachable!("no link keeps a put"),
                 },
-                &|_, _| unreachable!("no link keeps a put"),
                 &LinkAsk {
                     over: &|_, _| false,
                     stands: &|_, _| !gone,
@@ -1173,13 +1189,15 @@ mod tests {
             table.run(
                 &|room, _| !room,
                 &PortCallbacks::run_after,
-                &|_| true,
-                &|faces, at_once| {
-                    assert!(at_once && faces.contains(3) && faces.len() == 1);
-                    assert!(!table.nodes.lock().puts_now(), "the run is over");
-                    asked.set(asked.get() + 1);
+                FacesAsked {
+                    looked: &|_| true,
+                    ask: &|faces, at_once| {
+                        assert!(at_once && faces.contains(3) && faces.len() == 1);
+                        assert!(!table.nodes.lock().puts_now(), "the run is over");
+                        asked.set(asked.get() + 1);
+                    },
+                    leave: &|_, _| unreachable!("no link keeps a put"),
                 },
-                &|_, _| unreachable!("no link keeps a put"),
                 &LinkAsk {
                     over: &|_, _| unreachable!("no node stands for a link"),
                     stands: &|place, generation| !gone && (place, generation) == (3, 1),
@@ -1240,9 +1258,11 @@ mod tests {
             table.run(
                 &|room, row| !room && row == ROW,
                 &PortCallbacks::run_after,
-                &|_| true,
-                &|_, _| {},
-                &|_, _| unreachable!("no link keeps a put"),
+                FacesAsked {
+                    looked: &|_| true,
+                    ask: &|_, _| {},
+                    leave: &|_, _| unreachable!("no link keeps a put"),
+                },
                 &LinkAsk {
                     over: &|_, _| false,
                     stands: &|_, _| true,
@@ -1356,9 +1376,11 @@ mod tests {
                 table.run(
                     &|room, row| !room && row == ROW && ended.load(Ordering::SeqCst),
                     &PortCallbacks::run_after,
-                    &|_| true,
-                    &|_, _| {},
-                    &|_, _| unreachable!("no link keeps a put"),
+                    FacesAsked {
+                        looked: &|_| true,
+                        ask: &|_, _| {},
+                        leave: &|_, _| unreachable!("no link keeps a put"),
+                    },
                     &LinkAsk {
                         over: &|_, _| false,
                         stands: &|_, _| true,

@@ -18,6 +18,8 @@ use std::sync::Mutex;
 
 use wz_capi_pico::{ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY};
 use wz_host_test_support::kept_port::KeptPort;
+#[cfg(all(feature = "connectivity", feature = "config-policy"))]
+use wz_host_test_support::socket_place::datagram_port_on_every_address;
 use wz_host_test_support::socket_place::{datagram_port_at, own_address};
 
 use crate::links::program_time::ProgramTime;
@@ -147,24 +149,34 @@ fn a_dialled_link_names_the_address_it_sends_from() {
     assert_eq!(own, seen, "one end, one name");
 }
 
-/// A session listening on every address of the host for `scheme` links, and its port: one the kernel
-/// had free, which the open itself claims, so a port another took meanwhile is asked for again.
-#[cfg(feature = "connectivity")]
-fn listening_everywhere(time: &ProgramTime, endpoint: &dyn Fn(&str) -> String) -> (Opened, u16) {
-    use std::net::{Ipv4Addr, UdpSocket};
-    wz_host_test_support::stall::until("a listener on every address", || {
-        let free = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("a free port");
-        let port = free.local_addr().expect("its port").port();
-        drop(free);
-        let listen = endpoint(&format!("0.0.0.0:{port}"));
-        let session = open(time, &[(Z_CONFIG_LISTEN_KEY, &listen)]).ok()?;
-        Some((session, port))
-    })
+/// The endpoint of one kind of link at an address.
+#[cfg(all(feature = "connectivity", feature = "config-policy"))]
+type Endpoint<'a> = &'a dyn Fn(&str) -> String;
+
+/// A session listening on every address of the host at `endpoint`, on a port the kernel chose, and
+/// that port.
+#[cfg(all(feature = "connectivity", feature = "config-policy"))]
+fn listening_everywhere(time: &ProgramTime, endpoint: Endpoint<'_>) -> (Opened, u16) {
+    let mut cfg = config(
+        time,
+        &[(Z_CONFIG_LISTEN_KEY, value(&endpoint("0.0.0.0:0")))],
+    );
+    // SAFETY: the config made above, and C strings.
+    let stated = unsafe {
+        wz_capi_pico::config_policy::zext_config_set_policy(
+            wz_capi_pico::z_config_loan_mut(&mut cfg),
+            c"listen-port-zero".as_ptr(),
+            c"on".as_ptr(),
+        )
+    };
+    assert_eq!(stated, wz_capi_pico::Z_OK, "a port of 0 is listened on");
+    let session = Opened::of(cfg, "the listener on every address");
+    (session, datagram_port_on_every_address())
 }
 
 /// The addresses of the loopback a dial of this host reaches: one its routes answer from, and, where
 /// the host's loopback is the whole of `127.0.0.0/8`, one they do not.
-#[cfg(feature = "connectivity")]
+#[cfg(all(feature = "connectivity", feature = "config-policy"))]
 const REACHED: &[&str] = if cfg!(target_os = "macos") {
     &["127.0.0.1"]
 } else {
@@ -176,14 +188,14 @@ const REACHED: &[&str] = if cfg!(target_os = "macos") {
 /// messages went each way; and they answer from there, so a dial of an address the host's routes
 /// would not answer from opens and carries. Turned red by a listener's link that names the end its
 /// socket is bound to, `0.0.0.0`, or one that leaves the source of what it sends to the routes.
-#[cfg(feature = "connectivity")]
+#[cfg(all(feature = "connectivity", feature = "config-policy"))]
 #[test]
 fn a_link_accepted_on_every_address_names_the_one_its_dial_reached() {
     let _program = crate::programs::admit();
     let time = ProgramTime::new();
     let plain = |at: &str| format!("udp/{at}");
     let sealed = |at: &str| keyed(at, KEY);
-    let kinds: [(&str, &dyn Fn(&str) -> String); 2] = [("udp", &plain), ("dtls", &sealed)];
+    let kinds: [(&str, Endpoint<'_>); 2] = [("udp", &plain), ("dtls", &sealed)];
     let cases = kinds
         .into_iter()
         .flat_map(|(scheme, endpoint)| REACHED.iter().map(move |host| (scheme, endpoint, host)));
