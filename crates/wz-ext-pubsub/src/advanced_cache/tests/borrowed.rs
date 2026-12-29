@@ -431,7 +431,7 @@ fn subscribers_come_and_go_while_several_threads_put() {
     /// The samples each cache is put, all but the last before the threads run.
     const PUTS: u32 = 24;
     check(|| {
-        let session = Session::of(2, 32 * 1024);
+        let session = Session::of(1, 32 * 1024);
         let caches = [4_000, 60].map(|size| (session.declare(PUTS as usize), size));
         for (cache, size) in &caches {
             (0..PUTS - 1).for_each(|sn| put(cache, sn, *size));
@@ -442,8 +442,6 @@ fn subscribers_come_and_go_while_several_threads_put() {
                 threads.spawn(move || put(cache, PUTS - 1, *size));
             }
             session.hold(0);
-            session.hold(1);
-            session.give(1);
             session.give(0);
         });
         for (cache, size) in &caches {

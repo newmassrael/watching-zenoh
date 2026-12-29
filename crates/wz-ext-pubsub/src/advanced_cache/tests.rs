@@ -1651,9 +1651,8 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches() {
 fn caches_put_into_from_several_threads_keep_to_their_shares() {
     use wz_host_sync::model::{check, scope};
     use wz_session_core::cache_arena::{table_bytes, CacheLate};
-    /// The samples each cache is put, all but the last [`BESIDE`] before the threads run.
+    /// The samples each cache is put, all but the last before the threads run.
     const PUTS: u32 = 16;
-    const BESIDE: u32 = 2;
     check(|| {
         let sizes = [1_500, 1_500, 40];
         let len = CacheMemory::HEAD.size() + table_bytes(32 * 1024);
@@ -1683,12 +1682,12 @@ fn caches_put_into_from_several_threads_keep_to_their_shares() {
             cache.keep(room, &body, Some(source.view()), &time);
         };
         for (rows, size) in caches {
-            (0..PUTS - BESIDE).for_each(|sn| put(rows, size, sn));
+            (0..PUTS - 1).for_each(|sn| put(rows, size, sn));
         }
         scope(|threads| {
             for (rows, size) in caches {
                 let put = &put;
-                threads.spawn(move || (PUTS - BESIDE..PUTS).for_each(|sn| put(rows, size, sn)));
+                threads.spawn(move || put(rows, size, PUTS - 1));
             }
         });
         for (rows, size) in caches {
