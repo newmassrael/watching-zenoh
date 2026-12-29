@@ -337,6 +337,25 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.stream_socket().peer_counts()
     }
 
+    // The peer's end, read here, is read again by the close's turns; what the stack counts of it is
+    // read once, so its first turn tells what moved since and not that it was first asked.
+    pub(crate) fn silent_for(&self, silent_us: u64) {
+        let Some(state) = self.stream() else {
+            return;
+        };
+        let Some(mut reading) = self.free_reading() else {
+            return;
+        };
+        let tx = self.tx.hold();
+        if self.read_peer(reading.right.lend()) != PeerRead::Quiet {
+            return;
+        }
+        if let Some(counts) = self.stream_socket().peer_counts() {
+            state.counted(&tx, counts);
+            state.silent_for(&tx, silent_us);
+        }
+    }
+
     // A send half another holder has is that holder's to tell of as it lets go. One that is free
     // answers what its last holder found of the ring as it let go, read with no hold of it: what
     // a send left owed is known where it wrote, as a write under a transmit lock knows it.
