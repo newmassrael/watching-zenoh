@@ -74,7 +74,9 @@ use wz_capi_pico::{
     z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_FRAME, T_MID_INIT, T_MID_KEEP_ALIVE, T_MID_OPEN};
+use wz_codecs::wire_const::{
+    T_MID_CLOSE, T_MID_FRAGMENT, T_MID_FRAME, T_MID_INIT, T_MID_KEEP_ALIVE, T_MID_OPEN,
+};
 use wz_host_test_support::{child_test, ran_alone};
 use wz_session_core::caps;
 
@@ -646,8 +648,8 @@ struct Dialled {
     sent: [Batches; 2],
     /// The listening side's answer to the open reached the dialling side.
     answered: bool,
-    /// The dialling side sent a message past the handshake: its session has read the answer, and
-    /// the link stands for it.
+    /// The dialling side sent a frame or a fragment of one: the link stands for its session. A
+    /// KeepAlive says less, as the link's own drive sends one before the session holds the link.
     spoke: bool,
     /// The pair was cut or closed, or an end said its Close.
     over: bool,
@@ -676,9 +678,8 @@ impl Dialled {
     fn sent(&mut self, shape: Shape, side: Side, bytes: &[u8]) {
         let mut reader = self.sent[side.index()];
         reader.read(shape, bytes, |message, whole| {
-            self.spoke |= side == Side::Dialling
-                && whole
-                && !matches!(message, T_MID_INIT | T_MID_OPEN | T_MID_CLOSE);
+            self.spoke |=
+                side == Side::Dialling && whole && matches!(message, T_MID_FRAME | T_MID_FRAGMENT);
         });
         self.sent[side.index()] = reader;
     }
@@ -2635,10 +2636,10 @@ fn a_refusal_is_explained_by_its_cause_alone() {
 
 /// The run's reading of a dialled link, from the bytes that cross the pipe: it was answered once
 /// the listening side's whole answer to the open reached the dialling side, it stands once the
-/// dialling side sent a whole message past its handshake, and it is over as soon as either side
-/// offers its Close, in both shapes. Turned red by a batch read as begun where only its length
-/// or a part of it crossed, by a handshake read as the session's word that its link stands, or by
-/// a Close that ends the link only once it was taken.
+/// dialling side sent a whole frame or fragment, and it is over as soon as either side offers its
+/// Close, in both shapes. Turned red by a batch read as begun where only its length or a part of
+/// it crossed, by a handshake or a KeepAlive read as the session's word that its link stands, or
+/// by a Close that ends the link only once it was taken.
 #[test]
 #[ignore = "read with the storms it judges; Layer S runs via --ignored"]
 fn a_dialled_link_is_read_by_what_crossed_the_pipe() {
@@ -2673,7 +2674,16 @@ fn a_dialled_link_is_read_by_what_crossed_the_pipe() {
         link.sent(shape, Side::Listening, &batch(shape, T_MID_FRAME));
         assert!(!link.spoke, "the other end's word is not the dialler's");
         link.sent(shape, Side::Dialling, &batch(shape, T_MID_KEEP_ALIVE));
-        assert_eq!(marks(&link), (true, true, false), "stands: {shape:?}");
+        assert!(
+            !link.spoke,
+            "a KeepAlive is the link's word, not its session's"
+        );
+        for message in [T_MID_FRAME, T_MID_FRAGMENT] {
+            let mut link = link;
+            link.sent(shape, Side::Dialling, &batch(shape, message));
+            assert_eq!(marks(&link), (true, true, false), "stands: {shape:?}");
+        }
+        link.sent(shape, Side::Dialling, &batch(shape, T_MID_FRAME));
         link.offered(shape, Side::Dialling, &batch(shape, T_MID_FRAME));
         assert!(!link.over, "a frame ends no link: {shape:?}");
         for side in [Side::Listening, Side::Dialling] {
