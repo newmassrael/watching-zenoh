@@ -3301,14 +3301,14 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// face's peer and the session's own under one lookup of the face, as its dispatch reads it
     /// (`Self::pin_request`): what a Request the reader keeps for its dispatch later is kept under
     /// (`parked`), so no declaration the peer makes or lets go of meanwhile names it another way.
-    /// `None` for a record that is no Request, a key that does not resolve or is past the bound,
-    /// and a face the face table no longer holds: those the dispatch answers as they come.
+    /// `None` for a record that is no Request, a key that does not resolve or that `room` is too
+    /// short for, and a face the face table no longer holds.
     #[cfg(wz_owes_answers)]
     pub(super) fn request_key<'k, 'f: 'k>(
         &'k mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, 'f>,
-        room: &'k mut wz_session_core::wireexpr_resolve::KeyexprBuf,
+        room: wz_session_core::wireexpr_resolve::KeyexprOut<'k>,
     ) -> Option<&'k str> {
         let (_, key) = record.request_key()?;
         let looked = face_set(
@@ -3323,7 +3323,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             .subscribers()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
-        key.resolve(spaces, room.into()).ok().flatten()
+        key.resolve(spaces, room).ok().flatten()
     }
 
     /// The key the record of face `face` whose facts are `facts` names, read over the aliases of
