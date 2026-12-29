@@ -4204,7 +4204,8 @@ fn an_answer_takes_no_slot_of_the_plans() {
 /// room is written once the link reads again, and every reply reaches the router, the Final after
 /// them. CONTROL: a reply waited for room (what was set beside the wait ran), the session free in
 /// that wait. Turned red by an answer that gives up a reply its link had no room for where its
-/// writer waits for room (`Session::answer_on`), or by one that holds the session across its wait.
+/// writer waits for room (`Session::answer_on`), by one that holds the session across its wait, or by
+/// one its link took counted lost all the same (`SendWait::says_no_leg`).
 #[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
 #[test]
 fn a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held() {
@@ -4279,6 +4280,12 @@ fn a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held() {
             "every reply reaches the router, the Final after them (seed {seed:#x})"
         );
         assert_eq!(engine.replies_unheld(), 0, "no reply was refused");
+        #[cfg(feature = "session-counts")]
+        assert_eq!(
+            wz_capi_port::SessionApi::session_counts(&*engine).map(|counts| counts.messages_lost),
+            Some(0),
+            "nor lost (seed {seed:#x})"
+        );
     });
 }
 

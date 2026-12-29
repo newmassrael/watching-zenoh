@@ -99,6 +99,14 @@ fn asked(sim: &Sim, engine: &EngineHold<IpEngine>, router: &StandIn, told: &Told
     began
 }
 
+/// The messages the session counts lost by its links.
+#[cfg(feature = "session-counts")]
+fn lost(engine: &EngineHold<IpEngine>) -> u64 {
+    wz_capi_port::SessionApi::session_counts(&**engine)
+        .expect("an open session reads its counts")
+        .messages_lost
+}
+
 /// The payloads the router was told for the query, in the order they came.
 fn heard(router: &StandIn) -> Vec<Vec<u8>> {
     router.seen(|s| {
@@ -117,7 +125,8 @@ fn takes_a_write_a_wait() {
 /// the link takes all it is given from the first wait on or one write in each: every one is told sent,
 /// and the router hears each once, whole and in its order, the Final after them. The CONTROL is that a
 /// wait was made. Turned red by a reply refused where the session has no place to hold it
-/// (`Session::reply_lacks_room`), or by one begun again from its first fragment on each pass.
+/// (`Session::reply_lacks_room`), by one begun again from its first fragment on each pass, or by one
+/// its link took counted lost all the same (`SendWait::says_no_leg`).
 #[test]
 fn replies_made_in_a_callback_wait_for_their_links_room() {
     let gives: [fn(); 2] = [|| room_again(STAND_IN_AT), takes_a_write_a_wait];
@@ -139,6 +148,8 @@ fn replies_made_in_a_callback_wait_for_their_links_room() {
             let told: Vec<_> = told.lock().unwrap().iter().map(|(came, _)| *came).collect();
             assert_eq!(told, [Ok(()); REPLIES as usize], "seed {seed:#x}");
             assert_eq!(engine.replies_unheld(), 0, "none was refused");
+            #[cfg(feature = "session-counts")]
+            assert_eq!(lost(&engine), 0, "a link took each, seed {seed:#x}");
             assert_eq!(heard_of(&router, RID), (usize::from(REPLIES), 0, 1));
             let sent = (0..REPLIES).map(|number| vec![number; LONG]);
             assert!(heard(&router).into_iter().eq(sent), "seed {seed:#x}");
