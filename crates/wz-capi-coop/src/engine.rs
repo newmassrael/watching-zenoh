@@ -29939,16 +29939,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         retraction: Option<RetractionKey>,
         order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
+        // The policy is fixed for the session's life, so it is read under a hold of its own; a
+        // closed session refuses the declaration below whatever its key is stated as.
+        let keys = self.live().map_or_else(Default::default, |core| {
+            core.0.engine.policy.entity_key_declaration()
+        });
+        let stated = KeyStated::ruled(keys, order.kind(), wire.declared(), retraction.is_some());
         // A kind this build keeps no row of leaves the place empty, which the tables refuse.
         let mut place = built_ask::<Abi>(order);
-        self.declare_row(
-            keyexpr,
-            KeyStated::on_callers(wire.declared(), retraction.is_some()),
-            links,
-            RowAsk::Listener(&mut place),
-        )
-        .map(|(id, _)| Declared { id })
-        .map_err(declined)
+        self.declare_row(keyexpr, stated, links, RowAsk::Listener(&mut place))
+            .map(|(id, _)| Declared { id })
+            .map_err(declined)
     }
 
     /// The session's [`SessionApi::filter_key_loan`].

@@ -34,7 +34,6 @@
 
 use std::sync::Arc;
 
-use wz_capi_port::WireKey;
 use wz_capi_port::{EntityRow, ListenerAsk, LivelinessSink, Refusal};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::link_restriction::LinkRestriction;
@@ -223,7 +222,8 @@ pub(crate) unsafe fn declare_token_on(
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
             &ke,
-            WireKey::literal(),
+            // SAFETY: the caller's contract for `key_expr`, already read above.
+            unsafe { crate::keyexpr::keyexpr_wire(key_expr, &engine) },
             links,
             None,
             ListenerAsk::token(()),
@@ -425,7 +425,8 @@ pub(crate) unsafe fn declare_subscriber_on(
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
             ke,
-            WireKey::literal(),
+            // SAFETY: the caller's contract for `key_expr`, already read above.
+            unsafe { crate::keyexpr::keyexpr_wire(key_expr, &engine) },
             links,
             None,
             ListenerAsk::liveliness_subscriber(history, sink),

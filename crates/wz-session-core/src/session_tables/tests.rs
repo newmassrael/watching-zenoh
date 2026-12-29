@@ -20480,6 +20480,56 @@ fn each_value_of_entity_key_declaration_gives_each_kind_its_librarys_rule() {
     }
 }
 
+/// A key an entity's caller names by its text is stated as `entity-key-declaration` rules under
+/// `zenoh`: a subscriber's and a queryable's declared to its first wild chunk and announced on
+/// that, a token's and a liveliness subscriber's announced as handed with nothing declared; under
+/// `zenoh-pico`, and where the caller names a declaration of its own, it goes as the caller named
+/// it. Turned red by the rule of the policy left out of any of them (`KeyStated::ruled`).
+#[test]
+fn a_key_named_by_its_text_is_stated_as_the_policy_rules() {
+    use crate::limit_binding::Quota;
+    use crate::policy::EntityKeyDeclaration::{Zenoh, ZenohPico};
+    use crate::row_callback::ListenerKind::{Queries, Samples, Token, Tokens};
+    use crate::session_tables::own_key::{KeyStated, OwnPrefix};
+    let text = KeyexprRef::by_id(0);
+    for kind in [Samples, Queries, Token, Tokens] {
+        for retracts in [false, true] {
+            let by_text = KeyStated::ruled(Zenoh, kind, text, retracts);
+            let on_callers = KeyStated::on_callers(text, retracts);
+            if matches!(kind, Samples | Queries) {
+                assert_eq!(
+                    by_text,
+                    KeyStated {
+                        cut: OwnPrefix::NonWild,
+                        announced: false,
+                        ..on_callers
+                    },
+                    "{kind:?}"
+                );
+                let cut = by_text
+                    .cut("demo/a/**", Quota::UNBOUNDED)
+                    .expect("no key is past this bound");
+                assert_eq!((cut.prefix, cut.named), ("demo/a", None), "{kind:?}");
+            } else {
+                assert_eq!(by_text, on_callers, "{kind:?}");
+            }
+            assert_eq!(
+                KeyStated::ruled(ZenohPico, kind, text, retracts),
+                on_callers,
+                "{kind:?}"
+            );
+            let named = KeyexprRef::by_id(7);
+            for value in [Zenoh, ZenohPico] {
+                assert_eq!(
+                    KeyStated::ruled(value, kind, named, retracts),
+                    KeyStated::on_callers(named, retracts),
+                    "{value:?} {kind:?}"
+                );
+            }
+        }
+    }
+}
+
 /// What an entity's retraction names beside its id is read off its kind: a token's names its key
 /// as its announcement does, a liveliness subscriber's and a write filter's their id alone, a
 /// subscriber's and a queryable's their key; an order of a kind this build keeps no row of is
