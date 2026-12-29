@@ -201,6 +201,34 @@ struct Slot<const WORDS: usize> {
     reached: [Wide; WORDS],
 }
 
+/// What is said of the filters' places beside their slots, `SET` words of a bit a place each: of the
+/// first filters in the puts ([`HeldPuts`]), of the others with the slots ([`PutSlots`]).
+#[repr(C)]
+struct Marks<const SET: usize> {
+    /// The places whose slot keeps a put. A place is marked once its slot was written.
+    kept: [AtomicU32; SET],
+    /// The places whose key the links name by no one id ([`HeldPuts::name_apart`]), read and
+    /// written under the session's lock alone.
+    apart: [AtomicU32; SET],
+}
+
+impl<const SET: usize> Marks<SET> {
+    /// No place marked.
+    const fn new() -> Self {
+        Self {
+            kept: [const { AtomicU32::new(0) }; SET],
+            apart: [const { AtomicU32::new(0) }; SET],
+        }
+    }
+
+    /// Mark no place, a word that marks none stored nowhere.
+    fn clear(&self) {
+        for word in self.kept.iter().chain(&self.apart) {
+            set_mark_word(word, 0);
+        }
+    }
+}
+
 /// The put each write filter's plan prepared, a slot a row, `WORDS` the words of a set of the
 /// session's faces. A take keeps one under the session's lock, and a put reads one under none: the
 /// one word `turn` is odd while a slot is written and moves with every keep, so a read that finds
@@ -218,13 +246,9 @@ struct Slot<const WORDS: usize> {
 /// until a put is kept.
 #[repr(C)]
 pub struct HeldPuts<const WORDS: usize, S = PutSlots<WORDS>> {
-    /// The places whose slot keeps a put. A place is marked once its slot was written.
-    kept: [AtomicU32; NEAR_SET],
+    marks: Marks<NEAR_SET>,
     /// Odd while a slot is written, and two more after each keep.
     turn: AtomicU32,
-    /// The places whose key the links name by no one id ([`Self::name_apart`]), read and written
-    /// under the session's lock alone.
-    apart: [AtomicU32; NEAR_SET],
     /// Whether a mark of either set was put in past the first filters' since the last forget.
     past: [AtomicU32; PAST],
     slots: S,
@@ -234,8 +258,7 @@ pub struct HeldPuts<const WORDS: usize, S = PutSlots<WORDS>> {
 /// its place is marked ([`HeldPuts`]), after the marks of the filters past the first ones.
 #[repr(C)]
 pub struct PutSlots<const WORDS: usize> {
-    kept: [AtomicU32; FAR_SET],
-    apart: [AtomicU32; FAR_SET],
+    marks: Marks<FAR_SET>,
     slots: [MaybeUninit<Slot<WORDS>>; FILTER_ROWS],
 }
 
@@ -249,8 +272,7 @@ impl<const WORDS: usize> PutSlots<WORDS> {
         // Zero and not left as they lie: the model checker reads what a word holds before the
         // first store of it.
         Self {
-            kept: [const { AtomicU32::new(0) }; FAR_SET],
-            apart: [const { AtomicU32::new(0) }; FAR_SET],
+            marks: Marks::new(),
             slots: [const { MaybeUninit::zeroed() }; FILTER_ROWS],
         }
     }
@@ -286,9 +308,8 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
     /// No put kept, over slots of its own.
     pub const fn new() -> Self {
         Self {
-            kept: [const { AtomicU32::new(0) }; NEAR_SET],
+            marks: Marks::new(),
             turn: AtomicU32::new(0),
-            apart: [const { AtomicU32::new(0) }; NEAR_SET],
             past: [const { AtomicU32::new(0) }; PAST],
             slots: PutSlots::new(),
         }
@@ -314,17 +335,27 @@ impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
         self.slots.borrow()
     }
 
+    /// Word `on` of the places whose slot keeps a put.
+    #[inline(always)]
+    fn kept_word(&self, on: usize) -> Option<&AtomicU32> {
+        word_in(&self.marks.kept, || &self.apart_from_here().marks.kept, on)
+    }
+
     /// Whether the slot at place `at` keeps a put, its mark read with `order`.
     #[inline(always)]
     fn keeps(&self, at: usize, order: Ordering) -> bool {
         let (on, bit) = place_bit(at);
-        word_in(&self.kept, || &self.apart_from_here().kept, on)
+        self.kept_word(on)
             .is_some_and(|word| word.load(order) & bit != 0)
     }
 
     /// Word `on` of the places named apart.
     fn apart_word(&self, on: usize) -> Option<&AtomicU32> {
-        word_in(&self.apart, || &self.apart_from_here().apart, on)
+        word_in(
+            &self.marks.apart,
+            || &self.apart_from_here().marks.apart,
+            on,
+        )
     }
 
     /// Put place `bit` of `word`, word `on` of its set, in the set, stored with `order`. Under the
@@ -390,8 +421,7 @@ impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
             word.store(held.get(at).copied().unwrap_or(0));
         }
         let (on, bit) = place_bit(at);
-        let word = word_in(&self.kept, || &self.apart_from_here().kept, on);
-        self.mark(word, on, bit, Ordering::Release);
+        self.mark(self.kept_word(on), on, bit, Ordering::Release);
         self.turn.store(turn.wrapping_add(2), Ordering::Release);
     }
 
@@ -449,14 +479,9 @@ impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
     /// plan stands on, a row's way or its node, or a verdict moved. Under the session's lock, before
     /// it is let go of.
     pub fn forget_all(&self) {
-        for word in self.kept.iter().chain(&self.apart) {
-            set_mark_word(word, 0);
-        }
+        self.marks.clear();
         if names_past(&self.past) {
-            let far = self.apart_from_here();
-            for word in far.kept.iter().chain(&far.apart) {
-                set_mark_word(word, 0);
-            }
+            self.apart_from_here().marks.clear();
             say_past(&self.past, false);
         }
     }
@@ -794,8 +819,8 @@ mod tests {
             puts.name_apart(last);
             assert!(puts.read(last, false).is_some(), "the put kept is read");
             assert!(puts.named_apart(last));
-            assert_eq!(near(&puts.kept), FAR_ROWS == 0);
-            assert_eq!(near(&puts.apart), FAR_ROWS == 0);
+            assert_eq!(near(&puts.marks.kept), FAR_ROWS == 0);
+            assert_eq!(near(&puts.marks.apart), FAR_ROWS == 0);
             puts.forget_all();
             assert!(!puts.marked(last) && !puts.named_apart(last), "forgotten");
             assert!(puts.read(last, false).is_none());
@@ -831,9 +856,8 @@ mod tests {
     fn the_marks_lie_before_the_slots() {
         type Puts = HeldPuts<WORDS>;
         let slots = core::mem::offset_of!(Puts, slots);
-        assert!(core::mem::offset_of!(Puts, kept) < slots);
+        assert!(core::mem::offset_of!(Puts, marks) < slots);
         assert!(core::mem::offset_of!(Puts, turn) < slots);
-        assert!(core::mem::offset_of!(Puts, apart) < slots);
         let end = slots + size_of::<PutSlots<WORDS>>();
         assert!(size_of::<Puts>() - end < core::mem::align_of::<Puts>());
     }
