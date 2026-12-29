@@ -492,6 +492,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group/namespace.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/owed.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_congested/turns.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_held.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_pace.rs` | excluded: test | Test-only file by its name. |
@@ -746,6 +747,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/refusal_slot.rs` | S7 | |
 | `crates/wz-capi-pico/src/replay_publisher.rs` | S12 | |
 | `crates/wz-capi-pico/src/replay_subscriber.rs` | S12 | |
+| `crates/wz-capi-pico/src/replay_subscriber/watch_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/reply_keyexpr.rs` | S7 | |
 | `crates/wz-capi-pico/src/request_id.rs` | S7 | |
 | `crates/wz-capi-pico/src/result.rs` | S7 | |
