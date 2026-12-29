@@ -277,6 +277,19 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ),
         ),
     ),
+    ("wz-runtime-coop", "link-capacity"): Exemption(
+        "lane",
+        "the count of links an address states, told to the admission as a link is taken on it, "
+        "which the cooperative engine forwards its `link-capacity` to; the engine's leg with it "
+        "takes links on an address that states one",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/link-capacity"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:df400055 link-capacity" = ""',
+            ),
+        ),
+    ),
     ("wz-runtime-coop", "link-write-filter"): Exemption(
         "lane",
         "what a link states of the write filters, told to its actions as the link is made, which "

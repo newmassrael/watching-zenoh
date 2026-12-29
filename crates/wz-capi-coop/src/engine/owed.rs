@@ -95,9 +95,9 @@ pub(super) type Written = WrittenReply;
 
 /// One store of what a link had no room for or may not take yet.
 #[cfg(wz_keeps_puts)]
-type Store = UnsentReplies<Written, { UNSENT_ROWS + PUT_ROWS }, { UNSENT_BYTES + PUT_BYTES }>;
+type HeldStore = UnsentReplies<Written, { UNSENT_ROWS + PUT_ROWS }, { UNSENT_BYTES + PUT_BYTES }>;
 #[cfg(all(wz_owes_answers, not(wz_keeps_puts)))]
-type Store = UnsentReplies;
+type HeldStore = UnsentReplies;
 
 /// The free bytes of a link's store, lent to the writer of a put it is to keep
 /// ([`OwedAnswers::keep_put`]).
@@ -112,14 +112,14 @@ pub(super) const fn past_every_store(len: usize) -> bool {
 
 /// The bytes of one link's store of replies, a constant of the build.
 #[cfg(wz_replies_by_link)]
-pub(crate) const STORE_BYTES: usize = core::mem::size_of::<Store>();
+pub(crate) const STORE_BYTES: usize = core::mem::size_of::<HeldStore>();
 
 /// The stores of a session each of whose links has its own: one for each place of the faces a link may
 /// take, side by side in the session's arena, which the open leaves as they were taken. A group's place
 /// has none: a group drops the reply its socket refuses.
 #[cfg(wz_replies_by_link)]
 pub(super) struct LinkStores {
-    first: core::ptr::NonNull<Store>,
+    first: core::ptr::NonNull<HeldStore>,
     stores: usize,
     /// The places its groups' faces lie at, right past the dial role's.
     groups: usize,
@@ -146,8 +146,8 @@ impl LinkStores {
     ) -> Self {
         const fn empty_at_zero<T: wz_session_core::bounded::ZeroEmpty>() {}
         const {
-            empty_at_zero::<Store>();
-            assert!(core::mem::align_of::<Store>() <= wz_session_core::bounded::ARENA_ALIGN);
+            empty_at_zero::<HeldStore>();
+            assert!(core::mem::align_of::<HeldStore>() <= wz_session_core::bounded::ARENA_ALIGN);
         }
         let bytes = stores.saturating_mul(STORE_BYTES);
         Self {
@@ -175,7 +175,7 @@ impl LinkStores {
 
     /// The store of the place `at` of the faces, where it may hold a reply: none for a group's, and
     /// none for one no reply was held in since the open left its pages waiting.
-    fn of(&mut self, at: usize) -> Option<&mut Store> {
+    fn of(&mut self, at: usize) -> Option<&mut HeldStore> {
         let at = self.index_of(at)?;
         #[cfg(wz_rows_late)]
         if at >= self.late.committed_rows(STORE_BYTES, self.stores) {
@@ -189,7 +189,7 @@ impl LinkStores {
 
     /// [`Self::of`] of a place a reply is to be held for, its pages committed: none where the system has
     /// no page to give, too.
-    fn lent_to_hold(&mut self, at: usize) -> Option<&mut Store> {
+    fn lent_to_hold(&mut self, at: usize) -> Option<&mut HeldStore> {
         #[cfg(wz_rows_late)]
         {
             let needed = self
@@ -242,7 +242,7 @@ struct Held {
     #[cfg(wz_replies_by_link)]
     replies: LinkStores,
     #[cfg(not(wz_replies_by_link))]
-    replies: Store,
+    replies: HeldStore,
     unheld: u64,
     expired: u64,
 }
@@ -251,7 +251,7 @@ struct Held {
 impl Held {
     /// The store the replies of the place `at` of the faces are held in: its own, or the session's one.
     #[inline(always)]
-    fn replies_at(&mut self, at: usize) -> Option<&mut Store> {
+    fn replies_at(&mut self, at: usize) -> Option<&mut HeldStore> {
         #[cfg(wz_replies_by_link)]
         return self.replies.of(at);
         #[cfg(not(wz_replies_by_link))]
@@ -263,7 +263,7 @@ impl Held {
 
     /// [`Self::replies_at`] of a place a reply is to be held for (`LinkStores::lent_to_hold`).
     #[inline(always)]
-    fn replies_to_hold(&mut self, at: usize) -> Option<&mut Store> {
+    fn replies_to_hold(&mut self, at: usize) -> Option<&mut HeldStore> {
         #[cfg(wz_replies_by_link)]
         return self.replies.lent_to_hold(at);
         #[cfg(not(wz_replies_by_link))]
@@ -1203,7 +1203,7 @@ impl OwedAnswers {
                 |place: &mut MaybeUninit<Held>| {
                     let held = place.as_mut_ptr();
                     #[cfg(not(wz_replies_by_link))]
-                    let stores = Store::none_held();
+                    let stores = HeldStore::none_held();
                     addr_of_mut!((*held).replies).write(stores);
                     addr_of_mut!((*held).unheld).write(0);
                     addr_of_mut!((*held).expired).write(0);
@@ -1546,7 +1546,7 @@ mod tests {
     #[cfg(wz_replies_by_link)]
     fn stores() -> LinkStores {
         const PLACES: usize = 5;
-        let stores: alloc::boxed::Box<[MaybeUninit<Store>]> =
+        let stores: alloc::boxed::Box<[MaybeUninit<HeldStore>]> =
             (0..PLACES).map(|_| MaybeUninit::zeroed()).collect();
         LinkStores {
             first: core::ptr::NonNull::from(alloc::boxed::Box::leak(stores)).cast(),

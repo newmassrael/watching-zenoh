@@ -290,9 +290,6 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `told-group-faces` counts the groups' places among those of a row's told set
             # (`session_tables::told::ROW_FACES`), read as `cfg!(feature = ..)` in the number itself.
             "told-group-faces",
-            # An endpoint's count of links is a member of a link's statement
-            # (`docs/design/link-paths.md`, section 3), a switch the engine and the pico ABI name.
-            "link-capacity",
             # `link-pipeline` gates the private lanes of a link's records (`link::lanes`), the
             # private arms and fields of `link::records` that read them and the impl blocks of
             # that module's regions that make them.
@@ -1319,6 +1316,14 @@ DEFERRED: dict[str, dict[str, str]] = {
         "carries-link-takeover": (
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
             "with no `module::name` path to import"
+        ),
+        # `link-capacity` lets an address state how many links it holds. What it gates in public is
+        # METHODS under a simple cfg (`LinkBook::taken_on`, `LinkLease::taken_on`,
+        # `SessionLinkActions::state_taken_on`), the field `OuterLayer::max_links` and variants:
+        # the types are in every build that has the admission or the statement, so every path stays.
+        "link-capacity": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "a variant or a field, with no `module::name` path to import"
         ),
         # `carries-zenoh-session-rules` gates the rows the session's close keeps for their keys
         # (`closed-entity-key`): the tables' methods that read and let go of them, and variants.
