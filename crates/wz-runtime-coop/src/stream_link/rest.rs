@@ -15,6 +15,7 @@
 use wz_session_core::tx_ring::Clear;
 
 use super::*;
+use crate::session_drive::ReadBy;
 
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Whether the link owes the stream anything (a frame or the rest of one, or a unit of the
@@ -452,7 +453,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         #[cfg(wz_waits_in_call)]
         if Self::READS_AHEAD {
             let mut took_us = 0u64;
-            while let Some(input) = self.read_ahead(false) {
+            while let Some(input) = self.read_ahead(ReadBy::Sender) {
                 let left_us = left_us.saturating_sub(took_us);
                 let (woke, waited_us) = self.stream_socket().wait_to_write(left_us, input);
                 took_us = took_us.saturating_add(waited_us);

@@ -2246,26 +2246,21 @@ pub(super) fn room_again(peer: SocketAddr) {
     WORLD.with(World::net).state().withheld.remove(&peer);
 }
 
-/// How many bytes the streams' ends whose peer is bound at `peer` hold unread on this thread's world,
-/// where no borrow of the simulation reaches: inside what a test set beside a wait
-/// (`Sim::beside_withheld_room`), whether the sender that waits there reads its other links.
-#[cfg(all(
-    wz_replies_wait,
-    wz_runtime_link_owes,
-    wz_owners,
-    feature = "driven-reader",
-    feature = "listen",
-    feature = "push",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads",
-    feature = "std"
-))]
+/// How many bytes `peer` sent that nothing read yet, at the ends of its streams and at the datagram
+/// ends, on this thread's world, where no borrow of the simulation reaches: inside what a test set
+/// beside a wait (`Sim::beside_withheld_room`), whether the sender that waits there reads its links.
+#[cfg(all(wz_reads_on, feature = "listen", feature = "push"))]
 pub(super) fn unread_from(peer: SocketAddr) -> usize {
     let net = WORLD.with(World::net);
     let net = net.state();
     let ends = net.streams.values().filter(|end| end.peer == peer);
-    ends.map(|end| end.inbox.len()).sum()
+    let streams: usize = ends.map(|end| end.inbox.len()).sum();
+    let datagrams = net.queues.values().flatten();
+    let datagrams = datagrams.filter(|datagram| datagram.from == peer);
+    streams
+        + datagrams
+            .map(|datagram| datagram.bytes.len())
+            .sum::<usize>()
 }
 
 /// What each stream of the host [`Sim::record_writes_from`] names carried away from it, as
@@ -8149,7 +8144,7 @@ impl StandIn {
                 )
             )
         ),
-        all(wz_replies_wait, wz_runtime_link_owes, feature = "listen")
+        all(wz_reads_on, feature = "listen")
     ))]
     pub(super) fn turn_alone(&self) {
         self.inner.turn();

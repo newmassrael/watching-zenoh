@@ -218,7 +218,7 @@ pub(super) struct SendWait {
     past_store: bool,
     /// Whether the thread that waits is the one that would read the session's links meanwhile
     /// ([`Self::reads_on`]).
-    #[cfg(all(wz_replies_wait, wz_runtime_link_owes))]
+    #[cfg(wz_reads_on)]
     reads: bool,
 }
 
@@ -334,7 +334,7 @@ impl SendWait {
             reply_at: 0,
             #[cfg(wz_replies_wait)]
             past_store: false,
-            #[cfg(all(wz_replies_wait, wz_runtime_link_owes))]
+            #[cfg(wz_reads_on)]
             reads: false,
         }
     }
@@ -362,20 +362,19 @@ impl SendWait {
     /// thread, and so reads the links on while it waits.
     #[cfg(wz_replies_wait)]
     pub(super) fn past_the_store(at: usize, reads: bool) -> Self {
-        #[cfg(not(wz_runtime_link_owes))]
+        #[cfg(not(wz_reads_on))]
         let _ = reads;
         Self {
             past_store: true,
-            #[cfg(wz_runtime_link_owes)]
+            #[cfg(wz_reads_on)]
             reads,
             ..Self::of_a_reply(at)
         }
     }
 
     /// The place of the link the message waits on, where the thread that waits is the one that reads
-    /// the session's links: it reads them on meanwhile (`Session::read_on`), each into the link's
-    /// own buffer, for their next turns.
-    #[cfg(all(wz_replies_wait, wz_runtime_link_owes))]
+    /// the session's links: it reads them on meanwhile (`Session::read_on`), for their next turns.
+    #[cfg(wz_reads_on)]
     fn reads_on(&self) -> Option<usize> {
         self.reads
             .then_some(self.reply_at)
@@ -1103,12 +1102,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_behind_waiters))]
             let slept = behind || waits_end;
             // A thread that reads the links on looks at them as often as at the room.
-            #[cfg(all(
-                wz_replies_wait,
-                wz_runtime_link_owes,
-                feature = "threads",
-                not(wz_behind_waiters)
-            ))]
+            #[cfg(all(wz_reads_on, feature = "threads", not(wz_behind_waiters)))]
             let left_us = match wait.reads_on() {
                 Some(_) => left_us.min(super::ROOM_LOOK_MS.saturating_mul(1_000)),
                 None => left_us,
@@ -1116,7 +1110,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !slept && left_us > 0 {
                 self.look_for_room(&no_room, owing, left_us);
             }
-            #[cfg(all(wz_replies_wait, wz_runtime_link_owes, feature = "threads"))]
+            #[cfg(wz_reads_on)]
             if let Some(at) = wait.reads_on() {
                 self.read_on(at);
             }
@@ -1408,11 +1402,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // before it.
             #[cfg(not(wz_behind_waiters))]
             Some(owing) => {
-                // Where threads call the session a link is read under its face's read slot
-                // (`Self::read_on`).
-                #[cfg(all(wz_replies_wait, not(feature = "threads")))]
+                // Where threads call the session a link is read under its face's read slot, and the
+                // wait looks at it again in a while (`Self::read_on`).
+                #[cfg(all(wz_reads_on, not(feature = "threads")))]
                 let reads_on = wait.reads_on();
-                #[cfg(not(all(wz_replies_wait, not(feature = "threads"))))]
+                #[cfg(not(all(wz_reads_on, not(feature = "threads"))))]
                 let reads_on = None;
                 let waits = links.owing_waits(&core.0.faces, reads_on);
                 #[cfg(any(feature = "listen", feature = "group"))]

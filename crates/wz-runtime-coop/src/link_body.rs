@@ -658,8 +658,13 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[cfg(feature = "keeps-rest")]
-    fn read_ahead(&self, reader: bool) -> Option<bool> {
-        on_flow!(self, flow => flow.read_ahead(reader))
+    fn read_ahead(&self, by: crate::session_drive::ReadBy<'_>) -> Option<bool> {
+        on_flow!(self, flow => flow.read_ahead(by))
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn take_back(&self, store: &dyn crate::session_drive::InputStore) -> bool {
+        on_flow!(self, flow => flow.take_back(store))
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

@@ -228,7 +228,7 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
 /// made, and that the puts lay on the other link as it was. Turned red by a reply refused at once in the
 /// last owner left (`OwnerPool::mark_here`), by a wait there that leaves the other link unread
 /// (`Session::read_on`), or by one that hands over what it reads.
-#[cfg(all(wz_replies_wait, wz_runtime_link_owes))]
+#[cfg(wz_reads_on)]
 #[test]
 fn a_reply_waits_in_an_owners_callback_and_leaves_no_link_unread() {
     use super::get::{ask, remote_get};
