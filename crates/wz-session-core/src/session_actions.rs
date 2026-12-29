@@ -736,6 +736,15 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// the layer ([`Self::set_app_wake_deadline_ms`]), read by the link's timers with its other
     /// deadlines into the link's due, the one word a wait reads.
     app_wake_deadline_ms: AtomicU64,
+    /// When the peer last declared something while its sync was not over
+    /// ([`crate::declaration_sync::went_quiet`]): the milliseconds since the establishment, held
+    /// at the most the word holds, and 0 for never. Reset with `peer_declarations_final`.
+    #[cfg(feature = "alloc")]
+    peer_declared_ms: core::sync::atomic::AtomicU32,
+    /// How many numbers of the peer's reliable channels were jumped over on this link, for the
+    /// line that tells it (`Self::tell_missing`). Reset with `peer_declarations_final`.
+    #[cfg(feature = "log")]
+    rx_numbers_missing: core::sync::atomic::AtomicU32,
     /// R248 — monotonic outbound liveliness `token_id` allocator.
     /// Mirrors zenoh-pico's `_z_get_entity_id`
     /// (`vendor/zenoh-pico/src/net/liveliness.c:58` — the entity-id
@@ -1090,15 +1099,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// with `peer_declarations_final`.
     #[cfg(feature = "alloc")]
     peer_sync_bits: AtomicU8,
-    /// When the peer last declared something while its sync was not over
-    /// ([`crate::declaration_sync::went_quiet`]): the milliseconds since the establishment, held
-    /// at the most the word holds, and 0 for never. Reset with `peer_declarations_final`.
-    #[cfg(feature = "alloc")]
-    peer_declared_ms: core::sync::atomic::AtomicU32,
-    /// How many numbers of the peer's reliable channels were jumped over on this link, for the
-    /// line that tells it (`Self::tell_missing`). Reset with `peer_declarations_final`.
-    #[cfg(feature = "log")]
-    rx_numbers_missing: core::sync::atomic::AtomicU32,
     /// Whether the session's transport was closed whole rather than lost with its link
     /// ([`SessionLinkActions::note_closed_whole`]): which of upstream's two ends a face's
     /// departure is. Cleared by [`SessionLinkActions::reset_for_reopen`]. Only a build whose
@@ -7009,6 +7009,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn negotiated_sn_mask(&self) -> crate::sn::Sn {
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         self.sn_mask_for(peer)
+    }
+
+    /// The size of a request id this link's two ends agreed on.
+    pub fn request_id_bits(&self) -> crate::wire_id::RequestIdBits {
+        let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
+        crate::wire_id::RequestIdBits::of_code(PeerInitCaps::negotiated_req_id_res(
+            self.params.req_id_res,
+            peer,
+        ))
     }
 
     /// Make `peer` ready for the next link of this session: its gates admitting nothing yet, on
@@ -13810,7 +13819,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let owed = self.link.tx.is_paced();
         #[cfg(not(feature = "fragment-pacing"))]
         let owed = false;
-        #[cfg(wz_link_keeps)]
+        #[cfg(wz_step_offers)]
         let owed = owed || self.tx.conduits.kept();
         if owed {
             sink.sends(true, crate::thin_call::Step::new(&mut || self.offer_kept()));
@@ -13826,11 +13835,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Offer each batch a conduit keeps because its link had no room to begin it, under that
     /// conduit's lock taken only if free: what the drive does once its link may have written
     /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered
-    /// so since, and nothing in a build whose links' places keep no batch.
+    /// so since, and nothing in a build whose links' places keep no batch and whose sends end in
+    /// their call.
     pub fn offer_kept(&self) {
         #[cfg(feature = "fragment-pacing")]
         self.pace_link();
-        #[cfg(wz_link_keeps)]
+        #[cfg(wz_step_offers)]
         self.route().offer_kept();
     }
 
@@ -15938,9 +15948,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// under every ordering. The counter is a `RequestId` and wraps,
     /// as upstream's is and does
     /// (`zenoh/src/api/session.rs` @ `let qid = state.qid_counter.fetch_add(1, Ordering::SeqCst);`).
+    ///
+    /// Within the size of a request id the link's two ends agreed on ([`Self::request_id_bits`]).
     pub fn alloc_next_request_id(&self) -> crate::wire_id::RequestId {
         self.next_outbound_request_id
             .fetch_add(1, Ordering::Relaxed)
+            & self.request_id_bits().highest()
     }
 
     /// Tell the drive loop the earliest moment the application layer needs it awake, in this

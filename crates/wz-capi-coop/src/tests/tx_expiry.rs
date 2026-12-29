@@ -1047,13 +1047,7 @@ fn a_blocking_put_that_waits_keeps_the_other_links_alive() {
         };
         assert!(took_us > 2_000 * LEASE_MS, "CONTROL: {took_us} us");
         assert!(reading.established(), "seed {seed:#x}");
-        let interval_us =
-            wz_session_core::session_init_params::KeepAliveConf::PICO.interval_ms(LEASE_MS) * 1_000;
-        let silent_us = sim.longest_silence_us(1, started);
-        assert!(
-            silent_us <= interval_us + Sim::KEEP_LATE_US,
-            "{silent_us} us of {took_us} us, seed {seed:#x}"
-        );
+        sim.keeps_alive(1, started, LEASE_MS);
     });
 }
 
