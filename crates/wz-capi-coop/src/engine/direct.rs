@@ -11587,7 +11587,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 // Endpoints that have no open wait for them leave the session open here.
                 if matches!(waits, OpenWaits::Nothing) {
-                    self.links_held.store(held::NONE, Ordering::Release);
+                    self.opening_over();
                 } else {
                     let _ = self.settle_opening();
                 }
@@ -11627,8 +11627,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Err(SessionClosed);
             }
         }
-        self.links_held.store(held::NONE, Ordering::Release);
+        self.opening_over();
         Ok(())
+    }
+
+    /// Note the opening the session's steps make over, and whether it left a dial never up that is
+    /// tried again, so a get of any other session asks nothing of its dials
+    /// (`Session::tells_links_ahead`).
+    #[cold]
+    fn opening_over(&self) {
+        #[cfg(feature = "query")]
+        if wz_session_core::session_tables::MAY_TELL_CUT
+            && self.live().is_some_and(|live| super::dials_ahead(&live.0))
+        {
+            self.links_held.store(held::DIALS_ON, Ordering::Release);
+            return;
+        }
+        self.links_held.store(held::NONE, Ordering::Release);
     }
 
     /// The groups of the open: the face of each made (`Self::make_groups`), then its row's first

@@ -1512,11 +1512,16 @@ mod held {
     pub(super) const STARTING: u8 = 5;
     /// The session's steps: the first was made, and what an open waits for has not come.
     pub(super) const OPENING: u8 = 6;
+    /// Nothing, as [`NONE`]: the opening the session's steps made is over, and left a dial that was
+    /// never up and is tried again, which a get that has no link to ask is told of
+    /// (`Session::links_ahead`).
+    #[cfg(any(feature = "query", feature = "session-state", test))]
+    pub(super) const DIALS_ON: u8 = 7;
     /// The first step made of the session, whoever makes it, which begins them all. What waits for
     /// that step is told by one comparison ([`waits_for_step`]), so its holds are the last.
-    pub(super) const FIRST_STEP: u8 = 7;
+    pub(super) const FIRST_STEP: u8 = 8;
     /// The first step made of the session, which begins their dial: the ports and the groups stand.
-    pub(super) const FIRST_DIAL: u8 = 8;
+    pub(super) const FIRST_DIAL: u8 = 9;
 
     /// Whether an open of this build can leave its dials to the first step: whether the build's
     /// domain of `link-activation` holds `dials-at-first-run`.
@@ -1569,7 +1574,7 @@ mod held {
     pub(super) const fn phase(hold: u8) -> super::SessionPhase {
         if after_start(hold).is_some() {
             super::SessionPhase::Prepared
-        } else if hold == NONE {
+        } else if matches!(hold, NONE | DIALS_ON) {
             super::SessionPhase::Open
         } else {
             super::SessionPhase::Starting
@@ -1609,7 +1614,7 @@ mod held {
             }
             assert!(waits_for_start(STARTING), "a start under way");
             assert_eq!(after_start(STARTING), None, "taken once");
-            for hold in [NONE, FIRST_STEP, FIRST_DIAL, OPENING] {
+            for hold in [NONE, FIRST_STEP, FIRST_DIAL, OPENING, DIALS_ON] {
                 assert!(!waits_for_start(hold), "{hold}");
             }
         }
@@ -1621,7 +1626,7 @@ mod held {
             for hold in [FIRST_STEP, FIRST_DIAL] {
                 assert!(waits_for_step(hold), "{hold}");
             }
-            for hold in [NONE, STARTING, OPENING] {
+            for hold in [NONE, STARTING, OPENING, DIALS_ON] {
                 assert!(!waits_for_step(hold), "{hold}");
             }
             for after in [
@@ -1653,6 +1658,7 @@ mod held {
                 assert_eq!(phase(hold), SessionPhase::Starting, "{hold}");
             }
             assert_eq!(phase(NONE), SessionPhase::Open);
+            assert_eq!(phase(DIALS_ON), SessionPhase::Open);
         }
     }
 }
@@ -15774,6 +15780,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
     }
 }
 
+/// Whether a dial of one of the session's endpoints that was never up is tried still
+/// (`UnicastLink::is_ahead`).
+#[cfg(feature = "query")]
+fn dials_ahead<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+) -> bool {
+    FacePlaces::placed(&state.faces).any(|(_, place)| place.life.is_ahead())
+}
+
 /// How many places of `state`'s table of faces hold a link or a dial under way: none once the
 /// session's close let go of its faces (`Session::close_row`).
 #[cfg(all(test, feature = "std"))]
@@ -19569,29 +19584,49 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a get made now under the hold `state` is told that the session's links are still to
-    /// be opened (`GetFate::Unlinked`): the opening is its steps' and not over
-    /// (`Self::opens_by_steps`), a link or a group is ahead of them, and the session tells a cut get
-    /// (`get-tells-cut-short`). An open that waited would have had each asked; once the opening is
-    /// over a node not linked is one the session goes on without, as after such an open. Never of a
-    /// session whose links its open opened, nor of one with nothing but ports to open, which waits
+    /// be opened (`GetFate::Unlinked`), of a session whose steps open them and that tells a cut get
+    /// (`get-tells-cut-short`). While they do, where a link or a group is ahead of them: an open that
+    /// waited would have had each asked. Once the opening is over, only where the get has no link to
+    /// ask and a dial never up is tried again: beside a link that is up, a node not reached is one the
+    /// session goes on without, and a spare node left off would end every get with an error. Never of
+    /// a session whose links its open opened, nor of one with nothing but ports to open, which waits
     /// for no node.
     #[cfg(feature = "query")]
     #[inline(always)]
     fn tells_links_ahead(&self, state: &EngineState<L, C, Abi>) -> bool {
-        wz_session_core::session_tables::MAY_TELL_CUT
-            && self.opens_by_steps()
-            && self.links_ahead(state)
+        if !wz_session_core::session_tables::MAY_TELL_CUT || !held::RETURNS {
+            return false;
+        }
+        let hold = self.links_held.load(Ordering::Acquire);
+        hold != held::NONE
+            && (hold != held::DIALS_ON || state.engine.standing.count() == 0)
+            && self.links_ahead(state, hold)
             && state.engine.policy.get_tells_cut_short()
     }
 
-    /// Of an opening its steps make, whether a link or a group is ahead of them. The dial role's
-    /// link is read off its face, as its look notes the opening past it only once it let the
-    /// session go.
+    /// Whether a link or a group is ahead of a session whose links wait for `hold`, as
+    /// [`Self::tells_links_ahead`] says. The dial role's link is read off its face, as its look notes
+    /// the opening past it only once it let the session go. A session found with no dial left ahead
+    /// past its opening is asked no more.
     #[cfg(feature = "query")]
     #[cold]
     #[inline(never)]
-    fn links_ahead(&self, state: &EngineState<L, C, Abi>) -> bool {
-        let begun = self.links_held.load(Ordering::Acquire) == held::OPENING;
+    fn links_ahead(&self, state: &EngineState<L, C, Abi>, hold: u8) -> bool {
+        if hold == held::DIALS_ON {
+            #[cfg(feature = "group")]
+            if groups_up(&state.faces) > 0 {
+                return false;
+            }
+            let ahead = dials_ahead(state);
+            if !ahead {
+                self.links_held.store(held::NONE, Ordering::Release);
+            }
+            return ahead;
+        }
+        if held::waits_for_start(hold) {
+            return false;
+        }
+        let begun = hold == held::OPENING;
         #[cfg(feature = "listen")]
         if state.engine.links_so_far == LinksSoFar::PortsAlone {
             return !begun && state.engine.config.groups > 0;
@@ -28231,7 +28266,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             closed: Session::is_closed(self),
             closing: self.closing.load(Ordering::Acquire),
             dial_opened: self.dial_opened.load(Ordering::Acquire),
-            links_held: self.links_held.load(Ordering::Acquire) != held::NONE,
+            links_held: !matches!(
+                self.links_held.load(Ordering::Acquire),
+                held::NONE | held::DIALS_ON
+            ),
             program_drives: self.program_drive.drives.load(Ordering::Relaxed),
         }
     }
