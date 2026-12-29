@@ -1626,9 +1626,10 @@ impl PlaceState {
         &mut self,
         io: &mut IoOf<'_, L, W>,
     ) -> PlaceOffer {
-        let lane = self.lane();
+        // Ahead of the lane, which the frame would keep across the call.
         #[cfg(feature = "link-loss-count")]
         io.wire.carries(self.loss.carries(self.messages));
+        let lane = self.lane();
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
             let batch = crate::compression::compress_batch(io.lend.written(self.len));
