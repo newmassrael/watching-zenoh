@@ -96,7 +96,11 @@ use crate::arena::FacePeers;
 use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::{GetKind, PendingGetHandle};
-#[cfg(any(wz_group_senders, all(feature = "group", feature = "liveliness-get")))]
+#[cfg(any(
+    wz_group_senders,
+    all(feature = "group", feature = "liveliness-get"),
+    all(feature = "liveliness", wz_counts_others)
+))]
 use wz_session_core::session_zid::SessionZid;
 
 use wz_session_core::declare::matching::MatchingSink;
@@ -1026,6 +1030,30 @@ pub(super) trait FaceGroups {
     /// The store of no place, which the table is written over before the groups' rows are made
     /// (`FaceTable::replace_group_store`).
     fn no_groups() -> Self::Store;
+
+    /// The node whose declarations the rows of the face at place `at` of `faces` hold under the tag
+    /// `sender` (`wire_id::entity_sender`): a link's one peer under 0, the group's member of that tag
+    /// under another. `None` where none stands.
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    fn node_at(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<SessionZid>
+    where
+        Self: RowParts + Sized,
+    {
+        let _ = (faces, at, sender);
+        None
+    }
+
+    /// The tag the rows of the face at place `at` of `faces` hold the declarations of `node` under:
+    /// what [`Self::node_at`] reads it back by.
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    fn tag_at(faces: &FaceTable<Self>, at: usize, node: &SessionZid) -> Option<u64>
+    where
+        Self: RowParts + Sized,
+    {
+        Self::node_at(faces, at, 0)
+            .filter(|held| held == node)
+            .map(|_| 0)
+    }
 }
 
 /// One place of the session's face table: the face's row, what its watchers are still to be told
@@ -1252,6 +1280,25 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         })
     }
 
+    // Out of line: asked of a token whose key another row of the session holds, which few are.
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    #[inline(never)]
+    fn token_beside(&self, (at, id): (usize, u64), other: usize) -> Option<u64> {
+        use wz_session_core::wire_id::{entity_sender, sender_entity_id};
+        if other == at {
+            return None;
+        }
+        let own = sender_entity_id(0, id);
+        // The node of a lost link is said by nothing any more, and its tokens stand until each is
+        // told gone: one of the same id on the same key is taken as the same token, which its key
+        // being alive or gone is told of once.
+        if self.get(other)?.row.retracting {
+            return Some(own);
+        }
+        let node = Rec::node_at(self, at, entity_sender(id))?;
+        Some(sender_entity_id(Rec::tag_at(self, other, &node)?, own))
+    }
+
     #[cfg(feature = "liveliness")]
     fn next_standing(&self, from: usize) -> Option<(usize, &FaceRow)> {
         let mut places = Standing {
@@ -1341,6 +1388,11 @@ pub(super) trait FaceSets {
         told_all: ToldAll,
         asked: impl Fn(FaceId) -> bool,
     ) -> bool;
+
+    /// The id the rows of the face at place `other` hold the token `token`, a place and the id its rows
+    /// hold it under, under as well: its node's own id of it, where that node stands at `other` too.
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    fn token_beside(&self, token: (usize, u64), other: usize) -> Option<u64>;
 
     /// The first place at or after `from` that holds a face, with the face's set: the step of a walk
     /// that goes on from a place in a later hold ([`next_known_token`]).
@@ -3562,6 +3614,20 @@ impl<'a> KnownTokens<'a> {
             keys_once: false,
         }
     }
+
+    /// Whether the tokens of the face at place `place`, whose set is `set`, are read.
+    fn reads(&self, place: usize, set: &FaceRow) -> bool {
+        #[cfg(feature = "liveliness-get")]
+        {
+            use wz_session_core::get_legs::LegColumn;
+            if !self.places.is_none_or(|places| places.owes(place)) {
+                return false;
+            }
+        }
+        #[cfg(not(feature = "liveliness-get"))]
+        let _ = place;
+        self.links.admits(super::link_sets::face_link(set))
+    }
 }
 
 /// The key of the token a walk of `known` reads next from where `cursor` stands, which is moved to
@@ -3599,25 +3665,48 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
     }
     while let Some((place, set)) = faces.next_standing(from) {
         from = place.saturating_add(1);
-        #[cfg(feature = "liveliness-get")]
-        {
-            use wz_session_core::get_legs::LegColumn;
-            if !known.places.is_none_or(|places| places.owes(place)) {
-                continue;
-            }
-        }
-        if !known.links.admits(super::link_sets::face_link(set)) {
+        if !known.reads(place, set) {
             continue;
         }
-        let after = last.after.filter(|_| place == last.place);
+        let mut after = last.after.filter(|_| place == last.place);
         let tokens = set.peer.tokens();
-        if let Some((token, key)) = tokens.next_known_token(&known.pattern, known.given, after) {
+        while let Some((token, key)) = tokens.next_known_token(&known.pattern, known.given, after) {
+            #[cfg(wz_counts_others)]
+            if !tokens.said_alone(token) && read_before(faces, known, (place, token), key) {
+                after = Some(token);
+                continue;
+            }
             cursor.place = place;
             cursor.after = Some(token);
             return Some(key);
         }
     }
     None
+}
+
+/// Whether a walk of `known` read the token `token`, on `key`, at a place before its own: its node
+/// tells it over a link there too, and the walk reads that link's tokens.
+#[cfg(all(feature = "liveliness", wz_counts_others))]
+#[cold]
+#[inline(never)]
+fn read_before(
+    faces: &impl FaceSets,
+    known: KnownTokens<'_>,
+    token: (usize, u64),
+    key: &str,
+) -> bool {
+    let mut from = 0;
+    while let Some((place, set)) = faces.next_standing(from).filter(|(at, _)| *at < token.0) {
+        from = place.saturating_add(1);
+        let held = known.reads(place, set)
+            && faces
+                .token_beside(token, place)
+                .is_some_and(|id| set.peer.tokens().holds(id, key, known.given));
+        if held {
+            return true;
+        }
+    }
+    false
 }
 
 /// The id and the key of the next of the session's own tokens, from the row `row` of `app`'s tables
@@ -4161,6 +4250,12 @@ pub(super) mod test_faces {
                         && !super::face_told_all(face, at, told_all)
                         && asked(id)
                 })
+        }
+
+        /// The sets a test lays out name no node.
+        #[cfg(all(feature = "liveliness", wz_counts_others))]
+        fn token_beside(&self, _: (usize, u64), _: usize) -> Option<u64> {
+            None
         }
 
         #[cfg(feature = "liveliness")]

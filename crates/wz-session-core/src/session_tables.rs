@@ -11092,13 +11092,28 @@ enum FanReach {
     /// that asked for history.
     Tokens {
         historical: bool,
-        /// Whether the token is the session's own, which came over no face ([`PinnedFanOut::own`]).
+        /// What the token came over.
         #[cfg(feature = "link-sets")]
-        own: bool,
-        /// The other holders of the token's key ([`PinnedFanOut::beside`]).
+        over: TokenOver,
+        /// The other holders of the token's key ([`PinnedFanOut::beside`]), or the other links the
+        /// token goes over ([`PinnedFanOut::along`]).
         #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
         beside: crate::link_restriction::KeyHolders,
     },
+}
+
+/// What a token told to the liveliness subscribers came over, by which a row limited to a set of
+/// links hears it.
+#[cfg(feature = "link-sets")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokenOver {
+    /// The fan's one face: a row an other holder reaches is told nothing.
+    Face,
+    /// None: the token is the session's own ([`PinnedFanOut::own`]).
+    Own,
+    /// The fan's face and the other links beside it ([`PinnedFanOut::along`]): a row either
+    /// reaches is told.
+    Links,
 }
 
 impl FanReach {
@@ -11123,19 +11138,22 @@ impl FanReach {
             Self::Tokens {
                 historical,
                 #[cfg(feature = "link-sets")]
-                own,
+                over,
                 #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
                 beside,
             } => {
-                #[cfg(not(feature = "link-sets"))]
-                let own = false;
+                let through = row.links.admits(face);
                 #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
-                if beside.reach(row.links) {
-                    return false;
-                }
-                handed(row, KindRecord::Token)
-                    && (own || row.links.admits(face))
-                    && (!historical || row.stated.history)
+                let beside = beside.reach(row.links);
+                #[cfg(feature = "link-sets")]
+                let through = match over {
+                    TokenOver::Links => through || beside,
+                    TokenOver::Own => !beside,
+                    TokenOver::Face => through && !beside,
+                };
+                #[cfg(all(feature = "liveliness-by-key", not(feature = "link-sets")))]
+                let through = through && !beside;
+                handed(row, KindRecord::Token) && through && (!historical || row.stated.history)
             }
         }
     }
@@ -11298,7 +11316,7 @@ impl<'k> PinnedFanOut<'k> {
             reach: FanReach::Tokens {
                 historical,
                 #[cfg(feature = "link-sets")]
-                own: false,
+                over: TokenOver::Face,
                 #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
                 beside: crate::link_restriction::KeyHolders::default(),
             },
@@ -11338,14 +11356,25 @@ impl<'k> PinnedFanOut<'k> {
         self
     }
 
+    /// This walk, of a token its node took back by one word for every link it told it over: a row
+    /// that hears one of `links` is told of it as one that hears the walk's own face is.
+    #[cfg(feature = "link-sets")]
+    pub fn along(mut self, links: crate::link_restriction::KeyHolders) -> Self {
+        if let FanReach::Tokens { over, beside, .. } = &mut self.reach {
+            *over = TokenOver::Links;
+            *beside = links;
+        }
+        self
+    }
+
     /// This walk, of a token of the session's own: no face is asked of a row's links, as none is of
     /// a message of the session's own ([`Self::local`]).
     pub fn own(self) -> Self {
         #[cfg(feature = "link-sets")]
         {
             let mut walk = self;
-            if let FanReach::Tokens { own, .. } = &mut walk.reach {
-                *own = true;
+            if let FanReach::Tokens { over, .. } = &mut walk.reach {
+                *over = TokenOver::Own;
             }
             walk
         }

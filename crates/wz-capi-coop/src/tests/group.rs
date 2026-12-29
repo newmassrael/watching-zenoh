@@ -5700,6 +5700,77 @@ mod alive {
         });
     }
 
+    /// A token a node says over the group and over a link to it is told alive once and gone once,
+    /// whichever of the two brings each word first. The CONTROL is the node's other token, which the
+    /// link alone says. Turned red by a node of a group read as another than the peer of the link
+    /// (`FaceGroups::node_at`, `FaceGroups::tag_at`). Run under each seed of `SEEDS`, the clock
+    /// standing still.
+    #[cfg(feature = "multicast-beside-unicast")]
+    #[test]
+    fn a_token_a_node_says_over_a_group_and_a_link_is_told_alive_once_and_gone_once() {
+        use crate::tests::sim::{Sim, SESSION_HOST, STAND_IN_AT};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{CatchAll, Command};
+        use std::net::{IpAddr, Ipv4Addr};
+        use LivelinessSampleKind::{Delete, Put};
+        const OF_LINK: &str = "demo/alive/link";
+        const NODE: u8 = 0xc5;
+        each_seed(|seed| {
+            for link_first in [true, false] {
+                let sim = Sim::new(seed);
+                let link = sim.stand_in_as(STAND_IN_AT, NODE, CatchAll::None);
+                let session = open_member_under(
+                    &sim,
+                    SESSION_HOST,
+                    0xa1,
+                    |config| config.set_dial([format!("udp/{STAND_IN_AT}")]),
+                    |_| {},
+                );
+                let _turned = sim.beside(&session);
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+                let member = open_member_under(&sim, at, NODE, |_| {}, |_| {});
+                let _member_turned = sim.beside(&member);
+                let has = |key: &str| heard.lock().unwrap().iter().any(|(_, held)| held == key);
+                let declare = || {
+                    member
+                        .declare_entity_on_wire(
+                            SHARED,
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::token(()),
+                        )
+                        .expect("the engine has liveliness")
+                        .id
+                };
+                // The member's token is told once here, so the link's is said under its id.
+                let row = declare();
+                let id = member.entity_id_of(row).expect("a token has an id");
+                sim.turns_until("CONTROL: the member's token", || has(SHARED));
+                link.send(Command::DeclareToken(id, SHARED));
+                link.send(Command::DeclareToken(id + 1, OF_LINK));
+                sim.turns_until("CONTROL: the link's own token", || has(OF_LINK));
+                sim.turns_to_rest();
+                let alive = [(Put, SHARED.to_owned()), (Put, OF_LINK.to_owned())];
+                assert_eq!(taken(&heard), alive, "link first: {link_first}");
+                let take_back = |of_link: bool| {
+                    if of_link {
+                        link.send(Command::UndeclareToken(u64::from(id)));
+                    } else {
+                        member.undeclare_entity(row);
+                    }
+                    sim.turns_to_rest();
+                    taken(&heard)
+                };
+                let gone = [(Delete, SHARED.to_owned())];
+                assert_eq!(take_back(link_first), gone, "link first: {link_first}");
+                assert_eq!(take_back(!link_first), [], "link first: {link_first}");
+                SessionDrive::close(&*member);
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
     /// A group joined again after its link was lost is asked again for the tokens the session's
     /// liveliness subscriber asks of it, as a new link is asked, by the turn of the group's row
     /// that steps the join again; the open's join asked once, at the subscriber's declaration.

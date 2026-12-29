@@ -628,11 +628,34 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         table.iter(keys)
     }
 
-    /// The key of the peer's token `id`, if the table holds one of that id.
+    /// Whether the peer holds the token `id`, on `key`, bound after no entity id past `given`, and
+    /// did not take it back over another link (`take_back`).
     #[cfg(feature = "storage-profile")]
-    pub fn key_of(self, id: u64) -> Option<&'v str> {
+    pub fn holds(self, id: u64, key: &str, given: crate::wire_id::EntityId) -> bool {
         let (table, keys) = self.parts();
-        table.tokens(keys).find(id).map(|row| row.keyexpr.as_ref())
+        table.holds(keys, id, key, given)
+    }
+
+    /// Whether the peer holds a token on `key` it did not take back over another link, looked for
+    /// under `id` first: the id a node that starts again gives the token it declared before.
+    #[cfg(feature = "storage-profile")]
+    pub fn says(self, id: u64, key: &str) -> bool {
+        let (table, keys) = self.parts();
+        table.holds(keys, id, key, crate::wire_id::EntityId::MAX)
+            || table
+                .tokens(keys)
+                .into_entries()
+                .any(|(_, row)| !row.said.taken_back() && row.keyexpr.as_ref() == key)
+    }
+
+    /// Whether nothing the session keeps holds the key of the peer's token `id` beside its row
+    /// ([`TokenNews::said_alone`]).
+    #[cfg(feature = "storage-profile")]
+    pub fn said_alone(self, id: u64) -> bool {
+        let (table, keys) = self.parts();
+        table
+            .held_key(keys, id)
+            .is_some_and(crate::key_arena::KeyRef::held_once)
     }
 }
 
@@ -648,6 +671,22 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     pub fn take_lost(&mut self, news: &mut TokenNews, after: Option<u64>) -> bool {
         let (table, lent) = self.lent_parts();
         table.take_lost(lent, news, after)
+    }
+
+    /// Have the peer's token `id`, where the table holds it on `key` and it stands, taken back: the
+    /// node it is of said so over another link, and the rows it reaches are told by the caller.
+    /// Whether it stood. The row stays until this link's own word, or its end, lets go of it, and
+    /// neither tells anything more.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn take_back(&mut self, id: u64, key: &str) -> bool {
+        let (table, keys) = self.parts();
+        let stood = table.holds(keys, id, key, crate::wire_id::EntityId::MAX);
+        if stood {
+            table
+                .0
+                .say(keys, TOKEN, id, super::remote::RowSaid::TAKEN_BACK);
+        }
+        stood
     }
 
     /// `dispatch_declare_view_historical` for a caller that hands the token to the
@@ -850,6 +889,14 @@ impl<P: Storage> RemoteTokens<P> {
     fn tokens<'a>(&'a self, keys: &'a P::Keys) -> super::remote::DeclaredRows<'a, P> {
         self.0.rows(keys, TOKEN)
     }
+
+    /// Whether the token `id` is held on `key`, bound after no entity id past `given`, and not taken
+    /// back over another link of its node.
+    fn holds(&self, keys: &P::Keys, id: u64, key: &str, given: crate::wire_id::EntityId) -> bool {
+        self.tokens(keys)
+            .find(id)
+            .is_some_and(|row| stands(row.said, given) && row.keyexpr.as_ref() == key)
+    }
 }
 
 /// The rows of `rows` bound to the ids next above `after`, lowest first, each found by its id:
@@ -873,6 +920,13 @@ fn near_above<'a, V: 'a>(
         let id = after?.checked_add(by)?;
         rows.find(id).map(|row| (id, row))
     })
+}
+
+/// Whether a token whose row says `said` stood for a reader told of every token bound after `given`
+/// as news: bound after no later entity id, and not taken back over another link of its node.
+#[cfg(feature = "storage-profile")]
+fn stands(said: super::remote::RowSaid, given: crate::wire_id::EntityId) -> bool {
+    said.given() <= given && !said.taken_back()
 }
 
 /// Every row of `rows`, in no order: the one scan a walk in ascending id makes.
@@ -2007,7 +2061,8 @@ impl<P: Storage> RemoteTokens<P> {
 
     /// The id a peer's retraction of `id` names and the row it unbinds, whichever form carried it
     /// (`named` is the key its extension names, `peer_keyexpr_table` the spaces it resolves in): the
-    /// row's own text, taken out of the table, or `None` for an id the table never held.
+    /// row's own text, taken out of the table, with what the row said, or `None` for an id the table
+    /// never held.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn unbind_undeclared<'k, PS: Storage, OS: Storage>(
         &mut self,
@@ -2016,7 +2071,10 @@ impl<P: Storage> RemoteTokens<P> {
         named: Option<ExtKeyexpr<'k>>,
         peer_keyexpr_table: MappingSpaces<'k, PS, OS>,
         composed: KeyexprOut<'k>,
-    ) -> (u64, Option<crate::id_map::KeyText<P>>) {
+    ) -> (
+        u64,
+        Option<(crate::id_map::KeyText<P>, super::remote::RowSaid)>,
+    ) {
         // A retraction by keyexpr (id `0`) names a token held under the id its declaration was
         // given: the one the keyexpr was found under.
         #[cfg(feature = "sourced-tokens")]
@@ -2036,7 +2094,8 @@ impl<P: Storage> RemoteTokens<P> {
         // `sourced-tokens` holds under the id it came by.
         #[cfg(not(feature = "sourced-tokens"))]
         let _ = (named, peer_keyexpr_table, composed);
-        (id, self.0.unbind(keys, TOKEN, id).map(|row| row.keyexpr))
+        let row = self.0.unbind(keys, TOKEN, id);
+        (id, row.map(|row| (row.keyexpr, row.said)))
     }
 
     /// The keyexpr a retraction is told under: the text `removed`, the row it unbound, held, or,
@@ -2281,7 +2340,7 @@ impl<P: Storage> RemoteTokens<P> {
     /// Unbind the token a retraction of `id` names and hand `told` its `Delete`, under the
     /// keyexpr the table held for the id or, for an id it never held, the one the retraction
     /// carries (`named` against `peer_keyexpr_table`): `told`'s answer, and `false` when it
-    /// names no key.
+    /// names no key, or a token told gone as its node took it back over another link.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn told_undeclared<'k, PS: Storage, OS: Storage>(
         &mut self,
@@ -2294,6 +2353,10 @@ impl<P: Storage> RemoteTokens<P> {
     ) -> bool {
         let (id, removed) =
             self.unbind_undeclared(keys, id, named, peer_keyexpr_table, composed.lent());
+        let removed = match removed {
+            Some((_, said)) if said.taken_back() => return false,
+            removed => removed.map(|(key, _)| key),
+        };
         Self::retracted_key(removed.as_ref(), named, peer_keyexpr_table, composed).is_some_and(
             |key| {
                 told(
@@ -2338,20 +2401,27 @@ impl<P: Storage> RemoteTokens<P> {
 
     /// The token of the lowest id, taken out of the table: the order a lost link's tokens are
     /// retracted in, whether the rows are told at once or by a caller handed each. `after` is an id
-    /// every token held is above, if one is known.
+    /// every token held is above, if one is known. A token its node took back over another link was
+    /// told gone then, and is let go of and passed over.
     #[cfg(feature = "storage-profile")]
     fn unbind_lowest(
         &mut self,
         keys: &P::Keys,
-        after: Option<u64>,
+        mut after: Option<u64>,
     ) -> Option<(u64, crate::id_map::KeyText<P>)> {
-        let tokens = self.tokens(keys);
-        let near = near_above(tokens, after).next();
-        let id = match near {
-            Some((id, _)) => id,
-            None => scanned(tokens).map(|(id, _)| id).min()?,
-        };
-        self.0.unbind(keys, TOKEN, id).map(|row| (id, row.keyexpr))
+        loop {
+            let tokens = self.tokens(keys);
+            let near = near_above(tokens, after).next();
+            let id = match near {
+                Some((id, _)) => id,
+                None => scanned(tokens).map(|(id, _)| id).min()?,
+            };
+            let row = self.0.unbind(keys, TOKEN, id)?;
+            if !row.said.taken_back() {
+                return Some((id, row.keyexpr));
+            }
+            after = Some(id);
+        }
     }
 
     /// [`LivelinessSubscriberTable::flush_peer_tokens_on_link_loss`] for a caller whose subscribers take a bounded
@@ -2545,13 +2615,13 @@ impl<P: Storage> RemoteTokens<P> {
             // intersected truncated: the matcher applies the chunk bound itself, the same refusal
             // `tell` gets from it.
             let near = near_above(peer_token_table, after)
-                .find(|(_, row)| row.said.given() <= given && pattern.meets(row.keyexpr.as_ref()));
+                .find(|(_, row)| stands(row.said, given) && pattern.meets(row.keyexpr.as_ref()));
             if let Some((token_id, row)) = near {
                 return Some((token_id, row.keyexpr.as_ref()));
             }
             let mut next: Option<(u64, &str)> = None;
             for (token_id, row) in scanned(peer_token_table) {
-                if row.said.given() > given
+                if !stands(row.said, given)
                     || after.is_some_and(|last| token_id <= last)
                     || next.is_some_and(|(lowest, _)| token_id >= lowest)
                 {

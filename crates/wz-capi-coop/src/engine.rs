@@ -9583,6 +9583,13 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
         face.facts.standing().filter(|_| Self::up(face).is_some())
     }
 
+    /// The node at the other end of the link of the face at place `at` of `faces`, while its link is
+    /// up.
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    fn peer_at(faces: &FaceTable<Self>, at: usize) -> Option<SessionZid> {
+        faces.face(at)?.facts.get()?.peer
+    }
+
     /// The face as a declaration's row is asked whether it is told to it: its link, and how that
     /// link names keys to its peer.
     #[inline(always)]
@@ -9826,6 +9833,24 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
     fn no_groups() -> Self::Store {
         group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::no_places()
     }
+
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    fn node_at(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<SessionZid> {
+        let Some(row) = sender.checked_sub(1) else {
+            return Self::peer_at(faces, at);
+        };
+        let member = group_at(faces, at)?.member(usize::try_from(row).ok()?)?;
+        Some(member.zid)
+    }
+
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    fn tag_at(faces: &FaceTable<Self>, at: usize, node: &SessionZid) -> Option<u64> {
+        let Some(group) = group_at(faces, at) else {
+            return (Self::peer_at(faces, at)? == *node).then_some(0);
+        };
+        let (row, _) = group.members().find(|(_, member)| member.zid == *node)?;
+        u64::try_from(row).ok()?.checked_add(1)
+    }
 }
 
 /// See the form that joins groups: a build that joins none has a groups' store of no place.
@@ -9838,6 +9863,11 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
 
     fn no_groups() -> Self::Store {
         wz_session_core::face_table::NoPlaces
+    }
+
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    fn node_at(faces: &FaceTable<Self>, at: usize, _: u64) -> Option<SessionZid> {
+        Self::peer_at(faces, at)
     }
 }
 
