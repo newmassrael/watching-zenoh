@@ -2471,7 +2471,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         } else {
             self.read_us
         };
-        session.time_out_gets(now_us);
+        time_out_gets(session, now_us);
     }
 
     /// A group member's Interest, answered on the group from the session's tables and handed to
@@ -15157,7 +15157,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.served_at_us.store(now_us, Ordering::Relaxed);
             // A get the sweep timed out is handed out once the lock is let go of.
             #[cfg(feature = "query")]
-            core.time_out_gets(now_us);
+            time_out_gets(core, now_us);
             #[cfg(feature = "listen")]
             self.wake_standing_by(core, now_us);
             core.settle_ledger();
