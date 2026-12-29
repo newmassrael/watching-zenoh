@@ -162,9 +162,10 @@ fn asks_of(network: &Network, member: u8) -> usize {
 
 /// Members that open together, at once or some turns apart, each asking the group for what stands,
 /// say two JOINs each, the one a member opens with and one that answers every member it met since, or
-/// one for each turn it reads theirs over where they are many; apart by more than `multicast_dispatch::JOIN_SOON_MS` one for each that opens after it, and never one for
-/// each ask; at rest the beats alone, however many the members. A member asks again, once, at the next beat of one that opened after
-/// it asked, which heard nothing of that ask; the last to open asks once. The CONTROL is every
+/// one for each turn it reads theirs over where they are many; apart by more than
+/// `multicast_dispatch::JOIN_SOON_MS` one for each that opens after it, and never one for each ask; at
+/// rest the beats alone, however many the members. A member asks again, once, at the next beat of one
+/// that opened after it asked, which heard nothing of that ask; the last to open asks once. The CONTROL is every
 /// member's token told to each member. Turned red by a JOIN ahead of every answer
 /// (`DirectSink::answer_member`), or for every member met (`DirectSink::answer_arrival`), or
 /// for one that answered it (`JoinDebt::answered_by`). Run under each seed of `SEEDS`.
