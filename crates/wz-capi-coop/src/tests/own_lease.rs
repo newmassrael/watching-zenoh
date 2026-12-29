@@ -122,7 +122,14 @@ where
 /// thread of the run sleeps: the turn the tick owes is made when this returns.
 pub(super) fn a_tick_passes(clock: &SetClock) {
     clock.advance_ms(TICK_MS);
-    wz_host_sync::sleep_ms(2 * TICK_MS);
+    others_run_for(2 * TICK_MS);
+}
+
+/// Let `ms` pass on the clock the threads of the run wait on, which moves only once every other of
+/// them sleeps: what each was woken to do before the call is done when this returns, whatever the
+/// host's load, and the clock of the session's passes stands still.
+pub(super) fn others_run_for(ms: u64) {
+    wz_host_sync::sleep_ms(ms);
 }
 
 /// How many datagrams were sent to each of the two nodes so far.
@@ -391,7 +398,7 @@ fn the_lease_task_that_holds_the_session_last_ends() {
         });
         let session = EngineHold::downgrade(&engine);
         drop(engine);
-        wz_host_sync::sleep_ms(2 * TICK_MS);
+        others_run_for(2 * TICK_MS);
         assert!(session.upgrade().is_none(), "the task let go of it");
     });
 }
