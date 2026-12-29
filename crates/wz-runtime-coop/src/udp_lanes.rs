@@ -567,6 +567,14 @@ where
         }
     }
 
+    #[cfg(feature = "dtls")]
+    fn keeps_timer(&self) -> bool {
+        match self {
+            Self::Own(socket) => socket.keeps_timer(),
+            Self::Lane { .. } => false,
+        }
+    }
+
     // A lane's peer is forgotten by its hold's drop (`LaneHold`), which the session's pump keeps.
     #[cfg(feature = "dtls")]
     fn forget_peer(&self, peer: SocketAddr) {

@@ -753,6 +753,13 @@ pub trait StreamSocket: Sized {
     fn step_due_ms(&self) -> Option<u64> {
         None
     }
+
+    /// Whether the stream ever names such a time: a stream that answers [`Self::step_due_ms`] with
+    /// one says so here, or no wait of its owner's asks. The provided form is one with no timer.
+    #[cfg(wz_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        false
+    }
 }
 
 /// Who a dial reaches besides the address it connects to: the endpoint whose dial it is, as the
@@ -6699,6 +6706,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return None;
         }
         self.stream_socket().step_due_ms()
+    }
+
+    #[cfg(wz_link_steps)]
+    pub(crate) fn keeps_timer(&self) -> bool {
+        if self.datagram().is_some() {
+            #[cfg(feature = "dtls")]
+            return self.datagram_socket().keeps_timer();
+            #[cfg(not(feature = "dtls"))]
+            return false;
+        }
+        self.stream_socket().keeps_timer()
     }
 
     // A datagram link's socket is no secure channel's.
