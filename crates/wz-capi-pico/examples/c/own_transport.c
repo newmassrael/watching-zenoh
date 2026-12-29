@@ -27,6 +27,8 @@
  *      it) and a two-member group (udp/ with #iface=). On each, a burst of puts under BLOCK
  *      congestion control arrives whole and in order; on the stream pair the burst fills the
  *      window, and the sessions ride over the partial sends and would-blocks the stack answers.
+ *      On the datagram pair and the group, puts longer than one datagram arrive whole too while
+ *      the subscriber's callback is slow and its session refuses what the stack hands it.
  *      First, a dial to an address where nothing listens fails the open.
  *
  * The rules the glue keeps, each written where it applies:
@@ -36,7 +38,8 @@
  *   - a datagram is taken whole or not at all;
  *   - a connect that needs a round trip answers WOULD_BLOCK, then reports CONNECTED, or CLOSED
  *     when it is refused;
- *   - bytes a session refuses (ZEXT_ERR_LINK_FULL) stay in the stack until it says drained;
+ *   - bytes a session refuses (ZEXT_ERR_LINK_FULL) stay in the stack until it says drained, a
+ *     group's datagram until every member's session took it;
  *   - the stack never holds its own lock across a call into the library: such a call may run
  *     the program's close or drained before it returns, and those take that lock.
  *
@@ -158,6 +161,7 @@ typedef struct {
     char locator[NAME_LEN]; /* a listener's or a group's locator, or a dial's destination */
     char address[NAME_LEN]; /* where this end's traffic comes from, as the other end sees it */
     ring_t out;        /* what this end sent that the wire has not carried yet */
+    uint8_t took[ENDS]; /* a group's end: the members that took its oldest datagram already */
 } wire_end_t;
 
 static struct {
@@ -178,7 +182,6 @@ static struct {
     int link_full;
     int drains;
     int closes;
-    int group_losses;
     int drops;
 } net;
 
@@ -429,12 +432,13 @@ static void carry_datagram(int i) {
 }
 
 /* Carry the oldest datagram of group end `i` to every other member of its group, with the
- * address of the member that sent it, which is how the members are told apart. */
+ * address of the member that sent it, which is how the members are told apart. A member whose
+ * session holds all it takes is handed the datagram again once that session says drained, so
+ * the datagram stays here until every member took it. A long put crosses a group as several
+ * datagrams, and a member that misses one of them never sees the put. */
 static void carry_group(int i) {
-    zext_link_t links[ENDS];
-    int hosts[ENDS];
-    int members = 0;
     char source[NAME_LEN];
+    int waits = 0;
     net_lock();
     wire_end_t *e = &net.end[i];
     int host = e->host;
@@ -446,30 +450,37 @@ static void carry_group(int i) {
         if (m == i || to->role != ROLE_GROUP || to->state != END_OPEN || strcmp(to->locator, e->locator) != 0) {
             continue;
         }
-        links[members] = to->link;
-        hosts[members] = to->host;
-        members++;
-    }
-    net_unlock();
-
-    for (int k = 0; k < members; k++) {
-        /* A member whose session holds all it takes loses the datagram, as a socket whose
-         * buffer is full loses one; a group has no flow control. */
-        if (upcall_received(hosts[k], links[k], carried, n, source) == ZEXT_ERR_LINK_FULL) {
-            net_lock();
-            net.group_losses++;
-            net_unlock();
+        if (e->took[m]) continue;
+        if (to->full) {
+            waits = 1;
+            continue;
+        }
+        int to_host = to->host;
+        zext_link_t to_link = to->link;
+        unsigned drained_seen = to->drained;
+        net_unlock();
+        z_result_t rc = upcall_received(to_host, to_link, carried, n, source);
+        net_lock();
+        if (rc == ZEXT_ERR_LINK_FULL) {
+            net.link_full++;
+            if (to->drained == drained_seen) to->full = 1;
+            waits = 1;
+        } else {
+            /* Taken, or a member that has left or not joined yet, which misses it. */
+            e->took[m] = 1;
         }
     }
-
-    net_lock();
-    zext_link_t writable = end_took(i, 4 + n);
+    zext_link_t writable = 0;
+    if (!waits) {
+        memset(e->took, 0, sizeof e->took);
+        writable = end_took(i, 4 + n);
+    }
     net_unlock();
     if (writable != 0) upcall_event(host, writable, ZEXT_LINK_EVENT_WRITABLE);
 }
 
-/* An end the session closed is let go once the stack is done with it: a stream's queued bytes
- * are carried first, and its peer then hears CLOSED, as a stream's end of data follows its
+/* An end the session closed is let go once the stack is done with it: what it still queues is
+ * carried first, and a stream's peer then hears CLOSED, as a stream's end of data follows its
  * data. */
 static void wire_finish(int i) {
     net_lock();
@@ -480,7 +491,7 @@ static void wire_finish(int i) {
     }
     int p = e->peer;
     int peer_open = p >= 0 && net.end[p].state == END_OPEN;
-    if (e->role == ROLE_STREAM && peer_open && e->out.len > 0) {
+    if (e->out.len > 0 && (peer_open || e->role == ROLE_GROUP)) {
         net_unlock();
         return;
     }
@@ -737,6 +748,8 @@ static void stack_stop(void) {
 
 #define BURST 24
 #define BURST_PAYLOAD 900
+#define LONG_PAYLOAD 3000 /* longer than one datagram of a session's */
+#define LONG_MOST 200     /* the long puts sent at most until a session refuses one */
 
 /* What host 0's subscriber was handed. */
 static struct {
@@ -745,16 +758,36 @@ static struct {
     int count;
     int next;
     int in_order;
+    int holding;   /* the callback is in its slow call */
+    int hold_ends; /* the refusals of a full session at which that call ends */
+    int longs;     /* the long puts handed, each whole and in its turn */
 } heard;
+
+/* The slow call of the callback: its session reads nothing meanwhile, so what arrives fills the
+ * session until it refuses more. */
+static void hold_the_session(void) {
+    z_mutex_lock(z_mutex_loan_mut(&heard.lock));
+    heard.holding = 1;
+    int until = heard.hold_ends;
+    z_mutex_unlock(z_mutex_loan_mut(&heard.lock));
+    for (int i = 0; i < 10000 && read_stat(&net.link_full) < until; i++) z_sleep_ms(1);
+}
 
 static void on_sample(z_loaned_sample_t *sample, void *arg) {
     (void)arg;
     char text[32];
     ex_payload_text(z_sample_payload(sample), text, sizeof text);
+    if (strcmp(text, "hold") == 0) {
+        hold_the_session();
+        return;
+    }
+    size_t len = z_bytes_len(z_sample_payload(sample));
     int seq = -1;
     z_mutex_lock(z_mutex_loan_mut(&heard.lock));
     if (strcmp(text, "probe") == 0) {
         heard.probes++;
+    } else if (ex_number_after(text, "long-", ':', &seq)) {
+        if (seq == heard.longs && len == LONG_PAYLOAD) heard.longs++;
     } else if (ex_number_after(text, "seq-", ':', &seq)) {
         if (seq != heard.next) heard.in_order = 0;
         heard.next = seq + 1;
@@ -786,6 +819,38 @@ static z_result_t open_over(z_owned_session_t *session, int host, const char *mo
     return z_open(session, z_config_move(&config), NULL);
 }
 
+/* Puts longer than a datagram while the subscriber's callback is slow, until its session refuses
+ * what the stack hands it: every one is handed to the subscriber, whole and in order. */
+static void run_slow_reader(const char *what, const z_loaned_session_t *s) {
+    static char text[LONG_PAYLOAD + 1];
+    z_put_options_t options;
+    int full_before = read_stat(&net.link_full);
+    z_mutex_lock(z_mutex_loan_mut(&heard.lock));
+    heard.hold_ends = full_before + 1;
+    z_mutex_unlock(z_mutex_loan_mut(&heard.lock));
+    z_put_options_default(&options);
+    options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+    ex_put(s, "example/own-transport/hold", "hold", &options);
+    for (int i = 0; i < 3000 && !heard_read(&heard.holding); i++) z_sleep_ms(10);
+    CHECK(heard_read(&heard.holding), "%s: the callback was never handed its slow sample", what);
+    int sent = 0;
+    while (sent < LONG_MOST && read_stat(&net.link_full) == full_before) {
+        int head = snprintf(text, sizeof text, "long-%d:", sent);
+        memset(text + head, 'x', (size_t)(LONG_PAYLOAD - head));
+        text[LONG_PAYLOAD] = '\0';
+        z_put_options_default(&options);
+        options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+        z_result_t rc = ex_put(s, "example/own-transport/long", text, &options);
+        CHECK(rc == Z_OK, "%s: long put %d was refused (rc %d)", what, sent, (int)rc);
+        if (rc != Z_OK) break;
+        sent++;
+    }
+    CHECK(read_stat(&net.link_full) > full_before, "%s: the session was never full", what);
+    for (int i = 0; i < 3000 && heard_read(&heard.longs) < sent; i++) z_sleep_ms(10);
+    CHECK(heard_read(&heard.longs) == sent, "%s: %d of %d long puts arrived whole", what, heard_read(&heard.longs),
+          sent);
+}
+
 /* Host 0 opens on `locator0` and subscribes; host 1 opens on `locator1` and puts. */
 static void run_join(const char *what, const char *mode0, uint8_t key0, const char *locator0, const char *mode1,
                      uint8_t key1, const char *locator1, int stream) {
@@ -795,6 +860,8 @@ static void run_join(const char *what, const char *mode0, uint8_t key0, const ch
     heard.count = 0;
     heard.next = 0;
     heard.in_order = 1;
+    heard.holding = 0;
+    heard.longs = 0;
     z_mutex_unlock(z_mutex_loan_mut(&heard.lock));
 
     z_owned_session_t one;
@@ -854,6 +921,8 @@ static void run_join(const char *what, const char *mode0, uint8_t key0, const ch
             CHECK(partials > 0, "%s: no send was taken in part", what);
             CHECK(blocks > 0, "%s: no send would block", what);
             CHECK(writables > 0, "%s: the stack never reported a link writable", what);
+        } else {
+            run_slow_reader(what, s);
         }
         ex_close(&two);
     }
@@ -882,9 +951,8 @@ int main(void) {
     run_join("a two-member group", "peer", Z_CONFIG_LISTEN_KEY, "udp/239.1.2.3:7447#iface=wire0", "peer",
              Z_CONFIG_LISTEN_KEY, "udp/239.1.2.3:7447#iface=wire0", 0);
 
-    printf("%s: %d link(s) closed, %d refusal(s) for a full session, %d drained, %d lost in a group\n",
-           EXAMPLE_NAME, read_stat(&net.closes), read_stat(&net.link_full), read_stat(&net.drains),
-           read_stat(&net.group_losses));
+    printf("%s: %d link(s) closed, %d refusal(s) for a full session, %d drained\n", EXAMPLE_NAME,
+           read_stat(&net.closes), read_stat(&net.link_full), read_stat(&net.drains));
     CHECK(read_stat(&net.closes) > 0, "the sessions closed no link on the stack");
     stack_stop();
     z_mutex_drop(z_mutex_move(&heard.lock));
