@@ -30,6 +30,8 @@ type Clock = Rc<Cell<u64>>;
 /// the link wrote.
 struct Net {
     inbox: RefCell<VecDeque<u8>>,
+    /// Whether the peer's stream ends behind what it sent.
+    ended: Cell<bool>,
     outbox: RefCell<Vec<u8>>,
     clock: Clock,
     /// Whether a connection begun over it is never answered.
@@ -42,6 +44,7 @@ impl Net {
     fn new(clock: &Clock) -> Rc<Self> {
         Rc::new(Self {
             inbox: RefCell::new(VecDeque::new()),
+            ended: Cell::new(false),
             outbox: RefCell::new(Vec::new()),
             clock: Rc::clone(clock),
             silent: Cell::new(false),
@@ -99,7 +102,7 @@ impl StreamSocket for Conn {
     ) -> Result<Option<usize>, ()> {
         let mut inbox = self.0.inbox.borrow_mut();
         if inbox.is_empty() {
-            return Ok(None);
+            return Ok(self.0.ended.get().then_some(0));
         }
         let read = buf.len().min(inbox.len());
         for (slot, byte) in buf.iter_mut().zip(inbox.drain(..read)) {
@@ -356,8 +359,9 @@ fn an_answer_longer_than_the_buffer_ends_the_link_as_this_ends_refusal() {
 }
 
 /// A server that answers with anything but the upgrade ends the link at its first read: nothing
-/// is handed over, nothing it was handed is written, and its buffers go back with it. Turned red by
-/// a link that takes any answer as an upgrade.
+/// is handed over, nothing it was handed is written, and its buffers go back with it; the end is told
+/// as the answer refused in a build that names it. Turned red by a link that takes any answer as an
+/// upgrade, or by the refused answer told as the server's end of its stream (`StreamFlow::open`).
 #[test]
 fn a_server_that_refuses_the_upgrade_ends_the_link_and_its_buffers_go_back() {
     let clock = Clock::default();
@@ -371,7 +375,13 @@ fn a_server_that_refuses_the_upgrade_ends_the_link_and_its_buffers_go_back() {
         .expect("the connection was taken");
     let request = request_len(&net.written());
     assert_eq!(received(&link), None);
-    assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+    assert_eq!(
+        link.lost(),
+        Some(LostCause::found(
+            wz_session_core::link::LinkCauseKind::AnswerRefused,
+            LostCause::PeerClosed
+        ))
+    );
     assert!(matches!(
         link.send_blocking(&[9], Reliability::Reliable),
         LinkSendOutcome::Dropped(_)
@@ -380,6 +390,31 @@ fn a_server_that_refuses_the_upgrade_ends_the_link_and_its_buffers_go_back() {
     drop(link);
     assert_eq!(REFUSED_RX.in_use(), 0);
     assert_eq!(REFUSED_TX.in_use(), 0);
+}
+
+static CUT_RX: ByteCells<512, 1> = ByteCells::new();
+static CUT_TX: ByteCells<64, 1> = ByteCells::new();
+
+/// A server whose stream ends inside its answer ends the link inside a frame, in a build that tells
+/// it, and one that ends before it answered as the server's end. Turned red by `StreamFlow::open`
+/// handing `UnitPart::NONE` where it holds part of the answer.
+#[test]
+fn a_server_that_ends_inside_its_answer_is_told_apart_from_one_that_answers_nothing() {
+    for answered in [&b"HTTP/1.1 101 Swit"[..], b""] {
+        let clock = Clock::default();
+        let net = Net::new(&clock);
+        net.send(answered);
+        net.ended.set(true);
+        let mut stack =
+            IpStack::<NoDatagram, Dial>::new(NODE, &CUT_RX, &CUT_TX, Dial(Rc::clone(&net)))
+                .with_ws(Source(Rc::clone(&clock)));
+        let link: Link = stack
+            .bind(Locator::ws(ROUTER))
+            .expect("the connection was taken");
+        assert_eq!(received(&link), None);
+        let part = wz_session_core::link::UnitPart::held(answered.len());
+        assert_eq!(link.lost(), Some(LostCause::PeerClosed.inside(part)));
+    }
 }
 
 static SILENT_RX: ByteCells<512, 1> = ByteCells::new();

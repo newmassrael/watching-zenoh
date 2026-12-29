@@ -217,16 +217,27 @@ struct Statement {
     peer: bool,
 }
 
-unsafe extern "C-unwind" fn state(context: *mut c_void, config: *mut z_loaned_config_t) {
-    let statement = &*context.cast_const().cast::<Statement>();
+/// State in `config` the `limits` of its session, a C string.
+#[cfg(feature = "config-limits")]
+unsafe fn state_limits(config: *mut z_loaned_config_t, limits: &str) {
     assert_eq!(
         zp_config_insert(
             config,
             crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
-            statement.limits.as_ptr().cast(),
+            limits.as_ptr().cast(),
         ),
         Z_OK
     );
+}
+
+/// See the form of this function with `config-limits`: a build no config states a limit in opens
+/// every session at its own, which hold as many subscribers as these tests declare.
+#[cfg(not(feature = "config-limits"))]
+unsafe fn state_limits(_config: *mut z_loaned_config_t, _limits: &str) {}
+
+unsafe extern "C-unwind" fn state(context: *mut c_void, config: *mut z_loaned_config_t) {
+    let statement = &*context.cast_const().cast::<Statement>();
+    state_limits(config, &statement.limits);
     assert_eq!(
         zext_config_set_policy(
             config,
@@ -1145,6 +1156,35 @@ fn a_bound_endpoint_takes_a_node_s_sample_and_none_of_its_own_session_s() {
         zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut beside.this));
         receiver.end(&world);
         other.end(&world);
+    }
+}
+
+/// The drive that puts an offer on a link says when the endpoint is next to be driven: once
+/// the time its answer is awaited is past, so a program that sleeps for as long wakes to an offer
+/// nobody answered. CONTROL: nothing waited before the message was sent.
+#[test]
+fn a_bound_offer_on_a_link_is_awaited_for_its_answer_time() {
+    let world = Sim::new();
+    // SAFETY: every endpoint and session is let go of before the world ends.
+    unsafe {
+        let sender = End::bound(&world, open(&world, true, c"on", 4), 1);
+        let receiver = End::bound(&world, open(&world, false, c"on", 4), 2);
+        ready(&world, &sender, &receiver);
+        let next_ms = || {
+            let mut next_ms = 0u64;
+            assert_eq!(
+                zext_transfer_endpoint_drive(sender.loan(), &mut next_ms),
+                Z_OK
+            );
+            next_ms
+        };
+        assert_eq!(next_ms(), u64::MAX, "CONTROL: nothing waits");
+        let whole = message(50);
+        sender.send(&whole, &receiver);
+        let answer_ms = zext_transfer_endpoint_options_t::default().answer_ms;
+        assert_eq!(next_ms(), u64::from(answer_ms));
+        sender.end(&world);
+        receiver.end(&world);
     }
 }
 
