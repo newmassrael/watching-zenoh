@@ -404,7 +404,8 @@ fn a_late_subscriber_is_handed_the_cache_at_any_pace() {
 }
 
 /// A subscriber whose link goes while its history is on its way is handed the whole of it once the
-/// link is up again.
+/// link is up again, detecting late publishers or not. Turned red by a cut get told as an answered
+/// one (`outcome_of`), or by a node's coming that is not counted (`GetRoom::node_came`).
 #[test]
 fn a_history_whose_link_is_lost_is_handed_on_once_it_is_up_again() {
     let mut forms = Vec::new();
