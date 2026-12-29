@@ -447,7 +447,7 @@ unsafe fn leave_channel(cnt: *mut *mut c_void, block: &RcBlock) -> usize {
                 at = unsafe { &(*at).older }.load(Ordering::Relaxed);
             }
         }
-        let before = block.strong.fetch_sub(1, Ordering::Release);
+        let before = block.strong.fetch_sub(1, Ordering::AcqRel);
         let closed = before == 2 && !at.is_null();
         if closed {
             // SAFETY: as above.
@@ -1359,8 +1359,8 @@ mod tests {
 
     /// The last strong release reads what every holder wrote before its own, in every schedule of
     /// two holders within the model checker's bound, with a weak that keeps the block: its caller
-    /// clears the value then (pico `_rc_drop`). Turned red by a strong release whose acquire is
-    /// left to the weak's, which the last weak alone makes.
+    /// clears the value then (pico `_rc_drop`). Turned red by a strong release that neither orders
+    /// nor is made under [`CHANNELS`]'s lock: a fence left to the weak's is the last weak's alone.
     #[cfg(all(feature = "model", feature = "os-host", feature = "multi-thread"))]
     #[test]
     fn the_last_strong_release_reads_what_the_other_holder_wrote() {
