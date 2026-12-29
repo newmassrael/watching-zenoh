@@ -22808,14 +22808,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if wait {
             self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
         }
-        let lent = hold_written(face, wait);
-        #[cfg(all(wz_atomic_tx, wz_behind_waiters, feature = "group"))]
-        let lent = if legs.slot().is_some() {
-            self.told_past_whole_puts(face, lent)
-        } else {
-            lent
-        };
-        let mut send = match lent {
+        let mut send = match hold_written(face, wait) {
             Lend::Held => return LegWrite::Held,
             Lend::Empty => None,
             Lend::Lent(send) => Some(send),
@@ -22988,9 +22981,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// through `group`, the group's send part it holds: each change in the group's own words
     /// (`group::GroupTx::tell`), the operation's own message through that same part
     /// (`SendTo::answer_group`). A group takes each message or counts it a congestion drop, as a put on
-    /// the group is, so its leg never steps aside, and it keeps no list of what it was told, so no
-    /// replay owes it what its leg could not tell: the leg waits before it is written while the
-    /// room is an all-or-none put's (`Self::told_past_whole_puts`).
+    /// the group is, so its leg never steps aside. What it had no room for it is owed
+    /// (`GroupTx::owe_telling`), an all-or-none put's room among it: the leg waits for none of that
+    /// put's, since it would keep the turn of every change behind it.
     #[cfg(all(wz_plans, feature = "group"))]
     fn write_group_leg(
         &self,
@@ -24293,37 +24286,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let retake = || row.group_place(key).ok_or(());
         self.past_whole_puts(place, wait_us, behind, retake).ok()
-    }
-
-    /// `lent`, the hold a plan's leg to `face` is written under, once the room a group's row needs
-    /// is no all-or-none put's (`Self::past_whole_puts`). The leg keeps its turn meanwhile, so no
-    /// later plan tells the group ahead of it, as a change may name what one before it declared. A
-    /// thread that waits for no room keeps the hold it has, and what the group has no room for is
-    /// dropped and counted.
-    #[cfg(all(wz_atomic_tx, wz_plans, wz_behind_waiters, feature = "group"))]
-    fn told_past_whole_puts<'f>(
-        &self,
-        face: &'f DirectFace<L, C, Abi>,
-        lent: Lend<WrittenLink<'f, DirectLock, DirectParts<L, C, Abi>>>,
-    ) -> Lend<WrittenLink<'f, DirectLock, DirectParts<L, C, Abi>>> {
-        let Lend::Lent(mut send) = lent else {
-            return lent;
-        };
-        let behind = |send: &mut WrittenLink<'f, DirectLock, DirectParts<L, C, Abi>>| {
-            Self::behind_whole_put(face, send.tx()?.group()?, super::group::GroupMessage::TOLD)
-        };
-        let Some(wait_us) = behind(&mut send) else {
-            return Lend::Lent(send);
-        };
-        if self.waits_for_no_room() || self.is_in_program_call() {
-            return Lend::Lent(send);
-        }
-        let retake = || match hold_written(face, true) {
-            Lend::Lent(send) => Ok(send),
-            other => Err(other),
-        };
-        self.past_whole_puts(send, wait_us, behind, retake)
-            .map_or_else(|none| none, Lend::Lent)
     }
 
     /// What a put comes to on a group's row whose place holds no send part: the loss of the
