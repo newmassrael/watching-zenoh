@@ -90,7 +90,7 @@
 //! [`QueryableInfo`] (a NEW peer OR a changed info re-floods — the value-diff
 //! gate), the re-flood carrying that info downstream. Its cross-tier bubble is a
 //! MERGED info in zenoh (`local_router_qabl_info` / `local_peer_qabl_info`,
-//! `complete = OR`, `distance = min`); like the sub bubble it is DERIVED at
+//! [`QueryableInfo::merge`]); like the sub bubble it is DERIVED at
 //! compute from the NATIVE qabls, not stored. A per-keyexpr `UndeclareQueryable`
 //! withdraws a queryable interest via its `ext_wire_expr` extension (parity with
 //! the sub plane now that the codec models the ext); the face-down purge remains
@@ -266,8 +266,8 @@
 //! unit-tested by injecting a native directly; the E2E black-hole proof (a peer
 //! publisher actually routing toward the router-native's interest) needs the
 //! 2-router ACTIVATION harness (below). The QUERYABLE twin landed in A2b: a
-//! native qabl advertises its MERGED [`QueryableInfo`] (`complete = OR` /
-//! `distance = min`, `derived_cross_tier_qabl_info`)
+//! native qabl advertises its MERGED [`QueryableInfo`] ([`QueryableInfo::merge`],
+//! `derived_cross_tier_qabl_info`)
 //! into the opposite mesh; a partial removal DOWNGRADES via a re-advertised
 //! `DeclareQueryable`, and the full retraction (last contributor leaves) floods an
 //! `UndeclareQueryable` carrying the keyexpr in its `ext_wire_expr` extension
@@ -1059,14 +1059,15 @@ impl<'a, L: RouterEngine> ToldTo<'a, L> {
     }
 }
 
-/// The MERGED [`QueryableInfo`] (complete = OR, distance = min) of every queryable that a face is
+/// The MERGED [`QueryableInfo`] ([`QueryableInfo::merge`]) of every queryable that a face is
 /// told of (`told`) for `ke`, but this node's own (`self_zid`): the value a later telling of the
 /// key carries, as the answer to the interest does (`OnTables::dump_interest_qabls`), so the value
 /// kept never drifts from either. One source's own value would call an aggregate reply less than it
 /// is, and shut the filter of a querier that asks for complete queryables.
 ///
 /// `aggregate` says the key is the target of an aggregate interest, whose one reply stands for
-/// everything the target meets and is folded over all of it. A key that is not (a resource a
+/// everything the target meets and is folded over all of it, each counted as
+/// [`counted_in_aggregate`] counts it. A key that is not (a resource a
 /// non-aggregate interest is told of) is folded over the queryables declared on that very key, as
 /// zenoh's `local_qabl_info` folds a resource's own, and as the current dump
 /// (`OnTables::dump_interest_qabls`) folds each key it replies with: a complete queryable of
@@ -1080,7 +1081,12 @@ fn merged_qabl_info_in<L: RouterEngine>(
     aggregate: bool,
 ) -> QueryableInfo {
     let mut merged: Option<QueryableInfo> = None;
-    let mut fold = |info: QueryableInfo| {
+    let mut fold = |declared: &str, info: QueryableInfo| {
+        let info = if aggregate {
+            counted_in_aggregate(info, declared, ke)
+        } else {
+            info
+        };
         merged = Some(match merged {
             Some(m) => m.merge(info),
             None => info,
@@ -1090,19 +1096,31 @@ fn merged_qabl_info_in<L: RouterEngine>(
     for hat in told.mesh_hats() {
         for (declared, _zid, info) in hat.qabls.on(keys).matching_entries(ke, Some(self_zid)) {
             if admitted(declared) {
-                fold(*info);
+                fold(declared, *info);
             }
         }
     }
     // The client keys that back `ke`, read from each store's index by key.
     for hat in told.broker_hats() {
-        for (_, holders) in hat.qabls.on(keys).keys_backing(ke, aggregate) {
+        for (declared, holders) in hat.qabls.on(keys).keys_backing(ke, aggregate) {
             if let Some(info) = holders.value(told.but_face) {
-                fold(info);
+                fold(declared, info);
             }
         }
     }
     merged.unwrap_or(QueryableInfo::DEFAULT)
+}
+
+/// What a queryable declared on `declared` as `info` counts as in the one reply to an aggregate
+/// interest in `target`: complete where its key holds the whole of the target, for a query on the
+/// target is answered whole by no other
+/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `other_ke.includes(self_ke)`).
+fn counted_in_aggregate(info: QueryableInfo, declared: &str, target: &str) -> QueryableInfo {
+    QueryableInfo {
+        complete: info.complete
+            && wz_session_core::keyexpr_match::keyexpr_includes(declared, target),
+        ..info
+    }
 }
 
 /// Whether some subscription a face is told of (`told`) backs `ke` still, which
@@ -9879,9 +9897,9 @@ impl<
             // qu() / to() — a single interest MAY set several); removing from all is
             // safe (a plane that never stored this id no-ops).
             let (store, keys) = self.tables.future_subs_mut();
-            store.remove_interest(keys, inbound, interest.interest_id);
+            store.end_interest(keys, inbound, interest.interest_id);
             let (store, keys) = self.tables.future_qabls_mut();
-            store.remove_interest(keys, inbound, interest.interest_id);
+            store.end_interest(keys, inbound, interest.interest_id);
             #[cfg(feature = "routing-token-tables")]
             {
                 let (store, keys) = self.tables.future_tokens_mut();
@@ -10436,7 +10454,7 @@ impl<
 
     /// The CURRENT-dump QUERYABLE leg of [`respond_to_interest`] — the query-plane
     /// twin of [`dump_interest_subs`] with one addition: each reply carries the
-    /// MERGED [`QueryableInfo`] (complete = OR, distance = min — zenoh's
+    /// MERGED [`QueryableInfo`] ([`QueryableInfo::merge`] — zenoh's
     /// `local_qabl_info` fold) of the matched queryables. A
     /// `Z_QUERY_TARGET_ALL_COMPLETE` querier's write-filter deactivates ONLY on a
     /// reply with `complete = true`, so the completeness must be folded, not
@@ -10494,6 +10512,11 @@ impl<
         self.leave_told_out(&self.tables.future_qabls, inbound, future, &mut per_ke);
         // An unrestricted interest cannot aggregate (see `dump_interest_subs`).
         let aggregate = aggregate && target.is_some();
+        if let Some(target) = target.filter(|_| aggregate) {
+            for (declared, info) in &mut per_ke {
+                *info = counted_in_aggregate(*info, declared, target);
+            }
+        }
         let mut replies = Vec::new();
         emit_current_interest_replies(
             interest_id,
@@ -13130,8 +13153,7 @@ impl<
     /// mesh, or `None` if NO contributor — the value-bearing qabl twin of
     /// [`self_advertises_sub_into`](Self::self_advertises_sub_into) (A2b). Folds the
     /// contributors: the OPPOSITE-mesh NATIVE qabls for the exact `keyexpr` ∪ the
-    /// CLIENT qabls for it, via [`QueryableInfo::merge`] (`complete = OR`,
-    /// `distance = min`) — zenoh's `local_*_qabl_info` (`queries.rs:67-133`).
+    /// CLIENT qabls for it, via [`QueryableInfo::merge`] — zenoh's `local_*_qabl_info` (`queries.rs:67-133`).
     /// `Option`-seeded from the first contributor (NEVER `DEFAULT` — its distance 0
     /// would collapse the `min`). Self is never a source (derive-not-store), so no
     /// self-exclusion is needed. The advertised `distance` is DISTINCT from the
@@ -19688,6 +19710,74 @@ mod tests {
             1,
             "and a second declaration of the same key is not told again"
         );
+    }
+
+    /// Once a peer ended its interest, a client that withdraws what the peer was told of is retracted
+    /// to the peer no more, for a subscriber and for a queryable; the client beside it, which asked
+    /// and ended the same, is told, as the peer is that ended nothing (the CONTROLs). Turned red by
+    /// an end that keeps what a peer was told (`FutureInterestStore::end_interest`), or forgets what
+    /// a client was.
+    #[test]
+    fn a_peer_that_ended_its_interest_is_told_no_withdrawal_of_what_it_was_told() {
+        let withdrawn_to = |asker: u8, ends: bool, of_sub: bool| {
+            let fwd = RouterForwarder::new(zid(0x01));
+            let (asking, sink) = face(zid(0xBB), asker);
+            let (client, _sink_client) = face(zid(0xCC), WIRE_CLIENT);
+            fwd.register(FaceId(0), &asking);
+            fwd.register(FaceId(1), &client);
+            let interest =
+                |asks: bool| interest_with_mode(7, "demo/**", asks, asks, of_sub, !of_sub, false);
+            forward_one(&fwd, FaceId(0), interest(true));
+            sink.reset();
+            let (declare, withdraw) = if of_sub {
+                (declare_sub("demo/data"), undeclare_sub("demo/data"))
+            } else {
+                (declare_qabl("demo/data", true), undeclare_qabl("demo/data"))
+            };
+            forward_one(&fwd, FaceId(1), declare);
+            assert_eq!(sink.frame_count(), 1, "CONTROL: the asker is told");
+            if ends {
+                forward_one(&fwd, FaceId(0), interest(false));
+            }
+            sink.reset();
+            forward_one(&fwd, FaceId(1), withdraw);
+            sink.frame_count()
+        };
+        for of_sub in [true, false] {
+            assert_eq!(withdrawn_to(WIRE_PEER, true, of_sub), 0, "sub: {of_sub}");
+            assert_eq!(withdrawn_to(WIRE_PEER, false, of_sub), 1, "sub: {of_sub}");
+            assert_eq!(withdrawn_to(WIRE_CLIENT, true, of_sub), 1, "sub: {of_sub}");
+        }
+    }
+
+    /// The one reply to an aggregate interest is complete where a complete queryable holds the whole
+    /// of the key asked for, and not for one that holds a part of it: the answer the interest is
+    /// given and what a later declaration makes of it alike. Turned red by a fold that counts every
+    /// complete queryable the key meets (`counted_in_aggregate`).
+    #[test]
+    fn an_aggregate_reply_is_complete_where_a_complete_queryable_holds_the_whole_key() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (router, _sr) = face(zid(0xAA), WIRE_ROUTER);
+        let (host, _sh) = face(zid(0xBB), WIRE_CLIENT);
+        let (querier, sink) = face(zid(0xCC), WIRE_CLIENT);
+        fwd.register(FaceId(0), &router);
+        fwd.register(FaceId(1), &host);
+        fwd.register(FaceId(2), &querier);
+        forward_one(&fwd, FaceId(0), declare_qabl("demo/a", true));
+        forward_one(&fwd, FaceId(1), declare_qabl("demo/b", true));
+        sink.reset();
+        let asked = interest_with_mode(7, "demo/**", true, true, false, true, true);
+        forward_one(&fwd, FaceId(2), asked);
+        assert!(
+            !forwarded_qabl_info(&sink.frame_bytes(0)).complete,
+            "neither answers a query on the whole"
+        );
+        sink.reset();
+        forward_one(&fwd, FaceId(0), declare_qabl("demo/c", true));
+        assert_eq!(sink.frame_count(), 0, "nor does a third");
+        forward_one(&fwd, FaceId(1), declare_qabl("**", true));
+        assert_eq!(sink.frame_count(), 1, "one that holds it whole does");
+        assert!(forwarded_qabl_info(&sink.frame_bytes(0)).complete);
     }
 
     /// An interest that arrives after the subscriber is answered by the current dump, once, and
