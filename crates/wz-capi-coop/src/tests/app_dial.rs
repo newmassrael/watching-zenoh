@@ -7,6 +7,7 @@
 //! The socket, the stand-in and the clock are the simulated world's.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{
@@ -14,7 +15,7 @@ use wz_capi_port::{
 };
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_session_core::app_link_table::{
-    AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
+    AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
 use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 use wz_session_core::locality::Locality;
@@ -40,12 +41,16 @@ const TURNS: usize = 4_096;
 /// What the program calls from inside a write.
 type Inside = Box<dyn FnOnce() + Send>;
 
-/// The program: the socket that carries the client's link, the link once it is asked for, and what
-/// it calls once from inside the next write.
+/// The program: the socket that carries the client's link, the link once it is asked for, what
+/// it calls once from inside the next write, whether its stack is full, and how many datagrams it
+/// was offered and took.
 struct Wire {
     socket: Mutex<SimUdpSocket>,
     link: Mutex<Option<LinkHandle>>,
     inside: Mutex<Option<Inside>>,
+    full: AtomicBool,
+    offered: AtomicUsize,
+    took: AtomicUsize,
 }
 
 struct End(Arc<Wire>);
@@ -64,6 +69,11 @@ impl AppPort for End {
         if let Some(run) = inside {
             run();
         }
+        self.0.offered.fetch_add(1, Ordering::Relaxed);
+        if self.0.full.load(Ordering::Relaxed) {
+            return ProgramSend::WouldBlock;
+        }
+        self.0.took.fetch_add(1, Ordering::Relaxed);
         match self.0.socket.lock().unwrap().send_to(STAND_IN_AT, bytes) {
             Ok(()) => ProgramSend::Wrote(bytes.len()),
             Err(_) => ProgramSend::Closed,
@@ -91,6 +101,9 @@ impl<'w> Client<'w> {
             socket: Mutex::new(socket),
             link: Mutex::default(),
             inside: Mutex::default(),
+            full: AtomicBool::new(false),
+            offered: AtomicUsize::new(0),
+            took: AtomicUsize::new(0),
         });
         let transport = AppTransport::over_port(
             AppLinkTable::new(),
@@ -180,6 +193,52 @@ impl Drop for Client<'_> {
     fn drop(&mut self) {
         SessionDrive::close(&*self.engine);
     }
+}
+
+/// A client whose program's stack has no room for a datagram keeps it, says so of its link, and
+/// is due its next step when it would be with nothing kept: the program's word that it takes bytes
+/// again is what the step that sends the datagram follows, with the clock where it stood, and no
+/// step before it offers the datagram again. Turned red by a link due again a tick after each
+/// refusal (`StreamFlow::paced_due_us`), and by one that owes nothing meanwhile
+/// (`StreamFlow::owes_write`), whose reader waits for its input alone.
+#[test]
+fn a_client_whose_transport_is_full_is_due_no_step_until_it_has_room() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::Held);
+    let client = Client::of(&sim);
+    let step = || {
+        let report = client.engine.step_reported(0);
+        report
+            .expect("a session the program drives steps")
+            .next_due_ms
+    };
+    let counted = || {
+        let read = |count: &AtomicUsize| count.load(Ordering::Relaxed);
+        (read(&client.wire.offered), read(&client.wire.took))
+    };
+    let quiet_ms = step();
+    assert!(quiet_ms > 1, "CONTROL: nothing due within the tick");
+    let (offered, took) = counted();
+    client.wire.full.store(true, Ordering::Relaxed);
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    client
+        .engine
+        .publish_on_wire_all(KEY, &WireKey::literal(), b"kept", &remote)
+        .expect("a put its link keeps");
+    assert!(client.engine.owes_write(), "the datagram is owed");
+    for _ in 0..2 {
+        assert_eq!(step(), quiet_ms, "nothing more is due for it");
+    }
+    assert_eq!(counted(), (offered + 1, took), "offered once, not taken");
+    client.wire.full.store(false, Ordering::Relaxed);
+    let link = client.wire.link.lock().unwrap().expect("the client's link");
+    client
+        .transport
+        .event(link, ProgramEvent::Writable)
+        .unwrap();
+    step();
+    assert_eq!(counted(), (offered + 2, took + 1), "sent, once");
+    assert!(!client.engine.owes_write(), "nothing is owed");
 }
 
 /// What a put, a put that may be dropped and a declaration answer.
