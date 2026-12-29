@@ -6435,7 +6435,7 @@ open_count = true
 driven = "remote"
 on_heap = "advisory"
 # As many as the gets a host's session waits for at once (`MAX_PENDING_QUERIES`), so a node that is
-# asked by one keeps them all. A row is 16 bytes: 16 KiB a host's session reserves
+# asked by one keeps them all. A row is 24 bytes: 24 KiB a host's session reserves
 # and writes only as queries are kept. A reply finds its query by a walk of the rows kept, so more
 # would cost every answer of a program that keeps them.
 default = 1024

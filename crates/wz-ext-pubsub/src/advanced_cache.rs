@@ -897,7 +897,8 @@ fn read_query<R: HeldSamples + ?Sized, F: TimeFilter>(
 
 /// Send the samples `asked` holds of those at `span` in `ring`, oldest first, but for the first
 /// `skip`. With `stops`, one the query's link had no room for ends the walk, `span` left to begin with
-/// it: whether one did. Every other refusal is warned about and the walk goes on.
+/// it: whether one did, which the walk's caller goes on from or gives the answer up at
+/// ([`ReplyOut::goes_on`]). Every other refusal is warned about and the walk goes on.
 // Out of line: an answer begun and one gone on with are sent by this one body.
 #[cfg(feature = "owed-answers")]
 #[inline(never)]
@@ -911,6 +912,7 @@ fn send_span<F: TimeFilter>(
     stops: bool,
 ) -> bool {
     let mut stopped = false;
+    out.goes_on(stops);
     ring.each_from(span.next, &mut |s| {
         if span.next >= span.end {
             return false;
@@ -930,6 +932,7 @@ fn send_span<F: TimeFilter>(
         span.next += 1;
         true
     });
+    out.goes_on(false);
     stopped
 }
 
