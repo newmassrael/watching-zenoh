@@ -349,6 +349,9 @@ struct TwoClients {
     _clients: [HandedSession; 2],
     heard: [Keys; 2],
     reads_at: [SocketAddr; 2],
+    /// Where the listener is dialled.
+    #[cfg(feature = "call-cause")]
+    listener_endpoint: String,
 }
 
 impl TwoClients {
@@ -407,6 +410,8 @@ impl TwoClients {
             _clients: clients,
             heard,
             reads_at,
+            #[cfg(feature = "call-cause")]
+            listener_endpoint: endpoint,
         }
     }
 
@@ -1285,6 +1290,77 @@ fn a_long_put_to_a_set_is_sent_once_a_link_took_it_whichever_others_were_reset()
             );
             sim.turns_to_rest();
             assert_eq!(world.heard(), [left, 0], "nothing more was heard");
+        });
+    }
+}
+
+/// A blocking put to three clients waits for the room of two of their links, and in that wait one of
+/// the two is reset while the other reads again: the put is taken in part, and its caller is told the
+/// one link that failed, by its slot and by what ended it. CONTROL: the link was lost inside the wait,
+/// beside another waited for. Turned red by a wait on several links that tells the loss of one as a
+/// failure of a link unknown (`Session::note_went`), or as one of the link that stood.
+#[cfg(feature = "call-cause")]
+#[test]
+fn a_put_that_loses_one_of_the_links_it_waits_for_tells_that_link_and_its_end() {
+    use wz_session_core::link::LinkCauseKind;
+    use wz_session_core::link_restriction::LinkSlot;
+    use wz_session_core::write_failure;
+
+    for lost in [0, 1] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let world = TwoClients::up_under(&sim, listener_policy, |config| config.max_faces = 3);
+            let endpoint = world.listener_endpoint.clone();
+            let _third = world_client(&sim, &endpoint, 5, 0xc3);
+            sim.turns_until("the third face", || world.listener.faces_up() == 3);
+            sim.turns_to_rest();
+            let (gone, stalled) = (world.reads_at[lost], world.reads_at[1 - lost]);
+            for at in world.reads_at {
+                sim.withhold_room(at);
+            }
+            let watch = EngineHold::clone(world.listener.holder());
+            let waited = Arc::new(AtomicUsize::new(0));
+            let waits = Arc::clone(&waited);
+            sim.beside_withheld_room(move || {
+                waits.fetch_add(1, Ordering::Relaxed);
+                leave_stream_beside(gone, Leaves::Reset);
+                for _ in 0..10_000 {
+                    if watch.faces_up() == 2 {
+                        break;
+                    }
+                    turn_beside();
+                }
+                assert_eq!(watch.faces_up(), 2, "CONTROL: the listener lost the face");
+                room_again(stalled);
+            });
+            let put = || {
+                write_failure::forget();
+                world.listener.publish_on_wire_all(
+                    "demo/set/three",
+                    &WireKey::literal(),
+                    b"v",
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Block),
+                )
+            };
+            let refused = (0..PUT_AT_MOST).map(|_| put()).find(Result::is_err);
+            let told = write_failure::take();
+            assert_eq!(
+                waited.load(Ordering::Relaxed),
+                1,
+                "CONTROL: the link was lost inside a wait for room"
+            );
+            assert_eq!(refused, Some(Err(FanoutError::TookInPart)), "lost {lost}");
+            let told = told.expect("the put tells the link that failed");
+            let slot = LinkSlot::listener(0)
+                .filter(|_| cfg!(feature = "link-sets"))
+                .map(LinkSlot::get);
+            assert_eq!(
+                (told.links, told.slot, told.cause.kind),
+                (1, slot, LinkCauseKind::Reset),
+                "lost {lost}, seed {seed:#x}"
+            );
         });
     }
 }
