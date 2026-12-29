@@ -944,6 +944,7 @@ pub(crate) struct WriteStatements {
     /// Whether the node it goes to is the library's own choice ([`put_alone`]), which
     /// `targeted-publication` is not asked of.
     #[cfg(all(
+        not(wz_additional_apart),
         feature = "publication-options",
         feature = "transfer-endpoint",
         feature = "publication-fallback",
@@ -1029,6 +1030,7 @@ impl WriteStatements {
             #[cfg(feature = "replay-cache")]
             left_to_nodes: None,
             #[cfg(all(
+                not(wz_additional_apart),
                 feature = "publication-options",
                 feature = "transfer-endpoint",
                 feature = "publication-fallback",
@@ -1265,6 +1267,7 @@ impl WriteStatements {
                 return Err(Z_EINVAL);
             }
             #[cfg(all(
+                not(wz_additional_apart),
                 feature = "transfer-endpoint",
                 feature = "publication-fallback",
                 feature = "face-send-places",
@@ -1838,8 +1841,10 @@ pub unsafe extern "C" fn zext_put(
     })
 }
 
-/// Whether [`put_alone`] asks no policy.
+/// Whether [`put_alone`] asks no policy. The core alone holds no endpoint, whose library is the
+/// other one and puts by [`zext_put`].
 #[cfg(all(
+    not(wz_additional_apart),
     feature = "publication-options",
     feature = "transfer-endpoint",
     feature = "publication-fallback",
@@ -1856,6 +1861,7 @@ pub(crate) const ALONE_ASKS_NO_POLICY: bool = true;
 /// # Safety
 /// As [`zext_put`]'s.
 #[cfg(all(
+    not(wz_additional_apart),
     feature = "publication-options",
     feature = "transfer-endpoint",
     feature = "publication-fallback",
