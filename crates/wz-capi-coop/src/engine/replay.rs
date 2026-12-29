@@ -2129,9 +2129,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .then(|| place.row.peer.subscribers());
         // Whether the peer was told the subscriber itself on this key, or its end is owed it.
         #[cfg(feature = "interest-answer")]
-        let was_told = |kind: DeclaredKind, key: Option<&str>| {
+        let was_told = |kind: DeclaredKind, id: EntityId, key: Option<&str>| {
             kind != DeclaredKind::Subscriber
-                || as_asked.is_none_or(|peer| key.is_some_and(|key| peer.tells_itself(key)))
+                || as_asked.is_none_or(|peer| key.is_some_and(|key| peer.tells_itself(id, key)))
         };
         #[cfg(feature = "interest-answer")]
         if let Some(peer) = as_asked {
@@ -2158,8 +2158,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(feature = "interest-answer")]
             let told = match &said {
-                Change::Entity { kind, key, .. } => was_told(*kind, Some(key.text())),
-                Change::EntityGone { kind, key, .. } => was_told(*kind, *key),
+                Change::Entity { kind, id, key, .. } => was_told(*kind, *id, Some(key.text())),
+                Change::EntityGone { kind, id, key, .. } => was_told(*kind, *id, *key),
                 _ => true,
             };
             #[cfg(feature = "interest-answer")]
@@ -3708,6 +3708,7 @@ pub(super) fn answer_link<
         .with(DeclaredTable::Tokens, asked.tokens);
     let from = answer_interest(tables, reach, to, read, progress.from, progress.made_from)
         .filter(|_| answer.sent == Err(wz_session_core::send_wire_error::SendWireError::NoRoom));
+    answer.told_kept.whole = answer.sent.is_ok();
     (
         answer.told_kept,
         from.map(|from| AnswerProgress {
@@ -4428,9 +4429,9 @@ type AskingPeer<'v> =
 /// Tell a face the change `delta` through `tell` as the FUTURE Interests in `peer` ask for it: first
 /// each declaration that answers an AGGREGATE one and says another thing for the change
 /// ([`settle_aggregates`]), then the change itself: a subscriber's where a plain one asks for it, or
-/// the peer is told every one, and every queryable's and token's. A peer of whose Interests one found
-/// no row and was not answered open (`AggregateBy::Open`) is told every subscriber since, and its end with
-/// its declaration ahead: one that stood before that was not told to it, and the end of an id it
+/// the peer is told every one, and every queryable's and token's. The end of a subscriber the peer
+/// may not have been told of ([`Itself::InPart`]) goes with
+/// its declaration ahead: the end of an id it
 /// does not know ends zenoh-pico's session (`vendor/zenoh-pico/src/session/interest.c` @
 /// `if (prev_decl == NULL) {`), where a declaration of one it holds replaces it. Nothing is told past
 /// a message the link did not take: the change is told again whole, and a retraction told by then
@@ -4445,26 +4446,27 @@ pub(super) fn tell_asked<Abi: EngineCallbacks>(
     mut peer: AskingPeer<'_>,
     tables: &super::CoopTables<Abi>,
 ) -> Option<bool> {
-    let moved = match *delta {
+    let (id, moved) = match *delta {
         Delta::Entity {
             kind,
+            id,
             key,
             complete,
             ..
-        } => Moved {
-            kind,
-            key: key.text(),
-            stands: Some(complete),
-        },
+        } => {
+            let key = key.text();
+            let stands = Some(complete);
+            (id, Moved { kind, key, stands })
+        }
         Delta::EntityGone {
             kind,
+            id,
             key: Some(key),
             ..
-        } => Moved {
-            kind,
-            key,
-            stands: None,
-        },
+        } => {
+            let stands = None;
+            (id, Moved { kind, key, stands })
+        }
         _ => return tell(delta, true),
     };
     let took = settle_aggregates(tell, Some(moved), &mut peer, tables);
@@ -4473,32 +4475,29 @@ pub(super) fn tell_asked<Abi: EngineCallbacks>(
     }
     let mut asked = true;
     if moved.kind == DeclaredKind::Subscriber {
-        match peer.itself(moved.key) {
+        let itself = peer.itself(id, moved.key);
+        match itself {
             // Told nothing, which counts as taken.
             Itself::No => return Some(true),
-            Itself::Asked => {}
+            Itself::Asked | Itself::InPart => {}
             Itself::Unasked => asked = false,
         }
-        if let (false, true, Some(key)) = (
-            moved.stands.is_some(),
-            peer.tells_every(),
-            NamedKey::literal(moved.key),
-        ) {
-            if let Delta::EntityGone { kind, id, .. } = *delta {
-                let took = tell(
-                    &Delta::Entity {
-                        kind,
-                        id,
-                        key,
-                        complete: false,
-                        #[cfg(feature = "group")]
-                        origin: Locality::Any,
-                    },
-                    asked,
-                );
-                if took != Some(true) {
-                    return took;
-                }
+        if let (None, Itself::InPart, Some(key)) =
+            (moved.stands, itself, NamedKey::literal(moved.key))
+        {
+            let took = tell(
+                &Delta::Entity {
+                    kind: moved.kind,
+                    id,
+                    key,
+                    complete: false,
+                    #[cfg(feature = "group")]
+                    origin: Locality::Any,
+                },
+                asked,
+            );
+            if took != Some(true) {
+                return took;
             }
         }
     }
