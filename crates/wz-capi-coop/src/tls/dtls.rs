@@ -25,7 +25,9 @@ use wz_runtime_coop::dtls_link::{DtlsLinks, DtlsOpen};
 use wz_runtime_coop::erased_socket::{OneDatagram, OneOf};
 use wz_runtime_coop::link_cells::CountKind;
 use wz_runtime_coop::stream_link::DialPeer;
-use wz_runtime_coop::udp_link::{bind_refused, dial_bind, DatagramSocket, LinkSocket};
+use wz_runtime_coop::udp_link::{
+    bind_refused, dial_bind, dial_refused, DatagramSocket, LinkSocket,
+};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{Psk, TlsError};
@@ -160,7 +162,7 @@ where
 
     fn dial(&self, at: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Session, LinkOpenError> {
         let psk = channel_key(&self.dials, peer.endpoint(), peer.row())?;
-        let socket = U::bind(&self.net, dial_bind(self.local, at)).map_err(bind_refused::<U>)?;
+        let socket = U::bind(&self.net, dial_bind(self.local, at)).map_err(dial_refused::<U>)?;
         DtlsSocket::begin_dial(socket, at, &psk, self.clock.clone())
     }
 
