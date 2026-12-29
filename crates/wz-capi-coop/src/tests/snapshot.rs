@@ -476,9 +476,12 @@ fn a_session_with_no_token_of_its_own_answers_itself_in_no_hold_more() {
 /// snapshots, and whether or not it holds a token of its own. Each is asked of a session of its own,
 /// since a link that refused a request may be ended for it (`declaration-refusal-excludes`). The
 /// link is a stream: a datagram link has room whatever its peer reads. The CONTROL is the snapshot
-/// asked while the link has room, taken. Turned red by a snapshot that counts the session itself as
-/// one it asked where no link took it, or one that waits for its link's room by another rule than a
-/// query's.
+/// asked while the link has room, taken. A session that judges a wait by its peer's rest
+/// (`wz_peer_progress`) waits once for a peer that takes nothing: the next request is refused at once,
+/// and one made after the peer read again waits its whole bound. Turned red by a snapshot that counts
+/// the session itself as one it asked where no link took it, one that waits for its link's room by
+/// another rule than a query's, a request that waits twice for a peer at rest, or one that waits for
+/// none after the peer took something.
 #[cfg(feature = "push")]
 #[test]
 fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
@@ -541,51 +544,71 @@ fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
             "CONTROL: {case}: the link has room"
         );
         sim.rest(&engine);
-        sim.withhold_room(STAND_IN_AT);
-        let full = (0..FILLS).any(|_| {
-            engine
-                .publish_on_wire_all(
+        // The peer stops reading and its link is filled, by puts that may be dropped: their wait is
+        // no blocking message's, so the request after them is the first to wait for that peer.
+        let fill = || {
+            sim.withhold_room(STAND_IN_AT);
+            let full = (0..FILLS).any(|_| {
+                let from_us = sim.clock().now_us();
+                let _ = engine.publish_on_wire_all(
                     "demo/fill",
                     &WireKey::literal(),
                     &[b'f'; 512],
                     &PublishOptions::put()
                         .with_locality(Locality::Remote)
-                        .with_congestion_control(CongestionControl::Block),
-                )
-                .is_err()
-        });
-        assert!(full, "CONTROL: {case}: a put is refused by the full link");
-
-        let asked_us = sim.clock().now_us();
-        let (issued, ended, replies) = if snapshot {
-            let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
-            let leg = leg.lock().unwrap();
-            (issued, leg.ended, leg.replies.clone())
-        } else {
-            let options = super::get::remote_get();
-            let (issued, leg) = super::get::ask(&engine, "demo/snap/**", &options, None);
-            let leg = leg.lock().unwrap();
-            (issued, leg.ended, leg.replies.clone())
+                        .with_congestion_control(CongestionControl::Drop),
+                );
+                sim.clock().now_us() != from_us
+            });
+            assert!(full, "CONTROL: {case}: a put waits for the full link");
         };
-        assert!(
-            ended,
-            "{case}: over as the call returns, snapshot {snapshot}"
-        );
-        assert_eq!(
-            super::get::errors_after(&replies).1,
-            Vec::<&[u8]>::new(),
-            "{case}: told by the call alone, snapshot {snapshot}"
-        );
-        (issued, sim.clock().now_us() - asked_us)
+        let request = || {
+            let asked_us = sim.clock().now_us();
+            let (issued, ended, replies) = if snapshot {
+                let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+                let leg = leg.lock().unwrap();
+                (issued, leg.ended, leg.replies.clone())
+            } else {
+                let options = super::get::remote_get();
+                let (issued, leg) = super::get::ask(&engine, "demo/snap/**", &options, None);
+                let leg = leg.lock().unwrap();
+                (issued, leg.ended, leg.replies.clone())
+            };
+            assert!(
+                ended,
+                "{case}: over as the call returns, snapshot {snapshot}"
+            );
+            assert_eq!(
+                super::get::errors_after(&replies).1,
+                Vec::<&[u8]>::new(),
+                "{case}: told by the call alone, snapshot {snapshot}"
+            );
+            (issued, sim.clock().now_us() - asked_us)
+        };
+        fill();
+        let mut answered = vec![request()];
+        // A link that refused a request may be ended for it, and is then asked nothing more.
+        if !cfg!(feature = "declaration-refusal-excludes") {
+            answered.push(request());
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&engine);
+            fill();
+            answered.push(request());
+        }
+        answered
     };
     each_seed(|seed| {
         for whatami in [WhatAmI::Client, WhatAmI::Peer] {
             for &own in OWN {
                 let query = refused(seed, whatami, own, false);
+                let at_rest_us = if cfg!(wz_peer_progress) { 0 } else { WAIT_US };
+                let expected =
+                    [WAIT_US, at_rest_us, WAIT_US].map(|us| (Err(Refusal::Unavailable), us));
                 assert_eq!(
                     query,
-                    (Err(Refusal::Unavailable), WAIT_US),
-                    "seed {seed:#x}, {whatami:?}, {own:?}: a query"
+                    expected[..query.len()],
+                    "seed {seed:#x}, {whatami:?}, {own:?}: a query, one after it, and one once the \
+                     peer read again"
                 );
                 assert_eq!(
                     refused(seed, whatami, own, true),

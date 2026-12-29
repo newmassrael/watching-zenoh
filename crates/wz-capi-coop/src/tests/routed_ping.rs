@@ -17,20 +17,23 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use wz_capi_port::{
     EngineHolder, FanoutError, FilteredPut, OwnPrefix, SessionDrive, SubscriberSink,
 };
+use wz_host_test_support::stall::until;
 use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::session_tables::{own_key::RowAsk, ListenerAsk};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
+use wz_session_core::WhatAmI;
 
 use super::DoorPut;
-use super::{open, CatchAll, Command, Engine, Router, Stages};
-use crate::EngineHold;
+use super::{
+    config, open, open_with, router_port, CatchAll, Command, Engine, Router, Stages, ROUTER_ZID,
+};
+use crate::{CoopConfig, EngineHold};
 
 /// The key the client puts on.
 const PING: &str = "test/ping";
@@ -44,17 +47,6 @@ const SESSIONS: usize = 20;
 /// The rounds of the one session of a long run: a program's ping makes thousands in its warm-up,
 /// each of them the two threads' meeting again.
 const LONG: usize = 20_000;
-/// How long a step of a round may take before the run is given up.
-const WITHIN: Duration = Duration::from_secs(5);
-
-/// Wait for `done` with no read made here: the session's read task reads.
-fn within(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + WITHIN;
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
 
 /// How the router tells the client of the subscriber its puts are for.
 #[derive(Clone, Copy)]
@@ -151,18 +143,25 @@ fn declare(engine: &Engine) -> Ping {
 /// once. A put the engine refuses behind a send it found in flight is put again, as the program
 /// puts again one that failed. How many puts were so refused.
 fn rounds(told: Told, answers: Answers, count: usize) -> usize {
-    rounds_read_as(told, answers, count, |_| {})
+    rounds_read_as(told, answers, count, super::ROUTER_LEASE_MS, |_| {})
 }
 
-/// [`rounds`] of a session that `read_as` set up before its read task starts.
+/// [`rounds`] of a session that `read_as` set up before its read task starts, both its ends at a
+/// lease of `lease_ms`.
 fn rounds_read_as(
     told: Told,
     answers: Answers,
     count: usize,
+    lease_ms: u64,
     read_as: impl FnOnce(&Engine),
 ) -> usize {
     let stages = Stages::begin("rounds", "the router's start");
-    let router = Router::start(CatchAll::None);
+    let router = Router::start_leasing_at(
+        router_port(),
+        (ROUTER_ZID, WhatAmI::Router),
+        lease_ms,
+        CatchAll::None,
+    );
     match told {
         Told::Unasked => {}
         // The stand-in's own answer to the Interest is left out, so the test's answer is the one
@@ -172,12 +171,12 @@ fn rounds_read_as(
         Told::Answered => router.send(Command::MuteInterests),
     }
     stages.enter("the open and the declarations");
-    let engine = open(&router);
+    let engine = open_with(config(&router).with(|config| CoopConfig { lease_ms, ..config }));
     let client = declare(&engine);
     read_as(&engine);
     SessionDrive::start_read_task(&*engine).expect("the session's read task starts");
     stages.enter("the router hearing the Interest and the subscriber");
-    within("the router to hear the Interest and the subscriber", || {
+    until("the router to hear the Interest and the subscriber", || {
         router.seen(|s| s.interests > 0 && !s.subscribers.is_empty())
     });
     assert!(
@@ -199,7 +198,7 @@ fn rounds_read_as(
         )),
     }
     stages.enter("the publisher's write filter opening");
-    within("the publisher's write filter to open", || {
+    until("the publisher's write filter to open", || {
         !engine.write_filter_active(client.filter)
     });
     stages.enter("the rounds");
@@ -214,10 +213,9 @@ fn rounds_read_as(
             }
         }
         if matches!(answers, Answers::OnceHeard) {
-            let deadline = Instant::now() + WITHIN;
-            while router.seen(|s| s.pushes) != round && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            until("the router to hear the round's put", || {
+                router.seen(|s| s.pushes) >= round
+            });
             assert_eq!(
                 router.seen(|s| s.pushes),
                 round,
@@ -225,9 +223,9 @@ fn rounds_read_as(
             );
             router.send(Command::PushReceiverAlias(client.pong, b"pong"));
         }
-        // The program's wait: a spin on the count, with no call into the engine.
-        let deadline = Instant::now() + WITHIN;
-        while client.heard.load(Ordering::SeqCst) != round && Instant::now() < deadline {
+        // The program's wait: a spin on the count, with no call into the engine and no sleep. One
+        // that never ends is told by the stage, with its round (`Stages`).
+        while client.heard.load(Ordering::SeqCst) < round {
             std::hint::spin_loop();
         }
         assert_eq!(
@@ -304,8 +302,9 @@ fn a_client_puts_thousands_of_rounds_each_answered_at_once() {
 /// The rounds of a session whose pool's owners all went: a driver that drops each owner the
 /// start hands it, as an executor that went drops its tasks, leaves the read task with no owner
 /// to give a face to. Each face stays with the seat, which reads it alone, and each answer is
-/// read as it comes. A round left to the seat's bound takes a third of the lease, the run ten of
-/// them. CONTROL: the same rounds read by the process's pool
+/// read as it comes. A round left to the seat's bound waits a third of the lease, which no run of
+/// the tests outlasts here, and the stage it stands in says so (`Stages`). CONTROL: the same rounds
+/// read by the process's pool
 /// (`a_client_puts_each_round_whose_answer_came_before_its_put_returned`). Turned red by a seat
 /// that leaves a face it could not give an owner to its wait's bound.
 #[cfg(all(
@@ -318,6 +317,8 @@ fn a_client_puts_thousands_of_rounds_each_answered_at_once() {
 #[test]
 fn a_client_whose_pool_makes_no_owner_has_each_round_read_at_once() {
     const OWNERLESS: usize = 10;
+    /// An hour: longer than any bound a run of the tests is held to.
+    const LEASE_MS: u64 = 3_600_000;
     let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
     pool.name(core::num::NonZeroUsize::new(2))
         .expect("the build holds that many owners");
@@ -325,17 +326,15 @@ fn a_client_whose_pool_makes_no_owner_has_each_round_read_at_once() {
         pool.drive_owners(Box::new(|_owner: Box<dyn wz_capi_port::DrivenOwner>| {})),
         "a pool made here has no driver yet"
     );
-    let begun = Instant::now();
     assert_eq!(
-        rounds_read_as(Told::Unasked, Answers::AtOnce, OWNERLESS, |engine| {
-            engine.use_pool(pool)
-        }),
+        rounds_read_as(
+            Told::Unasked,
+            Answers::AtOnce,
+            OWNERLESS,
+            LEASE_MS,
+            |engine| engine.use_pool(pool)
+        ),
         0
-    );
-    assert!(
-        begun.elapsed() < Duration::from_secs(10),
-        "{OWNERLESS} rounds took {:?}",
-        begun.elapsed()
     );
 }
 
@@ -378,7 +377,7 @@ fn a_start_whose_pool_gets_no_thread_is_refused() {
     );
     assert_eq!(pool.owners_now(), 2, "the start made the width's owners");
     SessionDrive::close(&*engine);
-    within("the owners to end with the close", || {
+    until("the owners to end with the close", || {
         pool.owners_now() == 0
     });
 }
@@ -463,11 +462,11 @@ fn a_client_answers_thousands_of_pings_each_from_its_callback() {
     let engine = open(&router);
     let client = declare_pong(&engine, LONG);
     SessionDrive::start_read_task(&*engine).expect("the session's read task starts");
-    within("the router to hear the Interest and the subscriber", || {
+    until("the router to hear the Interest and the subscriber", || {
         router.seen(|s| s.interests > 0 && !s.subscribers.is_empty())
     });
     router.send(Command::DeclareSubscriber(7, PONG));
-    within("the publisher's write filter to open", || {
+    until("the publisher's write filter to open", || {
         !engine.write_filter_active(client.filter)
     });
     // Each answer the router hears is answered with the next ping; the first is sent here.
@@ -483,20 +482,14 @@ fn a_client_answers_thousands_of_pings_each_from_its_callback() {
     };
     // The last answer brings one ping more, which the callback counts and leaves unanswered.
     let done = (LONG + 1, LONG, 0, LONG);
-    let mut last = counts();
-    let mut moved = Instant::now();
-    while last != done && moved.elapsed() < WITHIN {
-        std::thread::sleep(Duration::from_millis(1));
+    until("the last answer and the ping after it", || {
         let now = counts();
-        if now != last {
-            last = now;
-            moved = Instant::now();
-        }
-    }
-    assert_eq!(
-        last, done,
-        "the pings the callback heard, the answers its put took and was refused, and the \
-         answers the router heard"
-    );
+        assert!(
+            now.0 <= done.0 && now.1 <= done.1 && now.2 == done.2 && now.3 <= done.3,
+            "the pings the callback heard, the answers its put took and was refused, and the \
+             answers the router heard: {now:?} of {done:?}"
+        );
+        now == done
+    });
     SessionDrive::close(&*engine);
 }

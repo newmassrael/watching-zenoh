@@ -1382,6 +1382,11 @@ where
                     walk.now_ms = clock.call(ClockAsk::MsAt(now_us));
                     walk.read = 0;
                     walk.run = if kept { StepRun::Reads } else { StepRun::Over };
+                    // The callbacks of the datagram before the wait may have run for long, and the
+                    // step's own sends were made as it began.
+                    if kept {
+                        sink.goes_on(Some(walk.now_ms));
+                    }
                 }
                 StepRun::Over => return false,
             }
@@ -2016,6 +2021,7 @@ mod tests {
         hand: Count,
         owed_at: u64,
         waits: Vec<usize>,
+        goes_on: Vec<(usize, Option<u64>)>,
     }
 
     #[cfg(feature = "session-unicast")]
@@ -2025,6 +2031,7 @@ mod tests {
                 hand: Count::default(),
                 owed_at: u64::MAX,
                 waits: Vec::new(),
+                goes_on: Vec::new(),
             }
         }
     }
@@ -2045,6 +2052,10 @@ mod tests {
 
         fn owes_turn(&mut self, now_us: u64) -> bool {
             now_us >= self.owed_at
+        }
+
+        fn goes_on(&mut self, now_ms: Option<u64>) {
+            self.goes_on.push((self.hand.seen, now_ms));
         }
 
         fn takes_units(&mut self, _begun: bool) {}
@@ -2183,6 +2194,48 @@ mod tests {
             left,
             [at(7447), at(7448)],
             "each heard at its own reading, the earlier at 100, so neither lapsed by 5,050"
+        );
+    }
+
+    /// A run tells its hand, at the reading after each wait that kept a datagram and before that
+    /// datagram is walked, that it goes on: what the hand's callbacks of the one before held back by
+    /// the clock leaves ahead of the callbacks of the next, though the reads after each wait count
+    /// from none. CONTROL: a wait that kept nothing tells it nothing. Turned red by a run that reads
+    /// on past a wait untold (`StepReads::take_run` without its `goes_on`), or that tells it once
+    /// the datagram is walked.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_run_tells_its_hand_it_goes_on_before_each_datagram_a_wait_kept() {
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let early = join_of([0x11, 0x22, 0x33, 0x44]);
+        let late = join_of([0x55, 0x66, 0x77, 0x88]);
+        wire.waiting = [(early, at(7447)), (late, at(7448))].into_iter().collect();
+        let mut hand = RunHand::default();
+        let read = run_at(
+            &mut dispatcher,
+            &mut wire,
+            &mut step,
+            NonZeroUsize::MIN,
+            0,
+            4_000_000,
+            &Readings::of(&[100_000, 1_000_000, 1_500_000]),
+            &mut hand,
+        );
+        assert_eq!(read, 2, "one read after each wait that kept one");
+        let [first, second, last] = hand.waits[..] else {
+            panic!("CONTROL: a wait before each datagram and one that kept none");
+        };
+        assert!(
+            first < second && second < last,
+            "each datagram told the hand"
+        );
+        assert_eq!(
+            hand.goes_on,
+            [(first, Some(100)), (second, Some(1_000))],
+            "told at the reading after its wait, before the datagram is walked"
         );
     }
 
