@@ -1838,11 +1838,14 @@ fn next_of(
 #[cold]
 #[inline(never)]
 fn gives_up(sources: &mut Sources<SourceKey, SourceState>) -> Option<SourceTag> {
-    sources
-        .iter_mut()
-        .filter(|(_, _, state)| state.held.len() != 0)
-        .max_by_key(|(_, _, state)| (state.delivers, state.held.len()))
-        .map(|(tag, ..)| tag)
+    let (mut slot, mut most, mut gives) = (0, (false, 1), None);
+    while let Some((tag, _, state)) = sources.next_held(&mut slot) {
+        let holds = (state.delivers, state.held.len());
+        if holds.1 != 0 && holds >= most {
+            (most, gives) = (holds, Some(tag));
+        }
+    }
+    gives
 }
 
 /// What a recovery trigger asks the caller to do AFTER releasing the state
@@ -2358,7 +2361,7 @@ impl State {
                 #[cfg(feature = "engine-host")]
                 marked,
             } => loop {
-                let Some((_, row)) = self.sources.at_slot_mut(*slot) else {
+                let Some((tag, source, state)) = self.sources.next_held(slot) else {
                     if *timestamped {
                         return None;
                     }
@@ -2366,23 +2369,22 @@ impl State {
                     *slot = 0;
                     continue;
                 };
-                if let Some((source, state)) = row {
-                    let kind_now = matches!(source, SourceKey::Timestamped(_)) == *timestamped;
+                let kind_now = matches!(source, SourceKey::Timestamped(_)) == *timestamped;
+                #[cfg(feature = "engine-host")]
+                let goes = !*marked || state.marks.has(SourceState::GOES_ON);
+                #[cfg(not(feature = "engine-host"))]
+                let goes = true;
+                if kind_now && goes && state.pending_queries == 0 {
+                    if let Some(out) = next_of(&mut held, source, state, &mut drain.how) {
+                        // The next step goes on with this source.
+                        *slot = tag.slot();
+                        return Some(out);
+                    }
                     #[cfg(feature = "engine-host")]
-                    let goes = !*marked || state.marks.has(SourceState::GOES_ON);
-                    #[cfg(not(feature = "engine-host"))]
-                    let goes = true;
-                    if kind_now && goes && state.pending_queries == 0 {
-                        if let Some(out) = next_of(&mut held, source, state, &mut drain.how) {
-                            return Some(out);
-                        }
-                        #[cfg(feature = "engine-host")]
-                        {
-                            state.marks.set(SourceState::GOES_ON, false);
-                        }
+                    {
+                        state.marks.set(SourceState::GOES_ON, false);
                     }
                 }
-                *slot += 1;
             },
         }
     }
@@ -2439,8 +2441,7 @@ impl State {
             return None;
         }
         loop {
-            let (tag, _) = self.sources.at_slot_mut(*from)?;
-            *from += 1;
+            let (tag, ..) = self.sources.next_held(from)?;
             let request = self.recovery_after(tag);
             if request.is_some() {
                 return request;
@@ -2969,21 +2970,25 @@ impl State {
         any(test, feature = "callback-outlet", not(feature = "engine-host"))
     ))]
     pub fn finish_history(&mut self) {
-        let run = self.history_ended();
-        let _ = self.run_here(run, None);
+        self.close_global_history_slot();
+        if self.global_pending_queries == 0 {
+            let run = self.every_source_goes_on();
+            let _ = self.run_here(run, None);
+        }
     }
 
-    /// [`Self::finish_history`]'s step, what it hands on handed by its host: each source's
-    /// periodic job asked for here, every source with no get of it in flight drained after.
+    /// Give back the slot of a get of every publisher's history, each source's periodic job asked for
+    /// with the last one's.
     #[cfg(feature = "advanced-history")]
-    pub(crate) fn history_ended(&mut self) -> Run {
+    fn close_global_history_slot(&mut self) {
         self.global_pending_queries = self.global_pending_queries.saturating_sub(1);
         if self.global_pending_queries != 0 {
-            return Run::NONE;
+            return;
         }
         let contract = self.contract.linked();
         let (sources, mut out) = self.parts();
-        for (tag, key, state) in sources.iter_mut() {
+        let mut slot = 0;
+        while let Some((tag, key, state)) = sources.next_held(&mut slot) {
             #[cfg(feature = "engine-host")]
             if state.pending_queries == 0 {
                 state.marks.set(SourceState::SECOND_GET, false);
@@ -3000,6 +3005,12 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Every source with no get of it in flight hands on what it holds back; while a get of every
+    /// publisher's history is out still, those marked so alone ([`SourceState::GOES_ON`]).
+    #[cfg(feature = "advanced-history")]
+    fn every_source_goes_on(&self) -> Run {
         // The sequenced sources first, then the timestamped ones, as upstream's handler drains
         // its two maps.
         Run::draining(Drain {
@@ -3007,7 +3018,7 @@ impl State {
                 timestamped: false,
                 slot: 0,
                 #[cfg(feature = "engine-host")]
-                marked: false,
+                marked: self.global_pending_queries != 0,
             },
             how: self.at_an_end(),
         })
@@ -3043,11 +3054,8 @@ impl State {
         own: &[u8],
     ) -> Option<(SourceTag, SourceKey)> {
         loop {
-            let (tag, row) = self.sources.at_slot_mut(*from)?;
-            *from += 1;
-            if let Some((source, _)) =
-                row.filter(|(source, state)| state.begun() && source.node() != own)
-            {
+            let (tag, source, state) = self.sources.next_held(from)?;
+            if state.begun() && source.node() != own {
                 return Some((tag, source.clone()));
             }
         }
@@ -3068,7 +3076,8 @@ impl State {
     /// them waiting for the history owed.
     #[cfg(feature = "engine-host")]
     pub(super) fn node_asked(&mut self, node: Option<&[u8]>) {
-        for (_, source, state) in self.sources.iter_mut() {
+        let mut slot = 0;
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             if node.is_none_or(|node| wz_session_core::peer_target::names_node(source.node(), node))
             {
                 state.marks.set(SourceState::ANSWERS, false);
@@ -3100,9 +3109,10 @@ impl State {
     /// for those that ask a node again.
     #[cfg(feature = "engine-host")]
     pub(super) fn ends_alone(&mut self) -> bool {
-        let asks = (self.sources.iter_mut())
-            .filter(|(_, _, state)| state.marks.has(SourceState::ASKS_NODE))
-            .count();
+        let (mut slot, mut asks) = (0, 0);
+        while let Some((_, _, state)) = self.sources.next_held(&mut slot) {
+            asks += usize::from(state.marks.has(SourceState::ASKS_NODE));
+        }
         self.global_pending_queries <= 1 + asks
     }
 
@@ -3111,7 +3121,8 @@ impl State {
     /// end of a get of its own that is out, for which no other is asked.
     #[cfg(feature = "engine-host")]
     pub(super) fn waited_whole_get(&mut self, alone: bool) {
-        for (_, _, state) in self.sources.iter_mut() {
+        let mut slot = 0;
+        while let Some((_, _, state)) = self.sources.next_held(&mut slot) {
             if state.held.len() != 0 && !state.marks.has(SourceState::AGAIN) {
                 if alone {
                     state.marks.set(SourceState::GOES_ON, true);
@@ -3133,7 +3144,8 @@ impl State {
         }) else {
             return;
         };
-        for (_, source, state) in self.sources.iter_mut() {
+        let mut slot = 0;
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             if state.marks.has(SourceState::AGAIN)
                 && wz_session_core::peer_target::names_node(source.node(), node.node())
             {
@@ -3143,22 +3155,12 @@ impl State {
         }
     }
 
-    /// [`Self::history_ended`], and where other gets of every publisher's history are out still,
-    /// what the sources marked so hold back ([`SourceState::GOES_ON`]).
+    /// A get of every publisher's history is over, others out still or not: what its end hands on,
+    /// handed by its host.
     #[cfg(feature = "engine-host")]
     pub(crate) fn ended_beside_others(&mut self) -> Run {
-        let run = self.history_ended();
-        if self.global_pending_queries == 0 {
-            return run;
-        }
-        Run::draining(Drain {
-            at: DrainAt::Every {
-                timestamped: false,
-                slot: 0,
-                marked: true,
-            },
-            how: self.at_an_end(),
-        })
+        self.close_global_history_slot();
+        self.every_source_goes_on()
     }
 
     /// Which of a source's held records a get's end hands on: a subscriber that recovers a hole
@@ -3248,7 +3250,8 @@ impl State {
     /// is the dead code this module already refuses.
     #[cfg(all(feature = "advanced-history", feature = "advanced-retention"))]
     pub fn set_source_alive(&mut self, zid: &[u8], eid: Option<u32>, alive: bool) {
-        for (_, key, state) in self.sources.iter_mut() {
+        let mut slot = 0;
+        while let Some((_, key, state)) = self.sources.next_held(&mut slot) {
             if let SourceKey::Sequenced(source) = key {
                 if source.zid() == zid && eid.is_none_or(|e| e == source.eid()) {
                     state.retention.alive = alive;
@@ -3302,10 +3305,8 @@ impl State {
                     return None;
                 }
                 loop {
-                    let slot = *from;
-                    let (tag, row) = sources.at_slot_mut(slot)?;
-                    *from = slot + 1;
-                    if let Some((SourceKey::Sequenced(source), state)) = row {
+                    let (tag, key, state) = sources.next_held(from)?;
+                    if let SourceKey::Sequenced(source) = key {
                         let request = periodic_request(*source, tag, state, true, history_pending);
                         if request.is_some() {
                             return request;
@@ -3510,7 +3511,8 @@ impl State {
     /// anew, as its token would say ([`Self::late_source`]).
     #[cfg(feature = "link-history-gate")]
     pub(super) fn node_came_anew(&mut self, node: &wz_session_core::link_gate::GateKey) {
-        for (_, key, state) in self.sources.iter_mut() {
+        let mut slot = 0;
+        while let Some((_, key, state)) = self.sources.next_held(&mut slot) {
             if matches!(key, SourceKey::Sequenced(source)
                 if wz_session_core::peer_target::names_node(source.zid(), node))
             {
@@ -3821,13 +3823,10 @@ impl State {
         room: RoomWord,
     ) -> Option<Owed> {
         loop {
-            let (tag, row) = self.sources.at_slot_mut(*from)?;
-            *from += 1;
-            let Some((SourceKey::Sequenced(_), state)) =
-                row.filter(|(_, state)| state.owed != Owes::Nothing)
-            else {
+            let (tag, key, state) = self.sources.next_held(from)?;
+            if !matches!(key, SourceKey::Sequenced(_)) || state.owed == Owes::Nothing {
                 continue;
-            };
+            }
             let by = state.owed_by;
             let left = by.wrapping_sub(now_ms as u32);
             if state.owed == Owes::Node {

@@ -891,7 +891,13 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * Final has arrived (any other pair, the session's side alone). A declaration
  * made after does not withdraw it. Each is read as it stands when it is asked;
  * nothing is sent and nothing waits. Every struct here is sized by the
- * program, struct_size first. */
+ * program, struct_size first.
+ *
+ * zenoh-pico's z_info_routers_zid and z_info_peers_zid read the nodes one at a
+ * time, with nothing of the session held while the callback runs. A node that a
+ * link reaches and a group holds, or that several groups hold, is named once; one
+ * whose link ends while the call runs may be named again, by a group that holds
+ * it or by a link it opened since. */
 
 /* Sized by the program: a program compiled before lost_frames sized it to
  * end at reserved, one compiled before messages_lost_this_life to end at
