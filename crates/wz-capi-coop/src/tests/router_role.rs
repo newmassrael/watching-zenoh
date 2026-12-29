@@ -1679,6 +1679,8 @@ fn a_chain_to_a_face_with_no_room_goes_on_once_it_has_some() {
 /// `Session::until_room`), which is refused with the clock standing still.
 #[test]
 fn the_nodes_own_blocking_puts_wait_for_a_face_with_no_room() {
+    use wz_runtime_coop::ClockSource as _;
+
     // Well within a put's wait and a link's lease.
     const ROOM_AFTER_US: u64 = 10_000;
     each_seed(|seed| {
