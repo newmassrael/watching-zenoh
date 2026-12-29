@@ -292,6 +292,63 @@ fn what_a_link_holds_is_handed_though_another_is_kept_in_its_place() {
     });
 }
 
+/// A session closed while a link it told the end of still stands beside the one kept in its place
+/// closes as soon as one that told none: the told link's peer ends nothing, its path broken, and the
+/// close waits for neither that end nor the lease the read of the link is bounded by. The CONTROL is
+/// the same close under `keep-each`, both links whole. Turned red by a close that leaves a told link
+/// to its reader (`FaceLink::close` in `faces.rs` leaving the end alone).
+#[test]
+fn a_close_waits_for_no_link_told_its_end() {
+    use super::CatchAll;
+    use wz_capi_port::SessionDrive;
+    use wz_session_core::WhatAmI;
+
+    const PEER: u8 = 0x99;
+    let at = |last: u8| SocketAddr::new(host(last), 7447);
+    each_seed(|seed| {
+        let closed = [CrossingLinks::KeepEach, CrossingLinks::TieByZid].map(|crosses| {
+            let said = format!("{crosses:?} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let (engine, _) = world_listener_under(
+                &sim,
+                host(3),
+                |config| {
+                    config.zid = config_zid(0x11);
+                    config.lease_ms = LEASE_MS;
+                    config.set_listen(vec![port_of(3)]);
+                },
+                |_| crossing(crosses),
+            );
+            let reached = sim.tcp_stand_in_announcing(at(4), PEER, WhatAmI::Peer, CatchAll::None);
+            let old = sim.tcp_stand_in_dialling(host(4), at(3), PEER, WhatAmI::Peer);
+            sim.reads_until(&engine, "the peer's link", || {
+                engine.faces_up() == 1 && old.established()
+            });
+            sim.break_every_stream();
+            engine
+                .attach_face(&port_of(4))
+                .expect("the node dials its peer");
+            sim.reads_until(&engine, "the other link", || reached.established());
+            sim.rest(&engine);
+            assert_eq!(engine.faces_up(), 2, "CONTROL: {said}: both stand");
+
+            sim.spend_idle_waits();
+            let from_us = sim.clock().now_us();
+            SessionDrive::close(&*engine);
+            assert_eq!(engine.links_held(), 0, "{said}: a link outlived the close");
+            (sim.clock().now_us() - from_us, sim.waits_on_one_stream())
+        });
+        assert_eq!(
+            closed[1], closed[0],
+            "seed {seed:#x}: the time and the waits of the close beside a told link"
+        );
+        assert!(
+            closed[1].0 < LEASE_MS * 1_000,
+            "seed {seed:#x}: {closed:?}, a lease waited out"
+        );
+    });
+}
+
 /// Under `keep-each` a peer whose dial role crossed the node it dialled and lost it does not dial
 /// that node again where its session redials nothing (`redial_ms` none): its dial role never
 /// stood by, so no other face freeing the node dials it, and its own lost link rests. The CONTROL
