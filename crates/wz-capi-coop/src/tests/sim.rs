@@ -5468,10 +5468,61 @@ impl Sim {
     ))]
     pub(super) fn hand_team(&self, engine: EngineHold<IpEngine>, width: usize) -> TeamSession {
         let pool = self.team_pool(&engine, width);
+        self.hand_team_in(engine, pool, Rc::default())
+    }
+
+    /// [`Self::hand_team`] with `engine`'s faces given to the pool of `team`, as every session of a
+    /// process gives its own to the process's.
+    #[cfg(all(
+        wz_owners,
+        wz_reads_on,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads"
+    ))]
+    pub(super) fn hand_team_beside(
+        &self,
+        engine: EngineHold<IpEngine>,
+        team: &TeamSession,
+    ) -> TeamSession {
+        engine.use_pool(team.engine.pool());
+        self.hand_team_in(engine, team.pool, Rc::clone(&team.owners))
+    }
+
+    /// [`Self::hand_team`] of a session given to the pool `pool`, whose owners the world turns as
+    /// `owners`.
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        any(
+            all(
+                wz_face_joins,
+                feature = "connectivity",
+                not(feature = "close-scope-link"),
+                any(all(feature = "query", feature = "queryable"), feature = "push")
+            ),
+            all(
+                feature = "query",
+                feature = "queryable",
+                feature = "push",
+                feature = "std"
+            )
+        )
+    ))]
+    fn hand_team_in(
+        &self,
+        engine: EngineHold<IpEngine>,
+        pool: PoolKey,
+        owners: Rc<RefCell<Vec<TurnedOwner>>>,
+    ) -> TeamSession {
         let run = engine
             .arm_driven_team()
             .expect("a session with no read task arms a driven read");
-        let owners: Rc<RefCell<Vec<TurnedOwner>>> = Rc::default();
         let (held, turned, clock, net) = (
             engine.clone(),
             Rc::clone(&owners),

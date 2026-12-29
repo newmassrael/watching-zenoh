@@ -3286,6 +3286,10 @@ pub struct Session<
     /// `concurrent-reads` policy is off. Read with no take of its lock.
     #[cfg(wz_leaders)]
     sole_reader: bool,
+    /// The longest datagram a peer sends the session: the batch it says it takes
+    /// (`CoopConfig::batch_size`), read with no take of its lock.
+    #[cfg(wz_reads_on)]
+    batch_most: u16,
     /// Where the session keeps its own entries in the reader's seat, the session's own due
     /// (`direct::SessionDue`): one word as a face row's due is, which every hold writes as it lets
     /// go and the read task reads with nothing of the session held.
@@ -8876,6 +8880,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(test, feature = "callback-waits", wz_replies_wait))]
     fn shared_buffers(&self) -> Option<usize> {
         self.shared_receive_buffers()
+    }
+
+    #[cfg(wz_reads_on)]
+    fn read_on(&self) {
+        self.read_owned_on();
     }
 
     fn own_pass(
@@ -18618,6 +18627,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_session_core::timestamp_visibility::STAMPS_REPLIES as usize];
         #[cfg(wz_leaders)]
         let sole_reader = !core.engine.policy.concurrent_reads();
+        #[cfg(wz_reads_on)]
+        let batch_most = match core.engine.config.batch_size {
+            // Unset, which a session says as the most a batch may be.
+            0 => u16::MAX,
+            batch => batch,
+        };
         #[cfg(any(feature = "query", feature = "queryable"))]
         let reply_keys = core.engine.config.reply_keys;
         #[cfg(any(feature = "query", feature = "queryable"))]
@@ -18766,6 +18781,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             seat::ReaderSeat::init_at(NonNull::new_unchecked(addr_of_mut!((*at).seat)), reader_own);
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).sole_reader).write(sole_reader);
+            #[cfg(wz_reads_on)]
+            addr_of_mut!((*at).batch_most).write(batch_most);
             #[cfg(wz_plans)]
             plan::PlanRoom::init_at(
                 NonNull::new_unchecked(addr_of_mut!((*at).plans)),
@@ -18998,6 +19015,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 seat: _,
                 #[cfg(wz_leaders)]
                     sole_reader: _,
+                #[cfg(wz_reads_on)]
+                    batch_most: _,
                 #[cfg(wz_plans)]
                     plans: _,
                 #[cfg(feature = "threads")]

@@ -8714,7 +8714,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A datagram is no longer than the batch the session said it takes, which its links' buffers
         // may be laid out past.
         let least = if apart {
-            let batch = usize::from(engine.config.batch_size);
+            let batch = usize::from(engine.batch_most);
             least.min(batch.min(usize::from(wz_session_core::link::UDP_MAX_MTU)))
         } else {
             least
@@ -22447,10 +22447,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Read on, while a reply of the link at place `at` waits on the thread that reads the session's
     /// links, what no other thread reads meanwhile: that link always, whose peer may wait for the
     /// reader of its own; where the thread is an owner, the others once every owner waits so
-    /// (`OwnerPool::none_left_to_read`); and where it is none, those no owner holds. What comes lies in
-    /// each link's buffer, and past that in the session's store (`RowInput`), for the turns of its face,
-    /// which hand it over once the callback returned; a link neither has room for is left to its stack.
-    /// The KeepAlives due go out beside it.
+    /// (`OwnerPool::none_left_to_read`), and those of the pool's other sessions with them
+    /// (`Self::read_owned_on`); and where it is none, those no owner holds.
     #[cfg(wz_reads_on)]
     pub(super) fn read_on(&self, at: usize) {
         #[cfg(wz_owners)]
@@ -22468,15 +22466,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 alone
             }
         };
+        #[cfg(not(wz_owners))]
+        let left = |_: usize| true;
+        self.read_links_on(at, left);
+        #[cfg(wz_owners)]
+        if alone && owner {
+            self.pool().read_others_on(self.pooled_at());
+        }
+    }
+
+    /// Read on the links of the faces the pool's owners hold, for the wait of one of them in a turn of
+    /// another session's, which left none of them to read (`OwnerPool::read_others_on`).
+    #[cfg(all(wz_reads_on, wz_owners))]
+    pub(super) fn read_owned_on(&self) {
+        self.read_links_on(usize::MAX, |row| {
+            self.owners.owner_of(row).is_some_and(|member| {
+                #[cfg(wz_path_reads)]
+                if self.path_task_here(member).is_some() {
+                    return false;
+                }
+                let _ = member;
+                true
+            })
+        });
+    }
+
+    /// Read on the link at place `at` and those of the faces `left` names. What comes lies in each
+    /// link's buffer, and past that in the session's store (`RowInput`), for the turns of its face, which
+    /// hand it over once the callback returned; a link neither has room for is left to its stack. The
+    /// KeepAlives due go out beside it.
+    #[cfg(wz_reads_on)]
+    fn read_links_on(&self, at: usize, left: impl Fn(usize) -> bool) {
         let mut moved = false;
         for face in self.direct.walked() {
             #[cfg(any(feature = "listen", feature = "group"))]
             if face.words.read.marks.kind() != RowKind::Face {
                 continue;
             }
-            #[cfg(any(wz_owners, feature = "threads"))]
             let own = face.at() == at;
-            #[cfg(wz_owners)]
             if !(own || left(face.at())) {
                 continue;
             }
@@ -22489,8 +22516,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        #[cfg(not(feature = "threads"))]
-        let _ = at;
         #[cfg(any(feature = "listen", feature = "group"))]
         if moved {
             self.look_moved();
