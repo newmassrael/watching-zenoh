@@ -25223,8 +25223,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn answer_kept(&self, row: wz_capi_port::QueryRow, answers: &mut dyn FnMut()) {
         let (generation, rid) = (row.generation, row.rid);
         let holds = self.plane.with_holds(|holds| {
-            holds.calling(generation, rid);
-            holds.admit(generation, rid)
+            let held = holds.admit(generation, rid);
+            if held {
+                holds.calling(generation, rid);
+            }
+            held
         });
         answers();
         if holds {
