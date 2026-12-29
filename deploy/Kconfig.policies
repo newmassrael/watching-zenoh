@@ -4532,7 +4532,8 @@ config WZ_POLICY_GET_TELLS_CUT_SHORT
 	  that came while the callback ran for another had no room to be kept, and came by
 	  no link whose read could stop before it: of the session's own queryables or
 	  tokens, of a member of a group, or passed on by a router; or where a reply was
-	  longer than the longest message the session rejoins, and "Not linked yet" where
+	  longer than the longest message the session rejoins, or named its key by an id
+	  the session holds no key of, and "Not linked yet" where
 	  the get was made while the session's links were still to be opened, as an open
 	  that returned before them leaves them (`link-activation`): until its first dials
 	  were answered or refused, and after that where no link or group was there to ask
