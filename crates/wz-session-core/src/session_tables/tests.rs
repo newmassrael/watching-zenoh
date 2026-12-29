@@ -3868,6 +3868,43 @@ fn a_rows_key_is_asked_with_what_its_declaration_read_of_it() {
     assert_eq!(keys_read(), start + 1, "CONTROL");
 }
 
+/// What a filter asks the peers for: under its own Interest alone where one is named, of its plane's
+/// kind, each key it meets, or its own key where the answer is aggregated; one that asks nothing asks
+/// for none, nor does one that ended. Turned red by an aggregated filter that asks for every key it
+/// meets, or by an id or a kind not read (`SessionTables::asks_peers_for`).
+#[test]
+fn a_filter_asks_the_peers_for_what_its_interest_names() {
+    use crate::declare::remote::DeclKind::{Queryable, Subscriber};
+    use crate::link_restriction::FaceLink;
+    let mut tables = of_build::<Calls>();
+    let mut declare = |key, ask| {
+        tables
+            .declare_write_filter_as(Plane::Subscribers, key, false, ask, None)
+            .unwrap()
+            .handle
+    };
+    let plain = declare("demo/*", Some(false));
+    let aggregated = declare("agg/*", Some(true));
+    let quiet = declare("quiet/*", None);
+    let id = |filter| tables.write_filters().get(filter).unwrap().named.spent();
+    let ids = [plain, aggregated].map(|filter| id(filter).unwrap());
+    let asks = |interest, kind, key| tables.asks_peers_for(interest, kind, key, FaceLink::UNNAMED);
+    for interest in [None, Some(ids[0])] {
+        assert!(asks(interest, Subscriber, "demo/a"));
+        assert!(!asks(interest, Queryable, "demo/a"));
+        assert!(!asks(interest, Subscriber, "other/a"));
+    }
+    assert!(asks(Some(ids[1]), Subscriber, "agg/*"));
+    assert!(!asks(Some(ids[1]), Subscriber, "agg/a"));
+    assert!(!asks(Some(ids[1]), Subscriber, "demo/a"));
+    assert!(!asks(None, Subscriber, "quiet/a"));
+    assert!(ids.iter().all(|&id| tables.asks_under(id)));
+    assert!(id(quiet).is_none_or(|id| !tables.asks_under(id)));
+    let _ = tables.undeclare(DeclaredRow::of(plain), None, Going::Told, false);
+    assert!(!tables.asks_under(ids[0]));
+    assert!(!tables.asks_peers_for(None, Subscriber, "demo/a", FaceLink::UNNAMED));
+}
+
 #[test]
 fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
     use crate::declare::remote::DeclKind;

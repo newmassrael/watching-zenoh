@@ -8407,6 +8407,42 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         answers
     }
 
+    /// Whether a write filter holds the Interest `interest`: what a peer says in answer to it is
+    /// what that filter asks for.
+    pub fn asks_under(&self, interest: crate::wire_id::InterestId) -> bool {
+        self.any_filter(|row| matches!(row.named, FilterName::Asks { id, .. } if id == interest))
+    }
+
+    /// Whether the Interest a write filter asks the peer on `link`, the one `interest` names where it
+    /// names one, asks for a declaration of `kind` on `key`: each on a key the filter's meets, or, for
+    /// an aggregated answer, the one on the filter's own key.
+    pub fn asks_peers_for(
+        &self,
+        interest: Option<crate::wire_id::InterestId>,
+        kind: crate::declare::remote::DeclKind,
+        key: &str,
+        link: crate::link_restriction::FaceLink,
+    ) -> bool {
+        use crate::declare::remote::DeclKind;
+        self.any_filter(|row| {
+            let FilterName::Asks { id, aggregate } = row.named else {
+                return false;
+            };
+            interest.is_none_or(|interest| interest == id)
+                && matches!(
+                    (kind, row.plane),
+                    (DeclKind::Subscriber, Plane::Subscribers)
+                        | (DeclKind::Queryable, Plane::Queryables { .. })
+                )
+                && row.links().admits(link)
+                && if aggregate {
+                    text(&row.key) == key
+                } else {
+                    row.meets(key)
+                }
+        })
+    }
+
     /// The link of the face at place `at` ended: the peer of the next one has told no write filter
     /// anything.
     pub fn forget_answers(&self, at: usize) {
@@ -10647,6 +10683,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             nth = nth.saturating_add(1);
             false
         });
+    }
+
+    /// Whether `asks` holds of a write filter.
+    fn any_filter(&self, asks: impl FnMut(&WriteFilterRow<P::Key>) -> bool) -> bool {
+        self.write_filters_table()
+            .is_some_and(|table| table.any_in(self.write_filters_lend(), asks))
     }
 
     /// How many times the write filters were declared or undeclared, and a declaration held back for
