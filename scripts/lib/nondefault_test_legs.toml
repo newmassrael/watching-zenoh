@@ -5862,6 +5862,7 @@
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 config-policy" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-settings" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-times" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 log-sink" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 object-pool" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-step" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 time-base" = ""
@@ -6033,13 +6034,31 @@
 
 # The library's own log handed to a sink through its doors (`tests/log_sink.rs`): the level, the
 # sink replaced and refused from inside its write, a message cut at the bound, an open refused by
-# its endpoint, and the records of sessions the application drives handed on their drive thread.
+# its endpoint, an advanced entity past its session's limit, and the records of sessions the
+# application drives handed on their drive thread.
 "wz-capi-pico:--test=log_sink:16d8302e" = "wz-capi-pico|hook|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:16d8302e advanced" = ""
 "wz-capi-pico:--test=log_sink:16d8302e app-transport" = ""
 "wz-capi-pico:--test=log_sink:16d8302e config-drive" = ""
 "wz-capi-pico:--test=log_sink:16d8302e log-sink" = ""
 "wz-capi-pico:--test=log_sink:16d8302e session-step" = ""
 "wz-capi-pico:--test=log_sink:16d8302e time-base" = ""
+
+# The same file with a transfer endpoint bound over a multicast group, whose samples it passes over
+# and tells the sink of once.
+"wz-capi-pico:--test=log_sink:795fef9f" = "wz-capi-pico|hook|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:795fef9f app-transport" = ""
+"wz-capi-pico:--test=log_sink:795fef9f config-drive" = ""
+"wz-capi-pico:--test=log_sink:795fef9f config-policy" = ""
+"wz-capi-pico:--test=log_sink:795fef9f connectivity" = ""
+"wz-capi-pico:--test=log_sink:795fef9f face-send-places" = ""
+"wz-capi-pico:--test=log_sink:795fef9f link-peer" = ""
+"wz-capi-pico:--test=log_sink:795fef9f locality-options-sub" = ""
+"wz-capi-pico:--test=log_sink:795fef9f log-sink" = ""
+"wz-capi-pico:--test=log_sink:795fef9f publication-fallback" = ""
+"wz-capi-pico:--test=log_sink:795fef9f session-step" = ""
+"wz-capi-pico:--test=log_sink:795fef9f time-base" = ""
+"wz-capi-pico:--test=log_sink:795fef9f transfer-endpoint" = ""
 
 # The same file with the `tls/` link: an open whose TLS material makes no channel says why in the log.
 "wz-capi-pico:--test=log_sink:b4fa01d2" = "wz-capi-pico|hook|--test=log_sink|"
@@ -10844,11 +10863,11 @@
 
 # What a key arena says of its room to the read of a face that owes an answer
 # (`carries-interest-answer`).
-"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742" = "wz-session-core|hook|key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own|"
-"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742 carries-interest-answer" = ""
-"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742 declare-subscriber" = ""
-"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742 declare-undeclare" = ""
-"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_is_asked_for_none_longer_than_the_sessions_own:211b4742 interest-future" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742" = "wz-session-core|hook|key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest|"
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742 carries-interest-answer" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742 declare-subscriber" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742 declare-undeclare" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742 interest-future" = ""
 "wz-session-core:key_arena::tests::an_arena_that_holds_any_key_refuses_none:211b4742" = "wz-session-core|hook|key_arena::tests::an_arena_that_holds_any_key_refuses_none|"
 "wz-session-core:key_arena::tests::an_arena_that_holds_any_key_refuses_none:211b4742 carries-interest-answer" = ""
 "wz-session-core:key_arena::tests::an_arena_that_holds_any_key_refuses_none:211b4742 declare-subscriber" = ""
@@ -12210,6 +12229,11 @@
 # A get narrowed to one node takes that member's replies and Final alone (`addressed-gets`).
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b" = "wz-session-core|hook|session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone|"
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b addressed-gets" = ""
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742" = "wz-session-core|hook|session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends|"
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 carries-interest-answer" = ""
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 declare-subscriber" = ""
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 declare-undeclare" = ""
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 interest-future" = ""
 
 # A write filter's verdict read while its row's slot is taken again, under the model checker's
 # every schedule and its memory-order model (`model`); the build of the prepared puts' row.

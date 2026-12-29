@@ -121,9 +121,13 @@ pub mod session {
         _opaque: [*mut core::ffi::c_void; 2],
     }
 
-    /// A subscriber's options (pico `z_subscriber_options_t`), only pointed at.
+    /// A subscriber's options (pico `z_subscriber_options_t`), whose origin a transfer endpoint's
+    /// binding states where the arm has one; only pointed at in an arm without it.
     #[repr(C)]
     pub struct z_subscriber_options_t {
+        #[cfg(feature = "locality-options-sub")]
+        pub allowed_origin: core::ffi::c_int,
+        #[cfg(not(feature = "locality-options-sub"))]
         _opaque: [u8; 0],
     }
 }
@@ -848,11 +852,11 @@ pub mod query {
         _opaque: [u8; 0],
     }
 
-    /// An owned query (pico `z_owned_query_t`): two words of the core's on a 64-bit target, one on any
-    /// other.
+    /// An owned query (pico `z_owned_query_t`): two words of the core's on a target of any width, both
+    /// of which the core writes.
     #[repr(C)]
     pub struct z_owned_query_t {
-        _opaque: [*mut core::ffi::c_void; (core::mem::size_of::<usize>() == 8) as usize + 1],
+        _opaque: [*mut core::ffi::c_void; 2],
     }
 
     /// A moved query (pico `z_moved_query_t`), only pointed at.

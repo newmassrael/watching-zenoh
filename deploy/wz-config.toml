@@ -6870,7 +6870,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 8
+default = 100
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6881,7 +6881,9 @@ help = '''
 The advanced publishers a session holds at once, each the C object over
 the publisher, its cache and its detection token, which are counted in
 their own tables. Declaring one more is refused with
-_Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held.
+_Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held. An open reserves the
+addresses of their places and writes none of them: a place is taken as its
+publisher is declared.
 '''
 
 [limit.pico]
@@ -6890,7 +6892,15 @@ reason = "zenoh-pico keeps what its advanced publishers hold on its heap, bounde
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the advanced publishers a session declares, and zenoh-pico keeps each on the heap with no constant of its own; the default holds eight, more than any of zenoh-pico's own tests holds on one session at once."
+reason = "No key of upstream's configuration bounds the advanced publishers a session declares, and zenoh-pico keeps each on the heap with no constant of its own. Each is a publisher of the session's too, so the default is MAX_PUBLISHERS's: a program that declares every publisher it may as an advanced one is refused by no lower count."
+
+[limit.no_os]
+value = 8
+reason = "A microcontroller's image reserves every place at its open, whether a publisher is declared there or not. The value is more than any of zenoh-pico's own tests holds on one session at once."
+
+[limit.narrow]
+value = 32
+reason = "A session reserves the addresses of every place at its open, and a process of 32-bit addresses has at most 4 GiB of them for all it holds. The value is the advanced subscribers' there, so a program that pairs the two is refused by neither first."
 
 [[limit]]
 id = "MAX_ADVANCED_SUBSCRIBERS"
@@ -6899,7 +6909,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 8
+default = 100
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6910,7 +6920,10 @@ help = '''
 The advanced subscribers a session holds at once, owned or background,
 each the C object over the subscriber, its history and recovery and its
 detection token, which are counted in their own tables. Declaring one more
-is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held.
+is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held. An open
+reserves the addresses of their places and of the bytes each holds samples
+back in (ADVANCED_SUBSCRIBER_PENDING_BYTES), and writes none of them: they are
+taken as a subscriber is declared and as samples reach it.
 '''
 
 [limit.pico]
@@ -6919,7 +6932,15 @@ reason = "zenoh-pico keeps what its advanced subscribers hold on its heap, bound
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the advanced subscribers a session declares, and zenoh-pico keeps each on the heap with no constant of its own; the default holds eight, more than any of zenoh-pico's own tests holds on one session at once."
+reason = "No key of upstream's configuration bounds the advanced subscribers a session declares, and zenoh-pico keeps each on the heap with no constant of its own. Each is a subscriber of the session's too, so the default is MAX_SUBSCRIPTIONS's: a program that declares every subscriber it may as an advanced one is refused by no lower count."
+
+[limit.no_os]
+value = 8
+reason = "A microcontroller's image reserves every place, and the bytes each subscriber holds samples back in, at its open, whether a subscriber is declared there or not. The value is more than any of zenoh-pico's own tests holds on one session at once."
+
+[limit.narrow]
+value = 32
+reason = "A session reserves the addresses of every place at its open, each with ADVANCED_SUBSCRIBER_PENDING_BYTES to hold samples back in, 1 MiB: 100 of them are 100 MiB of a process that has at most 4 GiB of addresses for all it holds, and 32 are 32 MiB."
 
 [[limit]]
 id = "MAX_SAMPLE_MISS_LISTENERS"
@@ -8873,7 +8894,9 @@ help = '''
 How long, in milliseconds, a node waits for the peer's answer to an interest it
 sent before it counts the interest as unanswered and goes on. It bounds the
 wait of declarations_synced: a peer that never
-answers an interest does not hold a node unsynced for ever. Under the lose-link
+answers an interest does not hold a node unsynced for ever. It is also how long
+the peer's initial declarations may go with none before they are taken to be
+over, where the reliable-gap-reconnect policy waits for them. Under the lose-link
 value of declaration-sync-timeout it is also how long a peer's first sync may
 go with no declaration before its link is taken as lost. It is read whether or
 not the declaration-sync-pacing policy is on, and must be at least 1. A build
@@ -9977,27 +10000,34 @@ What a node does when a frame on the reliable channel of a unicast link, one it
 dialled to a peer or one a listener accepted, arrives with a sequence number
 that jumped forward, which means frames were lost on the way. `off`
 accepts the jump, which is upstream's behaviour. `until-declarations-synced`
-treats the jump as a lost link only while the peer has not yet sent the end of
-its initial declarations, so a session whose declaration sync was cut short is
-reopened and the sync is redone, and a jump after that is accepted. `always`
-treats every forward jump on the reliable channel as a lost link. The frame
-that showed the jump is dropped, and the supervisor of a reconnecting session
-opens the session again and redoes the declaration sync. One number left out
+treats the jump as a lost link only while the peer's initial declarations are
+not over, so a session whose declaration sync was cut short is
+reopened and the sync is redone, and a jump after that is accepted. They are
+over once the peer sent their end, or went DECLARATION_SYNC_FINAL_TIMEOUT_MS
+with no declaration, counted from the establishment and again from each of
+them: a peer need not send that end, as zenoh-pico sends its first transport
+none. A router and a client send none ever, so the declarations of either are
+over from the start of its link, whichever side dialled. On a link that may
+lose what it carries, a datagram or a serial one, every jump is accepted: a
+new link would lose as this one does. What was lost may be a declaration, so
+from then on, while that link stands, the peer is read as one that may have
+declared any key: it is sent every put, delete and query, and a matching
+listener is told that something may match. `always` treats every forward jump
+on the reliable channel as a lost link. The frame that showed the jump is
+dropped, and the supervisor of a reconnecting session opens the session again
+and redoes the declaration sync. One number left out
 before a fragment that carries nothing is no loss under any value: a sender
 that dropped the rest of a message for want of room tells its peer so. A frame
 that does not advance the number is dropped as before, and the best-effort channels are not
-affected. Only the tokio engine
-reconnects, so another engine ends the link and leaves it to the application.
-The tokio and cooperative engines report the end of the peer's declarations;
-for any other engine `until-declarations-synced` is `always`. The end is awaited
-on a link this node accepted and on one it dialled to a peer; a link it dialled
-to a router or a client is settled from its start, and no jump on it ends it.
+affected. A jump that
+ends no link is told in the log, at the first one and at each doubling of the
+numbers jumped over.
 `until-declarations-synced-when-begun` is `until-declarations-synced`
 on a link this node dialled; on a link it accepted, a peer that lets
 DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its
-initial interest is taken to have none to send, which settles the sync, while a
-peer that began them is held to their end as under `until-declarations-synced`.
-With that limit at 0 nothing settles an accepted link early.
+initial interest is taken to have none to send, which ends its sync then, while
+a peer that began them is waited for as under `until-declarations-synced`.
+With that limit at 0 there is no such shorter wait.
 A multicast group has no link to reopen: under every value a member whose
 reliable channel jumps is kept, the gap is skipped to the new number and the
 member's later samples are delivered.
@@ -11109,9 +11139,8 @@ reason is generic. The time is one with no progress: it is counted from the
 link's establishment, and each declaration of the peer's, its end among them,
 restarts it, so a peer that goes on declaring keeps its link however long its
 sync takes. The sync is awaited where the reliable-gap-reconnect policy awaits
-it: on a link this node accepted and on one it dialled to a peer; a link it
-dialled to a router or a client is settled from its start and never lost this
-way. A build without the declaration-sync-lose-link capability has only
+it: on a link to a peer, whichever side dialled; a link to a router or a client
+is settled from its start and never lost this way. A build without the declaration-sync-lose-link capability has only
 `give-up-interest`.
 '''
 

@@ -57,7 +57,7 @@ fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
 }
 
 /// The id of `zid` as a set of nodes holds it, padded with zero bytes.
-fn padded(zid: SessionZid) -> [u8; MAX_PEER_ID_BYTES] {
+pub(super) fn padded(zid: SessionZid) -> [u8; MAX_PEER_ID_BYTES] {
     let mut id = [0u8; MAX_PEER_ID_BYTES];
     id[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
     id
