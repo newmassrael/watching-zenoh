@@ -291,3 +291,100 @@ fn a_peer_met_again_has_told_nothing() {
         "told again"
     );
 }
+
+/// A querier declared, listened to and asked for on one thread as another reads what the peer
+/// declares, every schedule of the two run by the model checker.
+#[cfg(all(
+    feature = "threads",
+    feature = "model",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "local-queryable"
+))]
+mod searches {
+    use super::super::sim::every_schedule;
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{MatchingSink, SessionDrive};
+    use wz_host_sync::model::scope;
+
+    /// The filters of queriers on keys of their own, each with a matching listener on it, declared
+    /// while another thread reads the peer's subscribers, its queryable on a key that meets them all
+    /// and the end of its first declarations: in every schedule each filter lets a get through at the
+    /// end and each listener was told so, once. The CONTROL is that the queryable was read before a
+    /// filter was declared in some schedules and after it in others. Turned red by a filter whose
+    /// kept answer stands past the count the peers' declarations moved to
+    /// (`WriteFilterRow::kept_answer`), or by one judged by neither the hold that declared it nor the
+    /// one that read the queryable.
+    #[test]
+    fn a_querier_declared_beside_the_peers_queryable_matches_it() {
+        const KEYS: [&str; 3] = ["demo/door/0", "demo/door/1", "demo/door/2"];
+        let plane = FilterPlane::Queryables {
+            complete_required: false,
+        };
+        let met: Arc<Mutex<BTreeSet<usize>>> = Arc::default();
+        let into = met.clone();
+        every_schedule(move |sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            router.send(Command::MuteInterests);
+            sim.rest(&engine);
+            router.send(Command::DeclareSubscriber(1, "demo/other/0"));
+            router.send(Command::DeclareQueryable(2, "demo/door/*", false));
+            router.send(Command::FinishInitial);
+            router.turn_alone();
+            let told: Arc<Mutex<Vec<(usize, bool)>>> = Arc::default();
+            let declare = |at: usize| {
+                let filter = engine
+                    .declare_write_filter(
+                        plane,
+                        KEYS[at],
+                        &WireKey::literal(),
+                        None,
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("a row is free")
+                    .id;
+                let told = told.clone();
+                engine
+                    .declare_filter_matching_listener(
+                        filter,
+                        MatchingSink::shared(move |matches| {
+                            told.lock().unwrap().push((at, matches))
+                        }),
+                    )
+                    .expect("a row is free");
+                (filter, engine.write_filter_active(filter))
+            };
+            let filters = scope(|threads| {
+                let reader = threads.spawn(|| {
+                    for _ in 0..4 {
+                        SessionDrive::step_once(&*engine, 0)
+                            .expect("a session without its read task steps");
+                    }
+                });
+                let filters = [0, 1, 2].map(declare);
+                reader.join();
+                filters
+            });
+            sim.rest(&engine);
+            let unmatched = filters.iter().filter(|(_, unmatched)| *unmatched).count();
+            into.lock().unwrap().insert(unmatched);
+            for (at, (filter, _)) in filters.into_iter().enumerate() {
+                assert!(!engine.write_filter_active(filter), "filter {at} matches");
+                assert!(!engine.write_filter_holds_back(filter), "filter {at} sends");
+            }
+            let mut told = told.lock().unwrap().clone();
+            told.sort_unstable();
+            assert_eq!(told, [(0, true), (1, true), (2, true)]);
+        });
+        assert!(
+            met.lock().unwrap().len() > 1,
+            "CONTROL: {:?} filters unmatched as they were declared",
+            met.lock().unwrap()
+        );
+    }
+}
