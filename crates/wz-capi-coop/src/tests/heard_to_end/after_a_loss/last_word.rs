@@ -6,7 +6,10 @@
 //! sessions of the simulated world, one end of a datagram link each.
 
 use wz_capi_port::ListenerAsk;
-use wz_session_core::policy::InterestAnswer;
+#[cfg(feature = "keep-alive-after-send")]
+use wz_session_core::policy::KeepAlivePace;
+use wz_session_core::policy::{InterestAnswer, SessionPolicy};
+use wz_session_core::reliability::Reliability;
 
 use super::super::super::config_zid;
 use super::super::super::sim::HandedSession;
@@ -30,13 +33,23 @@ fn passes(sim: &Sim, ms: u64) {
     }
 }
 
-/// The node that listens and the one that dials it, both peers under `gap` that answer each other's
-/// Interests, each read on the turns of the world.
-fn nodes(sim: &Sim, gap: ReliableGapReconnect) -> [HandedSession; 2] {
+/// The policies of a node under `gap` that answers its peer's Interests.
+fn answers(gap: ReliableGapReconnect) -> SessionPolicy {
     let mut policy = policy_of(gap);
     policy
         .select_interest_answer(InterestAnswer::On)
         .expect("a build with the answers carries both values");
+    policy
+}
+
+/// The node that listens and the one that dials it, both peers under `gap` that answer each other's
+/// Interests, each read on the turns of the world.
+fn nodes(sim: &Sim, gap: ReliableGapReconnect) -> [HandedSession; 2] {
+    nodes_under(sim, answers(gap))
+}
+
+/// [`nodes`] under `policy`.
+fn nodes_under(sim: &Sim, policy: SessionPolicy) -> [HandedSession; 2] {
     let open = |host, zid, config: crate::tests::Stated| {
         let config = config.with(|config| crate::CoopConfig {
             whatami: WhatAmI::Peer,
@@ -60,9 +73,14 @@ fn nodes(sim: &Sim, gap: ReliableGapReconnect) -> [HandedSession; 2] {
 
 /// `node` declares a subscriber of [`KEY`].
 fn subscribes(sim: &Sim, node: &HandedSession) -> wz_capi_port::EntityRow {
+    subscribes_to(sim, node, KEY)
+}
+
+/// `node` declares a subscriber of `key`.
+fn subscribes_to(sim: &Sim, node: &HandedSession, key: &str) -> wz_capi_port::EntityRow {
     let row = node
         .declare_entity_on_wire(
-            KEY,
+            key,
             WireKey::literal(),
             None,
             ListenerAsk::subscriber(
@@ -115,6 +133,55 @@ fn the_last_word_of_a_quiet_link_is_asked_for_though_it_was_lost() {
             assert_eq!(told_so_far(&told), [true], "CONTROL: it was lost, {what}");
             passes(&sim, LONG_MS);
             assert_eq!(told_so_far(&told), expected, "{what}");
+            assert_eq!((listens.faces_up(), dials.faces_up()), (1, 1), "{what}");
+        }
+    });
+}
+
+/// The last word lost is asked for as well where the node goes on speaking on a lane that shows no
+/// loss of it: values that may be lost, more often than a keep-alive is due, whatever paces the
+/// keep-alives. Turned red by a frame of another lane that counts as the line speaking
+/// (`LinkTx::speaks`).
+#[test]
+fn a_last_word_lost_under_best_effort_values_is_asked_for() {
+    const OTHER: &str = "demo/other";
+    let paces: &[fn(&mut SessionPolicy)] = &[
+        |_| {},
+        #[cfg(feature = "keep-alive-after-send")]
+        |policy| {
+            policy
+                .select_keep_alive_pace(KeepAlivePace::AfterLastSend)
+                .expect("a build with the pace carries both values");
+        },
+    ];
+    each_seed(|seed| {
+        for (at, pace) in paces.iter().enumerate() {
+            let what = format!("pace {at} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let mut policy = answers(ReliableGapReconnect::UntilDeclarationsSynced);
+            pace(&mut policy);
+            let [listens, dials] = nodes_under(&sim, policy);
+            let (_filter, told) = filtered(&listens);
+            sim.turns_to_rest();
+            let _other = subscribes_to(&sim, &listens, OTHER);
+            let row = subscribes(&sim, &dials);
+            assert_eq!(told_so_far(&told), [true], "CONTROL: it matches, {what}");
+            sim.lose_datagram(0);
+            dials.undeclare_entity(row);
+            sim.turns_to_rest();
+            assert!(sim.lost_it(), "CONTROL: one datagram said so, {what}");
+            for _ in 0..LONG_MS / STEP_MS {
+                let _ = dials.publish_on_wire_all(
+                    OTHER,
+                    &WireKey::literal(),
+                    b"x",
+                    &PublishOptions::put()
+                        .with_reliability(Reliability::BestEffort)
+                        .with_locality(Locality::Remote),
+                );
+                passes(&sim, STEP_MS);
+            }
+            assert_eq!(told_so_far(&told), [true, false], "{what}");
             assert_eq!((listens.faces_up(), dials.faces_up()), (1, 1), "{what}");
         }
     });
