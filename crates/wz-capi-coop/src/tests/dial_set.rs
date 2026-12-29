@@ -18,7 +18,13 @@ use crate::{
     CoopConfig, DialSet, EndpointAt, EndpointRefusal, OpenError, OpenPersistence, OpenRetry,
     Refusal,
 };
-#[cfg(all(feature = "link-times", feature = "listen", feature = "push"))]
+#[cfg(all(
+    feature = "link-times",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
 use wz_capi_port::SessionDrive;
 use wz_runtime_coop::session_drive::Locator;
 use wz_runtime_coop::ClockSource;
@@ -1062,7 +1068,13 @@ fn opened_over_tcp(
 /// The CONTROLs are the same open beside a node that ends its stream as it reads the Close, which takes
 /// as long, and the close of a session that opened, which waits for the node that hangs. Turned red by
 /// a refused open whose close waits as a session's does (`Session::open_refused`).
-#[cfg(all(feature = "link-times", feature = "listen", feature = "push"))]
+#[cfg(all(
+    feature = "link-times",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
 #[test]
 fn an_open_that_fails_beside_a_link_waits_for_no_end_of_its_node() {
     let opens = |hangs: bool, fails: bool| {
@@ -1094,35 +1106,38 @@ fn an_open_that_fails_beside_a_link_waits_for_no_end_of_its_node() {
                 ..config
             })
             .dial(to);
-        let (opened, ms) = opened_over_tcp(&sim, config);
-        (sim, node, opened, ms)
+        let (opened, _) = opened_over_tcp(&sim, config);
+        let waits = sim.waits_on_one_stream();
+        (sim, node, opened, waits)
     };
 
-    let (_sim, _node, opened, ended_ms) = opens(false, true);
+    let (_sim, _node, opened, ended) = opens(false, true);
     assert!(matches!(
         opened.err(),
         Some(OpenError::PartialConnectivity(_))
     ));
-    let (sim, node, opened, hung_ms) = opens(true, true);
+    let (sim, node, opened, hung) = opens(true, true);
     assert!(matches!(
         opened.err(),
         Some(OpenError::PartialConnectivity(_))
     ));
     assert!(!node.read_a_close(), "CONTROL: the node hangs");
-    assert_eq!(
-        hung_ms, ended_ms,
-        "the open that failed waited for the node"
+    assert!(
+        hung <= ended,
+        "the open that failed waited {hung} times for a node that hangs, {ended} for one that ends"
     );
     node.thaw();
     sim.turns_to_rest();
     assert!(node.read_a_close(), "the node was told the Close");
 
-    let (sim, node, opened, _) = opens(false, false);
+    let (sim, node, opened, before) = opens(false, false);
     let engine = opened.expect("CONTROL: the node answers");
     node.freeze();
-    let began = sim.clock().now_us();
     SessionDrive::close(&*engine);
-    assert!(sim.clock().now_us() > began, "CONTROL: a close waits");
+    assert!(
+        sim.waits_on_one_stream() > before,
+        "CONTROL: a session's close waits"
+    );
 }
 
 /// An endpoint that takes the link and says nothing over it holds an open for the connect timeout
