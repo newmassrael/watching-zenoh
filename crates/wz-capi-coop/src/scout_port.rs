@@ -33,6 +33,7 @@ use wz_session_core::scouting_host::ScoutParams;
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
 use wz_session_core::session_zid::SessionZid;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// What a scout's ask sockets are opened with beyond its ask, as zenoh's scout reads them from
 /// its config (`zenoh/src/api/scouting.rs` @ `Runtime::bind_ucast_port(iface, multicast_ttl).ok()`)
@@ -53,9 +54,9 @@ pub struct AskSockets<'a> {
 /// The sockets a scout asks by, of the ABI's platform: opened when it begins, read while it runs,
 /// and dropped when it ends.
 pub trait LookupSockets: Sized + Send + 'static {
-    /// The sockets a scout of `ask` asks by, opened as `sockets` states; `None` where none
-    /// opens, a scout nobody answers.
-    fn open(ask: &ScoutAsk, sockets: &AskSockets<'_>) -> Option<Self>;
+    /// The sockets a scout of `ask` asks by, opened as `sockets` states, or why none opened, a
+    /// scout nobody answers.
+    fn open(ask: &ScoutAsk, sockets: &AskSockets<'_>) -> Result<Self, LinkOpenError>;
     /// Write `scout` from every socket that asks: whether one sent it.
     fn send(&mut self, scout: &[u8]) -> bool;
     /// Read the datagrams waiting one at a time, each to the start of `buffer`, handing each to
@@ -77,7 +78,8 @@ enum PortCall<'c, 't> {
     Look(&'c mut Layout),
     /// Write no sockets at the place, which holds no value to drop.
     Init,
-    Open(&'c ScoutAsk, &'c AskSockets<'c>),
+    /// Open the sockets, why none did written where it says.
+    Open(&'c ScoutAsk, &'c AskSockets<'c>, &'c mut LinkOpenError),
     Send(&'c [u8]),
     Drain(&'c mut [u8], &'c mut Taker<'t>),
     Gone,
@@ -144,10 +146,10 @@ unsafe fn port_call<T: LookupSockets>(place: NonNull<u8>, call: PortCall<'_, '_>
             unsafe { place.cast::<Option<T>>().write(None) };
             true
         }
-        PortCall::Open(ask, sockets) => {
+        PortCall::Open(ask, sockets, why) => {
             // SAFETY: the caller's contract.
             let held = unsafe { sockets_at::<T>(place) };
-            *held = T::open(ask, sockets);
+            *held = T::open(ask, sockets).map_err(|refused| *why = refused).ok();
             held.is_some()
         }
         // SAFETY: the caller's contract.
@@ -211,9 +213,10 @@ impl PortPlace {
         unsafe { (self.port.0)(self.place, call) }
     }
 
-    /// Open the sockets of a scout of `ask`, as `sockets` states: whether one opened.
-    fn open(&self, ask: &ScoutAsk, sockets: &AskSockets<'_>) -> bool {
-        self.call(PortCall::Open(ask, sockets))
+    /// Open the sockets of a scout of `ask`, as `sockets` states: whether one opened, and in
+    /// `why` why none did.
+    fn open(&self, ask: &ScoutAsk, sockets: &AskSockets<'_>, why: &mut LinkOpenError) -> bool {
+        self.call(PortCall::Open(ask, sockets, why))
     }
 
     fn send(&self, scout: &[u8]) -> bool {
@@ -274,7 +277,7 @@ pub(crate) struct Scouting {
 impl Scouting {
     /// Begin a scout of `ask` over the sockets `at` opens as `sockets` states, its Scouts naming
     /// `asker` and its windows asked as `windows` says: the first Scout sent. `None` where no
-    /// socket opens: a scout nobody answers.
+    /// socket opens, why in `why`: a scout nobody answers.
     ///
     /// `clock` is read once the Scout left, so none of the budget goes to the walk of the
     /// interfaces or to the sockets' opening, however long the host holds them: zenoh-pico's scout
@@ -291,8 +294,9 @@ impl Scouting {
         asker: Option<SessionZid>,
         windows: Windows,
         clock: &dyn ClockSource,
+        why: &mut LinkOpenError,
     ) -> Option<Self> {
-        if !at.open(ask, sockets) {
+        if !at.open(ask, sockets, why) {
             return None;
         }
         #[cfg(feature = "scout-survey")]
@@ -494,7 +498,7 @@ impl Taker<'_> {
 /// `longest` of `bytes`, and each Hello the window takes handed to `on_hello` before the next is
 /// read, with the bytes past it, which are `on_hello`'s for the call: every node that answers is
 /// told of, however many they are. Sockets that do not open are a window nobody answers: nothing
-/// sent, nothing handed over, no wait. Whether they opened.
+/// sent, nothing handed over, no wait, and why is answered.
 ///
 /// Nothing is locked while `on_hello` runs, so it may scout or open a session itself. The time it
 /// takes is the window's own: what arrived meanwhile waits in the sockets and is read before the
@@ -507,7 +511,7 @@ pub(crate) fn scout_once<T: LookupSockets>(
     bytes: &mut [u8],
     longest: usize,
     on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
-) -> bool {
+) -> Result<(), LinkOpenError> {
     let mut place = MaybeUninit::<Option<T>>::uninit();
     // SAFETY: the place is this frame's, laid out as the port's sockets are, holds no value, and
     // outlives the port's place, which alone reaches it.
@@ -525,13 +529,15 @@ fn run_on(
     bytes: &mut [u8],
     longest: usize,
     mut on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
-) -> bool {
+) -> Result<(), LinkOpenError> {
     let windows = Windows {
         exit_on_first: false,
         again: false,
     };
-    let Some(mut scouting) = Scouting::begin(at, ask, sockets, ask.zid, windows, clock) else {
-        return false;
+    let mut why = LinkOpenError::Refused;
+    let begun = Scouting::begin(at, ask, sockets, ask.zid, windows, clock, &mut why);
+    let Some(mut scouting) = begun else {
+        return Err(why);
     };
     let longest = longest.min(bytes.len());
     let mut takes = HelloMarks::new();
@@ -549,7 +555,7 @@ fn run_on(
             }
         }
         if !scouting.turn(at, clock.now_us()) {
-            return true;
+            return Ok(());
         }
         at.wait(IDLE_WAIT_MS);
     }

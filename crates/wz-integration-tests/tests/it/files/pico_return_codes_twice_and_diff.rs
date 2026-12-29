@@ -755,7 +755,7 @@ fn a_scouts_config_numbers_are_read_whole_or_refused() {
             },
             Answer {
                 said: answers_of(&wz, line),
-                own: each("rc=-91 hellos=0 drops=1"),
+                own: each("rc=-92 hellos=0 drops=1"),
             },
         );
     }

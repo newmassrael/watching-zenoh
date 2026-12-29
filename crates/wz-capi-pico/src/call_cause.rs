@@ -55,7 +55,7 @@ pub(crate) struct Why {
 
 impl Why {
     /// `kind` with the system's number `native`.
-    #[cfg(windows)]
+    #[cfg(any(windows, feature = "scout", feature = "scout-mcu"))]
     pub(crate) const fn with_native(kind: LinkCauseKind, native: i32) -> Self {
         let mut why = Self::of(kind);
         why.native = native;
