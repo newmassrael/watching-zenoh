@@ -985,9 +985,8 @@ close-tells-peers = [
     "wz-session-core/carries-close-tells-peers",
 ]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have,
-# the session core's feature of the same name: the reserved encoding refused, a timestamp stack
-# read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields
-# leave over refused. Without it a chain is read as zenoh-pico's reader reads it.
+# the session core's feature of the same name: a timestamp stack read, a zid held to an id, a
+# suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields leave over refused.
 ext-body-rules = ["wz-session-core/ext-body-rules", "wz-session-core/carries-ext-body-rules"]
 # `scouting-ext-read-past`: a Scout or a Hello whose extension chain carries a mandatory extension
 # may be read past, as zenoh's reader does, the session core's feature of the same name: a window

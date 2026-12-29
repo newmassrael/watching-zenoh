@@ -535,7 +535,7 @@ fn run_on(
     let longest = longest.min(bytes.len());
     let mut takes = HelloMarks::new();
     // The Hello's chain is read, as the window's other datagrams are, by the session's policies.
-    takes.read_chains_by(ask.chains, ask.chain_rules);
+    takes.read_chains_by(ask.chains);
     loop {
         loop {
             let room = bytes.get_mut(..longest).unwrap_or_default();
