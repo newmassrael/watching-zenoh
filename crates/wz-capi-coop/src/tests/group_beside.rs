@@ -19,7 +19,9 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, turn_beside, Sim, StandIn, SESSION_HOST};
+#[cfg(wz_keeps_between)]
+use super::sim::each_seed;
+use super::sim::{turn_beside, Sim, StandIn, SESSION_HOST};
 use super::world_group::{open_member_under, MemberEngine};
 use crate::EngineHold;
 
@@ -155,6 +157,7 @@ fn subscribe(engine: &MemberEngine, key: &str, call: impl Fn(usize) + Send + Syn
 }
 
 /// The policy of a session no task sends the keep-alives of beside its read.
+#[cfg(wz_keeps_between)]
 fn read_alone(policy: &mut SessionPolicy) {
     #[cfg(feature = "lease-beside-read")]
     policy
@@ -170,6 +173,7 @@ fn read_alone(policy: &mut SessionPolicy) {
 /// speech. The callbacks are of the group's own member, or of a peer on a link the same read reads.
 /// CONTROL: one callback longer than the lease, which no read can speak in, loses it. Turned red by
 /// a read that speaks for its links alone between two callbacks (`Session::send_keep_alives_due`).
+#[cfg(wz_keeps_between)]
 #[test]
 fn a_run_of_callbacks_leaves_the_session_a_member_of_its_group() {
     const LEASE_MS: u64 = 1_000;
@@ -228,6 +232,7 @@ fn a_run_of_callbacks_leaves_the_session_a_member_of_its_group() {
 /// with nothing to hear, neither fewer nor one twice. Turned red by a step that sends again what
 /// left beside it (`RowSends::dues_beside`), or a sender beside that counts its next due from the
 /// time it sent at (`GroupTx::keep_beside`).
+#[cfg(wz_keeps_between)]
 #[test]
 fn what_leaves_between_two_callbacks_is_not_sent_again_by_the_step() {
     use super::sim::SimUdpSocket;
