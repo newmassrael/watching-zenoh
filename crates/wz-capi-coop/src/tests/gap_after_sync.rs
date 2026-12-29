@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy};
 use wz_session_core::sink::SampleRef;
@@ -38,6 +39,16 @@ fn until_synced() -> SessionPolicy {
     policy
 }
 
+/// The limits of the build's defaults with a wait for the peer's declarations no run outlasts, so
+/// the sync of a peer that sent no end of it is not over by the host's clock.
+fn sync_awaited() -> SessionLimits {
+    let mut limits = SessionLimits::defaults();
+    limits
+        .select_declaration_sync_final_timeout_ms(u32::MAX as usize)
+        .expect("a test build's domain holds every wait");
+    limits
+}
+
 /// A stand-in that says it is `whatami`.
 fn stand_in(whatami: WhatAmI) -> Router {
     Router::start_announcing(router_port(), ROUTER_ZID, whatami, CatchAll::Held)
@@ -47,7 +58,7 @@ fn stand_in(whatami: WhatAmI) -> Router {
 /// subscriber heard: one push heard already, the CONTROL that the link carries the stand-in's
 /// frames to the subscriber.
 fn subscribed(router: &Router) -> (EngineHold<Engine>, Arc<AtomicUsize>) {
-    let engine = open_with_under(config(router), until_synced());
+    let engine = open_with_under(config(router).under(sync_awaited()), until_synced());
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     let declares = router.seen(|seen| seen.declares);

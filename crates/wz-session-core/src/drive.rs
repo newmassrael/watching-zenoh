@@ -1094,7 +1094,7 @@ fn admit_head_in_place<
 /// session redoes the declaration sync. The frame that showed the jump is dropped with the link.
 ///
 /// The peer's first `Frame` on a streamed link since its Open, numbered past the Open's
-/// `initial_sn`, passes while its declarations are awaited
+/// `initial_sn`, passes before the end of its declarations
 /// ([`SessionLinkActions::first_frame_since_open`]): a peer that numbers its first frame on a new
 /// link from where its own sending stood would otherwise have every link it is dialled on end at
 /// that frame, and every redial with it. A `Fragment` is not excused: its chain is numbered on.
@@ -1141,28 +1141,34 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on
         // the reliable channel.
         Some(RxAdmit::Gap { missing }) => {
+            let actions = read_for.actions;
             // The mode is the session's, from the snapshot its creator handed it. A build whose
             // domain holds only `off` (upstream's) reads it as a constant, and the test folds away.
-            let mode = read_for.actions.params.policy.reliable_gap_reconnect();
-            if !head.reliable
-                || matches!(mode, Mode::Off)
-                || !crate::sn::reacts_to_gap(mode, read_for.actions.peer_declarations_settled())
-            {
+            let mode = actions.params.policy.reliable_gap_reconnect();
+            let reacts = head.reliable
+                && !matches!(mode, Mode::Off)
+                && crate::sn::reacts_to_gap(mode, actions.peer_sync());
+            // A gap that ends no link is told where the build writes lines, and judged no further
+            // where it writes none.
+            if !(reacts || head.reliable && cfg!(feature = "log")) {
                 return HeadAdmission::Admitted { missing };
             }
-            let excused = match unit {
+            // Whether the sender left the numbers out itself, and nothing was lost.
+            let left_out = match unit {
                 HeadOf::Frame => {
-                    !read_for.actions.peer_declarations_settled()
-                        && read_for
-                            .actions
-                            .first_frame_since_open(read_for.peer, head, missing)
+                    !actions.peer_declarations_final_seen()
+                        && actions.first_frame_since_open(read_for.peer, head, missing)
                 }
                 #[cfg(feature = "reassembly")]
                 HeadOf::Fragment => false,
                 #[cfg(feature = "reassembly")]
                 HeadOf::BareFragment => missing == 1,
             };
-            if excused {
+            if left_out || !reacts {
+                #[cfg(feature = "log")]
+                if !left_out {
+                    actions.tell_missing(missing);
+                }
                 return HeadAdmission::Admitted { missing };
             }
             crate::link::LostCause::ReliableGap

@@ -635,25 +635,30 @@ fn what_two_peers_said_during_a_long_callback_is_handed() {
     });
 }
 
-/// The links of a `udp/` port stand though more came while a callback ran than the port's socket
-/// holds, so the host lost some of each peer's and the next frame of each is numbered past them:
-/// under each value of `reliable-gap-reconnect`, whether or not a peer said its declarations have
-/// ended, as a client never does. What came after the loss is heard, and the peers are not dialled
-/// for again. The CONTROL is the count heard, which the loss leaves short. Turned red by a jump of a
-/// datagram link's numbers read as the link's loss (`drive::refuse_frame`).
+/// The links of a `udp/` port, though more came while a callback ran than the port's socket holds,
+/// so the host lost some of each peer's and the next frame of each is numbered past them. Under
+/// `until-declarations-synced` a client's link stands, which has no initial declarations to end,
+/// and a peer's once they are over: at their end where the peer sends it, and
+/// DECLARATION_SYNC_FINAL_TIMEOUT_MS after the last of them where it sends none, as
+/// zenoh-pico sends its first transport none. What came after the loss is heard there. The links of peers that declare still end, as every
+/// link does under `always`, the CONTROL. Turned red by a sync only the peer's end ends
+/// (`declaration_sync::peer_sync`), or one awaited of a client
+/// (`SessionLinkActions::peer_declarations_settled`).
 #[cfg(feature = "udp-listen")]
 #[test]
-fn what_a_port_had_no_room_for_ends_no_link_of_its_peers() {
+fn what_a_port_had_no_room_for_ends_no_link_whose_peers_sync_is_over() {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     use super::sim::SESSION_HOST;
     use crate::CoopConfig;
-    use wz_session_core::policy::ReliableGapReconnect;
-    use wz_session_core::WhatAmI;
+    use wz_session_core::policy::ReliableGapReconnect as Gap;
+    use wz_session_core::WhatAmI::{Client, Peer};
 
     /// How long the first value's callback takes, far inside every lease.
     const CALLBACK_MS: u64 = 50;
-    const { assert!(CALLBACK_MS * 10 < ROUTER_LEASE_MS) };
+    /// How long the links stood before it where they did, past the wait for a peer's sync.
+    const STOOD_MS: u64 = 5_000;
+    const { assert!((STOOD_MS + CALLBACK_MS) * 3 / 2 < ROUTER_LEASE_MS) };
     const PEERS: usize = 3;
     /// What each peer sends as the callback runs, and what the socket holds of it all.
     const EACH: usize = 100;
@@ -661,16 +666,56 @@ fn what_a_port_had_no_room_for_ends_no_link_of_its_peers() {
     const LAST: u8 = 9;
     let listener = SocketAddr::new(SESSION_HOST, 7447);
     let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    // What each peer sends of its initial declarations as its link comes up.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Tells {
+        Nothing,
+        ADeclaration,
+        ADeclarationAndTheEnd,
+    }
+    use Tells::{ADeclaration, ADeclarationAndTheEnd, Nothing};
     each_seed(|seed| {
-        for gap in [
-            ReliableGapReconnect::Off,
-            ReliableGapReconnect::UntilDeclarationsSynced,
-            ReliableGapReconnect::Always,
+        for (gap, whatami, tells, stood_ms, stands) in [
+            (Gap::Off, Peer, Nothing, 0, true),
+            (Gap::UntilDeclarationsSynced, Client, Nothing, 0, true),
+            (Gap::UntilDeclarationsSynced, Client, ADeclaration, 0, true),
+            (
+                Gap::UntilDeclarationsSynced,
+                Client,
+                Nothing,
+                STOOD_MS,
+                true,
+            ),
+            (
+                Gap::UntilDeclarationsSynced,
+                Peer,
+                ADeclarationAndTheEnd,
+                0,
+                true,
+            ),
+            (
+                Gap::UntilDeclarationsSynced,
+                Peer,
+                ADeclarationAndTheEnd,
+                STOOD_MS,
+                true,
+            ),
+            (Gap::UntilDeclarationsSynced, Peer, Nothing, 0, false),
+            (Gap::UntilDeclarationsSynced, Peer, Nothing, STOOD_MS, true),
+            (Gap::UntilDeclarationsSynced, Peer, ADeclaration, 0, false),
+            (
+                Gap::UntilDeclarationsSynced,
+                Peer,
+                ADeclaration,
+                STOOD_MS,
+                true,
+            ),
+            (Gap::Always, Client, Nothing, STOOD_MS, false),
         ] {
             let sim = Sim::new(seed);
             let config = super::client_config()
                 .with(|config| CoopConfig {
-                    whatami: WhatAmI::Peer,
+                    whatami: Peer,
                     ..config
                 })
                 .listen(vec![format!("udp/{listener}")]);
@@ -682,7 +727,7 @@ fn what_a_port_had_no_room_for_ends_no_link_of_its_peers() {
                 .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
                 .expect("the session opens");
             let peers: [StandIn; PEERS] = [(3, 0xc1), (4, 0xc2), (5, 0xc3)].map(|(last, zid)| {
-                let peer = sim.udp_stand_in_dialling(host(last), listener, zid, WhatAmI::Client);
+                let peer = sim.udp_stand_in_dialling(host(last), listener, zid, whatami);
                 sim.reads_until(&engine, "the peer's link", || peer.established());
                 peer
             });
@@ -718,7 +763,16 @@ fn what_a_port_had_no_room_for_ends_no_link_of_its_peers() {
                 })),
             )
             .expect("an open session watches its faces");
+            for peer in &peers {
+                if tells != Nothing {
+                    peer.send(super::Command::DeclareSubscriber(1, "demo/other"));
+                }
+                if tells == ADeclarationAndTheEnd {
+                    peer.send(super::Command::FinishInitial);
+                }
+            }
             sim.rest(&engine);
+            sim.advance_ms(stood_ms);
             sim.hold_at_most(listener, HELD);
             for _ in 0..EACH {
                 for peer in &peers {
@@ -740,6 +794,7 @@ fn what_a_port_had_no_room_for_ends_no_link_of_its_peers() {
                 peer.turn_alone();
             }
             sim.rest(&engine);
+            let kept = if stands { PEERS } else { 0 };
             assert_eq!(
                 (
                     handed(1),
@@ -747,8 +802,9 @@ fn what_a_port_had_no_room_for_ends_no_link_of_its_peers() {
                     *lost.lock().unwrap(),
                     engine.faces_up()
                 ),
-                (HELD, PEERS, 0, PEERS),
-                "{gap:?}: heard before and after the loss, links lost and up (seed {seed:#x})"
+                (HELD, kept, PEERS - kept, kept),
+                "{gap:?}, {whatami:?}s that told {tells:?} {stood_ms} ms before: heard before and \
+                 after the loss, links lost and up (seed {seed:#x})"
             );
         }
     });

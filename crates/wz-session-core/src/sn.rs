@@ -621,22 +621,29 @@ pub(crate) fn last_before(mask: Sn, sn: Sn, missing: u32) -> Sn {
     decrement(mask, sn.wrapping_sub(from_wire(u64::from(missing))))
 }
 
+/// How far a peer's initial declarations have come, as a jump of its reliable channel is judged
+/// ([`reacts_to_gap`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerSync {
+    /// The peer declared nothing yet, and may still.
+    Awaited,
+    /// The peer declares, and its end has not come.
+    UnderWay,
+    /// Every initial declaration the peer has came, or it is taken to have none left.
+    Over,
+}
+
 /// Whether a forward gap on the reliable channel ends the link under `mode`
-/// (the `reliable-gap-reconnect` policy). `peer_declarations_final` is whether
-/// the peer's initial declarations are settled: their end has arrived, or, under
-/// `until-declarations-synced-when-begun` on a link this node accepted, the
-/// peer let a quiet window pass without beginning any
-/// (`SessionLinkActions::peer_declarations_settled`). A pure decision: the
-/// caller has already established that the frame is a reliable-channel gap.
-pub const fn reacts_to_gap(
-    mode: crate::policy::ReliableGapReconnect,
-    peer_declarations_final: bool,
-) -> bool {
+/// (the `reliable-gap-reconnect` policy), the peer's initial declarations
+/// being as far as `sync` says (`SessionLinkActions::peer_sync`). A pure
+/// decision: the caller has already established that the frame is a
+/// reliable-channel gap.
+pub const fn reacts_to_gap(mode: crate::policy::ReliableGapReconnect, sync: PeerSync) -> bool {
     use crate::policy::ReliableGapReconnect as Mode;
     match mode {
         Mode::Off => false,
         Mode::UntilDeclarationsSynced | Mode::UntilDeclarationsSyncedWhenBegun => {
-            !peer_declarations_final
+            !matches!(sync, PeerSync::Over)
         }
         Mode::Always => true,
     }
@@ -2010,19 +2017,22 @@ mod tests {
     }
 
     /// Every cell of the decision: `off` never reacts, `always` always does,
-    /// and `until-declarations-synced` reacts only while the peer's initial
-    /// declarations have not all arrived.
+    /// and `until-declarations-synced` reacts until the peer's initial
+    /// declarations are over.
     #[test]
     fn a_reliable_gap_reacts_by_mode_and_peer_final() {
         use crate::policy::ReliableGapReconnect as Mode;
-        assert!(!reacts_to_gap(Mode::Off, false));
-        assert!(!reacts_to_gap(Mode::Off, true));
-        assert!(reacts_to_gap(Mode::UntilDeclarationsSynced, false));
-        assert!(!reacts_to_gap(Mode::UntilDeclarationsSynced, true));
-        assert!(reacts_to_gap(Mode::UntilDeclarationsSyncedWhenBegun, false));
-        assert!(!reacts_to_gap(Mode::UntilDeclarationsSyncedWhenBegun, true));
-        assert!(reacts_to_gap(Mode::Always, false));
-        assert!(reacts_to_gap(Mode::Always, true));
+        for sync in [PeerSync::Awaited, PeerSync::UnderWay, PeerSync::Over] {
+            let until = sync != PeerSync::Over;
+            for (mode, reacts) in [
+                (Mode::Off, false),
+                (Mode::UntilDeclarationsSynced, until),
+                (Mode::UntilDeclarationsSyncedWhenBegun, until),
+                (Mode::Always, true),
+            ] {
+                assert_eq!(reacts_to_gap(mode, sync), reacts, "{mode:?}, {sync:?}");
+            }
+        }
     }
 
     /// `TxSn::mint` returns the advertised `next_*` and advances per

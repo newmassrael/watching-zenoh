@@ -36,6 +36,7 @@
 use alloc::vec::Vec;
 
 use crate::policy_binding::in_build;
+use crate::sn::PeerSync;
 
 /// One interest sent whose final has not arrived.
 #[cfg(feature = "alloc")]
@@ -183,6 +184,26 @@ pub fn declaration_progress_in(
         }
     }
     progress
+}
+
+/// How far the sync of a peer that sent no end of it is `since_ms` after its link came up
+/// (`None`: not up yet). `declared` is one more than the time after the establishment its last
+/// declaration came at, 0 for none. A peer need not send that end: zenoh-pico sends its first
+/// transport none, nor does a wz session whose `initial-final-every-peer-link` is off. So a sync
+/// that went `timeout_ms` with no declaration is given up as an unanswered Interest is, and the
+/// peer has none left to tell.
+pub const fn peer_sync(since_ms: Option<u64>, declared: u32, timeout_ms: u64) -> PeerSync {
+    let last_ms = declared.saturating_sub(1) as u64;
+    if let Some(since_ms) = since_ms {
+        if since_ms.saturating_sub(last_ms) >= timeout_ms {
+            return PeerSync::Over;
+        }
+    }
+    if declared == 0 {
+        PeerSync::Awaited
+    } else {
+        PeerSync::UnderWay
+    }
 }
 
 /// What the end of a no-progress window means for the sync it watched.
@@ -419,6 +440,39 @@ mod tests {
         let progress = declaration_progress_in(record());
         assert!(progress.declared, "a lent declaration is progress");
         assert!(progress.initial_scope, "the initial interest's scope begun");
+    }
+
+    /// A peer's sync is over once it went the timeout with no declaration, counted from the
+    /// establishment where the peer declared nothing and from its last declaration where it did,
+    /// however long it declared; before the establishment no time passes. Turned red by a sync
+    /// only the peer's end ends, or one its declarations do not hold open.
+    #[test]
+    fn a_peers_sync_is_over_once_it_went_the_timeout_with_no_declaration() {
+        const TIMEOUT: u64 = 1_000;
+        for (since, declared, sync) in [
+            (None, 0, PeerSync::Awaited),
+            (None, 1, PeerSync::UnderWay),
+            (Some(0), 0, PeerSync::Awaited),
+            (Some(999), 0, PeerSync::Awaited),
+            (Some(1_000), 0, PeerSync::Over),
+            (Some(0), 1, PeerSync::UnderWay),
+            (Some(999), 1, PeerSync::UnderWay),
+            (Some(1_000), 1, PeerSync::Over),
+            (Some(1_700), 801, PeerSync::UnderWay),
+            (Some(1_800), 801, PeerSync::Over),
+            (
+                Some(u64::from(u32::MAX) + 998),
+                u32::MAX,
+                PeerSync::UnderWay,
+            ),
+            (Some(u64::from(u32::MAX) + 999), u32::MAX, PeerSync::Over),
+        ] {
+            assert_eq!(
+                peer_sync(since, declared, TIMEOUT),
+                sync,
+                "{since:?} ms after the establishment, declared {declared}"
+            );
+        }
     }
 
     /// A window that runs out ends the sync as empty only under the when-begun mode, on an
