@@ -728,6 +728,15 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
         stood
     }
 
+    /// Free the id `id` of a token of a group's member for the one it declares by it now
+    /// ([`DeclareCame::id_held`]): the token it named is held as one the member did not say again,
+    /// and is let go of with those as its answer ends.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn set_aside(&mut self, id: u64) {
+        let (table, keys) = self.parts();
+        table.0.set_aside(keys, TOKEN, id);
+    }
+
     /// `dispatch_declare_view_historical` for a caller that hands the token to the
     /// liveliness subscribers itself, one row at a time with the tables let go of: the token is
     /// bound or unbound as there, and what the rows are to be told of it written into `news`.
@@ -2378,11 +2387,17 @@ impl<P: Storage> RemoteTokens<P> {
         if bound.held {
             // Another key under it is refused as the repeat of an id zenoh-pico refuses is
             // (`vendor/zenoh-pico/src/session/liveliness.c` @
-            // `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`).
+            // `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`),
+            // but of a group's member, which counts its ids anew where it starts again at its
+            // address, its transport with no end this node hears.
             if bound
                 .row
                 .is_some_and(|row| row.keyexpr.as_ref() != resolved)
             {
+                #[cfg(feature = "session-multicast")]
+                if crate::wire_id::entity_sender(id) != 0 {
+                    return DeclareCame::ID_HELD;
+                }
                 tell_other_key();
             }
             self.0.heard(keys, TOKEN, id);

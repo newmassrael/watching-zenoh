@@ -145,6 +145,9 @@ impl DeclareCame {
     pub const REFUSED: Self = Self(2);
     /// The declaration names its key by a number the peer is not known to have said the key of.
     pub const UNKNOWN_NUMBER: Self = Self(4);
+    /// A group's member declared a token by the id of one it holds on another key: nothing of it is
+    /// taken until that id is free.
+    pub const ID_HELD: Self = Self(8);
 
     /// [`Self::MOVED`] where `moved`, [`Self::NOTHING`] elsewhere.
     #[inline(always)]
@@ -169,6 +172,12 @@ impl DeclareCame {
     #[inline(always)]
     pub const fn names_unknown_number(self) -> bool {
         self.0 & Self::UNKNOWN_NUMBER.0 != 0
+    }
+
+    /// Whether the declaration waits for the id it names, held on another key.
+    #[inline(always)]
+    pub const fn id_held(self) -> bool {
+        self.0 & Self::ID_HELD.0 != 0
     }
 
     /// This, whatever moved: for a caller that reads nothing of what did.
@@ -914,6 +923,29 @@ impl<P: Storage> RemoteDeclPeer<P> {
             unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
         if let Some(row) = rows.find_mut(id) {
             row.said = row.said.marked(false);
+        }
+    }
+
+    /// Hold the row `id` of a group's member under an id it declares nothing by, unheard, so what it
+    /// declares by `id` from here on is another. Of a token its node took back the row is let go of.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub(super) fn set_aside(&mut self, keys: &P::Keys, kind: DeclKind, id: u64) {
+        use crate::id_map::IdMap;
+        use crate::wire_id::{entity_sender, sender_entity_id};
+        let first = sender_entity_id(entity_sender(id), 0);
+        let rows = Self::declared_ref(&self.declared, keys, kind);
+        let free = (first..=sender_entity_id(entity_sender(id), u64::MAX))
+            .rev()
+            .find(|id| rows.find(*id).is_none());
+        // SAFETY: as `declared_ref`'s.
+        let mut rows =
+            unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
+        let row = rows.unbind(id).filter(|row| !row.said.taken_back());
+        if let Some((mut row, free)) = row.zip(free) {
+            row.said = row.said.marked(true);
+            let kept = rows.bind(free, row).is_ok();
+            debug_assert!(kept, "the row it left is free");
         }
     }
 

@@ -3320,6 +3320,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
+    /// The member at row `row` declared a token by the id of another it held: it numbers them anew,
+    /// and what else it said before is owed where nothing is already.
+    #[cold]
+    pub fn note_renumbered(&self, row: usize) {
+        if let Some(debt) = self.debt_at(row).filter(|debt| !debt.owed()) {
+            debt.unheard();
+        }
+    }
+
     /// What the node of the member that stands in `peer` owes.
     fn debt_of<'a>(&'a self, peer: &'a PeerSlot<W>) -> &'a NodeDebt {
         // The row a member names is one of the table's; its own is kept only so nothing panics.
