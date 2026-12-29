@@ -114,6 +114,7 @@ import argparse
 import base64
 import binascii
 import functools
+import hashlib
 import json
 import os
 import pathlib
@@ -919,7 +920,7 @@ def core_name_findings(data: bytes, what: str, own: Iterable[str] = (), *, conte
     if not content:
         return out
     if is_text(data):
-        found, unread = _core_names_of_text(data, own)
+        found, unread = _core_names_of_text(_Read(data), own)
         out += [f"{what}:{line}: {UNREAD_URI_KIND}: {why}" for line, why in unread]
     else:
         read = outside_aes_tables(outside_code(data))
@@ -980,18 +981,42 @@ def verification_words(text: str) -> list[tuple[int, str, str]]:
 WORD_READINGS_KEPT = 512
 
 
+class _Read:
+    """A text of a reading that is kept, known by its digest alone: a cache holds what it was asked by, and
+    the texts of a package's stages are many times what was found in them. The text itself is there for
+    the reading that is made, and let go with it."""
+
+    __slots__ = ("digest", "held")
+
+    def __init__(self, text: bytes):
+        self.digest = hashlib.sha256(text).digest()
+        self.held: bytes | None = text
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Read) and self.digest == other.digest
+
+    def __hash__(self) -> int:
+        return hash(self.digest)
+
+    def take(self) -> str:
+        """The text, once: the reading asks for it, and a kept one never does."""
+        text, self.held = self.held, None
+        assert text is not None
+        return text.decode("utf-8")
+
+
 @functools.lru_cache(maxsize=WORD_READINGS_KEPT)
-def _words_of(words: Callable[[str], list[tuple[int, str, str]]], text: str) -> tuple[tuple[int, str, str], ...]:
+def _words_of(words: Callable[[str], list[tuple[int, str, str]]], text: _Read) -> tuple[tuple[int, str, str], ...]:
     """`words` of `text`, read once for every stage that holds the text."""
-    return tuple(words(text))
+    return tuple(words(text.take()))
 
 
 @functools.lru_cache(maxsize=WORD_READINGS_KEPT)
-def _core_names_of_text(data: bytes, own: tuple[str, ...]) -> tuple[tuple[tuple[str, str], ...],
+def _core_names_of_text(data: _Read, own: tuple[str, ...]) -> tuple[tuple[tuple[str, str], ...],
                                                                     tuple[tuple[int, str], ...]]:
     """Each name of the core a line of the text `data` holds (`core_names`), with the line, and each `data:` URI
     of it that cannot be read (`text_parts`), read once for every stage that holds the text."""
-    parts, unread = text_parts(data.decode("utf-8"))
+    parts, unread = text_parts(data.take())
     return (tuple((name, line) for _, part in parts for line in part.splitlines() for name in core_names(line, own)),
             tuple(unread))
 
@@ -1001,7 +1026,7 @@ def _words_in(words: Callable[[str], list[tuple[int, str, str]]], text: str,
     """`words` of each part of `text` (`text_parts`), each underscore a space where `spaced`, at the lines of
     `text`: a word a `data:` URI holds at the URI's line, and none in the letters the URI is written in."""
     (_, own), *held = [(line, part.replace("_", " ") if spaced else part) for line, part in text_parts(text)[0]]
-    return [*_words_of(words, own), *((line, word, why) for line, part in held for _, word, why in words(part))]
+    return [*_words_of(words, _Read(own.encode("utf-8"))), *((line, word, why) for line, part in held for _, word, why in words(part))]
 
 
 def _spaced_word_path_findings(path: pathlib.Path, root: pathlib.Path | None, upstream: tuple[str, ...],
