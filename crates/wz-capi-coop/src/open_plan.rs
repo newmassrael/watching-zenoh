@@ -383,17 +383,9 @@ impl PlannedOpen {
                 }
                 Err(_) => None,
             };
-            let ask = link_weights.map(|link_weights| crate::NodeAsk {
-                south: plan.gateway_south,
-                timestamping: plan.timestamping,
-                drop_future_timestamp: plan.drop_future_timestamp,
-                runtime_limits: plan.runtime_limits,
-                interest_timeout: plan.interest_timeout,
-                link_weights,
-            });
             // Such a peer opens and serves each of its clients, and nothing its program sees says
             // that they do not hear each other.
-            if let Some(why) = keeps_clients_apart(&plan, ask.is_some()) {
+            if let Some(why) = keeps_clients_apart(&plan, link_weights.is_some()) {
                 wz_session_core::diag_warn!(
                     "a listening peer routes nothing between its clients: its router does not do {why}"
                 );
@@ -403,6 +395,14 @@ impl PlannedOpen {
                     "a node's router does not do {value}: what it states holds for the session alone"
                 );
             }
+            let ask = link_weights.map(|link_weights| crate::NodeAsk {
+                south: plan.gateway_south,
+                timestamping: plan.timestamping,
+                drop_future_timestamp: plan.drop_future_timestamp,
+                runtime_limits: plan.runtime_limits,
+                interest_timeout: plan.interest_timeout,
+                link_weights,
+            });
             if is_node {
                 (ask, None)
             } else {
