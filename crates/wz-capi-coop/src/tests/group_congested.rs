@@ -44,6 +44,8 @@ use crate::EngineHold;
 
 #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
 mod owed;
+#[cfg(all(feature = "app-transport", feature = "push", wz_face_places))]
+mod program_wait;
 #[cfg(all(
     wz_place_turns,
     not(wz_put_marks),
