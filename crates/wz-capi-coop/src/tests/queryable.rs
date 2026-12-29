@@ -4352,7 +4352,8 @@ pub(super) fn reads_sleep_for(engine: &impl SessionDrive, clock: &SetClock) -> u
 /// waited for as a reply there is: the read sleeps, and the put's end has the router told at once.
 /// CONTROL: the link is owed the declaration, and the router told of none, while the put waits.
 /// Turned red by a declaration waited for as one refused for the link's room, at which every read
-/// ends at once and none sleeps (`Session::write_told_of`). Run under each seed of `SEEDS`.
+/// ends at once and none sleeps (`Session::write_told_of`, and `Session::write_told` where the faces
+/// share the send lock). Run under each seed of `SEEDS`.
 #[cfg(all(
     feature = "std",
     feature = "push",

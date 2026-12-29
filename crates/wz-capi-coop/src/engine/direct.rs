@@ -18933,7 +18933,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// sleeping until that thread ran.
     #[cfg(all(
         wz_place_waits,
-        any(feature = "interest-answer", wz_plans, wz_owes_answers)
+        any(
+            feature = "interest-answer",
+            wz_plans,
+            wz_owes_answers,
+            not(wz_told_at_once)
+        )
     ))]
     #[cold]
     #[inline(never)]
@@ -19294,12 +19299,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Write every face what it is owed of the declarations, under one take, each change asked for
-    /// room once (`Self::tell_faces_owed`): what the read of a face left owing writes.
+    /// room once (`Self::tell_faces_owed`): what the read of a face left owing writes. One still
+    /// owed behind the chain of a put that waits is noted so (`Self::note_chain_ahead`), under the
+    /// send lock that put ends its chain under.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     #[inline(never)]
     pub(super) fn write_told(&self) {
         let _ = self.live_on_link(|core, tx| {
             let _ = self.tell_faces_owed(core, &mut Legs::now(tx, None));
+            #[cfg(wz_place_waits)]
+            for at in core.owing_faces().places() {
+                let wire = core
+                    .faces
+                    .face(at)
+                    .and_then(|place| wz_runtime_coop::faces::LinkWire::wire(&place.link));
+                if let (Some(face), Some(wire)) = (self.direct.get(at), wire) {
+                    let _ = super::with_link(&wire, tx, |actions| {
+                        self.note_chain_ahead(face, actions);
+                    });
+                }
+            }
         });
     }
 
