@@ -16562,6 +16562,19 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     #[cfg(all(feature = "connectivity", wz_face_joins))]
     fn own_link_left(&mut self, at: usize, cause: wz_session_core::link::LinkCause);
 
+    /// Tell the face's watchers that the face at `at` went, for `told` when the caller read why off
+    /// the link's session, else for what the row or the link says, `closed_whole` as the caller read
+    /// it: its row moved out of the face's facts, which stay for the loss, into the face's place, held
+    /// untold there and handed out once the session is let go of. Nothing where none watches, or
+    /// where the face's end was told already.
+    #[cfg(feature = "connectivity")]
+    fn tell_face_went(
+        &mut self,
+        at: usize,
+        told: wz_session_core::link::LinkCause,
+        closed_whole: bool,
+    );
+
     /// What a lost link of the face at `at`, numbered `id`, takes with it: its peer's chains,
     /// its room, what its peer declared, and the face's watchers are told it went, for `told`
     /// when the caller read why off the link's session, else for what the row or the link says.
@@ -16900,6 +16913,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    #[cfg(feature = "connectivity")]
+    fn tell_face_went(
+        &mut self,
+        at: usize,
+        told: wz_session_core::link::LinkCause,
+        closed_whole: bool,
+    ) {
+        #[cfg(not(feature = "transport-closed-whole"))]
+        let _ = closed_whole;
+        if !self.faces_watched() {
+            return;
+        }
+        let Some(place) = self.engine.transport.links.face_mut(&mut self.faces, at) else {
+            return;
+        };
+        // Why the link went: what the caller read off the link's session, else what the read that
+        // saw its session end told the row (`Ending::end_closed_facts`), else read off the link's
+        // session as it goes. A session can note why its link ended while it still counts as
+        // established, so the row may hold no cause yet.
+        let ending = if told.is_stated() {
+            told
+        } else {
+            wz_runtime_coop::faces::LinkWire::wire(&place.link)
+                .map_or(wz_session_core::link::LinkCause::UNSTATED, |wire| {
+                    wire.end_cause()
+                })
+        };
+        let Some(mut row) = place.facts.get_mut().and_then(|facts| facts.row.take()) else {
+            return;
+        };
+        if told.is_stated() || !row.cause.is_stated() {
+            row.cause = ending;
+        }
+        // Whether the transport was closed whole, as the cause: what the caller read off the link's
+        // session, what the read that saw its session end told the row, or what the link's session
+        // says as it goes.
+        #[cfg(feature = "transport-closed-whole")]
+        {
+            row.closed_whole = closed_whole
+                || row.closed_whole
+                || wz_runtime_coop::faces::LinkWire::wire(&place.link)
+                    .is_some_and(|wire| wire.closed_whole());
+        }
+        self.watchers
+            .went(&mut place.told.untold, row, told::RowAt::Face(at).seat());
+    }
+
     fn lose_face_link(
         &mut self,
         at: usize,
@@ -16907,53 +16967,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         told: wz_session_core::link::LinkCause,
         closed_whole: bool,
     ) {
-        #[cfg(not(feature = "transport-closed-whole"))]
-        let _ = closed_whole;
         #[cfg(not(feature = "connectivity"))]
-        let _ = told;
-        // The face is read before its facts go: what it was is what a watcher is told, its row
-        // moved out of the facts, which go below, into the face's place, held untold there and
-        // handed out once the session is let go of. Read whether or not the link's session was
-        // seen to end before the loss.
+        let _ = (told, closed_whole);
+        // The face is read before its facts go: what it was is what a watcher is told. Read whether
+        // or not the link's session was seen to end before the loss.
         #[cfg(feature = "connectivity")]
-        let watched = self.faces_watched();
+        self.tell_face_went(at, told, closed_whole);
         #[cfg(wz_asks_again)]
         let mut unasked = false;
         let mut peer = None;
-        if let Some(place) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-            #[cfg(feature = "connectivity")]
-            if watched {
-                // Why the link went: what the caller read off the link's session, else what the
-                // read that saw its session end told the row (`Ending::end_closed_facts`), else
-                // read off the link's session as it goes. A session can note why its link ended
-                // while it still counts as established, so the row may hold no cause yet.
-                let ending = if told.is_stated() {
-                    told
-                } else {
-                    wz_runtime_coop::faces::LinkWire::wire(&place.link)
-                        .map_or(wz_session_core::link::LinkCause::UNSTATED, |wire| {
-                            wire.end_cause()
-                        })
-                };
-                if let Some(mut row) = place.facts.get_mut().and_then(|facts| facts.row.take()) {
-                    if told.is_stated() || !row.cause.is_stated() {
-                        row.cause = ending;
-                    }
-                    // Whether the transport was closed whole, as the cause: what the caller read off
-                    // the link's session, what the read that saw its session end told the row, or
-                    // what the link's session says as it goes.
-                    #[cfg(feature = "transport-closed-whole")]
-                    {
-                        row.closed_whole = closed_whole
-                            || row.closed_whole
-                            || wz_runtime_coop::faces::LinkWire::wire(&place.link)
-                                .is_some_and(|wire| wire.closed_whole());
-                    }
-                    self.watchers
-                        .went(&mut place.told.untold, row, told::RowAt::Face(at).seat());
-                }
-            }
-            let face = place;
+        if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             peer = face.facts.get().and_then(|facts| facts.peer);
             #[cfg(feature = "link-history-gate")]
             if let Some(facts) = face.facts.get() {
