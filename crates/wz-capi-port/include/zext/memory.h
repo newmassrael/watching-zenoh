@@ -725,6 +725,14 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * ENFORCED. true when the build also refuses past every row's count and
  * entry size, so that total_bytes is a bound the session cannot pass.
  *
+ * THE KEYS. One row holds every key of the session, those its peers declare
+ * among them (KEY_ARENA_BYTES). It bounds how many subscribers, queryables and
+ * liveliness tokens of its peers a session knows beside the limits that count
+ * them (MAX_REMOTE_DECLS, SESSION_MAX_REMOTE_DECLS): one whose key finds no
+ * room is not held, which the library's log tells and no callback does. Where
+ * the peers' keys fill it, a declaration of the program's own on another key is
+ * refused, ZEXT_ERR_SYSTEM_OUT_OF_MEMORY.
+ *
  * What the library makes beside the tables (its threads, the closures'
  * captures) is sized by no limit and is outside the rows, as are the objects
  * behind the handles a program holds, whose pools zext_object_pool_get_kind reports. */
