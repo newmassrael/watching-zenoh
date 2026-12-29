@@ -8852,7 +8852,9 @@ impl PeerProgress {
         if rested_ms > i32::MAX as u32 {
             return limit_us;
         }
-        let rested_us = u64::from(rested_ms) * 1_000 + now_us % 1_000;
+        let rested_us = u64::from(rested_ms)
+            .saturating_mul(1_000)
+            .saturating_add(now_us % 1_000);
         limit_us.saturating_sub(rested_us)
     }
 }
