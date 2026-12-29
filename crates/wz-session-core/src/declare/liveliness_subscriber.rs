@@ -629,6 +629,15 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         table.iter(keys)
     }
 
+    /// Whether the token `id` is held as its peer said it last: neither taken back over another link
+    /// (`take_back`) nor waiting to be said again.
+    #[cfg(feature = "storage-profile")]
+    pub fn stands_heard(self, id: u64) -> bool {
+        let (table, keys) = self.parts();
+        let row = table.tokens(keys).find(id);
+        row.is_some_and(|row| !row.said.taken_back() && !row.said.unheard())
+    }
+
     /// Whether the peer holds the token `id`, on `key`, bound after no entity id past `given`, and
     /// did not take it back over another link (`take_back`).
     #[cfg(feature = "storage-profile")]

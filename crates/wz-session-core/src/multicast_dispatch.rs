@@ -133,7 +133,7 @@ pub use crate::table_growth::{FixedTable, NoKeys, TableGrowth};
 use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 /// The ids the multicast machines are built under (SCE ADR 0045: the host gives a machine its
@@ -712,8 +712,12 @@ impl NodeDebt {
             Owes::Returned => (Self::OWED | Self::WHY_RETURNED, 1),
             Owes::Missed => (Self::OWED | Self::WHY_MISSED, 1),
             // Asked for as this session joined, so this JOIN is the one ahead of the answer.
-            Owes::Stood { missed: false } => (Self::OWED | Self::WHY_JOINED, 2),
-            Owes::Stood { missed: true } => (Self::OWED | Self::WHY_JOINED | Self::WHY_MISSED, 2),
+            Owes::Stood { missed: false, .. } => (Self::OWED | Self::WHY_JOINED, 2),
+            Owes::Stood { opening: true, .. } => {
+                (Self::OWED | Self::WHY_JOINED | Self::WHY_MISSED, 2)
+            }
+            // It may answer an ask another member was met by, which was for no token.
+            Owes::Stood { .. } => (Self::HOLED | Self::WHY_JOINED | Self::WHY_MISSED, 1),
         };
         Self {
             state: AtomicU8::new(state | Self::TAKEN),
@@ -1031,7 +1035,9 @@ impl JoinDebt {
 const ASKING: u8 = 1;
 /// The group was told the end of what it was asked last.
 const ASK_ENDED: u8 = 2;
-/// The bits of either, above which lies how many ids the asks for tokens of the last ask took.
+/// The group was asked as the session joined it, before it met a member, and by nothing since.
+const ASK_OPENING: u8 = 3;
+/// The bits of each, above which lies how many ids the asks for tokens of the last ask took.
 const ASK_STEP: u32 = 2;
 /// The most ids the asks for tokens made with one ask take ([`MulticastDispatcher::note_asked`]).
 pub const TOKEN_ASKS: u8 = u8::MAX >> ASK_STEP;
@@ -1046,8 +1052,9 @@ enum Owes {
     /// It had been let go of while it stood.
     Returned,
     /// It stood before this session joined, which asked its group as it did. `missed` where it had
-    /// sent something by the JOIN it is met by, which one that joined with this session had not.
-    Stood { missed: bool },
+    /// sent something by the JOIN it is met by, which one that joined with this session had not, and
+    /// `opening` where no ask was made since that one, whose answer has the tokens it holds.
+    Stood { missed: bool, opening: bool },
 }
 
 /// One peer-table slot: the engine-free per-peer FSM plus the Router-owned
@@ -1083,8 +1090,6 @@ struct PeerSlot<W: MemberRow> {
     debt: NodeDebt,
     /// The row whose [`Self::debt`] is that of the member's node, while a member stands here.
     node: u16,
-    /// Whether the node's last whole answer was said at this address.
-    said_whole: AtomicBool,
     /// The next number of its reliable channel the member's JOIN heard last stated, or the last one
     /// heard by then where that JOIN came behind it ([`Self::began_again`]): its low bits, which the
     /// member's ring is read in.
@@ -1172,7 +1177,6 @@ impl<W: MemberRow> PeerSlot<W> {
                 told: _,
                 debt: _,
                 node: _,
-                said_whole: _,
                 stated: _,
                 #[cfg(feature = "transport-qos")]
                     offered_qos: _,
@@ -1204,7 +1208,6 @@ impl<W: MemberRow> PeerSlot<W> {
             addr_of_mut!((*at).told).write(MemberTold::EMPTY);
             addr_of_mut!((*at).debt).write(NodeDebt::FREE);
             addr_of_mut!((*at).node).write(0);
-            addr_of_mut!((*at).said_whole).write(AtomicBool::new(false));
             addr_of_mut!((*at).stated).write(0);
             #[cfg(feature = "transport-qos")]
             addr_of_mut!((*at).offered_qos).write(false);
@@ -1352,7 +1355,6 @@ impl<W: MemberRow> PeerSlot<W> {
     ) {
         self.src = Some(src);
         self.node = node;
-        *self.said_whole.get_mut() = false;
         #[cfg(feature = "transport-qos")]
         {
             self.offered_qos = qos_next_sns.is_some();
@@ -1476,7 +1478,8 @@ pub struct MulticastDispatcher<
     /// The JOIN the session owes the members it met.
     owes_join: JoinDebt,
     /// Whether the group was asked for what its members declared in this session: 0 before it was,
-    /// [`ASKING`], or [`ASK_ENDED`] once told the end of the last ask ([`Self::ends_ask`]).
+    /// [`ASK_OPENING`] and [`ASKING`], or [`ASK_ENDED`] once told the end of the last ask
+    /// ([`Self::ends_ask`]).
     asked: AtomicU8,
     /// The last instant a member met is held to have stood before this session joined
     /// (`Self::stood_before`), 0 before the session met one.
@@ -2432,8 +2435,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     peer.rx.zid().map(|zid| zid.as_slice()[0]),
                     debt.state.load(Ordering::Relaxed),
                     debt.joins.load(Ordering::Relaxed),
-                    debt.tokens.load(Ordering::Relaxed)
-                        | u8::from(peer.said_whole.load(Ordering::Relaxed)) << 7,
+                    debt.tokens.load(Ordering::Relaxed),
                     peer.stated,
                     expected.filter(|_| peer.stands()).unwrap_or(0),
                     peer.stands() && (debt.waits() || debt.at() == NodeDebt::LOST),
@@ -2462,22 +2464,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         rows.filter_map(move |(at, peer)| stands(peer).then_some(at))
     }
 
-    /// The row of the address the node `zid` goes on at with what it declared at one that ended: the
-    /// one it was heard at last, where it has yet to say all it declares at one it stands at. `None`
-    /// where it said it, or stands nowhere: what it did not say there it declares no more. A host that keeps
-    /// what it hands over notes it owed there ([`Self::note_unread`]), so it goes with the first
-    /// whole answer that says none of it.
+    /// The row of the address the node `zid` goes on at with what it declared at one that ended, the
+    /// one it was heard at last, and whether it said there all it declares: of one that did, what it
+    /// did not say again it declares no more. `None` where it stands nowhere.
     #[cold]
-    pub fn heir_of(&self, zid: &SessionZid) -> Option<usize> {
+    pub fn heir_of(&self, zid: &SessionZid) -> Option<(usize, bool)> {
         let heard_ms = |&at: &usize| self.peers.get(at).and_then(|peer| peer.rx.lapse_due_ms());
         let heir = self.addresses_of(zid).max_by_key(heard_ms)?;
-        let said = |at| {
-            let peer = self.peers.get(at)?;
-            Some(peer.said_whole.load(Ordering::Relaxed))
-        };
-        let whole = self.debt_at(heir)?.at() == NodeDebt::HEARD;
-        let says = whole && self.addresses_of(zid).any(|at| said(at) == Some(true));
-        (!says).then_some(heir)
+        Some((heir, self.debt_at(heir)?.at() == NodeDebt::HEARD))
     }
 
     /// The least lease a member that stood at the last whole walk of the leases stated, `None`
@@ -2900,7 +2894,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let began_again = opened_anew && !judges_rejoin;
                 if began_again {
                     debt.began_again();
-                    peer.said_whole.store(false, Ordering::Relaxed);
                 }
                 let paused = pause_after(now_ms, &self.config);
                 if asks {
@@ -2956,6 +2949,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let returned = has_room && beside.is_none() && self.takes_back(&zid);
                 let stood = self.stood_before(now_ms);
                 let asks = self.asked.load(Ordering::Relaxed) != 0;
+                let opening = self.ask_step() == ASK_OPENING;
                 // zenoh-pico counts from 0 (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
                 // `initial_sn_tx & !_z_sn_modulo_mask(Z_SN_RESOLUTION)`, whose `!` leaves no bit), as
                 // this crate does; zenoh from any number
@@ -2968,7 +2962,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let missed = next != 0;
                 let owes = match (returned, asks) {
                     (true, _) => Owes::Returned,
-                    (false, true) if stood => Owes::Stood { missed },
+                    (false, true) if stood => Owes::Stood { missed, opening },
                     (false, true) if missed => Owes::Missed,
                     _ => Owes::Nothing,
                 };
@@ -3230,7 +3224,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Whether the group was asked and told no end of it yet ([`Self::note_ask_ended`]).
     pub fn asking(&self) -> bool {
-        self.asked.load(Ordering::Relaxed) & ((1 << ASK_STEP) - 1) == ASKING
+        matches!(self.ask_step(), ASKING | ASK_OPENING)
+    }
+
+    /// What became of the last ask: 0 where there was none.
+    fn ask_step(&self) -> u8 {
+        self.asked.load(Ordering::Relaxed) & ((1 << ASK_STEP) - 1)
     }
 
     /// Whether the last ask is answered by every member it waits for, and its end is not told: the
@@ -3298,8 +3297,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// is whole once the member ended its answer to each ([`Self::note_tokens_answered`]).
     pub fn note_asked(&self, taken: u8, tokens: u8) {
         debug_assert!(taken <= TOKEN_ASKS && tokens <= taken);
+        let opening = self.asked.load(Ordering::Relaxed) == 0 && self.members == 0;
+        let step = if opening { ASK_OPENING } else { ASKING };
         self.asked
-            .store(ASKING | (taken << ASK_STEP), Ordering::Relaxed);
+            .store(step | (taken << ASK_STEP), Ordering::Relaxed);
         for peer in self.peers.iter().filter(|peer| !peer.debt.is_free()) {
             peer.debt.asked(tokens);
         }
@@ -3323,15 +3324,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// declares no more. `unsaid` is whether its node said a token at another address it stands at
     /// that it did not at this one, asked for only of a member met beside one.
     pub fn note_answered(&self, row: usize, unsaid: impl FnOnce() -> bool) -> bool {
-        let whole = self.debt_at(row).is_some_and(|debt| debt.answered(unsaid));
-        if let Some(said) = self.peers.get(row).filter(|_| whole) {
-            for (at, peer) in self.peers.iter().enumerate() {
-                if peer.stands() && peer.node == said.node {
-                    peer.said_whole.store(at == row, Ordering::Relaxed);
-                }
-            }
-        }
-        whole
+        self.debt_at(row).is_some_and(|debt| debt.answered(unsaid))
     }
 
     /// The member at row `row` declared something by the number of a key this node did not hear it

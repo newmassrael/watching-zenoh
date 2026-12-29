@@ -4988,8 +4988,12 @@ impl<
 
     /// The tag of the member what the node `zid` declared at an address that ended goes on as
     /// (`MulticastDispatcher::heir_of`). Under the session's lock.
-    pub(super) fn heir_of(&self, zid: &wz_session_core::session_zid::SessionZid) -> Option<u64> {
-        member_tag(self.member_table()?.heir_of(zid)?)
+    pub(super) fn heir_of(
+        &self,
+        zid: &wz_session_core::session_zid::SessionZid,
+    ) -> Option<(u64, bool)> {
+        let (row, whole) = self.member_table()?.heir_of(zid)?;
+        Some((member_tag(row)?, whole))
     }
 
     /// Whether the member whose records are handed under the tag `sender` had been let go of while
