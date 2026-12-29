@@ -6360,12 +6360,11 @@
 
 # The library's own log handed to a sink through its doors (`tests/log_sink.rs`): the level, the
 # sink replaced and refused from inside its write, a message cut at the bound, an open refused by
-# its endpoint, an advanced entity past its session's limit, what of a document no session reads,
-# and the records of sessions the application drives handed on their drive thread.
+# its endpoint, an advanced entity past its session's limit, and the records of sessions the
+# application drives handed on their drive thread.
 "wz-capi-pico:--test=log_sink:16d8302e" = "wz-capi-pico|hook|--test=log_sink|"
 "wz-capi-pico:--test=log_sink:16d8302e advanced" = ""
 "wz-capi-pico:--test=log_sink:16d8302e app-transport" = ""
-"wz-capi-pico:--test=log_sink:16d8302e config-document" = ""
 "wz-capi-pico:--test=log_sink:16d8302e config-drive" = ""
 "wz-capi-pico:--test=log_sink:16d8302e log-sink" = ""
 "wz-capi-pico:--test=log_sink:16d8302e session-step" = ""
@@ -6396,8 +6395,10 @@
 "wz-capi-pico:--test=log_sink:795fef9f time-base" = ""
 "wz-capi-pico:--test=log_sink:795fef9f transfer-endpoint" = ""
 
-# The same file with the `tls/` link: an open whose TLS material makes no channel says why in the log.
+# The same file with the `tls/` link and a config's document: an open whose TLS material makes no
+# channel says why in the log, and each setting an open took that no reader reads is told.
 "wz-capi-pico:--test=log_sink:b4fa01d2" = "wz-capi-pico|hook|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:b4fa01d2 config-document" = ""
 "wz-capi-pico:--test=log_sink:b4fa01d2 log-sink" = ""
 "wz-capi-pico:--test=log_sink:b4fa01d2 tls-mbedtls" = ""
 
@@ -9016,6 +9017,13 @@
 "wz-capi-pico:transmit_hold:::1354e915 testing-doors" = ""
 "wz-capi-pico:transmit_hold:::706d3397" = "wz-capi-pico|hook|transmit_hold::|"
 "wz-capi-pico:transmit_hold:::706d3397 transmit-hold" = ""
+
+# What a config states and its session does not read, by kind (`unread_settings`), with the `tls/`
+# link and its pre-shared key.
+"wz-capi-pico:unread_settings:::9a31e733" = "wz-capi-pico|hook|unread_settings::|"
+"wz-capi-pico:unread_settings:::9a31e733 config-document" = ""
+"wz-capi-pico:unread_settings:::9a31e733 link-tls-psk" = ""
+"wz-capi-pico:unread_settings:::9a31e733 log-sink" = ""
 
 # The liveliness token and subscriber as kinds a declaration orders (`liveliness`), which the
 # crates whose door or engine serves them turn on: a token's key admitted in the token's role
