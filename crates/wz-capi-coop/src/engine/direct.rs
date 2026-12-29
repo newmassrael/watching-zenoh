@@ -7962,7 +7962,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The rows the node a look found is written as; a look that found none writes none.
         let rows = match turn {
             LookupTurn::Begin => {
-                let now_us = state.engine.now_us();
                 let ask = state.engine.config.look_ask()?;
                 let lookup = state.engine.lookup.as_mut()?;
                 state.engine.transport.endpoints.clear_dials();
@@ -7976,7 +7975,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 } else {
                     ask.scout.zid
                 };
-                if lookup.begin(ask, asker, now_us) {
+                if lookup.begin(ask, asker, &state.engine.clock) {
                     return Some(LinkInput::DialPending);
                 }
                 0
@@ -8003,7 +8002,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         if rows == 0 {
-            keep_refusal(state, at, EndpointAt::Dial(0), Refusal::NoNodeFound);
+            let why = state.engine.lookup.as_ref()?.why_none();
+            keep_refusal(state, at, EndpointAt::Dial(0), why);
             return Some(LinkInput::DialRefused);
         }
         if let Some(place) = state.faces.get_mut(at) {
@@ -9901,16 +9901,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A lookup given up found no node in time: its row is kept refused as such, not as a dial
         // the network did not answer.
         #[cfg(feature = "lookup-walk")]
-        if at == 0
-            && row == 0
-            && state
-                .engine
-                .lookup
-                .as_mut()
-                .is_some_and(crate::look_up::Lookup::give_up)
-        {
-            keep_refusal(state, at, EndpointAt::Dial(row), Refusal::NoNodeFound);
-            return None;
+        if at == 0 && row == 0 {
+            let lookup = state.engine.lookup.as_mut();
+            if let Some(why) = lookup.and_then(crate::look_up::Lookup::give_up) {
+                keep_refusal(state, at, EndpointAt::Dial(row), why);
+                return None;
+            }
         }
         state
             .engine
