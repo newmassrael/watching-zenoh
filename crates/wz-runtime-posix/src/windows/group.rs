@@ -75,7 +75,7 @@ impl MulticastSocket for WindowsUdpSocket {
     // Measured, as Winsock's documents do not say it: two sockets on one port read neither the
     // other's group nor the other's interface (`docs/design/pico-session-groups.md` section 4).
     #[cfg(feature = "host-multicast")]
-    const HANDS_OWN_IPV4_GROUPS: bool = true;
+    const HANDS_OWN_GROUPS: bool = true;
 
     #[cfg(feature = "host-multicast")]
     fn receive_destination(&self) -> Result<(), WindowsNetError> {

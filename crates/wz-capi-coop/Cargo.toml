@@ -1285,7 +1285,7 @@ unixpipe-host = [
 # same. It changes nothing in a build that joins no group. Two of a session's groups on one port
 # are refused by the later group's row before any is joined (`LinkOpenError::GroupPortShared`)
 # where the links do not tell the pair apart (`GroupsApart`): the host's sockets do on Linux and
-# Android, on Windows of IPv4 groups, and elsewhere with `group-shared-port`. A group given its port by the host is judged
+# Android and Windows, and elsewhere with `group-shared-port`. A group given its port by the host is judged
 # as it is joined, by the table of the groups' ports (`group-port-kept`).
 # A row keeps a place for each group's face in what it keeps of its telling
 # (`wz-session-core/told-group-faces`).

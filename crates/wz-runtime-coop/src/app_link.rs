@@ -2853,7 +2853,7 @@ where
     // The table hands each group link the datagrams sent to its group alone where the program
     // hands each group datagram's destination (`HeldTable::received_meta`), and those of its
     // interface alone where it hands that as well.
-    fn groups_apart(&self, _: bool) -> GroupsApart {
+    fn groups_apart(&self) -> GroupsApart {
         let facts = self.transport.transport.datagram_facts();
         if !facts.contains(DatagramFacts::DESTINATION) {
             GroupsApart::ByNothing
@@ -2881,7 +2881,7 @@ where
         if options.loopback.is_some() {
             return Err(LinkOpenError::Unsupported);
         }
-        let first = joined.port_of(|v6| self.groups_apart(v6))?.is_none();
+        let first = joined.port_of(self.groups_apart())?.is_none();
         // A session that lent a table of group buffers gives the group one of them, and a group
         // that finds every one held is not joined; one that sized them has the group make its own
         // of that length; given none, the group makes its own of the widest datagram.
@@ -4665,7 +4665,7 @@ mod tests {
             let facts = DatagramFacts::from_bits(facts).expect("facts this build reads");
             transport.with(|table| table.state_datagram_facts(facts));
             let links = AppLinks::new(session(&transport, 64)).woken();
-            let apart = links.groups_apart(false);
+            let apart = links.groups_apart();
             let (first, other) = (group_of(FIRST), group_of(second));
             let first_port = core::cell::Cell::new(None);
             let _first = links
