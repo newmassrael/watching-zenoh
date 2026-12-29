@@ -2424,6 +2424,12 @@ enum PeerRead {
     More,
 }
 
+/// Whether a frame of `len` bytes at `priority` is the session's Close, which alone goes in
+/// `CLOSE_BYTES` at `Priority::Control` (`StreamFlow::tx_last`).
+const fn is_close(priority: Priority, len: usize) -> bool {
+    matches!(priority, Priority::Control) && len == CLOSE_BYTES
+}
+
 /// Whether a frame is written whole in the call that sends it (`in_call`), so one its stream took
 /// no byte of is let go there; of one it took in part a rest is left for the link's next write.
 const WRITES_IN_CALL: bool = cfg!(not(feature = "keeps-rest"));
@@ -4185,14 +4191,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Whether the link takes no frame of `len` bytes at `priority`: it writes nothing more, but for
-    /// the session's Close, which alone goes in `CLOSE_BYTES` at `Priority::Control`
-    /// (`Self::tx_last`), where the link ended by what it read, a unit it could not or the end of
-    /// what its peer sends: the peer may read still, and is told of the end
+    /// the session's Close ([`is_close`]), where the link ended by what it read, a unit it could not
+    /// or the end of what its peer sends: the peer may read still, and is told of the end
     /// (`LostCause::may_tell_peer`).
     #[inline(always)]
     fn refuses(&self, priority: Priority, len: usize) -> bool {
-        self.unwritable()
-            && (priority != Priority::Control || len != CLOSE_BYTES || !self.takes_close())
+        self.unwritable() && !(is_close(priority, len) && self.takes_close())
     }
 
     /// Whether a link that writes nothing more takes its session's Close all the same
@@ -5793,7 +5797,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 self.seal(bytes, at, end)
             },
             |frame| {
-                self.write_frame(&tx, frame, lane_mark(priority))
+                let last = is_close(priority, len);
+                self.write_frame(&tx, frame, lane_mark(priority), last)
                     .unwrap_or_else(|e| {
                         failed = Some(e);
                         0
@@ -12558,6 +12563,39 @@ mod tests {
                     assert_eq!(written, batch(b"first")[..3]);
                 }
             }
+        }
+
+        /// The Close of a link its stream has no room for waits for none where it is handed over: it
+        /// stands first in the ring, whole or behind the byte the stream took, and the turns of the
+        /// link's close write it once the stream takes it. To a peer told gone it is let go, the link
+        /// standing. CONTROL: a frame waits the whole wait. Turned red by a Close that waits in its
+        /// hand-over, or by one let go there.
+        #[test]
+        fn a_close_waits_for_no_room_and_stands_for_the_turns_of_the_close() {
+            let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
+            for taken in [0, 1] {
+                let link = shaped(WAIT_US);
+                link.pipe().takes.set(Some(taken));
+                assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent);
+                let waits = link.pipe().room_waits.borrow().clone();
+                assert!(waits.iter().all(|wait| *wait == 0), "{taken}: {waits:?}");
+                assert!(!ring_is_free(&link), "{taken}: the Close is kept");
+                assert!(matches!(link.close_turn(0), CloseTurn::Owes { .. }));
+                link.pipe().takes.set(None);
+                assert!(!matches!(link.close_turn(1), CloseTurn::Owes { .. }));
+                assert_eq!(link.pipe().writes.borrow().concat(), batch(&close));
+            }
+
+            let link = shaped(WAIT_US);
+            link.peer_gone();
+            link.pipe().takes.set(Some(0));
+            assert_ne!(link.tx_last(&close), LinkSendOutcome::Sent);
+            assert!(ring_is_free(&link));
+            assert_eq!(link.lost(), None);
+
+            let link = shaped(WAIT_US);
+            let _ = send_lent(&link, b"first", Some(0));
+            assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US], "CONTROL");
         }
 
         /// A frame its stream takes no byte of for the link's whole wait is let go, its send answers
