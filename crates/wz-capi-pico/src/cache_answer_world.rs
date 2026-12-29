@@ -124,7 +124,7 @@ unsafe fn replay(world: &World, serving: &Node) -> Cache {
     let sized = zext_replay_publisher_storage_size(&shape, &mut size);
     assert_eq!(sized, Z_OK);
     let mut storage = vec![0u8; size];
-    let mut cache = zext_owned_replay_publisher_t::null_value();
+    let mut cache: zext_owned_replay_publisher_t = core::mem::zeroed();
     let made = zext_replay_publisher_new(
         &mut cache,
         session,
