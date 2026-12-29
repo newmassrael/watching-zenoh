@@ -596,13 +596,15 @@ mod tests {
             places.subscribers_late = TableLate::of(column.expect("the door gives"));
             let waiting = account.waiting();
             assert!(waiting > place, "both places wait: {waiting}");
+            // It may lie whole in the page the block has committed before the table.
+            let one = lent_one(&mut places).expect("the first place");
+            let before = account.waiting();
             GIVES.set(false);
             assert_eq!(lent_one(&mut places), None, "no page to give");
             assert_eq!(places.all_held(KIND), None, "its place is free");
-            assert_eq!(account.waiting(), waiting, "nothing was committed");
+            assert_eq!(account.waiting(), before, "nothing was committed");
             GIVES.set(true);
-            let one = lent_one(&mut places).expect("the page came");
-            let two = lent_one(&mut places).expect("the other place");
+            let two = lent_one(&mut places).expect("the page came");
             assert_ne!(one, two);
             assert_eq!(places.all_held(KIND), Some(2));
             assert!(
