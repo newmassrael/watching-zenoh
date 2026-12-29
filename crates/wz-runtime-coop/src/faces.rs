@@ -14812,7 +14812,7 @@ mod tests {
         ]);
         let first = dialled(session(false, Some(&[7u8, 1])));
         let mut faces = supervisor(Link::Placed(wire(&local, first, false, true)), 2);
-        let mut read = |faces: &mut Supervised<Net>, at| {
+        let read = |faces: &mut Supervised<Net>, at| {
             let Supervised { links, table, .. } = faces;
             links.read_handshake(&*table, at)
         };
