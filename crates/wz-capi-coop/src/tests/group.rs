@@ -3623,6 +3623,8 @@ fn until_members_know_each_other(first: &Engine, second: &Engine) {
 mod ended;
 #[cfg(feature = "routing-namespace")]
 mod namespace;
+#[cfg(feature = "liveliness")]
+mod stock;
 
 /// The asking and the answering end over the group: a get asked of the group is answered by a
 /// member's queryable, its reply and its Final going back on the group, and a get asked while the
@@ -6185,6 +6187,28 @@ mod alive {
         ids
     }
 
+    /// The Interests `member` sent on the group in turn that ask for the tokens held and no more, as
+    /// the asks for what a member may have said unheard do, each by its id.
+    fn token_asks_of(network: &Network, member: u8) -> Vec<u64> {
+        use wz_session_core::interest_build::interest_body;
+        use wz_session_core::network_message::NetworkMessage;
+        let mut ids = Vec::new();
+        for (from, datagram) in &*network.datagrams.lock().unwrap() {
+            if *from != member {
+                continue;
+            }
+            walk_datagram(datagram, |message| {
+                if let Some(NetworkMessage::Interest(asked)) = message {
+                    let held = asked.c()
+                        && !asked.f()
+                        && interest_body(&asked.header_c_or_f).is_some_and(|body| body.to());
+                    ids.extend(held.then_some(asked.interest_id));
+                }
+            });
+        }
+        ids
+    }
+
     /// Longer than a session waits after an ask before it counts a member's JOIN towards the next
     /// (`MulticastDispatcher::asks_returned`): an eighth of the lease of [`member_config`].
     const BEAT_MS: u64 = 1_300;
@@ -6208,16 +6232,24 @@ mod alive {
     }
 
     /// Hand the first member what `member` answers its Interest `id` with, a frame each from the
-    /// number `next` on: `tokens`, and the end of the answer.
-    fn answer(network: &Network, member: u8, id: u64, next: u64, tokens: &[(u64, &str)]) {
-        let said = tokens.iter().map(|(of, key)| {
-            fx::declare_envelope_decl_token_with_interest(fx::decl_token(*of, 0, Some(key)), id)
+    /// number `next` on: `tokens`, and the end of the answer. The ask for tokens made right ahead of
+    /// it, where there is one, is answered first, and with them. The number of the frame after.
+    fn answer(network: &Network, member: u8, id: u64, next: u64, tokens: &[(u64, &str)]) -> u64 {
+        let ahead = id.wrapping_sub(1);
+        let ahead = token_asks_of(network, 1).contains(&ahead).then_some(ahead);
+        let of = ahead.unwrap_or(id);
+        let said = tokens.iter().map(|(token, key)| {
+            fx::declare_envelope_decl_token_with_interest(fx::decl_token(*token, 0, Some(key)), of)
         });
-        let end = fx::declare_envelope_decl_final_with_interest(id);
-        for (frame, declare) in (next..).zip(said.chain([end])) {
+        let ends = ahead.into_iter().chain([id]);
+        let ends = ends.map(fx::declare_envelope_decl_final_with_interest);
+        let mut frame = next;
+        for declare in said.chain(ends) {
             let datagram = encode_frame_with_declare(frame, fx::stamped(declare), true);
             hand_in(network, 1, member, &datagram);
+            frame += 1;
         }
+        frame
     }
 
     /// A token a member declared and one it took back, each in a datagram this session lost, are
@@ -6263,11 +6295,17 @@ mod alive {
                 turns.until("the ask at the JOIN after the loss", || asked().len() == 2);
                 assert_eq!(taken(&heard), [], "CONTROL: nothing is told yet");
                 let ask = asked()[1];
-                answer(&network, MEMBER, ask, next.into(), &[(5, OF_TWO)]);
+                assert_eq!(
+                    token_asks_of(&network, 1),
+                    [ask - 1],
+                    "the tokens, by the key"
+                );
+                let after = answer(&network, MEMBER, ask, next.into(), &[(5, OF_TWO)]);
+                let after = u8::try_from(after).unwrap();
                 turns.until("what was lost", || heard.lock().unwrap().len() == 2);
                 for _ in 0..8 {
                     turns.for_ms(BEAT_MS);
-                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next + 2));
+                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, after));
                 }
                 assert_eq!(
                     taken(&heard),
@@ -6275,6 +6313,7 @@ mod alive {
                     "a later frame: {later_frame}"
                 );
                 assert_eq!(asked().len(), 2, "heard whole, asked no more");
+                assert_eq!(token_asks_of(&network, 1).len(), 1, "nor for tokens");
                 assert_eq!(
                     asks_of(&network, 1, false).last(),
                     Some(&ask),
@@ -6310,7 +6349,7 @@ mod alive {
                 let before = asks().len();
                 let asked = || asks().split_off(before);
                 hand_in(&network, 1, MEMBER, &beacon(MEMBER));
-                if by_number {
+                let after = if by_number {
                     let token = fx::declare_envelope_decl_token_with_interest(
                         fx::decl_token(4, 7, None),
                         ask,
@@ -6322,22 +6361,85 @@ mod alive {
                     assert_eq!(taken(&heard), [], "nothing is told of a key unknown");
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, 2));
                     turns.until("the ask past the number", || asked().len() == 1);
-                    answer(&network, MEMBER, asked()[0], 2, &[(4, SHARED)]);
+                    answer(&network, MEMBER, asked()[0], 2, &[(4, SHARED)])
                 } else {
-                    answer(&network, MEMBER, ask, 0, &[(4, SHARED)]);
-                }
+                    answer(&network, MEMBER, ask, 0, &[(4, SHARED)])
+                };
+                let after = u8::try_from(after).unwrap();
                 turns.until("the token", || !heard.lock().unwrap().is_empty());
                 for _ in 0..8 {
                     turns.for_ms(BEAT_MS);
-                    hand_in(
-                        &network,
-                        1,
-                        MEMBER,
-                        &beacon_at(MEMBER, if by_number { 4 } else { 2 }),
-                    );
+                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, after));
                 }
                 assert_eq!(taken(&heard), [(Put, SHARED.to_owned())], "{by_number}");
                 assert_eq!(asked().len(), usize::from(by_number), "asked no more");
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
+    /// A member met by a JOIN that says it had sent something is asked once for its tokens, by the
+    /// key of the session's liveliness subscriber: at that JOIN where it came after the session, and
+    /// at its third where it may have stood before it, as it is then asked again for all. What one
+    /// that came later answers is told, and what one that may have stood does is no news to a
+    /// subscriber that asked for no history; one that answers none is asked for them no more at any
+    /// of its JOINs.
+    /// The CONTROL is a member met by a JOIN of the first number, as zenoh-pico's and this crate's
+    /// are, which is asked for none. Turned red by a JOIN met with no look at its number
+    /// (`MulticastDispatcher::meet_join_seated`), or by tokens asked for with each ask
+    /// (`Return::owes_tokens`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_member_met_past_its_first_number_is_asked_for_its_tokens_once() {
+        use LivelinessSampleKind::Put;
+        const FIRST: u8 = 8;
+        const MEMBER: u8 = 9;
+        /// Longer than the lease in which a member met is held to have stood before.
+        const PAST_LEASE_MS: u64 = 11_000;
+        each_seed(|seed| {
+            for (sent, late, answers) in [
+                (0, false, false),
+                (0, true, false),
+                (3, false, false),
+                (3, false, true),
+                (3, true, false),
+                (3, true, true),
+            ] {
+                let case = format!("sent {sent}, late {late}, answers {answers}, seed {seed:#x}");
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                let asked = || asks_of(&network, 1, true);
+                let of_tokens = || token_asks_of(&network, 1);
+                turns.until("the ask as the session joins", || asked().len() == 1);
+                if late {
+                    // The lease is counted from the first member met, which goes with it.
+                    hand_in(&network, 1, FIRST, &beacon(FIRST));
+                    turns.for_ms(PAST_LEASE_MS);
+                }
+                let mut next = sent;
+                for join in 1..=24 {
+                    let before = of_tokens().len();
+                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
+                    turns.for_ms(BEAT_MS);
+                    let at = if late { 1 } else { 2 };
+                    let expected = usize::from(sent != 0 && join == at);
+                    assert_eq!(of_tokens().len() - before, expected, "JOIN {join}, {case}");
+                    if answers && expected != 0 {
+                        let ask = *asked().last().unwrap();
+                        assert_eq!(of_tokens(), [ask - 1], "{case}");
+                        let after = answer(&network, MEMBER, ask, next.into(), &[(4, SHARED)]);
+                        next = u8::try_from(after).unwrap();
+                    }
+                }
+                let told: &[_] = if answers && late {
+                    &[(Put, SHARED.to_owned())]
+                } else {
+                    &[]
+                };
+                assert_eq!(taken(&heard), told, "{case}");
                 SessionDrive::close(&*session);
             }
         });
@@ -6551,18 +6653,21 @@ mod alive {
                 [] as [u64; 0],
                 "CONTROL: nothing is asked before the return"
             );
+            // The frames 0 to 2 answer the ask for tokens right ahead of `id`, the last ends it.
             let answer = |id: u64, frames: &[u64]| {
                 let token = |of, key| {
                     fx::declare_envelope_decl_token_with_interest(
                         fx::decl_token(of, 0, Some(key)),
-                        id,
+                        id - 1,
                     )
                 };
+                let end = fx::declare_envelope_decl_final_with_interest;
                 for frame in frames {
                     let declare = match frame {
                         0 => token(4, SHARED),
                         1 => token(5, OF_TWO),
-                        _ => fx::declare_envelope_decl_final_with_interest(id),
+                        2 => end(id - 1),
+                        _ => end(id),
                     };
                     let datagram = encode_frame_with_declare(*frame, fx::stamped(declare), true);
                     hand_in(&network, 1, MEMBER, &datagram);
@@ -6570,7 +6675,7 @@ mod alive {
             };
             hand_in(&network, 1, MEMBER, &beacon(MEMBER));
             turns.until("CONTROL: the ask at the return", || asked().len() == 1);
-            answer(asked()[0], &[0, 2]);
+            answer(asked()[0], &[0, 2, 3]);
             turns.until("the token that came", || !heard.lock().unwrap().is_empty());
             assert_eq!(taken(&heard), [(Put, SHARED.to_owned())]);
             let beats = |joins: usize| {
@@ -6588,13 +6693,28 @@ mod alive {
             hand_in(&network, 1, MEMBER, &datagram);
             beats(4);
             turns.until("the ask past another's end", || asked().len() == 3);
-            answer(asked()[2], &[0, 1, 2]);
+            // Its tokens are asked for once until it ends its answer to an ask, which this one is.
+            let of_tokens = || token_asks_of(&network, 1);
+            assert_eq!(of_tokens(), [asked()[0] - 1, asked()[1] - 1]);
+            answer(asked()[2], &[0]);
+            let end = fx::stamped(fx::declare_envelope_decl_final_with_interest(asked()[2]));
+            hand_in(
+                &network,
+                1,
+                MEMBER,
+                &encode_frame_with_declare(1, end, true),
+            );
+            while asked().len() == 3 {
+                beats(1);
+            }
+            assert_eq!(of_tokens().last(), Some(&(asked()[3] - 1)));
+            answer(asked()[3], &[0, 1, 2, 3]);
             turns.until("the token that was lost", || {
                 !heard.lock().unwrap().is_empty()
             });
             beats(8);
             assert_eq!(taken(&heard), [(Put, OF_TWO.to_owned())]);
-            assert_eq!(asked().len(), 3, "heard whole, asked no more");
+            assert_eq!(asked().len(), 4, "heard whole, asked no more");
             SessionDrive::close(&*session);
         });
     }
@@ -7307,10 +7427,10 @@ mod alive_now {
     }
 
     /// Members that ask at once are each answered by the others alone: every one of them hears the
-    /// answers to every Interest, and each has drawn the same id for its own. Turned red by a get
-    /// asked under the id as the session drew it, or an answer read by it
-    /// (`registry::own_interest`): a member then hears a token once for each member that asked, or
-    /// ends at the Finals of another's.
+    /// answers to every Interest, each asked under an id of the asking session's own count. Turned
+    /// red by members that count their ids alike
+    /// (`wz_session_core::wire_id::RequestNames::entities_from`): a member then hears a token once
+    /// for each member that asked, or ends at the Finals of another's.
     #[test]
     fn members_that_ask_for_tokens_at_once_are_each_answered_alone() {
         each_seed(|seed| {
@@ -10806,8 +10926,9 @@ mod in_place {
 #[test]
 fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
+    use wz_session_core::policy::KeyWireForm;
     use wz_session_core::push_build::{build_push_aliased, build_push_literal};
-    use wz_session_core::shared_key_ids::KeyIds;
+    use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
     use wz_session_core_test_support as fx;
 
     use super::group_wire::{beacon, hand_in};
@@ -10830,7 +10951,10 @@ fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
                     &network,
                     1,
                     member_config(1, GROUP),
-                    crate::OpenKeyIds::shared(ids),
+                    crate::OpenKeyIds::new(KeyIdsAtOpen {
+                        ids: Some(ids),
+                        links: vec![(GROUP.to_owned(), KeyWireForm::Shared)],
+                    }),
                 )
                 .expect("the member joins");
             let (on_own, on_named) = (subscribe(&session, OWN), subscribe(&session, NAMED));
@@ -10870,6 +10994,62 @@ fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
                 *on_named.lock().unwrap(),
                 named,
                 "on the dictionary's key, {declared:?} declared under {id} (seed {seed:#x})"
+            );
+            SessionDrive::close(&*session);
+        }
+    });
+}
+
+/// A member's put by an id it never declared names the dictionary's key in a group of the `shared`
+/// form, which says that its members hold the dictionary, and no key in a group of the declared
+/// one. The CONTROL is the put on a literal key after it, which both hear. Turned red by a group's
+/// face that reads the dictionary whatever the group's form, or by one never told its form
+/// (`FaceLinks::link_tables`).
+#[cfg(all(feature = "shared-key-ids", feature = "push"))]
+#[test]
+fn an_undeclared_id_names_the_dictionarys_key_only_in_a_group_of_the_shared_form() {
+    use wz_session_core::frame_encode::encode_frame_with_push;
+    use wz_session_core::policy::KeyWireForm;
+    use wz_session_core::push_build::{build_push_aliased, build_push_literal};
+    use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+
+    use super::group_wire::{beacon, hand_in};
+
+    const NAMED: &str = "demo/dictionary/key";
+    each_seed(|seed| {
+        for (form, expected) in [
+            (KeyWireForm::Shared, vec![b"by-id".to_vec()]),
+            (KeyWireForm::Declared, vec![]),
+        ] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let ids = KeyIds::new([(41, NAMED)]).expect("a valid dictionary");
+            let session = turns
+                .open_holding(
+                    &network,
+                    1,
+                    member_config(1, GROUP),
+                    crate::OpenKeyIds::new(KeyIdsAtOpen {
+                        ids: Some(ids),
+                        links: vec![(GROUP.to_owned(), form)],
+                    }),
+                )
+                .expect("the member joins");
+            let on_named = subscribe(&session, NAMED);
+            let mark = subscribe(&session, "demo/mark");
+            hand_in(&network, 1, 9, &beacon(9));
+            let by_id = build_push_aliased(41, None, b"by-id").expect("a put by the id");
+            let literal = build_push_literal("demo/mark", b"mark").expect("a put by the key");
+            for (sn, push) in (0u64..).zip([by_id, literal]) {
+                hand_in(&network, 1, 9, &encode_frame_with_push(sn, push, true));
+            }
+            turns.until("the put on the literal key", || {
+                !mark.lock().unwrap().is_empty()
+            });
+            assert_eq!(
+                *on_named.lock().unwrap(),
+                expected,
+                "a group under {form:?} (seed {seed:#x})"
             );
             SessionDrive::close(&*session);
         }

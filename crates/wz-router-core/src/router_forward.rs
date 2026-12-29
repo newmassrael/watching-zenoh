@@ -2392,8 +2392,8 @@ struct RouterFaceState {
 
 impl<'a, F: FaceIo, L: RouterEngine> Face<'a, F, L> {
     /// The spaces a key the face's peer sends is read in: the peer's declarations on the link,
-    /// then the dictionary of key ids every node shares when the link holds one, and the build's
-    /// key table where the link agreed it, for an id the peer did not declare. The router
+    /// then the dictionary of key ids every node shares and the build's key table, each where the
+    /// link says its peer holds it too, for an id the peer did not declare. The router
     /// declares no key expression to a face, so an `M=0` id can name only one of those, or a key
     /// the node's session declared to the peer before the router held the face.
     fn key_spaces(self) -> MappingSpaces<'a, wz_session_core::bounded::Heap> {
@@ -2401,13 +2401,13 @@ impl<'a, F: FaceIo, L: RouterEngine> Face<'a, F, L> {
         let spaces = match &self.facts.named_before {
             Some(ours) => MappingSpaces::with_own(theirs, &**ours),
             None => MappingSpaces::peer_only(theirs),
-        }
-        .reading_key_table(self.runtime.key_table);
+        };
         #[cfg(feature = "shared-key-ids")]
-        if let Some(ids) = self.runtime.key_form.ids() {
-            return spaces.with_shared(ids);
-        }
-        spaces
+        let spaces = match self.runtime.key_form.ids() {
+            Some(ids) => spaces.with_shared(ids),
+            None => spaces,
+        };
+        spaces.reading_key_table(self.runtime.key_table)
     }
 }
 

@@ -409,7 +409,6 @@ struct StreamEnd {
     /// stream's end, and a write goes on to the peer, which reads still.
     peer_shut: bool,
     /// The bytes of its writes that reached its peer's stack, which acknowledges each as it comes.
-    #[cfg(any(wz_owes_answers, wz_peer_progress))]
     acked: u32,
 }
 
@@ -424,7 +423,6 @@ impl StreamEnd {
             end_read: false,
             shut: false,
             peer_shut: false,
-            #[cfg(any(wz_owes_answers, wz_peer_progress))]
             acked: 0,
         }
     }
@@ -702,7 +700,16 @@ struct NetState {
     #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
     datagrams: (usize, usize),
     /// Every datagram sent since the test asked for them, as it was sent ([`Sim::keep_datagrams`]).
-    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     kept_datagrams: Option<Vec<KeptDatagram>>,
     /// Whether every datagram arrives twice ([`Sim::double_datagrams`]).
     #[cfg(any(
@@ -762,7 +769,16 @@ struct NetState {
 }
 
 /// A datagram the network was given ([`Sim::keep_datagrams`]).
-#[cfg(all(feature = "link-dtls", feature = "push"))]
+#[cfg(any(
+    all(feature = "link-dtls", feature = "push"),
+    all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity"
+    )
+))]
 #[derive(Clone)]
 pub(super) struct KeptDatagram {
     pub(super) from: SocketAddr,
@@ -1468,7 +1484,6 @@ impl NetState {
             self.torn_writes.push((take, went));
         }
         let bytes = &bytes[..went];
-        #[cfg(any(wz_owes_answers, wz_peer_progress))]
         if let Some(end) = self.streams.get_mut(&id) {
             end.acked = end.acked.wrapping_add(went as u32);
         }
@@ -1776,7 +1791,16 @@ impl Net {
                 timed.push((now_us, to, bytes.first().copied().unwrap_or(0)));
             }
         }
-        #[cfg(all(feature = "link-dtls", feature = "push"))]
+        #[cfg(any(
+            all(feature = "link-dtls", feature = "push"),
+            all(
+                feature = "push",
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "connectivity"
+            )
+        ))]
         if let Some(kept) = state.kept_datagrams.as_mut() {
             kept.push(KeptDatagram {
                 from,
@@ -4174,8 +4198,8 @@ impl StreamSocket for SimStream {
         Ok(taken)
     }
 
+    // Counted in every build, as a host's stack does, so a close of any reads its peer's silence.
     // What came is what waits unread: a read that stands still leaves it to grow alone.
-    #[cfg(any(wz_owes_answers, wz_peer_progress))]
     fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
         #[cfg(all(
             feature = "push",
@@ -4628,6 +4652,9 @@ struct World {
         feature = "model"
     ))]
     sleeps: Cell<bool>,
+    /// The dictionary of key ids each stand-in made from here on announces ([`Sim::stand_ins_hold`]).
+    #[cfg(feature = "shared-key-ids")]
+    dictionary: RefCell<Option<wz_session_core::shared_key_ids::KeyIds>>,
     /// Whether the thread reads beside a test's own (`WorldOnThread::reading`).
     #[cfg(all(
         feature = "push",
@@ -5112,6 +5139,8 @@ impl Sim {
                 feature = "model"
             ))]
             world.sleeps.set(false);
+            #[cfg(feature = "shared-key-ids")]
+            world.dictionary.borrow_mut().take();
             world.lends.set(0);
             world.lending.set(false);
             world.read_ons.set(0);
@@ -5127,6 +5156,13 @@ impl Sim {
         WORLD.with(|world| *world.net.borrow_mut() = Some(net.clone()));
         let clock = net.state().clock.clone();
         Self { net, clock, seed }
+    }
+
+    /// Have each stand-in made from here on hold `ids`, as its handshake announces: a node of the
+    /// deployment that names keys by them, and not a stock one.
+    #[cfg(feature = "shared-key-ids")]
+    pub(super) fn stand_ins_hold(&self, ids: wz_session_core::shared_key_ids::KeyIds) {
+        WORLD.with(|world| *world.dictionary.borrow_mut() = Some(ids));
     }
 
     /// A client's config that dials the stand-in's address and redials none.
@@ -5551,7 +5587,7 @@ impl Sim {
     }
 
     /// [`Self::open_ip`] under `policy`, the snapshot of the session's policies a test selected.
-    #[cfg(any(feature = "push", feature = "link-sets"))]
+    #[cfg(any(feature = "push", feature = "link-sets", wz_owes_answers))]
     pub(super) fn open_ip_under(
         &self,
         config: crate::tests::Stated,
@@ -6395,20 +6431,47 @@ impl Sim {
     }
 
     /// From now on keep every datagram the network is given ([`Self::kept_datagrams`]).
-    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     pub(super) fn keep_datagrams(&self) {
         self.net.state().kept_datagrams = Some(Vec::new());
     }
 
     /// The datagrams the network was given since [`Self::keep_datagrams`], in the order they were
     /// sent, those it lost among them.
-    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     pub(super) fn kept_datagrams(&self) -> Vec<KeptDatagram> {
         self.net.state().kept_datagrams.clone().unwrap_or_default()
     }
 
     /// A copy of `datagram` arrives now, as one the network kept or another host sent again does.
-    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     pub(super) fn arrive_again(&self, datagram: &KeptDatagram) {
         let mut net = self.net.state();
         net.moves += 1;
@@ -6477,6 +6540,19 @@ impl Sim {
     ))]
     pub(super) fn double_datagrams(&self) {
         self.net.state().doubles = true;
+    }
+
+    /// The next end bound with no port of its own is given `port`, as a program that states its port
+    /// binds it, where nothing holds it.
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity"
+    ))]
+    pub(super) fn bind_next_at(&self, port: u16) {
+        self.net.state().next_port = port;
     }
 
     /// Quiet every wake of the world's stack, as the waits that find them do: what a test that
@@ -8265,6 +8341,8 @@ impl Dialler {
                 role: SessionRole::Initiator,
                 catch_all,
                 lease_ms: self.lease_ms,
+                #[cfg(feature = "shared-key-ids")]
+                dictionary: stand_in_dictionary(),
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -8305,6 +8383,8 @@ impl Dialler {
                 role: SessionRole::Initiator,
                 catch_all: CatchAll::None,
                 lease_ms: self.lease_ms,
+                #[cfg(feature = "shared-key-ids")]
+                dictionary: stand_in_dictionary(),
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -8952,7 +9032,15 @@ fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode 
         role: SessionRole::Acceptor,
         catch_all,
         lease_ms: ROUTER_LEASE_MS,
+        #[cfg(feature = "shared-key-ids")]
+        dictionary: stand_in_dictionary(),
     }
+}
+
+/// The dictionary a stand-in made now announces ([`Sim::stand_ins_hold`]).
+#[cfg(feature = "shared-key-ids")]
+fn stand_in_dictionary() -> Option<wz_session_core::shared_key_ids::KeyIds> {
+    WORLD.with(|world| world.dictionary.borrow().clone())
 }
 
 /// The links a stand-in of the world listens on TCP with ([`Sim::tcp_stand_in`]): the engine's

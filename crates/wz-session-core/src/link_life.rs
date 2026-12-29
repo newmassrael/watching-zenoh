@@ -2057,7 +2057,8 @@ impl UnicastLink {
 
     /// Dial the endpoint whose handshake runs once more as that handshake ends, at once and within
     /// the time its first dial was given: what an open that waits for the link asks where the node
-    /// opened and its OpenAck was lost, which its next dial of the node would not lose again. Told by
+    /// would answer its next dial otherwise (`HandshakeLoss::answers_anew`): its OpenAck was lost, or
+    /// it held a session with this end's address, which the Close of the handshake ended. Told by
     /// the engine that kept the refusal, before the end is told. Whether it does at `now_us`: once an
     /// endpoint, of a link that was never up, and not of one no open waits for, which its retry dials
     /// again ([`Self::dial_behind`]).

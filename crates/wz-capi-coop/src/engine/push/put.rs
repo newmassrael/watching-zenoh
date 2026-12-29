@@ -1639,13 +1639,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         #[cfg(wz_face_places)]
-        let reach = decided.reach;
+        let reach = &decided.reach;
         #[cfg(not(wz_face_places))]
-        let reach = decided.put.body.reach;
+        let reach = &decided.put.body.reach;
         if core
             .groups_reached(reach)
             .is_none_or(|groups| !groups.is_empty())
-            && core.up_wires_on(reach).next().is_some()
+            && core.up_wires_on(*reach).next().is_some()
         {
             decided.put.body.meta.way_number = Some(ways.number());
         }
@@ -2924,7 +2924,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first leg alone plans the put's way: a leg after it that found no plan was sent as
         // the first was named, and asks the links nothing again.
         let first = asked.first();
-        let goes = fresh.decide(|state| {
+        #[cfg_attr(not(wz_two_ways), allow(unused_mut))]
+        let mut goes = fresh.decide(|state| {
             // A leg after the first is of a put answered already, which no door makes again.
             #[cfg(any(test, feature = "filter-room"))]
             if first && self.rides_anew(put, droppable) {
@@ -2939,8 +2940,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
-        #[cfg(wz_two_ways)]
-        let mut goes = goes;
         #[cfg(wz_two_ways)]
         if first {
             self.number_both_ways(&core.0, put, &mut goes);
@@ -3080,7 +3079,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 publication.body.kind,
                 core.0.up_wires_on(reach).map(|(at, _)| at),
                 #[cfg(feature = "group")]
-                Some(core.0.groups_reached(reach)),
+                Some(core.0.groups_reached(&reach)),
             );
         }
         // A blocking leg that holds its face alone is sent with that face's send place held and
@@ -3678,8 +3677,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        // Its record alone lies under the legs, not what it was worked out in.
-        let goes = crate::engine::in_its_own_frame(|| {
+        // Its record alone lies under the legs, not what it was worked out in, and once: moved to be
+        // written on, it would lie there twice.
+        #[cfg_attr(not(wz_two_ways), allow(unused_mut))]
+        let mut goes = crate::engine::in_its_own_frame(|| {
             fresh.decide(|state| {
                 #[cfg(any(test, feature = "filter-room"))]
                 if self.rides_anew(put, droppable) {
@@ -3704,8 +3705,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
         let core = fresh.taken();
         #[cfg(wz_two_ways)]
-        let mut goes = goes;
-        #[cfg(wz_two_ways)]
         if joins_groups && faces_awake {
             self.number_both_ways(&core.0, put, &mut goes);
         }
@@ -3728,7 +3727,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             plans,
             reach,
         } = decided;
-        let reach = *reach;
         let keyexpr = publication.keyexpr;
         // A session whose faces all rest sends the put to its groups' rows alone, after the take
         // that decided it, its key named nowhere in the session's tables. An empty key is no
@@ -3789,7 +3787,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         // An empty key names nothing a link carries.
-        let Some(leg) = Self::leg_of(&core.0, publication, &reach) else {
+        let Some(leg) = Self::leg_of(&core.0, publication, reach) else {
             return (
                 Some(Answer::Through(keyexpr)),
                 Err(FanoutError::ExceedsCapacity),
@@ -3831,7 +3829,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // again, or past a link another way goes to, goes to fewer.
         if *plans && goes_to_all {
             #[cfg(wz_kept_lists)]
-            let whole = (reach.to_every_node()).map(|every| self.faces_reached(&core.0, every));
+            let whole = (reach.to_every_node()).map(|every| self.faces_reached(&core.0, &every));
             #[cfg(wz_kept_lists)]
             let reached = whole.as_ref().unwrap_or(&reached);
             #[cfg(not(wz_kept_lists))]
@@ -3983,7 +3981,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(fresh) = Fresh::live(self) else {
             return (None, self.taken_by_no_session());
         };
-        let goes = fresh.decide(|state| {
+        #[cfg_attr(not(wz_two_ways), allow(unused_mut))]
+        let mut goes = fresh.decide(|state| {
             #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
@@ -3997,8 +3996,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         });
         let core = fresh.taken();
-        #[cfg(wz_two_ways)]
-        let mut goes = goes;
         #[cfg(wz_two_ways)]
         if remote {
             self.number_both_ways(&core.0, put, &mut goes);
@@ -4030,7 +4027,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reported = put.reported();
         // The faces the put reaches that are up, read under the take: the set every pass of its
         // legs walks, and the one a bare put is kept for.
-        let reach = publication.body.reach;
+        let reach = &publication.body.reach;
         let mut reached = self.faces_reached(&core.0, reach);
         let goes_to_all = self.goes_to(put, &mut reached);
         let reached = reached;
@@ -4124,7 +4121,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if *plans && !reached.is_every() && !reached.is_empty() && goes_to_all {
             // For every face the entity's puts go to, of which the put may name some.
             #[cfg(wz_kept_lists)]
-            let whole = (reach.to_every_node()).map(|every| self.faces_reached(&core.0, every));
+            let whole = (reach.to_every_node()).map(|every| self.faces_reached(&core.0, &every));
             #[cfg(wz_kept_lists)]
             let reached = whole.as_ref().unwrap_or(&reached);
             #[cfg(not(wz_kept_lists))]
@@ -5849,7 +5846,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
             if let Some(report) = reported.filter(|_| again.is_none()) {
-                let reached = self.faces_reached(&core.0, leg.put.reach);
+                let reached = self.faces_reached(&core.0, &leg.put.reach);
                 #[cfg(all(feature = "replay-cache", wz_owes_answers))]
                 let reached = to.map_or(reached, |to| *to);
                 core.0.note_reached(report, &reached);
@@ -5876,7 +5873,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .answer();
                 #[cfg(wz_send_lock)]
                 {
-                    let groups = core.0.groups_reached(leg.put.reach);
+                    let groups = core.0.groups_reached(&leg.put.reach);
                     let mut core = core;
                     let send = core.send.take();
                     debug_assert!(send.is_some(), "a put's take holds the session's send lock");
