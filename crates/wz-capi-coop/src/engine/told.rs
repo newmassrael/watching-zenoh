@@ -65,8 +65,9 @@ impl RowTexts for FaceTexts<'_> {
 /// The row a reader of the session's faces asks their walk for ([`Telling::read_row`]).
 #[derive(Clone, Copy)]
 pub(super) enum AskedRow {
-    /// The row at this cursor of those that stand, in the order [`Telling::standing_faces`] lists
-    /// them: a face that holds joined links counts a row for each.
+    /// The row at this cursor of those the session lists, in the order
+    /// [`Telling::standing_faces`] lists them: a face that holds joined links counts a row for
+    /// each.
     Standing(usize),
     /// The row at this cursor of the faces as the changes taken out announced them, asked while a
     /// history holds the hand-out, so no change is taken out between two rows.
@@ -188,20 +189,22 @@ impl RowAt {
     }
 }
 
-/// The row of the face whose row is `face`, as it was `announced` or as it stands: `None` for a
-/// face that does not stand so.
+/// The row of the face whose row is `face`, as it was `announced` or as the session lists it
+/// (`FaceRec::listed`): `None` for a face that does neither.
 fn face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     face: &FaceLocked<C, L, Abi>,
     announced: bool,
 ) -> Option<&FaceLinkRow> {
-    if announced {
+    let facts = if announced {
         match face.told.untold.announced() {
             Announced::Absent => return None,
             Announced::As(row) => return Some(row),
-            Announced::AsItStands => {}
+            Announced::AsItStands => FaceRec::facts(face),
         }
-    }
-    FaceRec::facts(face)?.standing_row()
+    } else {
+        FaceRec::listed(face)
+    };
+    facts?.standing_row()
 }
 
 /// What a link said beyond its row, where its place keeps it: none of a group's member and of a
@@ -268,7 +271,7 @@ fn counted<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engine
     at: usize,
     face: &FaceLocked<C, L, Abi>,
 ) -> Option<CountedFace> {
-    let facts = FaceRec::facts(face)?;
+    let facts = FaceRec::listed(face)?;
     facts.standing_row()?;
     #[cfg(wz_face_joins)]
     let (links, loss) = match joined_losses(direct, at) {
@@ -426,14 +429,21 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 
     /// The faces that stand (`wz_capi_port::SessionApi::face_snapshots`): each face's as its link said it
     /// came up, then each member of a group the session joined, a transport of its own as both
-    /// upstreams report it, read from its peer row of the group's face (`group`).
-    fn standing_faces(&self, direct: &direct::DirectRows<L, C, Abi>) -> Vec<FaceSnapshot>;
+    /// upstreams report it, read from its peer row of the group's face (`group`). With `listed`, a
+    /// face whose link is about to answer its peer's open too (`FaceRec::listed`): a watcher's
+    /// history leaves it out, as the watcher is told of it as it comes up.
+    fn standing_faces(
+        &self,
+        direct: &direct::DirectRows<L, C, Abi>,
+        listed: bool,
+    ) -> Vec<FaceSnapshot>;
 
     /// [`Self::standing_faces`], each face of a link beside what `read` reads off the facts its
     /// link came up with, and each member of a group beside `None`, which came up by no link.
     fn standing_faces_with<'a, X>(
         &'a self,
         direct: &'a direct::DirectRows<L, C, Abi>,
+        listed: bool,
         read: impl Fn(&UpFacts) -> X + 'a,
     ) -> impl Iterator<Item = (FaceSnapshot, Option<X>)> + 'a;
 
@@ -644,7 +654,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let loss = joined_loss_at(direct, at, told.row.link).or_else(|| own_loss(face));
                 #[cfg(not(wz_face_joins))]
                 let loss = own_loss(face);
-                face_facts(at, face, FaceRec::facts(face)?, loss)
+                face_facts(at, face, FaceRec::listed(face)?, loss)
             }
             // A standing row is a face's or a member's: the change of one link of a face is untold.
             #[cfg(wz_face_joins)]
@@ -737,8 +747,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }))
     }
 
-    fn standing_faces(&self, direct: &direct::DirectRows<L, C, Abi>) -> Vec<FaceSnapshot> {
-        self.standing_faces_with(direct, |_| ())
+    fn standing_faces(
+        &self,
+        direct: &direct::DirectRows<L, C, Abi>,
+        listed: bool,
+    ) -> Vec<FaceSnapshot> {
+        self.standing_faces_with(direct, listed, |_| ())
             .map(|(face, _)| face)
             .collect()
     }
@@ -746,6 +760,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn standing_faces_with<'a, X>(
         &'a self,
         direct: &'a direct::DirectRows<L, C, Abi>,
+        listed: bool,
         read: impl Fn(&UpFacts) -> X + 'a,
     ) -> impl Iterator<Item = (FaceSnapshot, Option<X>)> + 'a {
         #[cfg(feature = "group")]
@@ -772,7 +787,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 groups,
             };
-            let facts = FaceRec::facts(face)?;
+            let facts = if listed {
+                FaceRec::listed(face)
+            } else {
+                FaceRec::facts(face)
+            }?;
             let snapshot = facts.snapshot(&link, &texts)?;
             #[cfg(wz_face_joins)]
             let snapshot = with_joined_links(direct, index, snapshot);

@@ -143,7 +143,13 @@ fn pending_queries_fill_to_n_and_refuse_at_n_plus_one<P: SeqsGrow>() {
         assert_eq!(reg.len(), caps::MAX_PENDING_QUERIES);
         assert!(reg.unregister(0));
         assert!(reg
-            .register_sink(99, 1, None, ReplyAcceptance::Any, NoopReplySink)
+            .register_sink(
+                caps::MAX_PENDING_QUERIES as u32,
+                1,
+                None,
+                ReplyAcceptance::Any,
+                NoopReplySink
+            )
             .is_ok());
     } else {
         assert!(past.is_ok());

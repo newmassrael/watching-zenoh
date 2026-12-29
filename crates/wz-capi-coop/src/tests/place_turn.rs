@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A droppable put that finds a link's send place held by another thread's send waits for its turn
+//! there and goes out, and is dropped where that send finds the link full: what it does not wait
+//! for is the link's room.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use wz_capi_port::{FanoutError, SubscriberSink, WireKey};
+use wz_session_core::locality::Locality;
+use wz_session_core::policy::HeldPublishDrop;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::CongestionControl;
+use wz_session_core::sink::SampleRef;
+
+use super::listen::{counting, world_client, world_listener_under};
+use super::sim::{HandedSession, IpEngine, Sim, SESSION_HOST};
+
+/// The key the listener puts to its clients on.
+const DOWN: &str = "demo/turn/down";
+
+/// `session`'s put on [`DOWN`] to its links under `congestion`.
+fn put(session: &IpEngine, congestion: CongestionControl) -> Result<usize, FanoutError> {
+    session.publish_on_wire_all(
+        DOWN,
+        &WireKey::literal(),
+        b"v",
+        &PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(congestion),
+    )
+}
+
+/// How many puts of `session` found a send place held.
+fn found_held(session: &IpEngine) -> usize {
+    session.takes.puts_found_held.load(Ordering::SeqCst)
+}
+
+/// A listener under `held-publish-drop = drop` that waits `wait_us` before it drops, with the
+/// clients linked to it and what each heard on [`DOWN`].
+struct Linked {
+    listener: HandedSession,
+    clients: Vec<HandedSession>,
+    heard: Vec<Arc<AtomicUsize>>,
+}
+
+impl Linked {
+    fn up(sim: &Sim, clients: u8, drop: HeldPublishDrop, wait_us: Option<u64>) -> Self {
+        let (engine, endpoint) = world_listener_under(
+            sim,
+            SESSION_HOST,
+            |config| {
+                config.max_faces = clients.into();
+                if let Some(wait_us) = wait_us {
+                    config.tx_queue.wait_before_drop_us = wait_us;
+                }
+            },
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_held_publish_drop(drop)
+                    .expect("the test build's domain holds every value");
+                policy
+            },
+        );
+        let listener = sim.hand(engine);
+        // One after another, so a client's link lies at the place of its number.
+        let clients: Vec<HandedSession> = (0..clients)
+            .map(|n| {
+                let client = world_client(sim, &endpoint, 3 + n, 0xc1 + n);
+                sim.turns_until("the client's face", || {
+                    listener.faces_up() == usize::from(n) + 1
+                });
+                client
+            })
+            .collect();
+        let heard = clients
+            .iter()
+            .map(|client| counting(client, "demo/turn/down/**"))
+            .collect();
+        sim.turns_to_rest();
+        Self {
+            listener,
+            clients,
+            heard,
+        }
+    }
+
+    /// What each client heard, once the world rests.
+    fn heard(&self, sim: &Sim) -> Vec<usize> {
+        sim.turns_to_rest();
+        self.heard
+            .iter()
+            .map(|heard| heard.load(Ordering::SeqCst))
+            .collect()
+    }
+}
+
+/// The orders of the two threads, searched by the model checker (`wz_host_sync::model`).
+mod searches {
+    use super::super::sim::{drawn_schedules, every_schedule};
+    use super::*;
+    use wz_host_sync::model::scope;
+    use wz_host_sync::Parker;
+
+    /// A counter one search adds to over its schedules.
+    fn counted() -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        (count.clone(), count)
+    }
+
+    /// A droppable put beside another thread's put, one that may not be dropped or a droppable one,
+    /// is sent, and so is the other, in every order of the two. CONTROL: a schedule in which a put
+    /// found the link's place held. Turned red by a put dropped at a held place
+    /// (`Session::place_in_turn` in `Session::tried_place_of`).
+    #[test]
+    fn a_droppable_put_beside_another_put_is_sent() {
+        for beside in [CongestionControl::Block, CongestionControl::Drop] {
+            let (held, seen) = counted();
+            every_schedule(move |sim| {
+                let world = Linked::up(sim, 1, HeldPublishDrop::EveryFace, None);
+                let listener: &IpEngine = &world.listener;
+                scope(|threads| {
+                    let other = threads.spawn(|| put(listener, beside));
+                    let own = put(listener, CongestionControl::Drop);
+                    assert!(own.is_ok(), "the droppable put beside it: {own:?}");
+                    let other = other.join();
+                    assert!(other.is_ok(), "the put beside it: {other:?}");
+                });
+                seen.fetch_add(found_held(listener), Ordering::SeqCst);
+                assert_eq!(world.heard(sim), [2], "both are heard");
+            });
+            assert!(
+                held.load(Ordering::SeqCst) > 0,
+                "CONTROL: a schedule in which a put found the place held"
+            );
+        }
+    }
+
+    /// With three links, a droppable put beside another reaches each of them once, under each
+    /// value of `held-publish-drop`. CONTROL: a schedule in which it found a place held. Turned
+    /// red by a link passed over, or every link, for a place another send holds.
+    #[test]
+    fn a_droppable_put_to_three_links_beside_another_put_reaches_each() {
+        for drop in [HeldPublishDrop::HeldFaces, HeldPublishDrop::EveryFace] {
+            let (held, seen) = counted();
+            drawn_schedules(move |sim| {
+                let world = Linked::up(sim, 3, drop, None);
+                let listener: &IpEngine = &world.listener;
+                scope(|threads| {
+                    let other = threads.spawn(|| put(listener, CongestionControl::Block));
+                    let own = put(listener, CongestionControl::Drop);
+                    assert!(own.is_ok(), "the droppable put beside it: {own:?}");
+                    let other = other.join();
+                    assert!(other.is_ok(), "the put beside it: {other:?}");
+                });
+                seen.fetch_add(found_held(listener), Ordering::SeqCst);
+                assert_eq!(world.heard(sim), [2, 2, 2], "each link carries both");
+            });
+            assert!(
+                held.load(Ordering::SeqCst) > 0,
+                "CONTROL: a schedule in which the put found a place held"
+            );
+        }
+    }
+
+    /// A droppable put made in a subscriber's callback while another thread sends on the link is
+    /// sent: only the thread that holds the place is answered at once. CONTROL: a schedule in
+    /// which it found the place held. Turned red by a callback's put that does not wait its turn.
+    #[test]
+    fn a_droppable_put_in_a_callback_beside_another_put_is_sent() {
+        let (held, seen) = counted();
+        every_schedule(move |sim| {
+            let world = Linked::up(sim, 1, HeldPublishDrop::EveryFace, None);
+            let session = crate::EngineHold::downgrade(world.listener.holder());
+            let (calls, called) = counted();
+            let (refused, told) = counted();
+            world
+                .listener
+                .declare_entity_on_wire(
+                    "demo/turn/up",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            let engine = session.upgrade().expect("the test holds the session");
+                            if put(&engine, CongestionControl::Drop).is_err() {
+                                told.fetch_add(1, Ordering::SeqCst);
+                            }
+                            called.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the listener declares the subscriber");
+            sim.turns_to_rest();
+            world.clients[0]
+                .publish_on_wire_all(
+                    "demo/turn/up",
+                    &WireKey::literal(),
+                    b"v",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("the client's put is sent");
+            let listener: &IpEngine = &world.listener;
+            scope(|threads| {
+                let other = threads.spawn(|| put(listener, CongestionControl::Block));
+                sim.turns_until("the callback", || calls.load(Ordering::SeqCst) == 1);
+                let other = other.join();
+                assert!(other.is_ok(), "the put beside the callback: {other:?}");
+            });
+            seen.fetch_add(found_held(listener), Ordering::SeqCst);
+            assert_eq!(refused.load(Ordering::SeqCst), 0, "the callback's put");
+            assert_eq!(world.heard(sim), [2], "both are heard");
+        });
+        assert!(
+            held.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the callback's put found the place held"
+        );
+    }
+
+    /// A droppable put whose turn comes after its holder found the link full is dropped behind that
+    /// send's wait for room, and answers while the wait goes on: on the full link alone under
+    /// `held-faces`, and on every link under `every-face`. Its holder waits until the put
+    /// answered, so a put that waited for that room would leave the two waiting for each other.
+    /// CONTROL: a schedule in which the put found the place held, and one in which it was dropped.
+    /// Turned red by a turn taken without a second look at the link's line (`LinkRooms::behind` in
+    /// `Session::place_in_turn`).
+    #[test]
+    fn a_droppable_put_whose_holder_comes_to_wait_for_room_is_dropped() {
+        for drop in [HeldPublishDrop::HeldFaces, HeldPublishDrop::EveryFace] {
+            let (held, seen) = counted();
+            let (missed, lost) = counted();
+            drawn_schedules(move |sim| {
+                let world = Linked::up(sim, 3, drop, None);
+                let listener: &IpEngine = &world.listener;
+                let answered = Parker::new();
+                let own = scope(|threads| {
+                    let holder = threads.spawn(|| {
+                        listener
+                            .holding_then_waiting_on(0, || answered.park())
+                            .expect("a client's face holds its link at the first place");
+                    });
+                    let own = put(listener, CongestionControl::Drop);
+                    answered.unpark();
+                    holder.join();
+                    own
+                });
+                let heard = world.heard(sim);
+                if heard == [1, 1, 1] {
+                    assert!(own.is_ok(), "sent before the link was full: {own:?}");
+                } else {
+                    let left = match drop {
+                        HeldPublishDrop::HeldFaces => [0, 1, 1],
+                        HeldPublishDrop::EveryFace => [0, 0, 0],
+                    };
+                    assert_eq!(heard, left, "dropped behind the wait, {own:?}");
+                    if drop == HeldPublishDrop::EveryFace {
+                        assert_eq!(own, Err(FanoutError::HeldConduit), "and told");
+                    }
+                    lost.fetch_add(1, Ordering::SeqCst);
+                }
+                seen.fetch_add(found_held(listener), Ordering::SeqCst);
+            });
+            assert!(
+                held.load(Ordering::SeqCst) > 0,
+                "CONTROL: a schedule in which the put found the place held"
+            );
+            assert!(
+                missed.load(Ordering::SeqCst) > 0,
+                "CONTROL: a schedule in which the put was dropped"
+            );
+        }
+    }
+
+    /// A droppable put's wait for its turn ends at its own wait before a drop, the place still
+    /// held, and its caller is told; one that states no wait is told at once. Turned red by a wait
+    /// for the place that no time bounds, which leaves the two threads waiting for each other.
+    #[test]
+    fn a_droppable_puts_wait_for_its_turn_ends_at_its_own_time() {
+        for wait_us in [0, 1_000] {
+            every_schedule(move |sim| {
+                let world = Linked::up(sim, 1, HeldPublishDrop::EveryFace, Some(wait_us));
+                let listener: &IpEngine = &world.listener;
+                let (taken, answered) = (Parker::new(), Parker::new());
+                scope(|threads| {
+                    let holder = threads.spawn(|| {
+                        listener
+                            .holding_the_send_place_of(0, || {
+                                taken.unpark();
+                                answered.park();
+                            })
+                            .expect("the client's face holds its link at the first place");
+                    });
+                    taken.park();
+                    let own = put(listener, CongestionControl::Drop);
+                    answered.unpark();
+                    holder.join();
+                    assert_eq!(own, Err(FanoutError::HeldConduit), "told, and not sent");
+                });
+                assert_eq!(world.heard(sim), [0], "nothing is sent");
+            });
+        }
+    }
+}

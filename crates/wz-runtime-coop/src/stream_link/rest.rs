@@ -428,15 +428,45 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             let (answer, lent) = self.room_now(lend, lane);
             let left_us = wait_us.saturating_sub(waited_us);
             if answer.room != LinkRoom::Congested || left_us == 0 || (lend && !self.owes()) {
+                // The send that waited is one its link failed, however the link ended.
+                #[cfg(wz_waits_in_call)]
+                if waited_us > 0 && self.unwritable() {
+                    self.tx.hold().note_ended_a_wait();
+                }
                 let answer = RoomAnswer {
                     room: answer.room,
                     waited_us,
                 };
                 return (answer, lent);
             }
-            let (_, took_us) = self.stream_socket().wait_writable(left_us);
+            let took_us = self.wait_writable_ahead(left_us);
             waited_us = waited_us.saturating_add(took_us.max(SERVICE_WAIT_US).min(left_us));
         }
+    }
+
+    /// The wait of [`Self::room_for`] for the stream's room, `left_us` at most: how long it took.
+    /// Where the one thread that sends is the one that reads the link, the link is read ahead
+    /// meanwhile and the wait ends as its peer leaves, the link then failed.
+    fn wait_writable_ahead(&self, left_us: u64) -> u64 {
+        #[cfg(wz_waits_in_call)]
+        if Self::READS_AHEAD {
+            let mut took_us = 0u64;
+            while let Some(input) = self.read_ahead() {
+                let left_us = left_us.saturating_sub(took_us);
+                let (woke, waited_us) = self.stream_socket().wait_to_write(left_us, input);
+                took_us = took_us.saturating_add(waited_us);
+                match woke {
+                    WriteWake::Input if left_us > 0 => {}
+                    WriteWake::PeerLeft => {
+                        self.fail(&self.tx.hold(), SocketFault::PEER_LEFT);
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            return took_us;
+        }
+        self.stream_socket().wait_writable(left_us).1
     }
 }
 
