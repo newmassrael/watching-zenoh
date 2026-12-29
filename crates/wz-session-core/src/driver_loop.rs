@@ -2425,6 +2425,8 @@ impl<'f> RecordPlace<'_, 'f> {
                 feature = "storage-profile"
             ))]
             kept: None,
+            #[cfg(wz_requests_stay)]
+            comes_again: false,
             _lent: core::marker::PhantomData,
         }
     }
