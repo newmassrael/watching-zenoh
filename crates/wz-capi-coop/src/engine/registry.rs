@@ -3696,6 +3696,78 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         answer(tables, &asked);
     }
 
+    /// Keep the CURRENT half of the Interest `record`, a member's of the group whose face is `face`,
+    /// owed in the rows of the group's side (`TableViewMut::owe_member_interest`): what
+    /// [`Self::member_ask`] would answer, for [`Self::answer_owed_members`] to answer once the member
+    /// heard a JOIN. Whether what it is owed is kept.
+    #[cfg(all(feature = "group", feature = "interest-answer"))]
+    pub(super) fn owe_member_ask(
+        &mut self,
+        face: HeldFace,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    ) -> bool {
+        use wz_session_core::wireexpr_resolve::ComposeRoom;
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &mut self.state.faces,
+            face,
+        );
+        let Some((set, interest)) = looked.zip(record.interest()) else {
+            return true;
+        };
+        let app: &mut App<Abi> = &mut self.state.app;
+        set.peer.subscribers_mut().owe_member_interest(
+            &app.tables,
+            interest,
+            record.sender(),
+            app.room.buffer(&mut Default::default()),
+        )
+    }
+
+    /// Answer through `answer`, as [`Self::member_ask`] does, every Interest kept owed to a member of
+    /// the group whose face is `face` ([`Self::owe_member_ask`]).
+    #[cfg(all(feature = "group", feature = "interest-answer"))]
+    pub(super) fn answer_owed_members(
+        &mut self,
+        face: HeldFace,
+        answer: &mut dyn FnMut(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>),
+    ) {
+        use wz_session_core::pubsub::LinkKey;
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &mut self.state.faces,
+            face,
+        );
+        let Some(set) = looked else {
+            return;
+        };
+        let tables = &self.state.app.tables;
+        set.peer
+            .subscribers_mut()
+            .answer_owed_members(&mut |read, keyexprs| {
+                let asked = super::replay::MemberAsk {
+                    id: read.id,
+                    keyexprs,
+                    subscribers: read.subscribers,
+                    queryables: read.queryables,
+                    tokens: read.tokens,
+                    key: match read.key {
+                        LinkKey::Key(key) => Some(key),
+                        LinkKey::Every | LinkKey::PastBound => None,
+                    },
+                };
+                let past = matches!(read.key, LinkKey::PastBound);
+                let asked = if past {
+                    asked.reaching_nothing()
+                } else {
+                    asked
+                };
+                answer(tables, &asked);
+            });
+    }
+
     /// Admit `reply`, a token alive, to the row of the snapshot `get` names on its leg at the place of
     /// `token`, the place and the id a table there holds or would hold the token under, as
     /// [`ReplyFace::admit`] admits a peer's reply: the call begun for it, to make once the session is
