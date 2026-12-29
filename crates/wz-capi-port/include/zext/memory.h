@@ -581,8 +581,10 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
  * In a library built with the tls-mbedtls capability (ZEXT_FEATURE_TLS_MBEDTLS
  * of the build's config: the tls/ link over Mbed TLS), the first tls/ link of
  * the process starts the TLS library on an
- * arena: by default a block of the heap the library sizes (4 MiB on a host),
- * or the memory the program placed before then. Once the library has started
+ * arena: by default addresses the library reserves on a host for a TLS
+ * session on each link its limits admit (4 MiB at the least), whose pages are
+ * the process's memory only as the sessions reach them, or the memory the
+ * program placed before then. Once the library has started
  * on placed memory, the memory is the library's for the process: its
  * allocator is process-wide and what it made from it is lent for the
  * program's life. A build without the capability declares neither function. */
@@ -596,7 +598,7 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_place(void *base, size_t len);
 
 /* Give the placed memory back while the library has not started on it, so
- * that the first start takes the heap's block, or after a start the program
+ * that the first start takes a block of its own, or after a start the program
  * made itself, which left it unused. Z_OK; Z_EINVAL with no memory placed,
  * and once the library has started on the placed memory, which it keeps. */
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
@@ -813,6 +815,11 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * such function. Their types stand in every build, so every program compiles
  * by one layout.
  *
+ * THE LAST SAMPLE. A subscriber learns that a sample was lost from what comes
+ * after it: turn on the publisher's heartbeat (sample_miss_detection) and the
+ * subscriber's last_sample_miss_detection, or the last sample a publisher
+ * puts may be lost untold.
+ *
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.
  * storage.bytes NULL lends nothing: the publisher keeps its samples in its
@@ -998,9 +1005,10 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * its history wait for in the bytes ext's storage lends, when it lends any,
  * and the queue of what it stages to hand on beside them. ext NULL, or one
  * that lends no bytes, is ze_declare_advanced_subscriber. A sample the bytes
- * have no room for, under ZEXT_HISTORY_EVICT_OLDEST, gives up the wait: what
- * its source holds is delivered first, in order, each hole given up told to
- * the miss listeners, and then it. Under ZEXT_HISTORY_REFUSE_NEW it is
+ * have no room for, under ZEXT_HISTORY_EVICT_OLDEST, gives up the oldest
+ * wait: the hole that the source holding the most waits on is told to the miss
+ * listeners and what follows it is delivered, in order, until there is room.
+ * Under ZEXT_HISTORY_REFUSE_NEW it is
  * neither held nor delivered and what is held stays: a sequenced source's
  * sample is then a hole its recovery asks for again, or tells the miss
  * listeners of once given up; a timestamped source's is lost, and counted

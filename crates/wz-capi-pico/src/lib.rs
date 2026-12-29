@@ -1447,6 +1447,10 @@ mod layout_pins {
             "z_owned_encoding_t" => size_of::<crate::encoding::z_owned_encoding_t>(),
             // What the layer writes of an owned sample is its cell; the block's padding is inert.
             "z_owned_sample_t" => size_of::<crate::pubsub::SampleCell>(),
+            // Of a query and a reply, the handle and the word behind it.
+            "z_owned_query_t" | "z_owned_reply_t" => {
+                crate::handlers::channel_element_bytes(size_of::<crate::abi::Cell<()>>())
+            }
             "z_owned_closure_query_t" => size_of::<crate::query::z_owned_closure_query_t>(),
             "z_owned_queryable_t" => size_of::<crate::query::z_owned_queryable_t>(),
             "z_owned_querier_t" => size_of::<crate::querier::z_owned_querier_t>(),
@@ -1492,7 +1496,7 @@ mod layout_pins {
         assert_eq!(unnamed, absent, "the types this build does not declare");
         assert_eq!(
             checked + unnamed.len(),
-            13,
+            15,
             "every pin of the file was read"
         );
     }
@@ -1500,10 +1504,7 @@ mod layout_pins {
     #[test]
     fn an_element_pinned_by_its_handle_holds_the_handle_first() {
         let named: Vec<&str> = pins("WZ_PIN_HANDLE(").map(|(name, _)| name).collect();
-        assert_eq!(
-            named,
-            ["z_owned_query_t", "z_owned_reply_t", "z_owned_reply_err_t"]
-        );
+        assert_eq!(named, ["z_owned_reply_err_t"]);
         assert_eq!(offset_of!(crate::pubsub::z_owned_sample_t, handle), 0);
         assert_eq!(offset_of!(crate::query::z_owned_query_t, handle), 0);
         assert_eq!(offset_of!(crate::get::z_owned_reply_t, handle), 0);

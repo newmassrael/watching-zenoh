@@ -110,12 +110,14 @@ second place while memory is placed is refused and the first block stays placed,
 a block the program has not been told is its own again, and a release with nothing placed gives
 nothing back and is refused. `zext_tls_memory_release` gives the memory back while the library has
 not started on it, or after a start the program made itself, which left it unused. A program that
-calls neither keeps today's behaviour. Neither zenoh nor zenoh-pico has a door to the TLS library's
+calls neither leaves the library a block of its own: addresses of the host for a session on each
+link a session of the build admits (`HOST_ROOM`, `HOST_ARENA` at the least), committed as the
+library's allocations reach them. Neither zenoh nor zenoh-pico has a door to the TLS library's
 memory: the pair is wz's own.
 
 **Answers.** `zext_tls_memory_place`: `Z_OK`; `Z_ERR_NULL` for a NULL `base`; `Z_EINVAL` for a
-`len` of 0, while memory is placed (release it first), or once the library has started (on the
-heap's block, or on memory placed before). `zext_tls_memory_release`: `Z_OK`; `Z_EINVAL` with no
+`len` of 0, while memory is placed (release it first), or once the library has started (on its
+own block, or on memory placed before). `zext_tls_memory_release`: `Z_OK`; `Z_EINVAL` with no
 memory placed, and once the library has started on the placed memory, which it keeps. Each
 refusal takes and gives back nothing. `Z_EINVAL` is zenoh-pico's code for a call its object's
 state cannot take.
@@ -123,7 +125,7 @@ state cannot take.
 **Tests.** Placed memory is what the library starts on (its peak lies in it); a second place before
 the start is refused and the library starts on the first block, not on the refused one; a release
 with nothing placed, and a second release, are refused; release before the start gives it back and
-the next start takes the heap's block; a place and a release after the start are refused; a NULL
+the next start takes the library's own block; a place and a release after the start are refused; a NULL
 base and a length of 0 are refused (`wz-capi-pico` `tls_memory_door`, `tls_memory` unit tests).
 
 ## 3. A session's arena over memory the program hands over

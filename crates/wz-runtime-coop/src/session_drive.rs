@@ -526,6 +526,15 @@ pub trait SessionDatagramLink: LinkReadiness {
         None
     }
 
+    /// The link's peer has said nothing and taken nothing for `silent_us` as the link's close
+    /// begins, which counts the peer's silence from there: told before the close's first turn, where a
+    /// receive of the link and a send on it may be made both. What the peer said unread is read
+    /// here, and a peer that did is heard now. The provided form has no peer to wait for.
+    #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        let _ = silent_us;
+    }
+
     /// Write what the link owes its stack, as far as the stack takes it now, without waiting: what
     /// [`Self::service`] writes before it waits. A publish that finds every slot of its session's
     /// pool held asks it of every link, so a link whose stack has room by now gives its slot back
@@ -549,6 +558,14 @@ pub trait SessionDatagramLink: LinkReadiness {
     #[cfg(wz_link_owes)]
     fn read_ahead(&self) -> Option<bool> {
         Some(false)
+    }
+
+    /// Whether what either end sends over the link may be lost on its way with nothing told to
+    /// either, as a datagram socket's is: a dial of the endpoint is then not left to wait for an
+    /// answer that may never come (`UnicastLink::ask_in_turns`). The provided form says it is not: a
+    /// stream carries what it took or ends.
+    fn loses_untold(&self) -> bool {
+        false
     }
 
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
@@ -1445,6 +1462,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     }
 
     #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        (**self).silent_for(silent_us);
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1452,6 +1474,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     #[cfg(wz_link_owes)]
     fn read_ahead(&self) -> Option<bool> {
         (**self).read_ahead()
+    }
+
+    fn loses_untold(&self) -> bool {
+        (**self).loses_untold()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -1576,6 +1602,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        (**self).silent_for(silent_us);
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1583,6 +1614,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_owes)]
     fn read_ahead(&self) -> Option<bool> {
         (**self).read_ahead()
+    }
+
+    fn loses_untold(&self) -> bool {
+        (**self).loses_untold()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -1707,6 +1742,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        (**self).silent_for(silent_us);
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1714,6 +1754,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_owes)]
     fn read_ahead(&self) -> Option<bool> {
         (**self).read_ahead()
+    }
+
+    fn loses_untold(&self) -> bool {
+        (**self).loses_untold()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -5324,6 +5368,11 @@ impl<
         self.session.owes_out_of_band()
     }
 
+    /// Whether the lease of the link's peer ended by `now_ms` ([`LinkSession::lease_came`]).
+    pub fn lease_came(&self, now_ms: u64) -> bool {
+        self.session.lease_came(now_ms)
+    }
+
     /// Keep the lease from ending a link whose input waits unread ([`LinkSession::hear_unread`]).
     pub fn hear_unread(&self, now_ms: u64) {
         self.session.hear_unread(now_ms);
@@ -5809,6 +5858,16 @@ impl<
     /// raises. Read only: the request stays for the service to take.
     pub fn owes_out_of_band(&self) -> bool {
         self.actions().out_of_band_owed()
+    }
+
+    /// Whether the lease of the link's peer ended by `now_ms`, as nothing read of the link since says
+    /// ([`wz_session_core::drive::lease_wake_deadline`]): asked of a link whose driver holds its input
+    /// back, it is the bound of that hold.
+    #[cold]
+    #[inline(never)]
+    pub fn lease_came(&self, now_ms: u64) -> bool {
+        wz_session_core::drive::lease_wake_deadline(self.actions())
+            .is_some_and(|due_ms| now_ms >= due_ms)
     }
 
     /// Count the peer heard at `now_ms` where its lease ends by then with input of the link unread
@@ -6603,6 +6662,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     }
 
     #[cfg(wz_link_owes)]
+    fn silent_for(&self, silent_us: u64) {
+        self.0.silent_for(silent_us);
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
     }
@@ -6610,6 +6674,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(wz_link_owes)]
     fn read_ahead(&self) -> Option<bool> {
         self.0.read_ahead()
+    }
+
+    fn loses_untold(&self) -> bool {
+        self.0.loses_untold()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
