@@ -527,8 +527,9 @@ use filter_scope::Reach;
 #[cfg(wz_rows_held)]
 pub(crate) use registry::placed::app_table;
 pub(crate) use registry::placed::{app_row_bytes, AfterArena, RegistryRegion};
-// Named only by the tests of a host (`std`), which build a session of no link.
-#[cfg(all(test, feature = "std"))]
+// Named by the count of what lies ahead of the registry in a block of the system's pages
+// (`crate::region`), and by the tests of a host (`std`), which build a session of no link.
+#[cfg(any(wz_rows_apart, all(test, feature = "std")))]
 pub(crate) use registry::LinklessParts;
 // The values the state owns and its tasks reach by handles, as fields of the region.
 mod state_places;
