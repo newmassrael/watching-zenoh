@@ -26,8 +26,11 @@ use common::{library, server_config, Authority, NOW_UNIX};
 use memory::{at, ConnectRefused, Dial, Network};
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_session_core::transport_refusal::LinkOpenError;
-use wz_tls_mbedtls::channel::Trust;
+use wz_tls_mbedtls::channel::{TlsError, Trust};
 use wz_tls_mbedtls::stream::{ChainTrust, HandshakeBudget, TlsDial, TlsStreamError};
+
+/// `MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE` (`mbedtls/ssl.h`): the peer ended the session with an alert.
+const SSL_FATAL_ALERT_MESSAGE: i32 = -0x7780;
 
 /// The dial of a client that verifies the server against `authority`'s root.
 fn chain_dial(network: &Network, authority: &Authority) -> TlsDial<Dial> {
@@ -191,4 +194,67 @@ fn a_begun_dial_to_a_server_it_does_not_trust_fails_its_handshake() {
     );
     drop(stream);
     assert!(served.ended().is_err(), "the server saw the handshake end");
+}
+
+/// A server that refuses this end's certificate and closes, its alert come before this end is done
+/// writing: the write that finds it closed is told by the alert, whichever write that is: one of the
+/// handshake's, with a certificate the server does not trust or with none, or the stream's first once
+/// the handshake is over here, as TLS 1.3's is before the server has read this end's last flight. A
+/// peer that closes and says nothing is told by the stream below. Turned red by a write that fails
+/// with what came left unread (`TlsStream::ended_by_peer`).
+#[test]
+fn a_write_that_finds_the_peer_gone_is_told_by_its_alert() {
+    let _library = library();
+    let authority = Authority::new();
+    let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
+    let stranger = Authority::new().issue(ExtendedKeyUsagePurpose::ClientAuth);
+    for own in [None, Some(&stranger)] {
+        for in_handshake in [true, false] {
+            let case = format!("own: {}, in handshake: {in_handshake}", own.is_some());
+            let network = Network::new();
+            let served = network.serve(server_config(&server, Some(&authority)));
+            let dial = TlsDial::chain(
+                network.dial(),
+                ChainTrust {
+                    identity: own.map(|own| &*Box::leak(Box::new(own.identity()))),
+                    roots: Some(Box::leak(Box::new(
+                        Trust::roots(&authority.root_pem(), Some(NOW_UNIX)).expect("the root"),
+                    ))),
+                    mutual: own.is_some(),
+                    verify_name: false,
+                },
+            );
+            let mut stream = dial.dial_started(at(served.port)).expect("the dial begins");
+            if in_handshake {
+                network.run_before_writes();
+            }
+            let told = match ask_until_answered(&network, &mut stream).0 {
+                Err(why) => why,
+                Ok(()) => {
+                    network.run_before_writes();
+                    stream.write(b"\x04\x00ping").expect_err(&case)
+                }
+            };
+            assert_eq!(
+                told,
+                TlsStreamError::Tls(TlsError::Code(SSL_FATAL_ALERT_MESSAGE)),
+                "{case}"
+            );
+        }
+    }
+
+    let network = Network::new();
+    let served = network.serve(server_config(&server, None));
+    let mut stream = chain_dial(&network, &authority)
+        .dial_started(at(served.port))
+        .expect("the dial begins");
+    let (answer, _) = ask_until_answered(&network, &mut stream);
+    assert!(answer.is_ok(), "the server asks for no certificate");
+    stream.below().shutdown();
+    network.run_before_writes();
+    assert_eq!(
+        stream.write(b"\x04\x00ping"),
+        Err(TlsStreamError::Transport(ConnectRefused)),
+        "CONTROL: an end that nothing was said of"
+    );
 }
