@@ -3367,7 +3367,8 @@ mod tests {
             .rows(&keys, kind)
             .into_entries()
             .map(|(id, row)| {
-                let key = String::from(row.keyexpr.as_ref());
+                let key: &str = row.keyexpr.as_ref();
+                let key = String::from(key);
                 (entity_sender(id), key, row.said.unheard(), id == spent)
             })
             .collect();
