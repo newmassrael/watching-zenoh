@@ -53,8 +53,8 @@ struct ImageKept {
 }
 
 /// The pages of a block that wait: those of the rows its owner walks, those of the slots of the
-/// arena its peers' pools take, and those of the ABI's places, the tables' and the memory of the
-/// session's caches, each part by an account of its own.
+/// arena its peers' pools take, those of its links' receive buffers, and those of the ABI's places,
+/// the tables' and the memory of the session's caches, each part by an account of its own.
 #[cfg(wz_rows_late)]
 struct LateParts {
     rows: LateBlock,
@@ -132,8 +132,8 @@ impl BlockWaits {
 
     /// Commit the block at `base`, whose arena starts `at` bytes into it, up to its rows but for
     /// the slots, the receive buffers, the tables of places and the caches' memory that wait, through
-    /// `door`, and write the accounts of what
-    /// does in the block's head, zero until then: `false` when the memory has no page to give.
+    /// `door`, and write the accounts of what does in the block's head, zero until then: `false` when
+    /// the memory has no page to give.
     ///
     /// # Safety
     /// `base` is a block the memory of `door` reserved whole and committed nothing of, as long as its
