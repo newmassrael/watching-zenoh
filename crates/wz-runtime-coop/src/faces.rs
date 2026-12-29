@@ -6627,13 +6627,15 @@ impl<
     /// (`FaceSite::leave_while`). A link whose stack runs timers of its own (QUIC's) bounds the
     /// wait by the next of them, which its next turn runs. The turn that finds no link owing ends
     /// every link ([`Self::finish_end`]), but for one `leaves` names, which it does not wait for: the
-    /// link is left owing, and its session's caller gives it its further turns.
+    /// link is left owing, and its session's caller gives it its further turns. With no `on` the
+    /// caller makes no wait: a link that owes still, and `leaves` does not name, is ended by this
+    /// turn as by one past its due, what it owes counted lost.
     #[inline(never)]
     pub fn close_turn<P: FacePlaces<K, N>>(
         &self,
         faces: &P,
         now: u64,
-        on: &mut OwingWaits,
+        mut on: Option<&mut OwingWaits>,
         leaves: &impl LeavesOwing,
     ) -> DrainTurn {
         // Its one link's own end drains the close.
@@ -6650,6 +6652,10 @@ impl<
             match wire.close_turn(now) {
                 CloseTurn::Owes { due_us } if leaves.leaves(&wire) => read_by = read_by.max(due_us),
                 CloseTurn::Owes { due_us } => {
+                    let Some(on) = on.as_deref_mut() else {
+                        let _ = wire.close_turn(u64::MAX);
+                        continue;
+                    };
                     first_due = first_due.min(due_us);
                     // A link no wait is made on is looked at again at the next tick.
                     if let Some(wait) = wire.room_wait().map(LinkWait::room) {
@@ -7482,7 +7488,7 @@ mod tests {
             self.links.tell_end(&mut self.table);
             let read_by = drain_closes(drain, |clock, on| {
                 self.links
-                    .close_turn(&self.table, clock.at(now_us()), on, &WaitsForEach)
+                    .close_turn(&self.table, clock.at(now_us()), Some(on), &WaitsForEach)
             });
             for at in 0..FacePlaces::<F>::places(&self.table) {
                 if let Some(face) = FacePlaces::<F>::face_mut(&mut self.table, at) {
