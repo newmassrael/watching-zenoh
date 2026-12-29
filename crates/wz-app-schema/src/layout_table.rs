@@ -405,7 +405,7 @@ fn take<'p>(rest: &mut &'p [u8], len: usize) -> Result<&'p [u8], Unread> {
     Ok(taken)
 }
 
-fn take_varint(rest: &mut &[u8]) -> Result<u64, Unread> {
+pub(crate) fn take_varint(rest: &mut &[u8]) -> Result<u64, Unread> {
     let mut value = 0u64;
     for shift in (0..64).step_by(7) {
         let byte = take(rest, 1)?.first().copied().unwrap_or(0);
@@ -421,14 +421,14 @@ fn take_varint(rest: &mut &[u8]) -> Result<u64, Unread> {
     Err(Unread::Malformed)
 }
 
-fn put_bytes(out: &mut [u8], at: &mut usize, bytes: &[u8]) -> Option<()> {
+pub(crate) fn put_bytes(out: &mut [u8], at: &mut usize, bytes: &[u8]) -> Option<()> {
     let end = at.checked_add(bytes.len())?;
     out.get_mut(*at..end)?.copy_from_slice(bytes);
     *at = end;
     Some(())
 }
 
-fn put_varint(out: &mut [u8], at: &mut usize, mut value: u64) -> Option<()> {
+pub(crate) fn put_varint(out: &mut [u8], at: &mut usize, mut value: u64) -> Option<()> {
     while value >= 0x80 {
         put_bytes(out, at, &[value as u8 | 0x80])?;
         value >>= 7;

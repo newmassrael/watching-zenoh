@@ -8323,6 +8323,16 @@ impl Drop for HostChannels {
     }
 }
 
+/// The code of an open whose TLS material makes no channel, `refused` told in the library's log: the
+/// code is every such refusal's, so the log alone says which of the config's keys is at fault.
+#[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+#[cold]
+#[inline(never)]
+fn material_refused(refused: impl core::fmt::Display) -> ZResult {
+    wz_session_core::diag_error!("z_open: {refused}");
+    crate::result::Z_EINVAL
+}
+
 impl LinkSources<'_> {
     /// Whether a link of the session may ride the host's sockets: not where the program's
     /// transport carries every one.
@@ -8374,7 +8384,7 @@ impl LinkSources<'_> {
             // SAFETY: a field of the caller's place, which nothing else reaches.
             unsafe { &mut *core::ptr::addr_of_mut!((*at).tls) },
         )
-        .map_err(|_| crate::result::Z_EINVAL)?;
+        .map_err(material_refused)?;
         // The sessions of the `dtls/` links, each of the key its endpoint states: a key the
         // library refuses fails the open, as a `tls/` link's does, and the channel written above
         // is let go of where it lies.
@@ -9392,7 +9402,9 @@ mod coop_open_refusal_tests {
 /// dropped one, or one never opened) has nothing to close and answers `Z_OK`, as zenoh-pico's
 /// does (`vendor/zenoh-pico/src/api/api.c` @
 /// `z_result_t z_close(z_loaned_session_t *zs, const z_close_options_t *options) {`); a null pointer, which
-/// zenoh-pico reads through, answers `Z_ERR_NULL`.
+/// zenoh-pico reads through, answers `Z_ERR_NULL`. Returns once every drop of a closure of the
+/// session is over, one that runs on another thread too, except when called from inside such a drop:
+/// the caller must hold no lock that a drop waits for.
 #[no_mangle]
 pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c_void) -> ZResult {
     // SAFETY: the caller's: `zs` is null or a live loan, whose word is read here alone.
@@ -9597,7 +9609,7 @@ pub unsafe extern "C" fn z_session_take(dst: *mut z_owned_session_t, src: *mut z
 }
 
 /// Drop an owned session (pico `z_session_drop`): closes (if not already) and
-/// frees the `SessionState`.
+/// frees the `SessionState`. Waits for the drops of the session's closures as [`z_close`] does.
 #[no_mangle]
 pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
     crate::abi::owned_row!(drop z_owned_session_t, z_session_drop);

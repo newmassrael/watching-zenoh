@@ -734,7 +734,11 @@ zext_session_start(const z_loaned_session_t *session);
  * alone. The deadline bounds no send of the close's own. A timeout_ms other
  * than 0 and ZEXT_CLOSE_PENDING_REFUSE_KEPT require close-keep-closing:
  * ZEXT_ERR_UNSUPPORTED in a build without it, nothing undeclared or closed.
- * ext NULL, or a count of 0 with no member set, is z_close.
+ * ext NULL, or a count of 0 with no member set, is z_close. This close,
+ * z_close and z_session_drop return once every drop of a closure of the
+ * session is over, one that runs on another thread too, except when called
+ * from inside such a drop. So the caller must hold no lock that a drop waits
+ * for.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
  * ext whose struct_size is short of the struct (its base is the struct
  * before on_failure), a member no ZEXT_CLOSE_* of the build reads (in a build
