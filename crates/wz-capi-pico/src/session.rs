@@ -1336,17 +1336,21 @@ pub(crate) const fn refused_in_call() -> ZResult {
     Z_ERR_TRANSPORT_TX_FAILED
 }
 
-/// `code`, what the undeclaration of an entity or a key on `engine` answers, told as
-/// [`refused_in_call`] where the thread is inside such a call, which leaves the row to the session's
-/// next step.
+/// `code`, what the undeclaration of an entity or a key on `engine` answers. One whose retraction
+/// went on no link is told why: as [`refused_in_call`] where the thread is inside such a call, which
+/// leaves the row to the session's next step, else as its links ended.
 #[inline(always)]
 pub(crate) fn undeclared(engine: &Engine, code: ZResult) -> ZResult {
-    if cfg!(feature = "call-cause")
-        && code == Z_ERR_TRANSPORT_TX_FAILED
-        && engine.is_in_program_call()
-    {
-        return refused_in_call();
+    #[cfg(feature = "call-cause")]
+    if code == Z_ERR_TRANSPORT_TX_FAILED {
+        core::hint::cold_path();
+        if engine.is_in_program_call() {
+            return refused_in_call();
+        }
+        engine.note_refusing_links();
     }
+    #[cfg(not(feature = "call-cause"))]
+    let _ = engine;
     code
 }
 
