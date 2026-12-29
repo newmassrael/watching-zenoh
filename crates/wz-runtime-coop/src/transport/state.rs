@@ -567,6 +567,10 @@ fn state_on<T: TransportFaces>(
     if stated.unbatched() {
         actions.state_unbatched();
     }
+    #[cfg(feature = "link-write-filter")]
+    if let Some(filter) = stated.write_filter() {
+        actions.state_write_filter(filter);
+    }
     #[cfg(feature = "link-times")]
     {
         if let Some(wait_us) = stated.send_wait_us(lease_ms) {

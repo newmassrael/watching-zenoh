@@ -1652,7 +1652,11 @@ link-settings = ["wz-runtime-coop/link-settings", "wz-session-core/link-settings
 link-times = ["link-settings", "wz-runtime-coop/link-times", "wz-session-core/link-times"]
 # Whether a write is held back from one link by what its peer declared (`wz-session-core`'s
 # `link-write-filter`). Without it every link follows the session's `write-filter-scope`.
-link-write-filter = ["link-settings", "wz-session-core/link-write-filter"]
+link-write-filter = [
+    "link-settings",
+    "wz-runtime-coop/link-write-filter",
+    "wz-session-core/link-write-filter",
+]
 # How many links taken on one listened endpoint the session holds at once (`wz-session-core`'s
 # `link-capacity`). Without it the session's whole count is the only one.
 link-capacity = ["link-settings", "wz-session-core/link-capacity"]
