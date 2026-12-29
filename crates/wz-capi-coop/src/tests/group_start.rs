@@ -19,7 +19,7 @@ use wz_session_core::frame_encode::encode_frame_with_interest;
 use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
 use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
 use wz_session_core::join_decode::read_join;
-use wz_session_core::multicast_dispatch::{JOIN_APART_MS, JOIN_SOON_MS};
+use wz_session_core::multicast_dispatch::{JOIN_AGAIN_MS, JOIN_APART_MS};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::wire_id::{EntityId, RequestNames};
 
@@ -161,14 +161,13 @@ fn asks_of(network: &Network, member: u8) -> usize {
 }
 
 /// Members that open together, at once or some turns apart, each asking the group for what stands,
-/// say two JOINs each, the one a member opens with and one that answers every member it met since, or
-/// one for each turn it reads theirs over where they are many; apart by more than
-/// `multicast_dispatch::JOIN_SOON_MS` one for each that opens after it, and never one for each ask; at
-/// rest the beats alone, however many the members. A member asks again, once, at the next beat of one
-/// that opened after it asked, which heard nothing of that ask; the last to open asks once. The CONTROL is every
-/// member's token told to each member. Turned red by a JOIN ahead of every answer
-/// (`DirectSink::answer_member`), or for every member met (`DirectSink::answer_arrival`), or
-/// for one that answered it (`JoinDebt::answered_by`). Run under each seed of `SEEDS`.
+/// say the JOIN a member opens with and one for each that opens after it at the most, so eight at one
+/// time say sixty-four at the very most, and never one for each ask; at rest the beats alone, however many
+/// the members. A member asks again, once, at the next beat of one that opened after it asked, which
+/// heard nothing of that ask; the last to open asks once. The CONTROL is every member's token told to
+/// each member. Turned red by a JOIN ahead of every answer (`DirectSink::answer_member`), for every
+/// member met at each of its JOINs (`DirectSink::answer_arrival`), or for one that answered it
+/// (`JoinDebt::answered_by`). Run under each seed of `SEEDS`.
 #[test]
 fn members_that_open_together_say_no_join_for_each_ask() {
     /// zenoh-pico's interval between two JOINs.
@@ -187,14 +186,9 @@ fn members_that_open_together_say_no_join_for_each_ask() {
             };
             turns.for_ms(1_000);
             let opened = said();
-            let after = |nth| usize::from(count) - nth;
-            let within = if apart_ms == 0 {
-                // The more they are, the more turns a member reads their JOINs over.
-                (opened.iter()).all(|joins| *joins <= 2 + usize::from(count) / 8)
-                    && (count > 8 || opened.iter().sum::<usize>() <= 2 * usize::from(count))
-            } else {
-                (opened.iter().enumerate()).all(|(nth, joins)| *joins <= after(nth))
-            };
+            // The one it opened with, and one for each member that opened behind it.
+            let within =
+                (opened.iter().enumerate()).all(|(nth, joins)| *joins <= usize::from(count) - nth);
             assert!(
                 within,
                 "{count} members {apart_ms} ms apart, the first second: {opened:?}"
@@ -230,6 +224,115 @@ fn members_that_open_together_say_no_join_for_each_ask() {
                 });
             }
             for session in &members {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
+/// What a get heard: the kind of each reply, and whether it ended.
+#[cfg(all(feature = "query", feature = "queryable"))]
+type Heard = Arc<Mutex<(Vec<wz_session_core::reply_sink::ReplyKind>, bool)>>;
+
+/// Issue the get of `of` on `key` from `session`.
+#[cfg(all(feature = "query", feature = "queryable"))]
+fn get(session: &WorldMember, key: &str, of: wz_capi_port::GetOf<'_>) -> Heard {
+    /// Owned by the get's callback: the get is over once it is dropped.
+    struct Ends(Heard);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().1 = true;
+        }
+    }
+    let heard = Heard::default();
+    let ends = Ends(Arc::clone(&heard));
+    let reply = wz_capi_port::ReplyCallback::shared(
+        move |heard: &wz_session_core::reply_sink::ReplyRef<'_>| {
+            ends.0.lock().unwrap().0.push(heard.kind);
+        },
+    );
+    let wire = WireKey::literal();
+    let order = wz_capi_port::GetOrder::plain(key, &wire, of);
+    (session.issue_get(&order, None, reply)).expect("a get the group carries");
+    heard
+}
+
+/// Nodes that join a group together, three at one time or a millisecond or two apart, and eight at one
+/// time, each ask it a get and a liveliness get in the millisecond they join in, and each is
+/// answered: the member that serves both says its JOIN to each as it meets it, however lately it
+/// answered another. Turned red by an answer that waits for any time past the last
+/// (`multicast_dispatch::JoinDebt::owe`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn nodes_that_join_together_each_have_their_first_gets_answered() {
+    /// Enough for a build of one thread, which reads one datagram a step, to read what the nodes
+    /// that join at one time say to each other.
+    const STEPS: usize = 128;
+    const SERVED: &str = "demo/served";
+    each_seed(|seed| {
+        for (count, apart_ms) in [(3, 0), (3, 1), (3, 2), (8, 0)] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            // A Final a full link loses ends no get but by its timeout.
+            network.keeps.store(true, Ordering::SeqCst);
+            let members = open_members(&turns, &network, 1, 0, 2_500);
+            let answer =
+                |query: &wz_session_core::query_sink::QueryRef<'_>,
+                 out: &mut dyn wz_session_core::query_sink::ReplyOut| {
+                    let parts =
+                        wz_session_core::query_sink::AnswerParts::keyed(query.keyexpr, b"served");
+                    out.send(parts).expect("a reply on the query's own key");
+                };
+            members[0]
+                .declare_entity_on_wire(
+                    SERVED,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::queryable(
+                        wz_session_core::locality::Locality::Remote,
+                        false,
+                        false,
+                        super::answering(&members[0], answer),
+                    ),
+                )
+                .expect("the engine has queryables");
+            turns.for_ms(1_000);
+
+            let mut opts = wz_session_core::query_options::QueryOptions::get();
+            opts.allowed_destination = wz_session_core::locality::Locality::Remote;
+            opts.timeout_ms = 3_000;
+            let asks = |node: &WorldMember| {
+                [
+                    get(node, SERVED, wz_capi_port::GetOf::Query(opts.ask())),
+                    get(node, &key_of(1), wz_capi_port::GetOf::tokens(3_000)),
+                ]
+            };
+            let mut nodes = Vec::new();
+            let mut asked = Vec::new();
+            for nth in 0..count {
+                let node = turns
+                    .open(&network, 2 + nth, member_config(2 + nth, GROUP))
+                    .expect("the node joins");
+                nodes.push(node);
+                if apart_ms != 0 || nth + 1 == count {
+                    turns.turn_of(STEPS, 0);
+                    asked.extend(nodes[asked.len()..].iter().map(|node| asks(node)));
+                    turns.turn_of(1, apart_ms);
+                }
+            }
+            turns.until("each get to end", || {
+                asked.iter().flatten().all(|heard| heard.lock().unwrap().1)
+            });
+            for (nth, heard) in asked.iter().enumerate() {
+                for (heard, what) in heard.iter().zip(["the get", "the tokens' get"]) {
+                    assert_eq!(
+                        heard.lock().unwrap().0,
+                        [wz_session_core::reply_sink::ReplyKind::Put],
+                        "{what} of node {nth} of {count}, {apart_ms} ms apart"
+                    );
+                }
+            }
+            for session in nodes.iter().chain(&members) {
                 SessionDrive::close(&**session);
             }
         }
@@ -393,7 +496,7 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
 /// the storm is over is answered as the first was. So it is beside a program that puts all the
 /// while, whose puts take the JOIN ahead, and of nodes that have another id each time. The CONTROL
 /// is one that opens alone, long after the last JOIN, met with one at once. Turned red by a debt
-/// whose interval does not widen (`multicast_dispatch::JoinDebt::answered`) or never narrows again
+/// whose interval does not widen (`multicast_dispatch::JoinDebt::widen`) or never narrows again
 /// (`JoinDebt::rest`), by a node of another id at a known address held for one never met
 /// (`MulticastDispatcher::meet_join_seated`), by one for each put (`GroupTx::join_met`), by an
 /// answer ahead of the JOIN, or by an ask that takes the place of another member's of its id
@@ -476,7 +579,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
             }
             let apart: Vec<u64> = left_ms.windows(2).map(|two| two[1] - two[0]).collect();
             // The interval doubles from the shortest to the widest.
-            let widens = (JOIN_APART_MS / JOIN_SOON_MS).ilog2() as usize + 2;
+            let widens = (JOIN_APART_MS / JOIN_AGAIN_MS).ilog2() as usize + 2;
             assert!(
                 apart
                     .iter()
