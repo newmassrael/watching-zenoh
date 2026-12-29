@@ -588,7 +588,7 @@ fn a_node_that_stands_at_two_addresses_is_heard_at_both() {
             let session = turns
                 .open(&network, 1, member_config(1, GROUP))
                 .expect("the member joins");
-            let values: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+            let values = Arc::new(Mutex::new(Vec::new()));
             let into = Arc::clone(&values);
             let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                 let put = (sample.keyexpr.to_owned(), sample.payload.to_vec());
