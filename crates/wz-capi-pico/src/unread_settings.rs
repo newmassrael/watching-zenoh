@@ -84,16 +84,14 @@ const fn places_of(ids: &[&str], names: &[&str]) -> u128 {
     while let Some((name, others)) = names.split_first() {
         let mut bit = 1u128;
         let mut ids = ids;
-        loop {
-            let Some((id, after)) = ids.split_first() else {
-                panic!("a name no table has");
-            };
+        while let Some((id, after)) = ids.split_first() {
             if same(id, name) {
                 break;
             }
             bit = bit.rotate_left(1);
             ids = after;
         }
+        assert!(!ids.is_empty(), "a name no table has");
         places |= bit;
         names = others;
     }
@@ -124,16 +122,14 @@ const NO_READER_POLICY_PLACES: u128 = {
     while let Some((name, others)) = names.split_first() {
         let mut bit = 1u128;
         let mut rows: &[PolicyEntry] = &POLICIES;
-        loop {
-            let Some((entry, after)) = rows.split_first() else {
-                panic!("a name no table has");
-            };
+        while let Some((entry, after)) = rows.split_first() {
             if same(entry.id(), name) {
                 break;
             }
             bit = bit.rotate_left(1);
             rows = after;
         }
+        assert!(!rows.is_empty(), "a name no table has");
         places |= bit;
         names = others;
     }

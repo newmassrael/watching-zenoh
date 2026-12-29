@@ -561,6 +561,7 @@ impl<const M: usize, const T: usize> Table<M, T> {
     }
 
     /// The name of the member at `place`, nothing past the last.
+    #[cfg(feature = "log-sink")]
     fn name(&self, place: usize) -> &str {
         let name = self
             .names
@@ -571,6 +572,7 @@ impl<const M: usize, const T: usize> Table<M, T> {
     }
 }
 
+#[cfg(feature = "log-sink")]
 impl Members {
     /// Whether the member at `place` is one of them.
     fn hold(self, place: usize) -> bool {
