@@ -1022,13 +1022,18 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
     let got = Message::of_header(unit.first().copied());
     let (outcome, decided) = match judge(step, got, policy) {
         Verdict::Pass => {
-            #[cfg(all(wz_held_answer, wz_frame_admission))]
-            if crate::session_actions::HELD_ANSWER_SLOTS != 0
-                && matches!(got, Message::InitSyn | Message::InitAck)
-            {
-                actions.note_answered_init(unit);
+            if matches!(got, Message::InitSyn | Message::InitAck) {
+                actions.note_init(unit);
+                #[cfg(all(wz_held_answer, wz_frame_admission))]
+                if crate::session_actions::HELD_ANSWER_SLOTS != 0 {
+                    actions.note_answered_init(unit);
+                }
             }
             return None;
+        }
+        // No message out of its step: the one the step took, which the network brought twice.
+        Verdict::Reject if actions.is_init_repeated(unit) => {
+            (DriverLoopOutcome::HandshakeStrayIgnored, None)
         }
         Verdict::Reject => {
             // Told ahead of `note_refused`, which says of the outcome alone that it is a message out
@@ -1232,6 +1237,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     on_event: &mut F,
 ) -> HeadAdmission {
     use crate::policy::ReliableGapReconnect as Mode;
+    use crate::session_actions::PeerSaid as Said;
     use crate::sn::{GapEnd, RxAdmit};
     let cause = match verdict {
         Some(RxAdmit::Accept) => return HeadAdmission::Admitted { missing: 0 },
@@ -1247,7 +1253,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             if crate::sn::GAPS_ARE_REACTED_TO {
                 read_for
                     .actions
-                    .with_facts(|facts| facts.handshake.peer_initial_sn = None);
+                    .with_facts(|facts| facts.handshake.peer_said = Said::Nothing);
             }
             return HeadAdmission::Dropped;
         }

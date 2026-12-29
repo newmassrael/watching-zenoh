@@ -5766,7 +5766,7 @@ impl<
         // that goes on without the link dials its endpoint on, as zenoh's peer does whatever a
         // connection ended with, and so does one whose open waited for no link
         // (`UnicastLink::dial_behind`). One whose node would answer a second dial otherwise is
-        // dialled once more ahead of that (`UnicastLink::dial_once_more`).
+        // dialled anew ahead of that (`UnicastLink::dial_anew`).
         let answers_anew = read.over && wire.answers_anew();
         let refused = read.over
             && (wire.refused_answer()
@@ -5781,7 +5781,7 @@ impl<
         #[cfg(feature = "listen")]
         let (id, phase) = (place.id, life.phase());
         if refused
-            && !(answers_anew && place.life.dial_once_more(now_us))
+            && !(answers_anew && place.life.dial_anew(now_us))
             && (place.life.rests_when_unreached() || !place.life.end_retry())
             && matches!(role, LinkRole::Dial | LinkRole::Added { .. })
             && matches!(place.life.phase(), LinkPhase::Handshaking { .. })

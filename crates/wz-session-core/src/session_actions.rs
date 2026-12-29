@@ -1127,6 +1127,26 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     pub tx: crate::transport_tx::TransportTx<R>,
 }
 
+/// The last message of its peer's half of the handshake a link took, by what a later message is judged
+/// with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerSaid {
+    /// None yet, or nothing a later message is judged with any more.
+    Nothing,
+    /// Its Init, by the hash of its bytes: the same bytes again, where the link may bring a message
+    /// twice, are the network's repeat of it (`SessionLinkActions::is_init_repeated`).
+    Init {
+        /// The hash of the message's bytes.
+        hash: u64,
+    },
+    /// Its Open, by the `initial_sn` it announced, which seeded the receive gates; read by the gap
+    /// that may be the peer's first frame since (`SessionLinkActions::first_frame_since_open`).
+    Open {
+        /// The number the peer's first frame is to carry.
+        initial_sn: u64,
+    },
+}
+
 /// What the session's establishment learned of its peer and agreed with it, as one row of
 /// [`SessionFacts`]: written as each handshake message is admitted, read together by the receive
 /// and send paths that judge the next one.
@@ -1174,11 +1194,9 @@ pub struct HandshakeFacts {
     /// link, as `stated_send_wait_us` is.
     #[cfg(feature = "link-times")]
     pub(crate) stated_no_progress_us: Option<u64>,
-    /// The `initial_sn` the peer's admitted OpenSyn or OpenAck announced, which seeded the receive
-    /// gates; read by the gap that may be the peer's first frame since
-    /// (`SessionLinkActions::first_frame_since_open`). Learned on the wire, so let go of with the
-    /// gates.
-    pub peer_initial_sn: Option<u64>,
+    /// The last message of the peer's half of the handshake the link took. Learned on the wire, so let
+    /// go of with the receive gates.
+    pub peer_said: PeerSaid,
     /// The statement of the node this link answers, once its InitSyn, or the cookie its OpenSyn
     /// echoes, names a node one is made for: its lease, keep-alive, origin and crossing are read
     /// in place of the link's own, and its width and batch bound the caps its InitAck answers.
@@ -5261,7 +5279,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         #[cfg(feature = "session-unicast-accept")]
                         inbound_opensyn_cookie: None::<SessionBytes<COOKIE_MAX>>,
                         inbound_peer_init_caps: None::<PeerInitCaps>,
-                        peer_initial_sn: None,
+                        peer_said: PeerSaid::Nothing,
                         // R311y578 — NOT YET NEGOTIATED. The first admitted Init
                         // seeds it from wz's own announced level and caps it at the
                         // peer's; until then there is no agreed level and the
@@ -10905,7 +10923,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let gates = peer.gates();
         gates.set_ring(self.sn_mask_for(facts.handshake.inbound_peer_init_caps));
         gates.seed(crate::sn::from_wire(initial_sn));
-        facts.handshake.peer_initial_sn = Some(initial_sn);
+        facts.handshake.peer_said = PeerSaid::Open { initial_sn };
         peer.read_chains_at(
             facts
                 .handshake
@@ -10975,6 +10993,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.seed_rx_sn(peer, f, initial_sn);
             self.take_peer_lease(lease);
         });
+    }
+
+    /// Note `init`, an Init the link's step takes, as the one a repeat is told by
+    /// ([`Self::is_init_repeated`]).
+    #[cfg(feature = "codec-frame")]
+    pub(crate) fn note_init(&self, init: &[u8]) {
+        let hash = crate::text_hash::hash(0, init);
+        self.with_facts(|f| f.handshake.peer_said = PeerSaid::Init { hash });
+    }
+
+    /// Whether `init` is the network's repeat of the Init the link's step took: the same bytes, over
+    /// a link that may bring a message twice. Its peer said nothing new by it.
+    #[cfg(feature = "codec-frame")]
+    pub(crate) fn is_init_repeated(&self, init: &[u8]) -> bool {
+        let hash = crate::text_hash::hash(0, init);
+        !self.link.brings_each_once()
+            && self.with_facts(|f| f.handshake.peer_said == PeerSaid::Init { hash })
     }
 
     /// Hold `bytes`, the establishment answer this session just sent, for a replay
@@ -12261,7 +12296,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             return false;
         }
-        let Some(initial_sn) = self.with_facts(|f| f.handshake.peer_initial_sn) else {
+        let PeerSaid::Open { initial_sn } = self.with_facts(|f| f.handshake.peer_said) else {
             return false;
         };
         let gates = peer.gates();
@@ -21736,7 +21771,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // beside the capabilities whose ring they judge on, with the fragment rule the
                 // seed wrote: none until the reopen's Open is admitted.
                 self.reopen_peer(peer);
-                f.handshake.peer_initial_sn = None;
+                f.handshake.peer_said = PeerSaid::Nothing;
                 // §5.21 routing-namespace — the per-session INGRESS correlation is
                 // handshake-scoped too: on reopen the remote re-handshakes with EMPTY
                 // declaration tables + a RESTARTED id space, so a stale blocked-id
