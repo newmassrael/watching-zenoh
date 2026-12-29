@@ -260,6 +260,69 @@ fn a_peer_behind_stays_behind_after_a_callback_waited_for_it() {
     });
 }
 
+/// A peer that a droppable put waited for in vain is waited for by none again until it took what it was
+/// behind with, though a callback waited for it since: the rest of the peer counts anew then, and what
+/// it is behind with does not. The CONTROLS are the first put's wait, and the reply refused past its
+/// own. Turned red by a read that takes the peer for another link's as its wait begins
+/// (`DirectFace::mark_owed`).
+#[cfg(all(wz_drop_marks, wz_replies_wait))]
+#[test]
+fn a_callback_that_waited_leaves_a_droppable_put_no_wait_of_its_own() {
+    use wz_session_core::publish_options::PublishOptions;
+    /// More puts than a link holds of its own before one waits.
+    const MOST: usize = 4_096;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let (engine, told) = answering(&sim, &[STAND_IN_AT]);
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        let clock = sim.clock();
+        let held_us = || {
+            let from_us = clock.now_us();
+            let _ = engine.publish_on_wire_all(
+                "demo/beside",
+                &wz_capi_port::WireKey::literal(),
+                &[0x5a; 512],
+                &PublishOptions::put()
+                    .with_locality(wz_session_core::locality::Locality::Remote)
+                    .with_congestion_control(wz_session_core::qos::CongestionControl::Drop),
+            );
+            clock.now_us() - from_us
+        };
+        sim.fill_stack_of(STAND_IN_AT, None);
+        assert!(
+            (0..MOST).any(|_| held_us() != 0),
+            "CONTROL: a put waited, seed {seed:#x}"
+        );
+        assert_eq!(held_us(), 0, "the next waits for nothing, seed {seed:#x}");
+        let began = clock.now_us();
+        router.send(Command::Query(RID, "demo/long/a"));
+        sim.steps_until(&engine, 0, "the callback to return", || {
+            told.lock().unwrap().len() == usize::from(REPLIES)
+        });
+        let refused = told
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(came, _)| came.is_err())
+            .copied();
+        let (_, at_us) = refused.expect("CONTROL: a reply was refused");
+        assert!(
+            at_us - began >= WAIT_US,
+            "CONTROL: past its wait, seed {seed:#x}"
+        );
+        let mut steps = 0;
+        sim.steps_with_time(&engine, 1, "the read to go on", || {
+            steps += 1;
+            steps > 5
+        });
+        assert_eq!(held_us(), 0, "nor one after the callback, seed {seed:#x}");
+    });
+}
+
 /// Where the session has another link and no thread but the one in the callback to read it, a reply
 /// waits for nothing: it is refused at once, and the other link's peer is answered in the same turns.
 /// The CONTROL is that the other link is up. Turned red by a wait that leaves a link with no one to
