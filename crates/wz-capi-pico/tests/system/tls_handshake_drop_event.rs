@@ -30,13 +30,17 @@
 //! log's end as it was when the test began; and they are an executable of their own, as another
 //! test's refused handshake would write to the log they read.
 //!
-//! RED reproduction: with `Timed::tell_the_log` left out of `accept`, the junk connection is
-//! dropped as before and the log never receives the event.
+//! Each test waits for its client's connection to end, driving the listener itself where the library
+//! starts no read task (a build without `multi-thread`), and reads the log once the session is
+//! closed, when no thread of the library is left to write to it.
+//!
+//! RED reproduction: with `Timed::tell_drop` left out of `accept`, the junk connection is
+//! dropped as before and the log holds no event.
 
 use wz_test_panics as _;
 
 use std::ffi::{CStr, CString};
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::sync::Mutex;
 
@@ -48,8 +52,8 @@ use wz_capi_pico::event_log::{
 };
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
-    Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+    z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+    zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
     Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_OK,
 };
 use wz_host_test_support::kept_port::KeptPort;
@@ -93,6 +97,38 @@ unsafe fn listen(time: &ProgramTime, port: &KeptPort) -> z_owned_session_t {
     let rc = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
     assert_eq!(rc, Z_OK, "the listener opens on {endpoint:?}");
     session
+}
+
+/// Look once whether `listener` ended `client`'s connection, after a turn of the session where the
+/// program is the one that drives it. A session that ended first fails the test, as nothing is left
+/// to end the connection.
+unsafe fn dropped_by(listener: &z_owned_session_t, client: &mut TcpStream) -> bool {
+    let session = z_session_loan(listener);
+    #[cfg(not(feature = "multi-thread"))]
+    let runs = wz_capi_pico::zp_spin_once(session);
+    #[cfg(feature = "multi-thread")]
+    let runs = !wz_capi_pico::z_session_is_closed(session);
+    assert!(runs, "the session ended with its client's connection open");
+    let mut answer = [0u8; 256];
+    loop {
+        match client.read(&mut answer) {
+            Ok(0) => return true,
+            // The channel may say why before it ends.
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            // What the listener did not read is answered with a reset.
+            Err(error) => return error.kind() != ErrorKind::WouldBlock,
+        }
+    }
+}
+
+/// Close `session`, which stops the threads the library runs it on.
+unsafe fn close(mut session: z_owned_session_t) {
+    assert_eq!(
+        z_close(z_session_loan_mut(&mut session), std::ptr::null()),
+        Z_OK
+    );
+    z_session_drop(z_session_move(&mut session));
 }
 
 /// One test at a time: they read one log.
@@ -140,23 +176,23 @@ fn a_client_that_is_not_speaking_tls_is_dropped_and_the_event_log_is_told() {
     let _one_at_a_time = LOG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (time, port) = (ProgramTime::new(), KeptPort::take());
     unsafe {
-        let mut listener = listen(&time, &port);
+        let listener = listen(&time, &port);
 
         let mut cursor = log_end();
         let mut junk = TcpStream::connect(("127.0.0.1", port.port())).expect("the port accepts");
         junk.write_all(&[b'G'; 200]).expect("junk leaves");
+        junk.set_nonblocking(true).expect("a read that waits not");
 
-        let event = until("the event of the dropped connection", || {
-            dropped_handshake_event(&mut cursor)
+        until("the end of the junk's connection", || {
+            dropped_by(&listener, &mut junk)
         });
+        close(listener);
+        let event = dropped_handshake_event(&mut cursor).expect("the log is told of the drop");
         assert_eq!(
             event[0], ZEXT_EVENT_TLS_DROP_OTHER,
             "a failed handshake is not a stall and not a lack of room"
         );
         assert_ne!(event[1], 0, "a failed handshake has the channel's own code");
-
-        z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut listener));
     }
 }
 
@@ -165,25 +201,24 @@ fn a_client_that_never_speaks_is_dropped_as_a_stall_and_the_event_log_is_told() 
     let _one_at_a_time = LOG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (time, port) = (ProgramTime::new(), KeptPort::take());
     unsafe {
-        let mut listener = listen(&time, &port);
+        let listener = listen(&time, &port);
 
         let mut cursor = log_end();
-        let silent = TcpStream::connect(("127.0.0.1", port.port())).expect("the port accepts");
+        let mut silent = TcpStream::connect(("127.0.0.1", port.port())).expect("the port accepts");
+        silent.set_nonblocking(true).expect("a read that waits not");
 
         // The budget counts from the accept, which is the listener's to make, so the time moves
-        // on until the event comes.
-        let event = until("the event of the stalled connection", || {
+        // on until the connection ends.
+        until("the end of the silent connection", || {
             time.advance_ms(1_000);
-            dropped_handshake_event(&mut cursor)
+            dropped_by(&listener, &mut silent)
         });
+        close(listener);
+        let event = dropped_handshake_event(&mut cursor).expect("the log is told of the drop");
         assert_eq!(
             event[0], ZEXT_EVENT_TLS_DROP_STALLED,
             "a peer that sent nothing is a stall"
         );
         assert_eq!(event[1], 0, "a stall has no channel code");
-
-        drop(silent);
-        z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut listener));
     }
 }
