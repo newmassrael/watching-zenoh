@@ -22,11 +22,17 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
-use super::sim::{
-    answer_inside_the_write, each_seed, IpEngine, SetClock, Sim, StandIn, STAND_IN_AT,
-};
+#[cfg(feature = "udp-listen")]
+use super::config_zid;
+#[cfg(feature = "udp-listen")]
+use super::sim::SESSION_HOST;
+use super::sim::{answer_inside_the_write, each_seed, IpEngine, SetClock, Sim, StandIn};
 use super::{client_config, CatchAll, Command, Stated};
+#[cfg(feature = "udp-listen")]
+use crate::CoopConfig;
 use crate::{CoopLinks, EngineHold, OpenError, OpenUntil, Session};
+#[cfg(feature = "udp-listen")]
+use wz_session_core::WhatAmI;
 
 /// Where the peer the session dials listens.
 const PEER_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
@@ -97,30 +103,57 @@ fn an_open_reads_each_answer_whenever_it_comes() {
     }
 }
 
-/// An open that waits over datagrams whose first question is lost, once and more often, asks its peer
-/// again over a link of its own each time and is made: a second after the first and two after the
-/// next, within the time the open has. CONTROL: with none lost the open spends none of
-/// it. Turned red by an open that waits for one answer all of its time
-/// (`UnicastLink::ask_in_turns`), and by one whose waits do not grow, which would ask a peer that
-/// answers late over and over before each answer.
+/// An open that waits over datagrams, one of whose handshake's four messages is lost, dials its peer
+/// again a second after it over a link of its own, and is made: whichever of the four was lost, and
+/// with no more than its one link up at the peer. CONTROL: with none lost the open spends none of its
+/// time. Turned red by an open that waits for one answer all of its time
+/// (`UnicastLink::ask_in_turns`), which ends unanswered.
+#[cfg(feature = "udp-listen")]
 #[test]
-fn an_open_over_datagrams_asks_again_where_its_question_was_lost() {
-    for (lost, took_ms) in [(0, 0), (1, 1_000), (2, 3_000)] {
+fn an_open_over_datagrams_dials_again_where_a_message_of_its_handshake_was_lost() {
+    const HANDSHAKE: [&str; 4] = ["InitSyn", "InitAck", "OpenSyn", "OpenAck"];
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let dialler = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+    for lost in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let named = lost.map(|at: usize| HANDSHAKE[at]);
         each_seed(|seed| {
+            let cell = format!("seed {seed:#x}, lost {named:?}");
             let sim = Sim::new(seed);
-            let _peer = sim.stand_in(CatchAll::None);
+            let peer = sim.open_ip(
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        ..config
+                    })
+                    .listen(vec![format!("udp/{listener}")]),
+            );
+            let turned = sim.beside(&peer);
             sim.spend_idle_waits();
             sim.waits_block();
-            sim.lose_datagrams(lost);
+            if let Some(before) = lost {
+                sim.lose_datagram(before);
+            }
             let from_us = sim.clock().now_us();
-            let engine = sim.open_ip(client_config().dial(vec![format!("udp/{STAND_IN_AT}")]));
-            assert_eq!(engine.faces_up(), 1, "seed {seed:#x}, {lost} lost");
-            let spent_ms = (sim.clock().now_us() - from_us) / 1_000;
-            assert!(
-                (took_ms..=took_ms + 10).contains(&spent_ms),
-                "seed {seed:#x}, {lost} lost: {spent_ms} ms"
+            let engine = sim.open_ip_on(
+                dialler,
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(PEER),
+                        ..config
+                    })
+                    .dial(vec![format!("udp/{listener}")]),
             );
+            assert_eq!(engine.faces_up(), 1, "{cell}");
+            let spent_ms = (sim.clock().now_us() - from_us) / 1_000;
+            if lost.is_none() {
+                assert_eq!(spent_ms, 0, "CONTROL: {cell}");
+            }
+            assert!(spent_ms <= 1_010, "{cell}: {spent_ms} ms");
+            drop(turned);
+            sim.turns_to_rest();
+            sim.reads_until(&peer, &cell, || peer.faces_up() == 1);
             SessionDrive::close(&*engine);
+            SessionDrive::close(&*peer);
         });
     }
 }
