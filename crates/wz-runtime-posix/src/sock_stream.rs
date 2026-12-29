@@ -28,10 +28,6 @@ use crate::net::{
 };
 use crate::stream::SEND_FLAGS;
 
-/// The connections that may queue on a listener before the kernel refuses new ones, as on a
-/// host's TCP port (`crate::stream::PosixTcpListener`).
-const BACKLOG: c_int = 8;
-
 /// A failed open as the stack's refusal of the link: no descriptor left is worth a later try, a
 /// family the host does not have is no link at all.
 pub(crate) fn refused(errno: c_int) -> LinkOpenError {
@@ -215,7 +211,7 @@ pub(crate) fn bind_and_listen<A>(
         });
     }
     // SAFETY: plain system call with value arguments.
-    if unsafe { libc::listen(fd, BACKLOG) } != 0 {
+    if unsafe { libc::listen(fd, crate::LISTEN_BACKLOG) } != 0 {
         return Err(refused(errno()));
     }
     Ok(())
