@@ -30989,6 +30989,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// The session's [`SessionApi::silence_ms`]: its keep-alive interval while it is in a group with
+    /// a member, whose datagrams alone may be lost with nobody told.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "group"))]
+    pub(crate) fn silence_ms(&self) -> u32 {
+        self.live().map_or(0, |held| {
+            let core = &held.0;
+            let meets = groups_of(&core.faces)
+                .joins()
+                .any(|group| group.member_count() > 0);
+            if !meets {
+                return 0;
+            }
+            let config = &core.engine.config;
+            u32::try_from(config.keep_alive.interval_ms(config.lease_ms)).unwrap_or(u32::MAX)
+        })
+    }
+
+    /// The session's [`SessionApi::tells_by`].
+    #[cfg(all(feature = "advanced", feature = "query", feature = "group"))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn tells_by(&self, by_ms: u64) {
+        if let Some(mut held) = self.live() {
+            let engine = &mut held.0.engine;
+            engine.get_room.tells_by(by_ms.saturating_mul(1000));
+            engine.owe_get_room();
+        }
+    }
+
     /// The session's [`SessionApi::node_after`]: the first of the faces whose links came up past the
     /// `since`th node, while the session's opening stood or, `later`, whenever, that is up still. A
     /// node that went meanwhile has nothing to ask.
@@ -32461,6 +32490,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn node_after(&self, since: u32, later: bool) -> wz_capi_port::NextNode {
         Session::node_after(self, since, later)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query", feature = "group"))]
+    #[inline(always)]
+    fn silence_ms(&self) -> u32 {
+        Session::silence_ms(self)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query", feature = "group"))]
+    #[inline(always)]
+    fn tells_by(&self, by_ms: u64) {
+        Session::tells_by(self, by_ms)
     }
 
     #[cfg(all(
