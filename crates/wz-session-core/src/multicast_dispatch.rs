@@ -792,8 +792,17 @@ impl Return {
         }
     }
 
-    /// A number of the member's reliable channel was lost.
+    /// A number of the member's reliable channel was lost. It was said while this session stood, so
+    /// what a later answer brings is news of a member that stood before too: which of its tokens the
+    /// number bore, and which stood, no answer says, and each is told rather than one never.
     fn lost(&self) {
+        self.unheard();
+        let news = self.state.load(Ordering::Relaxed) & !Self::WHY_JOINED;
+        self.state.store(news, Ordering::Relaxed);
+    }
+
+    /// Something the member declared is not held whole.
+    fn unheard(&self) {
         match self.at() {
             Self::OWED => self.step(Self::OWED, Self::HOLED),
             // Lost of a member that stands, whatever it was owed for before.
@@ -3077,10 +3086,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// say, or its node something at an address that ended ([`Self::heir_of`]): a declaration this
     /// node does not hold whole of it, asked for from the member's next JOIN on as one lost with its
     /// datagram is, and no whole answer where it is of one.
+    // No loss: a member that stood before this session joined said the key before it, and what it
+    // answers stood as well.
     #[cold]
     pub fn note_unread(&self, row: usize) {
         if let Some(peer) = self.standing_at(row) {
-            peer.back.lost();
+            peer.back.unheard();
         }
     }
 
@@ -6731,6 +6742,71 @@ mod tests {
         assert!(met(true, 2));
         assert!(!met(false, 2), "CONTROL: nothing was asked");
         assert!(!met(true, 100_000), "CONTROL: it came later");
+    }
+
+    /// What a member that stood before the session joined answers is news once a number of it was
+    /// lost, before it answered or after an answer with a hole in it, and it is asked at the JOINs it
+    /// is asked at with nothing lost. The CONTROLs are nothing lost, and a declaration by the number
+    /// of a key it said before the session joined, which is none lost. Turned red by a loss that
+    /// leaves what it answers a history's (`Return::lost`), or by a number unknown read as a loss
+    /// (`MulticastDispatcher::note_unread`).
+    #[test]
+    fn what_a_member_that_stood_lost_is_news() {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Then {
+            Nothing,
+            Unread,
+            Lost,
+            LostInAnswer,
+        }
+        let run = |then: Then| {
+            let mut d = running_dispatcher::<2>(5_000);
+            d.note_asked(0, 0);
+            let mut next = 1;
+            let mut join = |d: &mut MulticastDispatcher<2>, at, lost: bool| {
+                next += u64::from(lost);
+                let says = JoinBaseline {
+                    next_sn_reliable: next,
+                    ..sn0()
+                };
+                let _ = d.ingest_join(ZID_A, SRC_A, says, at);
+                d.asks_returned()
+            };
+            assert!(!join(&mut d, 0, false));
+            match then {
+                Then::Nothing => {}
+                Then::Unread => d.note_unread(0),
+                Then::Lost => {
+                    let _ = join(&mut d, 1, true);
+                }
+                Then::LostInAnswer => {
+                    d.note_unread(0);
+                    assert!(!d.note_answered(0, || true));
+                    assert!(!d.news_at(0), "CONTROL");
+                    let _ = join(&mut d, 1, true);
+                }
+            }
+            let news = d.news_at(0);
+            let mut asks = 0;
+            for beat in 1..=30_u64 {
+                if join(&mut d, beat * 1_000, false) {
+                    d.note_asked(1, 1);
+                    asks += 1;
+                }
+            }
+            (news, asks)
+        };
+        let (news, asks) = run(Then::Nothing);
+        assert!(!news, "CONTROL: it stood");
+        for (then, told) in [
+            (Then::Unread, false),
+            (Then::Lost, true),
+            (Then::LostInAnswer, true),
+        ] {
+            let (news, again) = run(then);
+            assert_eq!(news, told, "{then:?}");
+            assert!(again <= asks, "{then:?}: {again} for {asks}");
+        }
     }
 
     /// A node met at another address while it stands at one is a member at each: what it declares is
