@@ -247,6 +247,7 @@ use wz_session_core::face_table::FaceUp as CoreFaceUp;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 use wz_session_core::handed::HandedLimits;
 use wz_session_core::interest_build::InterestKinds;
+use wz_session_core::lease::pace_keeps_lease;
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::{LinkBookRows, LinkRegistry, PlacedAdmission};
@@ -273,7 +274,7 @@ use wz_session_core::link_restriction::{EntityLinks, RowLinks};
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
-    DeclarationSyncPacing, SessionPolicy, SnResolution, WriteFilterScope,
+    DeclarationSyncPacing, GroupJoinRule, SessionPolicy, SnResolution, WriteFilterScope,
 };
 use wz_session_core::policy_binding::OutsideDomain;
 #[cfg(wz_program_writes)]
@@ -2352,6 +2353,7 @@ pub(crate) fn group_policy_notice(
 #[cfg(feature = "link-settings")]
 fn outer_layer_of(
     config: &CoopConfig,
+    policy: &SessionPolicy,
     groups: &[GroupJoin<&str>],
     at: Option<EndpointAt>,
 ) -> wz_session_core::link_settings::OuterLayer {
@@ -2371,12 +2373,14 @@ fn outer_layer_of(
                 (Some(stated), Some(rows)) => Some(stated.min(rows)),
                 (stated, rows) => stated.or(rows),
             },
+            pace: policy.keep_alive_pace(),
         },
         None => OuterLayer {
             sn_resolution: config.sn_resolution,
             batch_size: config.batch_size,
             group: false,
             max_members: None,
+            pace: policy.keep_alive_pace(),
         },
     }
 }
@@ -2637,6 +2641,32 @@ fn admit_sn_widths(config: &CoopConfig, groups: &[GroupJoin<&str>]) -> Result<()
     })
 }
 
+/// Whether the session's links and its groups are heard within their lease while they live, by the
+/// keepalives the session sends in one under its `keep-alive-pace`
+/// ([`wz_session_core::lease::pace_keeps_lease`]): the config's count, and the snapshot's of a group
+/// that keeps itself alive by zenoh-pico's rule. What an endpoint states of its own is judged with
+/// its statement ([`outer_layer_of`]).
+fn admit_keep_alives(
+    config: &CoopConfig,
+    limits: &SessionLimits,
+    groups: &[GroupJoin<&str>],
+    policy: &SessionPolicy,
+) -> Result<(), OpenError> {
+    let pace = policy.keep_alive_pace();
+    let judged = |per_lease| {
+        if pace_keeps_lease(per_lease, pace) {
+            Ok(())
+        } else {
+            Err(OpenError::LeaseSpentSilent { per_lease })
+        }
+    };
+    judged(config.keep_alive.per_lease)?;
+    if !groups.is_empty() && policy.group_join_rule() == GroupJoinRule::Pico {
+        judged(u32::try_from(limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX))?;
+    }
+    Ok(())
+}
+
 /// Whether this build of the engine carries the transport `mode` names: the universal one in
 /// every build, the QoS transport with `transport-qos` and the lean one with
 /// `transport-lowlatency`.
@@ -2732,12 +2762,14 @@ fn admit_node_groups(config: &CoopConfig) -> Result<(), OpenError> {
 #[inline(always)]
 pub(crate) fn admit_config(
     config: &CoopConfig,
+    limits: &SessionLimits,
     groups: &[GroupJoin<&str>],
-    #[cfg(feature = "link-settings")] policy: &SessionPolicy,
+    policy: &SessionPolicy,
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))] key_ids: &OpenKeyIds,
     #[cfg(feature = "link-settings")] link_settings: &wz_session_core::link_settings::RowStatements,
 ) -> Result<(), OpenError> {
     admit_sn_widths(config, groups)?;
+    admit_keep_alives(config, limits, groups, policy)?;
     #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
     admit_transport_mode(config.transport_mode)?;
     #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
@@ -2746,7 +2778,7 @@ pub(crate) fn admit_config(
     }
     #[cfg(feature = "link-settings")]
     link_settings
-        .admit_under(|at| outer_layer_of(config, groups, at))
+        .admit_under(|at| outer_layer_of(config, policy, groups, at))
         .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
     #[cfg(feature = "link-settings")]
     admit_path_tasks(link_settings, policy).map_err(OpenError::PathTasks)?;
@@ -2838,6 +2870,13 @@ pub enum OpenError {
     /// build's `sn-resolution` domain leaves out: the build holds no word for its ring. Nothing
     /// was reserved, bound, joined or dialled.
     SnResolution(OutsideDomain<SnResolution>),
+    /// The keepalives the session sends in one lease leave a link, or a group, silent for all of it
+    /// under the session's `keep-alive-pace`: a peer would let go of a session that lives. Nothing
+    /// was reserved, bound, joined or dialled.
+    LeaseSpentSilent {
+        /// The count, the config's or the one of a group of zenoh-pico's rule.
+        per_lease: u32,
+    },
     /// No row of the process's table of engines was left for the session's engine (`RowClaim`, in
     /// a build that keeps the table, `engine-rows`): on the fixed storage policy every row (the
     /// build's `ENGINE_ROWS`) holds the engine of a session open now, on the heap policy the heap had
@@ -2868,9 +2907,9 @@ pub enum OpenError {
     /// dialled.
     #[cfg(wz_owners)]
     RuntimeVariable(RuntimeVariableRefused),
-    /// What a link states apart from the session cannot open under the session's width: an
-    /// origin that states no width of its own past the session's ring (`link-settings`). Nothing
-    /// was reserved, bound, joined or dialled.
+    /// What a link states apart from the session cannot open under the session: an origin that
+    /// states no width of its own past the session's ring, or a count of keepalives its pace
+    /// spends the lease with (`link-settings`). Nothing was reserved, bound, joined or dialled.
     #[cfg(feature = "link-settings")]
     LinkSettings(wz_session_core::link_settings::LinkSettingsRefused),
     /// A path asks a task the session does not run ([`PathTaskRefused`]). Nothing was reserved,
@@ -5847,7 +5886,7 @@ impl RoomTable {
     /// whatever the build's bound of faces, where a walk of the bound's places was compiled to the
     /// bound.
     #[cfg(any(
-        all(wz_send_waits, not(wz_one_link), any(wz_held_waits, wz_behind_waiters)),
+        all(wz_send_waits, not(wz_one_link), wz_behind_waiters),
         all(
             feature = "push",
             wz_one_lock,
@@ -5962,9 +6001,7 @@ pub(crate) const fn link_rooms_bytes<L: CoopLinks>() -> usize {
 /// What the face at a place of the table of rooms names.
 #[derive(Clone, Copy)]
 pub(crate) struct RoomPlace {
-    /// What a wait for the face's room waits on, which the held-conduit wait asks, and, where no
-    /// other thread sends, the handle a blocking send's look waits on for the face
-    /// (`Session::look_for_room`).
+    /// What a wait for the face's room waits on, which the held-conduit wait asks.
     #[cfg(wz_held_waits)]
     on: WaitOn,
     /// The table's mark when the face took the place.
@@ -6130,11 +6167,11 @@ impl Line {
 /// to, and, where other threads send, the send's places in those faces' lines.
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 pub(crate) struct Again {
-    #[cfg(any(wz_send_legs, feature = "link-settings"))]
+    #[cfg(any(wz_send_legs, wz_links_end_apart))]
     faces: DroppedOn,
     /// Whether the pass is made for `faces` alone (`Self::outside_the_lines`), any other face a
     /// plan has a leg on left to the next.
-    #[cfg(all(feature = "link-settings", wz_plans))]
+    #[cfg(all(wz_links_end_apart, wz_plans))]
     alone: bool,
     #[cfg(wz_behind_waiters)]
     line: Line,
@@ -6165,18 +6202,18 @@ impl Again {
     /// whose wait is spent stands in none (`last`), and one that has not begun to wait.
     #[cfg(any(
         feature = "push",
-        feature = "link-settings",
+        wz_links_end_apart,
         all(feature = "gossip", not(wz_told_at_once))
     ))]
     const fn outside_the_lines(faces: DroppedOn, last: bool) -> Self {
-        #[cfg(not(any(wz_send_legs, feature = "link-settings")))]
+        #[cfg(not(any(wz_send_legs, wz_links_end_apart)))]
         let _ = faces;
         #[cfg(not(wz_behind_waiters))]
         let _ = last;
         Self {
-            #[cfg(any(wz_send_legs, feature = "link-settings"))]
+            #[cfg(any(wz_send_legs, wz_links_end_apart))]
             faces,
-            #[cfg(all(feature = "link-settings", wz_plans))]
+            #[cfg(all(wz_links_end_apart, wz_plans))]
             alone: true,
             #[cfg(wz_behind_waiters)]
             line: Line {
@@ -6203,7 +6240,7 @@ impl Again {
 
     /// Whether a pass made for some faces alone leaves the leg on the face at place `at` to the
     /// next.
-    #[cfg(all(feature = "link-settings", wz_plans))]
+    #[cfg(all(wz_links_end_apart, wz_plans))]
     fn leaves(&self, at: usize) -> bool {
         self.alone && !self.faces.contains(at)
     }
@@ -6253,7 +6290,7 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
     pub(crate) fn stand(&mut self, no_room: &DroppedOn) -> bool {
         let again = self.again.get_or_insert(Again {
             faces: *no_room,
-            #[cfg(all(feature = "link-settings", wz_plans))]
+            #[cfg(all(wz_links_end_apart, wz_plans))]
             alone: false,
             line: Line::NEW,
             tried: core::cell::Cell::new(Tried::None),
@@ -6336,12 +6373,12 @@ impl WaitingOnSet {
     /// A pass found no room on `no_room`: passed over on none of them.
     pub(crate) fn stand(&mut self, no_room: &DroppedOn) -> bool {
         self.again = Some(Again {
-            #[cfg(any(wz_send_legs, feature = "link-settings"))]
+            #[cfg(any(wz_send_legs, wz_links_end_apart))]
             faces: *no_room,
-            #[cfg(all(feature = "link-settings", wz_plans))]
+            #[cfg(all(wz_links_end_apart, wz_plans))]
             alone: false,
         });
-        #[cfg(not(any(wz_send_legs, feature = "link-settings")))]
+        #[cfg(not(any(wz_send_legs, wz_links_end_apart)))]
         let _ = no_room;
         false
     }
@@ -6692,20 +6729,6 @@ impl<W: LinkWaits> LinkRooms<W> {
             self.ring_held(rooms);
         }
         behind
-    }
-
-    /// What the first face of `set` that holds its place names to wait on, which a blocking send
-    /// with nothing to wait on of its links looks at (`Session::look_for_room`), which a session of
-    /// one link has none of: its send waits on that link.
-    #[cfg(all(
-        wz_send_waits,
-        all(not(wz_one_link), wz_held_waits, not(wz_behind_waiters))
-    ))]
-    pub(crate) fn wait_of_first(&self, set: &DroppedOn) -> Option<WaitOn> {
-        lock(&self.rooms)
-            .held_rows()
-            .find(|(at, _)| set.contains(*at))
-            .map(|(_, place)| place.on)
     }
 
     /// Whether a send standing in the faces' lines as `line` says, `None` for one in no line (a
@@ -17526,8 +17549,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Every refusal of the config that costs nothing, asked before anything is taken.
         admit_config(
             config,
+            limits,
             endpoints.groups,
-            #[cfg(feature = "link-settings")]
             policy,
             #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
             &key_ids,
