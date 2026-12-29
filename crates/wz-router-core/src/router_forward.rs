@@ -34727,6 +34727,88 @@ mod tests {
         assert_ne!(read, 0, "the build holds a form");
     }
 
+    /// Whoever asks through the router is answered an Err in the place of each reply of a queryable of
+    /// the node longer than the node's bound on one, made in its handler or later to the query it
+    /// keeps, whatever the bound: another node, and the node's own session. The queryable is told of
+    /// the refusal. The CONTROL is the reply within the bound, which goes as it is. Turned red by a
+    /// refusal the queryable alone is told of, which leaves its asker a part of the answer as the
+    /// whole (`ReplyPass`).
+    #[test]
+    fn whoever_asks_the_router_is_told_of_a_reply_refused_for_its_size() {
+        use wz_session_core::limit_binding::{LimitSpec, Quota};
+        use wz_session_core::limits::{MaxReplyPayloadBytes, SessionLimits};
+        use wz_session_core::query_sink::ReplyError;
+        use wz_session_core::reply_stage::ReplyParts;
+        use wz_session_core::wire::ResponseOwnedVariant;
+        let mut limits = SessionLimits::defaults();
+        let stated = limits.select_max_reply_payload_bytes(Quota::at_most(2));
+        if MaxReplyPayloadBytes::DOMAIN.is_singleton() {
+            assert!(stated.is_err(), "a build of one value refuses two");
+            return;
+        }
+        stated.expect("two is inside the domain");
+        /// The payload of the Err `response` carries, `None` for a reply.
+        fn err_of(response: &ResponseOwned) -> Option<Vec<u8>> {
+            match &response.body {
+                ResponseOwnedVariant::CodecZenohErr(err) => Some(err.payload.to_vec()),
+                _ => None,
+            }
+        }
+        let fwd = Arc::new(RouterForwarder::new(zid(0x01)).with_limits(&limits));
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = heard.clone();
+        fwd.attach_local_face(Arc::new(move |event: LocalFaceEvent| {
+            if let LocalFaceEvent::Reply(response) = event {
+                into.lock().unwrap().push(err_of(&response));
+            }
+        }));
+        let (querier, sink) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &querier);
+        fwd.tick();
+        let kept = Arc::new(std::sync::Mutex::new(None));
+        let keeper = kept.clone();
+        let router = Arc::downgrade(&fwd);
+        fwd.host_queryable(
+            test_entity_id(),
+            "demo/h",
+            true,
+            Box::new(
+                move |_view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    let refused = out.send(AnswerParts::put(b"abc"));
+                    assert_eq!(refused, Err(ReplyError::PayloadTooLarge));
+                    assert_eq!(out.send(AnswerParts::put(b"ab")), Ok(()));
+                    let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
+                    *keeper.lock().unwrap() = held;
+                },
+            ),
+        );
+        let reply_later = || {
+            let held = kept.lock().unwrap().take().expect("the query was kept");
+            held.reply(&mut |out: &mut dyn ReplyOut| {
+                let refused = out.send(AnswerParts::put(b"abc"));
+                assert_eq!(refused, Err(ReplyError::PayloadTooLarge));
+            });
+            held
+        };
+        let cut = || Some(ReplyParts::CUT_PAYLOAD.to_vec());
+
+        sink.reset();
+        forward_one(&fwd, FaceId(0), request_best(41, "demo/h"));
+        let held = reply_later();
+        let sent: Vec<_> = responses_in(&sink).iter().map(err_of).collect();
+        assert_eq!(sent, [cut(), None, cut()], "another node");
+        drop(held);
+
+        let own = wz_session_core::request_build::build_request_query(
+            7,
+            wz_session_core::wire_key::WireKey::literal("demo/h").expect("a literal key"),
+        )
+        .expect("request");
+        fwd.local_get(&own);
+        let _held = reply_later();
+        assert_eq!(*heard.lock().unwrap(), [cut(), None, cut()], "its own");
+    }
+
     /// The Responses a recorded sink was sent, in their order.
     fn responses_in(sink: &RecordingLinkDriver) -> Vec<ResponseOwned> {
         use wz_session_core::inbound::{parse_inbound, InboundFrame};

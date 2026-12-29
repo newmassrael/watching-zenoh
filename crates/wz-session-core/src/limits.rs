@@ -1529,7 +1529,7 @@ mod enforcement {
 
     /// `MAX_REPLY_PAYLOAD_BYTES` with nothing stated: a reply one byte past the build's value is
     /// written on the heap, which never bounded it, as it was, and refused as too large on a
-    /// fixed backing, which holds the build's value.
+    /// fixed backing, which holds the build's value, an Err written in its place.
     #[cfg(feature = "query-queryable")]
     #[test]
     fn max_reply_payload_bytes_with_nothing_stated_admits_what_the_build_admitted() {
@@ -1551,7 +1551,10 @@ mod enforcement {
         let fixed = crate::bounded::ENFORCES_CAPACITY;
         assert_eq!(
             answered(&mut observer, &queries(0..1)),
-            (usize::from(!fixed), finals_of(1))
+            (
+                usize::from(!fixed || cfg!(feature = "query-reply-err")),
+                finals_of(1)
+            )
         );
         let answer = if fixed {
             Err(ReplyError::PayloadTooLarge)
@@ -1566,7 +1569,7 @@ mod enforcement {
     }
 
     /// `MAX_REPLY_PAYLOAD_BYTES` stated as two: a reply of three bytes is refused to the handler
-    /// as too large and counted, and writes nothing, while a reply of two is written; an
+    /// as too large and counted, an Err written in its place, while a reply of two is written; an
     /// attachment of three is refused the same. The writer a runtime answers one query with apart
     /// from the observer, held to the observer's bounds, is held the same.
     #[cfg(feature = "query-queryable")]
@@ -1595,8 +1598,11 @@ mod enforcement {
                 });
                 assert_eq!(
                     answered(&mut observer, &queries(0..1)),
-                    (1, finals_of(1)),
-                    "the refusal wrote nothing"
+                    (
+                        1 + usize::from(cfg!(feature = "query-reply-err")),
+                        finals_of(1)
+                    ),
+                    "the reply within the bound, and an Err for the other"
                 );
                 assert_eq!(
                     *answers.lock().expect("not poisoned"),
@@ -1633,7 +1639,10 @@ mod enforcement {
                     );
                     pass.refusals()
                 };
-                assert_eq!(written, 1);
+                assert_eq!(
+                    written,
+                    1 + 2 * usize::from(cfg!(feature = "query-reply-err"))
+                );
                 assert_eq!(refusals.payload_too_large, 2);
             },
         );

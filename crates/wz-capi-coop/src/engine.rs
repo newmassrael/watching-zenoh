@@ -24711,7 +24711,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let generation = answer.generation;
         #[cfg(feature = "local-queryable")]
         if generation == query::LOCAL_QUERY {
-            return self.answer_own_get(parts);
+            let told = self.answer_own_get(parts, true);
+            if told == Err(ReplyError::PayloadTooLarge) {
+                self.own_get_cut(parts);
+            }
+            return told;
         }
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
@@ -24790,16 +24794,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One reply to the session's own get, answered to its pending entry, which is the registry's:
     /// what the entry's consolidation forwards at once is handed to the leg's callback by this
     /// thread, once it lets go of the session, and what it holds is handed out when the answer
-    /// ends (`Self::answer`). Refused as [`Self::send_reply`] says.
+    /// ends (`Self::answer`). Refused as [`Self::send_reply`] says, for its size only where
+    /// `bounded`.
     // Out of line: the reply as the get is handed it lies in this frame, and a reply that goes onto
     // a link holds none of it.
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     #[inline(never)]
-    fn answer_own_get(&self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
+    fn answer_own_get(&self, parts: &ReplyParts<'_>, bounded: bool) -> Result<(), ReplyError> {
         let Some(mut core) = self.live() else {
             return Err(ReplyError::NoRoom);
         };
-        Self::reply_fits(&core.0, parts)?;
+        if bounded {
+            Self::reply_fits(&core.0, parts)?;
+        }
         // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
         // a buffer of shared memory as its page, as it keeps the owned projection's.
         let reply = wz_session_core::reply::LocalReplyView::new(*parts);
@@ -24820,6 +24827,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.call_get(pinned::GetHand::Reply(&reply, call));
         }
         Ok(())
+    }
+
+    /// Hand the session's own get an Err in the place of the reply `parts`, refused for its size: no
+    /// link's Final ends such a get, so a mark in the query's row would be told to no one.
+    #[cfg(all(feature = "queryable", feature = "local-queryable"))]
+    #[cold]
+    #[inline(never)]
+    fn own_get_cut(&self, parts: &ReplyParts<'_>) {
+        if let Some(cut) = parts.cut_in_place() {
+            let _ = self.answer_own_get(&cut, false);
+        }
     }
 
     /// The legs of one operation on the answer to a query, written to the place the query came

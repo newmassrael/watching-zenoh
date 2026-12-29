@@ -91,7 +91,8 @@ walk reads on, and the face is waited on for its input or its room.
   row cannot tell a reply its program made again from another, so the Err leaves then too; a node
   that waits for the room to make the refused reply again (`Awaited::Room`) takes the mark back. A
   reply refused for its size (`ReplyError::PayloadTooLarge`) marks the row too, and no wait for room
-  takes that mark back.
+  takes that mark back; a get of the session's own and a query a router handed it are answered an Err
+  in the place of each such reply (`ReplyParts::cut_in_place`), as no Final of a link ends them.
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
   D1). Refusals are counted. The Final waits in one place of the face it came by, named by the
