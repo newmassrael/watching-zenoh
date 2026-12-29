@@ -8704,6 +8704,9 @@ mod redial_step;
 // When the answers an open waits for come.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod open_answer;
+// What an open over datagrams makes of a handshake message that is lost or comes twice.
+#[cfg(all(feature = "push", feature = "udp-listen"))]
+mod handshake_faults;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
 // A session whose open returned before its links, which its steps open.
