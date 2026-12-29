@@ -377,21 +377,6 @@ struct Datagram {
     bytes: Vec<u8>,
 }
 
-/// A datagram the network carried: who sent it, where to, and its bytes.
-#[cfg(all(
-    feature = "push",
-    feature = "udp-listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "connectivity"
-))]
-#[derive(Clone)]
-pub(super) struct KeptDatagram {
-    pub(super) from: SocketAddr,
-    pub(super) to: SocketAddr,
-    pub(super) bytes: Vec<u8>,
-}
-
 /// Where an end is bound.
 enum Claim {
     /// At this address and port.
@@ -717,7 +702,16 @@ struct NetState {
     #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
     datagrams: (usize, usize),
     /// Every datagram sent since the test asked for them, as it was sent ([`Sim::keep_datagrams`]).
-    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     kept_datagrams: Option<Vec<KeptDatagram>>,
     /// Whether every datagram arrives twice ([`Sim::double_datagrams`]).
     #[cfg(any(
@@ -731,16 +725,6 @@ struct NetState {
         )
     ))]
     doubles: bool,
-    /// Every datagram sent from when it was asked for (`Sim::keep_datagrams`), as one who listens on
-    /// the network keeps it.
-    #[cfg(all(
-        feature = "push",
-        feature = "udp-listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "connectivity"
-    ))]
-    kept: Option<Vec<KeptDatagram>>,
     /// The end the network's datagrams are late to, and those held for it (`Sim::hold_datagrams_at`).
     #[cfg(wz_two_ways)]
     late: Option<(SocketAddr, Vec<Datagram>)>,
@@ -787,7 +771,16 @@ struct NetState {
 }
 
 /// A datagram the network was given ([`Sim::keep_datagrams`]).
-#[cfg(all(feature = "link-dtls", feature = "push"))]
+#[cfg(any(
+    all(feature = "link-dtls", feature = "push"),
+    all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity"
+    )
+))]
 #[derive(Clone)]
 pub(super) struct KeptDatagram {
     pub(super) from: SocketAddr,
@@ -1801,7 +1794,16 @@ impl Net {
                 timed.push((now_us, to, bytes.first().copied().unwrap_or(0)));
             }
         }
-        #[cfg(all(feature = "link-dtls", feature = "push"))]
+        #[cfg(any(
+            all(feature = "link-dtls", feature = "push"),
+            all(
+                feature = "push",
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "connectivity"
+            )
+        ))]
         if let Some(kept) = state.kept_datagrams.as_mut() {
             kept.push(KeptDatagram {
                 from,
@@ -1848,20 +1850,6 @@ impl Net {
         ))]
         if state.doubles {
             state.arrive(from, to, bytes, 0);
-        }
-        #[cfg(all(
-            feature = "push",
-            feature = "udp-listen",
-            feature = "query",
-            feature = "queryable",
-            feature = "connectivity"
-        ))]
-        if let Some(kept) = state.kept.as_mut() {
-            kept.push(KeptDatagram {
-                from,
-                to,
-                bytes: bytes.to_vec(),
-            });
         }
     }
 
@@ -6434,20 +6422,47 @@ impl Sim {
     }
 
     /// From now on keep every datagram the network is given ([`Self::kept_datagrams`]).
-    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     pub(super) fn keep_datagrams(&self) {
         self.net.state().kept_datagrams = Some(Vec::new());
     }
 
     /// The datagrams the network was given since [`Self::keep_datagrams`], in the order they were
     /// sent, those it lost among them.
-    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     pub(super) fn kept_datagrams(&self) -> Vec<KeptDatagram> {
         self.net.state().kept_datagrams.clone().unwrap_or_default()
     }
 
     /// A copy of `datagram` arrives now, as one the network kept or another host sent again does.
-    #[cfg(all(feature = "link-dtls", feature = "push"))]
+    #[cfg(any(
+        all(feature = "link-dtls", feature = "push"),
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     pub(super) fn arrive_again(&self, datagram: &KeptDatagram) {
         let mut net = self.net.state();
         net.moves += 1;
@@ -6516,43 +6531,6 @@ impl Sim {
     ))]
     pub(super) fn double_datagrams(&self) {
         self.net.state().doubles = true;
-    }
-
-    /// Keep a copy of every datagram sent from now on ([`Self::kept_datagrams`]).
-    #[cfg(all(
-        feature = "push",
-        feature = "udp-listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "connectivity"
-    ))]
-    pub(super) fn keep_datagrams(&self) {
-        self.net.state().kept = Some(Vec::new());
-    }
-
-    /// The datagrams kept so far, in the order they were sent.
-    #[cfg(all(
-        feature = "push",
-        feature = "udp-listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "connectivity"
-    ))]
-    pub(super) fn kept_datagrams(&self) -> Vec<KeptDatagram> {
-        self.net.state().kept.clone().unwrap_or_default()
-    }
-
-    /// A datagram kept arrives again, as anyone who holds a copy sends one under its sender's
-    /// address.
-    #[cfg(all(
-        feature = "push",
-        feature = "udp-listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "connectivity"
-    ))]
-    pub(super) fn send_again(&self, kept: &KeptDatagram) {
-        self.net.deliver(kept.from, kept.to, &kept.bytes);
     }
 
     /// The next end bound with no port of its own is given `port`, as a program that states its port
