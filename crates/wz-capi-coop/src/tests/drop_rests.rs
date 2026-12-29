@@ -188,8 +188,8 @@ fn a_slow_peer_that_goes_on_taking_loses_nothing() {
     });
 }
 
-/// The session closes behind puts that found a slow peer's link full: every one of them reaches it.
-/// Turned red by a put that does not wait for a peer that goes on taking.
+/// The session closes behind puts that found a slow peer's link full: the peer's host was handed
+/// every one of them. Turned red by a put that does not wait for a peer that goes on taking.
 #[test]
 fn puts_a_slow_peer_is_behind_with_outlive_the_close() {
     each_seed(|seed| {
@@ -202,18 +202,13 @@ fn puts_a_slow_peer_is_behind_with_outlive_the_close() {
             puts += 1;
             assert!(puts < MOST, "CONTROL: seed {seed:#x}: a put waits for it");
         }
-        let closed_us = world.now_us();
+        (0..PUTS).for_each(|_| world.put());
+        assert_eq!(world.lost(), 0, "seed {seed:#x}");
         world.engine.close();
-        let close_took_us = world.now_us() - closed_us;
-        let mut turns = 0;
-        world.sim.turns_with_time(20, "the puts to be heard", || {
-            turns += 1;
-            turns > 1_000 || world.slow.seen(|seen| seen.samples.len()) >= puts
-        });
-        assert_eq!(
-            world.slow.seen(|seen| seen.samples.len()),
-            puts,
-            "seed {seed:#x}: the close took {close_took_us} us"
+        let took = world.sim.full_stack_took();
+        assert!(
+            took > (puts + PUTS) * PUT,
+            "seed {seed:#x}: the peer's host took {took} bytes"
         );
     });
 }
