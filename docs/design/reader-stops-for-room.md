@@ -634,7 +634,9 @@ and an owner makes the calls owed for a session once between two turns of its li
 record, of any kind, before it lets go of the link: a slow subscriber's Push behind the answer would hold
 up what waited. Nor does a step go on past a call that returns ten milliseconds or more after it began.
 So where a thread reads several links, each waits for one call of every link that answers, one round of
-them, and not for those of a batch, however the answers lie in their frames.
+them, and not for those of a batch, however the answers lie in their frames. The pass behind a look at
+the session's own entries, which a read whose links always hold input makes once in `UNLOOKED_UNITS`,
+reads every link as well: the look asked for none of them.
 
 A link left behind keeps its receive buffer. So a host's session has a buffer for each link
 (`RX_POOL_BUFFERS`); an image for no operating system has two by default. Wherever the links that answer
@@ -665,14 +667,7 @@ one link, the rule of the room holds.
   `Reply lost`: one of the session's own queryables or tokens, of a group's member, or passed on by the
   engine's router.
 
-### Left to do, in this order
+### Left to do
 
-1. The pass behind an owed look at the session's own entries (`Session::looks_beside`, once in
-   `UNLOOKED_UNITS`) turns the links the wait named, and that wait names none: a link whose input its
-   socket alone holds is passed over that once, and read a round later. A pass whose wait named no link
-   is to turn every one (`every` in `Session::pump_wait`). Measured in the world, the worst lateness is
-   then two calls and not four, and the bound of
-   `a_third_nodes_value_is_heard_within_two_rounds_of_a_flooded_gets_calls` goes down to one round. A read
-   led by several threads gathers its wait elsewhere and is not looked at yet.
-2. A shared receive buffer is committed as a link first holds it (branch `rx-pool-late-1230`), for the
-   bytes a Windows host commits at an open.
+A shared receive buffer is committed as a link first holds it (branch `rx-pool-late-1230`), for the
+bytes a Windows host commits at an open.

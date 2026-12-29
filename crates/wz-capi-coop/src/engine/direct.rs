@@ -5360,6 +5360,9 @@ impl SessionWaits {
     const MARKED: Self = Self(1 << 4);
     /// A timer a link's or a port's own stack keeps bounds the last wait.
     const TIMED: Self = Self(1 << 5);
+    /// The last wait was a look at the session's own entries beside a face that holds input
+    /// (`Session::looks_beside`): it asked no face's, so its pass reads each as one after no wait.
+    const ASIDE: Self = Self(1 << 6);
 
     /// Whether any of `marks` is set.
     #[inline(always)]
@@ -13963,8 +13966,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return ControlFlow::Break(Ok(()));
             }
         }
-        // A wait made on no entry has every face read as ready.
-        let every = bound.is_none() || own.room.is_empty();
+        // A wait made on no face's entry has every face read as ready.
+        let every = bound.is_none() || own.room.is_empty() || own.waits.any(SessionWaits::ASIDE);
         // The rows are turned from here on, which may answer a dial the entries name.
         own.waits.set(SessionWaits::DIALS_NAMED, false);
         // The pass's reading, made with nothing of the session held, as zenoh-pico's read task
@@ -15217,6 +15220,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let now_us = *now_us;
         // The entries may be put anew from here on, and name what no look asked.
         own.waits.set(SessionWaits::MARKED, false);
+        own.waits.set(SessionWaits::ASIDE, false);
         // The session's entries the last wait put are kept where nothing of them moved since.
         // A look reads a dial's answer off the entry that names it too.
         let beside_kept = own.waits.any(SessionWaits::KEPT)
@@ -15261,6 +15265,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // that holds input whatever it finds, and the next wait puts the faces' again.
             own.room.clear();
             own.faces = wz_runtime_coop::faces::FacesNamed::UNTOLD;
+            own.waits.set(SessionWaits::ASIDE, true);
             // The read goes on to its pass, whatever the look finds.
             owes = true;
         }

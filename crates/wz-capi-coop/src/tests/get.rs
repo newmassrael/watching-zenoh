@@ -2346,11 +2346,11 @@ fn a_get_whose_calls_are_long_ends_as_its_last_final_is_read() {
     });
 }
 
-/// A third node's value is heard within two rounds of the links while the calls of a get that two peers
-/// flood each take longer than a step's may: a round is one call of each peer's, the clock moving in
-/// the calls alone. Two and not one, as the pass behind an owed look at the session's own entries
-/// (`Session::looks_beside`) passes over a link whose input its socket alone holds. Turned red by a step
-/// that hands every answer of a batch however long their calls take (`left::CALLS_US`).
+/// A third node's value is heard within a round of the links while the calls of a get that two peers
+/// flood each take longer than a step's may: one call of each peer's, the clock moving in the calls
+/// alone. The get lasts past many looks at the session's own entries. Turned red by a step that hands
+/// every answer of a batch however long their calls take (`left::CALLS_US`), and by a pass behind such
+/// a look that passes over a link whose input its socket alone holds (`SessionWaits::ASIDE`).
 #[cfg(all(
     feature = "listen",
     feature = "push",
@@ -2358,7 +2358,7 @@ fn a_get_whose_calls_are_long_ends_as_its_last_final_is_read() {
     feature = "threads"
 ))]
 #[test]
-fn a_third_nodes_value_is_heard_within_two_rounds_of_a_flooded_gets_calls() {
+fn a_third_nodes_value_is_heard_within_a_round_of_a_flooded_gets_calls() {
     use super::listen::{put, world_client, world_listening};
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
     use wz_session_core::query_mode::ConsolidationMode;
@@ -2435,7 +2435,7 @@ fn a_third_nodes_value_is_heard_within_two_rounds_of_a_flooded_gets_calls() {
         assert_eq!(late.len(), puts, "seed {seed:#x}: every value is heard");
         let worst = late.iter().max().copied().unwrap_or_default();
         assert!(
-            worst <= 4 * LASTS_MS * 1_000,
+            worst <= 2 * LASTS_MS * 1_000,
             "seed {seed:#x}: a value is {worst} us late"
         );
     });
