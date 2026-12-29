@@ -8353,6 +8353,18 @@ mod lease_turn;
 // The timers of a transport row as the wire shows them, for every preset's rule.
 #[cfg(feature = "push")]
 mod row_timers;
+// A group's JOINs and KeepAlives while the callbacks of a read hold its step.
+#[cfg(all(
+    wz_group_beside,
+    wz_keeps_between,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "query-replies-with-final",
+    feature = "multicast-beside-unicast"
+))]
+mod group_beside;
 // The keep-alives of every link sent by the session's own lease task.
 #[cfg(all(
     feature = "push",
@@ -8754,6 +8766,25 @@ mod atomic_tx;
 ))]
 #[cfg(feature = "push")]
 mod put_targets;
+// A droppable put beside a send of another thread on the same link, on forms whose sends wait for
+// room with no place held, their orders searched by the model checker.
+#[cfg(all(
+    debug_assertions,
+    wz_place_turns,
+    not(wz_put_marks),
+    wz_face_places,
+    wz_drops_whole,
+    wz_behind_waiters,
+    feature = "listen",
+    feature = "local-queryable",
+    feature = "model",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "std",
+    feature = "threads"
+))]
+mod place_turn;
 // The listener's tests run in the simulated world, every session handed to it or read on the
 // test's own thread.
 #[cfg(all(
