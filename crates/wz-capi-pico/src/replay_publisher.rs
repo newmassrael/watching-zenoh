@@ -2505,6 +2505,8 @@ mod tests {
             replies: AtomicUsize,
             errors: AtomicUsize,
             ended: AtomicUsize,
+            /// How many gets of the same world ended so far.
+            all: Arc<AtomicUsize>,
         }
 
         impl Get {
@@ -2512,9 +2514,6 @@ mod tests {
                 [&self.replies, &self.errors, &self.ended].map(|of| of.load(Ordering::Relaxed))
             }
         }
-
-        /// The gets that ended so far.
-        static ENDED: AtomicUsize = AtomicUsize::new(0);
 
         unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void) {
             let get = &*context.cast_const().cast::<Get>();
@@ -2528,7 +2527,7 @@ mod tests {
 
         unsafe extern "C" fn on_done(context: *mut c_void) {
             let get = Arc::from_raw(context.cast_const().cast::<Get>());
-            let ended = ENDED.fetch_add(1, Ordering::Relaxed) + 1;
+            let ended = get.all.fetch_add(1, Ordering::Relaxed) + 1;
             get.ended.store(ended, Ordering::Relaxed);
         }
 
@@ -2563,6 +2562,8 @@ mod tests {
             _storage: Vec<u8>,
             /// The samples the peer heard.
             heard: Box<Heard>,
+            /// The gets that ended, which no other test's count in.
+            ended: Arc<AtomicUsize>,
         }
 
         /// The payloads a peer heard, in the order they came.
@@ -2672,6 +2673,7 @@ mod tests {
                     cache,
                     _storage: storage,
                     heard,
+                    ended: Arc::default(),
                 };
                 this.record();
                 // Three pieces a frame of eight bytes, so a count of sixteen puts ends inside one.
@@ -2730,7 +2732,10 @@ mod tests {
 
             /// Ask `key` from the peer, the world not turned.
             unsafe fn asks(&self, key: &CStr) -> Arc<Get> {
-                let get = Arc::<Get>::default();
+                let get = Arc::new(Get {
+                    all: Arc::clone(&self.ended),
+                    ..Get::default()
+                });
                 let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
                 let context = Arc::into_raw(Arc::clone(&get)).cast_mut().cast();
                 assert_eq!(
@@ -2813,7 +2818,7 @@ mod tests {
                         Z_OK
                     );
                     assert_eq!(served.heard(), 1, "held for no query that waits");
-                    let before = ENDED.load(Ordering::Relaxed);
+                    let before = served.ended.load(Ordering::Relaxed);
                     let frames = if dropped {
                         served.drop_the_cache();
                         [0, 1]

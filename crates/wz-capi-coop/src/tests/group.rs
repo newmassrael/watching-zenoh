@@ -1898,7 +1898,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
 /// A put kept for the groups stands where the session declares another write filter: each filter
 /// judges the puts of its own publisher alone, so what the kept put was judged by did not move. The
 /// publisher's next bare put is sent as kept and heard, and the new filter, judged for its own
-/// publisher's first put, lets it go: the filters do not ask a group told of entities alone.
+/// publisher's first put, lets it go, as every put on a group.
 /// zenoh-pico sends the kept put too, since each publisher reads a filter of its own
 /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`). Run under each
 /// seed of `SEEDS`, every member stepped by the test's turns. Turned red by a filter's declaration that moves a count the kept
@@ -7143,7 +7143,7 @@ mod mapped {
 
     /// A write filter asks the group for its members' subscribers, and the answer of a member
     /// whose subscriber was declared before this session joined, which it never heard announced,
-    /// opens the filter: it holds a put back until then, and not after. Run under each seed of
+    /// opens the filter: its matching status counts none until then. Run under each seed of
     /// `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn a_write_filter_asks_the_group_and_a_members_answer_opens_it() {
@@ -7167,7 +7167,7 @@ mod mapped {
                 .expect("a session with ids left declares a filter")
                 .id;
             turns.until("the member's answer to open the filter", || {
-                !first.write_filter_holds_back(filter)
+                !first.write_filter_active(filter)
             });
             first.undeclare_write_filter(filter);
             SessionDrive::close(&*first);
@@ -7213,9 +7213,7 @@ mod mapped {
             for value in 0..VALUES {
                 world_put(&first, "demo/mapped/a", &[value]);
             }
-            turns.until("the filter to open", || {
-                !first.write_filter_holds_back(filter)
-            });
+            turns.until("the filter to open", || !first.write_filter_active(filter));
             turns.until("each value to come", || {
                 heard.lock().unwrap().len() == usize::from(VALUES)
             });
@@ -7349,17 +7347,17 @@ mod mapped {
                     .expect("a session with ids left declares a filter")
                     .id
             });
-            let held_back = || filters.map(|filter| first.write_filter_holds_back(filter));
+            let unmatched = || filters.map(|filter| first.write_filter_active(filter));
             turns.until("CONTROL: the filters to open", || {
-                held_back() == [false, false]
+                unmatched() == [false, false]
             });
             network.unheard.lock().unwrap().push((2, 1));
             turns.until("CONTROL: the loss to close them", || {
-                held_back() == [true, true]
+                unmatched() == [true, true]
             });
             network.unheard.lock().unwrap().clear();
             turns.until("the return to open them again", || {
-                held_back() == [false, false]
+                unmatched() == [false, false]
             });
             for filter in filters {
                 first.undeclare_write_filter(filter);
