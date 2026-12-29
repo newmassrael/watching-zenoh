@@ -411,7 +411,7 @@ mod tests {
         let mut chain = Chain::default();
         assert!(held.hold_in(&mut chain, Order::Sn, &view));
         let (sn, id) = held.chain_first(&chain, Order::Sn).expect("a held record");
-        assert_eq!(sn, 41);
+        assert_eq!(sn, numbered_key(41, 0x1234_5678_9ABC_DEF0));
         #[cfg(feature = "advanced-history")]
         assert_eq!(
             held.chain_first(&chain, Order::Time),

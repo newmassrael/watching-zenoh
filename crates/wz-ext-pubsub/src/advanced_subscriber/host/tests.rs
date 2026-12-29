@@ -34,7 +34,6 @@ use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo, TimestampHint}
 use wz_session_core::serde_codec::z_serialize;
 use wz_session_core::session_tables::{KeyLoan, KEY_LOAN_WORDS};
 use wz_session_core::session_zid::SessionZid;
-use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 use super::super::state::hold_back_bytes;
 use crate::advanced_cache::records::tests::bytes_of_records;
@@ -1015,7 +1014,14 @@ fn recording(script: &Arc<Script>, options: AdvancedSubscriberOptions) -> Record
 }
 
 fn publisher_hex() -> String {
-    zid_to_zenoh_hex(&[0x02])
+    hex_of(0x02)
+}
+
+/// The zid of the one byte `zid` as the contract this image links writes it in an `@adv` key.
+fn hex_of(zid: u8) -> String {
+    let mut text = wz_session_core::text_out::FixedText::<32>::new();
+    AdvancedContract::default().write_zid(&[zid], &mut text);
+    String::from(text.finish().unwrap())
 }
 
 /// Whether this build sweeps the sources that went away (`advanced-retention`), and so starts the
@@ -2603,7 +2609,7 @@ fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
     let wide = String::from_utf8(wz_session_core::zid_hex::wide_hex(&[0x02]).to_vec())
         .expect("hex digits");
     let refused = [
-        format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        "demo/data/@adv/pub/2/7/_".to_owned(),
         format!("demo/data/@adv/pub/{wide}/0/_"),
         "demo/data/@adv/pub/00000000000000000000000000000000/7/_".to_owned(),
     ];
@@ -2696,7 +2702,7 @@ fn the_detection_token_is_last_and_the_entities_retract_in_order() {
     let id = subscriber.id();
     let token = crate::advanced_ke::subscriber_adv_ke(
         "demo/data",
-        &zid_to_zenoh_hex(id.zid()),
+        &wz_session_core::zid_hex::zid_to_zenoh_hex(id.zid()),
         id.eid(),
         None,
     );
@@ -2874,7 +2880,7 @@ fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
     drop(unsafe { place.assume_init_read() });
     let token = crate::advanced_ke::subscriber_adv_ke(
         "demo/data",
-        &zid_to_zenoh_hex(id.zid()),
+        &wz_session_core::zid_hex::zid_to_zenoh_hex(id.zid()),
         id.eid(),
         None,
     );
@@ -3490,6 +3496,8 @@ fn a_history_answered_for_many_publishers_is_handed_on_whole() {
 /// subscriber's own rows, and after it, each fill their publisher's hole, and the history's samples
 /// of the others follow at its end. Turned red as the test above is, or by a recovery's end that
 /// reaches another row than its publisher's once there are more.
+// A token of no readable id asks every publisher's history under zenoh's contract alone.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn recoveries_answered_while_a_history_brings_more_publishers_fill_their_holes() {
     for publishers in [17, 40, 300] {
@@ -3746,6 +3754,8 @@ fn a_late_publishers_refused_history_is_asked_once_there_is_room() {
 /// A history no row came for in time is given up as one nobody answered: what was held for it is
 /// handed on, and no get goes out for it later. Turned red by a wait with no end, which holds a
 /// live sample for good.
+// A token of no readable id asks every publisher's history under zenoh's contract alone.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_history_no_room_came_for_in_time_is_given_up() {
     let script = Script::new(1);
@@ -4071,10 +4081,10 @@ fn the_histories_of_missed_tokens_are_asked_for_by_one_get() {
     };
     missed("demo/other");
     assert_eq!(script.get_count(), 1, "CONTROL: the startup get alone");
-    missed("demo/data/@adv/pub/2/7/_");
+    missed(&format!("demo/data/@adv/pub/{}/7/_", publisher_hex()));
     assert_eq!(script.get_count(), 2);
     for at in 3..9 {
-        missed(&format!("demo/data/@adv/pub/{at}/7/_"));
+        missed(&format!("demo/data/@adv/pub/{}/7/_", hex_of(at)));
     }
     assert_eq!(script.get_count(), 2, "one is out");
     script.end_leg(1, 0);
