@@ -1634,14 +1634,11 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
         })
     }
 
-    /// Run `f` on the book the stack's ports share.
+    /// Run `f` on the book the stack's ports share, waiting for another thread's hold to end. A
+    /// hold is a walk of the book's rows: it takes no other lock, calls neither the program nor a
+    /// waker, and lets go of no link, so nothing waits on what waits here.
     fn with_book<U>(&self, f: impl FnOnce(&mut PortBook<N::Flag>) -> U) -> U {
         N::with_local::<PortBook<N::Flag>, U>(&self.book, f)
-    }
-
-    /// [`Self::with_book`] unless a holder has the book now: `None` then, and `f` has not run.
-    fn try_with_book<U>(&self, f: impl FnOnce(&mut PortBook<N::Flag>) -> U) -> Option<U> {
-        N::try_with_local::<PortBook<N::Flag>, U>(&self.book, f)
     }
 
     /// Run `f` on what the port's reads keep.
@@ -1933,9 +1930,11 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
         }
     }
 
-    /// `peer`'s link is gone: what was taken for it goes, and its next `InitSyn` opens a link.
+    /// `peer`'s link is gone: what was taken for it goes, and its next `InitSyn` opens a link. It
+    /// waits for a read on another thread: a row left behind holds its peer out, and a new peer
+    /// from every port of the stack once no row is free.
     fn forget(&self, peer: SocketAddr) {
-        self.try_with_book(|book| book.rows.forget(self.id, peer));
+        self.with_book(|book| book.rows.forget(self.id, peer));
         #[cfg(feature = "dtls")]
         self.socket.forget_peer(peer);
     }
@@ -1946,7 +1945,7 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 impl<S: DatagramSocket, N: CountKind> Drop for UdpPort<S, N> {
     fn drop(&mut self) {
-        self.try_with_book(|book| book.rows.forget_port(self.id));
+        self.with_book(|book| book.rows.forget_port(self.id));
     }
 }
 
@@ -2429,6 +2428,16 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for LinkSocket<S, N> {
 /// of the slots, to read which are held.
 #[cfg(all(test, feature = "udp-listen", not(feature = "session-slot")))]
 pub(crate) fn leaked_ports(peers: usize, slots: usize, bytes: usize) -> (LentPorts, LentByteCells) {
+    leaked_ports_of(peers, slots, bytes)
+}
+
+/// [`leaked_ports`] with the slots flagged as `F`.
+#[cfg(all(test, feature = "udp-listen", not(feature = "session-slot")))]
+fn leaked_ports_of<F: CellFlag>(
+    peers: usize,
+    slots: usize,
+    bytes: usize,
+) -> (LentPorts<F>, LentByteCells<F>) {
     use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
     #[derive(Clone, Copy)]
@@ -2437,7 +2446,9 @@ pub(crate) fn leaked_ports(peers: usize, slots: usize, bytes: usize) -> (LentPor
 
     let size = Arena::byte_cells_bytes(bytes, slots)
         .and_then(|cells| Arena::table_bytes::<PortPeerRow>(peers).map(|rows| cells + rows))
-        .and_then(|lent| Arena::table_bytes::<QueuedDatagram>(slots).map(|queue| lent + queue))
+        .and_then(|lent| {
+            Arena::table_bytes::<QueuedDatagram<LentHeld<F>>>(slots).map(|queue| lent + queue)
+        })
         .expect("within the address space");
     let region: &'static mut [Block] =
         alloc::vec![Block([0; ARENA_ALIGN]); size.div_ceil(ARENA_ALIGN)].leak();
@@ -2445,7 +2456,7 @@ pub(crate) fn leaked_ports(peers: usize, slots: usize, bytes: usize) -> (LentPor
     // so nothing else uses it and it outlives every slot and row lent from it.
     let mut arena = unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), size) };
     let table = arena
-        .lend_byte_cells(bytes, slots)
+        .lend_byte_cells_of::<F>(bytes, slots)
         .expect("the ports' slots");
     let rows = PortRows::over(
         arena.lend(peers).expect("the peers' rows"),
@@ -6965,6 +6976,198 @@ mod tests {
             }
             over::<false>();
             over::<true>();
+        }
+    }
+
+    /// A port and its links on several threads, every schedule of them run by the model checker.
+    #[cfg(all(
+        feature = "model",
+        feature = "udp-listen",
+        not(feature = "session-slot"),
+        target_has_atomic = "8"
+    ))]
+    mod searches {
+        use super::*;
+        use crate::link_cells::Atomic;
+        use wz_host_sync::in_place::Mutex;
+        use wz_host_sync::model::{check, scope};
+
+        /// A socket several threads read, handed its datagrams by the test ([`Told::from`]).
+        struct Told(Mutex<VecDeque<Datagram>>);
+
+        impl Default for Told {
+            fn default() -> Self {
+                Self(Mutex::new(VecDeque::new()))
+            }
+        }
+
+        impl Told {
+            fn from(&self, peer: SocketAddr, bytes: &[u8]) {
+                self.0.lock().push_back((bytes.to_vec(), peer));
+            }
+        }
+
+        impl DatagramSocket for Told {
+            type Error = ();
+            type Waits = crate::session_drive::NoWaits;
+            type Carried = crate::erased_socket::Present;
+            type Net = ();
+
+            fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
+                Ok(Self::default())
+            }
+
+            fn local(&self) -> SocketAddr {
+                LOCAL
+            }
+
+            fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+                Ok(())
+            }
+
+            fn wait_readable(&self, _timeout_ms: c_int) {}
+
+            fn times_out(&self) -> bool {
+                false
+            }
+
+            fn recv_waiting_by(
+                &self,
+                right: ReadRight<'_>,
+                buf: &mut [u8],
+            ) -> Result<Option<Received>, ()> {
+                self.try_recv_by(right, buf)
+            }
+
+            fn try_recv_by(
+                &self,
+                _right: ReadRight<'_>,
+                buf: &mut [u8],
+            ) -> Result<Option<Received>, ()> {
+                let next = self.0.lock().pop_front();
+                Ok(next.map(|(bytes, from)| {
+                    let got = Received::copied(bytes.len(), buf.len(), from);
+                    buf[..got.len].copy_from_slice(&bytes[..got.len]);
+                    got
+                }))
+            }
+
+            fn lost_cause_of(_: &()) -> Option<wz_session_core::link::LostCause> {
+                None
+            }
+
+            fn lost_datagram(_: &()) -> Option<DatagramLoss> {
+                None
+            }
+
+            fn local_toward(&self, _: SocketAddr) -> SocketAddr {
+                LOCAL
+            }
+
+            fn interfaces_of(&self, _: IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+                false
+            }
+        }
+
+        type Port = CellRc<UdpPort<Told, Atomic>, Atomic>;
+
+        /// A book of `peers` peers whose ports threads share.
+        fn book_of(peers: usize) -> SharedBook<Atomic> {
+            let (ports, _slots) =
+                leaked_ports_of::<<Atomic as CountKind>::Flag>(peers, peers + 3, 64);
+            shared_book::<Atomic>(ports).expect("the heap has room")
+        }
+
+        fn port_in(book: &SharedBook<Atomic>) -> Port {
+            let port = UdpPort::in_book(Told::default(), book).expect("a slot to read into");
+            CellRc::try_on_heap(port).expect("the heap has room")
+        }
+
+        /// The link `peer`'s `InitSyn` opens on `port`, its `InitSyn` read; `None` where it opens
+        /// none.
+        fn opened(port: &Port, peer: SocketAddr) -> Option<PortPeer<Told, Atomic>> {
+            port.socket.from(peer, SYN);
+            let mut link = UdpPort::take_fresh(port).expect("the socket reads")?;
+            let mut buf = [0u8; 64];
+            assert_eq!(
+                link.try_recv(&mut buf),
+                Ok(Some(Received::whole(SYN.len(), peer)))
+            );
+            Some(link)
+        }
+
+        /// A link let go of while another thread reads the port for another peer frees its peer's
+        /// source whatever the read holds, so the peer's next `InitSyn`, from the address it had,
+        /// opens a link. Turned red by a link that lets go of its peer only where no other thread
+        /// has the book.
+        #[test]
+        fn a_link_that_goes_beside_a_read_lets_its_peer_come_back() {
+            check(|| {
+                let port = port_in(&book_of(2));
+                let mut stays = opened(&port, STRANGER).expect("a row");
+                let goes = opened(&port, PEER).expect("a row");
+                scope(|threads| {
+                    threads.spawn(move || drop(goes));
+                    let mut buf = [0u8; 64];
+                    assert_eq!(stays.try_recv(&mut buf), Ok(None));
+                });
+                assert!(
+                    opened(&port, PEER).is_some(),
+                    "the peer that came back opens a link"
+                );
+            });
+        }
+
+        /// A peer that comes back from a new port each time its link went beside another link's
+        /// look at the port finds a row every time, for as many times as the book has rows.
+        /// Turned red as above: each row left behind is a peer fewer the port ever takes.
+        #[test]
+        fn a_peer_that_comes_back_as_often_as_there_are_rows_opens_each_time() {
+            const ROWS: usize = 3;
+            check(|| {
+                let port = port_in(&book_of(ROWS));
+                let stays = opened(&port, STRANGER).expect("a row");
+                for back in 0..=ROWS as u16 {
+                    let from = SocketAddr::new(PEER.ip(), PEER.port() + back);
+                    let goes = opened(&port, from).expect("a row for the peer that came back");
+                    scope(|threads| {
+                        threads.spawn(move || drop(goes));
+                        assert!(!stays.holds_datagram());
+                    });
+                }
+                let others = (0..ROWS as u16 - 1)
+                    .map(|n| opened(&port, SocketAddr::new(LOCAL.ip(), 9000 + n)))
+                    .collect::<Vec<_>>();
+                assert!(
+                    others.iter().all(Option::is_some),
+                    "every row but the standing link's is free"
+                );
+            });
+        }
+
+        /// A port closed while another port of the stack is read takes its sources' rows with it,
+        /// so the stack's next port has them. Turned red by a port that gives its rows back only
+        /// where no other thread has the book.
+        #[test]
+        fn a_port_closed_beside_a_read_gives_its_rows_back() {
+            check(|| {
+                let book = book_of(2);
+                let read = port_in(&book);
+                let mut stays = opened(&read, STRANGER).expect("a row");
+                let closed = port_in(&book);
+                closed.socket.from(PEER, SYN);
+                // Sorted by a read and taken by no listener: the row is the port's alone.
+                assert_eq!(closed.pump(None), Ok(()));
+                scope(|threads| {
+                    threads.spawn(move || drop(closed));
+                    let mut buf = [0u8; 64];
+                    assert_eq!(stays.try_recv(&mut buf), Ok(None));
+                });
+                assert!(
+                    opened(&port_in(&book), PEER).is_some(),
+                    "the row the closed port held"
+                );
+            });
         }
     }
 }
