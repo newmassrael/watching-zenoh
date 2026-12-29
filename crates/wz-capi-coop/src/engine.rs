@@ -8197,6 +8197,23 @@ fn tables_mut<Abi: EngineCallbacks>(app: &mut App<Abi>) -> &mut CoopTables<Abi> 
     &mut app.tables
 }
 
+/// End the session's gets whose deadline passed by `now_us` (`SessionState::time_out_gets`), the
+/// nodes that left an advanced subscriber's owing an answer said in the log first.
+#[cfg(feature = "query")]
+#[inline(always)]
+fn time_out_gets<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    core: &mut EngineState<L, C, Abi>,
+    now_us: u64,
+) {
+    #[cfg(feature = "advanced")]
+    if wz_session_core::dropped::DroppedLog::WRITES
+        && core.next_get_deadline().is_some_and(|due| due <= now_us)
+    {
+        dropped::tell_unanswered(core, now_us);
+    }
+    core.time_out_gets(now_us);
+}
+
 /// The row of the subscriber the port names by `row`, while it stands: what a column is attached
 /// to and walked through. `None` for a row of another table or kind, and for one that went.
 // Out of line: a column's attach and each of its walks read the row by this one body.
@@ -21673,7 +21690,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "query", feature = "router"))]
     fn time_out_due_gets(&self, session: &mut EngineState<L, C, Abi>) {
         let now_us = session.now_us();
-        session.time_out_gets(now_us);
+        time_out_gets(session, now_us);
     }
 
     /// End every standing get as one whose deadline passed and hand the ends out on this thread, as a
