@@ -4700,6 +4700,16 @@ impl<R: SessionRuntime> TxConduits<R> {
         .unwrap_or(false)
     }
 
+    /// Whether the conduit `priority` rides keeps a chain that goes to its end
+    /// (`SendPlace::keeps_chain_to_end`), a conduit another holds now answering no.
+    #[cfg(all(wz_chain_to_end, wz_group_promises))]
+    pub(crate) fn keeps_chain_to_end(&self, priority: Priority) -> bool {
+        try_conduit::<R, _>(conduit_row(&self.conduits, priority), |batch| {
+            batch.place.keeps_chain_to_end()
+        })
+        .unwrap_or(false)
+    }
+
     /// How many fragments left of the chain a conduit's place keeps for `sender`
     /// (`SendPlace::kept_chain_sent`), the most of any conduit's, `None` where none keeps one. A
     /// conduit another holds now answers for no chain, as for [`Self::keeps_chain_for`].

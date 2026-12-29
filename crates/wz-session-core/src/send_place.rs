@@ -1252,7 +1252,14 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     /// to another sender meanwhile, as a message sent under it would wait behind what is kept.
     #[cfg(wz_chain_to_end)]
     pub fn room_is_owed(&self) -> bool {
-        self.state.held() || self.state.kept.is_some_and(|kept| kept.to_end)
+        self.state.held() || self.keeps_chain_to_end()
+    }
+
+    /// Whether the place keeps a chain that goes to its end (`PushDeadline::to_the_end`), which no
+    /// other sender's message is written before or cuts.
+    #[cfg(wz_chain_to_end)]
+    pub fn keeps_chain_to_end(&self) -> bool {
+        self.state.kept.is_some_and(|kept| kept.to_end)
     }
 
     /// Whether the place keeps a chain under a name `of` answers for.
@@ -5284,14 +5291,17 @@ mod tests {
         );
         let mut control = place(24, false);
         keep_a_chain(&mut control, &Socket::with_room(64), &conf);
-        assert!(!control.room_is_owed(), "CONTROL: a chain a sender may cut");
+        assert!(
+            !control.room_is_owed() && !control.keeps_chain_to_end(),
+            "CONTROL: a chain a sender may cut"
+        );
 
         let socket = Socket::with_room(64);
         let mut place = place(24, false);
         assert!(!place.room_is_owed(), "nothing kept");
         let to_the_end = PushDeadline::to_the_end(false, &conf, false).of_sender(7);
         keep_a_chain_within(&mut place, &socket, to_the_end);
-        assert!(place.room_is_owed());
+        assert!(place.room_is_owed() && place.keeps_chain_to_end());
         let other = body(b"other");
         let reserved = PlaceRide {
             in_window: false,
@@ -5325,7 +5335,10 @@ mod tests {
             Ok(PushOutcome::Pushed),
             "the sender back with room"
         );
-        assert!(!place.room_is_owed(), "nothing kept past its end");
+        assert!(
+            !place.room_is_owed() && !place.keeps_chain_to_end(),
+            "nothing kept past its end"
+        );
         assert_eq!(socket.seen(), unbroken.seen());
     }
 
