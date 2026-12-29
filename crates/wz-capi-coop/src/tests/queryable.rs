@@ -3098,6 +3098,77 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
     });
 }
 
+/// A peer whose link takes no bytes keeps no reply to another peer from being held, where each link has
+/// a store of its own: of two peers that take nothing, asked one after the other, the callback of each
+/// makes as many replies before one is refused, and each hears all of its own once its link takes bytes
+/// again, an Err and the Final after them. Where the links share the session's one store the second
+/// makes fewer. CONTROL: the first makes more than its link stages. Turned red by links that share a
+/// store where each has its own (`owed::LinkStores::of`).
+#[cfg(all(feature = "push", feature = "listen", wz_owes_answers))]
+#[test]
+fn a_peer_that_takes_nothing_has_no_reply_to_another_refused() {
+    use super::client_config;
+    use super::sim::SESSION_HOST;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::WhatAmI;
+
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let at = SocketAddr::new(SESSION_HOST, 7447);
+        let listener = sim.open_ip(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{at}")]),
+        );
+        let sent: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let into = sent.clone();
+        declare(&listener, "demo/many/**", move |engine, query, row| {
+            let taken = (0..REPLIES_AT_MOST)
+                .take_while(|_| reply_own(engine, query, row, &[0x5a; 512]).is_ok());
+            into.lock().unwrap().push(taken.count());
+        });
+        let clients = [(3, 0xc1), (4, 0xc2)].map(|(host, zid)| {
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, host));
+            let client = sim.tcp_stand_in_dialling(host, at, zid, WhatAmI::Client);
+            (host, client)
+        });
+        sim.steps_until(&listener, 0, "both clients to join", || {
+            listener.faces_up() == clients.len()
+        });
+        sim.rest(&listener);
+        let ends = [&clients[0], &clients[1]].map(|(host, _)| {
+            sim.dialled_from(*host, at)
+                .expect("CONTROL: the client dialled the listener")
+        });
+        for end in ends {
+            sim.withhold_room(end);
+        }
+        for (asked, (_, client)) in clients.iter().enumerate() {
+            client.send(Command::Query(5, "demo/many/a"));
+            sim.steps_until(&listener, 0, "the callback to run", || {
+                sent.lock().unwrap().len() > asked
+            });
+        }
+        let made = sent.lock().unwrap().clone();
+        assert!(made[0] > 0, "CONTROL: {made:?}");
+        assert_eq!(made[1] == made[0], cfg!(wz_replies_by_link), "{made:?}");
+        assert_eq!(listener.replies_unheld(), 2, "one refused a client");
+        for end in ends {
+            sim.give_room(end);
+        }
+        sim.rest(&listener);
+        for ((_, client), made) in clients.iter().zip(made) {
+            assert_eq!(heard_of(client, 5), (made, 1, 1), "seed {seed:#x}");
+        }
+    });
+}
+
 /// While the session's link to the router takes no bytes, a callback's replies past the ones the
 /// session holds for that link are refused to it, the first of them counted, and the replies held
 /// reach the router once the link takes bytes again, an Err that says the answer was cut and the

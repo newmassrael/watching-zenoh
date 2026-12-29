@@ -10349,6 +10349,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 generation,
             );
             state.bring_up_with(at, now_us);
+            // No send picks the link before this hold ends, so no query under a wider id goes to it.
+            #[cfg(feature = "query")]
+            super::tables_mut(&mut state.app).keep_requests_to(records.actions.request_id_bits());
             // Named by now, under the lock a take keeps a put for the link under.
             #[cfg(wz_kept_reports)]
             if let Some(place) = state.faces.face(at) {
@@ -15160,8 +15163,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`HoldersWait`]): asleep on the session's wake, which that thread rings as it lets go and the
     /// program's word that the clock moved on rings too, whatever row's reader it is
     /// (`Self::wake_reader_of`). The session's lock is taken before each wait with no place held here.
-    /// Another walk asleep beside this one may take a wake meant for it, which then waits out its
-    /// time.
+    /// The wake this walk went on by may have been another's, asleep beside it for the holder of a
+    /// place of its own: where two may walk, it is passed on once this wait is over.
     #[cfg(wz_close_waits_place)]
     fn place_to_close<'p>(
         &self,
@@ -15169,8 +15172,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &mut HoldersWait,
     ) -> Option<DirectPlacing<'p, L, C, Abi>> {
         let mut placing = face.site.try_hold_for_placing();
-        while placing.is_none() && wait.waits {
-            cold_path();
+        if placing.is_some() || !wait.waits {
+            return placing;
+        }
+        cold_path();
+        while placing.is_none() {
             // A place let go of since has no holder left to tell.
             let over = face.site.tell_reader_if_held() && !self.wait_for_a_holder(wait);
             placing = face.site.try_hold_for_placing();
@@ -15178,7 +15184,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break;
             }
         }
+        #[cfg(wz_leaders)]
+        self.pass_wake_on();
         placing
+    }
+
+    /// Ring the session's wake for whoever sleeps on it still, by a thread that may have taken off it
+    /// a wake meant for another and sleeps on it no more: the walks of a closed session's rows sleep
+    /// there each for the holder of a place of its own (`Self::place_to_close`), and the first thread
+    /// up takes what every holder rang. Where nobody sleeps, the next wait on it ends at once.
+    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    fn pass_wake_on(&self) {
+        if let Some(waker) = &self.reader_wake {
+            waker.wake_by_ref();
+        }
     }
 
     /// One wait of a walk for the holder of a place, told to wake this thread: `false`, with no wait
@@ -20109,7 +20128,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the link of the face at place `at` keeps a chain for the sends `sender` names
     /// (`SessionLinkActions::keeps_chain_for`), asked by a sender that holds nothing of the session.
-    #[cfg(all(wz_replies_wait, wz_behind_waiters, not(wz_plans)))]
+    #[cfg(wz_replies_in_line)]
     #[cold]
     #[inline(never)]
     pub(super) fn keeps_chain_at(&self, at: usize, sender: u64) -> bool {
@@ -25798,6 +25817,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     #[inline]
     pub(super) fn hand_over_close(&self) {
+        // A session that is not open may have a walk asleep on the wake this reader sat on.
+        #[cfg(all(wz_leaders, wz_close_waits_place))]
+        {
+            if self.standing.stage() == Standing::OPEN {
+                return;
+            }
+            cold_path();
+            self.pass_wake_on();
+        }
         if self.standing.released() {
             cold_path();
             #[cfg(feature = "driven-reader")]

@@ -2849,8 +2849,8 @@ unsafe fn decide<E: SubscriberHost, R>(
 }
 
 /// Hand on what a step decided ([`Run`]), in order: the records it holds back that go first,
-/// `lent`, the sample the step was handed, when it goes, the records that follow, and then the
-/// recovery its source asks for, the state let go of before each call.
+/// `lent`, the sample the step was handed, when it goes, or word of it when it is lost, the records
+/// that follow, and then the recovery its source asks for, the state let go of before each call.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -2868,10 +2868,11 @@ unsafe fn hand_run<E: SubscriberHost>(
     }
     if let Some(sample) = lent {
         // SAFETY: the caller's.
-        if let Some(miss) = unsafe { decide(shared, |state| state.lent_goes(&run)) } {
-            if let Some(miss) = miss {
-                tell_miss(shared, miss);
-            }
+        let (miss, goes) = unsafe { decide(shared, |state| state.lent_goes(&run)) };
+        if let Some(miss) = miss {
+            tell_miss(shared, miss);
+        }
+        if goes {
             shared.hand_sample(sample);
         }
     }

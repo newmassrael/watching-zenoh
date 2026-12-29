@@ -179,5 +179,5 @@ fn a_host_holds_more_sessions_than_the_librarys_default_key_store_could() {
         "{HELD} connections, both ends in this process: arena peak {peak} B in {blocks} blocks \
          of {HOST_ARENA} B"
     );
-    assert!(peak < HOST_ARENA, "the sessions fit the host's arena");
+    assert!(peak < HOST_ARENA, "the sessions fit the least arena");
 }

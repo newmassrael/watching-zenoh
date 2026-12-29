@@ -44,7 +44,7 @@ pub(crate) use mbedtls::let_go_at_unload;
 #[cfg(feature = "tls-mbedtls")]
 pub use mbedtls::{
     place_arena, provide_arena, release_arena, ArenaRefused, ArenaSource, MbedTls, UnreadMaterial,
-    HOST_ARENA,
+    HOST_ARENA, HOST_ROOM,
 };
 /// The base64 decoder of the Mbed TLS the channel runs, for the edge that reads a config's
 /// base64-wrapped material: a build with this channel carries no other.

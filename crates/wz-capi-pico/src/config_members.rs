@@ -1356,6 +1356,11 @@ fn read_stated<'t>(
     depth: usize,
 ) -> Result<Stated<'t>, Refused> {
     if !per_mode || lex.peek() != Some(b'{') {
+        // zenoh takes `null` for a value left unset, and for a mode's list of endpoints, but not
+        // for the list of every mode, which it holds with no word for one it was not given.
+        if matches!(form, Form::Endpoints(_)) && at_keyword(lex) {
+            return Err(Refused);
+        }
         return Ok(Stated::One(read_value(form, lex, depth)?));
     }
     let inner = depth.checked_sub(1).ok_or(Refused)?;
@@ -1426,7 +1431,9 @@ fn judge_group_address(group: Value<'_>) -> Result<(), Refused> {
 /// judgement of it: a group's endpoint by the reading its join is made of, and every other by the
 /// one judgement of an open's endpoints (`crate::endpoint::checked`), which refuses the open for a
 /// text it refuses. What only the session tells (its role, `listen-port-zero`, whether its transport
-/// carries datagrams) stays the open's to refuse.
+/// carries datagrams) stays the open's to refuse. A `?` or a `#` with nothing after it is
+/// taken, as the open reads it as none written; one that writes a value the open would read as none
+/// or as another's ([`loses_no_value`]) is refused.
 fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
     let mut decoded = alloc::string::String::new();
     let text = match locator.plain() {
@@ -1436,6 +1443,9 @@ fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
             &decoded
         }
     };
+    if !loses_no_value(text) {
+        return Err(Refused);
+    }
     if crate::session::is_group_endpoint(text) {
         return parse_group_locator(text, PairRule::OF_THE_BUILD)
             .map(|_| ())
@@ -1450,6 +1460,26 @@ fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
         }),
     };
     taken.then_some(()).ok_or(Refused)
+}
+
+/// Whether each value the metadata and the config of `endpoint` write is under a name and in its own
+/// span. A pair of no name is one no link reads, which pico's reading ends at
+/// (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`). A `?` after the `#` opens
+/// no metadata: here it would be of the value before it, and pico reads the whole into the address
+/// (`vendor/zenoh-pico/src/link/endpoint.c` @
+/// `const char *p_end = (char *)memchr(p_start, (int)LOCATOR_METADATA_SEPARATOR, curr_len);`),
+/// whose port it then refuses. zenoh takes neither.
+fn loses_no_value(endpoint: &str) -> bool {
+    let nameless = |span: &str| {
+        span.as_bytes()
+            .split(|byte| *byte == b';')
+            .any(|pair| pair.first() == Some(&b'='))
+    };
+    let (before, config) = endpoint.split_once('#').unwrap_or((endpoint, ""));
+    let metadata = before.split_once('?').map(|(_, metadata)| metadata);
+    !nameless(metadata.unwrap_or_default())
+        && !nameless(config)
+        && (metadata.is_some() || !config.contains('?'))
 }
 
 /// An array of locators, each a string the open reads ([`judge_locator`]): its text and how many
@@ -1873,6 +1903,64 @@ mod tests {
             config_walk("{ scouting: { timeout: 10, gossip: {} } }"),
             Some((vec![], 1))
         );
+    }
+
+    /// A config's document is taken in every form of JSON5, and refused where zenoh refuses it, but
+    /// for an endpoint pico opens that loses no value by it, which is taken. Turned red by a form of
+    /// JSON5 refused, by a `?` or a `#` with nothing after it refused, by an endpoint taken that
+    /// writes a value nothing reads, or by `null` for the endpoints of every mode.
+    #[test]
+    fn a_document_is_taken_unless_it_states_what_nothing_reads() {
+        for (text, taken) in [
+            (r"{mode:'\x70eer'}", true),
+            (r"{mode:'\peer'}", true),
+            ("{mode:'pe\\\u{2028}er'}", true),
+            (r"{\u006dode:'peer'}", true),
+            (r"{metadata:{x:'\v'}}", true),
+            ("{metadata:{\u{e9}:1}}", true),
+            ("{metadata:{x:[Infinity,-NaN]}}", true),
+            ("{// a comment\rmode:'peer'}", true),
+            ("\u{b}{\u{a0}mode:'peer'\u{3000}}", true),
+            ("{scouting:{timeout:Infinity}}", false),
+            ("{connect:{timeout_ms:-Infinity}}", false),
+            ("{connect:{timeout_ms:NaN}}", false),
+            (r"{mode:'\1'}", false),
+            ("{\u{e9}:1}", false),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#iface=lo']}}", true),
+            // Nothing after the separator: pico reads no pair and opens, and no value is written.
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?rel=1#']}}", true),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?#iface=lo']}}", true),
+            ("{listen:{endpoints:['tcp/127.0.0.1:1#']}}", true),
+            // A pair with no `=`, an empty one among them: pico refuses the open.
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#;']}}", false),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?;']}}", false),
+            // A value under no name: pico opens and drops it.
+            ("{connect:{endpoints:['tcp/127.0.0.1:1#=lo']}}", false),
+            (
+                "{connect:{endpoints:['tcp/127.0.0.1:1#iface=lo;=1']}}",
+                false,
+            ),
+            ("{connect:{endpoints:['tcp/127.0.0.1:1?=1']}}", false),
+            (
+                "{connect:{endpoints:['tcp/127.0.0.1:1?rel=1#iface=lo']}}",
+                true,
+            ),
+            // Metadata after the config: pico finds no port in the address and refuses the open.
+            (
+                "{connect:{endpoints:['tcp/127.0.0.1:1#iface=lo?rel=1']}}",
+                false,
+            ),
+            ("{connect:{endpoints:[]}}", true),
+            ("{connect:{endpoints:null}}", false),
+            ("{listen:{endpoints:null}}", false),
+            ("{connect:{endpoints:{peer:null}}}", true),
+            ("{connect:{timeout_ms:null}}", true),
+        ] {
+            assert_eq!(config_walk(text).is_some(), taken, "{text:?}");
+        }
     }
 
     /// A runtime's document is walked for its `zext` member alone: every other member is a
