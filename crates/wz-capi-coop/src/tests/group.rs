@@ -6516,7 +6516,7 @@ mod alive {
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, frame + 1));
                     turns.for_ms(BEAT_MS);
                 }
-                assert_eq!(taken(&heard), [shared.clone()], "{answers:?}");
+                assert_eq!(taken(&heard), core::slice::from_ref(&shared), "{answers:?}");
                 hand_in(&network, 1, NEXT, &beacon(NEXT));
                 says(NEXT, 0, 4, SHARED);
                 says(NEXT, 1, 5, SHARED);

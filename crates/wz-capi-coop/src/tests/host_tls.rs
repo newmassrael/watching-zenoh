@@ -420,6 +420,56 @@ fn a_dial_of_another_pre_shared_key_is_refused() {
     let _ = refused;
 }
 
+/// A dial of a listener whose certificate has expired is refused at the handshake, and told as the
+/// secure channel's failure with its own number; the same dial takes one that has not (CONTROL).
+/// Turned red by a dial that takes an expired certificate, or by a cause that names another kind.
+#[cfg(feature = "tls-mbedtls")]
+#[test]
+fn a_dial_of_an_expired_certificate_is_refused() {
+    use wz_runtime_coop::stream_link::StreamDial;
+
+    // 2020-09-13, and with none stated, the issuer's own date.
+    for ends_at in [None, Some(1_600_000_000)] {
+        let material = crate::tests::tls_material_ending(ends_at);
+        let listener = Stepped::new(open_on(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa3),
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .listen(vec!["tls/127.0.0.1:0".to_owned()]),
+            &material,
+        ));
+        let endpoint = crate::tests::listened(&listener)
+            .pop()
+            .expect("one port is bound");
+        let at: SocketAddr = endpoint
+            .strip_prefix("tls/")
+            .and_then(|at| at.split(['?', '#']).next())
+            .and_then(|at| at.parse().ok())
+            .expect("a tls/ endpoint of an address");
+        let tls: HostTls<host::TcpDial, host::Clock> =
+            HostTls::from_config(host::TcpDial::DEFAULT, &material, 10_000, &host::Clock)
+                .expect("the material makes a dial");
+        let dialled = tls.dial(at).map(drop);
+        if ends_at.is_none() {
+            assert_eq!(dialled, Ok(()), "CONTROL: a certificate that stands");
+            continue;
+        }
+        let refused = dialled.expect_err("an expired certificate");
+        #[cfg(feature = "call-cause")]
+        {
+            let cause = refused.link_cause();
+            assert_eq!(cause.kind, wz_session_core::link::LinkCauseKind::Secure);
+            assert_ne!(cause.native, 0, "the channel's own number");
+        }
+        #[cfg(not(feature = "call-cause"))]
+        let _ = refused;
+    }
+}
+
 /// A channel written where its maker keeps it (`HostTls::from_session_in`) is the one made by
 /// value: the session's material makes it whole there, and an endpoint whose material cannot make
 /// its dial refuses it, with nothing left there to let go of. The CONTROL is the same material
