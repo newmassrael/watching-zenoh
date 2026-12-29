@@ -24862,7 +24862,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// out of it, so its Final leaves behind an Err
     /// (`wz_session_core::query_rows::FinalHolds::refuse_reply`), or as whole again where the one
     /// refused is the one that went (`FinalHolds::reply_went`). One refused for want of room may be made
-    /// again; one refused for its size, or whose own bytes cannot be written, goes with no room.
+    /// again; one refused for its size, or whose own bytes cannot be written, goes with no room. A maker
+    /// that goes on from the one it was refused for want of room says itself where it gives the answer up
+    /// (`Self::give_up_answer`), so nothing is marked for it.
     #[cfg(feature = "queryable")]
     #[cold]
     #[inline(never)]
@@ -24872,6 +24874,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         parts: &ReplyParts<'_>,
         told: Result<(), ReplyError>,
     ) {
+        #[cfg(feature = "replay-cache")]
+        if answer.goes_on && told == Err(ReplyError::NoRoom) {
+            return;
+        }
         let (generation, rid) = (answer.generation, answer.rid);
         let print = match told {
             Ok(()) | Err(ReplyError::NoRoom) => Some(parts.digest()),

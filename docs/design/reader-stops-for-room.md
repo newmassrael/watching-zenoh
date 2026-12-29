@@ -89,12 +89,15 @@ walk reads on, and the face is waited on for its input or its room.
   after its wait, is marked so in its row (`FinalHolds::refuse_reply`), and its Final leaves behind
   an Err that says the answer was cut, so its requester does not take what came for the whole. A
   reply made inside the program's own transport is refused as one with no room, and marks the row
-  alike. The mark is taken back by that reply alone, made again and gone (`FinalHolds::reply_went`):
-  it is known by a digest of its key and all it states (`ReplyParts::digest`), kept beside the rows
-  for a few queries at once (`PRINTS`), so a program that asks for the room and lets the query go, or
-  makes another reply in its place, leaves the Err. Two replies refused of one query leave it whatever
-  is made again, and so does a query whose digest another's took the place of; two refused replies of
-  the same bytes are read as one made twice. A reply refused for its size
+  alike. The mark is taken back by each reply refused, made again and gone (`FinalHolds::reply_went`):
+  the row knows them by a digest of the key and all else each states (`ReplyParts::digest`), so a
+  program that asks for the room and lets the query go, or makes another reply in the place of one,
+  leaves the Err. A row keeps a few of them (`REFUSED_KEPT`), as each of the queryables that answer one
+  query may be refused one at once; one refused past those leaves the Err though all go, which says too
+  much and loses nothing. Two refused replies of the same bytes are read as one made twice. A cache that
+  stops at the reply it was refused and goes on from it marks nothing (`ReplyOut::goes_on`): it alone
+  knows what is left of its part, and gives the answer up where it does not go on
+  (`Session::give_up_answer`), however many caches answer one query. A reply refused for its size
   (`ReplyError::PayloadTooLarge`), or whose own bytes cannot be written (`ReplyError::Unwritable`),
   marks the row too, and nothing takes that mark back. A get of the session's own is told by the same
   mark, right before it ends (`Session::cut_own_get`); a query a router handed the session, which no

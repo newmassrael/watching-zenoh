@@ -138,6 +138,10 @@ pub(super) struct Answer {
     /// Whether a reply of the query was refused for want of room and not made again yet
     /// (`RowAnswer::refused`).
     pub(super) refused: bool,
+    /// Whether the reply's maker goes on from it where it is refused for want of room
+    /// ([`ReplyFrom::goes_on`]).
+    #[cfg(feature = "replay-cache")]
+    pub(super) goes_on: bool,
     /// Whether the reply is made inside the program's own transport, where it is refused
     /// ([`super::Shut::InCall`]).
     #[cfg(feature = "app-transport")]
@@ -384,6 +388,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
             short: found.short,
             refused: found.refused,
+            #[cfg(feature = "replay-cache")]
+            goes_on: from.goes_on,
             #[cfg(feature = "app-transport")]
             in_call,
             raised: Cell::new(found.in_call && found.raised),

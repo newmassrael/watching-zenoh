@@ -285,9 +285,9 @@ fn a_caches_long_answer_goes_on_past_its_callback_and_its_final_comes_last() {
     }
 }
 
-/// Two that ask a cache late, both answers stopped for want of their links' room at once, are each told no
-/// error, however many gets the one made before the other's first. Turned red by a refusal of one answer
-/// remembered in a place the other's takes, whose whole answer then ends with an error.
+/// Two that ask a cache late, both answers stopped for want of their links' room at once, are each handed
+/// the whole and told no error, however many gets the one made before the other's first. Turned red by a
+/// cache that goes on with one of the answers it owes alone.
 #[test]
 fn two_late_askers_of_a_cache_are_each_answered_whole() {
     let _program = crate::programs::admit();

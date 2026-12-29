@@ -444,12 +444,13 @@ fn a_rows_keeps_stay_with_it_as_the_rows_before_it_go() {
     assert!(!holds.is_kept(1, 10));
 }
 
-/// A row of the queries a session answers is sixteen bytes, whatever the target's word: a
-/// table of `MAX_PENDING_FINALS` of them is the session's one reservation for its queries.
-/// Turned red by a column that widens the row (a word-wide count or place, or a mark of its own).
+/// A row of the queries a session answers is sixteen bytes and two for each refused reply it keeps the
+/// digest of, whatever the target's word: a table of `MAX_PENDING_FINALS` of them is the session's one
+/// reservation for its queries. Turned red by a column that widens the row (a word-wide count or place,
+/// or a mark of its own).
 #[test]
-fn a_row_of_the_queries_answered_is_sixteen_bytes() {
-    assert_eq!(core::mem::size_of::<FinalHold>(), 16);
+fn a_row_of_the_queries_answered_is_as_wide_as_its_columns() {
+    assert_eq!(core::mem::size_of::<FinalHold>(), 16 + 2 * REFUSED_KEPT);
 }
 
 /// Within `keeping_finals` the Final that leaves keeps its row, owed, which the query's own id no
@@ -643,6 +644,7 @@ fn a_refused_reply_leaves_its_query_short_until_it_is_made_again() {
     assert!(!ends(&[REPLY, REPLY], &[REPLY]), "refused again meanwhile");
     assert!(ends(&[REPLY], &[OTHER]), "another went");
     assert!(ends(&[REPLY, OTHER], &[REPLY]), "the other was not");
+    assert!(!ends(&[REPLY, OTHER], &[REPLY, OTHER]), "both went");
     let mut holds = holds(1);
     #[cfg(feature = "replay-cache")]
     {
@@ -659,29 +661,55 @@ fn a_refused_reply_leaves_its_query_short_until_it_is_made_again() {
     assert!(holds.is_empty(), "a query of no row");
 }
 
-/// The reply refused of one query is told from one of another of the same bytes, on the same link or
-/// on another, and a query whose reply's digest gave its place to another's ends with an Err though
-/// its reply went, never whole though it did not. Turned red by a digest kept for a table and not for a
-/// query, or by a place read of no key.
+/// Each query knows its own refused reply as it is made again, however many others of its link and of
+/// another were refused the same bytes meanwhile. The CONTROL is the one none was made again of. Turned
+/// red by a refusal kept in a place another query's takes, or by one read of another query.
 #[test]
 fn a_refused_reply_is_one_of_its_own_query() {
-    let queries = [(1, 7), (1, 8), (2, 8), (2, 9)];
-    let mut holds = holds(5);
+    let queries = [(1, 7), (1, 8), (1, 11), (1, 15), (2, 6), (2, 7), (2, 10)];
+    let mut holds = holds(queries.len());
     for (link, rid) in queries {
         assert!(holds.arrive(link, rid, 3));
         holds.refuse_reply(link, rid, REPLY);
     }
-    holds.reply_went(1, 8, 0x5a5a);
-    let cut = queries.map(|(link, rid)| holds.is_cut(link, rid));
-    assert_eq!(cut, [true, false, true, true]);
-    // The place of the first query's, as its key is as far as the places go round.
-    let far = 7 + PRINTS as u32;
-    assert!(holds.arrive(1, far, 3));
-    holds.refuse_reply(1, far, REPLY);
-    holds.reply_went(1, 7, 0x5a5a);
-    assert!(holds.is_cut(1, 7), "its digest was given up");
-    holds.reply_went(1, far, 0x5a5a);
-    assert!(!holds.is_cut(1, far));
+    for (made, &(link, rid)) in queries.iter().enumerate().skip(1) {
+        holds.reply_went(link, rid, 0x5a5a);
+        let cut = queries.map(|(link, rid)| holds.is_cut(link, rid));
+        let left = |at: usize| at == 0 || at > made;
+        assert_eq!(cut, core::array::from_fn(left));
+    }
+}
+
+/// A query is whole again once each of the replies refused of it went, in whatever order, as many as it
+/// keeps, and any of them refused again meanwhile is one still. One refused past those leaves the query
+/// short though each goes after all, so that nothing missing is taken for sent. Turned red by a
+/// reply that takes back the refusal of another, or by one refused past the row's places that is
+/// forgotten.
+#[test]
+fn a_query_is_whole_once_each_reply_refused_of_it_went() {
+    // The first folds to the zero of an empty place.
+    let print = |at: usize| 0x100 * at as u32;
+    let ends = |refused: usize, went: usize| {
+        let mut holds = holds(1);
+        assert!(holds.arrive(1, 7, 3));
+        for at in (0..refused).chain(0..refused.min(REFUSED_KEPT)) {
+            holds.refuse_reply(1, 7, Some(print(at)));
+        }
+        for at in (0..went).rev() {
+            assert!(holds.is_cut(1, 7), "one is missing yet");
+            holds.reply_went(1, 7, print(at));
+        }
+        holds.is_cut(1, 7)
+    };
+    for refused in 1..=REFUSED_KEPT {
+        assert!(!ends(refused, refused), "{refused} went");
+        assert!(
+            ends(refused, refused - 1),
+            "CONTROL: one of {refused} did not"
+        );
+    }
+    let past = REFUSED_KEPT + 1;
+    assert!(ends(past, past), "one more than the row keeps");
 }
 
 /// A query one reply of which was refused for its size takes others, and its Final leaves behind an
