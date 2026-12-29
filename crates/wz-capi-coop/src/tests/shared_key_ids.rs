@@ -230,6 +230,7 @@ fn a_put_by_a_shared_id_of_the_receivers_space_is_heard_on_an_accepted_face() {
             (None, KeyWireForm::Declared, &["lab/mark"]),
         ] {
             let sim = Sim::new(seed);
+            sim.stand_ins_hold(dictionary());
             let (listener, endpoint) = listener(&sim, ids, form);
             let heard = hear(&listener, "lab/**", WireKey::literal());
             let at = endpoint
@@ -251,27 +252,37 @@ fn a_put_by_a_shared_id_of_the_receivers_space_is_heard_on_an_accepted_face() {
     });
 }
 
-/// An id its peer never declared, and which announced no dictionary, names the dictionary's key on a
-/// link of the `shared` form, which says that the peer holds it, and no key on a link of another
-/// nor from a router, which holds none: a peer that numbers keys of its own gives another key that
-/// id, and one whose declaration was lost is not heard on a key it did not name. The CONTROL is the put on a literal key after it, which every link hears.
-/// Turned red by a dictionary read whatever the link's form (`LinkKeys::reads_by_ids`), or by a
-/// face whose tables do not take the link's report (`FaceRow::follow_link`).
+/// An id its peer never declared names the dictionary's key where the peer's handshake announced
+/// the same dictionary, whatever the link's form and the peer's role, and no key where it announced
+/// none: such a peer numbers keys of its own and gives another key that id, so one whose
+/// declaration was lost is not heard on a key it did not name. The CONTROL is the put on a literal
+/// key after it, which every link hears. Turned red by a dictionary read by the link's form or the
+/// peer's role (`LinkKeys::reads_by_ids`), or by a face whose tables do not take the link's report
+/// (`FaceRow::follow_link`).
 #[test]
 #[cfg(feature = "push")]
-fn an_undeclared_id_names_the_dictionarys_key_only_on_a_link_of_the_shared_form() {
+fn an_undeclared_id_names_the_dictionarys_key_only_where_the_peer_announced_it() {
+    let forms = [
+        KeyWireForm::Shared,
+        KeyWireForm::Declared,
+        KeyWireForm::Literal,
+    ];
+    let peers = [WhatAmI::Client, WhatAmI::Router]
+        .map(|role| [(role, true), (role, false)])
+        .concat();
     each_seed(|seed| {
-        for (form, role, expected) in [
-            (
-                KeyWireForm::Shared,
-                WhatAmI::Client,
-                &["lab/rig/alpha", "lab/mark"][..],
-            ),
-            (KeyWireForm::Shared, WhatAmI::Router, &["lab/mark"]),
-            (KeyWireForm::Declared, WhatAmI::Client, &["lab/mark"]),
-            (KeyWireForm::Literal, WhatAmI::Client, &["lab/mark"]),
-        ] {
+        for (form, (role, announced)) in forms
+            .into_iter()
+            .flat_map(|form| peers.iter().map(move |peer| (form, *peer)))
+        {
+            let expected = match announced {
+                true => &["lab/rig/alpha", "lab/mark"][..],
+                false => &["lab/mark"],
+            };
             let sim = Sim::new(seed);
+            if announced {
+                sim.stand_ins_hold(dictionary());
+            }
             let (listener, endpoint) = listener(&sim, Some(dictionary()), form);
             let heard = hear(&listener, "lab/**", WireKey::literal());
             let at = endpoint
@@ -291,8 +302,63 @@ fn an_undeclared_id_names_the_dictionarys_key_only_on_a_link_of_the_shared_form(
             assert_eq!(
                 *heard.lock().unwrap(),
                 expected,
-                "a link under {form:?} to a {role:?} (seed {seed:#x})"
+                "a link under {form:?} to a {role:?}, announced: {announced} (seed {seed:#x})"
             );
+        }
+    });
+}
+
+/// What a client under `shared` writes on its link for a put of `value` on [`ASKED`] and one on a
+/// key below an entry, each named by its text: the bytes past those of the handshake and what was
+/// settled before, put by put. Its peer holds [`dictionary`] too.
+#[cfg(feature = "push")]
+fn written_for_two_puts(sim: &Sim) -> [Vec<u8>; 2] {
+    let (listener, endpoint) = listener(sim, Some(dictionary()), KeyWireForm::Shared);
+    let heard = hear(&listener, "lab/**", WireKey::literal());
+    sim.record_writes_from(host(3));
+    let client = dialler(sim, &listener, &endpoint);
+    sim.turns_to_rest();
+    let written = || sim.recorded_writes().concat();
+    [ASKED, "lab/rig/gamma"].map(|key| {
+        let (before, count) = (written().len(), heard.lock().unwrap().len());
+        client
+            .publish_on_wire_all(key, &WireKey::literal(), b"value", &remote())
+            .expect("a put the link carries");
+        sim.turns_until("the listener to hear the put", || {
+            heard.lock().unwrap().len() > count
+        });
+        written().split_off(before)
+    })
+}
+
+/// Between two nodes of one dictionary a put under `shared` is one frame of one message, its key
+/// named by the dictionary's id, alone or with the rest of the key: nothing goes ahead of it, and
+/// nothing of the key's text the id says goes with it. Turned red by a link that names keys as
+/// `declared` to a peer that announced its dictionary (`LinkKeys::form`).
+#[test]
+#[cfg(feature = "push")]
+fn a_put_between_two_nodes_of_one_dictionary_is_one_message_by_the_id() {
+    /// A Push in the sender's space, whose key is an id alone, or an id and a rest.
+    const BY_ID: u8 = 0x5d;
+    const WITH_REST: u8 = 0x7d;
+    const PUT: &[u8] = b"\x01\x05value";
+    each_seed(|seed| {
+        let [alone, below] = written_for_two_puts(&Sim::new(seed));
+        let expected = [
+            [&[BY_ID, 41][..], PUT].concat(),
+            [&[WITH_REST, 40, 6][..], &b"/gamma"[..], PUT].concat(),
+        ];
+        for (written, push) in [alone, below].iter().zip(&expected) {
+            // A stream frames each batch by its length in two bytes, and a Frame is its header and
+            // its sequence number ahead of its messages.
+            let [low, high, header, rest @ ..] = written.as_slice() else {
+                panic!("a frame was written: {written:02x?} (seed {seed:#x})");
+            };
+            let batch = usize::from(u16::from_le_bytes([*low, *high]));
+            assert_eq!(batch, written.len() - 2, "one batch: {written:02x?}");
+            assert_eq!(header & 0x1f, 0x05, "a Frame: {written:02x?}");
+            let sn = rest.iter().take_while(|byte| **byte & 0x80 != 0).count() + 1;
+            assert_eq!(rest[sn..], push[..], "{written:02x?} (seed {seed:#x})");
         }
     });
 }
@@ -443,6 +509,7 @@ fn heard_past_an_undeclared_id(
     id: ExprId,
     declared: Option<&'static str>,
 ) -> Vec<String> {
+    sim.stand_ins_hold(dictionary());
     let (listener, endpoint) = listener(sim, Some(dictionary()), KeyWireForm::Shared);
     let heard = hear(&listener, "lab/**", WireKey::literal());
     let at = endpoint
@@ -1064,12 +1131,12 @@ fn omitting_the_key_expressions_opens_under_every_form() {
 
 /// How the reply to a query a peer asks by the dictionary's id 43 and the rest `/x` names its key
 /// on the wire, when the session that answers is opened under `form`: the peer is a stand-in that
-/// records each Response as it arrived, and that declares the id first where the link's form does
-/// not say that it holds the dictionary.
+/// holds the dictionary too and records each Response as it arrived.
 fn reply_key_under(
     sim: &Sim,
     form: KeyWireForm,
 ) -> Vec<(wz_session_core::wire_id::ExprId, Option<String>, bool)> {
+    sim.stand_ins_hold(dictionary());
     let router = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
     let engine = open_keyed(sim, sim.config(), Some(dictionary()), policy_of(form))
         .expect("the session opens");
@@ -1092,9 +1159,6 @@ fn reply_key_under(
             ),
         )
         .expect("the engine has queryables in this build");
-    if form != KeyWireForm::Shared {
-        router.send(Command::DeclareKeyexpr(43, "lab/q"));
-    }
     router.send(Command::QueryById(9, 43, Some("/x")));
     sim.reads_until(&engine, "the peer to hear the reply", || {
         router.seen(|seen| seen.reply_keys.len()) == 1
@@ -1134,6 +1198,7 @@ fn a_link_of_the_shared_form_takes_no_memory_once_it_is_made() {
     use wz_session_core::shared_key_ids::{LinkKeys, ReplyKey};
     let most = SessionLimits::defaults().link_noted_requests();
     let mut keys = LinkKeys::new(Some(dictionary()), KeyWireForm::Shared, most);
+    let _ = keys.admit_peer_ids(dictionary().digest());
     let queries = u32::try_from(most + 3).expect("the build's rows fit in 32 bits");
     let (mut mirrored, mut withheld) = (0, 0);
     let allocations = super::redial_heap::counted(|| {
@@ -1359,11 +1424,14 @@ fn a_dictionary_over_the_configs_limit_is_refused_at_the_open() {
     });
 }
 
-/// The ids of the key expressions a stand-in that announces itself a peer is declared, then told
-/// went, by a session opened under `form` holding [`dictionary`] that holds a key of the
+/// The ids of the key expressions a stand-in that announces itself a peer and holds the dictionary
+/// too, where `held` says so, is declared, then told went, by a session opened under `form` holding [`dictionary`] that holds a key of the
 /// dictionary and then one outside it, and lets go of them in the same order. Answers the ids the
 /// two holds were given and what the stand-in recorded, declared and retracted.
-fn keyexprs_told_under(sim: &Sim, form: KeyWireForm) -> ([u64; 2], Vec<u64>, Vec<u64>) {
+fn keyexprs_told_under(sim: &Sim, form: KeyWireForm, held: bool) -> ([u64; 2], Vec<u64>, Vec<u64>) {
+    if held {
+        sim.stand_ins_hold(dictionary());
+    }
     let router = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
     let engine = open_keyed(sim, sim.config(), Some(dictionary()), policy_of(form))
         .expect("the session opens");
@@ -1392,16 +1460,17 @@ fn keyexprs_told_under(sim: &Sim, form: KeyWireForm) -> ([u64; 2], Vec<u64>, Vec
     (ids, declared, retracted)
 }
 
-/// Under `shared`, a peer holds the dictionary, so a key of it is named by its id alone and its
+/// Under `shared`, to a peer that holds the dictionary, a key of it is named by its id alone and its
 /// declaration and retraction are not sent; a key outside it is declared and retracted as
-/// upstream does. The CONTROL is the declared form, under which both are. Turned red by a session
-/// that tells a peer that holds the dictionary a key of it, or that it went
-/// (`ToldFace::hears`).
+/// upstream does. The CONTROL is the declared form, under which both are, and so are both to a peer
+/// that announced no dictionary, which could not read the id. Turned red by a session that tells a
+/// peer that holds the dictionary a key of it, or that it went (`ToldFace::hears`), or one that
+/// keeps it from a peer that holds none (`LinkKeys::form`).
 #[test]
 fn a_shared_link_declares_and_retracts_only_the_keys_outside_the_dictionary() {
     each_seed(|seed| {
         let ([held, outside], declared, retracted) =
-            keyexprs_told_under(&Sim::new(seed), KeyWireForm::Shared);
+            keyexprs_told_under(&Sim::new(seed), KeyWireForm::Shared, true);
         assert_eq!(
             declared,
             [outside],
@@ -1409,14 +1478,16 @@ fn a_shared_link_declares_and_retracts_only_the_keys_outside_the_dictionary() {
         );
         assert_eq!(retracted, [outside], "nor retracted");
 
-        let ([held, outside], declared, retracted) =
-            keyexprs_told_under(&Sim::new(seed), KeyWireForm::Declared);
-        assert_eq!(
-            declared,
-            [held, outside],
-            "CONTROL: upstream's form declares both"
-        );
-        assert_eq!(retracted, [held, outside]);
+        for (form, holds) in [(KeyWireForm::Declared, true), (KeyWireForm::Shared, false)] {
+            let ([held, outside], declared, retracted) =
+                keyexprs_told_under(&Sim::new(seed), form, holds);
+            assert_eq!(
+                declared,
+                [held, outside],
+                "{form:?} to a peer that holds the dictionary: {holds}"
+            );
+            assert_eq!(retracted, [held, outside], "{form:?}, {holds}");
+        }
     });
 }
 
@@ -1437,6 +1508,9 @@ fn interest_keys_under(
     form: KeyWireForm,
     ask: impl FnOnce(&IpEngine, ExprId),
 ) -> (ExprId, Vec<InterestKey>) {
+    if let Some(ids) = &ids {
+        sim.stand_ins_hold(ids.clone());
+    }
     let router = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
     let engine = open_keyed(sim, sim.config(), ids, policy_of(form)).expect("the session opens");
     let declared = crate::tests::held_mapping(
@@ -1542,6 +1616,9 @@ fn subscriber_named_by(
     form: KeyWireForm,
     naming: RetractionNaming,
 ) -> SubscriberWire {
+    if let Some(ids) = &ids {
+        sim.stand_ins_hold(ids.clone());
+    }
     let mut policy = policy_of(form);
     policy
         .select_retraction_naming(naming)
@@ -1722,8 +1799,7 @@ fn shared_but_at_the_endpoint(form: Option<KeyWireForm>) -> OpenKeyIds {
 
 /// The answer to a peer's CURRENT Interest names a key as its link's key-wire form says, for each
 /// kind of entity, asked entity by entity and as an aggregate on the key: by the dictionary's id
-/// on a link of the `shared` form, and whole where the listener's endpoint is stated `declared`,
-/// whose peer is not taken to hold the dictionary. The CONTROL is a key outside the dictionary,
+/// on a link of the `shared` form, and whole where the listener's endpoint is stated `declared`. The CONTROL is a key outside the dictionary,
 /// whole on both. Turned red by an answer that names each key whole whatever its link's form
 /// (`replay::answer_link`), or by one that names it by the dictionary there.
 #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
@@ -1742,6 +1818,7 @@ fn an_interests_answer_names_its_keys_as_the_links_form_says() {
         ] {
             for kind in AskedKind::EACH {
                 let sim = Sim::new(seed);
+                sim.stand_ins_hold(dictionary());
                 let (listener, endpoint) = listener_under(
                     &sim,
                     shared_but_at_the_endpoint(stated),
