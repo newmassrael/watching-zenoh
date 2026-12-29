@@ -1352,6 +1352,42 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         })
     }
 
+    /// [`Self::hold_send`] that waits for no longer than `wait_ns` (none of it on a place whose
+    /// take never waits): [`Lend::Held`] once that time ran out with another thread holding the
+    /// place, and [`Lend::Empty`] while it holds no parts.
+    // Out of line: a send that finds its place free never enters it.
+    #[cold]
+    #[inline(never)]
+    pub fn hold_send_within(&self, wait_ns: u64) -> Lend<SiteSend<'_, K, P>> {
+        Self::check_order();
+        let Some((mut held, left)) = self.place.hold_place_noted_for(wait_ns) else {
+            return Lend::Held;
+        };
+        if left != 0 {
+            self.carry_out(&mut held, left);
+        }
+        self.lent_send(held)
+    }
+
+    /// The send `held`, a hold of the place just taken with no change left to it, is:
+    /// [`Lend::Empty`], the place let go of, while it holds no parts.
+    #[inline(always)]
+    fn lent_send<'a>(&'a self, mut held: PlaceHold<'a, K, InPlace<P>>) -> Lend<SiteSend<'a, K, P>> {
+        if parts_in(&mut held).is_none() {
+            self.let_go(held);
+            return Lend::Empty;
+        }
+        #[cfg(wz_link_owes)]
+        let mark = self.facts.write_mark();
+        Lend::Lent(SiteSend {
+            site: self,
+            held: ManuallyDrop::new(PlaceHold::keep(held)),
+            _lent: core::marker::PhantomData,
+            #[cfg(wz_link_owes)]
+            mark,
+        })
+    }
+
     /// The end of a send held as a value ([`SiteSend`]): what it wrote told, and its hold, kept as
     /// `held`, let go of.
     ///
@@ -1397,22 +1433,10 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     fn try_hold_send_here(&self) -> Lend<SiteSend<'_, K, P>> {
         Self::check_order();
         // A place found free keeps no change.
-        let Some(mut held) = self.place.try_hold_place() else {
-            return Lend::Held;
-        };
-        if parts_in(&mut held).is_none() {
-            self.let_go(held);
-            return Lend::Empty;
+        match self.place.try_hold_place() {
+            Some(held) => self.lent_send(held),
+            None => Lend::Held,
         }
-        #[cfg(wz_link_owes)]
-        let mark = self.facts.write_mark();
-        Lend::Lent(SiteSend {
-            site: self,
-            held: ManuallyDrop::new(PlaceHold::keep(held)),
-            _lent: core::marker::PhantomData,
-            #[cfg(wz_link_owes)]
-            mark,
-        })
     }
 }
 
