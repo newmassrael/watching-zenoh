@@ -1300,8 +1300,11 @@ pub mod time_base;
 #[cfg(feature = "token-state")]
 pub mod token_state;
 // The names of a setting no reader reads, told to the library's log.
-#[cfg(all(feature = "config-document", feature = "log-sink"))]
+#[cfg(feature = "log-sink")]
 mod told_names;
+// What a config states and the session it opens does not read, told as it opens.
+#[cfg(feature = "log-sink")]
+mod unread_settings;
 // The memory the TLS library's arena lies in, which the program may place before the library
 // starts: wz doors (`zext.h`) of the unstable surface, over `wz-capi-coop`'s `tls`.
 #[cfg(feature = "tls-mbedtls")]

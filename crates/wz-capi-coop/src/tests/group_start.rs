@@ -24,7 +24,7 @@ use wz_session_core::wire_id::{EntityId, RequestNames};
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
 use super::group_wire::{beacon, hand_in, walk_datagram};
 use super::sim::{each_seed, Sim};
-use super::CatchAll;
+use super::{rejoined_after, CatchAll};
 use crate::EngineHold;
 
 /// The key of `member`'s token.
@@ -33,7 +33,8 @@ fn key_of(member: u8) -> String {
 }
 
 /// `count` members that open one after the other, `apart_ms` between two, each beaconing at
-/// `join_ms` and holding a token of its own.
+/// `join_ms`, let go of four beacons after its last, and holding a token of its own. One whose
+/// link of the group is lost joins again 100 ms later.
 fn open_members(
     turns: &Turns,
     network: &Arc<Network>,
@@ -43,7 +44,7 @@ fn open_members(
 ) -> Vec<EngineHold<WorldMember>> {
     (1..=count)
         .map(|member| {
-            let mut config: crate::tests::Stated = member_config(member, GROUP);
+            let mut config = member_config(member, GROUP).under(rejoined_after(100));
             config.groups[0].profile.join_interval_ms = join_ms;
             config.groups[0].profile.lease_ms = join_ms * 4;
             let session = turns
@@ -65,6 +66,12 @@ fn open_members(
 
 /// The keys a liveliness subscriber of `session` with history is told, in order.
 fn watch(session: &WorldMember) -> (EntityRow, Arc<Mutex<Vec<String>>>) {
+    watch_with(session, true)
+}
+
+/// The keys a liveliness subscriber of `session` is told, in order: with those of the tokens that
+/// stand as it is declared where `history`.
+fn watch_with(session: &WorldMember, history: bool) -> (EntityRow, Arc<Mutex<Vec<String>>>) {
     let heard: Arc<Mutex<Vec<String>>> = Arc::default();
     let into = Arc::clone(&heard);
     let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
@@ -75,7 +82,7 @@ fn watch(session: &WorldMember) -> (EntityRow, Arc<Mutex<Vec<String>>>) {
             "demo/alive/**",
             WireKey::literal(),
             None,
-            ListenerAsk::liveliness_subscriber(true, sink),
+            ListenerAsk::liveliness_subscriber(history, sink),
         )
         .expect("the engine has liveliness")
         .id;
@@ -340,5 +347,43 @@ fn a_session_counts_its_entities_from_its_zid_where_it_joins_a_group_alone() {
             .expect("the engine has liveliness");
         let id = session.entity_id_of(token.id).expect("the row stands");
         assert!((1..EARLY).contains(&id), "{id}: a link's session");
+    });
+}
+
+/// A member whose interface went and came back within its lease is heard from another address and
+/// says none of its tokens again of itself: each stands, told neither gone nor alive, past the lease
+/// of the address it left, whether or not its subscriber asked for history, and is told gone as the
+/// member goes. It is so for each time. The CONTROL is the last. Turned red by a member met at
+/// another address read as a second one, whose first is let go of with its tokens
+/// (`MulticastDispatcher::meet_join_seated`), or by tokens in doubt that are not asked for
+/// (`Return::answered`). Run under each seed of `SEEDS`.
+#[test]
+fn a_member_whose_address_went_and_came_keeps_its_tokens() {
+    const JOIN_MS: u64 = 1_000;
+    each_seed(|seed| {
+        for history in [false, true] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let members = open_members(&turns, &network, 2, 0, JOIN_MS);
+            turns.for_ms(JOIN_MS);
+            let (_, heard) = watch_with(&members[0], history);
+            turns.for_ms(JOIN_MS);
+            assert_eq!(heard.lock().unwrap().contains(&key_of(2)), history);
+            heard.lock().unwrap().clear();
+            for time in 1..=2 {
+                network.moves(2);
+                turns.for_ms(12 * JOIN_MS);
+                assert_eq!(network.joins_of(2), 1 + time, "CONTROL: it joined again");
+                assert_eq!(
+                    *heard.lock().unwrap(),
+                    [""; 0],
+                    "time {time}, history {history}"
+                );
+            }
+            SessionDrive::close(&*members[1]);
+            turns.for_ms(JOIN_MS);
+            assert_eq!(*heard.lock().unwrap(), [key_of(2)], "CONTROL: told gone");
+            SessionDrive::close(&*members[0]);
+        }
     });
 }
