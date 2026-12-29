@@ -635,6 +635,125 @@ fn what_two_peers_said_during_a_long_callback_is_handed() {
     });
 }
 
+/// The links of a `udp/` port stand though more came while a callback ran than the port's socket
+/// holds, so the host lost some of each peer's and the next frame of each is numbered past them:
+/// under each value of `reliable-gap-reconnect`, whether or not a peer said its declarations have
+/// ended, as a client never does. What came after the loss is heard, and the peers are not dialled
+/// for again. The CONTROL is the count heard, which the loss leaves short. Turned red by a jump of a
+/// datagram link's numbers read as the link's loss (`drive::refuse_frame`).
+#[cfg(feature = "udp-listen")]
+#[test]
+fn what_a_port_had_no_room_for_ends_no_link_of_its_peers() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::policy::ReliableGapReconnect;
+    use wz_session_core::WhatAmI;
+
+    /// How long the first value's callback takes, far inside every lease.
+    const CALLBACK_MS: u64 = 50;
+    const { assert!(CALLBACK_MS * 10 < ROUTER_LEASE_MS) };
+    const PEERS: usize = 3;
+    /// What each peer sends as the callback runs, and what the socket holds of it all.
+    const EACH: usize = 100;
+    const HELD: usize = 200;
+    const LAST: u8 = 9;
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    each_seed(|seed| {
+        for gap in [
+            ReliableGapReconnect::Off,
+            ReliableGapReconnect::UntilDeclarationsSynced,
+            ReliableGapReconnect::Always,
+        ] {
+            let sim = Sim::new(seed);
+            let config = super::client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .listen(vec![format!("udp/{listener}")]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_reliable_gap_reconnect(gap)
+                .expect("a test build carries every value");
+            let engine = sim
+                .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+                .expect("the session opens");
+            let peers: [StandIn; PEERS] = [(3, 0xc1), (4, 0xc2), (5, 0xc3)].map(|(last, zid)| {
+                let peer = sim.udp_stand_in_dialling(host(last), listener, zid, WhatAmI::Client);
+                sim.reads_until(&engine, "the peer's link", || peer.established());
+                peer
+            });
+            sim.reads_until(&engine, "every link", || engine.faces_up() == PEERS);
+            let taken: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = Arc::clone(&taken);
+            let clock = sim.clock();
+            engine
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            let mut taken = into.lock().unwrap();
+                            taken.push(sample.payload[0]);
+                            if taken.len() == 1 {
+                                clock.advance_ms(CALLBACK_MS);
+                            }
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            let lost: Arc<Mutex<usize>> = Arc::default();
+            let into = Arc::clone(&lost);
+            SessionApi::watch_faces(
+                &*engine,
+                FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
+                    if kind.of_face() && !kind.is_arrival() {
+                        *into.lock().unwrap() += 1;
+                    }
+                })),
+            )
+            .expect("an open session watches its faces");
+            sim.rest(&engine);
+            sim.hold_at_most(listener, HELD);
+            for _ in 0..EACH {
+                for peer in &peers {
+                    peer.push(KEY, &[1]);
+                    peer.turn_alone();
+                }
+            }
+            let handed = |value| {
+                taken
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|it| **it == value)
+                    .count()
+            };
+            sim.reads_until(&engine, "what the socket held", || handed(1) == HELD);
+            for peer in &peers {
+                peer.push(KEY, &[LAST]);
+                peer.turn_alone();
+            }
+            sim.rest(&engine);
+            assert_eq!(
+                (
+                    handed(1),
+                    handed(LAST),
+                    *lost.lock().unwrap(),
+                    engine.faces_up()
+                ),
+                (HELD, PEERS, 0, PEERS),
+                "{gap:?}: heard before and after the loss, links lost and up (seed {seed:#x})"
+            );
+        }
+    });
+}
+
 /// A read asked for one unit of input serves the time of the links it passes over, and ends none
 /// of them at its lease while their input waits unread: two peers' values are each handed in order,
 /// though the callback of one outlasts the lease of the other. CONTROL: once everything is read,
