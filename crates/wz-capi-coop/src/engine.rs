@@ -11499,7 +11499,7 @@ struct GetSend<'a> {
     #[cfg(wz_issue_waits)]
     holds: core::cell::Cell<bool>,
     /// The get's row, once the take that decides it began it.
-    #[cfg(all(wz_issue_waits, wz_request_after_take))]
+    #[cfg(all(wz_issue_waits, any(wz_request_after_take, wz_request_planned)))]
     get: core::cell::Cell<Option<PendingGetHandle>>,
     /// Whether the send waits for its link's room, within the request's own deadline: on the one
     /// link of one thread, where nothing runs beside it, as a put's does (`Session::on_dial`),
@@ -11732,6 +11732,38 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for RequestNow<
         if !no_room {
             <GetSend<'_> as SendTo<C, D>>::told(self.send, at, took);
         }
+    }
+}
+
+/// A get's request as the plan of the take that decides the get tells it to the dial role's one
+/// face: the get's own send, whose issue keeps the get standing while the plan's write waits for
+/// the link's room (`Session::hold_for_the_wait`).
+#[cfg(wz_request_planned)]
+struct PlannedRequest<'r, 'a> {
+    send: &'r GetSend<'a>,
+    on_wait: &'r dyn Fn(),
+}
+
+#[cfg(wz_request_planned)]
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for PlannedRequest<'_, '_> {
+    fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
+        self.send.send_to(actions)
+    }
+
+    fn told(&self, at: usize, took: bool) {
+        <GetSend<'_> as SendTo<C, D>>::told(self.send, at, took);
+    }
+
+    fn to_face(&self, at: usize) -> bool {
+        <GetSend<'_> as SendTo<C, D>>::to_face(self.send, at)
+    }
+
+    fn told_no_link(&self, at: usize) {
+        <GetSend<'_> as SendTo<C, D>>::told_no_link(self.send, at);
+    }
+
+    fn on_wait(&self) {
+        (self.on_wait)();
     }
 }
 
@@ -12193,7 +12225,7 @@ impl<'a> GetSend<'a> {
             cut: core::cell::Cell::new(None),
             #[cfg(wz_issue_waits)]
             holds: core::cell::Cell::new(false),
-            #[cfg(all(wz_issue_waits, wz_request_after_take))]
+            #[cfg(all(wz_issue_waits, any(wz_request_after_take, wz_request_planned)))]
             get: core::cell::Cell::new(None),
             #[cfg(all(wz_one_link, not(wz_in_place)))]
             waits: true,
@@ -22331,7 +22363,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session held: a link another thread takes apart meanwhile is answered by the call, and by the
     /// call alone. Not where the session passes over a link that ends, whose get is taken and told by
     /// its callback; nor of a get that ended before the wait, which was told already.
-    #[cfg(all(wz_issue_waits, wz_request_after_take))]
+    #[cfg(all(wz_issue_waits, any(wz_request_after_take, wz_request_planned)))]
     #[cold]
     #[inline(never)]
     fn hold_for_the_wait(&self, send: &GetSend<'_>) {
@@ -24309,7 +24341,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 cut: core::cell::Cell::new(None),
                 #[cfg(wz_issue_waits)]
                 holds: core::cell::Cell::new(false),
-                #[cfg(all(wz_issue_waits, wz_request_after_take))]
+                #[cfg(all(wz_issue_waits, any(wz_request_after_take, wz_request_planned)))]
                 get: core::cell::Cell::new(None),
                 #[cfg(all(wz_one_link, not(wz_in_place)))]
                 waits: !self.waits_for_no_room(),
@@ -24362,7 +24394,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(wz_request_passes)]
             let message = OwnMsg::Through(&now);
-            #[cfg(not(any(wz_request_passes, wz_request_after_take)))]
+            #[cfg(wz_request_planned)]
+            let on_wait = || self.hold_for_the_wait(&send);
+            #[cfg(wz_request_planned)]
+            let planned_request = PlannedRequest {
+                send: &send,
+                on_wait: &on_wait,
+            };
+            #[cfg(wz_request_planned)]
+            let message = OwnMsg::Through(&planned_request);
+            #[cfg(not(any(wz_request_passes, wz_request_after_take, wz_request_planned)))]
             let message = OwnMsg::Through(&send);
             let decide =
             |core: &mut EngineState<L, C, Abi>,
@@ -24730,7 +24771,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 send.rid.set(rid);
-                #[cfg(all(wz_issue_waits, wz_request_after_take))]
+                #[cfg(all(wz_issue_waits, any(wz_request_after_take, wz_request_planned)))]
                 send.get.set(Some(get));
                 // Noted as their legs are owed, and settled as each link makes of its own (`GetSend::told`).
                 #[cfg(all(feature = "link-report", wz_request_after_take))]

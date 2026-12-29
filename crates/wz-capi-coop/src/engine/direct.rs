@@ -21960,6 +21960,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         pass(false, None, &mut no_room);
+        #[cfg(wz_request_planned)]
+        if let Some(own) = own.filter(|_| !no_room.is_empty()) {
+            super::replay::SendTo::on_wait(own);
+        }
         #[cfg(not(wz_replies_wait))]
         let wait = SendWait::of(false).says_no_leg();
         #[cfg(wz_replies_wait)]
