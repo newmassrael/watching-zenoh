@@ -495,8 +495,9 @@ pub unsafe extern "C" fn zext_history_storage_size(
 /// the hole that the source holding the most waits on is told to the miss listeners and what follows
 /// it is delivered, in order, until there is room. A source whose history is still on its way gives up
 /// its newest samples instead, but for the last. Under `ZEXT_HISTORY_REFUSE_NEW` it is not held and not
-/// delivered, and what is held stays: a sequenced source's sample is then a hole its recovery asks for
-/// again or tells the miss listeners of once given up. Under either, a timestamped source delivers what
+/// delivered, and what is held stays. Under either, what a sequenced source let go of or was refused is
+/// asked of its publisher's cache as the wait ends, with recovery on or off and again while more goes
+/// meanwhile, and the miss listeners are told of what that cache has no more alone. Under either, a timestamped source delivers what
 /// its history's answers bring as they come once the bytes are full, each publisher's in order, and lets
 /// its newest live samples go: those are asked for again as the wait ends, and counted lost where no
 /// answer brings them back.
