@@ -6080,10 +6080,11 @@ mod tests {
 
     /// An endpoint the session goes on without is dialled again past the time its open's retry has,
     /// once each endpoint had its dial within that time: the open answered then, and waits no more.
-    /// Such a dial has the open's own timeout. Told meanwhile that the session does not go on
-    /// without it, it ends the session at the end of its try. The CONTROL is a face whose retry only
-    /// paces its tries, which rests at its end. Turned red by a retry that ends with the time
-    /// (`LinkData::outlasts_open`), by a first round without it, or by a time that is gone for good.
+    /// Such a dial has that time again, or the open's own timeout where the retry states none. Told
+    /// meanwhile that the session does not go on without it, it ends the session at the end of its
+    /// try. The CONTROL is a face whose retry only paces its tries, which rests at its end. Turned
+    /// red by a retry that ends with the time (`LinkData::outlasts_open`), by a round without it
+    /// (`LinkData::dial_end`), or by a time that is gone for good.
     #[test]
     fn an_endpoint_the_session_goes_on_without_is_dialled_past_the_opens_time() {
         let bounded = LinkTimes {
@@ -6104,15 +6105,28 @@ mod tests {
             assert!(link.open_settled());
             assert_eq!(link.input(LinkInput::Tick, 600 * MS).dial(), Some(0));
             link.input(LinkInput::DialPending, 600 * MS);
-            assert_eq!(link.dial_deadline(), Some(1600 * MS));
+            assert_eq!(link.dial_deadline(), Some(850 * MS));
             if ends {
                 assert!(link.end_when_unreached());
-                assert!(link.input(LinkInput::Tick, 1600 * MS).ends_session());
+                assert!(link.input(LinkInput::Tick, 850 * MS).ends_session());
                 continue;
             }
-            assert_eq!(link.input(LinkInput::Tick, 1600 * MS).dial(), Some(1));
-            assert!(link.input(LinkInput::DialRefused, 1600 * MS).backs_off());
+            assert_eq!(link.input(LinkInput::Tick, 850 * MS).dial(), Some(1));
+            assert!(link.input(LinkInput::DialRefused, 850 * MS).backs_off());
         }
+
+        let mut slot = MaybeUninit::uninit();
+        let unstated = LinkTimes {
+            open_retry: OpenRetry::Endless,
+            ..TIMES
+        };
+        let link = made(&mut slot, unstated, 1);
+        link.rest_when_unreached();
+        link.input(LinkInput::Open, 0);
+        assert!(link.input(LinkInput::DialRefused, 0).backs_off());
+        assert_eq!(link.input(LinkInput::Tick, 100 * MS).dial(), Some(0));
+        link.input(LinkInput::DialPending, 100 * MS);
+        assert_eq!(link.dial_deadline(), Some(1100 * MS), "no time stated");
 
         let mut slot = MaybeUninit::uninit();
         let own = made(&mut slot, bounded, 1);
