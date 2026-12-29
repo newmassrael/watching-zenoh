@@ -34,6 +34,8 @@ use crate::drive::{judge_keepalive, keepalive_deadlines};
 use crate::drive::{judge_lease, lease_deadlines, SessionEngine};
 use crate::driver_loop::{EventSink, IterationEvent};
 use crate::due_word::{DUE_READ_ANEW, NO_DUE};
+#[cfg(feature = "reader-never-waits")]
+use crate::link::BoxedLinkDriver;
 use crate::link::SessionRuntime;
 use crate::session_actions::SessionLinkActions;
 use crate::session_timeouts::{HandshakeDeadlineTracker, SessionTimeouts};
