@@ -8375,7 +8375,10 @@ mod row_timers;
 // A group's JOINs and KeepAlives while the callbacks of a read hold its step.
 #[cfg(all(
     wz_group_beside,
-    wz_keeps_between,
+    any(
+        wz_keeps_between,
+        all(feature = "lease-beside-read", feature = "model")
+    ),
     feature = "push",
     feature = "listen",
     feature = "query",

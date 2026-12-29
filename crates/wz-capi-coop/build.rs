@@ -240,6 +240,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_keeps_between)");
     println!("cargo:rustc-check-cfg=cfg(wz_group_beside)");
+    println!("cargo:rustc-check-cfg=cfg(wz_group_rings)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_turns)");
@@ -591,6 +592,15 @@ fn main() {
             || set("CARGO_FEATURE_PACED_WINDOW"))
     {
         println!("cargo:rustc-cfg=wz_group_beside");
+    }
+    // Where the thread that keeps the groups beside the read may find one's place held by a send,
+    // each face's place a lock of its own: that send rings it as it lets go
+    // (`Session::keep_groups_beside`).
+    if set("CARGO_FEATURE_GROUP")
+        && plans
+        && (set("CARGO_FEATURE_LEASE_BESIDE_READ") || set("CARGO_FEATURE_PACED_WINDOW"))
+    {
+        println!("cargo:rustc-cfg=wz_group_rings");
     }
     // The dial role's one face, whose sends hold its own place (on one thread too): a blocking
     // send holds that place and lets go of it, and not of the session's lock, for its wait for the

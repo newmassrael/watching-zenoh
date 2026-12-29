@@ -4684,6 +4684,9 @@ pub(crate) struct Takes {
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).
     pub(crate) keep_alives: core::sync::atomic::AtomicUsize,
+    /// The turns the session's own lease task made (`Session::path_lease_turn`).
+    #[cfg(all(wz_group_rings, feature = "lease-beside-read"))]
+    pub(crate) lease_turns: core::sync::atomic::AtomicUsize,
     /// The waits of a path's receive task for its dispatch task to take in what waited outside
     /// the task's lane (`path_tasks::dispatch`).
     #[cfg(all(feature = "link-dispatch", wz_owners))]
