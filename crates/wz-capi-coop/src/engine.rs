@@ -3435,7 +3435,7 @@ pub struct Session<
         feature = "udp-listen",
         all(wz_leaders, any(feature = "listen", feature = "group"))
     ))]
-    waits_moved: AtomicBool,
+    waits_moved: crate::atomic::portable::AtomicBool,
     /// The place of each face's claim, where a read that leads a pass holds the faces it claimed
     /// until it gives them back (`direct::ClaimRoom`), reserved at the open.
     #[cfg(wz_leaders)]
@@ -18832,7 +18832,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 feature = "udp-listen",
                 all(wz_leaders, any(feature = "listen", feature = "group"))
             ))]
-            addr_of_mut!((*at).waits_moved).write(AtomicBool::new(false));
+            addr_of_mut!((*at).waits_moved).write(crate::atomic::portable::AtomicBool::new(false));
             #[cfg(any(feature = "listen", feature = "group"))]
             addr_of_mut!((*at).quiet).write(direct::SessionQuiet::new());
             #[cfg(wz_leaders)]
