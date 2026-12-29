@@ -119,6 +119,10 @@ READ_SPAWNERS = {
 FORMLESS_SPAWNERS = {
     "scripts/lib/build_inputs.py": "it starts no process: its lists are the commands of builds "
                                    "others made, which it digests, and its selftest's",
+    "scripts/lib/cargo_locks.py": "it asks cargo for the downloads and the resolution of a lock, "
+                                  "which compile nothing",
+    "scripts/lib/test_sets.py": "its list is the command it prints for a hand to run, and a hand's "
+                                "own command is what it starts; a lane runs its checks alone",
     "scripts/lib/windows_crate_test.py": "its one build is what WZ_WIN_TEST asks on a Windows machine, "
                                          "by the hand that asks; a lane runs its selftest alone",
 }
@@ -1063,11 +1067,13 @@ def main(argv: list[str]) -> int:
     findings = unread + judge(found, listed, unnamed, stats["built"])
     print(f"form-coverage: {stats['packages']} package(s), {stats['arms']} arm(s), {stats['forms']} form(s); "
           f"{len(found)} gap(s), {len(listed)} listed; {len(findings)} finding(s)")
+    said = {f"unnamed {lane} {sub.split()[0]} {pkg}": sub for lane, sub, pkg in UNNAMED if not sub.startswith("argv ")}
     for line in findings:
-        print(f"  {line}")
+        # A call no reader names is found by the word it could not read and the file that holds it.
+        call = said.get(line.removeprefix("NEW ").split(":", 1)[0])
+        print(f"  {line}" + (f" -- {call}" if call else ""))
     for line in sorted(listed & {g.line() for g in found}):
         print(f"  listed: {line} -- {stats['why'][line]}")
-    said = {f"unnamed {lane} {sub.split()[0]} {pkg}": sub for lane, sub, pkg in UNNAMED if not sub.startswith("argv ")}
     for line in sorted(listed & unnamed):
         print(f"  listed: {line}" + (f" -- {said[line]}" if line in said else ""))
     return EXIT_FAIL if findings else EXIT_PASS
