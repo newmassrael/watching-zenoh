@@ -343,6 +343,15 @@ impl FaceLegs {
         self.turn.load(Ordering::SeqCst) as u32 == leg.ticket
     }
 
+    /// Whether every leg decided for the face so far was written, none of them aside: what is sent it
+    /// now goes behind each of those decisions. Under the session's lock, as a decision takes a
+    /// ticket.
+    #[cfg(feature = "group")]
+    pub(super) fn written_all(&self) -> bool {
+        self.turn.load(Ordering::SeqCst) == self.next.load(Ordering::Relaxed)
+            && self.aside.load(Ordering::Acquire) == 0
+    }
+
     /// The leg of slot `slot` was written but for `entries`, which its link had no room for: the
     /// leg keeps those and steps out of the face's order, its turn passed on at once, and its
     /// writer writes the rest whenever the link has room, at no turn. A leg that kept its turn

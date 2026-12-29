@@ -3984,7 +3984,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them. A link that took none of the message in that time lets go of it, which the session settles as tx-expiry-keeps-session says, and until it takes a byte again each message behind is offered to it once and waits for nothing; a link that took a part of it and no more is closed, as its peer would read what follows as the rest. The library then links none of the held answers', the kept Requests' or the owed declarations' bodies."
+help = "The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them. A link that took none of the message in that time lets go of it, which the session settles as tx-expiry-keeps-session says, and until it takes a byte again each message behind is offered to it once and waits for nothing; a link that took a part of it and no more is left the rest, which its next send or its KeepAlive writes on first. The library then links none of the held answers', the kept Requests' or the owed declarations' bodies."
 
 [[capability]]
 id = "prepared-group-puts"
@@ -9402,7 +9402,10 @@ wire = "timing"
 help = '''
 How many keepalives a session of the zenoh-pico interface sends in one lease,
 as zenoh-pico's Z_TRANSPORT_LEASE_EXPIRE_FACTOR: whenever the line has been
-idle for the adopted lease divided by this, the session sends one. At least 1.
+idle for the adopted lease divided by this, the session sends one. At least 1,
+and at least 3 where keep-alive-pace is tick: a line sends none in an interval
+it spoke in, so 1 or 2 may leave it silent for its whole lease, and the open
+refuses them.
 The lease is the smaller of the two the peers advertised.
 '''
 
@@ -13725,7 +13728,8 @@ help = '''
 When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end
 of each keep-alive interval the link sent nothing in, as zenoh-pico does, so a
 link that sent just after an interval began is silent for up to two intervals;
-that stays within the peer's lease where the lease holds more than two.
+that stays within the peer's lease where the lease holds more than two, and an
+open refuses a count of keepalives that divides it by two or less.
 after-last-send: one interval after the link last sent anything, as zenoh does,
 so the link is never silent for longer than an interval, whatever the lease's
 division.

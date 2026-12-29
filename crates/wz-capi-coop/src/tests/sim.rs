@@ -680,6 +680,9 @@ struct NetState {
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
     /// in the order it was sent.
     disorder: Option<u64>,
+    /// How many datagrams are carried before the one that is lost ([`Sim::lose_datagram`]).
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    loses: Option<usize>,
     /// The dials planned to answer once the test tells them ([`DialPlan::MadeWhenTold`]) by
     /// their handles, each `true` once told ([`answer_told_dials`]): what a wait on a dial's
     /// answer finds as its room, as a program's link that its report brings up.
@@ -1724,6 +1727,14 @@ impl Net {
         };
         if lost {
             return;
+        }
+        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        {
+            let loses = state.loses;
+            state.loses = loses.and_then(|before| before.checked_sub(1));
+            if loses == Some(0) {
+                return;
+            }
         }
         #[cfg(feature = "query")]
         let rewritten = state.rewritten(bytes);
@@ -4790,6 +4801,19 @@ impl Sim {
         client_config().dial(vec![format!("udp/{STAND_IN_AT}")])
     }
 
+    /// [`Self::config`] over a stream, dialling [`Self::stream_stand_in`]: a link that brings each
+    /// message once, over which a peer that declared nothing and said so holds writes back.
+    #[cfg(feature = "push")]
+    pub(super) fn stream_config(&self) -> crate::tests::Stated {
+        client_config().dial(vec![format!("tcp/{STAND_IN_AT}")])
+    }
+
+    /// The router stand-in [`Self::stream_config`] dials, which holds no subscriber.
+    #[cfg(feature = "push")]
+    pub(super) fn stream_stand_in(&self) -> StandIn {
+        self.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None)
+    }
+
     /// The session `config` opens on the simulated network, on the simulation's clock, its
     /// entropy the seed's. The open's waits turn the world, so a stand-in answers its handshake.
     pub(super) fn open(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
@@ -4905,11 +4929,14 @@ impl Sim {
 
     /// [`Self::open_ip_begun`] on `host`, under `policy`: one node of a world of several, whose
     /// open waits for none of the others.
-    #[cfg(all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
+    #[cfg(any(
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        ),
+        all(feature = "std", feature = "push", feature = "declare")
     ))]
     pub(super) fn open_ip_begun_on(
         &self,
@@ -5983,6 +6010,13 @@ impl Sim {
         self.net.state().disorder = Some(self.seed ^ DISORDER_STREAM);
     }
 
+    /// Lose the datagram sent after `before` others from now on, as a network loses one: taken whole
+    /// by its sender's socket, and neither end told.
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    pub(super) fn lose_datagram(&self, before: usize) {
+        self.net.state().loses = Some(before);
+    }
+
     /// Quiet every wake of the world's stack, as the waits that find them do: what a test that
     /// asserts a wake made after this reads (`Self::woken_wakes`).
     #[cfg(all(
@@ -6728,6 +6762,18 @@ impl Sim {
         self.net.state().rewrites.push((of.to_vec(), into.to_vec()));
     }
 
+    /// The next message on the literal key `key` names it as what follows the key of an id no peer
+    /// declared: what is left of a key whose declaration found no row.
+    #[cfg(feature = "query")]
+    pub(super) fn unname_next(&self, key: &str) {
+        const UNDECLARED: u8 = 77;
+        let named = |id| {
+            let len = u8::try_from(key.len()).expect("a key of a few bytes");
+            [&[id, len], key.as_bytes()].concat()
+        };
+        self.rewrite_next(&named(0), &named(UNDECLARED));
+    }
+
     /// Have `fault` befall one `Fragment` the datagram end at `from` sends: the one it sends after
     /// `before` others from now on.
     #[cfg(all(feature = "push", feature = "listen"))]
@@ -6851,14 +6897,19 @@ impl Sim {
     #[cfg(all(
         feature = "admission-retry",
         feature = "listen",
-        feature = "threads",
         any(
-            all(feature = "push", feature = "model", not(wz_in_place)),
+            feature = "link-facts",
             all(
-                debug_assertions,
-                feature = "query",
-                feature = "queryable",
-                wz_face_places
+                feature = "threads",
+                any(
+                    all(feature = "push", feature = "model", not(wz_in_place)),
+                    all(
+                        debug_assertions,
+                        feature = "query",
+                        feature = "queryable",
+                        wz_face_places
+                    )
+                )
             )
         )
     ))]
@@ -8320,7 +8371,10 @@ impl StandIn {
 
     /// Whether the stand-in's session is open: the handshake it runs with the session under test is
     /// done at its end, so what it is told to send is sent.
-    #[cfg(all(feature = "push", feature = "listen"))]
+    #[cfg(all(
+        feature = "push",
+        any(feature = "listen", all(feature = "std", feature = "declare"))
+    ))]
     pub(super) fn established(&self) -> bool {
         match &*self.inner.link.borrow() {
             StandInLink::Running(running) => running.session.actions.is_established(),

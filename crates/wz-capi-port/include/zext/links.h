@@ -194,7 +194,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * links is still to say it told all it holds, and none otherwise; under link
  * the links of matching within its set, those of its set whose peer is still
  * to say so and each group of the set the filters do not ask; under off every
- * link of its set that is up. The *_unnamed
+ * link of its set that is up. The peer of a link that may lose a declaration
+ * without either end told (udp) is always still to say so. The *_unnamed
  * flags say the same of the links no slot names. The session's own
  * entities are on no link: z_*_get_matching_status counts them. Sized: the
  * whole struct is its base. */
@@ -544,7 +545,9 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * the session's (a group's: its own), a member cap past the group's, a
  * keep_alive, handshake_ms, init_phase_ms, open_phase_ms, first_open_ms or
  * crossing stated for a group or a join_interval_ms, max_members or
- * group_keep_alive for a link, and the program's transport stated for a link of
+ * group_keep_alive for a link, a keep_alive or a group_keep_alive of 1 or 2 where
+ * the session's keep-alive-pace is tick, which leaves a line that lives silent
+ * for its whole lease, and the program's transport stated for a link of
  * a config handed none; a link a statement moves to the system's sockets or to
  * the program's transport is judged as the same locator over that stack is.
  * A session whose links ride both stacks is opened over both, each link on

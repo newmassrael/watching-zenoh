@@ -85,8 +85,8 @@ fn takes(engine: &IpEngine) -> usize {
 fn a_plain_put_through_a_write_filter_takes_the_session_once() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         let filter = filter_on(&engine, "demo/x");
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -141,8 +141,8 @@ fn a_plain_put_through_a_write_filter_takes_the_session_once() {
 #[cfg(feature = "key-matching-listener")]
 pub(super) fn counts_none_of_the_sessions_own(seed: u64) {
     let sim = Sim::new(seed);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open_ip(sim.config());
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip(sim.stream_config());
     let told = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let into = told.clone();
     engine
@@ -226,8 +226,8 @@ fn a_build_without_local_subscriber_counts_none_of_the_sessions_own() {
 fn a_put_with_options_asks_its_filter_under_its_own_take() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         let filter = filter_on(&engine, "demo/x");
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -289,8 +289,8 @@ fn a_put_with_options_asks_its_filter_under_its_own_take() {
 fn a_put_with_no_link_up_is_refused_whatever_its_filter_held_back() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..config
@@ -2408,8 +2408,8 @@ fn a_filtered_put_goes_on_the_key_its_filters_row_keeps() {
 fn a_bare_put_of_a_row_with_no_way_is_answered_with_nothing_taken() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         let filter = filter_on(&engine, "demo/x");
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -2553,8 +2553,8 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
 fn a_plan_is_not_taken_once_a_peer_retracts_what_opened_its_filter() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         let before = plans(&engine);
         for _ in 0..2 {
@@ -2653,8 +2653,8 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
 fn a_put_no_face_decides_is_answered_by_its_filters_word() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         let filter = filter_on(&engine, "demo/x");
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -2701,8 +2701,8 @@ fn open_matching_aggregates_by(
     policy
         .select_aggregate_filter_match(rule)
         .expect("the test build keeps every value of aggregate-filter-match in its domain");
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open_ip_under(sim.config(), policy);
+    let router = sim.stream_stand_in();
+    let engine = sim.open_ip_under(sim.stream_config(), policy);
     (router, engine)
 }
 
@@ -2940,8 +2940,8 @@ fn the_end_of_one_filters_answer_leaves_the_others_open() {
 fn a_put_its_write_filter_holds_back_is_counted() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
         let filter = filter_on(&engine, "demo/x");
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -3077,8 +3077,8 @@ fn a_subscriber_past_the_peers_quota_opens_the_filter_rather_than_lose_the_put()
     }
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().under(limits));
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config().under(limits));
         let held = filter_on(&engine, "demo/held");
         let past = filter_on(&engine, "demo/past");
         sim.reads_until(&engine, "the router to see both Interests", || {
