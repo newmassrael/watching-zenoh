@@ -8638,15 +8638,15 @@
 "wz-capi-pico:tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row:cfa3830e listen-set" = ""
 "wz-capi-pico:tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row:cfa3830e tls-mbedtls" = ""
 
+# A `tls/` endpoint's pre-shared key with TLS 1.2's exchange of a key (`link-tls-psk-legacy-suite`):
+# an endpoint whose `min_tls_version` is 1.2 takes it, which the leg below refuses.
+"wz-capi-pico:tls_config::tests::psk:::0090f755" = "wz-capi-pico|hook|tls_config::tests::psk::|"
+"wz-capi-pico:tls_config::tests::psk:::0090f755 link-tls-psk-legacy-suite" = ""
+
 # A `tls/` endpoint's pre-shared key and identity (`link-tls-psk`): read from the locator alone,
 # at their bounds, and every combination no link is made of refused (`tls_config::tests::psk::`).
 "wz-capi-pico:tls_config::tests::psk:::71cd7497" = "wz-capi-pico|hook|tls_config::tests::psk::|"
 "wz-capi-pico:tls_config::tests::psk:::71cd7497 link-tls-psk" = ""
-
-# The same with TLS 1.2's exchange of a key (`link-tls-psk-legacy-suite`): an endpoint whose
-# `min_tls_version` is 1.2 takes it, which the leg above refuses.
-"wz-capi-pico:tls_config::tests::psk:::78de329e" = "wz-capi-pico|hook|tls_config::tests::psk::|"
-"wz-capi-pico:tls_config::tests::psk:::78de329e link-tls-psk-legacy-suite" = ""
 
 # The TLS library's memory door refuses a null base or no length (Mbed TLS, built as the row
 # that names the link's certificate names).

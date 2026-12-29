@@ -240,6 +240,9 @@ pub(crate) fn app_links<E: wz_session_core::entropy::EntropyHolding + Send + 'st
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 
+/// The group the tests of an open name in its config.
+const A_GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
+
 /// The identity of the advanced publisher the router stands in for, and the key its cache and its
 /// liveliness token share (`<base>/@adv/pub/<zid in hex>/<eid>/_`).
 #[cfg(all(
@@ -8166,7 +8169,7 @@ fn a_group_whose_keepalives_a_tick_spends_the_lease_with_is_refused_at_the_open(
             .select_keep_alive_pace(KeepAlivePace::Tick)
             .expect("every build holds the tick");
         let mut config = client_config().joining(vec![GroupJoin {
-            endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+            endpoint: A_GROUP.to_owned(),
             profile: GroupProfile {
                 lease_ms: 10_000,
                 join_interval_ms: 2_500,
@@ -8226,7 +8229,7 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
             client_config()
                 .with(|config| CoopConfig { ..config })
                 .joining(vec![GroupJoin {
-                    endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+                    endpoint: A_GROUP.to_owned(),
                     profile: GroupProfile {
                         lease_ms: 10_000,
                         join_interval_ms: 2_500,
@@ -8274,7 +8277,7 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
         client_config()
             .with(|config| CoopConfig { ..config })
             .joining(vec![GroupJoin {
-                endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+                endpoint: A_GROUP.to_owned(),
                 profile: GroupProfile {
                     lease_ms: 10_000,
                     join_interval_ms: 2_500,
