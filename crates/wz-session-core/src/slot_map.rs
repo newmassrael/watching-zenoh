@@ -3981,7 +3981,7 @@ impl<'a, K, T, H> Vacant<'a, K, T, H> {
 
     /// The slot, taken at generation `least` or a later one: its row's handle is of no generation
     /// before it.
-    pub(crate) fn from_generation(mut self, least: u16) -> Self {
+    pub(crate) fn at_least_generation(mut self, least: u16) -> Self {
         let RawVacant { marks, handle, .. } = &mut self.raw;
         let place = handle.place();
         if handle.generation() < least {
