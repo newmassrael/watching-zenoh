@@ -4637,8 +4637,7 @@ mod tests {
     /// the chains behind it follow with no number missing. A chain that finds no room for that
     /// end is answered as any message with no room is and changes nothing: no number is taken and
     /// the end is told once still. Turned red by an end told ahead of every chain from there on
-    /// (`PlaceState::chain` that leaves the channel owed), or by a chain that begins on
-    /// the wire before that end.
+    /// (`PlaceState::chain` that leaves the channel owed).
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn the_end_of_a_chain_cut_short_is_told_once_ahead_of_the_next() {
@@ -4665,8 +4664,7 @@ mod tests {
 
     /// The end of a chain cut short is told with no message sent, by the walk that offers what a
     /// place keeps: at the walk that finds room and no other, and the next chain leaves with
-    /// nothing ahead of it. Turned red by a walk that tells it again, or that forgets it where the
-    /// link had no room (`SendPlace::tell_cut_end`).
+    /// nothing ahead of it. Turned red by a walk that leaves it owed (`PlaceState::tell_end`).
     #[cfg(wz_tells_cut)]
     #[test]
     fn the_end_of_a_chain_cut_short_is_told_with_no_message_sent() {
@@ -4694,7 +4692,7 @@ mod tests {
     /// own first fragment, is kept for its sender, and the room its links were promised is owed it.
     /// The end was told, so none is told meanwhile, and the sender back sends the chain from its
     /// first fragment behind it, no number missing. Turned red by an end still owed once it left
-    /// (`PlaceState::chain`), or by a chain given up there.
+    /// (`PlaceState::tell_end`).
     #[cfg(all(wz_chain_to_end, wz_tells_cut))]
     #[test]
     fn a_chain_to_its_end_behind_a_told_end_is_kept_whole() {
