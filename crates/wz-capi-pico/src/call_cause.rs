@@ -267,6 +267,21 @@ pub(crate) fn because(code: ZResult, why: Why) -> ZResult {
     code
 }
 
+/// What an export that answers nothing came to: the reason noted of a refusal of it is no later
+/// call's.
+#[inline(always)]
+pub(crate) fn unanswered(code: ZResult) {
+    #[cold]
+    #[inline(never)]
+    fn let_go() {
+        let _ = NOTED.write([0; WORDS]);
+        write_failure::forget();
+    }
+    if code < 0 {
+        let_go();
+    }
+}
+
 /// What `call`, an export this library calls for a program's call, answers: its failure is not one
 /// of the thread's, and the reason it was refused for is told of the program's call if that answers
 /// the same code. While no call of the process has failed nothing is read of the thread.
@@ -440,6 +455,28 @@ mod tests {
             guarded(|| Z_ERR_TRANSPORT_TX_FAILED);
             assert_eq!(serial(Z_ERR_TRANSPORT_TX_FAILED), 3);
             assert_eq!(last().why, Why::of(LinkCauseKind::Other));
+        });
+    }
+
+    /// The reason of a refusal no export answers, a drop's, is told of no later call. The CONTROL is
+    /// one answered, told of the call that answers its code. Turned red by a drop's reason left
+    /// noted.
+    #[test]
+    fn the_reason_of_a_drop_is_no_later_calls() {
+        in_callback(|| {
+            let state = Why::of(LinkCauseKind::WrongState);
+            let refused = || because(Z_ERR_TRANSPORT_TX_FAILED, state);
+            unanswered(refused());
+            guarded(|| Z_ERR_TRANSPORT_TX_FAILED);
+            assert_eq!(last().why, Why::of(LinkCauseKind::Other));
+            refused();
+            unanswered(Z_OK);
+            guarded(|| Z_ERR_TRANSPORT_TX_FAILED);
+            assert_eq!(
+                last().why,
+                state,
+                "CONTROL: a drop that was refused nothing"
+            );
         });
     }
 
