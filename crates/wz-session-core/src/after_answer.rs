@@ -1542,8 +1542,14 @@ mod tests {
         let second = take(&mut waits, None).expect("over, and its turn");
         waits.end_run(second, false);
         assert_eq!(ran.each_ref().map(Cell::get), [1, 1]);
-        assert!(take(&mut waits, None).is_none() && waits.is_empty());
+        assert!(take(&mut waits, None).is_none(), "its place is free");
         assert_eq!(keep(&mut waits, &nodes[1], (0, 9)), Ok(()));
+        let given = waits
+            .queries
+            .iter()
+            .map(|query| query.rid)
+            .collect::<Vec<_>>();
+        assert_eq!(given, [7, 9], "CONTROL: in that place");
         assert!(take(&mut waits, None).is_none(), "another query's end");
         assert_eq!(ran[1].get(), 1);
     }
