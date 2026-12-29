@@ -1805,7 +1805,7 @@ fn open_error(error: OpenError, scope: OpenScope) -> zenoh_result::Error {
         // it (`zenoh/src/net/runtime/orchestrator.rs` @ `bail!("timeout")`).
         (
             OpenError::Unreachable(EndpointRefusal {
-                why: Refusal::NoNodeFound | Refusal::ScoutNotSent,
+                why: Refusal::NoNodeFound | Refusal::ScoutNotSent | Refusal::ScoutSocketsLost,
                 ..
             }),
             _,
@@ -2341,7 +2341,11 @@ mod tests {
             reached_none.starts_with("Unable to connect to any of [tcp/10.0.0.1:7447]"),
             "CONTROL: {reached_none}"
         );
-        for none in [Refusal::NoNodeFound, Refusal::ScoutNotSent] {
+        for none in [
+            Refusal::NoNodeFound,
+            Refusal::ScoutNotSent,
+            Refusal::ScoutSocketsLost,
+        ] {
             let found_none = open_error(unreachable(none), scope(None)).to_string();
             assert!(found_none.starts_with("timeout"), "{none:?}: {found_none}");
         }

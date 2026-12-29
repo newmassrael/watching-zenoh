@@ -106,6 +106,10 @@ pub enum Refusal {
     /// host to ask for one: no socket opened, or none sent it. No node was asked, so this says
     /// nothing of the nodes there are.
     ScoutNotSent,
+    /// The endpoints to dial were to be those of the node a lookup finds, and every socket its
+    /// Scout left by failed before a node answered. An answer had no socket to come in by, so this
+    /// says nothing of the nodes there are.
+    ScoutSocketsLost,
     /// The link was lost and the session dials no endpoint again.
     LinkLost,
     /// The endpoint is one to listen on, and this build does not listen.
@@ -201,6 +205,7 @@ impl Refusal {
             Refusal::NoAnswerInTime => "no_answer_in_time",
             Refusal::NoNodeFound => "no_node_found",
             Refusal::ScoutNotSent => "scout_not_sent",
+            Refusal::ScoutSocketsLost => "scout_sockets_lost",
             Refusal::LinkLost => "link_lost",
             Refusal::ListeningNotBuilt => "listening_not_built",
             Refusal::GroupsNotBuilt => "groups_not_built",
@@ -328,6 +333,9 @@ impl core::fmt::Display for Refusal {
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
             Refusal::ScoutNotSent => f.write_str("no Scout could be sent to look for a node"),
+            Refusal::ScoutSocketsLost => {
+                f.write_str("the scouting's sockets failed before a node answered")
+            }
             Refusal::LinkLost => f.write_str("the link was lost"),
             Refusal::ListeningNotBuilt => f.write_str("listening is not built"),
             Refusal::GroupsNotBuilt => f.write_str("joining a group is not built"),
@@ -569,6 +577,10 @@ mod tests {
             "endpoint 0 to dial: no Scout could be sent to look for a node"
         );
         assert_eq!(
+            EndpointRefusal::new(EndpointAt::Dial(0), Refusal::ScoutSocketsLost).to_string(),
+            "endpoint 0 to dial: the scouting's sockets failed before a node answered"
+        );
+        assert_eq!(
             EndpointRefusal::new(
                 EndpointAt::Dial(0),
                 Refusal::HandshakeEnded(HandshakeLoss::Unanswered)
@@ -651,6 +663,7 @@ mod tests {
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
             Refusal::ScoutNotSent,
+            Refusal::ScoutSocketsLost,
             Refusal::LinkLost,
             Refusal::ListeningNotBuilt,
             Refusal::GroupsNotBuilt,
