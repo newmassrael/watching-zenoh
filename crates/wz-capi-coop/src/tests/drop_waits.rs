@@ -206,6 +206,30 @@ fn a_peer_that_stopped_holds_the_caller_once_and_loses_its_own_share() {
     });
 }
 
+/// The first put lost on a peer that takes nothing is the one that waited for it, for a put's whole
+/// wait, be the puts of one frame or of several and whatever a put behind another send's wait is
+/// answered. Turned red by a put refused before it waited, or by a wait answered as sent.
+#[test]
+fn the_first_put_lost_on_a_peer_that_stopped_waited_its_whole_wait() {
+    each_seed(|seed| {
+        for held_drop in [HeldDrop::WaitThenTell, HeldDrop::DropAtOnce] {
+            for size in [PUT, LONG] {
+                let case = format!("seed {seed:#x}, {size} bytes, {held_drop:?}");
+                let world = World::under(seed, WAIT_US, held_drop);
+                world.sim.fill_stack_of(world.slow_at, None);
+                let held_us = (1..=MOST)
+                    .map(|_| world.held_us_of(size))
+                    .find(|_| world.lost() != 0)
+                    .expect("CONTROL: the full link loses one");
+                assert!(
+                    (WAIT_US..=WAIT_US + LOOK_US).contains(&held_us),
+                    "{case}: held {held_us} us"
+                );
+            }
+        }
+    });
+}
+
 /// A peer that reads slower than it is put to, 100 kB in each second, and whose host tells of room as
 /// it read a lump, is waited for once for each message it reads: from a put given up on it to the next
 /// that waits for it the peer reads as many bytes as the longest of the messages put to it, be they of
