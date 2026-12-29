@@ -243,6 +243,136 @@ fn a_datagram_socket_is_placed_as_its_endpoint_states() {
     assert!(listened(LOOPBACK, "udp/127.0.0.1:0#iface=wz-no-such-if0").is_err());
 }
 
+/// A socket on every address, once asked, tells with each datagram the address of the host it was
+/// sent to, in either family, whatever address the host would answer from; before it is asked it
+/// tells none (the CONTROL). Turned red by a receive that passes over what the host's control
+/// messages say, or an ask of another family's option. Needs the host's IPv6 loopback.
+#[cfg(all(
+    feature = "host-multicast",
+    not(feature = "session-slot"),
+    any(target_os = "linux", windows)
+))]
+#[test]
+fn a_socket_on_every_address_tells_where_each_datagram_was_sent() {
+    let v4 = |last| IpAddr::V4(Ipv4Addr::new(127, 0, 0, last));
+    let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let everywhere_v4 = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+    let everywhere_v6 = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
+    for (everywhere, near, reached) in [
+        (everywhere_v4, LOOPBACK, vec![v4(1), v4(2)]),
+        (everywhere_v6, LOOPBACK_V6, vec![v6]),
+    ] {
+        let mut port = host::UdpSocket::bind(SocketAddr::new(everywhere, 0)).expect("a port");
+        let near = host::UdpSocket::bind(near).expect("a sender");
+        let told = |port: &mut host::UdpSocket, to: IpAddr| {
+            let to = SocketAddr::new(to, port.local().port());
+            near.send_to(to, b"x").expect("the loopback takes it");
+            let got = received(port, &mut [0u8; 8]);
+            assert_eq!((got.len, got.from), (1, near.local()));
+            got.to.address()
+        };
+        assert_eq!(told(&mut port, reached[0]), None, "CONTROL: before it asks");
+        port.tell_destinations();
+        for to in reached {
+            assert_eq!(told(&mut port, to), Some(to));
+        }
+    }
+}
+
+/// A socket on every address sends from the address of the host it is told to, in either family,
+/// also one the host's routes would not answer from; told none, its datagram leaves from the
+/// route's (the CONTROL). One told to leave from an address the host does not hold is lost alone.
+/// Turned red by a send that leaves the source to the routes, or states it in the other family's
+/// message. Needs the host's IPv6 loopback.
+#[cfg(all(
+    feature = "host-multicast",
+    not(feature = "session-slot"),
+    any(target_os = "linux", windows)
+))]
+#[test]
+fn a_socket_on_every_address_sends_from_the_one_it_is_told() {
+    use wz_runtime_coop::datagram_loss::DatagramLoss;
+    let v4 = |net, last| IpAddr::V4(Ipv4Addr::new(127, net, 0, last));
+    let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let elsewhere_v4 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let elsewhere_v6 = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1));
+    let families = [
+        (LOOPBACK, vec![v4(77, 5), v4(0, 1)], elsewhere_v4),
+        (LOOPBACK_V6, vec![v6], elsewhere_v6),
+    ];
+    for (near, owns, elsewhere) in families {
+        let everywhere = match near {
+            SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        };
+        let port = host::UdpSocket::bind(SocketAddr::new(everywhere, 0)).expect("a port");
+        let mut near = host::UdpSocket::bind(near).expect("a peer");
+        let from = |own| SocketAddr::new(own, port.local().port());
+        let to = near.local();
+        port.send_to(to, b"x").expect("the loopback takes it");
+        let routed = received(&mut near, &mut [0u8; 8]).from;
+        assert_eq!(routed, from(to.ip()), "CONTROL: told no source");
+        for own in owns {
+            port.send_from(own, to, b"told")
+                .expect("the loopback takes it");
+            let got = received(&mut near, &mut [0u8; 8]);
+            assert_eq!((got.len, got.from), (4, from(own)));
+        }
+        let refused = port
+            .send_from(elsewhere, to, b"x")
+            .expect_err("no address of the host");
+        assert_eq!(
+            host::UdpSocket::lost_datagram(&refused),
+            Some(DatagramLoss::Refused),
+            "{refused:?}"
+        );
+    }
+}
+
+/// A datagram sent to a broadcast address reached this host at its own address on that network,
+/// which its answer leaves from. Turned red by a receive that tells the broadcast address, which
+/// no datagram leaves from.
+#[cfg(all(
+    feature = "host-multicast",
+    not(feature = "session-slot"),
+    target_os = "linux"
+))]
+#[test]
+fn a_broadcast_datagram_is_told_as_reaching_the_hosts_own_address() {
+    let everywhere = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+    let mut port = host::UdpSocket::bind(everywhere).expect("a port");
+    port.tell_destinations();
+    let sender = std::net::UdpSocket::bind(LOOPBACK).expect("a sender");
+    sender.set_broadcast(true).expect("the option");
+    let everyone = (Ipv4Addr::new(127, 255, 255, 255), port.local().port());
+    sender
+        .send_to(b"x", everyone)
+        .expect("the loopback takes it");
+    let got = received(&mut port, &mut [0u8; 8]);
+    assert_eq!(got.to.address(), Some(LOOPBACK.ip()));
+}
+
+/// A dial's socket, bound on every address of the host, names its end by the one its datagrams
+/// leave from, which its peer sees them come from. Turned red by a dial that leaves it on every
+/// address, or one that asks its host nothing where it does not connect. Needs the host's IPv6
+/// loopback.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn a_dialled_socket_names_the_address_its_datagrams_leave_from() {
+    use wz_runtime_coop::udp_link::dialled_socket;
+    let everywhere = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+    for at in [LOOPBACK, LOOPBACK_V6] {
+        let mut peer = host::UdpSocket::bind(at).expect("a peer");
+        let near =
+            dialled_socket::<host::UdpSocket>(&(), everywhere, peer.local()).expect("a dial");
+        near.send_to(peer.local(), b"x")
+            .expect("the loopback takes it");
+        let seen = received(&mut peer, &mut [0u8; 8]).from;
+        assert_eq!(near.local_toward(peer.local()), seen);
+        assert_eq!(seen.ip(), at.ip(), "CONTROL: the loopback");
+    }
+}
+
 /// A dialled socket is connected to its peer: it is handed the peer's datagram and not a
 /// stranger's, which the kernel drops. A port unreachable the peer's host answers once the
 /// peer takes no more is no failure: the receive that meets it reads nothing, and the send that

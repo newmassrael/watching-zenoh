@@ -28,6 +28,27 @@ fn at(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
 }
 
+/// A datagram its stack refused alone is told as no room to send where that is why, whatever number
+/// the stack said it by, and as the number is read for any other loss; one with no number is told
+/// as such. Turned red by a want of room told by the number alone, which no table reads as one.
+#[cfg(feature = "call-cause")]
+#[test]
+fn a_datagram_refused_alone_is_told_by_its_loss_and_its_number() {
+    use wz_session_core::link::LinkCause;
+    let room = |native| LinkCause::new(LinkCauseKind::SendRoom, native);
+    assert_eq!(refused_for(DatagramLoss::NoRoom, Some(105)), room(105));
+    assert_eq!(refused_for(DatagramLoss::NoRoom, None), room(0));
+    for loss in [DatagramLoss::Oversize, DatagramLoss::Refused] {
+        for code in [90, 101, 113] {
+            assert_eq!(refused_for(loss, Some(code)), LinkCause::of_os_error(code));
+        }
+        assert_eq!(
+            refused_for(loss, None),
+            LinkCause::new(LinkCauseKind::Other, 0)
+        );
+    }
+}
+
 /// A stream socket that writes down every call it is asked and how often it is dropped, and
 /// answers each read with its own mark.
 struct Probe {
@@ -213,6 +234,11 @@ impl DatagramSocket for Port {
             0 => Err(Broken),
             mark => Ok(mark % 2 == 1),
         }
+    }
+
+    #[cfg(feature = "dtls")]
+    fn unsealed_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+        wz_session_core::link::LostCause::PeerClosed
     }
 
     fn lost_cause_of(_: &Broken) -> Option<wz_session_core::link::LostCause> {
@@ -442,7 +468,14 @@ fn a_datagram_socket_says_whether_it_is_sealed_and_a_stream_is_made() {
     let stream = ErasedSocket::<Place>::stream(Probe::new("s", 4, &journal, &drops)).expect(HELD);
     assert_eq!(under_way.sealed(), Ok(false));
     assert_eq!(made.sealed(), Ok(true));
-    assert!(failed.sealed().is_err());
+    assert_eq!(
+        failed.sealed(),
+        Err(SocketFault {
+            lost: Some(wz_session_core::link::LostCause::PeerClosed),
+            lost_datagram: None,
+        }),
+        "why its own layer was not made, which ends no link that stands"
+    );
     assert_eq!(stream.sealed(), Ok(true));
     assert_eq!(
         *journal.borrow(),

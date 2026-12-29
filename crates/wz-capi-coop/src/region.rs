@@ -18,6 +18,8 @@
 //! reference to the whole would cover them too. Each field is projected from the pointer alone.
 //!
 
+#[cfg(wz_rows_apart)]
+use core::mem::MaybeUninit;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 use wz_capi_port::EngineCallbacks;
@@ -82,20 +84,48 @@ unsafe impl<T: Sync> Sync for RegionField<T> {}
 /// The state of a session of the build's shape: see the module documentation. The engine's record
 /// of each face, `Rec`, lies in the place of the face's row, so the region's size is the one its
 /// engine's record gives it. Each field's value is dropped by its handle, and none by the region.
-/// Laid out as declared (`repr(C)`), the key space's state first: every key the session makes is
-/// taken there, within a short displacement of the region whatever the registry beside it holds. The
-/// registry last: its tables keep places for as many rows as the limits hold, which an open leaves
-/// unwritten, and ahead of the places an open writes they would put those on a page of their own.
+/// Laid out as declared (`repr(C)`), the registry last: its tables keep places for as many rows as
+/// the limits hold, which an open leaves unwritten, and ahead of the places an open writes they would
+/// put those on a page of their own.
 #[repr(C)]
 pub struct StateRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
-    keys: KeyHead,
-    /// The values the state owns and its tasks reach by handles: its planes and its declaration
-    /// watches, written by the open (`StatePlaces`), none of them laid out over rows here.
-    places: StatePlaces<Rec, Abi>,
+    ahead: Ahead<Rec, Abi>,
+    /// What nothing writes, so that the registry starts a page ([`TO_THE_PAGE`]).
+    #[cfg(wz_rows_apart)]
+    to_the_page: [MaybeUninit<u8>; TO_THE_PAGE],
     registry: RegistryRegion<Rec, Abi>,
 }
 
-// SAFETY: the registry's region, the places and the key space's state are `ZeroEmpty`.
+/// The bytes from the end of what lies ahead of the registry to the next page of the session's
+/// block. The end of what lies ahead is the seats of the faces' changes, as many as the build's
+/// limits make them, which the open leaves unwritten: from the registry on it writes one run of
+/// fields, the engine's and the arena's rows after it, which takes a page more where it starts
+/// inside one. Counted for the port's callbacks, the ones a session is built of.
+#[cfg(wz_rows_apart)]
+const TO_THE_PAGE: usize = {
+    type Ported = Ahead<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>;
+    let end = crate::image::state_from::<Ported>() + core::mem::size_of::<Ported>();
+    end.next_multiple_of(wz_host_sync::pages::ALIGN) - end
+};
+
+/// What lies ahead of the registry, laid out as declared (`repr(C)`), the key space's state first:
+/// every key the session makes is taken there, within a short displacement of the region whatever the
+/// registry past it holds. The sets of the rows told next, where they lie apart from the tables: a row
+/// told first writes their first words on the page the open wrote the key space's state on, and those
+/// no row reaches part none of the fields the open writes from the registry on.
+#[repr(C)]
+struct Ahead<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
+    keys: KeyHead,
+    /// The sets of the rows told and gone, which the registry's tables reach by a handle.
+    #[cfg(all(wz_rows_apart, not(wz_told_at_once)))]
+    row_sets: wz_session_core::session_tables::told::RowSets,
+    /// The values the state owns and its tasks reach by handles: its planes and its declaration
+    /// watches, written by the open (`StatePlaces`), none of them laid out over rows here.
+    places: StatePlaces<Rec, Abi>,
+}
+
+// SAFETY: the registry's region, the places, the rows' sets and the key space's state are
+// `ZeroEmpty`; what lies between is a `MaybeUninit`.
 unsafe impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> ZeroEmpty
     for StateRegion<Rec, Abi>
 {
@@ -128,7 +158,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StateRegio
         // are the caller's, as above.
         let keys = unsafe {
             KeyHead::space_at(
-                NonNull::new_unchecked(addr_of_mut!((*at).keys)),
+                NonNull::new_unchecked(addr_of_mut!((*at).ahead.keys)),
                 blocks,
                 limits.key_arena_bytes(),
                 limits.max_keyexpr_bytes_held(),
@@ -136,8 +166,17 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StateRegio
         };
         // SAFETY: the registry of the caller's region, zeroed, which nothing else reaches and which
         // neither moves nor is given back while its half stands; the key space stays where it lies
-        // for as long as the tables do; the rows are the caller's, as `open` asks them.
-        unsafe { RegistryRegion::open(Self::registry_at(region), keys, rows) };
+        // for as long as the tables do; the rows are the caller's, as `open` asks them. The rows' sets
+        // are the caller's region's too, a field of their own that the tables alone reach.
+        unsafe {
+            RegistryRegion::open(
+                Self::registry_at(region),
+                keys,
+                #[cfg(all(wz_rows_apart, not(wz_told_at_once)))]
+                NonNull::new_unchecked(addr_of_mut!((*at).ahead.row_sets)),
+                rows,
+            )
+        };
         keys
     }
 
@@ -151,6 +190,15 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StateRegio
         unsafe { NonNull::new_unchecked(addr_of_mut!((*region.as_ptr()).registry)) }
     }
 
+    /// How far into a region its registry lies.
+    #[cfg(all(test, feature = "std", wz_rows_apart))]
+    pub(crate) const REGISTRY_AT: usize = core::mem::offset_of!(Self, registry);
+
+    /// How far into a region the places of the state's own values lie.
+    #[cfg(all(test, feature = "std", wz_rows_apart, feature = "connectivity"))]
+    pub(crate) const PLACES_AT: usize =
+        core::mem::offset_of!(Self, ahead) + core::mem::offset_of!(Ahead<Rec, Abi>, places);
+
     /// Where the places of the state's own values in the region at `region` lie.
     ///
     /// # Safety
@@ -158,6 +206,6 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StateRegio
     pub(crate) unsafe fn places_at(region: NonNull<Self>) -> NonNull<StatePlaces<Rec, Abi>> {
         // SAFETY: the caller's contract: a field of a region that lies at a pointer that is not
         // null is not null either.
-        unsafe { NonNull::new_unchecked(addr_of_mut!((*region.as_ptr()).places)) }
+        unsafe { NonNull::new_unchecked(addr_of_mut!((*region.as_ptr()).ahead.places)) }
     }
 }

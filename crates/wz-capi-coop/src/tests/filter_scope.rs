@@ -1013,7 +1013,6 @@ fn under_link_a_group_the_filters_do_not_ask_opens_no_face_beside_it() {
     });
 }
 
-/// The groups: members of one in-memory group, stepped by the turns of [`Turns`].
 /// A session a link of which states a rule of its own for the write filters
 /// (`wz_session_core::link_settings::LinkWriteFilter`).
 #[cfg(feature = "link-write-filter")]
@@ -1344,6 +1343,7 @@ mod by_link {
     }
 }
 
+/// The groups: members of one in-memory group, stepped by the turns of [`Turns`].
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod groups {
     use std::sync::Arc;

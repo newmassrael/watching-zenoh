@@ -814,11 +814,13 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * the samples in them move to where the rest has room, made the same way, and
  * a put under way there that the rest has no room for goes out unkept. A
  * cache within its share loses no sample to another's put or to a
- * declaration. One that has let its own go to keep to its share, and holds more than
- * seven eighths of it, may let one more of its own go for its own put where
- * the free room lies in pieces, and for a declaration's the cache that keeps the
- * most may, where it holds as much of its share. A sample longer than its cache's share, while
- * the others are within theirs, is sent and not kept, and the log is told. The
+ * declaration. Where the free room lies in pieces a put moves no more samples
+ * to join them than its own length asks, so it takes no longer as more are
+ * kept: past that its cache lets its own oldest go, or the put is sent and not
+ * kept. For a declaration the cache that keeps the most may let its oldest go,
+ * where it holds more than seven eighths of its share. A sample longer than its
+ * cache's share, while the others are within theirs, is sent and not kept, and
+ * the log is told. The
  * room of a put still under way is counted in no cache's share until it ends.
  * A program can lend a cache bytes of its own instead, sized for that
  * publisher's depth, and choose what a full cache does with a new sample.
@@ -861,7 +863,9 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * one, past max_samples or the bytes. ZEXT_HISTORY_REFUSE_NEW keeps every
  * sample it holds: a put or delete it could keep only by letting one go
  * (max_samples kept, or its bytes full) is refused before anything is sent
- * or numbered, with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. */
+ * or numbered, with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. So is one that finds the
+ * free bytes in more pieces than one put joins; they are joined further for
+ * the next. */
 typedef uint8_t zext_history_overflow_t;
 #define ZEXT_HISTORY_EVICT_OLDEST ((zext_history_overflow_t)0) /* a full cache
                                                          lets its oldest go */
