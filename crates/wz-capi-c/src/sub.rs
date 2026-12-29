@@ -472,8 +472,8 @@ pub(crate) unsafe fn declare_subscriber_delivered(
 ///
 /// # Safety
 /// `session` must be a valid loaned session; `key_expr` must be a valid loaned
-/// keyexpr; `callback` must be a valid moved closure. `options` is accepted for
-/// ABI compatibility and ignored, as for [`z_declare_subscriber`].
+/// keyexpr; `callback` must be a valid moved closure; `options` must be null or
+/// a valid options struct, read as [`z_declare_subscriber`] reads it.
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_background_subscriber(
     session: *const z_loaned_session_t,
