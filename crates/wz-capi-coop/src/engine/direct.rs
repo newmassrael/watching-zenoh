@@ -26870,7 +26870,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// says while it lies there, and as its row was told of it once it went. A write that met the
     /// loss, or the read that did, ends the wait for the link's room before the look that carries out
     /// the link's end tells the row.
-    #[cfg(feature = "call-cause")]
+    #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
     #[cold]
     #[inline(never)]
     pub(super) fn lost_at(&self, at: usize) -> Option<wz_session_core::link::LinkCause> {
@@ -26890,13 +26890,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn note_refusing_links(&self) {
         use wz_session_core::write_failure;
         write_failure::forget();
-        let refused = write_failure::refusal();
         for face in self.direct.iter() {
-            if let Some(cause) = self.lost_at(face.at()) {
-                self.note_link_at(face.at(), cause);
+            let at = face.at();
+            let stands = self.live().and_then(|core| {
+                self.of_waited_link(&core.0, at, |link| {
+                    if !link.sends_open() {
+                        link.note_send_failed(wz_session_core::link::LinkCauseKind::Other);
+                    }
+                })
+            });
+            // A link that went is told as its row was told of its end.
+            if let (None, Some(ended)) = (stands, self.end_at(at)) {
+                self.note_link_at(at, ended);
             }
         }
-        if let Some(refused) = refused.filter(|_| !write_failure::noted()) {
+        if let (false, Some(refused)) = (write_failure::noted(), write_failure::refusal()) {
             write_failure::on_link(None, refused);
         }
     }
