@@ -2000,7 +2000,7 @@ impl<'r, 'cfg> OpenReading<'r, 'cfg> {
     /// [`read_asked`] has a question about ([`asks_at_open`]). It is made where it is to lie, and
     /// what is asked after it is answered there, so no answer lies in a frame of the reading.
     #[inline(always)]
-    pub(crate) fn unasked(
+    fn unasked(
         open: &'r OpenConfig<'cfg>,
         endpoints: &'r mut ReadEndpoints<'cfg>,
         zid: Option<SessionZid>,

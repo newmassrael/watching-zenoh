@@ -22,7 +22,7 @@ use crate::config::{
     SCOUTING_TIMEOUT_KEY, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
     Z_CONFIG_SESSION_ZID_KEY,
 };
-use crate::session::{names_no_link, OpenReading};
+use crate::session::{names_no_link, OpenConfig, OpenReading, ReadEndpoints};
 use crate::told_names::Told;
 
 /// pico `Z_CONFIG_SCOUTING_WHAT_KEY`, which a build without scouting has no name of.
@@ -183,7 +183,16 @@ const READ_BY_A_LISTENER: u32 = key_bit(crate::config::Z_CONFIG_LISTEN_TIMEOUT_K
 /// A config as its open read it, for the judgement of its keys.
 struct Read<'r, 'cfg> {
     cfg: &'r ConfigState,
-    reading: &'r OpenReading<'r, 'cfg>,
+    open: &'r OpenConfig<'cfg>,
+    /// What a build with a TLS link judges its keys by.
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    endpoints: &'r ReadEndpoints<'cfg>,
+    /// Whether the open scouts for its node.
+    scouts: bool,
 }
 
 impl Read<'_, '_> {
@@ -191,15 +200,15 @@ impl Read<'_, '_> {
     fn keys_read(&self) -> u32 {
         let mut read = READ_BY_ALL;
         // A session that names a link scouts for none, which is what `false` asks.
-        if names_no_link(self.cfg, self.reading.open)
+        if names_no_link(self.cfg, self.open)
             || self.cfg.get(MULTICAST_SCOUTING_KEY) == Some("false")
         {
             read |= key_bit(MULTICAST_SCOUTING_KEY);
         }
         for (reads, keys) in [
-            (self.reading.scouts, READ_BY_A_SCOUT),
-            (self.reading.open.dials() != 0, READ_BY_A_DIAL),
-            (self.reading.open.listen.is_some(), READ_BY_A_LISTENER),
+            (self.scouts, READ_BY_A_SCOUT),
+            (self.open.dials() != 0, READ_BY_A_DIAL),
+            (self.open.listen.is_some(), READ_BY_A_LISTENER),
         ] {
             if reads {
                 read |= keys;
@@ -226,12 +235,7 @@ impl Read<'_, '_> {
         feature = "transport-link-quic"
     ))]
     fn tls_keys_read(&self, tells: bool) -> u16 {
-        crate::tls_config::session_keys_read(
-            self.cfg,
-            self.reading.open,
-            self.reading.endpoints,
-            tells,
-        )
+        crate::tls_config::session_keys_read(self.cfg, self.open, self.endpoints, tells)
     }
 
     /// Whether `key` is one of `read`, or the limits' own, which a build that reads it alone admits.
@@ -267,7 +271,7 @@ impl Read<'_, '_> {
     /// a peer whatever its mode says (`crate::session::open_config`).
     fn is_peer_for_its_listener(&self) -> bool {
         let mode = self.cfg.get(Z_CONFIG_MODE_KEY);
-        self.reading.open.listen.is_some() && mode.is_some_and(|mode| mode != "peer")
+        self.open.listen.is_some() && mode.is_some_and(|mode| mode != "peer")
     }
 }
 
@@ -278,7 +282,17 @@ pub(crate) fn tell(cfg: &ConfigState, reading: &OpenReading<'_, '_>) {
     #[cfg(feature = "config-document")]
     crate::protections::unread(cfg, reading.open)
         .tell("z_open: the config's document states what this session does not read: ");
-    let read = Read { cfg, reading };
+    let read = Read {
+        cfg,
+        open: reading.open,
+        #[cfg(any(
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls",
+            feature = "transport-link-quic"
+        ))]
+        endpoints: reading.endpoints,
+        scouts: reading.scouts,
+    };
     read.tell_unread_keys();
     if read.is_peer_for_its_listener() {
         wz_session_core::diag_warn!(
@@ -348,7 +362,6 @@ pub(crate) fn tell_task_attributes(door: &str) {
 mod tests {
     use super::*;
     use crate::result::Z_OK;
-    use crate::session::ReadEndpoints;
     use alloc::vec::Vec;
 
     fn config(keys: &[(u8, &str)]) -> ConfigState {
@@ -364,12 +377,16 @@ mod tests {
         let open = crate::session::open_config(cfg).expect("a mode pico reads");
         let mut endpoints = ReadEndpoints::unread();
         endpoints.fill(&open, None, false);
-        let mut reading = OpenReading::unasked(&open, &mut endpoints, None, cfg.policies.policy());
-        reading.scouts =
-            names_no_link(cfg, &open) && cfg.get(MULTICAST_SCOUTING_KEY) != Some("false");
         let read = Read {
             cfg,
-            reading: &reading,
+            open: &open,
+            #[cfg(any(
+                feature = "tls-mbedtls",
+                feature = "transport-link-tls",
+                feature = "transport-link-quic"
+            ))]
+            endpoints: &endpoints,
+            scouts: names_no_link(cfg, &open) && cfg.get(MULTICAST_SCOUTING_KEY) != Some("false"),
         };
         let heard = read.keys_read();
         let held = cfg.entries.keys();
