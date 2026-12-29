@@ -68,6 +68,8 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use wz_host_sync::atomic::AtomicUsize as RcCount;
 
 use wz_platform::os::{condvar_in, mutex_in, Condvar, Mutex};
+#[cfg(feature = "multi-thread")]
+use wz_platform::sync::Lock;
 
 use crate::abi::TakeFacts;
 use crate::bytes::NoRoom;
@@ -687,13 +689,32 @@ const _: () = assert!(align_of::<crate::abi::Cell<()>>() > CHANNEL_ELEMENT);
 /// The bytes the block of an element a channel holds has at least, whose cell is `cell` bytes: its
 /// handle and the word behind that.
 pub(crate) const fn channel_element_bytes(cell: usize) -> usize {
-    let least = 2 * size_of::<*mut u8>();
+    let least = size_of::<[*mut u8; 2]>();
     if cell > least {
         cell
     } else {
         least
     }
 }
+
+// On a target of any width that word is one no reader of the element gives another meaning: padding
+// in a query and a reply, whose cells are the handle alone, and in a sample one of the key words this
+// crate leaves alone, before the payload a program reads.
+const _: () = {
+    use core::mem::offset_of;
+    const WORD: usize = size_of::<*mut u8>();
+    const BOTH: usize = channel_element_bytes(0);
+    #[cfg(feature = "queryable")]
+    assert!(offset_of!(crate::query::z_owned_query_t, _pad) == WORD);
+    #[cfg(feature = "queryable")]
+    assert!(size_of::<crate::query::z_owned_query_t>() >= BOTH);
+    #[cfg(feature = "query")]
+    assert!(offset_of!(crate::get::z_owned_reply_t, _pad) == WORD);
+    #[cfg(feature = "query")]
+    assert!(size_of::<crate::get::z_owned_reply_t>() >= BOTH);
+    assert!(offset_of!(crate::pubsub::SampleCell, shape) == WORD);
+    assert!(offset_of!(crate::pubsub::SampleShape, payload) >= WORD);
+};
 
 /// A take of a lent element refused for want of memory or room (`crate::abi::element_take_into`),
 /// kept for the channel the empty element is handed to next: zenoh-pico's channel macro takes the
@@ -835,7 +856,7 @@ unsafe fn settle_refused_take(
             return None;
         }
         Settled::Closed => (0, Z_RES_CHANNEL_CLOSED),
-        Settled::Lost(gone) => (gone, refused.code),
+        Settled::Lost(gone, code) => (gone, code),
     };
     tell_lost(gone);
     if let Some(free) = free_f {
@@ -2319,35 +2340,89 @@ mod refused_take_tests {
     }
 
     /// Each element of zenoh-pico's channels says its own refused take, in the word behind its null
-    /// handle and in no other of its block, and an empty one that was not refused says none. Turned
-    /// red by a number two of them leave, or one read as another's.
+    /// handle and in no other of its block, wherever the block is copied to, and an empty one that
+    /// was not refused says none. To the program it is an empty element all the while: its check is
+    /// false and its drop lets go of nothing, and one made null again says no refusal. Turned red by
+    /// a number two of them leave, one read as another's, or a mark in the handle's own word.
     #[test]
     fn each_channel_element_says_its_own_refused_take() {
-        let check = |of: ChannelElement, facts: &'static TakeFacts| {
-            let mut lent: usize = 7;
-            let from = core::ptr::from_mut(&mut lent).cast::<u8>();
-            let mut block = [0usize; 32];
-            let at = block.as_mut_ptr().cast::<u8>();
-            // SAFETY: a block of this frame longer than any of these elements.
-            unsafe {
-                assert!(RefusedTake::of(at).is_none(), "an empty element");
-                RefusedTake::leave_in(at, from, of, facts);
-                let refused = RefusedTake::of(at).expect("a refused take");
-                assert_eq!(refused.src, from);
-                assert_eq!(refused.dst, at);
-                assert_eq!(refused.facts.size, facts.size);
-            }
-            assert_eq!(block[0], 0);
-            assert!(block[2..].iter().all(|word| *word == 0));
-        };
-        check(
-            ChannelElement::Sample,
-            &crate::pubsub::z_owned_sample_t::TAKE,
+        macro_rules! check {
+            ($of:ident, $Owned:path, $null:path, $check:path, $mv:path, $drop:path) => {{
+                let mut lent: usize = 7;
+                let from = core::ptr::from_mut(&mut lent).cast::<u8>();
+                let mut block = [0usize; 32];
+                let at = block.as_mut_ptr().cast::<u8>();
+                // SAFETY: blocks of this frame, zeroed and longer than the element.
+                unsafe {
+                    assert!(RefusedTake::of(at).is_none(), "an empty element");
+                    RefusedTake::leave_in(at, from, ChannelElement::$of, &<$Owned>::TAKE);
+                    let mut copied = block;
+                    for at in [at, copied.as_mut_ptr().cast::<u8>()] {
+                        let refused = RefusedTake::of(at).expect("a refused take");
+                        assert_eq!(refused.src, from);
+                        assert_eq!(refused.dst, at);
+                        assert_eq!(refused.facts.size, size_of::<$Owned>());
+                    }
+                    assert_eq!(block[0], 0);
+                    assert!(block[2..].iter().all(|word| *word == 0));
+
+                    let owned = &mut *at.cast::<$Owned>();
+                    assert!(!$check(owned), "an empty element to the program");
+                    $drop($mv(owned));
+                    assert!(!$check(owned), "still one once dropped");
+                    let owned = &mut *copied.as_mut_ptr().cast::<$Owned>();
+                    $null(owned);
+                    assert!(RefusedTake::of(core::ptr::from_mut(owned).cast()).is_none());
+                }
+                assert_eq!(lent, 7, "what lent it is as it was");
+            }};
+        }
+        check!(
+            Sample,
+            crate::pubsub::z_owned_sample_t,
+            crate::pubsub::z_internal_sample_null,
+            crate::pubsub::z_internal_sample_check,
+            crate::pubsub::z_sample_move,
+            crate::pubsub::z_sample_drop
         );
         #[cfg(feature = "queryable")]
-        check(ChannelElement::Query, &crate::query::z_owned_query_t::TAKE);
+        check!(
+            Query,
+            crate::query::z_owned_query_t,
+            crate::query::z_internal_query_null,
+            crate::query::z_internal_query_check,
+            crate::query::z_query_move,
+            crate::query::z_query_drop
+        );
         #[cfg(feature = "query")]
-        check(ChannelElement::Reply, &crate::get::z_owned_reply_t::TAKE);
+        check!(
+            Reply,
+            crate::get::z_owned_reply_t,
+            crate::get::z_internal_reply_null,
+            crate::get::z_internal_reply_check,
+            crate::get::z_reply_move,
+            crate::get::z_reply_drop
+        );
+    }
+
+    /// A refused element copied to another place and pushed from there is known as it is where it
+    /// was made. Turned red by a refusal kept by the address the take wrote it at.
+    #[test]
+    fn a_refused_element_pushed_from_another_place_is_known() {
+        let mut ring = core::mem::MaybeUninit::<_z_ring_mt_t>::uninit();
+        // SAFETY: a ring of this frame, and elements of the kinds the functions above take.
+        unsafe {
+            assert_eq!(_z_ring_mt_init(ring.as_mut_ptr(), 2), Z_OK);
+            let at = ring.as_mut_ptr().cast::<c_void>();
+            let mut lent: usize = 7;
+            let made = Box::from_raw(taken(&mut lent, &REFUSES));
+            let moved = Box::into_raw(Box::new(*made));
+            drop(made);
+            let sent = _z_ring_mt_push(moved.cast_const().cast(), at, Some(release));
+            assert_eq!(sent, Z_ERR_SYSTEM_OUT_OF_MEMORY);
+            assert_eq!(next(_z_ring_mt_try_pull, at), Err(Z_RES_CHANNEL_NODATA));
+            _z_ring_mt_clear(ring.as_mut_ptr(), Some(release));
+        }
     }
 
     /// A program's own refused take, whose element it never pushes, is no push's: an element made
