@@ -738,6 +738,12 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         if !admitted {
             if !read_for.actions.link_has_row() {
                 *to_engine = Some(crate::session_fsm_unicast::SessionFsmUnicastEvent::FramingError);
+                // The Close says INVALID, which a frame the peer built wrong is closed with too.
+                crate::diag_warn!(
+                    target: crate::diag::LINK_TARGET,
+                    "a link is refused in its handshake: the session holds as many links as it \
+                     has room for"
+                );
                 return DriverLoopOutcome::LinkNoRoom;
             }
             // The machine stays where it awaits the OpenSyn, under the deadline it has there: the
@@ -846,8 +852,8 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
 /// smaller batch), and the patch is judged first: zenoh-pico judges it last and answers its open by
 /// the last it refused (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `if (iam._body._init._patch <= ism._body._init._patch) {`). An Init of either side is then
-/// refused whose stated batch this session's Open does not fit in, which zenoh-pico would find as
-/// it sends that Open, past those checks.
+/// refused whose stated batch holds no session (`SessionLinkActions::peer_batch_holds_session`),
+/// a refusal neither upstream makes.
 ///
 /// The sizes end the attempt with INVALID and the patch with GENERIC, the reasons zenoh gives a
 /// resolution (`io/zenoh-transport/src/unicast/establishment/open.rs` @
@@ -873,7 +879,7 @@ fn refused_init<R: SessionRuntime, T: TimeSource>(
         && !actions.init_ack_caps_acceptable(init.s.map(|s| (s.sn_res, s.batch_size)))
     {
         (E::FramingError, DriverLoopOutcome::InitAckCapsRejected)
-    } else if !actions.peer_takes_open(init) {
+    } else if !actions.peer_batch_holds_session(init) {
         (E::FramingError, DriverLoopOutcome::InitBatchTooSmall)
     } else {
         return None;
@@ -1538,6 +1544,7 @@ pub fn dispatch_datagram_in<
         Some(batch) => (batch.as_slice(), UnitFrame::default()),
         None => (unit, frame),
     };
+    let mut received_ms = now_ms;
     let path = dispatch_units(
         unit,
         &mut reader.resume,
@@ -1547,9 +1554,9 @@ pub fn dispatch_datagram_in<
             let step = UnitStep {
                 resume,
                 may_stop: kept,
-                received_ms: now_ms,
+                received_ms,
             };
-            dispatch_unit(
+            let read = dispatch_unit(
                 unit,
                 frame,
                 step,
@@ -1557,7 +1564,14 @@ pub fn dispatch_datagram_in<
                 &mut *engine,
                 &mut *stage,
                 on_event,
-            )
+            );
+            // A control message stamps its receipt by a reading of its own, later than the
+            // datagram's: a `Frame` behind it is stamped no earlier.
+            if read.0 == DatagramPath::Control {
+                core::hint::cold_path();
+                received_ms = received_ms.max(read_for.actions.clock.now_monotonic_ms());
+            }
+            read
         },
     );
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
@@ -1999,6 +2013,15 @@ where
     {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
+    if leaves_answer(
+        step.may_stop,
+        more,
+        rejoin.staged(reliable, priority),
+        unit.len().saturating_sub(payload_at),
+        on_event,
+    ) {
+        return (DatagramPath::FragmentInPlace, 0, true);
+    }
     let carried = unit.len().saturating_sub(payload_at);
     let missing = match admit_fragment(read_for, engine, &head, carried, step.received_ms, on_event)
     {
@@ -2181,10 +2204,10 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         wz_frame_admission
     ))]
     if decided.is_none() && matches!(outcome, DriverLoopOutcome::LinkRefused) {
-        crate::driver_loop::EventSink::sends(
+        refuse_link(
+            read_for.actions,
+            engine,
             &mut crate::face_read::walk::Around(&mut *on_event),
-            true,
-            crate::thin_call::Step::new(&mut || read_for.actions.refuse_link()),
         );
     }
     if let Some(event) = decided {
@@ -2751,6 +2774,25 @@ fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
     }
 }
 
+/// [`leaves_last_fragment`] of an answer to a get the host has no place for
+/// ([`EventSink::leaves_answer`](crate::driver_loop::EventSink::leaves_answer)): what its chain holds
+/// says what it answers, so it is asked of no other message.
+#[cfg(feature = "reassembly")]
+fn leaves_answer<F: crate::driver_loop::EventSink + ?Sized>(
+    may_stop: bool,
+    more: bool,
+    staged: &[u8],
+    last: usize,
+    on_event: &mut F,
+) -> bool {
+    may_stop
+        && !more
+        && staged
+            .first()
+            .is_some_and(|header| crate::network_message::answers(*header))
+        && on_event.leaves_answer(staged, staged.len().saturating_add(last))
+}
+
 /// The admissible `Fragment` at the front of a unit, staged into its chain's
 /// slot from where it lies ([`dispatch_datagram_reassembling`]).
 // Cold and out of line: a datagram's unit is a Frame on the traffic's path, and inlined the stage
@@ -2856,6 +2898,15 @@ where
             on_event,
         )
     {
+        return (DatagramPath::FragmentInPlace, 0, true);
+    }
+    if leaves_answer(
+        may_stop,
+        more,
+        reasm.staged(&plan),
+        fragment.payload.len(),
+        on_event,
+    ) {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
     // The copying `Fragment` arm's two gates, in its order.
@@ -3134,6 +3185,36 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     false
 }
 
+/// Refuse a link its node's admission did not take ([`SessionLinkActions::refuse_link`]), what it
+/// writes made under `sink`'s hold of the link's sends, and end its session where this side ends
+/// the link.
+#[cfg(all(
+    feature = "link-admission",
+    target_has_atomic = "ptr",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    wz_frame_admission
+))]
+#[cold]
+#[inline(never)]
+fn refuse_link<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    sink: &mut dyn crate::driver_loop::EventSink,
+) {
+    let mut ends = false;
+    sink.sends(
+        true,
+        crate::thin_call::Step::new(&mut || ends = actions.refuse_link()),
+    );
+    if ends {
+        step_session(
+            engine,
+            crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
+            sink,
+        );
+    }
+}
+
 /// Ask the node again of an acceptor's link that waited for a dial of the node to end
 /// ([`crate::link_admission::LinkAdmission::waits`]), and answer the OpenSyn it holds: with the
 /// OpenAck the machine sends on it, or refused as the read of the OpenSyn refuses one
@@ -3172,10 +3253,7 @@ fn answer_link_that_waited<R: SessionRuntime, T: TimeSource>(
     } else if actions.link_waits() {
         return false;
     } else {
-        sink.sends(
-            true,
-            crate::thin_call::Step::new(&mut || actions.refuse_link()),
-        );
+        refuse_link(actions, engine, sink);
         DriverLoopOutcome::LinkRefused
     };
     sink.event(crate::driver_loop::IterationEvent::Poll(&outcome));
@@ -3543,6 +3621,47 @@ pub fn lease_wake_deadline<R: SessionRuntime, T: TimeSource>(
     lease_deadlines(actions).map(LeaseDeadlines::wake)
 }
 
+/// Count the peer of `actions`' link heard at `now_ms` where its lease ends by then and
+/// `unread` finds that this node holds input of the link it has not read: the silence such a lease
+/// would end is this node's own. For a driver that is about to hand the link its time without its
+/// input, or whose link can read none of it now; a lease with time left asks nothing of the link.
+pub fn hear_unread<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    now_ms: u64,
+    unread: impl FnOnce() -> bool,
+) {
+    if lease_wake_deadline(actions).is_some_and(|due_ms| now_ms >= due_ms) && unread() {
+        actions.stamp_rx_activity_at(now_ms);
+    }
+}
+
+/// How long after a look at a lease that found nothing to judge it by the next one is made
+/// ([`put_off_lease`]), in milliseconds: long enough that a link looked at so for long costs its
+/// reader little, and short beside any lease.
+const LEASE_LOOK_MS: u64 = 10;
+
+/// Put the judgement of a lease of `actions`' link that has ended by `now_ms` off to a next look
+/// (`LEASE_LOOK_MS`), the peer not counted heard: for a driver that cannot tell now whether the
+/// peer was silent (`untold`), as its link could not read what may wait. A link looked at again once
+/// it could read ends at that look where nothing of its peer's waited, and not a lease later. A
+/// lease with time left is left as it is, `untold` not asked.
+pub fn put_off_lease<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    now_ms: u64,
+    untold: impl FnOnce() -> bool,
+) {
+    if lease_deadlines(actions).is_some_and(|deadlines| now_ms >= deadlines.expiry) && untold() {
+        // The receipt whose lease ends at the next look, which no stamp the lease ended by is past:
+        // the expiry counts from the end of the stamp's millisecond.
+        let window_ms = actions.adopted_lease_ms().saturating_add(1);
+        actions.link.note_received_at(
+            now_ms
+                .saturating_add(LEASE_LOOK_MS)
+                .saturating_sub(window_ms),
+        );
+    }
+}
+
 /// What a link's lease is judged by, read from the link's stamps once: the lease's own
 /// expiry and, where the build keeps it, the end of the watch of the peer's initial declarations.
 /// The wake ([`lease_wake_deadline`]) and the judgement ([`judge_lease`]) read the same value.
@@ -3724,8 +3843,7 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     // Under `after-last-send` the due counts from the line's last send, and is taken by that word.
     #[cfg(feature = "carries-keep-alive-after-send")]
     let (tick, line) = if after_send {
-        let sent = actions.link.tx.sent_word();
-        (sent, later_word(established, sent))
+        last_speech(actions, established)
     } else {
         (tick, line)
     };
@@ -3886,6 +4004,62 @@ fn paces_after_last_send<R: SessionRuntime, T: TimeSource>(
         actions.params.policy.keep_alive_pace(),
         crate::policy::KeepAlivePace::AfterLastSend
     )
+}
+
+/// The words of when `actions`' line last spoke, for a keep-alive paced after its last send: the
+/// one a judge takes the due by (`LinkTx::take_sent_due`), and the later of it and
+/// `established`, the word of the establishment, which the due counts from.
+#[cfg(feature = "carries-keep-alive-after-send")]
+#[inline]
+fn last_speech<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    established: u64,
+) -> (u64, u64) {
+    let sent = actions.link.tx.sent_word();
+    (sent, crate::session_actions::later_word(established, sent))
+}
+
+/// End the keep-alive tick of the group `actions` sends on, due by `now_ms`, by the rule a link's
+/// keep-alive goes by (`take_keepalive_due`), its holder holding what the group's sends are made
+/// under: when the group's keep-alive is due next. Under `tick` a KeepAlive leaves where the group
+/// was silent in the tick, and the next ends at `next_ms`, which the group's step counted; under
+/// `after-last-send` one leaves where the group was silent for `interval_ms`, and the next is due
+/// that long after its last send. One the socket has no room for is not owed: the next tick finds
+/// the group as quiet.
+#[cfg(all(feature = "transport-keepalive", feature = "session-multicast"))]
+pub fn end_group_tick<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    now_ms: u64,
+    interval_ms: u64,
+    next_ms: u64,
+) -> u64 {
+    let keep_alive = || {
+        let _ = actions.send_keep_alive(&mut crate::driver_loop::Unread);
+    };
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    if paces_after_last_send(actions) {
+        let read = || {
+            let (tick, line) = last_speech(actions, actions.link.established_word());
+            let due_ms = crate::session_actions::word_stamp(line)
+                .map_or(now_ms, |spoke_ms| spoke_ms.saturating_add(interval_ms));
+            let read = KeepaliveDeadlines {
+                link: Some(due_ms),
+                #[cfg(feature = "link-wire-reports")]
+                companion: None,
+                tick,
+                interval_ms,
+            };
+            (read, due_ms)
+        };
+        let (deadlines, due_ms) = read();
+        if take_keepalive_due(actions, &deadlines, due_ms, now_ms) {
+            keep_alive();
+        }
+        return read().1;
+    }
+    let _ = (now_ms, interval_ms);
+    let _ = actions.link.tx.transmitted.end_tick(keep_alive);
+    next_ms
 }
 
 /// Take the keep-alive of `actions`' link due at `due_ms`, by the deadlines `read` it was
@@ -4750,6 +4924,59 @@ mod long_request_tests {
             assert!(!leaves_long_request(kept, more, staged, 9, &mut host));
         }
         assert_eq!(host.asked, [5, 4], "none of them asked of");
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "reassembly",
+    feature = "codec-push",
+    feature = "codec-declare",
+    feature = "codec-response"
+))]
+mod left_answer_tests {
+    use super::leaves_answer;
+    use crate::driver_loop::{EventSink, IterationEvent};
+    use wz_codecs::wire_const::{FLAG_N_DECLARE_I, N_MID_DECLARE, N_MID_PUSH, N_MID_RESPONSE};
+
+    /// A host with no place for an answer, which notes what it was asked of.
+    #[derive(Default)]
+    struct NoPlace(std::vec::Vec<(std::vec::Vec<u8>, usize)>);
+
+    impl EventSink for NoPlace {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+            self.0.push((head.to_vec(), wire));
+            true
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    /// The host is asked of the last fragment of an answer in a unit its link keeps, with what the
+    /// chain holds and the whole length: of a Response, and of a Declare made for an Interest. Of no
+    /// other message, no fragment before the last, no chain that begins with it, and no unit the link
+    /// does not keep. Turned red by a Push asked of, or a length that leaves out the last fragment.
+    #[test]
+    fn a_host_is_asked_of_an_answers_last_fragment_alone() {
+        let response = [N_MID_RESPONSE | 0x20, 1, 2];
+        let token = [N_MID_DECLARE | FLAG_N_DECLARE_I, 7];
+        let mut host = NoPlace::default();
+        assert!(leaves_answer(true, false, &response, 5, &mut host));
+        assert!(leaves_answer(true, false, &token, 1, &mut host));
+        let asked = [(response.to_vec(), 8), (token.to_vec(), 3)];
+        assert_eq!(host.0, asked);
+        for (kept, more, staged) in [
+            (true, false, &[N_MID_PUSH, 1, 2][..]),
+            (true, false, &[N_MID_DECLARE, 1]),
+            (true, true, &response),
+            (true, false, &[]),
+            (false, false, &response),
+        ] {
+            assert!(!leaves_answer(kept, more, staged, 9, &mut host));
+        }
+        assert_eq!(host.0, asked, "none of them asked of");
     }
 }
 

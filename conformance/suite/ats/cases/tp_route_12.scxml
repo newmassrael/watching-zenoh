@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-ROUTE-12 (purposes/network): a router declares to a face the several queryables of its other faces
+  on one key expression as one, complete, at the smallest distance of those that are.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_route_12"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_route_12_configuration.scxml"
+              as="Configuration"/>
+</scxml>

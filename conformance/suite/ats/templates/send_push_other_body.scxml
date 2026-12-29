@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The octets of a batch of one Frame of the reliable channel, of the sequence number 2, that holds one
+  Push on a/b, whose body is of the id 0x6, that of no body, and is otherwise the Put of the payload
+  `refused`. No codec writes that id.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_push_other_body"
+       sce:type="bytes[1024]">
+  <sce:specific value="110025023d0003612f62060772656675736564"/>
+</scxml>

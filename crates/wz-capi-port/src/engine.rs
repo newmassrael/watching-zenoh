@@ -32,7 +32,6 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PlainPutParams;
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom};
-use wz_session_core::reply_sink::DeadlineTold;
 use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_tables::{KeyHolds, KeyexprRef};
 use wz_session_core::session_zid::SessionZid;
@@ -179,9 +178,6 @@ pub enum GetOf<'a> {
     Tokens {
         /// How long the get stands, in milliseconds: `0` is the platform default, never none.
         timeout_ms: u32,
-        /// How a get its timeout ended is told: by zenoh's timeout reply before its end, or by
-        /// its end alone.
-        told: DeadlineTold,
         /// The one node whose link the tokens are asked on, as a query's
         /// (`QueryAsk::target_peer`); `None` for every link.
         #[cfg(feature = "addressed-tokens")]
@@ -195,10 +191,9 @@ impl GetOf<'_> {
     pub const TOKENS_NAME_A_NODE: bool = cfg!(feature = "addressed-tokens");
 
     /// The tokens alive on the key, asked on every link the order names.
-    pub const fn tokens(timeout_ms: u32, told: DeadlineTold) -> Self {
+    pub const fn tokens(timeout_ms: u32) -> Self {
         Self::Tokens {
             timeout_ms,
-            told,
             #[cfg(feature = "addressed-tokens")]
             target_peer: None,
         }
@@ -440,9 +435,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     ///
     /// The record of the filter keeps `keyexpr` and holds the declaration `wire` names, as a
     /// subscriber's record holds its key's, until the filter is undeclared: the entity keeps no
-    /// copy of its key and lends it from the record, as the declaration answers it with the id
-    /// ([`Declared::key`]), its text and the declaration the record holds that the key is named
-    /// by, when it holds one. The caller holds that declaration through the call; a count with no
+    /// copy of its key and lends it from the record ([`Self::filter_key_loan`]), its text and the
+    /// declaration the record holds that the key is named by, when it holds one. The caller holds that declaration through the call; a count with no
     /// room for the record refuses the filter ([`Refusal::KeyHoldsFull`]).
     ///
     /// The record keeps `schema` too, the schema of the encoding the filter's entity is declared
@@ -724,6 +718,61 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         &self,
         _row: crate::QueryRow,
         _node: core::ptr::NonNull<crate::AfterAnswer>,
+    ) -> Result<(), crate::AfterRefused> {
+        Err(crate::AfterRefused::Over)
+    }
+
+    /// Have `node` stand for the link the query `row` names came by
+    /// ([`AfterLink`](crate::AfterLink)): while it does, the puts through the write filter `filter` left to
+    /// the node (`WriteAsks::left_to_nodes`) pass that link over, and one its run makes goes there alone and answers
+    /// `FanoutError::ComesBack` where the link has no room, for which the node runs again. It runs once
+    /// the answer is over as well, whenever [`Self::link_again`] asks, and a last time as its link goes.
+    /// Refused, as [`AfterRefused::NoLink`](crate::AfterRefused::NoLink) for a query no link the
+    /// session puts on brought, nothing stands. The provided answer is that, of an engine that passes no
+    /// link over.
+    ///
+    /// # Safety
+    /// `node` was handed to this engine alone, and stands, unmoved, until its last run is over or it was
+    /// let go of ([`Self::let_go_of_link`], `AfterLink::let_go_here`).
+    #[cfg(feature = "replay-cache")]
+    unsafe fn after_answer_link(
+        &self,
+        _row: crate::QueryRow,
+        _node: core::ptr::NonNull<crate::AfterLink>,
+        _filter: crate::FilterId,
+    ) -> Result<(), crate::AfterRefused> {
+        Err(crate::AfterRefused::NoLink)
+    }
+
+    /// Have `node`, kept by [`Self::after_answer_link`], run once more: on this thread before this
+    /// returns, or by whoever runs it now, or once its link has the room it waits for. Refused as
+    /// [`AfterRefused::Over`](crate::AfterRefused::Over) where it stands no more, the provided answer.
+    #[cfg(feature = "replay-cache")]
+    fn link_again(
+        &self,
+        _node: core::ptr::NonNull<crate::AfterLink>,
+    ) -> Result<(), crate::AfterRefused> {
+        Err(crate::AfterRefused::Over)
+    }
+
+    /// The word of the calling thread as the engine names the one a node's run is on, which
+    /// `AfterLink::let_go_here` asks: zero, the provided answer, of an engine that runs none.
+    #[cfg(feature = "replay-cache")]
+    fn run_thread() -> usize
+    where
+        Self: Sized,
+    {
+        0
+    }
+
+    /// Let go of `node`, kept by [`Self::after_answer_link`], from outside its run: the puts its program
+    /// gave up (`AfterLink::give_up`) are lost on its link. Refused as
+    /// [`AfterRefused::Runs`](crate::AfterRefused::Runs) while another thread is in its run, and as
+    /// [`AfterRefused::Over`](crate::AfterRefused::Over) where it stands no more, the provided answer.
+    #[cfg(feature = "replay-cache")]
+    fn let_go_of_link(
+        &self,
+        _node: core::ptr::NonNull<crate::AfterLink>,
     ) -> Result<(), crate::AfterRefused> {
         Err(crate::AfterRefused::Over)
     }
@@ -1018,6 +1067,31 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         false
     }
 
+    /// Whether the session reaches no other node now, so a get asks none, and tells the machines
+    /// it holds as columns once it reaches one ([`crate::column::Entry::GetRoom`]): what a machine
+    /// may wait for whose get is of no use until a node answers it. Read and noted at one instant,
+    /// so a node reached after the answer is told of. The provided answer is no, for an engine
+    /// without columns or that tells nothing.
+    fn awaits_node(&self) -> bool {
+        false
+    }
+
+    /// A number that moves as a link of the session comes up or goes, by which
+    /// [`Self::may_declare`] is asked.
+    fn links_moved(&self) -> u64 {
+        0
+    }
+
+    /// Whether word of what the node `node` declared may still be on its way, so a sample of it may
+    /// come first: a peer of the session did not end its initial declarations, or `node` is a
+    /// client of the session, which ends none, and a link came up or went since
+    /// [`Self::links_moved`] answered `since`. The provided answer is no, for an engine that knows
+    /// neither.
+    fn may_declare(&self, node: &[u8], since: u64) -> bool {
+        let _ = (node, since);
+        false
+    }
+
     /// End every get asked for `owner` (`QueryAsk::owner`) that is still in flight, as
     /// a cancellation of each does: no reply of it is handed after, and each ends once, its
     /// callback let go of with the tag it kept. With `wait`, returns only once no call of them
@@ -1106,7 +1180,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The engine is the place's one owner from here ([`crate::column::ColumnLife`]): it holds
     /// `life` for each of its own reaches of the place (the row, each side row that carries the
     /// column where its form walks side rows at dispatch (`SubscriberSink::Column`), each get and
-    /// each job the column owns, by owner, as [`crate::ReplyCallback::owner`] and
+    /// each job the column owns, by owner, as `QueryAsk::owner` and
     /// [`crate::Tick::owner`] name it), each hold let go of where the engine lets that reach go,
     /// and the last runs the let-go once, with no lock of the engine held: at once, or once no
     /// delivery of the engine in flight can reach the place where the engine keeps that list

@@ -1,8 +1,9 @@
 [[unasked]]
 text = "and the session runs at the value the InitAck states."
 beside = ["TP-SN-2", "TP-SN-10"]
-because = "unwritten"
+because = "waits"
 why = '''
-It is asked of the sequence numbers: no InitAck a case sends states less for the request ids
-than the implementation did.
+It is asked of the sequence numbers. For the request ids it waits for an implementation that keeps
+to it, which the record of a test case needs: each of the six counts its Requests past 255 in a
+session whose InitAck states 8 bits.
 '''

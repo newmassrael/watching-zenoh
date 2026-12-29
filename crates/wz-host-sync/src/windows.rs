@@ -49,6 +49,15 @@ pub(crate) fn wait(word: &AtomicU32, expected: u32, deadline_ns: Option<u64>) {
     }
 }
 
+/// [`wait`] for at most `within_ns` from now: whether that time ran out. Its deadline is made of a
+/// reading of the counter here: a waiter's timer tells nothing of whether a wake set it due.
+#[inline(never)]
+pub(crate) fn wait_for(word: &AtomicU32, expected: u32, within_ns: u64) -> bool {
+    let deadline_ns = monotonic_ns().saturating_add(within_ns);
+    wait(word, expected, Some(deadline_ns));
+    monotonic_ns() >= deadline_ns
+}
+
 /// The system's wait on `word` while it reads `expected`, with no time of its own.
 fn address_wait(word: &AtomicU32, expected: u32) {
     // SAFETY: the word and `expected` are live 32-bit integers, which the wait compares.
@@ -517,7 +526,7 @@ unsafe fn spawn_with(
 ///
 /// # Safety
 /// As [`spawn`].
-#[cfg(feature = "thread-attributes")]
+#[cfg(feature = "thread-stacks")]
 pub(crate) unsafe fn spawn_sized(arg: *mut c_void, stack_bytes: usize) -> Option<(Thread, usize)> {
     // SAFETY: the caller's contract.
     unsafe { spawn_with(arg, Lent::bound, stack_bytes) }

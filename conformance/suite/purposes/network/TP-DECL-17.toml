@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-NET-4", words = ["A sender writes it exactly when the message's QoS is other than priority 5 (data), drop and not express", ", whatever the message's kind."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "A session is established."
+when = "The UT declares a subscriber on a/b."
+then = "No Declare the LT reads, up to that of the subscriber, has the QoS extension (id 0x1) of the value 5, which is priority 5 with D and E clear."

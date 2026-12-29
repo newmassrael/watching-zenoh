@@ -46,8 +46,7 @@ mod program_transports;
             feature = "session-groups",
             feature = "time-base",
             feature = "session-step",
-            feature = "config-drive",
-            feature = "multi-thread"
+            feature = "config-drive"
         )
     )
 ))]

@@ -429,8 +429,8 @@ pub struct MadeRows<const ROWS: usize> {
     /// ([`SessionTables::peers_meet`]).
     pub met: OfMatch,
     /// Whether the write filter's key is one no face lacks once these rows are told
-    /// ([`own_key::Made::named`](super::own_key::Made::named)), so its Interest names it by its id
-    /// with no row asked.
+    /// ([`Made::in_part`](super::own_key::Made::in_part) says one may), so its Interest names it by its
+    /// id with no row asked.
     pub named: OfMatch,
     /// What the rows it declares are told as, where its declaration answered it, while they stand:
     /// a row it says nothing of is read ([`SessionTables::say_owed`]).

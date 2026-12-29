@@ -122,6 +122,10 @@ impl StreamSocket for Probe {
     fn holds_sent(&self) -> bool {
         false
     }
+
+    fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        Some(crate::session_drive::PeerCounts { acked: 7, came: 9 })
+    }
 }
 
 /// A datagram socket that writes down every call and answers each receive with its own mark.
@@ -391,6 +395,14 @@ fn each_call_reaches_the_socket_it_was_made_for() {
         !a.holds_sent() && p.holds_sent(),
         "a stream says what its stack holds as its type says"
     );
+    assert_eq!(
+        (a.peer_counts(), p.peer_counts()),
+        (
+            Some(crate::session_drive::PeerCounts { acked: 7, came: 9 }),
+            None
+        ),
+        "a stream says what its stack counts of its peer as its type says"
+    );
 
     assert_eq!(
         *journal.borrow(),
@@ -500,9 +512,10 @@ fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() 
     assert_eq!(
         datagram.send_to(at(1), b""),
         Err(SocketFault {
-            lost: None,
+            lost: Some(LostCause::OsError(0)),
             lost_datagram: None,
-        })
+        }),
+        "a send that lost no datagram alone ends its link"
     );
     journal.borrow_mut().clear();
 

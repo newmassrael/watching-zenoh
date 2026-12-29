@@ -488,7 +488,7 @@ impl<S: EntropySource + Send> DrawsEntropy for wz_host_sync::in_place::Mutex<S> 
     }
 }
 
-/// A source as its handles draw from it ([`DrawsEntropy::try_draw`]), first in its cell: the call a
+/// A source as its handles draw from it (`DrawsEntropy::try_draw`), first in its cell: the call a
 /// handle makes on a source whose type it does not name, made where the cell is, so a library
 /// loaded at any address holds no table of it that the loader writes. Made and read in this module
 /// alone, and never copied: one outside a cell has no source to draw from.

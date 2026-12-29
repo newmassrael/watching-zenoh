@@ -376,6 +376,22 @@ fn main() {
         println!("cargo:rustc-cfg=wz_chain_to_end");
     }
 
+    // Whether a session's owner may hold back the messages past one frame until its peer was told
+    // the end of the declarations of a new link (`SessionLinkActions::hold_chains`): one that
+    // keeps what a peer was told and tells some peer that end, and whose sends come back for what
+    // found no room, the peers it tells the links of a session of several
+    // (`peer-row-pools`) or one whose Interest it answers.
+    println!("cargo:rustc-check-cfg=cfg(wz_chain_hold)");
+    if data_send
+        && unicast_runtime_items
+        && on("CARGO_FEATURE_TX_KEPT_CHAIN")
+        && on("CARGO_FEATURE_TOLD_ROWS")
+        && on("CARGO_FEATURE_TRANSPORT_FRAGMENTATION")
+        && (on("CARGO_FEATURE_PEER_ROW_POOLS") || on("CARGO_FEATURE_INTEREST_ANSWER"))
+    {
+        println!("cargo:rustc-cfg=wz_chain_hold");
+    }
+
     // Whether a send made under promised room may be a message of the group its link sends to
     // (`FramesRoom::on_group`): a build whose links promise room, in one that sends to groups.
     println!("cargo:rustc-check-cfg=cfg(wz_group_promises)");

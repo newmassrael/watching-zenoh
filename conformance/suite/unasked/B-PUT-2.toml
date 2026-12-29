@@ -1,9 +1,4 @@
 [[unasked]]
-text = "source info id 0x1 byte sequence with M = 0"
-because = "unwritten"
-why = "No case sends or judges a Put with one."
-
-[[unasked]]
 text = "shared memory id 0x2 unit with M = 1"
 because = "waits"
 why = '''

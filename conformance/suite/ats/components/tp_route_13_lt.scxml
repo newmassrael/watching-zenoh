@@ -1,0 +1,295 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The lower tester of TP-ROUTE-13, in CF-ROUTER-PEER: the upper tester opens a session that routes, and
+  this one component dials it twice, as the peer lt1 and the client lt2, whose steps follow each other.
+  lt1 asks for the subscribers that match b/**, now and later, and reads the declaration of the one lt2
+  then declares on b/*. It ends that Interest with the one of mode final. lt2 undeclares its subscriber
+  and declares it anew: lt1 must read neither. The final declaration to an Interest on a key nothing is
+  on shows, each time, that the router has read what its sender sent before, and that lt1 has read what
+  the router had told it, with no wait on a time.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xi="http://www.w3.org/2001/XInclude"
+       version="1.0" sce:kind="test-component" name="tp_route_13_lt"
+       datamodel="sce-static" initial="greeting">
+  <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
+  <sce:import kind="test-port-type" src="../ports/wire_port.scxml" as="WirePort"/>
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <sce:import kind="test-template" src="../templates/send_hello.scxml" as="SendHello"/>
+  <sce:import kind="test-template" src="../templates/hello_accepted.scxml" as="HelloAccepted"/>
+  <sce:import kind="test-template" src="../templates/send_open_router.scxml" as="SendOpenRouter"/>
+  <sce:import kind="test-template" src="../templates/confirm_made_of.scxml" as="ConfirmMadeOf"/>
+  <sce:import kind="test-template" src="../templates/confirm_of.scxml" as="ConfirmOf"/>
+  <sce:import kind="test-template" src="../templates/send_reset.scxml" as="SendReset"/>
+  <sce:import kind="test-template" src="../templates/send_init_syn.scxml" as="SendInitSyn"/>
+  <sce:import kind="test-template" src="../templates/send_init_syn_of.scxml" as="SendInitSynOf"/>
+  <sce:import kind="test-template" src="../templates/init_ack_any.scxml" as="InitAckAny"/>
+  <sce:import kind="test-template" src="../templates/send_open_syn.scxml" as="SendOpenSyn"/>
+  <sce:import kind="test-template" src="../templates/open_ack_any.scxml" as="OpenAckAny"/>
+  <sce:import kind="test-template" src="../templates/send_interest_subscribers.scxml" as="SendInterestSubscribers"/>
+  <sce:import kind="test-template" src="../templates/send_interest_final.scxml" as="SendInterestFinal"/>
+  <sce:import kind="test-template" src="../templates/batch_any.scxml" as="BatchAny"/>
+  <sce:import kind="test-template" src="../templates/send_declare_subscriber.scxml" as="SendDeclareSubscriber"/>
+  <sce:import kind="test-template" src="../templates/send_undeclare_subscriber.scxml" as="SendUndeclareSubscriber"/>
+  <sce:test-port id="ut" type="TmpPort"/>
+  <sce:test-port id="lt1" type="WirePort"/>
+  <sce:test-port id="lt2" type="WirePort"/>
+  <sce:test-timer id="t_answer" duration="10s"/>
+  <sce:test-timer id="t_settle" duration="20s"/>
+  <datamodel>
+    <data id="X_IUT_LOCATORS" sce:type="string[255]" sce:module-parameter="true"/>
+    <data id="T_FSN_RES" sce:type="uint8" sce:module-parameter="true"/>
+    <data id="T_RID_RES" sce:type="uint8" sce:module-parameter="true"/>
+    <data id="T_BATCH_UNICAST" sce:type="uint16" sce:module-parameter="true"/>
+    <data id="seq" sce:type="uint64" expr="0"/>
+    <data id="resolution" sce:type="uint8" expr="0"/>
+    <data id="session" sce:type="uint64" expr="1"/>
+    <data id="cookie" sce:type="bytes[1024]" expr="''"/>
+    <data id="interest_id" sce:type="uint32" expr="9"/>
+    <data id="fence_id" sce:type="uint32" expr="10"/>
+    <data id="last_id" sce:type="uint32" expr="11"/>
+    <data id="nowhere" sce:type="string[256]" expr="'e/f'"/>
+    <data id="zid_1" sce:type="bytes[16]" expr="'a-peer-1'"/>
+    <data id="version" sce:type="uint8" expr="9"/>
+    <data id="peer" sce:type="uint8" expr="1"/>
+    <data id="sn_1" sce:type="uint64" expr="0"/>
+    <data id="answered_1" sce:type="bool" expr="false"/>
+    <data id="fenced_1" sce:type="bool" expr="false"/>
+    <data id="ended" sce:type="bool" expr="false"/>
+    <data id="zid_2" sce:type="bytes[16]" expr="'client-2'"/>
+    <data id="sn_2" sce:type="uint64" expr="0"/>
+    <data id="fenced_2" sce:type="bool" expr="false"/>
+    <data id="entity_2" sce:type="uint32" expr="1"/>
+    <data id="key_2" sce:type="string[256]" expr="'b/*'"/>
+    <data id="asked_key" sce:type="string[256]" expr="'b/**'"/>
+    <data id="told" sce:type="uint32" expr="0"/>
+  </datamodel>
+  <xi:include href="../states/greeting_to_listen.scxml"/>
+  <xi:include href="../states/listening_as_router.scxml"/>
+  <state id="initiating_1">
+    <onentry>
+      <assign location="resolution" expr="T_FSN_RES / 16 - T_FSN_RES / 64 + (T_RID_RES / 16 - T_RID_RES / 64) * 4"/>
+      <send type="http://sce.dev/ext/test-port" target="lt1" sce:test-template="SendInitSynOf"
+            sce:template-args="zid_1 version peer resolution T_BATCH_UNICAST"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="lt1" sce:test-template="InitAckAny" target="establishing_1">
+      <sce:stop-timer timer="t_answer"/>
+      <foreach array="_event.data.batch.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.transport_init">
+          <if cond="transport.arm.cookie !== null">
+            <assign location="cookie" expr="transport.arm.cookie.value"/>
+          </if>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:receive="lt1" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the answer to an InitSyn is no InitAck'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'no answer to an InitSyn'"/>
+    </transition>
+  </state>
+  <xi:include href="../states/establishing_1.scxml"/>
+  <xi:include href="../states/initiating_2.scxml"/>
+  <state id="establishing_2">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="lt2" sce:test-template="SendOpenSyn"
+            sce:template-args="cookie"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="lt2" sce:test-template="OpenAckAny" target="asking">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="lt2" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the answer to an OpenSyn is no OpenAck'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'no answer to an OpenSyn'"/>
+    </transition>
+  </state>
+  <state id="asking">
+    <onentry>
+      <assign location="sn_1" expr="sn_1 + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="lt1" sce:test-template="SendInterestSubscribers"
+            sce:template-args="sn_1 interest_id asked_key"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition cond="answered_1" target="declaring">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="lt1" sce:test-template="BatchAny">
+      <foreach array="_event.data.batch.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.frame">
+          <foreach array="transport.arm.messages" item="network">
+            <if cond="network.arm.arm === network_message_arm_tag.declare">
+              <if cond="network.arm.interest_id !== null">
+                <if cond="network.arm.interest_id.value === interest_id">
+                  <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.decl_final">
+                    <assign location="answered_1" expr="true"/>
+                  </if>
+                </if>
+              </if>
+            </if>
+          </foreach>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'no final declaration ended the answer to the Interest'"/>
+    </transition>
+  </state>
+  <state id="declaring">
+    <onentry>
+      <assign location="sn_2" expr="sn_2 + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="lt2" sce:test-template="SendDeclareSubscriber"
+            sce:template-args="sn_2 key_2"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition cond="told &gt; 0" target="ending">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="lt1" sce:test-template="BatchAny">
+      <foreach array="_event.data.batch.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.frame">
+          <foreach array="transport.arm.messages" item="network">
+            <if cond="network.arm.arm === network_message_arm_tag.declare">
+              <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.decl_subscriber">
+                <assign location="told" expr="told + 1"/>
+              </if>
+            </if>
+          </foreach>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive"
+                      reason="'the router did not declare the subscriber that followed the Interest'"/>
+    </transition>
+  </state>
+  <state id="ending">
+    <onentry>
+      <assign location="sn_1" expr="sn_1 + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="lt1" sce:test-template="SendInterestFinal"
+            sce:template-args="sn_1 interest_id"/>
+      <assign location="sn_1" expr="sn_1 + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="lt1" sce:test-template="SendInterestSubscribers"
+            sce:template-args="sn_1 fence_id nowhere"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition cond="fenced_1" target="undeclaring">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="lt1" sce:test-template="BatchAny">
+      <foreach array="_event.data.batch.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.frame">
+          <foreach array="transport.arm.messages" item="network">
+            <if cond="network.arm.arm === network_message_arm_tag.declare">
+              <if cond="network.arm.interest_id !== null">
+                <if cond="network.arm.interest_id.value === fence_id">
+                  <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.decl_final">
+                    <assign location="fenced_1" expr="true"/>
+                  </if>
+                </if>
+              </if>
+            </if>
+          </foreach>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'no final declaration to the Interest on a key nothing is on'"/>
+    </transition>
+  </state>
+  <state id="undeclaring">
+    <onentry>
+      <assign location="sn_2" expr="sn_2 + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="lt2" sce:test-template="SendUndeclareSubscriber"
+            sce:template-args="sn_2 entity_2"/>
+      <assign location="sn_2" expr="sn_2 + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="lt2" sce:test-template="SendDeclareSubscriber"
+            sce:template-args="sn_2 key_2"/>
+      <assign location="sn_2" expr="sn_2 + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="lt2" sce:test-template="SendInterestSubscribers"
+            sce:template-args="sn_2 fence_id nowhere"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition cond="fenced_2" target="reading">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="lt2" sce:test-template="BatchAny">
+      <foreach array="_event.data.batch.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.frame">
+          <foreach array="transport.arm.messages" item="network">
+            <if cond="network.arm.arm === network_message_arm_tag.declare">
+              <if cond="network.arm.interest_id !== null">
+                <if cond="network.arm.interest_id.value === fence_id">
+                  <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.decl_final">
+                    <assign location="fenced_2" expr="true"/>
+                  </if>
+                </if>
+              </if>
+            </if>
+          </foreach>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'no final declaration to the Interest on a key nothing is on'"/>
+    </transition>
+  </state>
+  <state id="reading">
+    <onentry>
+      <assign location="told" expr="0"/>
+      <assign location="sn_1" expr="sn_1 + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="lt1" sce:test-template="SendInterestSubscribers"
+            sce:template-args="sn_1 last_id nowhere"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition cond="told &gt; 0" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail"
+                      reason="'it told a peer of a subscriber after the Interest of mode final'"/>
+    </transition>
+    <transition cond="ended" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="pass"/>
+    </transition>
+    <transition sce:receive="lt1" sce:test-template="BatchAny">
+      <foreach array="_event.data.batch.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.frame">
+          <foreach array="transport.arm.messages" item="network">
+            <if cond="network.arm.arm === network_message_arm_tag.declare">
+              <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.decl_subscriber">
+                <assign location="told" expr="told + 1"/>
+              </if>
+              <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.undecl_subscriber">
+                <assign location="told" expr="told + 1"/>
+              </if>
+              <if cond="network.arm.interest_id !== null">
+                <if cond="network.arm.interest_id.value === last_id">
+                  <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.decl_final">
+                    <assign location="ended" expr="true"/>
+                  </if>
+                </if>
+              </if>
+            </if>
+          </foreach>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'no final declaration to the Interest on a key nothing is on'"/>
+    </transition>
+  </state>
+  <xi:include href="../states/settling.scxml"/>
+  <xi:include href="../states/resetting.scxml"/>
+  <final id="done"/>
+</scxml>

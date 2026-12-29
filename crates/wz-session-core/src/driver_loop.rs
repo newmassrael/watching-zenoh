@@ -245,9 +245,10 @@ pub enum DriverLoopOutcome {
     /// the peer is the node itself, so no later message of it would be another.
     #[cfg(feature = "codec-init-body")]
     InitOfOwnZid,
-    /// An Init stated a batch size this session's Open does not fit in: the dispatcher has injected
-    /// `FramingError`, and the session closes with `CloseReason::Invalid` before it answers the
-    /// Init, on the wire only where that batch holds the Close. Either side refuses it, as an
+    /// An Init stated a batch size no session fits in, whose longest message it cannot do without is
+    /// an Open with no cookie: the dispatcher has injected `FramingError`, and the session closes
+    /// with `CloseReason::Invalid` before it answers the Init, on the wire only where that batch
+    /// holds the Close. Either side refuses it, as an
     /// InitAck past the sizes offered is refused ([`Self::InitAckCapsRejected`]).
     #[cfg(feature = "codec-init-body")]
     InitBatchTooSmall,
@@ -465,6 +466,17 @@ pub enum IterationEvent<'a, 'f> {
     /// consumer's match — stays feature-independent; only the producer (the
     /// shared RX dispatch SSOT) is `session-multicast`-gated. `Copy`.
     MulticastPeerArrived(crate::face_table::PeerFacts),
+    /// A node's JOIN was turned away for want of a row in the group's member table
+    /// (`crate::multicast_dispatch::JoinRefuse::PeerTableFull`): nothing the node sends is heard
+    /// until a member leaves and it announces itself again. Told only in a build whose log is
+    /// compiled in (`crate::dropped::DroppedLog::WRITES`), whose warning it is, at every such JOIN.
+    /// Ungated, as the others. `Copy`.
+    MulticastPeerRefused {
+        /// The node, by the id its JOIN gave.
+        zid: crate::session_zid::SessionZid,
+        /// How many JOINs the group turned away so, this one included.
+        so_far: u32,
+    },
     /// Item 751 — the group member whose data the NEXT [`IterationEvent::Poll`]
     /// carries. Fired by the multicast RX dispatch immediately before each
     /// `Poll` it fans, for a whole Frame and for a reassembled chain alike.
@@ -1899,6 +1911,16 @@ pub trait EventSink {
         false
     }
 
+    /// The walk goes on: another record, message or unit lies behind the one handed last and is
+    /// read next. What the program was called with meanwhile may have run for long, and what the
+    /// host owes its links by the clock (a KeepAlive) is not held behind all that is left to hand.
+    /// `now_ms` is the session's clock where the walk read it for the unit it reads next, else the
+    /// host reads its own. Never told behind the last of a walk. A sink around another tells that
+    /// one. Defaults to nothing.
+    fn goes_on(&mut self, now_ms: Option<u64>) {
+        let _ = now_ms;
+    }
+
     /// Whether the host leaves a Request unread now, to be handed it on a later step. Asked only of
     /// a datagram the link keeps ([`crate::drive::LentDatagram::kept`]): of each Request the walk
     /// comes to, before it is read, counted or admitted; and before the last fragment
@@ -1915,6 +1937,17 @@ pub trait EventSink {
     /// ([`crate::caps::REJOINS_PAST_A_STORE`]). Defaults to `false`.
     fn leaves_long_request(&mut self, wire: usize) -> bool {
         let _ = wire;
+        false
+    }
+
+    /// Whether the host leaves an answer to a get unread now, having no place for it till the get may
+    /// be handed it: a message of at most `wire` bytes that begins with `head`
+    /// ([`crate::network_message::answered_by`]). Asked where [`Self::leaves_request`] is, of each
+    /// Response and each Declare made for an Interest, before it is read, counted or admitted, and of
+    /// one in fragments before its last; and a host that leaves one says so of [`Self::reads_on`].
+    /// Defaults to `false`.
+    fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+        let _ = (head, wire);
         false
     }
 
@@ -3119,7 +3152,7 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     // Asked with nothing of the record read, so one left is neither counted nor handed, and is read
     // whole by a later walk. A host with no room for another ends the walk before it, as one that
     // leaves a Request does before that, and a frame's last record asks it nothing.
-    fn takes(&mut self, _follows: bool, request: bool) -> bool {
+    fn takes(&mut self, follows: bool, request: bool) -> bool {
         if self.lends
             && self.may_stop
             && (!self.on_event.takes_another() || (request && self.on_event.leaves_request()))
@@ -3127,8 +3160,20 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
             self.dispatched = true;
             return false;
         }
+        if follows && self.lends {
+            self.on_event.goes_on(None);
+        }
         self.ended = false;
         true
+    }
+
+    // Asked with nothing of the record read, as of a Request (`Self::takes`); what is left of the frame
+    // is the most the record's bytes can be.
+    #[inline(always)]
+    fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
+        let leaves = self.lends && self.may_stop && self.on_event.leaves_answer(ahead, ahead.len());
+        self.dispatched |= leaves;
+        leaves
     }
 
     // A record all the same: the frame that brought it is none of no records.

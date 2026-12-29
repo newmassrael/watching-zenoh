@@ -115,11 +115,11 @@ zenoh-pico program sees its dropper alone, whatever replies had come.
 engine's deliver pass takes each held reply into its room and hands it before the get's end is
 read (`CoopEngine::hand_out_ended_gets`, `SessionTables::take_held_into`), and the tokio sink
 flushes before it tells the deadline (`ConsolidatingSink::on_timeout` calls `flush_latest`).
-`DeadlineTold::Silent`, which the zenoh-pico door asks (`z_get`, `z_querier_get`,
-`z_liveliness_get`), takes away the timeout reply and nothing else, so the zenoh-pico preset still
-differs from zenoh-pico here: a `Latest` get with replies held at its deadline hands them, then ends.
-`reply_sink::tests::a_boxed_sink_tells_its_deadline_as_its_get_said` asserts the wz behaviour
-(`["held", "end"]` for a silent get).
+The policy `get-tells-cut-short` off takes away the timeout reply and nothing else, so the
+zenoh-pico preset differs from zenoh-pico here under either value: a `Latest` get with replies held
+at its deadline hands them, is told of the deadline where the policy is on, then ends.
+`a_latest_get_its_deadline_ends_hands_what_it_held_and_then_ends` (`crates/wz-capi-pico/src/query.rs`)
+asserts it.
 
 **The item.** Decide whether the zenoh-pico preset forgets held replies at a deadline, as zenoh-pico does, or
 keeps wz's delivery as an extension of the preset. Before deciding, read what upstream zenoh's own
@@ -128,7 +128,7 @@ zenoh-pico:
 
 - how a deadline ends a get grows one field of what the get is asked with (`PendingGetAsk` in
   `session_tables.rs`, `QueryOptions` and `LivelinessGetOptions` for the tokio engine), so no
-  signature grows with it; `DeadlineTold` is not overloaded to carry it, since a silent get's
+  signature grows with it; `get-tells-cut-short` is not overloaded to carry it, since a get's
   timeout reply and its held replies are two choices;
 - the coop deliver pass forgets the held replies of a get that `GetEnd::TimedOut` ended and is
   asked to, with no call made, and the tokio `ConsolidatingSink` drops its `Latest` hold on

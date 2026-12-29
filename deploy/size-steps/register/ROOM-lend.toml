@@ -1,0 +1,13 @@
+title = "the growth of a link that says no room paid back"
+design = "docs/design/link-tx-ring.md"
+section = "6.4"
+status = "not-started"
+families = ["transport", "publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# The debt of 5c62572726f, a defect fix: a link asked for a frame's bytes answers no room where it has
+# none to lend, so the answer of a refused loan is reached. Measured at 257cc89a42f against
+# a4eeb5276d: nostd +96, pdef +176, api +176, ship +160, RAM 0. RingLend::lend is +91 of nostd's and
+# +145 of pdef's. Paid as the one body that hands a message to its link takes that one's place.
+estimate = [96, 176]
+after = ["TL-4"]

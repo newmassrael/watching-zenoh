@@ -225,9 +225,9 @@ group's member table exists (the fallback reads it, `routing.h:281-287`). Missin
 member known alive when the group's send failed. Under `link-report`; small-medium.
 
 **H4 (2).** `zext_send_outcome_t` names sent, held back, no route, dropped, refused and partial
-(`publication.h:262-277`). A link lost after a write began is "a lost link as any other ... the
-node at its end may have received none of the write", not reported. Missing outcomes: aborted (the
-write was cut off on a link), uncertain (the link went after the write began), no peer (a group or
+(`publication.h:262-277`). A link lost while a write waited for it is partial, as one that had no
+room is; one lost with a short write still in its stack is not reported. Missing outcomes: aborted
+(the write was cut off on a link), uncertain (the link went after the write began), no peer (a group or
 a set with no member to send to, apart from no route). New constants; a program built before them
 reads an unknown value, which `docs/design/zext-conventions.md` must allow for an outcome (to be
 checked before coding). Small.
@@ -285,7 +285,7 @@ opens off (all three refused) and one where it is on (all three taken).
 
 ## J. Counters
 
-**J1 (2).** `messages_lost_this_life` counts every message the session accepted for a link and did
+**J1 (2).** `messages_lost_this_life` counts every message sent for a link that the session did
 not put on the wire, any cause on its own side, the want of room included (`links.h:793-798`,
 `docs/design/zext-session-edges.md` section 4). Missing: a count of DATA messages (puts
 and deletes) lost to a discarded batch or fragment chain alone. The counting point is one

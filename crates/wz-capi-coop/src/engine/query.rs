@@ -32,8 +32,11 @@
 //! thread is inside of is called there too, as zenoh-pico calls it.
 //!
 //! The holds are rows of a fixed table, as many as the session's `MAX_PENDING_FINALS`. A query that
-//! arrives when every row is taken is refused and counted: it is not handed to a callback, and
-//! nothing answers it, not even a Final, as zenoh-pico refuses a query it cannot build.
+//! arrives when every row is taken is refused, counted and told in the log: it is not handed to a
+//! callback, and its asker is answered with an Err that says why, where a queryable would have been
+//! asked, and its Final, so that it neither waits its time out nor reads that nothing answers its
+//! key. A session on a host keeps rows for more queries than a program holds unanswered (their
+//! memory is touched as they are used), and one of a target with no host the few it states.
 //!
 //! ## A query belongs to its link
 //!

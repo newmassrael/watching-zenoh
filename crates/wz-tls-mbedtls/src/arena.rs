@@ -12,11 +12,7 @@ use core::mem::{align_of, size_of};
 use core::ptr::{self, NonNull};
 
 use wz_heap::tlsf::GRANULE;
-use wz_session_core::cache_arena::{table_over, CacheTable};
-
-/// The allocator of the advanced cache's table, of the process pools' payload arena's parameters
-/// (`wz-capi-pico`'s `PayloadArena`), so that an image linking them carries one body of it.
-type Blocks = CacheTable;
+use wz_session_core::cache_arena::{table_over, Blocks};
 
 /// What the C side reads of the head, its `struct wz_tls_arena`: the two functions and the
 /// counts. The bytes counted are those Mbed TLS asked for; a block's head and rounding are the

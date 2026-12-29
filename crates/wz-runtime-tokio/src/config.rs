@@ -3857,15 +3857,5 @@ mod tests {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "routing-router-hat",
-    any(
-        feature = "access-acl",
-        all(
-            feature = "zenoh-config",
-            any(feature = "access-downsampling", feature = "access-quota")
-        )
-    )
-))]
+#[cfg(all(test, feature = "routing-router-hat", feature = "access-acl"))]
 mod forwarder_tests;
