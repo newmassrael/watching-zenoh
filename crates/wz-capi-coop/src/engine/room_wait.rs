@@ -218,6 +218,10 @@ pub(super) struct SendWait {
     /// ([`Self::past_the_store`]).
     #[cfg(wz_replies_wait)]
     past_store: bool,
+    /// Whether the peer of the message's link may rest for up to twice the bound of a rest
+    /// ([`Self::of_a_late_answer`]).
+    #[cfg(wz_replies_wait)]
+    rests_twice: bool,
     /// Whether the message is an answer ([`Self::of_an_answer`]).
     #[cfg(all(wz_behind_waiters, wz_replies_wait))]
     answer: bool,
@@ -387,6 +391,8 @@ impl SendWait {
             whole: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
             past_store: false,
+            #[cfg(wz_replies_wait)]
+            rests_twice: false,
             #[cfg(all(wz_behind_waiters, wz_replies_wait))]
             answer: false,
         }
@@ -413,6 +419,18 @@ impl SendWait {
     #[cfg(all(wz_plans, wz_behind_waiters, wz_replies_wait))]
     pub(super) fn of_an_answer(self, answer: bool) -> Self {
         Self { answer, ..self }
+    }
+
+    /// The wait of an answer the program makes outside every callback, where `late`: refused once its
+    /// peer took nothing for twice the bound. The host of a peer that reads slowly says what was
+    /// read a lump at a time, so the bytes of one that never stops reading lie further apart than the
+    /// bound a put is given up by.
+    #[cfg(wz_replies_wait)]
+    pub(super) fn of_a_late_answer(self, late: bool) -> Self {
+        Self {
+            rests_twice: late,
+            ..self
+        }
     }
 
     /// The wait of a reply past what the session holds for its link, which its maker makes having
@@ -1607,6 +1625,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             while let Some(at) = waited.next_from(from) {
                 from = at.saturating_add(1);
                 let limit_us = self.rest_bound_us(at, bounds);
+                next_us = next_us.min(limit_us / RESTS_READ);
+                #[cfg(wz_replies_wait)]
+                let limit_us = limit_us.saturating_mul(1 + u64::from(wait.rests_twice));
                 let left_us = self
                     .progress_left_us(at, limit_us, now_us, (asks, begins))
                     .unwrap_or(limit_us);
@@ -1619,7 +1640,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     waited.set(at, false);
                 }
                 least_us = least_us.min(left_us);
-                next_us = next_us.min(limit_us / RESTS_READ);
             }
             if asks {
                 spending.asks_at_us = now_us.saturating_add(next_us.max(1));

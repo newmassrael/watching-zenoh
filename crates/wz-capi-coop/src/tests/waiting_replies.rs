@@ -109,6 +109,31 @@ fn answering_by(
     (engine, told)
 }
 
+/// Have the router ask what the program answers outside its callback: the query kept, whose key is
+/// `demo/held/a`.
+#[cfg(wz_runtime_link_owes)]
+fn keeps_a_query(
+    sim: &Sim,
+    engine: &EngineHold<IpEngine>,
+    router: &StandIn,
+) -> wz_capi_port::QueryRow {
+    let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
+    let into = kept.clone();
+    declare(engine, "demo/held/**", move |engine, _, row| {
+        *into.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+    });
+    sim.steps_until(engine, 0, "the router to see each queryable", || {
+        router.seen(|s| s.declares) >= 2
+    });
+    router.send(Command::Query(RID, "demo/held/a"));
+    sim.steps_until(engine, 0, "the query to be kept", || {
+        kept.lock().unwrap().is_some()
+    });
+    sim.rest(engine);
+    let row = kept.lock().unwrap().take();
+    row.expect("the kept query")
+}
+
 /// Have the router ask, its link taking nothing, and step the session until its callback returned: the
 /// clock as the callback began.
 fn asked(sim: &Sim, engine: &EngineHold<IpEngine>, router: &StandIn, told: &Told) -> u64 {
@@ -816,7 +841,6 @@ fn a_reply_refused_behind_declarations_owed_is_lost_once() {
 #[test]
 fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
     use super::queryable::reply_kept;
-    use wz_capi_port::QueryRow;
     /// At this pace the peer takes a reply within the time the stand-in keeps a message's fragments,
     /// and the replies together in more than its lease.
     const US_A_BYTE: u64 = 100;
@@ -832,23 +856,10 @@ fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let _other = sim.tcp_stand_in(beside, 0xc9, CatchAll::None);
         let (engine, _) = answering(&sim, dial);
-        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
-        let into = kept.clone();
-        declare(&engine, "demo/held/**", move |engine, _, row| {
-            *into.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
-        });
-        sim.steps_until(&engine, 0, "the router to see each queryable", || {
-            router.seen(|s| s.declares) >= 2
-        });
-        router.send(Command::Query(RID, "demo/held/a"));
-        sim.steps_until(&engine, 0, "the query to be kept", || {
-            kept.lock().unwrap().is_some()
-        });
-        sim.rest(&engine);
+        let row = keeps_a_query(&sim, &engine, &router);
         #[cfg(all(feature = "listen", not(feature = "threads")))]
         sim.record_writes_from(super::sim::SESSION_HOST);
         sim.fill_stack_of(STAND_IN_AT, Some(US_A_BYTE));
-        let row = kept.lock().unwrap().take().expect("the kept query");
         let began = sim.clock().now_us();
         for number in 0..REPLIES {
             let came = reply_kept(&engine, row, "demo/held/a", &[number; LONG]);
@@ -879,6 +890,118 @@ fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
     });
 }
 
+/// A peer that never stops reading, and whose host says so a lump at a time, is given up by no reply
+/// made outside a callback, though its lumps lie further apart than a put waits for one that took
+/// nothing: every one is told sent, and the router hears each. The CONTROLS are the longest call, past
+/// that wait, and more than one lump read. Turned red by such a reply given up by the bound of a put
+/// (`SendWait::of_a_late_answer`).
+#[cfg(all(feature = "listen", wz_runtime_link_owes))]
+#[test]
+fn a_reply_made_outside_a_callback_waits_for_a_peer_that_reads_in_lumps() {
+    use super::queryable::reply_kept;
+    /// The stack tells of 87,381 bytes at a time, so of a lump each 874 ms: 1.75 of the wait.
+    const US_A_BYTE: u64 = 10;
+    const PUT_US: u64 = 500_000;
+    const REPLIES: u8 = 100;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let (engine, _) = answering_within(PUT_US, 0, &sim, &[STAND_IN_AT]);
+        let row = keeps_a_query(&sim, &engine, &router);
+        sim.fill_stack_in_lumps_of(STAND_IN_AT, Some(US_A_BYTE));
+        let (mut longest_us, mut waits) = (0, 0);
+        for number in 0..REPLIES {
+            let from_us = sim.clock().now_us();
+            let came = reply_kept(&engine, row, "demo/held/a", &[number; LONG]);
+            let took_us = sim.clock().now_us() - from_us;
+            assert_eq!(came, Ok(()), "reply {number}, {took_us} us, seed {seed:#x}");
+            longest_us = longest_us.max(took_us);
+            waits += u32::from(took_us > PUT_US);
+        }
+        assert!(longest_us < 2 * PUT_US, "{longest_us} us, seed {seed:#x}");
+        assert!(waits > 1, "CONTROL: {waits} waits, seed {seed:#x}");
+        engine.release_query(row);
+        sim.read_full_stack_at(Some(1));
+        sim.steps_with_time(&engine, 1, "the answer to be read", || {
+            heard_of(&router, RID).2 == 1
+        });
+        let lost = (engine.answers_expired(), engine.replies_unheld());
+        assert_eq!(lost, (0, 0), "seed {seed:#x}");
+        assert_eq!(heard_of(&router, RID), (usize::from(REPLIES), 0, 1));
+    });
+}
+
+/// A peer that stopped has a blocking put wait its one bound, and a reply made outside a callback twice
+/// that, counted from the last the peer took and not from the call: a reply after the put waits what is
+/// left of it, and whatever comes after that reply is refused at once. Turned red by a put given the
+/// bound of a reply, or by a peer waited for anew by each (`Session::progress_left_us`).
+#[cfg(all(feature = "listen", wz_runtime_link_owes))]
+#[test]
+fn a_stopped_peer_has_a_reply_wait_twice_what_a_put_waits() {
+    use super::queryable::reply_kept;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::{locality::Locality, publish_options::PublishOptions};
+    const PUT_US: u64 = 500_000;
+    /// What a peer took is found up to a reading late.
+    const LATE_US: u64 = PUT_US / 8 + 1_000;
+    for puts_first in [false, true] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let (engine, _) = answering_within(PUT_US, 0, &sim, &[STAND_IN_AT]);
+            let row = keeps_a_query(&sim, &engine, &router);
+            let clock = sim.clock();
+            let put = || {
+                let from_us = clock.now_us();
+                let _ = engine.publish_on_wire_all(
+                    "demo/beside",
+                    &wz_capi_port::WireKey::literal(),
+                    &[0x5a; LONG],
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Block),
+                );
+                clock.now_us() - from_us
+            };
+            let reply = || {
+                let from_us = clock.now_us();
+                let came = reply_kept(&engine, row, "demo/held/a", &[0x5a; LONG]);
+                (came, clock.now_us() - from_us)
+            };
+            sim.fill_stack_in_lumps_of(STAND_IN_AT, None);
+            router.freeze();
+            let from_us = clock.now_us();
+            if puts_first {
+                let mut made = 0;
+                let waited_us = loop {
+                    let took_us = put();
+                    if took_us > 0 {
+                        break took_us;
+                    }
+                    made += 1;
+                    assert!(made < 1_000, "CONTROL: the link fills");
+                };
+                let one = PUT_US..=PUT_US + LATE_US;
+                assert!(one.contains(&waited_us), "a put, {waited_us} us, {seed:#x}");
+            }
+            let mut made = 0;
+            while reply().0.is_ok() {
+                made += 1;
+                assert!(made < 1_000, "CONTROL: the link fills");
+            }
+            let waited_us = clock.now_us() - from_us;
+            let two = 2 * PUT_US..=2 * PUT_US + LATE_US;
+            assert!(
+                two.contains(&waited_us),
+                "replies, {waited_us} us, {puts_first}, {seed:#x}"
+            );
+            assert_eq!(reply(), (Err(ReplyError::NoRoom), 0), "seed {seed:#x}");
+            assert_eq!(put(), 0, "a put after it, seed {seed:#x}");
+            assert_eq!(engine.faces_up(), 1, "CONTROL: the link stands");
+        });
+    }
+}
+
 /// A reply the program makes outside a callback, on a link its session's callbacks keep full with their
 /// own, takes its turn at the room the link's peer makes: it leaves after a few of the writes the peer
 /// takes, and not once the callbacks have nothing more to say. The CONTROLS are that the link owed
@@ -895,7 +1018,6 @@ fn a_reply_that_waits_takes_its_turn_beside_the_callbacks_answers() {
     use super::queryable::reply_kept;
     use std::cell::Cell;
     use std::rc::Rc;
-    use wz_capi_port::QueryRow;
     /// The writes the peer takes while the callbacks go on answering.
     const MOST: u32 = 200;
     /// The most of them that may go before the waiting reply: the answers owed as it was made, and those of
@@ -915,20 +1037,7 @@ fn a_reply_that_waits_takes_its_turn_beside_the_callbacks_answers() {
         let beside_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
         let _other = sim.tcp_stand_in(beside_at, 0xc9, CatchAll::None);
         let (engine, told) = answering_with(1, &sim, &[STAND_IN_AT, beside_at]);
-        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
-        let into = kept.clone();
-        declare(&engine, "demo/held/**", move |engine, _, row| {
-            *into.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
-        });
-        sim.steps_until(&engine, 0, "the router to see each queryable", || {
-            router.seen(|s| s.declares) >= 2
-        });
-        router.send(Command::Query(RID, "demo/held/a"));
-        sim.steps_until(&engine, 0, "the query to be kept", || {
-            kept.lock().unwrap().is_some()
-        });
-        sim.rest(&engine);
-        let row = kept.lock().unwrap().take().expect("the kept query");
+        let row = keeps_a_query(&sim, &engine, &router);
         sim.withhold_room(STAND_IN_AT);
         let mut rid = RID;
         while !engine.owes_answers() {
