@@ -1121,8 +1121,6 @@ mod tests {
             ("-0x0", "0"),
             (".5", "0.5"),
             ("5.", "5.0"),
-            ("007", "7"),
-            ("-007.50", "-7.50"),
             ("1.e5", "1.0e5"),
             ("+.5E-3", "0.5E-3"),
             ("0", "0"),
@@ -1139,6 +1137,11 @@ mod tests {
         // Inside structure too, and nothing but numbers moves.
         let v = parse("{ a: [0x10, 'x', +2], b: null }").unwrap();
         assert_eq!(v.to_json_text(), r#"{"a":[16,"x",2],"b":null}"#);
+        // The parser yields no leading zero; a number built by hand may hold one.
+        for (number, json) in [("007", "7"), ("-007.50", "-7.50")] {
+            let v = Json5Value::Number(String::from(number));
+            assert_eq!(v.to_json_text(), json, "{number}");
+        }
         // A hex literal no 128-bit integer holds is kept exact, as a string.
         let wide = alloc::format!("0x1{}", "0".repeat(32));
         assert_eq!(
