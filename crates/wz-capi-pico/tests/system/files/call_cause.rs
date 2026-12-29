@@ -362,4 +362,77 @@ pub(super) mod stand_ins {
             .collect();
         assert_eq!(told, right);
     }
+
+    /// An open of a peer that listens and is told to fail on its endpoints answers partial
+    /// connectivity, and says which endpoint came to no link and why: its one endpoint, one dialled
+    /// besides the endpoint whose link came up, and one the walk passed before that endpoint. Turned
+    /// red by a partial connectivity answered by its code alone (`open_refusal_why`).
+    #[cfg(feature = "peer")]
+    #[test]
+    fn an_open_partly_connected_tells_the_endpoint_that_came_to_no_link() {
+        use wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_REFUSED;
+        use wz_capi_pico::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;
+        use wz_capi_pico::{Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_KEY};
+        use wz_host_test_support::kept_port::KeptPort;
+        let _program = crate::programs::admit();
+        // What the open says where the endpoint in row `up` is the one that answers.
+        let told_of = |dials: usize, up: Option<usize>| {
+            let quiet = KeptPort::take();
+            let at = TcpListener::bind(("127.0.0.1", 0)).expect("a port of the loopback");
+            let dials: Vec<_> = (0..dials)
+                .map(|row| match up {
+                    Some(up) if up == row => locator(&at),
+                    _ => format!("tcp/127.0.0.1:{}", quiet.port()),
+                })
+                .map(|dial| CString::new(dial).expect("a locator holds no NUL"))
+                .collect();
+            std::thread::scope(|threads| {
+                let (over, ended) = std::sync::mpsc::channel::<()>();
+                if up.is_some() {
+                    let at = &at;
+                    threads.spawn(move || {
+                        let _held = answered(at);
+                        let _ = ended.recv();
+                    });
+                }
+                let before = record().serial;
+                // SAFETY: owned values of zero bits are null; every pointer is to a value of this
+                // frame, and the open takes the config.
+                let code = unsafe {
+                    let mut config: z_owned_config_t = core::mem::zeroed();
+                    assert_eq!(z_config_default(&mut config), Z_OK);
+                    let stated = [
+                        (Z_CONFIG_MODE_KEY, c"peer"),
+                        (Z_CONFIG_LISTEN_KEY, c"tcp/127.0.0.1:0"),
+                        (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, c"true"),
+                    ];
+                    let dials = dials.iter().map(|at| (Z_CONFIG_CONNECT_KEY, at.as_c_str()));
+                    for (key, value) in stated.into_iter().chain(dials) {
+                        let config = z_config_loan_mut(&mut config);
+                        assert_eq!(zp_config_insert(config, key, value.as_ptr()), Z_OK);
+                    }
+                    let mut session: z_owned_session_t = core::mem::zeroed();
+                    z_open(&mut session, z_config_move(&mut config), null())
+                };
+                let told = record();
+                drop(over);
+                let number = std::io::Error::from_raw_os_error(told.native).kind();
+                (
+                    (code, told.result, told.serial.wrapping_sub(before)),
+                    (told.kind, told.slot, told.links_lost),
+                    number,
+                )
+            })
+        };
+        let rows = [(1, None, 0), (2, Some(0), 1), (2, Some(1), 0)];
+        let told = rows.map(|(dials, up, _)| ((dials, up), told_of(dials, up)));
+        let right = rows.map(|(dials, up, failed)| {
+            let partial = Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;
+            let slot = LinkSlot::dial(failed).expect("a build dials two endpoints");
+            let refused = (ZEXT_LINK_CAUSE_REFUSED, slot.get(), 0);
+            let number = ErrorKind::ConnectionRefused;
+            ((dials, up), ((partial, partial, 1), refused, number))
+        });
+        assert_eq!(told, right);
+    }
 }
