@@ -1079,6 +1079,11 @@ pub mod get_legs;
 // tables ([`peer_tables`]) and the life ([`link_life`]) are.
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod face_row;
+
+// When a face asks its peer again for what it declares, after its link may have lost a declaration.
+// Gated as the row that keeps it ([`face_row`]) is.
+#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+pub mod reask;
 // The session's table of faces: a place for each face it may hold, its row and what its watchers
 // are still to be told, and the kind of face each place holds, the places laid out by a store of
 // the session's form (arena spans, a region's array).

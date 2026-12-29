@@ -3082,6 +3082,19 @@ fn tried<C: ClockSource + 'static, D: ?Sized + DynSink>(
     }
 }
 
+/// Ask the peer of `actions` for all it declares under `id`, or, with `ends`, end that ask
+/// (`SessionLinkActions::ask_declarations`), with room asked for once: what the link did with it.
+#[cold]
+#[inline(never)]
+pub(super) fn ask_declarations<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    id: EntityId,
+    ends: bool,
+) -> Wrote {
+    let ask = || actions.ask_declarations(id.into(), ends).is_ok();
+    tried(actions, Some(RoomAsk::Tries), &mut false, ask)
+}
+
 /// Send `change` over `actions`, or the end of the link's transfer where there is none, the
 /// `DeclareFinal` of the initial interest: what the link did with it. `key` is the key expression's
 /// message to go in the change's frame, [`Wrote::Apart`] with neither sent where the link holds the

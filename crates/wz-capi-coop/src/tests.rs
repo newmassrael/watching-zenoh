@@ -613,6 +613,22 @@ enum Command {
         )
     ))]
     SkipReliable,
+    /// Declare each subscriber and each token named, id and key, as an answer to Interest `ask`, and
+    /// end that answer where `whole`.
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity",
+        feature = "liveliness"
+    ))]
+    SayAgain {
+        ask: u64,
+        subscribers: &'static [(u64, &'static str)],
+        tokens: &'static [(u64, &'static str)],
+        whole: bool,
+    },
     /// Close the session and stop, as a router that goes away does.
     Close,
     /// Ask a query of request id `.0` on the key.
@@ -2918,6 +2934,31 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     true,
                     self.actions.negotiated_sn_mask(),
                 );
+            }
+            #[cfg(all(
+                feature = "push",
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "connectivity",
+                feature = "liveliness"
+            ))]
+            Command::SayAgain {
+                ask,
+                subscribers,
+                tokens,
+                whole,
+            } => {
+                use wz_session_core::response_sink::DeclareReplySink;
+                for &(id, key) in subscribers {
+                    let _ = self.actions.send_declare_subscriber_reply(id, key, ask);
+                }
+                for &(id, key) in tokens {
+                    let _ = self.actions.send_declare_token_reply(id, key, ask);
+                }
+                if whole {
+                    let _ = self.actions.send_declare_final_reply(ask);
+                }
             }
             Command::Close => {
                 self.actions.send_close_with_reason(CloseReason::Generic);

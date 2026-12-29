@@ -1917,6 +1917,9 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             ..READ_TAKES
         };
         self.with_face(face, false, |app, delivery, set, asks, others| {
+            if wz_session_core::sn::GAPS_ARE_REACTED_TO && declare.sender() == 0 {
+                hear_answer(set, declare);
+            }
             // The token is read under the lookup the planes are handed, so the Declare looks
             // its face up once.
             #[cfg(feature = "liveliness")]
@@ -2111,7 +2114,40 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             app.flush_declarations_on_link_loss_among(&mut set.peer, &others);
             // The next link's drops are told from its first.
             set.dropped = Default::default();
+            // The next link's peer says all it declares unasked, and the tokens this one left are
+            // let go of whole.
+            set.reask = Default::default();
         });
+    }
+
+    /// The peer of face `face` answered an ask for all it declares whole: each subscriber and
+    /// queryable it did not say again is taken as undeclared, and the matching listeners are told
+    /// what that makes of them (`SlotObserverOf::let_go_unheard_among`).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn let_go_unheard(&mut self, face: HeldFace) {
+        self.with_face(face, true, |app, _, set, _, others| {
+            app.let_go_unheard_among(&mut set.peer, &others);
+        });
+    }
+}
+
+/// Tell the ask of the face `set` is of, where one is under way, that its peer declared `record`: one
+/// that names the ask is of its answer. An answer under no id of its own clears no mark of what the
+/// peer declared, so the marks go and what it declared stays read as it was.
+#[cfg(feature = "declare")]
+#[inline(always)]
+fn hear_answer(set: &mut FaceRow, record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>) {
+    let declare = record.view();
+    let named = declare.interest_id.as_option().copied();
+    let Some(reask) = set.reask.first_mut().filter(|reask| reask.names(named)) else {
+        return;
+    };
+    core::hint::cold_path();
+    let ends = wz_session_core::declare::remote::ended_interest(declare).is_some();
+    let unnumbered = wz_session_core::declare::remote::declared_id(declare) == Some(0);
+    if reask.hears(named, ends, unnumbered) {
+        set.peer.remote_mut().mark_unheard(false);
     }
 }
 
@@ -2192,6 +2228,8 @@ fn lend_token<Abi: EngineCallbacks>(
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.
     let historical = wz_session_core::extbound::answers_current_interest(named);
+    // What the link may have lost is news as it is said again, whatever asked for it.
+    let historical = historical && !set.reask.iter().any(|reask| reask.names(named));
     #[cfg(feature = "group")]
     let historical = historical && !room.returned;
     #[cfg(feature = "advanced")]
@@ -2781,6 +2819,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             self.control()
                 .with_face(face, true, |app, _, set, _, others| {
                     app.miss_declarations_among(&mut set.peer, &others);
+                    // The answer of an ask under way may be what was lost: it lets go of nothing.
+                    if set.reask.first_mut().is_some_and(|reask| reask.gap()) {
+                        set.peer.remote_mut().mark_unheard(false);
+                    }
                 });
         }
         self.control().tell_watches_after(

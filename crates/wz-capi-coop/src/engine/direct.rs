@@ -6792,6 +6792,16 @@ fn stands_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     records_of(read).is_some_and(|records| records.actions.is_established())
 }
 
+/// When the face at `at` of `core` takes its next step of asking its peer again for what it declares
+/// (`wz_session_core::reask`), `None` where it takes none.
+#[inline(always)]
+fn reask_due<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    at: usize,
+) -> Option<u64> {
+    core.faces.face(at)?.row.reask.first()?.due_us()
+}
+
 /// Why the link's session ended, read off the read's own handle on its actions as
 /// [`stands_of`] reads the session; unstated while no pump is written or nothing was told.
 #[inline(always)]
@@ -10168,6 +10178,8 @@ struct LifeLooked {
     ended: bool,
     /// The link is owed a turn of its replay: brought up by this look, or its paced turn due.
     replays: bool,
+    /// A step of asking the peer again is due (`Session::reask_face`).
+    reasks: bool,
     /// The look brought the link up.
     brought_up: bool,
     /// The look found the group joined, which is asked what a new link is.
@@ -17274,6 +17286,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 LifeLooked {
                     ended,
                     replays,
+                    reasks,
                     brought_up,
                     #[cfg(feature = "group")]
                     group_up,
@@ -17300,6 +17313,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             brought_up
         };
+        if wz_session_core::sn::GAPS_ARE_REACTED_TO && reasks {
+            self.reask_face(face, now_us);
+        }
         // The router is handed the link the look brought up, or what the look carried out ended,
         // with nothing but the read slot held: its hold of the face reads the face through the
         // face's send place.
@@ -17537,6 +17553,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut replays = false;
         // Whether this look brought the link up.
         let mut brought_up = false;
+        // Whether a step of asking the peer of the link again is due.
+        let mut reasks = false;
         // Whether this look found the group joined, which is asked what a new link is.
         #[cfg(feature = "group")]
         let mut group_up = false;
@@ -17614,6 +17632,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .next_turn_ms()
                     .map(|due_ms| due_ms.saturating_mul(1000));
             }
+            // Nor is the step of asking its peer again any wake of the life's.
+            if let Some(due_us) = place
+                .row
+                .reask
+                .first()
+                .filter(|_| matches!(place.life.phase(), LinkPhase::Up))
+                .and_then(|reask| reask.due_us())
+            {
+                cold_path();
+                reasks = due_us <= now_us;
+                if !reasks {
+                    wake_us = Some(wake_us.map_or(due_us, |wake_us| wake_us.min(due_us)));
+                }
+            }
         }
         // A group's place holds no link, and its life is read as a link's is.
         #[cfg(feature = "group")]
@@ -17640,7 +17672,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // face's life is due no more, and the link it brought up is owed nothing.
             Err(by) => {
                 self.end_at_look(face, core, by);
-                (replays, brought_up) = (false, false);
+                (replays, reasks, brought_up) = (false, false, false);
                 ended = true;
             }
         }
@@ -17711,6 +17743,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         LifeLooked {
             ended,
             replays,
+            reasks,
             brought_up,
             #[cfg(feature = "group")]
             group_up,
@@ -20588,6 +20621,129 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// Have the face at `at` looked at by the time its next step of asking its peer again is due
+    /// (`wz_session_core::reask`), if it has one: a step a dispatch moved is due at once.
+    #[inline(always)]
+    fn arm_reask(&self, core: &EngineState<L, C, Abi>, at: usize) {
+        if !wz_session_core::sn::GAPS_ARE_REACTED_TO {
+            return;
+        }
+        let (Some(face), Some(due_us)) = (self.direct.get(at), reask_due(core, at)) else {
+            return;
+        };
+        cold_path();
+        face.words.read.due.life.lower(due_us);
+        #[cfg(any(feature = "listen", feature = "group"))]
+        self.look_moved();
+    }
+
+    /// Take the steps due at `now_us` of asking the peer of `face`, whose link stands, again for
+    /// what the link may have lost of its declarations, and have the face looked at by the next.
+    /// What the peer did not say again is let go of under a hold of its own, which tells the
+    /// matching listeners what that makes of them, and its tokens are handed out as a lost link's.
+    #[cold]
+    #[inline(never)]
+    fn reask_face(&self, face: &DirectFace<L, C, Abi>, now_us: u64) {
+        let at = face.at();
+        let mut swept = false;
+        while self.on_face_link(at, |core, tx| self.turn_reask(core, at, now_us, tx, swept))
+            == Some(true)
+        {
+            let Some(mut held) = self.live() else {
+                return;
+            };
+            if let Some(id) = held.0.faces.face(at).map(|place| place.id) {
+                let face = super::registry::HeldFace::new(at, id);
+                held.0.hand().control().let_go_unheard(face);
+            }
+            self.end_held(held);
+            #[cfg(feature = "liveliness")]
+            self.hand_unheard_tokens(at);
+            swept = true;
+        }
+    }
+
+    /// The steps of [`Self::reask_face`] taken under one hold of the face's link: whether what its
+    /// peer did not say again is to be let go of now. `swept` where the last hold's was.
+    fn turn_reask(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        at: usize,
+        now_us: u64,
+        tx: LinkTxOf<'_, C, L>,
+        swept: bool,
+    ) -> bool {
+        use super::replay::{ask_declarations, Wrote};
+        use wz_session_core::reask::Turn;
+        let tables = tables_mut(&mut core.app);
+        // A link that went took what its peer declared with it.
+        let Some(place) = core.faces.face_mut(at) else {
+            return false;
+        };
+        let Some(wire) = wz_runtime_coop::faces::LinkWire::wire(&place.link) else {
+            return false;
+        };
+        let row = &mut *place.row;
+        let Some(reask) = row.reask.first_mut() else {
+            return false;
+        };
+        if swept {
+            reask.swept();
+        }
+        let Some(pace) = super::with_link(&wire, tx, |actions| actions.declarations_pace()) else {
+            // Another holder has the link: the step is taken again.
+            reask.put_off(now_us);
+            self.arm_reask(core, at);
+            return false;
+        };
+        let Some(pace) = pace else {
+            reask.stop();
+            return false;
+        };
+        let ask = |id: EntityId, ends: bool| {
+            super::with_link(&wire, tx, |actions| ask_declarations(actions, id, ends))
+                .unwrap_or(Wrote::NoRoom)
+        };
+        loop {
+            let stopped = match reask.turn(now_us, &pace) {
+                Turn::Idle => break,
+                Turn::Sweep => return true,
+                Turn::Unmark => {
+                    row.peer.remote_mut().mark_unheard(false);
+                    false
+                }
+                Turn::Ask => {
+                    let Some(id) = tables.take_entity_id() else {
+                        reask.stop();
+                        break;
+                    };
+                    if ask(id, false) == Wrote::Took {
+                        row.peer.remote_mut().mark_unheard(true);
+                        reask.asked(id, now_us, &pace);
+                        false
+                    } else {
+                        reask.unasked(now_us, &pace)
+                    }
+                }
+                Turn::End(id) => {
+                    if ask(id, true) == Wrote::NoRoom {
+                        reask.put_off(now_us);
+                        break;
+                    }
+                    reask.ended(now_us, &pace)
+                }
+            };
+            if stopped {
+                wz_session_core::diag_warn!(
+                    "face {at}: its peer did not say again what it declares: it is asked no more, and \
+                     read as one that may have declared any key while its link stands"
+                );
+            }
+        }
+        self.arm_reask(core, at);
+        false
+    }
+
     /// Dispatch `event`, an event of the face `records` reads that is no record, under the hold
     /// `held`, whose caller hands out the gets it ended (`Self::end_held`).
     #[inline(always)]
@@ -20597,7 +20753,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &RecordsLent<'_, X, Abi>,
         event: IterationEvent<'_, '_>,
     ) {
+        let missed = wz_session_core::sn::GAPS_ARE_REACTED_TO
+            && matches!(event, IterationEvent::DeclarationsMissed);
         records.dispatch(&mut held.0.hand(), event);
+        if missed {
+            self.arm_reask(&held.0, records.face.at());
+        }
     }
 
     /// [`Self::dispatch_records`] for one Declare of the face `records` reads, lent where its
@@ -20627,6 +20788,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &self.zid,
             )
         });
+        self.arm_reask(core, records.face.at());
         #[cfg(feature = "gossip")]
         {
             let next = tables(&core.app).next_entity_id();
@@ -21621,6 +21783,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(any(feature = "listen", feature = "group"))]
             self.look_moved();
         }
+        // The entry a replay's turn was taken off may have stood for an ask's step as well.
+        self.arm_reask(core, at);
         end
     }
 
@@ -21914,7 +22078,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(not(wz_plans))]
     #[inline(never)]
     fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
-        self.live_on_link(|core, tx| {
+        self.on_face_link(at, |core, tx| {
             let turn = self.turn_replay(core, at, now_us, &mut Legs::now(tx, None));
             // A turn that ended the replay may leave the face owed what was made meanwhile, which
             // the face's read writes once its link has room.
@@ -21924,15 +22088,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// `f` on the session's state with the link of the face at `at` to send on, through the hold every
+    /// operation takes. `None` once the session is closed.
+    #[cfg(not(wz_plans))]
+    #[inline(always)]
+    fn on_face_link<U>(
+        &self,
+        _at: usize,
+        f: impl FnOnce(&mut EngineState<L, C, Abi>, LinkTxOf<'_, C, L>) -> U,
+    ) -> Option<U> {
+        self.live_on_link(f)
+    }
+
     /// The turn of the replay the look owed the face at `at` (`Self::turn_replay`), written as
-    /// what the face is owed is (`Replays::tell_owed`): under the face's own send place and then
-    /// the session's lock, as zenoh-pico's reopen holds its transmit lock across all of it, each
-    /// change asked for room once, so the tables note what the link took as it takes it. No other
-    /// face's place is held, so no other face waits on this one's link. `None` once the session is
-    /// closed.
+    /// what the face is owed is (`Replays::tell_owed`): as zenoh-pico's reopen holds its transmit
+    /// lock across all of it, each change asked for room once, so the tables note what the link
+    /// took as it takes it. `None` once the session is closed.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
+        self.on_face_link(at, |core, tx| {
+            let turn = self.turn_replay(core, at, now_us, &mut Legs::now(tx, None));
+            // What the link had no room for, and what was made meanwhile, the face's read writes once
+            // its link has room.
+            let _ = self.note_owing(core);
+            turn
+        })
+    }
+
+    /// `f` on the session's state with the link of the face at `at` to send on: under the face's own
+    /// send place and then the session's lock. No other face's place is held, so no other face
+    /// waits on this one's link. `None` once the session is closed.
+    #[cfg(wz_plans)]
+    #[inline(always)]
+    fn on_face_link<U>(
+        &self,
+        at: usize,
+        f: impl FnOnce(&mut EngineState<L, C, Abi>, LinkTxOf<'_, C, L>) -> U,
+    ) -> Option<U> {
         let face = self.direct.get(at)?;
         let mut send = face.site.hold_send();
         let wire = send
@@ -21951,11 +22144,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wire,
         };
         let mut live = self.live()?;
-        let turn = self.turn_replay(&mut live.0, at, now_us, &mut Legs::now(tx, None));
-        // What the link had no room for, and what was made meanwhile, the face's read writes once
-        // its link has room.
-        let _ = self.note_owing(&mut live.0);
-        Some(turn)
+        Some(f(&mut live.0, tx))
     }
 
     /// Tell every face whose link is up everything the session holds again, as a link that has

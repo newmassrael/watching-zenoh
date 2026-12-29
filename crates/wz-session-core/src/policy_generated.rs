@@ -284,24 +284,29 @@ impl Default for SendWithoutLink {
 /// first transport none. A router and a client send none ever, so the declarations of
 /// either are over from the start of its link, whichever side dialled. On a link that may
 /// lose what it carries, a datagram or a serial one, every jump is accepted: a new link
-/// would lose as this one does. What was lost may be a declaration, so from then on, while
-/// that link stands, the peer is read as one that may have declared any key: it is sent
-/// every put, delete and query, and a matching listener is told that something may match.
-/// `always` treats every forward jump on the reliable channel as a lost link. The frame
-/// that showed the jump is dropped, and the supervisor of a reconnecting session opens the
-/// session again and redoes the declaration sync. One number left out before a fragment
-/// that carries nothing is no loss under any value: a sender that dropped the rest of a
-/// message for want of room tells its peer so. A frame that does not advance the number is
-/// dropped as before, and the best-effort channels are not affected. A jump that ends no
-/// link is told in the log, at the first one and at each doubling of the numbers jumped
-/// over. `until-declarations-synced-when-begun` is `until-declarations-synced` on a link
-/// this node dialled; on a link it accepted, a peer that lets
-/// DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its initial
-/// interest is taken to have none to send, which ends its sync then, while a peer that
-/// began them is waited for as under `until-declarations-synced`. With that limit at 0
-/// there is no such shorter wait. A multicast group has no link to reopen: under every
-/// value a member whose reliable channel jumps is kept, the gap is skipped to the new
-/// number and the member's later samples are delivered.
+/// would lose as this one does. What was lost may be a declaration, so from then on the
+/// peer is read as one that may have declared any key: it is sent every put, delete and
+/// query, and a matching listener is told that something may match. A node that meets it as
+/// a peer asks it to say again what it declares, one KeepAlive interval after the loss, and
+/// once it answered whole, what it did not say again is taken as undeclared and it is read
+/// by what it declares, as before. An ask it does not answer is made again after twice the
+/// wait, up to the lease, and not after four at that pace; a router or a client is not
+/// asked. There the peer is read as above while the link stands. `always` treats every
+/// forward jump on the reliable channel as a lost link. The frame that showed the jump is
+/// dropped, and the supervisor of a reconnecting session opens the session again and redoes
+/// the declaration sync. One number left out before a fragment that carries nothing is no
+/// loss under any value: a sender that dropped the rest of a message for want of room tells
+/// its peer so. A frame that does not advance the number is dropped as before, and the
+/// best-effort channels are not affected. A jump that ends no link is told in the log, at
+/// the first one and at each doubling of the numbers jumped over.
+/// `until-declarations-synced-when-begun` is `until-declarations-synced` on a link this
+/// node dialled; on a link it accepted, a peer that lets DECLARATION_SYNC_RX_NO_PROGRESS_MS
+/// pass without sending any declaration of its initial interest is taken to have none to
+/// send, which ends its sync then, while a peer that began them is waited for as under
+/// `until-declarations-synced`. With that limit at 0 there is no such shorter wait. A
+/// multicast group has no link to reopen: under every value a member whose reliable channel
+/// jumps is kept, the gap is skipped to the new number and the member's later samples are
+/// delivered.
 /// Upstream: Accepts a forward jump of the reliable channel's sequence number without a
 /// word: the frames in between are lost, the session stays open and nothing is repaired, so
 /// a peer's declaration lost that way is never noticed.
