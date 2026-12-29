@@ -2974,8 +2974,8 @@ pub(crate) trait EachRecord<'f> {
     }
 
     /// Whether the consumer leaves the record at the front of `ahead`, which answers a get
-    /// ([`answered_by`]) or is a Declare ([`may_be_left`]), unread where it lies, for a later walk of the same bytes. Asked of each such
-    /// record before it is read, the first of a walk too.
+    /// ([`answered_by`]) or is a Declare ([`may_be_left`]), unread where it lies, for a later walk of
+    /// the same bytes. Asked of each such record before it is read, the first of a walk too.
     fn leaves_answer(&mut self, _ahead: &[u8]) -> bool {
         false
     }

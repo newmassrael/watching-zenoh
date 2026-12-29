@@ -2454,8 +2454,9 @@ fn no_reply_of_two_peers_is_lost_to_a_callback_slower_than_their_links() {
 /// What three, six and eight peers declare at once is told a declaration watch whole while its calls
 /// run, each of them a millisecond: of the links read beside a call, the one whose Declare the
 /// watches' room has no place for is left at it, and read on at a call's end, so each peer's
-/// queryables come once and in the order declared, none counted lost. The first call returns once a link was left, or once every one was read, which
-/// a read that leaves none comes to. CONTROL: a link was left. Turned red by a read that asks for no place
+/// queryables come once and in the order declared, none counted lost. The first call returns once a
+/// link was left, or once every link but the one whose reader makes the call was read, which a read
+/// that leaves none comes to. CONTROL: a link was left. Turned red by a read that asks for no place
 /// (`DirectSink::leaves_declare`), and by an end that reads no link on
 /// (`Session::read_left_declares`), whose last declarations never come.
 #[cfg(all(wz_leaders, feature = "read-team", wz_leaves_declares))]
@@ -2501,8 +2502,8 @@ fn a_slow_watch_is_told_each_of(count: usize) {
                 };
                 if let Some(engine) = session.upgrade().filter(|_| first) {
                     let last = format!("demo/late/*/{}", EACH - 1);
-                    until("a link to be left, or every one read", || {
-                        engine.links_behind() > 0 || engine.peers_answering(&last) == count
+                    until("a link to be left, or every other one read", || {
+                        engine.links_behind() > 0 || engine.peers_answering(&last) + 1 >= count
                     });
                 }
                 std::thread::sleep(CALL);
