@@ -7,7 +7,10 @@
 
 use wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_REFUSED;
 use wz_capi_pico::session_endpoint::{zext_endpoint_facts_t, zext_session_get_endpoint};
-use wz_capi_pico::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK};
+use wz_capi_pico::{
+    Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    Z_CONFIG_MODE_KEY, Z_OK,
+};
 use wz_host_test_support::kept_port::KeptPort;
 use wz_host_test_support::stall::until;
 
@@ -33,6 +36,7 @@ fn a_refused_connect_is_told_with_the_kernels_number() {
                     Z_CONFIG_CONNECT_KEY,
                     value(&format!("tcp/127.0.0.1:{}", refuses.port())),
                 ),
+                (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, value("false")),
             ],
         ),
         "a peer whose port listens",
