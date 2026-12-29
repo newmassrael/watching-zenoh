@@ -293,7 +293,7 @@ impl Json5Value {
     ///
     /// The two differ only in numbers, and only for the spellings JSON5 admits
     /// and JSON does not -- a leading `+`, a hex literal, a bare leading or
-    /// trailing `.`, a leading zero. Carried verbatim into a document a JSON
+    /// trailing `.` -- and a leading zero of a number built by hand. Carried verbatim into a document a JSON
     /// reader parses, one of those makes the whole document unreadable; the
     /// admin plane's storage bodies are such documents, and upstream renders
     /// the same config through `serde_json`, which only ever writes decimal.
