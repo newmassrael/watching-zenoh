@@ -9375,6 +9375,7 @@ fn open_refusal_why(refused: &wz_capi_coop::OpenError) -> Option<crate::call_cau
         OpenError::Unreachable(at) | OpenError::Listen(at) | OpenError::Group(at) => {
             Some(Why::of_endpoint(at))
         }
+        OpenError::PartialConnectivity(at) => at.last.as_ref().map(Why::of_endpoint),
         OpenError::NoEndpoint => Some(Why::of(LinkCauseKind::Endpoint)),
         #[cfg(windows)]
         OpenError::NoWait { code } => Some(Why::with_native(
@@ -9441,7 +9442,9 @@ pub(crate) fn open_refusal_code(refused: &wz_capi_coop::OpenError) -> ZResult {
         #[cfg(windows)]
         OpenError::NoWait { .. } => crate::result::Z_ERR_SYSTEM_GENERIC,
         // A peer told to fail on a connect locator it did not reach, which opened something else.
-        OpenError::PartialConnectivity => crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY,
+        OpenError::PartialConnectivity(_) => {
+            crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY
+        }
         // No address of the node's heads a derived zid: its listener names none (a wildcard, a
         // group). A config with no listener and no `zext/owned-address` was refused before this,
         // by the open's reading.
@@ -9749,7 +9752,7 @@ mod coop_open_refusal_tests {
 
     /// An open refused for one endpoint writes the thread's record with the endpoint's slot, why it came
     /// to no link and the stack's number: a dial refused, a name with no address, and a port another
-    /// socket holds, each behind the one code. Turned red by an arm that notes nothing
+    /// socket holds, each behind the one code, and as well behind partial connectivity's. Turned red by an arm that notes nothing
     /// (`super::open_refusal_why`).
     #[cfg(feature = "call-cause")]
     #[test]
@@ -9761,6 +9764,12 @@ mod coop_open_refusal_tests {
         let refused = |at, cause: LinkCause| {
             EndpointRefusal::new(at, Refusal::Link(LinkOpenError::Refused.told_by(|| cause)))
         };
+        let partly = |refused| {
+            OpenError::PartialConnectivity(wz_capi_coop::Unreached {
+                last: Some(refused),
+            })
+        };
+        let partial = crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;
         for (at, cause) in [
             (
                 EndpointAt::Dial(0),
@@ -9780,19 +9789,24 @@ mod coop_open_refusal_tests {
                 EndpointAt::Listen(_) => OpenError::Listen(refused),
                 _ => OpenError::Unreachable(refused),
             };
-            let code = crate::ffi::guarded(|| coop_open_refusal(&open));
-            assert_eq!(code, Z_ERR_TRANSPORT_OPEN_FAILED, "{open:?}");
-            assert_eq!(last().result, code);
-            assert_eq!(
-                last().why,
-                Why {
-                    kind: cause.kind,
-                    native: cause.native,
-                    links_lost: 0,
-                    slot: at.slot().map(|slot| slot.get()),
-                },
-                "{open:?}"
-            );
+            for (open, code) in [
+                (open, Z_ERR_TRANSPORT_OPEN_FAILED),
+                (partly(refused), partial),
+            ] {
+                let answered = crate::ffi::guarded(|| coop_open_refusal(&open));
+                assert_eq!(answered, code, "{open:?}");
+                assert_eq!(last().result, code);
+                assert_eq!(
+                    last().why,
+                    Why {
+                        kind: cause.kind,
+                        native: cause.native,
+                        links_lost: 0,
+                        slot: at.slot().map(|slot| slot.get()),
+                    },
+                    "{open:?}"
+                );
+            }
         }
     }
 
@@ -9981,7 +9995,7 @@ mod coop_open_refusal_tests {
     #[test]
     fn partial_connectivity_is_answered_as_pico_answers_it() {
         assert_eq!(
-            coop_open_refusal(&OpenError::PartialConnectivity),
+            coop_open_refusal(&OpenError::PartialConnectivity(Default::default())),
             crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY
         );
     }

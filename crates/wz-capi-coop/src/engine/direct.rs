@@ -11133,6 +11133,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn take_out(&mut self, state: &mut EngineState<L, C, Abi>, at: usize) {
         #[cfg(feature = "listen")]
         {
+            #[cfg(feature = "call-cause")]
+            state.keep_unreached(at);
             self.engine.direct.hold_face(at, false);
             // The record lets go of the link first, so what its session counted is retired
             // through the actions before the place's parts drop them.
@@ -12313,7 +12315,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Ok(());
             }
             if short {
-                self.end_opening(OpenError::PartialConnectivity);
+                self.end_opening(self.fell_short());
                 return Err(SessionClosed);
             }
         }
@@ -12434,9 +12436,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "listen")]
         if short {
-            return Err(OpenError::PartialConnectivity);
+            return Err(self.fell_short());
         }
         Ok(())
+    }
+
+    /// The partial connectivity of an open that reached fewer endpoints than it was to
+    /// (`AddedFaces::besides_short`), told by one it did not reach.
+    // Out of line in a build that tells it, for the stack, as `Self::why_the_open_ended`.
+    #[cfg(feature = "listen")]
+    #[cfg_attr(feature = "call-cause", cold, inline(never))]
+    #[cfg_attr(not(feature = "call-cause"), inline(always))]
+    fn fell_short(&self) -> OpenError {
+        #[cfg(feature = "call-cause")]
+        let unreached = self.live().map(|live| live.0.unreached());
+        #[cfg(not(feature = "call-cause"))]
+        let unreached = None::<Unreached>;
+        OpenError::PartialConnectivity(unreached.unwrap_or_default())
     }
 
     /// Why the session ended while its open read (`Self::read_until_open`), as its open answers it.

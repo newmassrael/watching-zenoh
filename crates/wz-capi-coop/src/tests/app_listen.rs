@@ -1454,7 +1454,7 @@ mod under_way {
         assert!(
             matches!(
                 open_with(&sim, &transport, dialling(vec![up], true)),
-                Err(OpenError::PartialConnectivity)
+                Err(OpenError::PartialConnectivity(_))
             ),
             "CONTROL: a port that listens makes the miss partial"
         );
