@@ -405,6 +405,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/gap_after_sync.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/heard_to_end.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/heard_to_end/after_a_loss/asked_again.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/keeps_between.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_dtls.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/key_at_first_match.rs` | excluded: test | Test-only file by its name. |
@@ -1726,6 +1727,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/queryable_info.rs` | S2 | |
 | `crates/wz-session-core/src/quota.rs` | S3 | |
 | `crates/wz-session-core/src/raweth_link.rs` | S1 | |
+| `crates/wz-session-core/src/reask.rs` | S1 | |
 | `crates/wz-session-core/src/reassembly_dispatch.rs` | S1 | |
 | `crates/wz-session-core/src/reconnect.rs` | S1 | |
 | `crates/wz-session-core/src/region_partition.rs` | S1 | |
