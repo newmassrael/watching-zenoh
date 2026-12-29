@@ -1972,7 +1972,7 @@ mod link_cause {
         z_link_event_kind, z_link_events_listener_move, z_owned_link_events_listener_t,
         z_undeclare_link_events_listener, zext_declare_link_events_listener,
     };
-    #[cfg(all(feature = "app-transport-lend", not(feature = "call-cause")))]
+    #[cfg(not(feature = "call-cause"))]
     use wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_OTHER;
     #[cfg(all(feature = "app-transport-lend", feature = "call-cause"))]
     use wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_OVERREAD;
@@ -2049,6 +2049,8 @@ mod link_cause {
         Closed,
         /// Closed behind the first bytes of a frame.
         InsideAFrame,
+        /// Left standing, behind a frame of no message the protocol has.
+        NoMessage,
         /// More bytes said received than the place it was lent holds.
         #[cfg(feature = "app-transport-lend")]
         PastThePlace,
@@ -2063,6 +2065,10 @@ mod link_cause {
                 Self::InsideAFrame => wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_MID_FRAME,
                 #[cfg(not(feature = "call-cause"))]
                 Self::InsideAFrame => ZEXT_LINK_CAUSE_CLOSED_BY_PEER,
+                #[cfg(feature = "call-cause")]
+                Self::NoMessage => wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_PROTOCOL,
+                #[cfg(not(feature = "call-cause"))]
+                Self::NoMessage => ZEXT_LINK_CAUSE_OTHER,
                 #[cfg(all(feature = "app-transport-lend", feature = "call-cause"))]
                 Self::PastThePlace => ZEXT_LINK_CAUSE_OVERREAD,
                 #[cfg(all(feature = "app-transport-lend", not(feature = "call-cause")))]
@@ -2084,19 +2090,28 @@ mod link_cause {
             assert_eq!(zext_transport_receive_commit(&mut place, past), Z_EINVAL);
             return;
         }
-        if far == FarEnd::InsideAFrame {
+        let bytes: &[u8] = match far {
             // The length of a batch of five bytes, and one of them.
-            let part = [5u8, 0, 1];
+            FarEnd::InsideAFrame => &[5, 0, 1],
+            // A batch of one byte, whose id no transport message has.
+            FarEnd::NoMessage => &[1, 0, 0x1F],
+            _ => &[],
+        };
+        if !bytes.is_empty() {
             let received = pipe.through(Side::Listening, |transport| {
                 zext_transport_received(
                     transport,
                     peer,
-                    part.as_ptr(),
-                    part.len(),
+                    bytes.as_ptr(),
+                    bytes.len(),
                     std::ptr::null(),
                 )
             });
             assert_eq!(received, Z_OK);
+        }
+        if far == FarEnd::NoMessage {
+            // The session ends the link itself.
+            return;
         }
         let closed = pipe.through(Side::Listening, |transport| {
             zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
@@ -2124,6 +2139,17 @@ mod link_cause {
         let _program = crate::programs::admit();
         model::check_with(SESSIONS, || {
             each_end_is_told_why_it_went(LISTEN, FarEnd::InsideAFrame);
+        });
+    }
+
+    /// A stream whose peer sent a message the protocol has none of is ended by the session, told as
+    /// that in a build with `call-cause`, and as another failure else. Turned red by the end of an
+    /// open session told by a kind that names no act of the peer's (`drive::end_cause_of`).
+    #[test]
+    fn a_stream_ended_over_what_its_peer_sent_is_told_as_that() {
+        let _program = crate::programs::admit();
+        model::check_with(SESSIONS, || {
+            each_end_is_told_why_it_went(LISTEN, FarEnd::NoMessage);
         });
     }
 
