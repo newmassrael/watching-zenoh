@@ -1214,16 +1214,68 @@ fn each_group_of_a_session_is_sent_and_heard_on_its_own_interface_alone() {
     {
         return;
     }
+    groups_keep_to_their_interfaces(["239.255.77.61", "239.255.77.62"], ["lo", "wzhost0"]);
+
+    let mut policy = SessionPolicy::defaults();
+    let _ = policy.select_multicast_loopback(MulticastLoopback::On);
+    let config = member_config_of(5, "udp/239.255.77.63:0#iface=wzabsentif0");
+    assert!(
+        Engine::open_stated_under(
+            member_links(&policy),
+            host::Clock,
+            host::Entropy,
+            config,
+            policy
+        )
+        .is_err(),
+        "a group on an interface the host has not is refused at the open"
+    );
+}
+
+/// The same of IPv6 groups, which the host hands every socket that joined the group's address,
+/// whichever interface brought the datagram (Linux, `inet6_mc_check`): the two devices of the
+/// network each carry multicast of the family. Turned red by a link that reads its joined socket
+/// without the interface each datagram arrived on.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+#[test]
+#[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+fn each_ipv6_group_of_a_session_is_heard_on_its_own_interface_alone() {
+    if enter_network(
+        "scouting-interfaces",
+        &libtest_name!(each_ipv6_group_of_a_session_is_heard_on_its_own_interface_alone),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    groups_keep_to_their_interfaces(
+        ["[ff05::7a:7761]", "[ff05::7a:7762]"],
+        ["wzhost0", "wzbare0"],
+    );
+}
+
+/// Two pairs of sessions in the two `groups`, one pair on `devices` in their order and one on them
+/// the other way round: each hears its own pair alone, on both groups.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
+fn groups_keep_to_their_interfaces(groups: [&str; 2], devices: [&str; 2]) {
     let [first_port, second_port] = [(); 2]
         .map(|()| UdpSocket::bind("0.0.0.0:0").expect("a free port"))
         .map(|probe| probe.local_addr().expect("its address").port());
     let on = |first: &str, second: &str| {
         [
-            format!("udp/239.255.77.61:{first_port}#iface={first}"),
-            format!("udp/239.255.77.62:{second_port}#iface={second}"),
+            format!("udp/{}:{first_port}#iface={first}", groups[0]),
+            format!("udp/{}:{second_port}#iface={second}", groups[1]),
         ]
     };
-    let (straight, crossed) = (on("lo", "wzhost0"), on("wzhost0", "lo"));
+    let (straight, crossed) = (on(devices[0], devices[1]), on(devices[1], devices[0]));
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     let joining = |member: u8, [first, second]: &[String; 2]| {
@@ -1296,20 +1348,6 @@ fn each_group_of_a_session_is_sent_and_heard_on_its_own_interface_alone() {
     for engine in &sessions {
         SessionDrive::close(&**engine);
     }
-
-    let absent = format!("udp/239.255.77.63:{first_port}#iface=wzabsentif0");
-    let config = member_config_of(5, &absent);
-    assert!(
-        Engine::open_stated_under(
-            member_links(&policy),
-            host::Clock,
-            host::Entropy,
-            config,
-            policy
-        )
-        .is_err(),
-        "a group on an interface the host has not is refused at the open"
-    );
 }
 
 /// What a subscriber on `demo/interfaces` heard.

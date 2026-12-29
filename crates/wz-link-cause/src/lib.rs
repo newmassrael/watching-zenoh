@@ -230,6 +230,17 @@ impl LinkCause {
     /// No cause told.
     pub const UNSTATED: Self = Self::new(LinkCauseKind::Unstated, 0);
 
+    /// The host's number for a local address another socket holds: what a stack that told that in a
+    /// word of its own stands for. None on a host this crate reads no numbers of.
+    #[cfg(unix)]
+    pub const ADDRESS_IN_USE: i32 = libc::EADDRINUSE;
+    /// The number as Winsock gives it.
+    #[cfg(windows)]
+    pub const ADDRESS_IN_USE: i32 = windows_sys::Win32::Networking::WinSock::WSAEADDRINUSE;
+    /// None: the host's numbers are not read.
+    #[cfg(not(any(unix, windows)))]
+    pub const ADDRESS_IN_USE: i32 = 0;
+
     /// A cause of `kind` and the stack's number `native`.
     pub const fn new(kind: LinkCauseKind, native: i32) -> Self {
         Self { kind, native }

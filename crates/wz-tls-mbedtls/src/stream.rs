@@ -88,6 +88,13 @@ impl ChannelError for TlsError {
             _ => LinkOpenError::Refused,
         }
     }
+
+    fn code(self) -> i32 {
+        match self {
+            TlsError::Code(code) => code,
+            _ => 0,
+        }
+    }
 }
 
 /// What the session's lock guards: the session, and how many bytes long the write is that the

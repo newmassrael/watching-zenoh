@@ -8753,6 +8753,7 @@ mod path_lease;
 // How a session holds the endpoints it dials: each a peer of its own is a build that listens.
 #[cfg(feature = "listen")]
 mod dial_set;
+// Why an endpoint of a session is no link, and how often it was tried.
 mod direct_receive;
 #[cfg(all(
     feature = "push",
@@ -8761,6 +8762,8 @@ mod direct_receive;
     feature = "declare"
 ))]
 mod direct_receive_host;
+#[cfg(all(feature = "call-cause", feature = "listen-host-names"))]
+mod endpoint_facts;
 #[cfg(feature = "runtime-plan")]
 mod open_walk_time;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
