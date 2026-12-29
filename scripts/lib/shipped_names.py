@@ -60,9 +60,10 @@ checked file by file.
   word of a camel-case name; and the repository's name in any case and spelling. A text is read line
   by line, any other file (a library, an import library) in its maximal runs of the characters a
   name is written in, four bytes or more, as ASCII and as UTF-16LE (`token_runs`), so its exports,
-  its imports and its strings alike. The code sections of a PE image, of an ELF and of each member of
-  a static or an import library are not read, their instructions being no text (`outside_code`);
-  an overlay is, and a file whose code cannot be told apart from the rest (code over its headers or
+  its imports and its strings alike, and, for `wz` as a word of a sentence (`wz: the link ...`), which
+  is no such run, beside a space and the word next to it (`sentence_names`). The code sections of a PE
+  image, of an ELF and of each member of a static or an import library are not read, their
+  instructions being no text (`outside_code`); an overlay is, and a file whose code cannot be told apart from the rest (code over its headers or
   another section, or holding a directory a name is read from) is read whole. Nor is one of AES's eight
   round tables read (`outside_aes_tables`), which Mbed TLS keeps as constants
   (`MBEDTLS_AES_ROM_TABLES`) among an image's strings: their words are public arithmetic on the cipher's
@@ -253,6 +254,13 @@ CORE_NAME_KIND = "a name of the core"
 #: (two characters there).
 _TOKEN_RUN = re.compile(rb"[A-Za-z0-9_.:$-]{4,}")
 _TOKEN_RUN_UTF16 = re.compile(rb"(?:[A-Za-z0-9_.:$-]\x00){2,}")
+#: `wz` as a word of a sentence a file that is not text holds: a space and two letters of the next
+#: word on one side of it (of the two next, after an article), punctuation between them or not. The
+#: word alone is under the four bytes a run of `_TOKEN_RUN` takes, and a compiler lays one string
+#: right after another with nothing between them, so a letter before the name (`the interfacewz: `)
+#: does not end it; bytes that are no text hold a space and a word there by no chance worth counting.
+_SENTENCE_NAME = re.compile(r"(?<![_.:$-])[Ww][Zz](?=[.:,;)]{0,2} [(\[{<`'\"#]{0,2}(?:[A-Za-z]{2}|[AaI] [A-Za-z]))"
+                            r"|(?<=[A-Za-z]{2} )[(\[{<`'\"]?[Ww][Zz](?![A-Za-z0-9_$-]|[.:][A-Za-z0-9])")
 #: The directories of the source tree a citation in a packaged text names; the ones every packaged
 #: file is held to (`PATH_RULES`) are found there already.
 SOURCE_DIRECTORY = re.compile(r"(?<![A-Za-z0-9_.-])(?:vendor|docs|deploy)[\\/][A-Za-z0-9_.-]")
@@ -568,6 +576,13 @@ def token_runs(data: bytes) -> list[str]:
     return found
 
 
+def sentence_names(data: bytes) -> list[tuple[str, str]]:
+    """Each `wz` that is a word of a sentence in the bytes of a file that is not text (`_SENTENCE_NAME`),
+    with the words it stands among, in the runs of printable characters `runs` reads."""
+    return [(match.group()[-2:], run[max(0, match.start() - 40):match.end() + 60])
+            for run in runs(data) for match in _SENTENCE_NAME.finditer(run)]
+
+
 def is_text(data: bytes) -> bool:
     """Whether a file is text, read line by line: UTF-8 with no NUL byte."""
     if b"\x00" in data:
@@ -774,9 +789,9 @@ def outside_aes_tables(data: bytes) -> bytes:
 def core_name_findings(data: bytes, what: str, own: Iterable[str] = (), *, content: bool = True) -> list[str]:
     """The core's names in the packaged file named `what` (its path in the package): in that name,
     and, when `content` (not for a file whose words are its maker's own, as the licence it carries),
-    in its bytes, a text line by line and any other file in its token runs (`token_runs`), a PE
-    image's less its code (`outside_code`) and any one's less AES's tables (`outside_aes_tables`). The
-    package's own words `own` apart; past `SHOWN` counted."""
+    in its bytes, a text line by line and any other file in its token runs (`token_runs`) and its
+    sentences (`sentence_names`), a PE image's less its code (`outside_code`) and any one's less AES's
+    tables (`outside_aes_tables`). The package's own words `own` apart; past `SHOWN` counted."""
     own = tuple(own)
     out = [f"{what}: {CORE_NAME_KIND} in the file's name: {name!r}" for name in core_names(what, own)]
     if not content:
@@ -784,8 +799,9 @@ def core_name_findings(data: bytes, what: str, own: Iterable[str] = (), *, conte
     if is_text(data):
         found = _core_names_of_text(data, own)
     else:
-        found = tuple((name, unit) for unit in token_runs(outside_aes_tables(outside_code(data)))
-                      for name in core_names(unit, own))
+        read = outside_aes_tables(outside_code(data))
+        found = (*((name, unit) for unit in token_runs(read) for name in core_names(unit, own)),
+                 *sentence_names(read))
     out += [f"{what}: {CORE_NAME_KIND}: {name!r} in {unit.strip()[:120]!r}" for name, unit in found[:SHOWN]]
     if len(found) > SHOWN:
         out.append(f"{what}: {CORE_NAME_KIND}: {len(found) - SHOWN} more")
@@ -1475,6 +1491,22 @@ def selftest() -> int:
            [len(core_name_findings(binary + extra, "bin/p.dll", ("pinned_pico",)))
             for extra in (b"\x00wz_open\x00", b"\x00wz_capi_pico.dll\x00", b"\x00by watching-zenoh\x00",
                           "WzCore".encode("utf-16-le"))] == [1, 1, 1, 1])
+    # Red when a binary is read in token runs alone, in which the name before a space is two or three bytes.
+    expect("the core's name as a word of a sentence of a library's is found once, wherever the string before it "
+           "ends, in ASCII and in UTF-16LE",
+           [core_name_findings(binary + extra, "p.dll", ("pinned_pico",)) for extra in
+            (b"\x00wz: locator #iface=\x00", b"the interfacewz: a link\x00", b"\x00a member wz does not read\x00",
+             b"\x00no part of wz\x00", b"\x00no part of wz.\x00",
+             b"\x00\x00" + "linkwz: locator".encode("utf-16-le"))]
+           == [[f"p.dll: {CORE_NAME_KIND}: 'wz' in {told!r}"] for told in
+               ("wz: locator #iface=", "the interfacewz: a link", "a member wz does not read", "no part of wz",
+                "no part of wz.", "linkwz: locator")])
+    expect("two bytes that spell the core's name beside no word are none of a sentence, and a name read in its "
+           "token run is not found again",
+           [len(sentence_names(extra)) for extra in
+            (b"\x00wz\x00", b"\x01wz \x01ab", b"\x00%wz: 4\x00", b"\x00wzx: ab\x00", b"\x00the wz_open call\x00",
+             b"\x00the x-wz: call\x00")] == [0] * 6
+           and len(core_name_findings(b"\x00the wz_open call\x00", "p.dll")) == 1)
     def pe_image(sections: list[tuple[bytes, int, bytes, int | None]],
                  directories: dict[int, tuple[int, int]] | None = None, overlay: bytes = b"",
                  count: int | None = None) -> bytes:
