@@ -104,11 +104,7 @@
  * multiple of 16 (`MBEDTLS_SSL_CID_TLS1_3_PADDING_GRANULARITY`), so 16,384 bytes of content would go
  * out as 16,400, past the 2^14 + 1 a peer takes (RFC 8446 section 5.4). Elsewhere it is a
  * negotiated batch (1,024 on the fixed-memory profile) with its 2-byte length, or this end's own
- * handshake flight, whichever is larger.
- *
- * Each session holds one of each. While a record is encrypted the arena holds one more of SEND, the
- * copy PSA Crypto makes of the output it is given (`vendor/tf-psa-crypto/core/psa_crypto.c` @
- * `LOCAL_OUTPUT_ALLOC(ciphertext_external, ciphertext_size, ciphertext);`). */
+ * handshake flight, whichever is larger. */
 #define MBEDTLS_SSL_IN_CONTENT_LEN  16384
 #if defined(WZ_TLS_RSA)
 #define MBEDTLS_SSL_OUT_CONTENT_LEN 16383

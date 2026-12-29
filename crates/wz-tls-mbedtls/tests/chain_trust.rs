@@ -38,11 +38,10 @@ use wz_tls_mbedtls::channel::{
 const MESSAGE_MAX: usize = if cfg!(feature = "rsa") { 16_383 } else { 1_500 };
 
 /// What a client that verifies a two-link chain (root, end) with a name check may take from the
-/// arena, in bytes. Measured at 26,656 on the pinned Mbed TLS with a device's send buffer, which a
-/// longer one adds to twice: PSA Crypto encrypts each record into a copy it makes of the whole buffer
-/// and gives back as the call ends. A verification that grows past this is a failing test, not a late
-/// surprise on a device whose arena is its whole budget.
-const CHAIN_CLIENT_ARENA: usize = (32 << 10) + 2 * (MESSAGE_MAX - 1_500);
+/// arena, in bytes, the one send buffer of its session in it. A verification that grows past this is a
+/// failing test, not a late surprise on a device whose arena is its whole budget. Turned red by a
+/// copy of the send buffer made to encrypt a record (`MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS`).
+const CHAIN_CLIENT_ARENA: usize = (24 << 10) - 1_500 + MESSAGE_MAX;
 
 /// The IPv4 loopback as the address a client dialled.
 const LOOPBACK: ServerName<'static> =
@@ -143,6 +142,7 @@ fn a_client_verifies_the_servers_chain_and_names_the_key_it_proved() {
     let presented = served.ended().expect("the server served");
     assert_eq!(presented, None, "no client certificate was asked for");
     let (peak, _) = arena_peak().expect("the build measures the arena");
+    println!("a client that verifies a chain: arena peak {peak} B");
     assert!(
         peak <= CHAIN_CLIENT_ARENA,
         "a client that verifies a chain used {peak} bytes of the arena, over its {CHAIN_CLIENT_ARENA}"
