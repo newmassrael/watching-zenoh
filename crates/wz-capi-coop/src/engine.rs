@@ -1374,9 +1374,10 @@ enum Without {
 enum PortRetry {
     /// A refusal of the network is listened on again behind, at `now_us` on the session's clock
     /// and the pace of the open's persistence, under the session's `listen-in-background` policy:
-    /// a port refused after the open, and one the open tries once.
+    /// a port refused after the open, and one the open tries once. Of a port that listened
+    /// (`listened`) any refusal is: its stack lost the socket, and the endpoint stands.
     #[cfg(feature = "listen-in-background")]
-    Behind { now_us: u64 },
+    Behind { now_us: u64, listened: bool },
     /// The open retried the port in the call (`LinkPlan::listen_retrying`) and the retry is
     /// over, or the port was refused after the open with the policy off: the port is let go of,
     /// and the session judged with what the open still opens past it (`ahead`: a port after it,
@@ -2991,14 +2992,15 @@ pub enum OpenError {
     /// The session's `datagram-fragment-pacing` policy is on, and this build cannot pace its
     /// datagram links' fragments, or the session's limits do not state the numbers it paces by:
     /// see [`PacingRefused`]. Nothing was reserved, bound, joined or dialled.
-    #[cfg(feature = "fragment-pacing")]
     FragmentPacing(PacingRefused),
 }
 
-/// Why a build of the `fragment-pacing` feature cannot pace a session's fragments.
-#[cfg(feature = "fragment-pacing")]
+/// Why a build cannot pace a session's fragments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacingRefused {
+    /// No link of the build paces its fragments: neither `fragment-pacing` nor
+    /// `multicast-send-hold`, whose links keep a frame to a time, is in it.
+    NotInBuild,
     /// The build sends only from the slots its links lend (`tx-lend-only`): a sender that finds
     /// a link's paced ring full has no batch kept to send at the due, and its message is lost.
     LendOnly,
@@ -3012,24 +3014,40 @@ pub enum PacingRefused {
     Unstated(wz_session_core::fragment_pacing::PacingUnstated),
 }
 
-/// Whether a session under `policy` and `limits` may pace the fragments of the datagram links
-/// and groups of the stack `L` in this build: refused where the build sends only from lent slots,
-/// where its senders wait in place over a datagram socket that cannot hold them, where the stack
-/// joins groups whose transport cannot hold a sender, which a group's sends wait in to the gap,
-/// and, where the build and the stack can pace, where `limits` leave the burst or the gap
-/// unstated ([`wz_session_core::fragment_pacing::admit`]).
+/// Whether a sender that waits in place for room is held by the datagram sockets of the stack `L`,
+/// where the build's senders wait so, and by the transport of its groups.
 #[cfg(feature = "fragment-pacing")]
-pub(crate) fn admit_fragment_pacing<L: SessionLinks<LinkCount>>(
+pub(crate) const fn stack_holds<L: SessionLinks<LinkCount>>() -> bool {
+    (!cfg!(wz_links_wait) || L::DATAGRAMS_HOLD) && L::GROUPS_HOLD
+}
+
+/// Whether a session under `policy` and `limits` may pace the fragments of the datagram links
+/// and groups of a stack that `holds` its senders (`stack_holds`) in this build: refused where no link of the build paces, where the
+/// build sends only from lent slots, in a build of `fragment-pacing` where its senders wait in place
+/// over a datagram socket that cannot hold them or the stack joins groups whose transport cannot
+/// hold a sender, which a group's sends wait in to the gap, and, where the build and the stack can
+/// pace, where `limits` leave the burst or the gap unstated
+/// ([`wz_session_core::fragment_pacing::admit`]). A build of `multicast-send-hold` alone paces by the
+/// links' own hold and tells its stacks nothing of it, so there it asks nothing of the stack.
+pub(crate) fn admit_fragment_pacing(
+    #[cfg(feature = "fragment-pacing")] holds: bool,
     policy: &SessionPolicy,
     limits: &SessionLimits,
 ) -> Result<(), OpenError> {
     if !policy.datagram_fragment_pacing() {
         return Ok(());
     }
+    if !cfg!(any(
+        feature = "fragment-pacing",
+        feature = "multicast-send-hold"
+    )) {
+        return Err(OpenError::FragmentPacing(PacingRefused::NotInBuild));
+    }
     if wz_session_core::tx_buf::TX_LEND_ONLY {
         return Err(OpenError::FragmentPacing(PacingRefused::LendOnly));
     }
-    if (cfg!(wz_links_wait) && !L::DATAGRAMS_HOLD) || !L::GROUPS_HOLD {
+    #[cfg(feature = "fragment-pacing")]
+    if !holds {
         return Err(OpenError::FragmentPacing(PacingRefused::NoHold));
     }
     wz_session_core::fragment_pacing::admit(policy, limits)
@@ -13973,8 +13991,8 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// the port in the row it names is the port's to pace (`LinkSupervisor::port_refused`, at
     /// `OpenPersistence::listen_next`), counted from its first such refusal, the port listened on
     /// again when the wait is over (`Self::listen_again`); once the retry is over, the open's
-    /// own retry among them ([`PortRetry::Spent`]), and for a refusal no retry mends (an endpoint
-    /// that does not parse), the port is let go of and the session judged without it
+    /// own retry among them ([`PortRetry::Spent`]), and for a refusal no retry mends
+    /// (`Refusal::listened_again`), the port is let go of and the session judged without it
     /// (`Self::judge_ports`), as it is for a refusal that names no port.
     #[cfg(feature = "listen")]
     fn port_refused(
@@ -14055,7 +14073,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "link-times")]
                         pace,
                         |refused| {
-                            matches!(refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
+                            matches!(refused, TransportRefusal::Listen(why) if why.why.listened_again())
                         },
                         |core| core.engine.listen_row(row),
                     )
@@ -14070,6 +14088,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let retry = if behind {
                     PortRetry::Behind {
                         now_us: self.now_us(),
+                        listened: false,
                     }
                 } else {
                     retry
@@ -14219,7 +14238,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 )))
             };
             if let Err(refused) = listened {
-                self.port_refused(refused, PortRetry::Behind { now_us })?;
+                let retry = PortRetry::Behind {
+                    now_us,
+                    listened: false,
+                };
+                self.port_refused(refused, retry)?;
                 self.settle_ports_alone();
             }
         }
@@ -14241,6 +14264,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.engine.policy.listen_in_background() {
             return PortRetry::Behind {
                 now_us: self.now_us(),
+                listened: true,
             };
         }
         PortRetry::Spent { ahead: false }
@@ -14268,15 +14292,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let links = &mut self.engine.transport.links;
         let ahead = match retry {
             #[cfg(feature = "listen-in-background")]
-            PortRetry::Behind { now_us }
-                if matches!(
-                    refused,
-                    TransportRefusal::Listen(EndpointRefusal {
-                        why: Refusal::Link(_),
-                        ..
-                    })
-                ) =>
-            {
+            PortRetry::Behind { now_us, listened } if listened || why.listened_again() => {
                 let persistence = self.engine.config.persistence;
                 #[cfg(not(feature = "link-times"))]
                 let listen_pace = persistence.listen_pace;
@@ -14407,6 +14423,18 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// A build without `group` joins no group: a config that lists one is refused by name.
     #[cfg(not(feature = "group"))]
     fn join_groups(&mut self) -> Result<(), OpenError>
+    where
+        C: Clone;
+
+    /// Refuse the config, before a port is bound or a group joined, where two of its groups are on
+    /// one port and the links cannot tell their datagrams apart (`Groups::shares_a_port`): whatever
+    /// the open goes on without, as no later try of either group is answered otherwise and each
+    /// would hear the other. The later group is the one named.
+    #[cfg(all(
+        feature = "group",
+        any(feature = "group-port-kept", feature = "app-transport")
+    ))]
+    fn refuse_shared_port(&self) -> Result<(), OpenError>
     where
         C: Clone;
 
@@ -14618,6 +14646,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             )));
         }
         Ok(())
+    }
+
+    #[cfg(all(
+        feature = "group",
+        any(feature = "group-port-kept", feature = "app-transport")
+    ))]
+    fn refuse_shared_port(&self) -> Result<(), OpenError>
+    where
+        C: Clone,
+    {
+        let apart = self.engine.transport.links.links().groups_apart();
+        match groups_of(&self.faces).shares_a_port(apart) {
+            None => Ok(()),
+            Some(at) => Err(OpenError::Group(EndpointRefusal::new(
+                EndpointAt::Group(at),
+                Refusal::Link(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared),
+            ))),
+        }
     }
 
     #[cfg(feature = "group")]
@@ -18112,8 +18158,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         owners::PROCESS
             .configure_from_environment()
             .map_err(OpenError::RuntimeVariable)?;
-        #[cfg(feature = "fragment-pacing")]
-        admit_fragment_pacing::<L>(policy, limits)?;
+        admit_fragment_pacing(
+            #[cfg(feature = "fragment-pacing")]
+            stack_holds::<L>(),
+            policy,
+            limits,
+        )?;
         // What the config states of its links, each bound to where the config lists its endpoint:
         // nothing reads a statement by its endpoint's text from here on, as a row's text may leave a
         // part of the endpoint out.

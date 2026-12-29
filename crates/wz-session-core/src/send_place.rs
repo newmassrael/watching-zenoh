@@ -1219,6 +1219,27 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         &self.sns
     }
 
+    /// The number the last frame of the channel took on the ring of `ring`, before its first the one
+    /// before that, or `None` while a frame or the rest of a chain waits in the place: a peer told
+    /// the number then would pass over what comes behind it.
+    #[cfg(all(feature = "codec-frame", feature = "transport-keepalive", wz_data_send))]
+    pub(crate) fn last_left(&self, ring: Sn, priority: Priority, reliable: bool) -> Option<Sn> {
+        let state = &self.state;
+        let waits = state.head.is_some();
+        #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+        let waits = waits || state.kept.is_some();
+        #[cfg(all(
+            feature = "tx-fragment-credit",
+            wz_place_keeps,
+            all(
+                feature = "transport-fragmentation",
+                any(feature = "transport-tx-lend", feature = "alloc")
+            )
+        ))]
+        let waits = waits || state.stop.is_some();
+        (!waits).then(|| crate::sn::decrement(ring, self.sns.count(priority, reliable)))
+    }
+
     /// The numbers its frames take, to start them again or take one for a frame written
     /// elsewhere.
     pub fn numbers_mut(&mut self) -> &mut PlaceSn<[[Sn; 2]; C]> {

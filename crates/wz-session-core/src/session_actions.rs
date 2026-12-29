@@ -7213,6 +7213,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let shape = self.tx_queue_shape();
         #[cfg(wz_held_answer)]
         self.release_handshake_answer();
+        #[cfg(all(feature = "transport-keepalive", feature = "codec-frame", wz_data_send))]
+        if crate::sn::GAPS_ARE_REACTED_TO {
+            self.link.tx.facts().number_lane(self.lane_to_number());
+        }
         // Data sends are let through only now, with the limits above in place: upstream's
         // transport exists only once the Open exchange is over.
         self.link.tx.transport_available.open();
@@ -20814,6 +20818,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     }
                     #[cfg(feature = "transport-batching")]
                     self.flush_open_batch();
+                    #[cfg(all(feature = "codec-frame", wz_data_send))]
+                    if crate::sn::GAPS_ARE_REACTED_TO {
+                        if let Some(repeated) = self.send_repeated_number() {
+                            sent = repeated;
+                            return;
+                        }
+                    }
                     sent = self.send_keep_alive_apart(crate::reliability::Reliability::Reliable);
                 }),
             );
@@ -20921,8 +20932,88 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         class: crate::reliability::Reliability,
     ) -> Result<(), SendWireError> {
+        self.hand_keep_alive(&crate::handshake_encode::encode_keep_alive(), class)
+    }
+
+    /// The lane of this link's declarations, where its keep-alives are to repeat the lane's last
+    /// number ([`Self::send_repeated_number`]): the link may lose a datagram, and the session's
+    /// `reliable-gap-reconnect` reacts to a loss.
+    #[cfg(all(feature = "transport-keepalive", feature = "codec-frame", wz_data_send))]
+    #[cold]
+    #[inline(never)]
+    fn lane_to_number(&self) -> Option<crate::qos::Priority> {
+        use crate::policy::ReliableGapReconnect as Mode;
+        use crate::qos::Priority;
+        if matches!(self.params.policy.reliable_gap_reconnect(), Mode::Off)
+            || self.link.brings_each_once()
+        {
+            return None;
+        }
+        // A keep-alive passes the frames a link still holds in a queue of its own, and a number told
+        // ahead of its frame would have the peer drop that one.
+        #[cfg(feature = "link-wire-reports")]
+        if self.link.tx.facts().reports_wire_writes() {
+            return None;
+        }
+        // A lean peer reads no frame.
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lowlatency() {
+            return None;
+        }
+        // The links of an aggregate share the numbers, and another may be carrying the last.
+        #[cfg(feature = "transport-multilink")]
+        if self.multilink_negotiated() {
+            return None;
+        }
+        Some(if self.negotiated_qos() {
+            Priority::Control
+        } else {
+            Priority::DEFAULT
+        })
+    }
+
+    /// The KeepAlive of a link whose lane is numbered ([`Self::lane_to_number`]): an empty reliable
+    /// frame under the number that lane used last, and what became of it. `None` where the link is
+    /// owed a plain one.
+    ///
+    /// A loss is found by the frame that comes behind it, and behind the last word of a node that
+    /// goes quiet comes none. A peer that read that word finds the number old and drops the frame,
+    /// having heard the line speak: wz, zenoh
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `fn verify_sn(`) and zenoh-pico
+    /// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_z_sn_precedes(`) alike. One that did
+    /// not finds it new, and a frame that carries nothing under a new number is one whose first
+    /// sending was lost (`crate::drive`, `admit_repeated`). It takes no number of its own, so its own
+    /// loss leaves none unsaid.
+    #[cfg(all(feature = "transport-keepalive", feature = "codec-frame", wz_data_send))]
+    fn send_repeated_number(&self) -> Option<Result<(), SendWireError>> {
+        let priority = self.link.tx.facts().numbered_lane()?;
+        // Tried: a sender may hold the conduit while it waits for room, and speaks next itself.
+        let ring = self.negotiated_sn_mask();
+        let sn = self.tx.conduits.take_conduit(priority, false, |batch| {
+            batch.place.last_left(ring, priority, true)
+        })??;
+        // The header, a number of at most nine bytes and the priority.
+        let mut room = [0u8; 13];
+        let mut out = crate::tx_buf::Layout::window(&mut room);
+        crate::frame_encode::begin_frame(
+            &mut out,
+            crate::sn::to_wire(sn),
+            crate::frame_encode::frame_flags(true),
+            (priority != crate::qos::Priority::DEFAULT).then_some(priority),
+        );
+        let len = out.stored().ok()?;
+        let bytes = room.get(..len)?;
+        Some(self.hand_keep_alive(bytes, crate::reliability::Reliability::Reliable))
+    }
+
+    /// Hand `bytes`, a KeepAlive, to the carriage that frames of `class` leave by.
+    #[cfg(feature = "transport-keepalive")]
+    fn hand_keep_alive(
+        &self,
+        bytes: &[u8],
+        class: crate::reliability::Reliability,
+    ) -> Result<(), SendWireError> {
         self.note_action(|t| t.send_keep_alive = t.send_keep_alive.saturating_add(1));
-        let bytes = crate::handshake_encode::encode_keep_alive();
         // R311y205 (transport-multilink) — a keepalive is PER-LINK: it must ride the physical
         // link this drive loop monitors (so that it is that link's line that speaks and its
         // peer's lease stays fresh), not the reliability-routed data link. R2919 — at
@@ -20932,7 +21023,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // ([`BoxedLinkDriver::send_urgent`]).
         if self
             .route()
-            .send_unframed(&bytes, crate::transport_tx::Unframed::KeepAlive(class))
+            .send_unframed(bytes, crate::transport_tx::Unframed::KeepAlive(class))
         {
             Ok(())
         } else if self.link.tx.transport_available.is_open() {
