@@ -3649,37 +3649,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    /// The face is listed under a hold of the session's lock of its own, let go of before the
-    /// OpenAck is written: a write waits for room with nothing of the session held.
-    #[cfg(feature = "listen")]
-    fn opens(&mut self) {
+    /// The face comes up in one hold of the session's lock made with its send place held
+    /// (`Session::bring_up_ahead`), and the OpenAck is written under that place, the lock let go of: a
+    /// write waits for room with nothing of the session held, and what another thread sends to the
+    /// face from that hold on waits for the place, so it goes behind the OpenAck.
+    // A build whose calls run on one thread has no program between the step and the look that follows
+    // it, so its look alone brings the face up.
+    #[cfg(all(feature = "listen", feature = "threads"))]
+    fn opens(&mut self, mut step: wz_session_core::thin_call::Step<'_>) {
+        let engine = self.engine;
+        let face = engine.direct.get(self.records.face.at());
         #[cfg(not(feature = "group"))]
-        let actions = self.records.answer;
+        let actions = Some(self.records.answer);
+        // A group's step opens no link of a peer's.
         #[cfg(feature = "group")]
-        let FaceSink::Link(actions) = self.records.answer
-        else {
+        let actions = match self.records.answer {
+            FaceSink::Link(actions) => Some(actions),
+            _ => None,
+        };
+        let (Some(face), Some(actions)) = (face, actions) else {
+            self.sends(true, step);
             return;
         };
-        let at = self.records.face.at();
-        #[cfg(feature = "queryable")]
-        let generation = self.records.generation;
-        #[cfg(all(feature = "threads", not(wz_one_lock)))]
-        self.let_go();
+        #[cfg(wz_place_waits)]
+        self.sends(
+            true,
+            wz_session_core::thin_call::Step::new(&mut || {
+                if let Some(mut held) = engine.live() {
+                    engine.bring_up_ahead(&mut held.0, face, actions);
+                }
+                step.call();
+            }),
+        );
         #[cfg(wz_one_lock)]
-        self.take_again();
-        #[cfg(wz_one_lock)]
-        let held = self.held.as_mut();
-        #[cfg(not(wz_one_lock))]
-        let mut held = self.engine.live();
-        #[cfg(not(wz_one_lock))]
-        let held = held.as_mut();
-        if let Some(held) = held {
-            held.0.say_ahead(
-                at,
-                actions,
-                #[cfg(feature = "queryable")]
-                generation,
-            );
+        {
+            self.take_again();
+            if let Some(held) = self.held.as_mut() {
+                engine.bring_up_ahead(&mut held.0, face, actions);
+            }
+            self.sends(true, step);
         }
     }
 
@@ -7574,6 +7582,12 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         stands: bool,
     ) -> ReadTurn;
 
+    #[cfg(feature = "listen")]
+    fn tell_node_of(&self, actions: &LinkActions<C, SinkOf<L>>);
+
+    #[cfg(any(wz_face_joins, feature = "link-times"))]
+    fn tell_settled(&self, actions: &LinkActions<C, SinkOf<L>>);
+
     fn drop_pump(&self, read: &mut RowRead<L, C, Abi>);
 
     fn drop_link(
@@ -7734,16 +7748,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         // a second link to the node reads (`LinkSupervisor::read_face`).
         #[cfg(feature = "listen")]
         if !facts.has_node() {
-            if let Some(node) = actions
-                .peer_session_zid()
-                .or_else(|| actions.link_admission_node())
-            {
-                facts.tell_node(&node, !actions.link_accepted());
-                // Told with the node, before the link is told established: the judge of a second
-                // link to the node reads both.
-                #[cfg(feature = "link-settings")]
-                facts.tell_crossing(actions.stated_crossing());
-            }
+            self.tell_node_of(actions);
         }
         // A link that put an end to its peer's old one at the same address stands once that one is
         // gone, so its end, and what it declared, is told before this one is up.
@@ -7779,17 +7784,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         }
         let step = facts.step(told);
         if step.is_change() {
-            // Told before the link is told established, which a judge of a second link to the node
-            // reads first (`LinkSupervisor::read_node`).
-            #[cfg(wz_face_joins)]
-            if step.establishes() && actions.multilink_negotiated() {
-                facts.tell_joins();
-            }
-            // Told before the link is told established, which a send to it reads first.
-            #[cfg(feature = "link-times")]
+            #[cfg(any(wz_face_joins, feature = "link-times"))]
             if step.establishes() {
-                facts.tell_send_wait(actions.stated_send_wait_us().map(|wait_us| wait_us / 1_000));
-                facts.tell_no_progress(actions.stated_no_progress_us());
+                self.tell_settled(actions);
             }
             facts.tell_step(step);
         }
@@ -7799,6 +7796,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             facts.buffer_back();
         }
         step
+    }
+
+    /// Tell the node the link of `actions` reached and which way the link went, once its handshake
+    /// named that node.
+    #[cfg(feature = "listen")]
+    fn tell_node_of(&self, actions: &LinkActions<C, SinkOf<L>>) {
+        let facts = self.site.facts();
+        if let Some(node) = actions
+            .peer_session_zid()
+            .or_else(|| actions.link_admission_node())
+        {
+            facts.tell_node(&node, !actions.link_accepted());
+            // Told with the node, before the link is told established: the judge of a second
+            // link to the node reads both.
+            #[cfg(feature = "link-settings")]
+            facts.tell_crossing(actions.stated_crossing());
+        }
+    }
+
+    /// Tell what the handshake of the link of `actions` settled that is read of an established
+    /// link: ahead of the word that the link is one, which the judge of a second link to its node
+    /// (`LinkSupervisor::read_node`) and a send to it read first.
+    #[cfg(any(wz_face_joins, feature = "link-times"))]
+    fn tell_settled(&self, actions: &LinkActions<C, SinkOf<L>>) {
+        let facts = self.site.facts();
+        #[cfg(wz_face_joins)]
+        if actions.multilink_negotiated() {
+            facts.tell_joins();
+        }
+        #[cfg(feature = "link-times")]
+        {
+            facts.tell_send_wait(actions.stated_send_wait_us().map(|wait_us| wait_us / 1_000));
+            facts.tell_no_progress(actions.stated_no_progress_us());
+        }
     }
 
     /// Drop the pump, when one is written, and what its steps are handed: its deadlines go with
@@ -11036,9 +11067,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .transport
             .end_handshake(&mut state.faces, at, loss);
-        // Listed before its OpenAck was written: the write failed, or the look refused the link.
-        #[cfg(feature = "listen")]
-        state.unsay(at);
         self.face.drop_recorded_link(
             state,
             self.slot,
@@ -11088,63 +11116,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its own either way.
         #[cfg(wz_face_joins)]
         if self.join_held_face(state, at) {
-            #[cfg(feature = "listen")]
-            state.unsay(at);
             return;
         }
         if let Some(records) = records_of(self.slot) {
-            // The program's open window is the link's too, before its replay is sent. The step of
-            // the window writes the word and then reads the faces, under the session's lock or,
-            // where each face's place is a lock, after a fence with nothing of the session held
-            // (`Session::window_step`): the fence here, after the link was placed and its
-            // session established, has the step find the link or this read find its word.
-            crate::atomic::fence(Ordering::SeqCst);
-            if self.engine.batching.load(Ordering::SeqCst) {
-                // A start opens the window and sends nothing, so it has no loss to answer.
-                let _ = records.actions.batch_start();
-            }
-            // The window the session's senders pace is the link's from its first send, its replay
-            // among them (`Session::pace_batches`).
-            #[cfg(feature = "paced-window")]
-            if let Some(wake) = &state.engine.paced_wake {
-                records
-                    .actions
-                    .pace_link_window(alloc::sync::Arc::clone(wake));
-            }
-            // The transport the admin space's registry counts the link under, labelled by the
-            // link's session as every host's registry labels one, before the link is told up.
-            #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
-            if let Some(stats) = state.engine.face_stats.as_mut() {
-                stats.opened(at, now_us / 1000, |registry| {
-                    records.actions.open_stats_transport(registry)
-                });
-            }
-            // The facts keep the generation the link's placing wrote in the row.
-            #[cfg(feature = "queryable")]
-            let generation = self.face.generation();
-            state.say_facts(
-                at,
-                &records.actions,
-                #[cfg(feature = "queryable")]
-                generation,
-            );
-            state.bring_up_with(at, now_us);
-            // No send picks the link before this hold ends, so no query under a wider id goes to it.
-            #[cfg(feature = "query")]
-            super::tables_mut(&mut state.app).keep_requests_to(records.actions.request_id_bits());
-            // Named by now, under the lock a take keeps a put for the link under.
-            #[cfg(any(wz_kept_reports, feature = "call-cause"))]
-            if let Some(place) = state.faces.face(at) {
-                let link = super::link_sets::face_link(&place.row);
-                self.face.words.link_slot.tell(link);
-                #[cfg(feature = "call-cause")]
-                records
-                    .actions
-                    .name_link_slot(super::link_sets::slot_of(link));
-            }
-            // The lease tasks that send its keep-alives owe it a turn before its first tick ends.
-            #[cfg(wz_path_tasks)]
-            self.engine.ring_path_leases(at);
+            debug_assert_eq!(self.face.at(), at, "a look brings up the face of its row");
+            self.engine
+                .bring_up_link(state, self.face, &records.actions, now_us);
         }
     }
 
@@ -18399,6 +18376,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // reads of it.
         let links = &mut core.engine.transport.links;
         let mut wake_us = None;
+        // Whether the step this look follows had the face up before it (`Self::bring_up_ahead`),
+        // its peer owed what a link this look brings up is.
+        #[cfg(all(feature = "listen", feature = "threads"))]
+        let ahead = (core.faces.face_mut(face.at())).is_some_and(|place| place.facts.take_ahead());
+        #[cfg(not(all(feature = "listen", feature = "threads")))]
+        let ahead = false;
         let place = core.faces.face(face.at());
         // A look that found the node of a life standing by held still moved nothing. Counted as a
         // move of the links it would owe the session's bookkeeping, which wakes each such life
@@ -18412,8 +18395,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(place) = place {
             // Told established and up after it: of this look's inputs, the one that brings a
             // link up, whose peer is owed the replay's first turn.
-            brought_up =
-                input == LinkInput::Established && matches!(place.life.phase(), LinkPhase::Up);
+            brought_up = (input == LinkInput::Established || ahead)
+                && matches!(place.life.phase(), LinkPhase::Up);
             replays = brought_up || place.replay.turn_due(now_us / 1000);
             // A dial that names its answer to the read's wait is owed a look by its deadline: the
             // look its answer brings is that wait's.
@@ -20294,6 +20277,134 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         owing
+    }
+
+    /// Have `face` up over its link, that of `actions`, whose handshake completed or completes at
+    /// the step made next: the one body every link that comes up as a face of its own is brought up
+    /// by, under the session's lock `state` is held under. The life was told so first.
+    // Out of line, for the stack, as `DirectIo::dial`.
+    #[inline(never)]
+    fn bring_up_link(
+        &self,
+        state: &mut EngineState<L, C, Abi>,
+        face: &DirectFace<L, C, Abi>,
+        actions: &LinkActions<C, SinkOf<L>>,
+        now_us: u64,
+    ) {
+        let at = face.at();
+        // The program's open window is the link's too, before its replay is sent. The step of
+        // the window writes the word and then reads the faces, under the session's lock or,
+        // where each face's place is a lock, after a fence with nothing of the session held
+        // (`Session::window_step`): the fence here, after the link was placed and its
+        // session established, has the step find the link or this read find its word.
+        crate::atomic::fence(Ordering::SeqCst);
+        if self.batching.load(Ordering::SeqCst) {
+            // A start opens the window and sends nothing, so it has no loss to answer.
+            let _ = actions.batch_start();
+        }
+        // The window the session's senders pace is the link's from its first send, its replay
+        // among them (`Session::pace_batches`).
+        #[cfg(feature = "paced-window")]
+        if let Some(wake) = &state.engine.paced_wake {
+            actions.pace_link_window(alloc::sync::Arc::clone(wake));
+        }
+        // The transport the admin space's registry counts the link under, labelled by the
+        // link's session as every host's registry labels one, before the link is told up.
+        #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+        if let Some(stats) = state.engine.face_stats.as_mut() {
+            stats.opened(at, now_us / 1000, |registry| {
+                actions.open_stats_transport(registry)
+            });
+        }
+        // The facts keep the generation the link's placing wrote in the row.
+        #[cfg(feature = "queryable")]
+        let generation = face.generation();
+        state.say_facts(
+            at,
+            actions,
+            #[cfg(feature = "queryable")]
+            generation,
+        );
+        state.bring_up_with(at, now_us);
+        // No send picks the link before this hold ends, so no query under a wider id goes to it.
+        #[cfg(feature = "query")]
+        super::tables_mut(&mut state.app).keep_requests_to(actions.request_id_bits());
+        // Named by now, under the lock a take keeps a put for the link under.
+        #[cfg(any(wz_kept_reports, feature = "call-cause"))]
+        if let Some(place) = state.faces.face(at) {
+            let link = super::link_sets::face_link(&place.row);
+            face.words.link_slot.tell(link);
+            #[cfg(feature = "call-cause")]
+            actions.name_link_slot(super::link_sets::slot_of(link));
+        }
+        // The lease tasks that send its keep-alives owe it a turn before its first tick ends.
+        #[cfg(wz_path_tasks)]
+        self.ring_path_leases(at);
+    }
+
+    /// Have `face` up before the step made next writes the OpenAck its peer's open returns by, over
+    /// its link, that of `actions`: its life, what the session lists and counts it by, and the word
+    /// a send reads its link by, all in the one hold `state` is lent of, the face's send place held
+    /// until that step was made. So a face any other thread finds, in whatever way the session
+    /// shows one, is a face a send goes to, and the peer whose open returned finds itself among
+    /// them, as zenoh holds its table of transports from before it sends the OpenAck until the
+    /// transport is in it (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `guard.insert(config.zid, t.clone());`). The step's own read looks at the face once the step is
+    /// told, and carries out there what a link that came up is owed (`Self::look_life`), or reads
+    /// the link lost where the step did not leave it up.
+    ///
+    /// Nothing for a link its life does not bring up as it is judged beside the others to its node
+    /// (`LinkSupervisor::read_handshake`), nor for one that joins a face the session holds: the look
+    /// settles those, and no other thread is shown a face of theirs before it.
+    #[cfg(all(feature = "listen", feature = "threads"))]
+    #[cold]
+    #[inline(never)]
+    fn bring_up_ahead(
+        &self,
+        state: &mut EngineState<L, C, Abi>,
+        face: &DirectFace<L, C, Abi>,
+        actions: &LinkActions<C, SinkOf<L>>,
+    ) {
+        use wz_session_core::link_life::FaceLives as _;
+
+        let at = face.at();
+        // Its links to one node are judged by the nodes the faces' reads told.
+        if !face.site.facts().has_node() {
+            face.tell_node_of(actions);
+        }
+        #[cfg(wz_face_joins)]
+        if state.engine.transport.peer_links.is_some()
+            && self.face_to_join(state, at, actions).is_some()
+        {
+            return;
+        }
+        let links = &mut state.engine.transport.links;
+        if links.read_handshake(&state.faces, at) != LinkInput::Established {
+            return;
+        }
+        let now_us = state.engine.now_us();
+        let told = StateParts::<L, C, Abi>::tell(
+            &mut state.faces,
+            &mut state.engine,
+            at,
+            LinkInput::Established,
+            now_us,
+        );
+        if !told.is_some_and(|effects| effects.bring_up()) {
+            return;
+        }
+        self.bring_up_link(state, face, actions, now_us);
+        if let Some(place) = state.faces.face_mut(at) {
+            place.facts.came_ahead();
+        }
+        state.engine.transport.links.moved();
+        #[cfg(wz_holds_chains)]
+        let _ = self.hold_chains_of(state, at, face);
+        #[cfg(feature = "gossip")]
+        self.gossip_owes_faces(state);
+        #[cfg(any(wz_face_joins, feature = "link-times"))]
+        face.tell_settled(actions);
+        face.site.facts().tell_ahead();
     }
 
     /// Have the link of `face`, the face at place `at`, begin no chain of fragments while it owes

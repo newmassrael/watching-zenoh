@@ -1880,13 +1880,16 @@ pub trait EventSink {
         true
     }
 
-    /// The step made next answers the peer's OpenSyn with the OpenAck its open returns by: a host
-    /// that lists the nodes it is linked to lists this one from here on, so no program at the peer
-    /// that asks it after that open finds itself missing. Called with nothing held that the step's
-    /// sends are made under ([`Self::sends`]), and again by no other step of the link. A sink around
-    /// another tells that one. Defaults to nothing, for a host that lists none.
+    /// Run `step`, the one that answers the peer's OpenSyn with the OpenAck its open returns by, as
+    /// [`Self::sends`] runs a step it waits for. A host whose other threads reach the link has it up
+    /// before that message is written, and gives the step what its sends are made under before
+    /// that: the peer's open returns to a program that may ask this host for its links at once, and
+    /// a link shown then is one a send goes to, behind the OpenAck. A sink around another asks that
+    /// one. Defaults to [`Self::sends`], for a host nothing reaches between two steps of a link.
     #[cfg(feature = "session-unicast-accept")]
-    fn opens(&mut self) {}
+    fn opens(&mut self, step: crate::thin_call::Step<'_>) {
+        self.sends(true, step);
+    }
 
     /// Whether the host has room for what it keeps beside one more row of a group's member table,
     /// asked as the table grows a row past the most it grew to, before the row is made: a host

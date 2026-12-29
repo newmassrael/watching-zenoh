@@ -189,6 +189,10 @@
  * - `>0` : retry retryable locators until timeout expires
  * - `-1` : retry indefinitely until a connection is established
  *
+ * A locator that does not answer is waited for up to the time stated, so an
+ * open of n locators waits at most n times it, and one that refuses at once
+ * takes none of it.
+ *
  * In client mode, this applies to the initial connection attempt and
  * requires at least one locator to succeed.
  *

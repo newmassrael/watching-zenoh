@@ -724,6 +724,10 @@ where
     ) -> Result<(), LinkOpenError> {
         self.links.group_link_in(sender, holds, place)
     }
+
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+        self.links.groups_apart()
+    }
 }
 
 /// The stream links a stack wrapping these makes are placed by the stack these wrap, as these
@@ -850,6 +854,11 @@ mod tests {
 
         const WAKE_LAYOUT: Layout = Layout::new::<u64>();
 
+        fn groups_apart(&self) -> crate::group_transport::GroupsApart {
+            // Not what a stack that joins no group says, so that who answered is told.
+            crate::group_transport::GroupsApart::ByAddress
+        }
+
         fn waits(&self) -> NoWaits {
             NoWaits
         }
@@ -880,6 +889,16 @@ mod tests {
         Waking,
         crate::erased_socket::OneStream<SockStream<NoSocket>>
     );
+
+    /// The links tell groups apart by what the stack they wrap does. Turned red by links that
+    /// answer for themselves.
+    #[test]
+    fn the_links_tell_groups_apart_as_the_stack_they_wrap_does() {
+        assert_eq!(
+            SockStreamLinks::over(Waking::default(), NoFamily).groups_apart(),
+            crate::group_transport::GroupsApart::ByAddress
+        );
+    }
 
     /// What the memory's last count runs: nothing, the test takes the memory back itself.
     unsafe fn memory_kept(_memory: NonNull<Kept>) {}
