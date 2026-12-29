@@ -446,6 +446,12 @@ pub(super) const DECLARATION_SYNC_RX_NO_PROGRESS_MS: usize = limit(
     option_env!("WZ_LIMIT_DECLARATION_SYNC_RX_NO_PROGRESS_MS"),
     0,
 );
+// Read by declaration-sync-watch alone: a build without it states no value but the default.
+#[cfg(not(feature = "declaration-sync-watch"))]
+const _: () = assert!(
+    DECLARATION_SYNC_RX_NO_PROGRESS_MS == 0,
+    "DECLARATION_SYNC_RX_NO_PROGRESS_MS is stated for a build without declaration-sync-watch, which reads it nowhere"
+);
 pub(super) const DECLARATION_SYNC_RETRY_INTERVAL_MS: usize = limit(
     option_env!("WZ_LIMIT_DECLARATION_SYNC_RETRY_INTERVAL_MS"),
     0,

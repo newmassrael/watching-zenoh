@@ -1656,7 +1656,7 @@ config WZ_LIMIT_DECLARATION_SYNC_RX_NO_PROGRESS_MS
 	  opens again and redoes the sync, as for a gap on the reliable channel. Each
 	  declaration the peer sends starts the stretch again. 0 keeps no such watch, as
 	  upstream keeps none. Only the tokio engine reads it, since only it notes the
-	  end of the peer's declarations.
+	  end of the peer's declarations: a build of another engine refuses it by name.
 
 config WZ_LIMIT_DECLARATION_SYNC_RETRY_INTERVAL_MS
 	int "DECLARATION_SYNC_RETRY_INTERVAL_MS"
