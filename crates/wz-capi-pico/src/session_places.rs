@@ -227,6 +227,22 @@ impl PicoPlaces {
         }
     }
 
+    /// [`Self::claim_object`], and the memory of the session's caches where it borrows the places of
+    /// `kind` ([`Self::borrowing_memory`]), which is told of the place once the session's lock is let
+    /// go of.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn claim_lent(
+        &mut self,
+        kind: EntityKind,
+    ) -> Option<(NonNull<u8>, Option<CacheMemoryAt>)> {
+        let at = self.claim_object(kind)?;
+        let memory = match kind {
+            EntityKind::AdvancedSubscriber => self.borrowing_memory(()),
+            _ => None,
+        };
+        Some((at, memory))
+    }
+
     /// Give back `at`, the place of an object of `kind` its claimant gives up with this call, what
     /// it held let go of first; `false`, changing nothing, for a place these places did not lend,
     /// another session's among them.

@@ -141,21 +141,36 @@ fn a_droppable_put_no_link_took_is_told_and_counted_on_each() {
     }
 }
 
-/// CONTROL of the two above: a blocking put that found a link full is refused though another peer
-/// took it, and no link counts it, as its program is the one to make it again. Turned red by a
-/// blocking put answered or counted as one that may be dropped.
+/// A blocking put that found a link full is refused at once: beside another peer that took it each
+/// full link counts it lost, as it does in a session the library drives, and where no link took it
+/// none counts it, as its program is the one to make it again. Turned red by a put its caller is told
+/// some peer took and that the full link does not count, or by one no link took that is counted.
 #[test]
-fn a_blocking_put_beside_a_full_link_is_refused_and_not_counted() {
-    let (world, heard) = world(HeldPublishDrop::HeldFaces, 2);
-    fill(&world, &[1]);
-    let said = puts(&world, CongestionControl::Block);
-    let refused = said.iter().filter(|said| said.is_err()).count();
-    assert_ne!(refused, 0, "the link is full");
-    assert!(
-        said.iter()
-            .all(|said| said.is_ok() || *said == Err(FanoutError::TookInPart)),
-        "{said:?}"
-    );
-    assert_eq!(heard[0].lock().unwrap().len(), usize::from(PUTS));
-    assert_eq!(lost(&world), 0);
+fn a_blocking_put_is_refused_and_counted_where_another_link_took_it() {
+    for (full, told) in [
+        (&[1][..], FanoutError::TookInPart),
+        (&[0, 1][..], FanoutError::NoRoom),
+    ] {
+        let (world, heard) = world(HeldPublishDrop::HeldFaces, 2);
+        fill(&world, full);
+        let said = puts(&world, CongestionControl::Block);
+        let refused = said.iter().filter(|said| said.is_err()).count();
+        assert_ne!(refused, 0, "CONTROL: {full:?}: a link is full");
+        assert!(
+            said.iter().all(|said| said.is_ok() || *said == Err(told)),
+            "{full:?}: {said:?}"
+        );
+        let lost_there = lost(&world);
+        empty(&world);
+        world.settles("what the full links kept", |_| true);
+        let unheard = |at: usize| usize::from(PUTS) - heard[at].lock().unwrap().len();
+        assert_eq!(unheard(1), refused, "{full:?}");
+        if told == FanoutError::TookInPart {
+            assert_eq!(unheard(0), 0, "{full:?}");
+            assert_eq!(lost_there, refused, "{full:?}");
+        } else {
+            assert_eq!(unheard(0), refused, "{full:?}");
+            assert_eq!(lost_there, 0, "{full:?}");
+        }
+    }
 }
