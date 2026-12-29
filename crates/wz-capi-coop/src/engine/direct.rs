@@ -11212,7 +11212,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         locator: &str,
     ) -> bool {
         let up = core.faces.get(at).is_some_and(|place| {
-            matches!(place.life.phase(), LinkPhase::Up) && FaceRec::facts(place).is_some()
+            matches!(place.life.phase(), LinkPhase::Up) && FaceRec::sent_to(place).is_some()
         });
         let Some(row) = self.direct.get(at).filter(|_| up) else {
             return true;
@@ -21275,7 +21275,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<(HeldFace, &DirectFace<L, C, Abi>)> {
         let peer = actions.peer_session_zid()?;
         let held = core.faces.placed().find_map(|(other, place)| {
-            let up = FaceRec::facts(place).and_then(|facts| facts.peer);
+            let up = FaceRec::sent_to(place).and_then(|facts| facts.peer);
             (other != at && up == Some(peer)).then(|| HeldFace::new(other, place.id))
         })?;
         Some((held, self.direct.get(held.at())?))
