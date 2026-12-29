@@ -386,7 +386,7 @@ fn a_put_on_a_long_key_named_by_an_id_is_heard_or_told() {
             let whole: &'static str = Box::leak(whole.into_boxed_str());
             settle(&sim, &router, &engine, Command::DeclareKeyexpr(8, whole));
             if len > PEER_KEYEXPR_BYTES {
-                told(false, "kept no row of a key the peer declared by an id");
+                told(false, "kept no row of a peer's key id");
             }
             settle(&sim, &router, &engine, Command::PushById(8, None, b"v"));
             let expected = if len <= PEER_KEYEXPR_BYTES {
